@@ -61,6 +61,20 @@ secretEnv:
     secretName: e2e-ui-oidc
     key: ZITADEL_SERVICE_USER_TOKEN
 
+# Off in CI (kind; the browser uses the service names through port-forwards).
+# On the hops machine cluster (OrbStack): serve the UI at
+# http://ui.<namespace>.<localDomain> through the shared Gateway, and let the pod
+# reach HTTPS hosts behind that Gateway (Zitadel's issuer) by name, trusting
+# the Gateway certificate's CA from caConfigMap (key ca.crt).
+browserIngress:
+  enabled: false
+  gateway:
+    name: platform
+    namespace: istio-ingress
+  gatewayService: platform-istio.istio-ingress.svc.cluster.local
+  gatewayHostnames: []
+  caConfigMap: ""
+
 sourceDelivery:
   # Hops injects `mode` and `hostPath`. Since hops-cli v0.48.0, hostPath is
   # the Environment root: this fixture's directory, never above it. The

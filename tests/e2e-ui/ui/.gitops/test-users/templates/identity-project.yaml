@@ -6,7 +6,7 @@
 */ -}}
 {{- if .Values.identity.enabled }}
 {{- $name := include "e2e-ui-ui.clusterProjectName" . -}}
-{{- $ns := .Values.identity.projectNamespace | default .Values.identity.mrNamespace | default "default" -}}
+{{- $ns := include "e2e-ui-ui.projectNamespace" . -}}
 apiVersion: project.zitadel.m.crossplane.io/v1alpha1
 kind: Project
 metadata:
@@ -18,6 +18,9 @@ metadata:
 spec:
   forProvider:
     name: {{ $name | quote }}
+    {{- if .Values.identity.organization }}
+    {{- include "e2e-ui-ui.orgIdRef" . | nindent 4 }}
+    {{- end }}
     projectRoleAssertion: true
     # Reject authentication unless a GitOps-owned Grant assigns a project role.
     projectRoleCheck: true
