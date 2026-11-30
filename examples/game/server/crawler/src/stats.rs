@@ -49,8 +49,12 @@ pub fn SavePlayerStats() -> Mutation<()> {
 distributed::projection! {
     pub const PLAYER_STATS: ProjectionDescriptor<EventualOnly> = {
         name: "project_player_stats",
-        version: 1,
+        version: 2,
         model: PlayerStats,
+        // Every event carries the Crawler's whole post-kill state, and the
+        // outbox Queue retries a refused relay after later kills went
+        // through: a late, older state must not overwrite a newer row.
+        source: aggregate_snapshot,
         on {
             events: [CrawlerMobKilledDomainEvent],
             mutation: SavePlayerStats,
