@@ -20,7 +20,9 @@ let cell = AggregateCell::<Todo>::from_state_with_snapshots(state, 100)?
     .mount(complete())
     .with_celld_outbox(CelldOutbox::from_env(&env, "OUTBOX")?);
 
-// Dispatch arms the durable watchdog before invoking the command.
+// A command whose commit writes outbox or alarm rows arms the durable
+// watchdog just before that commit. A replay commits nothing; a rejection or a
+// commit with neither writes only its ledger answer.
 let result = cell.dispatch_idempotent(command, &identity, input, session).await?;
 
 // Optional immediate delivery after commit. A drain error is diagnostic here:
@@ -41,7 +43,9 @@ match cell.drain_outbox(&env).await {
 Domain cell alarms share the one Durable Object alarm with the outbox
 watchdog; every wake is set to the earliest of the two. `alarm-worker/` is a
 Ticker cell that arms, re-arms and cancels alarms, and `alarms.mjs` proves it
-on an isolated `celld dev` (including a crash and restart):
+on an isolated `celld dev` (including a crash and restart). It also counts the
+LTX objects celld uploads (one per committed SQLite transaction of a cell) and
+proves that replays of an accepted and of a rejected command commit nothing:
 
 ```sh
 (cd tests/celld/alarm-worker && worker-build --release)
@@ -50,7 +54,7 @@ CELLD_BIN=celld node tests/celld/alarms.mjs
 
 The Queue lives in another cell: its acceptance is **not** part of the
 aggregate's SQLite transaction. celld's output gate orders Queue egress after
-the aggregate write becomes durable. The prearmed alarm covers the gap between
+the aggregate write becomes durable. The alarm armed before that commit covers the gap between
 that commit and Queue acceptance, including process loss without another request.
 
 A drain claims rows, sends them, and deletes each matching lease-fenced row

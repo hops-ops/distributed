@@ -386,6 +386,28 @@ retry runs the command again:
 | Lost the aggregate's stream-version race to concurrent writers; nothing committed, retry | 503 | `CONCURRENT_WRITE` |
 | Service lifecycle gate closed (HTTP) | 503 | `APPLICATION_RELOADING` |
 
+#### Retrying a command
+
+An answer below 500 is final for its command ID. The ledger records the
+outcome of every command that ran, rejections included, and replays it: the
+same ID answers the same status, `code` and body until its retention expires
+(then `410 COMMAND_EXPIRED`). A request refused before it runs (a bad envelope,
+a missing user or role) is refused again for the same reason. So:
+
+- Retry with the **same** command ID only on a 5xx (`INTERNAL`,
+  `CONCURRENT_WRITE`, `APPLICATION_RELOADING`) or a transport error (no
+  response). A 5xx records nothing final, so the retry runs the command
+  again; if the first attempt did commit, the retry replays its receipt.
+- A 4xx is final for that ID. Retrying it with the same ID cannot succeed: it
+  replays the same 4xx. To try again after changing the input or the state, send
+  a **new** command ID. `409 COMMAND_IN_PROGRESS` is the exception: the first
+  attempt is still running, so retry it later with the same ID.
+
+Aggregate cells (celld / Durable Objects) keep the same contract and make a
+replay free: it reads the recorded answer and commits nothing, not even an
+alarm. A rejection writes its answer once. Only a commit that writes outbox
+or alarm rows arms the cell's alarm.
+
 Internal (5xx) errors are **masked** before being returned to clients — the
 response body carries a generic `"internal error"` so SQL text, driver
 detail, or internal paths never leak. The original error is logged

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createWriteStream } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { createServer } from "node:net";
@@ -112,14 +112,25 @@ async function crash() {
   await exited;
 }
 
-async function post(id, command, input, extraHeaders = {}) {
+async function post(id, command, input, extraHeaders = {}, id_ = commandId()) {
   const response = await fetch(`${base}/ticker/${id}/${command}`, {
     method: "POST",
     headers: { ...headers, ...extraHeaders },
-    body: JSON.stringify({ commandId: commandId(), input }),
+    body: JSON.stringify({ commandId: id_, input }),
     signal: AbortSignal.timeout(20_000),
   });
   return { status: response.status, body: await response.json() };
+}
+
+// Committed SQLite transactions of every cell and Queue in this store.
+async function commits(dir = join(project, ".celld", "dev", "runtime")) {
+  let count = 0;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) count += await commits(path);
+    else if (entry.name.endsWith(".ltx")) count += 1;
+  }
+  return count;
 }
 
 async function state(id) {
@@ -215,7 +226,44 @@ try {
     await record("watchdog not starved by a far domain alarm", { elapsed, pendingBefore: pending.outboxPending });
   }
 
-  // 5. Fires once per arm across a celld restart: the alarm comes due while
+  // 5. A replayed or refused command commits nothing. celld uploads one LTX
+  //    object per committed SQLite transaction of a cell (the Durable Object
+  //    alarm lives in that database too), so the count of LTX objects in the
+  //    store is the count of commits. A replay of an accepted command, and
+  //    of a refused one, adds none, and arms no alarm that would tick later;
+  //    the cell keeps its far domain alarm armed throughout.
+  {
+    const id = `replay-${nonce}`;
+    const input = fail => ({ limit: 1, period_ms: 3_600_000, fail_after_arming: fail });
+    const accepted = commandId();
+    const refused = commandId();
+    assert.equal((await post(id, "ticker.start", input(false), {}, accepted)).status, 200);
+    const first = await post(id, "ticker.start", input(true), {}, refused);
+    assert.equal(first.status, 422, JSON.stringify(first.body));
+    // Let the watchdog the start armed run and re-plan the far domain alarm.
+    await delay(watchdogMs + 1_000);
+    const armed = (await state(id)).armed;
+    assert.equal(armed.length, 1);
+    const before = await commits();
+    const replays = [];
+    for (let i = 0; i < 5; i++) {
+      const again = await post(id, "ticker.start", input(false), {}, accepted);
+      assert.equal(again.status, 200, JSON.stringify(again.body));
+      assert.equal(again.body.receipt.replayed, true);
+      const refusedAgain = await post(id, "ticker.start", input(true), {}, refused);
+      assert.equal(refusedAgain.status, first.status);
+      assert.deepEqual(refusedAgain.body, first.body);
+      replays.push(again.status, refusedAgain.status);
+    }
+    // Long enough for any alarm those requests armed to have fired.
+    await delay(watchdogMs + 1_000);
+    const after = await commits();
+    assert.equal(after - before, 0, "replays committed SQLite transactions");
+    assert.deepEqual((await state(id)).armed, armed);
+    await record("replays commit nothing", { replays: replays.length, commitsBefore: before, commitsAfter: after });
+  }
+
+  // 6. Fires once per arm across a celld restart: the alarm comes due while
   //    the fleet is down and fires exactly once after it restarts.
   {
     const id = `restart-${nonce}`;

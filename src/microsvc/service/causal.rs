@@ -11,7 +11,7 @@ use crate::command_ledger::{
 };
 #[cfg(feature = "http")]
 use crate::command_ledger::{CommandAttempt, TerminalCommandState};
-use crate::microsvc::cell_host::{CellCommandIdentity, CellProjectionEventWireItem};
+use crate::microsvc::cell_host::{CellCommandIdentity, CellProjectionEventWireItem, CellWake};
 use crate::microsvc::error::HandlerError;
 use crate::microsvc::session::Session;
 use crate::projection_protocol::SameTransactionProjectionEvidence;
@@ -793,10 +793,21 @@ pub(super) enum CommandIngress<'a> {
     Cell {
         identity: &'a CellCommandIdentity,
         shard: &'a StreamIdentity,
+        /// The host's durable wake, armed before a commit that leaves it work.
+        wake: Option<&'a dyn CellWake>,
     },
 }
 
 impl CommandIngress<'_> {
+    /// The durable wake a commit with outbox rows or schedule writes arms
+    /// first. Only a cell host has one.
+    pub(super) fn wake(&self) -> Option<&dyn CellWake> {
+        match self {
+            Self::Service { .. } => None,
+            Self::Cell { wake, .. } => *wake,
+        }
+    }
+
     pub(super) fn policy(&self) -> CausalCommandPolicy {
         match self {
             Self::Service { policy, .. } => *policy,

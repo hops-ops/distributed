@@ -35,7 +35,7 @@ use crate::command_ledger::{
 #[cfg(feature = "http")]
 use crate::command_ledger::{CommandReservation, ExternalDispatchBinding};
 use crate::microsvc::causal::CausalWorkspace;
-use crate::microsvc::cell_host::CellCommandIdentity;
+use crate::microsvc::cell_host::{CellCommandIdentity, CellWake};
 #[cfg(feature = "graphql")]
 use crate::microsvc::dependencies::CausalHostProjections;
 use crate::microsvc::dependencies::{CausalRepositoryBackend, CausalRouteDependencies};
@@ -445,6 +445,25 @@ where
                     .await;
                 }
             };
+            // Outbox rows and alarm rows are work for the host's durable wake:
+            // arm it before they commit, so a crash right after the commit
+            // still wakes the cell. Nothing else needs it, so a rejection or
+            // a commit with neither writes nothing for it.
+            if let Some(wake) = ingress.wake() {
+                let domain = &batch.domain;
+                if !domain.outbox_messages.is_empty() || !domain.schedules.is_empty() {
+                    if let Err(detail) = wake.arm().await {
+                        return abandon_attempt(
+                            repository,
+                            &ingress,
+                            consistency,
+                            fence,
+                            CausalDispatchError::Internal(detail),
+                        )
+                        .await;
+                    }
+                }
+            }
             match repository.commit_causal_batch(batch).await {
                 Ok(completion) => {
                     let replay = completion.into_replay(&self.contract.name);
@@ -643,10 +662,15 @@ where
         input: Value,
         session: Session,
         shard: &'a StreamIdentity,
+        wake: Option<&'a dyn CellWake>,
     ) -> CausalHandlerFuture<'a> {
         Box::pin(self.execute_typed_command(
             dependencies,
-            CommandIngress::Cell { identity, shard },
+            CommandIngress::Cell {
+                identity,
+                shard,
+                wake,
+            },
             input,
             session,
         ))

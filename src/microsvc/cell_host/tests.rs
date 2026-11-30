@@ -780,3 +780,5 @@ async fn reference_host_applies_the_sealed_row_reducer_on_commit() {
 }
 
 mod alarms;
+#[cfg(feature = "cloudflare-workers")]
+mod wake;

@@ -45,6 +45,7 @@ pub use causal::{
     CellCommandIdentity, CELL_CAUSATION_ID_HEADER, CELL_PRINCIPAL_PARTITION_HEADER,
     CELL_SERVICE_ID_HEADER,
 };
+pub(crate) use cell::CellWake;
 pub use cell::{instance_name, parent_cell_name, AggregateCell, CellBatchCommand, CellNamespace};
 #[cfg(feature = "cloudflare-workers")]
 pub use celld_outbox::{

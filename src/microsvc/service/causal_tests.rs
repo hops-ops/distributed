@@ -581,6 +581,7 @@ fn a_cell_ingress_hides_why_a_caller_was_refused_and_refuses_atomic_commands() {
     let cell = CommandIngress::Cell {
         identity: &identity,
         shard: &shard,
+        wake: None,
     };
     let contract = admin_contract();
     let mut atomic = admin_contract();

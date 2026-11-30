@@ -18,7 +18,7 @@ use crate::command_ledger::ExternalDispatchBinding;
 use crate::command_ledger::{CausalStorageIdentity, CommandLedgerError};
 #[cfg(feature = "graphql")]
 use crate::command_ledger::{CommandContractFingerprint, CommandId, CommandLedgerKey};
-use crate::microsvc::cell_host::CellCommandIdentity;
+use crate::microsvc::cell_host::{CellCommandIdentity, CellWake};
 use crate::microsvc::projector::{
     ProjectionRepairHandle, ProjectorDispatchFuture, ProjectorRegistration, ProjectorRepairFuture,
     ProjectorRepairLookupFuture, StoppedProjection,
@@ -150,6 +150,7 @@ pub(in crate::microsvc::service) trait ErasedCausalHandler<D>:
         input: Value,
         session: Session,
         shard: &'a StreamIdentity,
+        wake: Option<&'a dyn CellWake>,
     ) -> CausalHandlerFuture<'a>;
 
     #[allow(dead_code)]
