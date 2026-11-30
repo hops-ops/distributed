@@ -5,13 +5,17 @@ use distributed::bus::InMemoryBus;
 
 /// One queue for commands and one log for events, both in publish order. A
 /// nacked command goes back to the head of the queue; the queue keeps every
-/// send, the log stores a stable id once.
+/// send, the log stores a stable id once. A redelivery is not delayed.
 pub(crate) const IN_MEMORY: BusCapabilities = BusCapabilities {
     commands: KindCapabilities {
         dedupes_ids: false,
+        honours_backoff: false,
         ..KindCapabilities::LOG
     },
-    events: KindCapabilities::LOG,
+    events: KindCapabilities {
+        honours_backoff: false,
+        ..KindCapabilities::LOG
+    },
     rebalance_may_redeliver: false,
     added_metadata: &[],
 };

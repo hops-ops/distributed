@@ -348,6 +348,8 @@ const JETSTREAM: KindCapabilities = KindCapabilities {
     dedupes_ids: true,
     retry_holds_position: false,
     ordered_across_names: true,
+    counts_attempts: true,
+    honours_backoff: true,
 };
 
 impl BusHarness for Nats {

@@ -10,6 +10,8 @@
 //! Requires the `rabbitmq` feature. Integration-tested in
 //! `tests/transports/rabbitmq_transport` against a broker (see `compose.yaml`).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lapin::message::Delivery;
@@ -125,6 +127,12 @@ pub struct RabbitSource {
     strip_prefix: Option<String>,
     /// Index of the queue that most recently yielded a message.
     current: usize,
+    /// Deliveries of each message this source has handed back, by queue and
+    /// message id. AMQP only flags a redelivery, so the count lives here: it
+    /// is per process, and a message another consumer requeued counts from
+    /// its `redelivered` flag (2). An entry goes when its message is
+    /// acknowledged (handled or dead-lettered).
+    attempts: Arc<Mutex<HashMap<(String, String), u32>>>,
 }
 
 impl RabbitSource {
@@ -147,6 +155,7 @@ impl RabbitSource {
             queues,
             strip_prefix,
             current: 0,
+            attempts: Arc::default(),
         }
     }
 
@@ -192,10 +201,9 @@ impl MessageSource for RabbitSource {
                 self.current = index;
                 let routing_key = get.delivery.routing_key.to_string();
                 let name = strip_address_prefix(routing_key, self.strip_prefix.as_deref());
-                return Ok(Some(RabbitReceived::from_delivery_with_name(
-                    get.delivery,
-                    name,
-                )));
+                let mut received = RabbitReceived::from_delivery_with_name(get.delivery, name);
+                received.count_attempt(&self.queues[index], &self.attempts);
+                return Ok(Some(received));
             }
         }
         Ok(None)
@@ -211,7 +219,12 @@ pub struct RabbitReceived {
     delivery: Delivery,
     message: Message,
     decode_error: Option<TransportError>,
+    attempts: u32,
+    /// Where this delivery is counted, to forget it once acknowledged.
+    counted: Option<Counted>,
 }
+
+type Counted = (Arc<Mutex<HashMap<(String, String), u32>>>, (String, String));
 
 impl RabbitReceived {
     /// Build from a delivery with an explicitly resolved message name. Used by
@@ -233,11 +246,34 @@ impl RabbitReceived {
             payload,
         }
         .decode();
+        let attempts = if delivery.redelivered { 2 } else { 1 };
         Self {
             delivery,
             message,
             decode_error,
+            attempts,
+            counted: None,
         }
+    }
+
+    /// Count this delivery of its message from `queue`. A message without an
+    /// id cannot be told apart from another, so it keeps the flag's count.
+    fn count_attempt(
+        &mut self,
+        queue: &str,
+        attempts: &Arc<Mutex<HashMap<(String, String), u32>>>,
+    ) {
+        let Some(id) = self.message.id() else {
+            return;
+        };
+        let key = (queue.to_string(), id.to_string());
+        let mut counts = attempts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = counts.entry(key.clone()).or_insert(0);
+        *count = count.saturating_add(1).max(self.attempts);
+        self.attempts = *count;
+        self.counted = Some((attempts.clone(), key));
     }
 }
 
@@ -246,14 +282,10 @@ impl ReceivedMessage for RabbitReceived {
         &self.message
     }
 
-    /// AMQP reports only whether a delivery is a redelivery, so this is 1 or
-    /// 2: a retry limit above 2 never triggers on RabbitMQ.
+    /// Counted by the source in this process (see [`RabbitSource`]); at
+    /// least 2 for a delivery the broker flags as redelivered.
     fn attempts(&self) -> u32 {
-        if self.delivery.redelivered {
-            2
-        } else {
-            1
-        }
+        self.attempts
     }
 
     fn decode_error(&self) -> Option<&TransportError> {
@@ -261,6 +293,12 @@ impl ReceivedMessage for RabbitReceived {
     }
 
     async fn ack(self) -> Result<(), TransportError> {
+        if let Some((attempts, key)) = &self.counted {
+            attempts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(key);
+        }
         let settled = self
             .delivery
             .ack(BasicAckOptions::default())
