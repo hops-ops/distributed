@@ -128,6 +128,10 @@ does not cover internal changes.
   header, a forged dedup id) is dead-lettered like on every other bus;
   `NatsJetStreamSource::recv` no longer fails with it, so it no longer ends
   the run.
+- A projector's consumer no longer dead-letters a delivery its transport
+  cannot decode: it retains the delivery and stops, so no input passes the
+  projector unrecorded. A custom `MessageRouter` can do the same by
+  overriding `MessageRouter::undecodable`.
 
 ## Storage
 

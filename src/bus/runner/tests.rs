@@ -1,8 +1,8 @@
 use super::run_source;
 use crate::bus::source::{MessageSource, ReceivedMessage};
 use crate::bus::{
-    DeadLetter, DeadLetterSink, FailurePolicy, Handlers, Message, MessageKind, RetryBackoff,
-    RunOptions, Shutdown, TransportError,
+    DeadLetter, DeadLetterSink, FailurePolicy, Handlers, Message, MessageKind, MessageRouter,
+    RetryBackoff, RunOptions, Shutdown, TransportError,
 };
 use std::collections::VecDeque;
 use std::future::Future;
@@ -597,6 +597,57 @@ fn corrupt_row_dead_letters_under_default_policy_not_acked_and_ignored() {
         result.events.as_slice(),
         [Event::DeadLetter(reason, ..), Event::Ack] if reason.contains("corrupt row")
     ));
+}
+
+/// A router whose inputs must never be skipped: it answers an undecodable
+/// delivery with a retain-and-stop error, as a projector does.
+struct NeverSkips(Arc<Handlers>);
+
+impl MessageRouter for NeverSkips {
+    fn handles(&self, kind: MessageKind, name: &str) -> bool {
+        self.0.handles(kind, name)
+    }
+    fn subscription_plan(&self) -> crate::bus::SubscriptionPlan {
+        self.0.subscription_plan()
+    }
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
+        self.0.dispatch(message).await
+    }
+    fn undecodable(&self, _message: &Message, error: TransportError) -> TransportError {
+        TransportError::permanent(format!("halted: {error}")).retain_and_stop()
+    }
+}
+
+#[test]
+fn an_undecodable_delivery_a_router_must_not_skip_is_retained_and_stops_the_run() {
+    let recorder = Recorder::new();
+    let source = FakeSource {
+        queue: [
+            event_message("ok", Some("bad")),
+            event_message("ok", Some("next")),
+        ]
+        .into_iter()
+        .collect(),
+        recorder: recorder.clone(),
+        settle_ok: true,
+        recv_error: false,
+        decode_error: true,
+        attempts: 1,
+    };
+    let options = RunOptions::until_idle().or_dead_letters(|| recorder.clone());
+    let outcome = block_on(run_source(
+        Arc::new(NeverSkips(router(&recorder))),
+        source,
+        options,
+    ));
+    let error = outcome.expect_err("the run stops on the undecodable delivery");
+    assert!(error.should_retain_and_stop(), "{error}");
+    assert!(error.to_string().contains("corrupt row"), "{error}");
+    assert_eq!(
+        recorder.events(),
+        [Event::Nack(Duration::ZERO)],
+        "neither dead-lettered nor acknowledged, and nothing after it runs"
+    );
 }
 
 #[test]

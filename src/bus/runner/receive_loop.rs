@@ -87,7 +87,8 @@ where
 
     while let Some(received) = next_delivery(source, &options.until, service, transport).await? {
         let result = if let Some(error) = received.decode_error() {
-            Err(TransportError::new(error.kind(), error.message()))
+            let error = TransportError::new(error.kind(), error.message());
+            Err(router.undecodable(received.message(), error))
         } else if !router.handles(received.message().kind, received.message().name()) {
             settle_ignored(service, transport, received).await?;
             continue;
@@ -604,6 +605,7 @@ where
         };
         if let Some(error) = received.decode_error() {
             let error = TransportError::new(error.kind(), error.message());
+            let error = self.router.undecodable(received.message(), error);
             let consumer = consumer_name(self.router.as_ref());
             let outcome = settle_result(
                 service,
