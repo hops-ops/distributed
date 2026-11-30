@@ -33,6 +33,7 @@ mod causal;
 mod defaults;
 mod handlers;
 mod helpers;
+#[cfg(feature = "runtime-tokio")]
 pub(in crate::microsvc) use helpers::transport_command_error;
 mod invoke;
 mod routes;

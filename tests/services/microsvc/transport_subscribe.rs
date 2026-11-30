@@ -94,6 +94,7 @@ async fn dispatches_from_pubsub() {
 /// A long-running host's consumer loop runs with the options it is given:
 /// an application can set its own attempt limit (or `u32::MAX` to wait for a
 /// dependency however long it is down) and its own dead-letter sink.
+#[cfg(feature = "runtime-tokio")]
 #[tokio::test]
 async fn the_consumer_loop_runs_with_the_options_it_is_given() {
     use distributed::bus::{InMemoryDeadLetters, RetryBackoff, Shutdown};
