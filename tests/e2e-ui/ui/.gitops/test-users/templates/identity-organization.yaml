@@ -1,0 +1,21 @@
+{{- /* Test-user chart ownership.
+  Optional Zitadel Organization for the identity resources
+  (identity.organization). Unset, they use the provider credential's
+  organization.
+*/ -}}
+{{- if and .Values.identity.enabled .Values.identity.organization }}
+apiVersion: org.zitadel.m.crossplane.io/v1alpha1
+kind: Organization
+metadata:
+  name: {{ .Values.identity.organization }}
+  namespace: {{ include "e2e-ui-ui.projectNamespace" . }}
+  labels:
+    {{- include "e2e-ui-ui.identityClusterLabels" . | nindent 4 }}
+    auth.hops.ops.com.ai/reference-name: {{ .Values.identity.organization }}
+spec:
+  forProvider:
+    name: {{ .Values.identity.organization | quote }}
+  providerConfigRef:
+    name: {{ .Values.identity.providerConfigRef.name | default "default" | quote }}
+    kind: {{ .Values.identity.providerConfigRef.kind | default "ProviderConfig" | quote }}
+{{- end }}

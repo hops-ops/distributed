@@ -5,7 +5,7 @@
 */ -}}
 {{- if .Values.identity.enabled }}
 {{- $project := include "e2e-ui-ui.clusterProjectName" . -}}
-{{- $ns := .Values.identity.projectNamespace | default .Values.identity.mrNamespace | default "default" -}}
+{{- $ns := include "e2e-ui-ui.projectNamespace" . -}}
 {{- $pc := .Values.identity.providerConfigRef.name | default "default" -}}
 {{- $pck := .Values.identity.providerConfigRef.kind | default "ProviderConfig" -}}
 apiVersion: project.zitadel.m.crossplane.io/v1alpha1
@@ -18,10 +18,14 @@ metadata:
     hops.ops.com.ai/demo-role: user
 spec:
   forProvider:
+    {{- if .Values.identity.organization }}
+    {{- include "e2e-ui-ui.orgIdRef" . | nindent 4 }}
+    {{- else }}
     # provider-upjet-zitadel requires the field, while the project reference
     # supplies the organization context. Keep it empty rather than copying a
     # generated Zitadel UUID into GitOps.
     orgId: ""
+    {{- end }}
     roleKey: user
     displayName: user
     projectIdRef:
@@ -40,7 +44,11 @@ metadata:
     hops.ops.com.ai/demo-role: admin
 spec:
   forProvider:
+    {{- if .Values.identity.organization }}
+    {{- include "e2e-ui-ui.orgIdRef" . | nindent 4 }}
+    {{- else }}
     orgId: ""
+    {{- end }}
     roleKey: admin
     displayName: admin
     projectIdRef:

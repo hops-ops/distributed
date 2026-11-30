@@ -10,7 +10,7 @@
 {{- $project := include "e2e-ui-ui.clusterProjectName" . -}}
 {{- $uiBase := include "e2e-ui-ui.uiBaseURL" . -}}
 {{- $ns := .Values.identity.mrNamespace | default (include "e2e-ui-ui.releaseNamespace" .) -}}
-{{- $projectNs := .Values.identity.projectNamespace | default "default" -}}
+{{- $projectNs := include "e2e-ui-ui.projectNamespace" . -}}
 {{- $conn := include "e2e-ui-ui.oidcConnectionSecretName" . -}}
 {{- $oidcName := include "e2e-ui-ui.oidcResourceName" . -}}
 apiVersion: application.zitadel.m.crossplane.io/v1alpha1
@@ -23,6 +23,9 @@ metadata:
 spec:
   forProvider:
     name: {{ $oidcName | quote }}
+    {{- if .Values.identity.organization }}
+    {{- include "e2e-ui-ui.orgIdRef" . | nindent 4 }}
+    {{- end }}
     projectIdRef:
       name: {{ $project }}
       namespace: {{ $projectNs | quote }}

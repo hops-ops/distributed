@@ -33,9 +33,9 @@ hops local gitops environment ./.gitops/local/environment.yaml \
 `--context` keeps hops from falling back to the kubeconfig's current context
 when `kind-e2e-ui` does not exist yet. `--name local` gives the Environment the runtime name CI uses: namespace
 `local` and OIDC workspace `e2e-ui-local`. Without it the name is the
-checkout directory, `e2e-ui`. The Environment is not catalogued
-(`hops local env discover|enable` serve the machine Cluster), so the Cluster
-watcher does not reconcile it; its own watcher does.
+checkout directory, `e2e-ui`. Do not enable it from the catalog:
+`hops local env enable` serves only the machine Cluster (next section), so
+the Cluster watcher does not reconcile it; its own watcher does.
 
 A fresh Cluster also needs live Secrets that no GitOps tree holds:
 `auth/zitadel-masterkey` and `default/aws-creds` before AuthStack reconciles,
@@ -60,6 +60,48 @@ than applying over the watchers with `kubectl`.
 
 Charts: `api/.gitops/local` (API + UI lifecycle) and
 `ui/.gitops/test-users`. Control plane: `.gitops/local/cluster/`.
+
+## Hops local (machine cluster)
+
+`.gitops/local/machine.yaml` runs the same application on the machine's one
+Hops Cluster (`hops local configure`: `hops`, OrbStack) and reuses what that
+Cluster already runs: its AuthStack (Zitadel at `https://auth.hops.localhost`),
+the Zitadel provider, and the shared Gateway. It installs no Cluster
+packages. Its setup script (`scripts/hops-machine-setup.sh`) builds the
+generated assets on the host and creates the Environment's `hops-local-ca`
+ConfigMap and `e2e-ui-oidc` Secret from the hops CA and AuthStack's
+login-client PAT. The Zitadel Project, roles, demo users and Grants live in the
+Environment's namespace; instance Features stay with the Cluster's owner.
+
+```bash
+cd tests/e2e-ui
+hops local env discover .
+hops local env enable e2e-ui-machine   # first enable compiles in the pod: ~10 min
+```
+
+Both documents here get the same runtime name (the checkout: `e2e-ui`, or
+`<worktree>-tests-e2e-ui` under `.worktrees/`), so enable by the template name
+`e2e-ui-machine`, or by the file's absolute path once several checkouts are
+catalogued. The namespace is the runtime name; the UI is at
+`http://ui.<namespace>.gitkb.localhost` (`ui.<namespace>.<localDomain>`),
+e.g. `http://ui.e2e-ui.gitkb.localhost`: plain http, as in CI, because the
+SvelteKit dev server takes its origin from its own socket. Sign-in goes
+through `https://auth.hops.localhost`, so the browser must trust the hops CA
+(`~/.hops/local/tls/ca.crt`). Demo logins: `e2e-alice`, `e2e-bob`, `admin`,
+password `Password1!` (the machine's Zitadel already has an `alice` and a
+`bob`; login names are instance-unique, so run one machine Environment at a
+time). The users live in the Environment's own Zitadel organization `e2e-ui`.
+
+Browser suite (wait for `lifecycle dev: ready` in
+`kubectl --context orbstack -n <namespace> logs deploy/e2e-ui-api`):
+
+```bash
+npm ci && npx playwright install chromium
+E2E_UI_ORIGIN=http://ui.<namespace>.gitkb.localhost E2E_HUMAN_ALICE=e2e-alice \
+  npm run test:browser
+```
+
+Stop it with `hops local env disable e2e-ui-machine`.
 
 ## Option B — lifecycle dev on the host
 

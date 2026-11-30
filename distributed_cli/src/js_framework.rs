@@ -299,15 +299,15 @@ fn prepare_local_package(
     let receipt_path = receipt_path(project_root, root);
     let previous = read_receipt(&receipt_path);
     let current_output = output_identity(root, &package).ok();
-    let current = previous.as_ref().is_some_and(|receipt| {
-        receipt.schema_version == RECEIPT_SCHEMA_VERSION
-            && receipt.package == DISTRIBUTED_JS_PACKAGE
-            && receipt.version == version
-            && receipt.source_identity == source_identity
-            && receipt.dependency_identity == dependency_identity
-            && receipt.tool_identity == tool_identity
-            && current_output.as_ref() == Some(&receipt.output_identity)
-    });
+    let current = receipt_is_current(
+        previous.as_ref(),
+        &version,
+        &source_identity,
+        &dependency_identity,
+        &tool_identity,
+        current_output.as_deref(),
+        dependencies_installed(root),
+    );
     if current {
         if !check {
             prepare_local_wasm_pack(root, stop)?;
@@ -324,7 +324,7 @@ fn prepare_local_package(
     let dependencies_changed = previous
         .as_ref()
         .is_none_or(|receipt| receipt.dependency_identity != dependency_identity);
-    if dependencies_changed || !root.join("node_modules").is_dir() {
+    if dependencies_changed || !dependencies_installed(root) {
         let install = if root.join("package-lock.json").is_file() {
             "ci"
         } else {
@@ -386,6 +386,38 @@ fn prepare_local_package(
         ))
     })?;
     Ok(())
+}
+
+/// npm records every install in `node_modules/.package-lock.json`. An empty
+/// `node_modules` directory (a fresh volume mounted over the checkout's) has
+/// none.
+fn dependencies_installed(root: &Path) -> bool {
+    root.join("node_modules/.package-lock.json").is_file()
+}
+
+/// The receipt lives in the project (`.distributed/`), the dependencies in the
+/// package's `node_modules`. A receipt is current only while those
+/// dependencies are still installed: a container that mounts the checkout over
+/// an empty `node_modules` volume must install them again.
+fn receipt_is_current(
+    previous: Option<&JavascriptReceipt>,
+    version: &str,
+    source_identity: &str,
+    dependency_identity: &str,
+    tool_identity: &str,
+    current_output: Option<&str>,
+    dependencies_installed: bool,
+) -> bool {
+    dependencies_installed
+        && previous.is_some_and(|receipt| {
+            receipt.schema_version == RECEIPT_SCHEMA_VERSION
+                && receipt.package == DISTRIBUTED_JS_PACKAGE
+                && receipt.version == version
+                && receipt.source_identity == source_identity
+                && receipt.dependency_identity == dependency_identity
+                && receipt.tool_identity == tool_identity
+                && current_output == Some(receipt.output_identity.as_str())
+        })
 }
 
 fn prepare_local_wasm_pack(root: &Path, stop: Option<&AtomicBool>) -> Result<(), LifecycleError> {
@@ -889,6 +921,46 @@ mod tests {
             discovered.source,
             JavascriptPackageSource::Registry
         ));
+    }
+
+    #[test]
+    fn matching_receipt_is_stale_without_installed_dependencies() {
+        let receipt = JavascriptReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            package: DISTRIBUTED_JS_PACKAGE.to_string(),
+            version: "0.1.0".to_string(),
+            source_identity: "source".to_string(),
+            dependency_identity: "deps".to_string(),
+            tool_identity: "tools".to_string(),
+            output_identity: "output".to_string(),
+        };
+        let current = |installed| {
+            receipt_is_current(
+                Some(&receipt),
+                "0.1.0",
+                "source",
+                "deps",
+                "tools",
+                Some("output"),
+                installed,
+            )
+        };
+
+        assert!(current(true));
+        assert!(!current(false));
+    }
+
+    #[test]
+    fn an_empty_node_modules_directory_is_not_an_install() {
+        let fixture = tempfile::tempdir().unwrap();
+        fs::create_dir_all(fixture.path().join("node_modules")).unwrap();
+        assert!(!dependencies_installed(fixture.path()));
+
+        write(
+            &fixture.path().join("node_modules/.package-lock.json"),
+            "{}\n",
+        );
+        assert!(dependencies_installed(fixture.path()));
     }
 
     #[test]
