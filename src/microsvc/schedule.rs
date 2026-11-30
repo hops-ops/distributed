@@ -325,14 +325,46 @@ mod worker {
                                 other => other.client_message(),
                             },
                         };
+                        // One line per failed fire, never suppressed, like
+                        // a bus consumer's failed delivery.
+                        let (owner, schedule_name, command, generation, attempt, code, error_text) = (
+                            owner.to_string(),
+                            schedule.name.as_str(),
+                            schedule.command.as_str(),
+                            schedule.generation,
+                            schedule.attempts.saturating_add(1),
+                            failed.code,
+                            failed.message.as_str(),
+                        );
                         if is_retryable(error) {
+                            let retry_in = retry_delay(schedule.attempts);
+                            tracing::warn!(
+                                %owner,
+                                schedule = schedule_name,
+                                command,
+                                generation,
+                                attempt,
+                                code,
+                                error = error_text,
+                                retry_in_ms = retry_in.as_millis() as u64,
+                                "a scheduled command failed; it will be fired again after the backoff"
+                            );
                             report.retried.push(failed);
-                            let delay = i64::try_from(retry_delay(schedule.attempts).as_millis())
-                                .unwrap_or(i64::MAX);
+                            let delay = i64::try_from(retry_in.as_millis()).unwrap_or(i64::MAX);
                             ScheduleSettlement::Retry {
                                 due_at_ms: now_ms.saturating_add(delay),
                             }
                         } else {
+                            tracing::error!(
+                                %owner,
+                                schedule = schedule_name,
+                                command,
+                                generation,
+                                attempt,
+                                code,
+                                error = error_text,
+                                "a scheduled command failed; it will not be fired again"
+                            );
                             report.failed.push(failed);
                             ScheduleSettlement::Done
                         }

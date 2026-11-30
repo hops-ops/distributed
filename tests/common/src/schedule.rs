@@ -185,6 +185,29 @@ pub fn fail_once(id: &str) {
     FLAKY_ONCE.lock().unwrap().insert(id.to_string());
 }
 
+/// Ticker ids whose `ticker.flaky` is always rejected.
+static REFUSED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Make every `ticker.flaky` for `id` a rejection (a permanent failure).
+pub fn refuse(id: &str) {
+    REFUSED.lock().unwrap().insert(id.to_string());
+}
+
+/// The one line the schedule worker logged containing `text`, with the
+/// schedule, its command and attempt, and the error.
+pub fn schedule_line(logs: &crate::logs::Logs, text: &str) -> crate::logs::LogLine {
+    let lines = logs.containing(text);
+    assert_eq!(lines.len(), 1, "one line per failed fire: {lines:?}");
+    let line = lines.into_iter().next().unwrap();
+    assert_eq!(line.field("schedule"), Some("tick"), "{line:?}");
+    assert_eq!(line.field("command"), Some(FLAKY), "{line:?}");
+    assert_eq!(line.field("attempt"), Some("1"), "{line:?}");
+    assert!(line.field("error").is_some(), "{line:?}");
+    assert!(line.field("owner").is_some(), "{line:?}");
+    line
+}
+
 /// Fails with a retryable (500) error once per id in `FLAKY_ONCE`.
 struct Flaky;
 impl<D> PortableCommand<D> for Flaky
@@ -205,6 +228,9 @@ async fn handle_flaky(
 ) -> Result<PreparedCommand<Succeeded<TickerPayload>>, HandlerError> {
     if FLAKY_ONCE.lock().unwrap().remove(&input.id) {
         return Err(HandlerError::Other("transient dependency outage".into()));
+    }
+    if REFUSED.lock().unwrap().contains(&input.id) {
+        return Err(HandlerError::Rejected("this ticker is refused".into()));
     }
     handle_tick(ctx, input).await
 }
@@ -543,8 +569,12 @@ macro_rules! schedule_conformance_tests {
                 let flaky = format!("flaky-{}", command_id());
                 fail_once(&flaky);
                 start(&host, &flaky, 1, 0, FLAKY).await;
-                let report = worker.run_once(host.as_ref()).await.unwrap();
+                let (report, logs) = $crate::logs::capture(worker.run_once(host.as_ref())).await;
+                let report = report.unwrap();
                 assert_eq!(report.retried.len(), 1, "{report:?}");
+                let line = schedule_line(&logs, "will be fired again");
+                assert_eq!(line.level, $crate::logs::Level::WARN);
+                assert_eq!(line.field("retry_in_ms"), Some("1000"), "{line:?}");
                 let retry = <$backend>::armed(&repo, &owner(&flaky)).await;
                 assert_eq!(retry[0].attempts, 1);
                 assert!(
@@ -556,6 +586,23 @@ macro_rules! schedule_conformance_tests {
                 assert_eq!(report.fired.len(), 1, "{report:?}");
                 assert_eq!(ticks(&repo, &flaky).await, 1);
                 assert!(<$backend>::armed(&repo, &owner(&flaky)).await.is_empty());
+            };
+            #[tokio::test]
+            a_failed_schedule_is_logged_and_not_fired_again(b) => async move {
+                use $crate::schedule::*;
+                let (repo, worker) = ScheduleWorker::attach(b.repository().await, fast());
+                let host = service(repo.clone());
+                let refused = format!("refused-{}", command_id());
+                refuse(&refused);
+                start(&host, &refused, 1, 0, FLAKY).await;
+                let (report, logs) = $crate::logs::capture(worker.run_once(host.as_ref())).await;
+                let report = report.unwrap();
+                assert_eq!(report.failed.len(), 1, "{report:?}");
+                let line = schedule_line(&logs, "will not be fired again");
+                assert_eq!(line.level, $crate::logs::Level::ERROR);
+                assert!(line.field("error").unwrap().contains("refused"), "{line:?}");
+                assert!(<$backend>::armed(&repo, &owner(&refused)).await.is_empty());
+                assert!(worker.run_once(host.as_ref()).await.unwrap().is_empty());
             };
         }
         $crate::conformance_cases! { @if $settle $crate::schedule::ScheduleBackend, $backend, open;
