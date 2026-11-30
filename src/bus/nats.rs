@@ -86,9 +86,8 @@ pub(super) fn archived_identity_matches(
     .is_ok_and(|message| message.kind == MessageKind::Event && message.id() == Some(event.id()))
 }
 
-/// Decode a JetStream delivery. Any decode failure is an error, not a message
-/// to settle: the delivery stays unacknowledged for repair, and no cursor
-/// moves past it.
+/// Decode a JetStream delivery's envelope: the name, the reserved headers
+/// and, for an external occurrence, its kind and content-bound dedup id.
 fn decode_headers(
     name: String,
     payload: Vec<u8>,
@@ -327,12 +326,13 @@ impl MessageSource for NatsJetStreamSource {
             .map_err(|err| retryable("nats fetch", err))?;
 
         match batch.next().await {
-            // A delivery that cannot be decoded fails the receive: it is not
-            // acknowledged, so it is retained for repair and no later cursor
-            // is sealed past it.
-            Some(Ok(message)) => {
-                NatsReceived::from_jetstream(message, self.strip_prefix.as_deref()).map(Some)
-            }
+            // A delivery whose envelope cannot be decoded is handed over with
+            // its decode error, which the runner dead-letters like on every
+            // other bus.
+            Some(Ok(message)) => Ok(Some(NatsReceived::from_jetstream(
+                message,
+                self.strip_prefix.as_deref(),
+            ))),
             Some(Err(err)) => Err(retryable("nats batch message", err)),
             None => Ok(None),
         }
@@ -343,23 +343,41 @@ impl MessageSource for NatsJetStreamSource {
 pub struct NatsReceived {
     raw: jetstream::Message,
     message: Message,
+    decode_error: Option<TransportError>,
     ordered: Option<OrderedDelivery>,
 }
 
 impl NatsReceived {
-    fn from_jetstream(
-        raw: jetstream::Message,
-        strip_prefix: Option<&str>,
-    ) -> Result<Self, TransportError> {
+    /// A delivery whose envelope does not decode keeps its raw name,
+    /// payload and headers (as metadata), with the decode error.
+    fn from_jetstream(raw: jetstream::Message, strip_prefix: Option<&str>) -> Self {
         let name = strip_address_prefix(raw.subject.to_string(), strip_prefix);
         let payload = raw.payload.to_vec();
-        let message = decode_headers(name, payload, raw.headers.as_ref())?;
+        let (message, decode_error) =
+            match decode_headers(name.clone(), payload.clone(), raw.headers.as_ref()) {
+                Ok(message) => (message, None),
+                Err(error) => {
+                    let mut message = Message::new(name, MessageKind::Event, payload);
+                    message.metadata = raw
+                        .headers
+                        .iter()
+                        .flat_map(|headers| headers.iter())
+                        .flat_map(|(key, values)| {
+                            values
+                                .iter()
+                                .map(move |value| (key.to_string(), value.to_string()))
+                        })
+                        .collect();
+                    (message, Some(error))
+                }
+            };
         let ordered = jetstream_ordered(&raw);
-        Ok(Self {
+        Self {
             raw,
             message,
+            decode_error,
             ordered,
-        })
+        }
     }
 
     /// Delivery attempt count reported by JetStream (1 for the first delivery).
@@ -400,6 +418,10 @@ impl ReceivedMessage for NatsReceived {
 
     fn attempts(&self) -> u32 {
         u32::try_from(self.delivered()).unwrap_or(u32::MAX)
+    }
+
+    fn decode_error(&self) -> Option<&TransportError> {
+        self.decode_error.as_ref()
     }
 
     fn ordered_delivery(&self) -> Option<&OrderedDelivery> {

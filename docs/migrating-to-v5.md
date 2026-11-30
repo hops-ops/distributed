@@ -120,6 +120,10 @@ does not cover internal changes.
   4xx the command ledger records) is acknowledged, not dead-lettered;
   `Service::dispatch_message` returns `Ok(null)` for it. Read rejections
   from the command ledger.
+- NATS: a delivery whose envelope cannot be decoded (a repeated reserved
+  header, a forged dedup id) is dead-lettered like on every other bus;
+  `NatsJetStreamSource::recv` no longer fails with it, so it no longer ends
+  the run.
 
 ## Storage
 
