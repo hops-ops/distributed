@@ -98,6 +98,7 @@ where
         settle_result(
             service,
             consumer.as_deref(),
+            router.consumer_scope(),
             transport,
             options,
             received,
@@ -179,6 +180,7 @@ async fn next_delivery<S: MessageSource>(
         record_transport_failure(
             service,
             transport,
+            None,
             error.kind(),
             crate::telemetry::failure_action::RECV_ERROR,
         );
@@ -225,6 +227,7 @@ async fn settle_ignored<M: ReceivedMessage>(
     settle_and_record(
         service,
         transport,
+        None,
         kind,
         crate::telemetry::transport_outcome::ACK,
         crate::telemetry::transport_outcome::IGNORED,
@@ -235,10 +238,15 @@ async fn settle_ignored<M: ReceivedMessage>(
 
 /// Settle one delivery according to how handling it went.
 ///
+/// Every failed delivery is logged once, here, whatever happens to it next:
+/// a retry at `warn`, anything that gives up on it or ends the run at
+/// `error`. See [`log_failed_delivery`].
+///
 /// Returns `Err` when the run must end.
 async fn settle_result<M: ReceivedMessage>(
     service: Option<&str>,
     consumer: Option<&str>,
+    subscriber: Option<&str>,
     transport: &str,
     options: &RunOptions,
     received: M,
@@ -247,31 +255,46 @@ async fn settle_result<M: ReceivedMessage>(
     use crate::telemetry::transport_outcome::{ACK, DEAD_LETTER, LOG_AND_ACK, NACK};
 
     let kind = received.message().kind;
+    let label = metric_message(&received);
+    let label = label.as_deref();
     let error = match result {
         Ok(()) => {
-            return settle_and_record(service, transport, kind, ACK, ACK, || received.ack()).await
+            return settle_and_record(service, transport, label, kind, ACK, ACK, || received.ack())
+                .await
         }
         Err(error) => error,
     };
-    let hand_back = |received: M| {
-        settle_and_record(service, transport, kind, NACK, NACK, || {
-            received.nack(Duration::ZERO)
-        })
+    let failed = FailedDelivery {
+        consumer,
+        subscriber,
+        received: &received,
+        error: &error,
     };
     if error.should_retain_and_stop() {
-        record_transport_failure(service, transport, error.kind(), NACK);
-        hand_back(received).await?;
+        failed.log(FailureAction::Stop, None);
+        record_transport_failure(service, transport, label, error.kind(), NACK);
+        settle_and_record(service, transport, label, kind, NACK, NACK, || {
+            received.nack(Duration::ZERO)
+        })
+        .await?;
         return Err(error);
     }
     let attempts = received.attempts();
     let action = options
         .failure_policy
         .resolve(&error, attempts, options.max_attempts);
-    record_transport_failure(service, transport, error.kind(), action);
+    let delay = (action == FailureAction::Nack).then(|| options.backoff.delay(attempts));
+    failed.log(action, delay);
+    record_transport_failure(service, transport, label, error.kind(), action);
+    let hand_back = |received: M| {
+        settle_and_record(service, transport, label, kind, NACK, NACK, || {
+            received.nack(Duration::ZERO)
+        })
+    };
     match action {
         FailureAction::Nack => {
-            let delay = options.backoff.delay(attempts);
-            settle_and_record(service, transport, kind, NACK, NACK, || {
+            let delay = delay.unwrap_or_default();
+            settle_and_record(service, transport, label, kind, NACK, NACK, || {
                 received.nack(delay)
             })
             .await
@@ -293,24 +316,93 @@ async fn settle_result<M: ReceivedMessage>(
                 hand_back(received).await?;
                 return Err(sink_error);
             }
-            settle_and_record(service, transport, kind, ACK, DEAD_LETTER, || {
+            settle_and_record(service, transport, label, kind, ACK, DEAD_LETTER, || {
                 received.ack()
             })
             .await
         }
         FailureAction::LogAndAck => {
-            tracing::warn!(
-                message = received.message().name(),
-                consumer = service.unwrap_or_default(),
-                %error,
-                "dropping a message after a permanent failure"
-            );
-            settle_and_record(service, transport, kind, ACK, LOG_AND_ACK, || {
+            settle_and_record(service, transport, label, kind, ACK, LOG_AND_ACK, || {
                 received.ack()
             })
             .await
         }
         FailureAction::Stop => Err(error),
+    }
+}
+
+/// A delivery that failed, and whose it was.
+struct FailedDelivery<'a, M> {
+    /// The durable consumer: its group with its scope.
+    consumer: Option<&'a str>,
+    /// The projector the consumer runs, if it runs one; `None` for a
+    /// service's handler consumer.
+    subscriber: Option<&'a str>,
+    received: &'a M,
+    error: &'a TransportError,
+}
+
+impl<M: ReceivedMessage> FailedDelivery<'_, M> {
+    /// One log line for this failure and what the runner does about it:
+    /// `warn` for a retry (with the backoff chosen), `error` for a dead
+    /// letter, a dropped message or a stopped run.
+    ///
+    /// Nothing is rate-limited or suppressed: a retried delivery logs once
+    /// per attempt, as often as the backoff allows.
+    fn log(&self, action: FailureAction, backoff: Option<Duration>) {
+        let message = self.received.message();
+        let (consumer, subscriber, error) = (
+            self.consumer.unwrap_or_default(),
+            self.subscriber,
+            self.error,
+        );
+        let (message_name, message_id) = (message.name(), message.id().unwrap_or_default());
+        let (attempt, error_kind) = (self.received.attempts(), error.kind().as_str());
+        macro_rules! log {
+            ($level:ident, $($rest:tt)+) => {
+                tracing::$level!(
+                    consumer,
+                    subscriber,
+                    message_name,
+                    message_id,
+                    attempt,
+                    error_kind,
+                    %error,
+                    $($rest)+
+                )
+            };
+        }
+        match action {
+            FailureAction::Nack => log!(
+                warn,
+                backoff_ms = backoff.unwrap_or_default().as_millis() as u64,
+                "a delivery failed; it will be redelivered after the backoff"
+            ),
+            FailureAction::DeadLetter => log!(
+                error,
+                "a delivery failed; giving up on it and dead-lettering it"
+            ),
+            FailureAction::LogAndAck => log!(
+                error,
+                "a delivery failed; dropping it under FailurePolicy::LogAndAck"
+            ),
+            FailureAction::Stop => log!(
+                error,
+                "a delivery failed; the consumer stops and leaves it unsettled"
+            ),
+        }
+    }
+}
+
+/// The `message` label of a transport metric: the name of a message this
+/// consumer handles (a bounded set), or `None` (`unknown`) when the
+/// transport could not decode the delivery and its name is not to be
+/// trusted.
+fn metric_message<M: ReceivedMessage>(received: &M) -> Option<String> {
+    if received.decode_error().is_some() {
+        None
+    } else {
+        Some(received.message().name().to_owned())
     }
 }
 
@@ -502,6 +594,7 @@ where
             let outcome = settle_result(
                 service,
                 consumer.as_deref(),
+                self.router.consumer_scope(),
                 self.transport,
                 &self.options,
                 received,
@@ -590,6 +683,7 @@ where
         let outcome = settle_result(
             service.as_deref(),
             consumer.as_deref(),
+            self.router.consumer_scope(),
             self.transport,
             &self.options,
             entry.received,
@@ -636,6 +730,7 @@ async fn dispatch_lane<R: MessageRouter>(
 async fn settle_and_record<F, Fut>(
     service: Option<&str>,
     transport: &str,
+    message: Option<&str>,
     kind: MessageKind,
     settle_action: &'static str,
     outcome: &'static str,
@@ -654,6 +749,7 @@ where
             record_transport_failure(
                 service,
                 transport,
+                message,
                 error.kind(),
                 crate::telemetry::settle_failure_action(settle_action),
             );
@@ -708,6 +804,7 @@ fn record_transport_message(
 fn record_transport_failure<A>(
     service: Option<&str>,
     transport: &str,
+    message: Option<&str>,
     kind: TransportErrorKind,
     action: A,
 ) where
@@ -717,12 +814,13 @@ fn record_transport_failure<A>(
     crate::metrics::record_transport_failure(
         service,
         transport,
+        message.unwrap_or(crate::telemetry::metric_values::UNKNOWN_MESSAGE),
         crate::telemetry::transport_failure_class(kind),
         action.into_failure_action_label(),
     );
     #[cfg(not(feature = "metrics"))]
     {
-        let _ = (service, transport, kind);
+        let _ = (service, transport, message, kind);
         let _ = action.into_failure_action_label();
     }
 }

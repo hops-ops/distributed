@@ -20,8 +20,9 @@ difference (`BusCapabilities`) and the suite checks the declared behaviour.
 | **Permanent failures are dead-lettered** | The runner stores `{message, reason, consumer, attempts}` as a `distributed.dead_letter` event on the same bus, then acknowledges the delivery. Later messages are not held up. A payload the handler cannot decode is a permanent failure like any other. |
 | **A consumer runs until shutdown** | A quiet transport does not end a run. `Shutdown::trigger` ends it with `Ok(())` after the delivery in hand is settled. `RunOptions::until_idle()` is the drain for tests: it ends when the transport has nothing to deliver (a Kafka consumer: its group joined and every assigned partition read to its end). |
 
-Retry, the attempt limit, dead-lettering and shutdown are done by the runner
-above the transport, which is why they are the same everywhere. A transport
+Retry, the attempt limit, dead-lettering, shutdown and the log line for each
+failed delivery are done by the runner above the transport, which is why they
+are the same everywhere. A transport
 only receives, acknowledges, and hands a delivery back with a delay.
 
 ## Where transports differ

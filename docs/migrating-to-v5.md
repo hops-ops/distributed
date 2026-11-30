@@ -99,6 +99,10 @@ does not cover internal changes.
   an older consumer position over, so reset the environment when moving to
   v5; a stream that holds messages written before the header rename must be
   recreated.
+- `distributed_transport_failures_total` has a `message` label (the failed
+  message's name, `unknown` when there is none), and
+  `metrics::record_transport_failure` takes the message name. A dashboard
+  that sums the series by its old labels keeps working.
 
 ## Storage
 

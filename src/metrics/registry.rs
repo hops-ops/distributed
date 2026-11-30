@@ -499,6 +499,7 @@ impl TransportMessageKey {
 pub(super) struct TransportFailureKey {
     pub(super) service: String,
     pub(super) transport: String,
+    pub(super) message: String,
     pub(super) failure_class: String,
     pub(super) action: String,
 }
@@ -508,6 +509,7 @@ impl TransportFailureKey {
         vec![
             (metric_labels::SERVICE.to_string(), self.service.clone()),
             (metric_labels::TRANSPORT.to_string(), self.transport.clone()),
+            (metric_labels::MESSAGE.to_string(), self.message.clone()),
             (
                 metric_labels::FAILURE_CLASS.to_string(),
                 self.failure_class.clone(),

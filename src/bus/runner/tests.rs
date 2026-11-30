@@ -360,7 +360,7 @@ fn metrics_record_success_and_failure_settlement_outcomes() {
         );
     assert!(
             text.contains(
-                "distributed_transport_failures_total{service=\"metrics-runner-settlement\",transport=\"unknown\",failure_class=\"retryable\",action=\"nack\"} 1"
+                "distributed_transport_failures_total{service=\"metrics-runner-settlement\",transport=\"unknown\",message=\"retryable\",failure_class=\"retryable\",action=\"nack\"} 1"
             ),
             "metrics should include the retryable failure action:\n{text}"
         );
@@ -396,7 +396,7 @@ fn metrics_record_settle_failures_before_propagating() {
     let text = crate::metrics::prometheus_text();
     assert!(
             text.contains(
-                "distributed_transport_failures_total{service=\"metrics-runner-settle-failure\",transport=\"unknown\",failure_class=\"retryable\",action=\"settle_ack\"} 1"
+                "distributed_transport_failures_total{service=\"metrics-runner-settle-failure\",transport=\"unknown\",message=\"ok\",failure_class=\"retryable\",action=\"settle_ack\"} 1"
             ),
             "metrics should include the settle failure:\n{text}"
         );
@@ -755,6 +755,102 @@ fn a_dead_letter_names_the_scoped_consumer() {
         event,
         Event::DeadLetter(_, consumer, _) if consumer == "billing-ledger"
     )));
+}
+
+/// Every failed delivery logs one line with what the runner does about it:
+/// a retry at `warn` with its backoff, anything that gives up on the
+/// delivery or ends the run at `error`.
+#[test]
+fn every_failed_delivery_logs_one_line_naming_what_happens_next() {
+    use common::logs::Logs;
+    use tracing::Level;
+
+    struct Case {
+        name: &'static str,
+        attempts: u32,
+        options: RunOptions,
+        level: Level,
+        says: &'static str,
+        error_kind: &'static str,
+        backoff_ms: Option<&'static str>,
+    }
+    let backoff = RetryBackoff::new(Duration::from_millis(10), Duration::from_millis(35));
+    let cases = [
+        Case {
+            name: "retryable",
+            attempts: 2,
+            options: RunOptions::until_idle().with_backoff(backoff),
+            level: Level::WARN,
+            says: "will be redelivered",
+            error_kind: "retryable",
+            backoff_ms: Some("20"),
+        },
+        Case {
+            name: "retryable",
+            attempts: 3,
+            options: RunOptions::until_idle().with_max_attempts(3),
+            level: Level::ERROR,
+            says: "dead-lettering",
+            error_kind: "retryable",
+            backoff_ms: None,
+        },
+        Case {
+            name: "permanent",
+            attempts: 1,
+            options: RunOptions::until_idle().with_failure_policy(FailurePolicy::LogAndAck),
+            level: Level::ERROR,
+            says: "dropping it",
+            error_kind: "permanent",
+            backoff_ms: None,
+        },
+        Case {
+            name: "permanent",
+            attempts: 1,
+            options: RunOptions::until_idle().with_failure_policy(FailurePolicy::Stop),
+            level: Level::ERROR,
+            says: "consumer stops",
+            error_kind: "permanent",
+            backoff_ms: None,
+        },
+        Case {
+            name: "terminal",
+            attempts: 1,
+            options: RunOptions::until_idle(),
+            level: Level::ERROR,
+            says: "consumer stops",
+            error_kind: "permanent",
+            backoff_ms: None,
+        },
+    ];
+    for case in cases {
+        let recorder = Recorder::new();
+        let scoped = Arc::new(Scoped(Arc::new(
+            router(&recorder).as_ref().clone().named("billing"),
+        )));
+        let logs = Logs::new();
+        let options = case.options.with_dead_letters(recorder.clone());
+        let _ = tracing::dispatcher::with_default(&logs.dispatch(), || {
+            block_on(run_source(
+                scoped,
+                source(&recorder, &[case.name], case.attempts),
+                options,
+            ))
+        });
+        let failed = logs.containing("a delivery failed");
+        assert_eq!(failed.len(), 1, "{}: {failed:?}", case.says);
+        let line = &failed[0];
+        assert!(line.message().contains(case.says), "{line:?}");
+        assert_eq!(line.level, case.level, "{line:?}");
+        assert_eq!(line.field("consumer"), Some("billing-ledger"));
+        assert_eq!(line.field("subscriber"), Some("ledger"));
+        assert_eq!(line.field("message_name"), Some(case.name));
+        assert_eq!(line.field("message_id"), Some("m1"));
+        let attempt = case.attempts.to_string();
+        assert_eq!(line.field("attempt"), Some(attempt.as_str()));
+        assert_eq!(line.field("error_kind"), Some(case.error_kind));
+        assert!(line.field("error").is_some_and(|e| !e.is_empty()));
+        assert_eq!(line.field("backoff_ms"), case.backoff_ms, "{line:?}");
+    }
 }
 
 #[test]
