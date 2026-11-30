@@ -304,16 +304,19 @@ macro_rules! scenarios {
         }
 
         #[tokio::test]
-        async fn a_rejection_is_permanent_and_replays_without_running_again() {
+        /// The ledger records the rejection and is its record: the delivery
+        /// is acknowledged, not dead-lettered, and a redelivery replays the
+        /// stored rejection without running the handler.
+        async fn a_rejection_is_recorded_acknowledged_and_replays_without_running_again() {
             let db = $fresh.await;
             let repo: $repo_ty = db.repo().await;
             let service = service(repo.clone());
             let id = concat!($backend, "-rejected");
             let message = command(BUMP, "msg-1", id, "reject");
             for _delivery in 0..2 {
-                let error = deliver(&service, &message).await.unwrap_err();
-                assert!(error.is_permanent(), "{error}");
-                assert!(error.message().contains("not today"), "{error}");
+                deliver(&service, &message)
+                    .await
+                    .expect("a recorded rejection is acknowledged");
             }
             assert_eq!(runs(id), 1, "the stored rejection answers the redelivery");
 
@@ -367,7 +370,9 @@ macro_rules! scenarios {
             let dead = InMemoryDeadLetters::new();
 
             // At-least-once: the same command is queued twice. One command
-            // fails once and is redelivered. Two are not for a bus to run.
+            // fails once and is redelivered. One is not for a bus to run, and
+            // one is rejected: the ledger records that, so it is no dead
+            // letter.
             for message in [
                 command(BUMP, "msg-1", concat!($backend, "-loop"), "ok"),
                 command(BUMP, "msg-1", concat!($backend, "-loop"), "ok"),
@@ -397,7 +402,8 @@ macro_rules! scenarios {
                 .map(|dead| dead.message.id().unwrap().to_string())
                 .collect();
             dead_ids.sort();
-            assert_eq!(dead_ids, ["msg-3", "msg-4"]);
+            assert_eq!(dead_ids, ["msg-3"]);
+            assert_eq!(runs(concat!($backend, "-loop-rejected")), 1);
         }
 
         /// The Knative ingress: a CloudEvent marked as a command.
