@@ -1010,57 +1010,109 @@ enum Primary {
     FailsRetryably,
 }
 
+/// Where [`two_projector_service`] registers its routes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    /// The default delivery lane.
+    Routes,
+    /// A named delivery lane, next to an event handler of the same fact in
+    /// another lane, so the service's own consumer has two lanes.
+    Lanes,
+}
+
 /// Two projectors of one fact in a named service.
 fn two_projector_service(
     repository: &InMemoryRepository,
     primary: Primary,
     applied: &Arc<Mutex<Vec<(&'static str, String)>>>,
+    placement: Placement,
 ) -> Service {
     let primary_applied = Arc::clone(applied);
     let secondary_applied = Arc::clone(applied);
-    Service::new().named("task15-isolation").routes(
-        Routes::new()
-            .with_read_model_store(repository.clone())
-            .causal_projector::<TodoChanged>(primary_projector())
-            .model::<PrimaryView>()
-            .handle(move |context: CausalProjectorContext, fact: TodoChanged| {
-                let applied = Arc::clone(&primary_applied);
-                async move {
-                    applied.lock().unwrap().push(("primary", fact.id.clone()));
-                    match primary {
-                        Primary::Projects => {}
-                        Primary::Rejects => {
-                            return Err(HandlerError::rejected("the primary view cannot hold this"))
-                        }
-                        Primary::FailsRetryably => {
-                            return Err(HandlerError::Other("the primary store is down".into()))
-                        }
+    let projectors = Routes::new()
+        .with_read_model_store(repository.clone())
+        .causal_projector::<TodoChanged>(primary_projector())
+        .model::<PrimaryView>()
+        .handle(move |context: CausalProjectorContext, fact: TodoChanged| {
+            let applied = Arc::clone(&primary_applied);
+            async move {
+                applied.lock().unwrap().push(("primary", fact.id.clone()));
+                match primary {
+                    Primary::Projects => {}
+                    Primary::Rejects => {
+                        return Err(HandlerError::rejected("the primary view cannot hold this"))
                     }
-                    context
-                        .project(&PrimaryView {
-                            id: fact.id,
-                            title: fact.title,
-                        })
-                        .await?;
-                    Ok(())
+                    Primary::FailsRetryably => {
+                        return Err(HandlerError::Other("the primary store is down".into()))
+                    }
                 }
-            })
-            .causal_projector::<TodoChanged>(secondary_projector())
-            .model::<SecondaryView>()
-            .handle(move |context: CausalProjectorContext, fact: TodoChanged| {
-                let applied = Arc::clone(&secondary_applied);
-                async move {
-                    applied.lock().unwrap().push(("secondary", fact.id.clone()));
-                    context
-                        .project(&SecondaryView {
-                            id: fact.id,
-                            title: fact.title,
-                        })
-                        .await?;
-                    Ok(())
-                }
-            }),
-    )
+                context
+                    .project(&PrimaryView {
+                        id: fact.id,
+                        title: fact.title,
+                    })
+                    .await?;
+                Ok(())
+            }
+        })
+        .causal_projector::<TodoChanged>(secondary_projector())
+        .model::<SecondaryView>()
+        .handle(move |context: CausalProjectorContext, fact: TodoChanged| {
+            let applied = Arc::clone(&secondary_applied);
+            async move {
+                applied.lock().unwrap().push(("secondary", fact.id.clone()));
+                context
+                    .project(&SecondaryView {
+                        id: fact.id,
+                        title: fact.title,
+                    })
+                    .await?;
+                Ok(())
+            }
+        });
+    let service = Service::new().named("task15-isolation");
+    match placement {
+        Placement::Routes => service.routes(projectors),
+        Placement::Lanes => service.lane("projections", projectors).lane(
+            "effects",
+            Routes::new().with_dependencies(()).event(FACT_NAME).handle(
+                |_ctx: &crate::microsvc::Context<()>| async { Ok(serde_json::Value::Null) },
+            ),
+        ),
+    }
+}
+
+/// A delivery its transport could not decode is never passed by a
+/// projector: the projector cannot tell which input it skips, so its
+/// consumer retains the delivery and stops. Only a delivery whose name is
+/// known and is not one of the projector's events goes the ordinary way.
+#[test]
+fn a_projector_never_passes_a_delivery_it_cannot_decode() {
+    use crate::bus::{MessageRouter as _, TransportError};
+
+    let repository = InMemoryRepository::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let service = Arc::new(two_projector_service(
+        &repository,
+        Primary::Projects,
+        &applied,
+        Placement::Routes,
+    ));
+    let error = || TransportError::permanent("envelope header is not UTF-8");
+    for consumer in service.projector_consumers() {
+        for name in [FACT_NAME, ""] {
+            let undecodable = Message::new(name, MessageKind::Event, Vec::new());
+            let halted = consumer.undecodable(&undecodable, error());
+            assert!(halted.should_retain_and_stop(), "{name:?}: {halted}");
+            assert!(
+                halted.to_string().contains(consumer.projection()),
+                "{halted}"
+            );
+        }
+        let other = Message::new("task15.unrelated", MessageKind::Event, Vec::new());
+        let passed = consumer.undecodable(&other, error());
+        assert!(!passed.should_retain_and_stop(), "{passed}");
+    }
 }
 
 /// The 2026-11-25 halt: a rollout leaves one projection unable to accept its
@@ -1069,8 +1121,12 @@ fn two_projector_service(
 /// repaired.
 #[tokio::test]
 async fn a_projector_that_rejects_its_input_stops_alone_and_resumes_after_repair() {
-    failing_projector_stops_alone_and_resumes_after_repair(InMemoryBus::new(), Primary::Rejects)
-        .await;
+    failing_projector_stops_alone_and_resumes_after_repair(
+        InMemoryBus::new(),
+        Primary::Rejects,
+        Placement::Routes,
+    )
+    .await;
 }
 
 /// A retryable failure that exhausts its attempts is given up on the same
@@ -1081,6 +1137,20 @@ async fn a_projector_that_exhausts_its_retries_stops_alone_and_resumes_after_rep
     failing_projector_stops_alone_and_resumes_after_repair(
         InMemoryBus::new(),
         Primary::FailsRetryably,
+        Placement::Routes,
+    )
+    .await;
+}
+
+/// A projector registered in a named delivery lane is still a consumer of
+/// its own with one lane, so it never runs on the laned runner: it gives up
+/// on its input the same way, recorded and stopped, never dead-lettered.
+#[tokio::test]
+async fn a_projector_in_a_delivery_lane_exhausts_its_retries_the_same_way() {
+    failing_projector_stops_alone_and_resumes_after_repair(
+        InMemoryBus::new(),
+        Primary::FailsRetryably,
+        Placement::Lanes,
     )
     .await;
 }
@@ -1113,7 +1183,12 @@ async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group()
     let bus = crate::bus::SqliteBus::new(pool.clone()).group("isolation");
     bus.ensure_tables().await.unwrap();
 
-    failing_projector_stops_alone_and_resumes_after_repair(bus, Primary::Rejects).await;
+    failing_projector_stops_alone_and_resumes_after_repair(
+        bus,
+        Primary::Rejects,
+        Placement::Routes,
+    )
+    .await;
 
     let mut consumers: Vec<String> = sqlx::query("SELECT consumer FROM bus_offset")
         .fetch_all(&pool)
@@ -1133,11 +1208,36 @@ async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group()
 /// Deliveries a retryable failure gets before it is given up on.
 const PROJECTOR_ATTEMPTS: u32 = 3;
 
-async fn failing_projector_stops_alone_and_resumes_after_repair<B>(bus: B, failing: Primary)
-where
+async fn failing_projector_stops_alone_and_resumes_after_repair<B>(
+    bus: B,
+    failing: Primary,
+    placement: Placement,
+) where
     B: Bus + crate::bus::BusConsumer + Clone + 'static,
 {
     let repository = InMemoryRepository::new();
+    let two_projector_service =
+        |repository: &InMemoryRepository,
+         primary: Primary,
+         applied: &Arc<Mutex<Vec<(&'static str, String)>>>| {
+            two_projector_service(repository, primary, applied, placement)
+        };
+    {
+        use crate::bus::MessageRouter as _;
+        let service = Arc::new(two_projector_service(
+            &repository,
+            failing,
+            &Arc::new(Mutex::new(Vec::new())),
+        ));
+        let lanes = match placement {
+            Placement::Routes => 1,
+            Placement::Lanes => 3,
+        };
+        assert_eq!(service.delivery_lanes(), lanes);
+        for consumer in service.projector_consumers() {
+            assert_eq!(consumer.delivery_lanes(), 1, "{}", consumer.projection());
+        }
+    }
     let applied = Arc::new(Mutex::new(Vec::new()));
     let take = |applied: &Arc<Mutex<Vec<(&'static str, String)>>>| {
         std::mem::take(&mut *applied.lock().unwrap())
@@ -1264,7 +1364,7 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
     bus.publish_message(fact_message("a", "before the rollout"))
         .await
         .unwrap();
-    two_projector_service(&repository, Primary::Projects, &applied)
+    two_projector_service(&repository, Primary::Projects, &applied, Placement::Routes)
         .with_bus(bus.clone())
         .run(RunOptions::until_idle())
         .await
@@ -1272,12 +1372,12 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
 
     let shutdown = crate::bus::Shutdown::new();
     let running = tokio::spawn(
-        two_projector_service(&repository, Primary::Rejects, &applied)
+        two_projector_service(&repository, Primary::Rejects, &applied, Placement::Routes)
             .with_bus(bus.clone())
             .run(RunOptions::until_shutdown(shutdown.clone())),
     );
     // The host's own service over the same stores, as its API process has.
-    let host = two_projector_service(&repository, Primary::Rejects, &applied);
+    let host = two_projector_service(&repository, Primary::Rejects, &applied, Placement::Routes);
     assert!(host.stopped_projections().await.unwrap().is_empty());
 
     bus.publish_message(fact_message("b", "after the rollout"))
