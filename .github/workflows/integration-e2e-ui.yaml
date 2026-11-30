@@ -45,6 +45,12 @@ jobs:
           shared-key: e2e-ui
           save-if: false
 
+      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
+      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
+      # download from GitHub release assets.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.0 --locked
+
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -84,6 +90,12 @@ jobs:
             tests/e2e-ui -> target
           shared-key: e2e-ui
           save-if: ${{ github.event_name != 'pull_request' }}
+
+      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
+      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
+      # download from GitHub release assets.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.0 --locked
 
       - uses: actions/setup-node@v7
         with:
@@ -238,6 +250,12 @@ jobs:
             tests/e2e-ui -> target
           shared-key: e2e-ui
           save-if: false
+
+      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
+      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
+      # download from GitHub release assets.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.0 --locked
 
       - uses: actions/setup-node@v7
         with:

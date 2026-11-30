@@ -108,9 +108,9 @@ function inspectPackageContract(packageJson) {
 		'the browser package must have no runtime dependencies'
 	);
 	assert.equal(
-		packageJson.peerDependenciesMeta?.['wasm-pack']?.optional,
-		true,
-		'wasm-pack must remain an optional peer'
+		Object.hasOwn(packageJson.peerDependencies ?? {}, 'wasm-pack'),
+		false,
+		'wasm-pack is a PATH tool the CLI runs, not a package peer'
 	);
 	assert.equal(
 		packageJson.peerDependenciesMeta?.svelte?.optional,

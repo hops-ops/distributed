@@ -203,9 +203,6 @@ pub struct DescribeArgs {
     /// Path to the local Distributed crate.
     #[arg(long)]
     pub distributed_path: Option<PathBuf>,
-    /// Exact wasm-pack JavaScript launcher installed beside the resolved framework package.
-    #[arg(long, hide = true)]
-    pub wasm_pack_launcher: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -690,15 +687,9 @@ fn prepare_project_wasm_pures(
     )?;
     let manifest: serde_json::Value = serde_json::from_str(&json)?;
     validate_manifest_json(&manifest)?;
-    let wasm_pack_launcher = project
-        .javascript
-        .as_ref()
-        .zip(project.ui.as_ref())
-        .map(|(javascript, ui)| javascript.wasm_pack_launcher(&ui.root));
     build_declared_wasm_pures(
         &manifest,
         &project.cargo_root.join("Cargo.toml"),
-        wasm_pack_launcher.as_deref(),
         Some(stop),
     )?;
     Ok(())
@@ -1133,12 +1124,7 @@ fn run_describe(args: &DescribeArgs) -> Result<(), Box<dyn Error>> {
             {
                 let cargo_manifest =
                     resolve_target_manifest_path(&args.path, args.manifest_path.as_deref())?;
-                build_declared_wasm_pures(
-                    &envelope,
-                    &cargo_manifest,
-                    args.wasm_pack_launcher.as_deref(),
-                    None,
-                )?;
+                build_declared_wasm_pures(&envelope, &cargo_manifest, None)?;
             }
             println!("{}", serde_json::to_string_pretty(&envelope)?);
             Ok(())

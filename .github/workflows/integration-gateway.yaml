@@ -224,9 +224,11 @@ jobs:
           # Same workspaces as the e2e-ui jobs, whose browser job writes the cache.
           shared-key: e2e-ui
           save-if: false
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack
+      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
+      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
+      # download from GitHub release assets.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.0 --locked
       - name: Install isolated browser fixture
         run: |
           npm ci --prefix tests/gateway-auth
