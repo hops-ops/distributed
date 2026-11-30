@@ -1275,7 +1275,9 @@ impl Service {
     /// transport principal.
     ///
     /// The ledger command ID derives from the message ID, so a redelivery
-    /// replays the committed receipt and the handler does not run again.
+    /// replays the committed receipt and the handler does not run again. A
+    /// rejection the ledger recorded succeeds with `null`: the ledger is its
+    /// record, so a consumer acknowledges it instead of dead-lettering it.
     async fn dispatch_transport_command(
         &self,
         message: &Message,
@@ -1306,7 +1308,7 @@ impl Service {
             ))
         })?;
         let input = message_to_json_input(message)?;
-        CommandHost::invoke(
+        let result = CommandHost::invoke(
             self,
             &message.name,
             &transport_command_id(service_id, &message.name, message_id),
@@ -1315,9 +1317,30 @@ impl Service {
             VerifiedPrincipal::trusted_transport(TRANSPORT_USER_ID),
             None,
         )
-        .await
-        .map(|result| result.payload)
-        .map_err(transport_command_error)
+        .await;
+        match result {
+            Ok(result) => Ok(result.payload),
+            // The handler refused the command and the ledger recorded the
+            // refusal; every redelivery replays it. The ledger is the record,
+            // so the delivery is done, not a dead letter. (An unauthorized
+            // session is refused before the ledger and is not recorded.)
+            Err(CausalDispatchError::Rejected {
+                code,
+                status,
+                message: reason,
+            }) if status < 500 && code != "UNAUTHORIZED" => {
+                tracing::info!(
+                    command = message.name(),
+                    message_id,
+                    code,
+                    status,
+                    %reason,
+                    "a command was rejected; the command ledger records it, so the delivery is acknowledged"
+                );
+                Ok(Value::Null)
+            }
+            Err(error) => Err(transport_command_error(error)),
+        }
     }
 
     fn lane_route_indices(

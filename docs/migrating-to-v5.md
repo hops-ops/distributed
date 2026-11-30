@@ -116,6 +116,10 @@ does not cover internal changes.
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that
   builds a `DeadLetter` sets the new fields.
+- A typed command a bus or Knative delivers and the handler rejects (a
+  4xx the command ledger records) is acknowledged, not dead-lettered;
+  `Service::dispatch_message` returns `Ok(null)` for it. Read rejections
+  from the command ledger.
 
 ## Storage
 

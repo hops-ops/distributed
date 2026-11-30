@@ -284,8 +284,10 @@ bus.listen(
   within minutes. To wait for a dependency however long it is down, set
   `with_max_attempts(u32::MAX)`: 5 s apart, that outlives any process.
 - **Permanent failures** follow the `FailurePolicy`: `DeadLetter` (default),
-  `Retry`, `LogAndAck`, or `Stop`. A deterministic, durably recorded rejection
-  is a permanent error, not a retryable one.
+  `Retry`, `LogAndAck`, or `Stop`. A typed command the handler rejected is
+  not a failure of the delivery: the command ledger records the rejection
+  (every redelivery replays it), so the consumer logs it at `info` and
+  acknowledges it rather than dead-lettering it.
 - **Dead letters.** The runner stores `{message, reason, consumer,
   subscriber, error_kind, attempts, failed_at_ms}`
   and only then acknowledges the delivery. A bus stores dead letters by
