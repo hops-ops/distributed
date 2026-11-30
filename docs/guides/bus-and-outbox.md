@@ -274,8 +274,15 @@ bus.listen(
   for the next record.
 - **Retries.** A retryable failure (for example a transient `NotFound`) is
   redelivered after a backoff that doubles with each delivery (50 ms up to 5 s
-  by default; `with_backoff`). `with_max_attempts(n)` dead-letters a message
-  that still fails on its `n`th delivery. Without it retries are unlimited.
+  by default; `with_backoff`). A message that still fails on its
+  `max_attempts`th delivery is given up on: dead-lettered, or, for a
+  projector, recorded as its terminal failure so the projector stops on it
+  (`with_max_attempts(n)`; 100 by default). With the default backoff the
+  hundredth delivery comes about 7 min 46 s after the first: a dependency
+  down for a few minutes (a restart, a failover, a deploy) is retried
+  through, and a handler that can never succeed stops blocking its consumer
+  within minutes. To wait for a dependency however long it is down, set
+  `with_max_attempts(u32::MAX)`: 5 s apart, that outlives any process.
 - **Permanent failures** follow the `FailurePolicy`: `DeadLetter` (default),
   `Retry`, `LogAndAck`, or `Stop`. A deterministic, durably recorded rejection
   is a permanent error, not a retryable one.
@@ -296,9 +303,10 @@ bus.listen(
   `distributed_transport_failures_total` metric carries the same
   `message` name (`unknown` when the transport could not decode it).
 
-RabbitMQ reports only whether a delivery is a redelivery, so `max_attempts`
-above 2 never triggers there. Positional sources (Kafka, the SQL log) cannot
-deliver a later message first: they hold their position for the backoff.
+Kafka, RabbitMQ and the SQL log count deliveries in the consumer process, so
+a restart starts the count again. Positional sources (Kafka, the SQL log)
+cannot deliver a later message first: they hold their position for the
+backoff.
 
 The [bus contract](../bus-contract.md) lists what every transport promises
 and where they differ. One conformance suite runs it against every bus.

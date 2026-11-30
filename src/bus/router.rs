@@ -72,6 +72,22 @@ pub trait MessageRouter: Send + Sync {
         self.dispatch(message)
     }
 
+    /// Route a delivery on its last attempt
+    /// ([`RunOptions::max_attempts`](super::RunOptions::max_attempts)): a
+    /// failure now is given up on, so even a retryable one is dead-lettered.
+    ///
+    /// A router whose inputs must never be skipped (a projector) overrides
+    /// this to record the failure itself and return a retain-and-stop error,
+    /// which the runner never dead-letters. The default is
+    /// [`dispatch_ordered`](Self::dispatch_ordered).
+    fn dispatch_final(
+        &self,
+        message: &Message,
+        ordered: Option<&OrderedDelivery>,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.dispatch_ordered(message, ordered)
+    }
+
     /// Number of independent delivery lanes (at least 1).
     ///
     /// Lanes are opt-in route groups that a receive loop may run concurrently

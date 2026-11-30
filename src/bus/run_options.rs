@@ -12,6 +12,22 @@ use super::{DeadLetterSink, FailurePolicy, IdleMember, Shutdown};
 pub const DEFAULT_RETRY_BACKOFF_BASE: Duration = Duration::from_millis(50);
 /// Default ceiling for a redelivery delay.
 pub const DEFAULT_RETRY_BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// Default number of deliveries after which a still-failing message is given
+/// up on.
+///
+/// With the default backoff (50 ms doubling to 5 s) the first seven retries
+/// wait 6.35 s in all and every later one 5 s, so the hundredth and last
+/// delivery comes about 7 min 46 s after the first. A dependency that is down for a
+/// few minutes (a restart, a failover, a deploy) is retried through without
+/// giving anything up; a handler that can never succeed is given up on in
+/// minutes instead of blocking its consumer forever. Attempts, not elapsed
+/// time, are counted: the backoff is deterministic, so the one number bounds
+/// both, and a transport only has to count deliveries.
+///
+/// An application that would rather wait for a dependency however long it
+/// takes sets [`RunOptions::with_max_attempts`]`(u32::MAX)`: at 5 s apart
+/// that is longer than any process lives.
+pub const DEFAULT_MAX_ATTEMPTS: u32 = 100;
 /// Default bound on unsettled deliveries for a multi-lane run.
 pub const DEFAULT_LANE_WINDOW: usize = 16;
 
@@ -82,9 +98,10 @@ pub struct RunOptions {
     pub failure_policy: FailurePolicy,
     /// Spacing of redeliveries.
     pub backoff: RetryBackoff,
-    /// Deliveries after which a still-failing message is dead-lettered.
-    /// `None` retries without limit.
-    pub max_attempts: Option<u32>,
+    /// Deliveries after which a still-failing message is given up on
+    /// (dead-lettered; a projector records it as its terminal failure and
+    /// stops). At least 1. [`DEFAULT_MAX_ATTEMPTS`] unless set.
+    pub max_attempts: u32,
     /// Where dead letters are stored. A bus fills this with its own sink when
     /// it is `None`; a bare [`run_source`](super::run_source) with no sink ends
     /// the run instead of dead-lettering.
@@ -95,14 +112,15 @@ pub struct RunOptions {
 }
 
 impl Default for RunOptions {
-    /// Run until the process ends, retry transient failures without limit with
-    /// the default backoff, and dead-letter permanent failures.
+    /// Run until the process ends, retry transient failures
+    /// [`DEFAULT_MAX_ATTEMPTS`] times with the default backoff, and
+    /// dead-letter permanent failures.
     fn default() -> Self {
         Self {
             until: RunUntil::Shutdown(Shutdown::new()),
             failure_policy: FailurePolicy::default(),
             backoff: RetryBackoff::default(),
-            max_attempts: None,
+            max_attempts: DEFAULT_MAX_ATTEMPTS,
             dead_letters: None,
             lane_window: DEFAULT_LANE_WINDOW,
         }
@@ -144,10 +162,11 @@ impl RunOptions {
         self
     }
 
-    /// Dead-letter a message once it has been delivered `max_attempts` times
-    /// and still fails. Values below 1 are raised to 1.
+    /// Give up on a message once it has been delivered `max_attempts` times
+    /// and still fails. Values below 1 are raised to 1; `u32::MAX` retries
+    /// for as long as the process runs.
     pub fn with_max_attempts(mut self, max_attempts: u32) -> Self {
-        self.max_attempts = Some(max_attempts.max(1));
+        self.max_attempts = max_attempts.max(1);
         self
     }
 
@@ -191,10 +210,20 @@ mod tests {
     }
 
     #[test]
-    fn the_default_run_never_stops_on_its_own_and_never_gives_up_on_a_retry() {
+    fn the_default_run_never_stops_on_its_own_and_gives_up_on_a_retry_in_minutes() {
         let options = RunOptions::default();
         assert!(matches!(&options.until, RunUntil::Shutdown(s) if !s.is_triggered()));
-        assert_eq!(options.max_attempts, None);
+        assert_eq!(options.max_attempts, DEFAULT_MAX_ATTEMPTS);
+        // The bound in time: the backoff waited between the deliveries.
+        let waited: Duration = (1..DEFAULT_MAX_ATTEMPTS)
+            .map(|attempt| options.backoff.delay(attempt))
+            .sum();
+        assert_eq!(waited, Duration::from_millis(6_350 + 92 * 5_000));
+        assert!(
+            waited > Duration::from_secs(5 * 60),
+            "a short outage is retried through"
+        );
+        assert!(waited < Duration::from_secs(10 * 60), "{waited:?}");
         assert_eq!(options.failure_policy, FailurePolicy::DeadLetter);
         assert!(options.dead_letters.is_none());
     }
@@ -208,7 +237,7 @@ mod tests {
             .with_failure_policy(FailurePolicy::Stop);
         shutdown.trigger();
         assert!(matches!(&options.until, RunUntil::Shutdown(s) if s.is_triggered()));
-        assert_eq!(options.max_attempts, Some(1));
+        assert_eq!(options.max_attempts, 1);
         assert_eq!(options.lane_window, 1);
         assert_eq!(options.failure_policy, FailurePolicy::Stop);
 

@@ -229,12 +229,14 @@ pub(in crate::microsvc::service) trait ErasedRoutes:
 
     fn bootstrap_projectors(&self) -> ProjectorBootstrapFuture<'_>;
 
-    /// Run one projector, named by its topology, for one delivered event.
+    /// Run one projector, named by its topology, for one delivered event;
+    /// `final_attempt` on the delivery's last attempt.
     fn dispatch_projector<'a>(
         &'a self,
         projector: &'a str,
         message: &'a Message,
         ordered: Option<&'a OrderedDelivery>,
+        final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a>;
 
     fn repair_projection<'a>(

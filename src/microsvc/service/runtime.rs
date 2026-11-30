@@ -1204,20 +1204,28 @@ impl Service {
     /// Deliver one event to one projector, as that projector's consumer does.
     ///
     /// The projector owns raw parsing, so it can durably record a decode
-    /// failure at the authenticated source cursor.
+    /// failure at the authenticated source cursor. On the delivery's
+    /// `final_attempt` a retryable failure is recorded as terminal too, and
+    /// one that cannot be recorded halts the projector: it is never returned
+    /// as retryable, so it is never dead-lettered.
     pub(crate) async fn dispatch_projector(
         &self,
         projector: usize,
         message: &Message,
         ordered: Option<&OrderedDelivery>,
+        final_attempt: bool,
     ) -> Result<(), HandlerError> {
         #[cfg(feature = "metrics")]
         let started = Instant::now();
         let route = &self.projectors[projector];
         let result = match self.ensure_mutations_open() {
             Ok(()) => {
-                let work =
-                    self.routes[route.route].dispatch_projector(&route.name, message, ordered);
+                let work = self.routes[route.route].dispatch_projector(
+                    &route.name,
+                    message,
+                    ordered,
+                    final_attempt,
+                );
                 #[cfg(feature = "otel")]
                 let work = {
                     use tracing::Instrument as _;

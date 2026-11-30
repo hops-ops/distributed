@@ -128,7 +128,21 @@ impl MessageRouter for ProjectorConsumer {
         ordered: Option<&OrderedDelivery>,
     ) -> Result<(), TransportError> {
         self.service
-            .dispatch_projector(self.projector, message, ordered)
+            .dispatch_projector(self.projector, message, ordered, false)
+            .await
+            .map_err(TransportError::from)
+    }
+
+    /// The input's failure is recorded as this projector's terminal failure
+    /// and the consumer stops on it: a projector input is never dead-lettered
+    /// and passed.
+    async fn dispatch_final(
+        &self,
+        message: &Message,
+        ordered: Option<&OrderedDelivery>,
+    ) -> Result<(), TransportError> {
+        self.service
+            .dispatch_projector(self.projector, message, ordered, true)
             .await
             .map_err(TransportError::from)
     }

@@ -22,6 +22,7 @@ pub(super) async fn record_ingress_failure<S>(
     message_id: &str,
     causation_id: &str,
     error: HandlerError,
+    final_attempt: bool,
 ) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
@@ -60,7 +61,7 @@ where
         generation,
         false,
     )?;
-    handle_projector_error(store, input, "ingress_partition", error).await
+    handle_projector_error(store, input, "ingress_partition", error, final_attempt).await
 }
 
 pub(super) fn preflight_runtime_state(
@@ -93,16 +94,22 @@ pub(super) fn preflight_runtime_state(
     Ok(state.active_generation)
 }
 
+/// Record `error` as the terminal failure of `input`, unless it is retryable
+/// and this is not the delivery's `final_attempt`: then it is returned for
+/// the consumer to redeliver. A retryable failure on the final attempt is
+/// recorded like a permanent one, so the projector stops on its input
+/// instead of the input being given up on and passed.
 pub(super) async fn handle_projector_error<S>(
     store: &S,
     input: TrustedProjectionInput,
     code: &'static str,
     error: HandlerError,
+    final_attempt: bool,
 ) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
 {
-    if error.is_projection_retryable() {
+    if error.is_projection_retryable() && !final_attempt {
         return Err(error);
     }
     let detail = error.to_string();
@@ -116,6 +123,7 @@ pub(super) async fn record_terminal_protocol_failure<S>(
     input: TrustedProjectionInput,
     code: &'static str,
     error: ProjectionProtocolError,
+    final_attempt: bool,
 ) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
@@ -123,7 +131,7 @@ where
     if let ProjectionProtocolError::PartitionStopped { failure_id } = error {
         return Err(terminal_recorded(input.cursor.topology(), failure_id));
     }
-    if projection_error_is_retryable(&error) {
+    if projection_error_is_retryable(&error) && !final_attempt {
         return Err(error.into());
     }
     let detail = error.to_string();

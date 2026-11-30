@@ -998,12 +998,22 @@ async fn service_fans_same_fact_out_across_projector_only_route_bundles() {
     assert_eq!(secondary_calls.load(Ordering::SeqCst), 1);
 }
 
-/// Two projectors of one fact in a named service. With `primary_rejects` the
-/// primary projector's handler refuses every input it is given, the way a
-/// release with a deterministic projection bug does.
+/// What the primary projector of [`two_projector_service`] does with an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Primary {
+    Projects,
+    /// Refuses every input, the way a release with a deterministic
+    /// projection bug does.
+    Rejects,
+    /// Fails every input with a retryable error, the way a projection whose
+    /// dependency never comes back does.
+    FailsRetryably,
+}
+
+/// Two projectors of one fact in a named service.
 fn two_projector_service(
     repository: &InMemoryRepository,
-    primary_rejects: bool,
+    primary: Primary,
     applied: &Arc<Mutex<Vec<(&'static str, String)>>>,
 ) -> Service {
     let primary_applied = Arc::clone(applied);
@@ -1017,8 +1027,14 @@ fn two_projector_service(
                 let applied = Arc::clone(&primary_applied);
                 async move {
                     applied.lock().unwrap().push(("primary", fact.id.clone()));
-                    if primary_rejects {
-                        return Err(HandlerError::rejected("the primary view cannot hold this"));
+                    match primary {
+                        Primary::Projects => {}
+                        Primary::Rejects => {
+                            return Err(HandlerError::rejected("the primary view cannot hold this"))
+                        }
+                        Primary::FailsRetryably => {
+                            return Err(HandlerError::Other("the primary store is down".into()))
+                        }
                     }
                     context
                         .project(&PrimaryView {
@@ -1053,7 +1069,20 @@ fn two_projector_service(
 /// repaired.
 #[tokio::test]
 async fn a_projector_that_rejects_its_input_stops_alone_and_resumes_after_repair() {
-    rejecting_projector_stops_alone_and_resumes_after_repair(InMemoryBus::new()).await;
+    failing_projector_stops_alone_and_resumes_after_repair(InMemoryBus::new(), Primary::Rejects)
+        .await;
+}
+
+/// A retryable failure that exhausts its attempts is given up on the same
+/// way: recorded as the projector's terminal failure, never dead-lettered
+/// and passed, so no later input reaches the projector before the repair.
+#[tokio::test]
+async fn a_projector_that_exhausts_its_retries_stops_alone_and_resumes_after_repair() {
+    failing_projector_stops_alone_and_resumes_after_repair(
+        InMemoryBus::new(),
+        Primary::FailsRetryably,
+    )
+    .await;
 }
 
 /// The same on a durable bus whose group is set explicitly, as an
@@ -1084,7 +1113,7 @@ async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group()
     let bus = crate::bus::SqliteBus::new(pool.clone()).group("isolation");
     bus.ensure_tables().await.unwrap();
 
-    rejecting_projector_stops_alone_and_resumes_after_repair(bus).await;
+    failing_projector_stops_alone_and_resumes_after_repair(bus, Primary::Rejects).await;
 
     let mut consumers: Vec<String> = sqlx::query("SELECT consumer FROM bus_offset")
         .fetch_all(&pool)
@@ -1101,7 +1130,10 @@ async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group()
     );
 }
 
-async fn rejecting_projector_stops_alone_and_resumes_after_repair<B>(bus: B)
+/// Deliveries a retryable failure gets before it is given up on.
+const PROJECTOR_ATTEMPTS: u32 = 3;
+
+async fn failing_projector_stops_alone_and_resumes_after_repair<B>(bus: B, failing: Primary)
 where
     B: Bus + crate::bus::BusConsumer + Clone + 'static,
 {
@@ -1121,9 +1153,10 @@ where
     bus.publish_message(fact_message("a", "before the rollout"))
         .await
         .unwrap();
-    two_projector_service(&repository, false, &applied)
+    let options = || RunOptions::until_idle().with_max_attempts(PROJECTOR_ATTEMPTS);
+    two_projector_service(&repository, Primary::Projects, &applied)
         .with_bus(bus.clone())
-        .run(RunOptions::until_idle())
+        .run(options())
         .await
         .unwrap();
     let before = take(&applied);
@@ -1136,11 +1169,11 @@ where
             .await
             .unwrap();
     }
-    let stopped = two_projector_service(&repository, true, &applied)
+    let stopped = two_projector_service(&repository, failing, &applied)
         .with_bus(bus.clone())
-        .run(RunOptions::until_idle())
+        .run(options())
         .await
-        .expect_err("the rejecting projector reports its terminal stop");
+        .expect_err("the failing projector reports its terminal stop");
     assert!(stopped.is_permanent() && stopped.should_retain_and_stop());
     let handle = repair_handle(&stopped);
     assert!(
@@ -1163,9 +1196,13 @@ where
         ["b", "c"],
         "the other projector keeps delivering, in order"
     );
+    let attempts = match failing {
+        Primary::FailsRetryably => PROJECTOR_ATTEMPTS as usize,
+        _ => 1,
+    };
     assert_eq!(
         ids("primary", &during),
-        ["b"],
+        vec!["b".to_string(); attempts],
         "no later input passes the failed one"
     );
 
@@ -1173,14 +1210,14 @@ where
     bus.publish_message(fact_message("d", "while stopped"))
         .await
         .unwrap();
-    let still_stopped = two_projector_service(&repository, true, &applied)
+    let still_stopped = two_projector_service(&repository, failing, &applied)
         .with_bus(bus.clone())
-        .run(RunOptions::until_idle())
+        .run(options())
         .await
         .expect_err("the stop survives a restart");
     assert_eq!(repair_handle(&still_stopped), handle);
     // A host learns of the stop from the store, without the run's error.
-    let stopped_service = two_projector_service(&repository, true, &applied);
+    let stopped_service = two_projector_service(&repository, failing, &applied);
     assert_eq!(
         stopped_service.stopped_projections().await.unwrap(),
         [crate::microsvc::StoppedProjection {
@@ -1193,14 +1230,10 @@ where
     assert!(ids("primary", &while_stopped).is_empty());
 
     // The release is corrected and the operator repairs the failure.
-    let repaired = two_projector_service(&repository, false, &applied);
+    let repaired = two_projector_service(&repository, Primary::Projects, &applied);
     assert_eq!(repaired.repair_projection(&handle).await.unwrap().get(), 2);
     assert!(repaired.stopped_projections().await.unwrap().is_empty());
-    repaired
-        .with_bus(bus.clone())
-        .run(RunOptions::until_idle())
-        .await
-        .unwrap();
+    repaired.with_bus(bus.clone()).run(options()).await.unwrap();
     let after = take(&applied);
     assert_eq!(
         ids("primary", &after),
@@ -1231,7 +1264,7 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
     bus.publish_message(fact_message("a", "before the rollout"))
         .await
         .unwrap();
-    two_projector_service(&repository, false, &applied)
+    two_projector_service(&repository, Primary::Projects, &applied)
         .with_bus(bus.clone())
         .run(RunOptions::until_idle())
         .await
@@ -1239,12 +1272,12 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
 
     let shutdown = crate::bus::Shutdown::new();
     let running = tokio::spawn(
-        two_projector_service(&repository, true, &applied)
+        two_projector_service(&repository, Primary::Rejects, &applied)
             .with_bus(bus.clone())
             .run(RunOptions::until_shutdown(shutdown.clone())),
     );
     // The host's own service over the same stores, as its API process has.
-    let host = two_projector_service(&repository, true, &applied);
+    let host = two_projector_service(&repository, Primary::Rejects, &applied);
     assert!(host.stopped_projections().await.unwrap().is_empty());
 
     bus.publish_message(fact_message("b", "after the rollout"))

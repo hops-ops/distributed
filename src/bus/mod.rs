@@ -173,8 +173,8 @@ pub use redis_streams::{
 };
 pub use router::{LaneSet, MessageRouter};
 pub use run_options::{
-    RetryBackoff, RunOptions, RunUntil, DEFAULT_LANE_WINDOW, DEFAULT_RETRY_BACKOFF_BASE,
-    DEFAULT_RETRY_BACKOFF_MAX,
+    RetryBackoff, RunOptions, RunUntil, DEFAULT_LANE_WINDOW, DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_RETRY_BACKOFF_BASE, DEFAULT_RETRY_BACKOFF_MAX,
 };
 pub use runner::run_source;
 pub use shutdown::Shutdown;
