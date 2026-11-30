@@ -105,7 +105,7 @@ pub(super) fn transport_command_id(service_id: &str, command: &str, message_id: 
 /// What the transport does with a typed command that did not commit, in the
 /// handler-error vocabulary every consumer already classifies: retry what a
 /// later delivery can change, refuse permanently what it cannot.
-pub(super) fn transport_command_error(error: CausalDispatchError) -> HandlerError {
+pub(in crate::microsvc) fn transport_command_error(error: CausalDispatchError) -> HandlerError {
     match error {
         // Raised before the ledger (lifecycle gate, missing principal):
         // already a handler error with its own classification.

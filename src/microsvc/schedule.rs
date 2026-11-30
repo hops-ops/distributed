@@ -325,7 +325,7 @@ mod worker {
                                 other => other.client_message(),
                             },
                         };
-                        if is_retryable(&error) {
+                        if is_retryable(error) {
                             report.retried.push(failed);
                             let delay = i64::try_from(retry_delay(schedule.attempts).as_millis())
                                 .unwrap_or(i64::MAX);
@@ -414,15 +414,13 @@ mod worker {
         }
     }
 
-    fn is_retryable(error: &CausalDispatchError) -> bool {
-        match error {
-            CausalDispatchError::InProgress
-            | CausalDispatchError::ConcurrentWrite
-            | CausalDispatchError::Internal(_) => true,
-            CausalDispatchError::Handler(error) => error.status_code() >= 500,
-            CausalDispatchError::Rejected { status, .. } => *status >= 500,
-            _ => false,
-        }
+    /// The bus consumer's classification of a command that did not commit
+    /// ([`transport_command_error`]), so a schedule retries exactly what a
+    /// redelivered command would.
+    fn is_retryable(error: CausalDispatchError) -> bool {
+        crate::microsvc::service::transport_command_error(error)
+            .transport_error_kind()
+            .is_retryable()
     }
 
     #[cfg(test)]
@@ -430,18 +428,39 @@ mod worker {
         use super::*;
         use crate::microsvc::HandlerError;
 
+        /// A schedule retries exactly what a bus consumer retries: the
+        /// classification is `HandlerError::transport_error_kind`, not the
+        /// HTTP status.
         #[test]
-        fn storage_and_server_failures_retry_rejections_do_not() {
-            assert!(is_retryable(&CausalDispatchError::InProgress));
-            assert!(is_retryable(&CausalDispatchError::Internal("x".into())));
-            assert!(is_retryable(&CausalDispatchError::Handler(
-                HandlerError::Repository(RepositoryError::Model("conflict".into()))
-            )));
-            assert!(!is_retryable(&CausalDispatchError::Handler(
-                HandlerError::Rejected("no".into())
-            )));
-            assert!(!is_retryable(&CausalDispatchError::Forbidden));
-            assert!(!is_retryable(&CausalDispatchError::CommandIdReuse));
+        fn a_schedule_retries_what_a_consumer_retries() {
+            let handler = |error| CausalDispatchError::Handler(error);
+            for retryable in [
+                CausalDispatchError::InProgress,
+                CausalDispatchError::Internal("x".into()),
+                handler(HandlerError::Repository(RepositoryError::ConcurrentWrite {
+                    id: "todo".into(),
+                    expected: 1,
+                    actual: 2,
+                })),
+                // A 404: a schedule fired before what it acts on exists.
+                handler(HandlerError::NotFound("todo".into())),
+                handler(HandlerError::Other("outage".into())),
+            ] {
+                let shown = format!("{retryable:?}");
+                assert!(is_retryable(retryable), "{shown}");
+            }
+            for permanent in [
+                // A 500, but deterministic: retrying cannot change it.
+                handler(HandlerError::Repository(RepositoryError::Model(
+                    "conflict".into(),
+                ))),
+                handler(HandlerError::Rejected("no".into())),
+                CausalDispatchError::Forbidden,
+                CausalDispatchError::CommandIdReuse,
+            ] {
+                let shown = format!("{permanent:?}");
+                assert!(!is_retryable(permanent), "{shown}");
+            }
         }
 
         #[test]
