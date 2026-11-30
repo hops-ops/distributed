@@ -129,7 +129,7 @@ pub(crate) use service::{
 pub use service::{CausalDispatchError, CausalDispatchResult};
 #[cfg(feature = "runtime-tokio")]
 pub use workers::{
-    spawn_outbox_publish_loop, spawn_service_consumer_loop, spawn_service_consumer_loop_until,
+    spawn_outbox_publish_loop, spawn_service_consumer_loop, spawn_service_consumer_loop_with,
 };
 #[cfg(any(feature = "http", feature = "grpc"))]
 pub(crate) mod wait_path;

@@ -282,7 +282,9 @@ bus.listen(
   down for a few minutes (a restart, a failover, a deploy) is retried
   through, and a handler that can never succeed stops blocking its consumer
   within minutes. To wait for a dependency however long it is down, set
-  `with_max_attempts(u32::MAX)`: 5 s apart, that outlives any process.
+  `with_max_attempts(u32::MAX)`: 5 s apart, that outlives any process. A host
+  that runs its consumer with `spawn_service_consumer_loop` passes the
+  options through `spawn_service_consumer_loop_with(build, options)`.
 - **Permanent failures** follow the `FailurePolicy`: `DeadLetter` (default),
   `Retry`, `LogAndAck`, or `Stop`. A typed command the handler rejected is
   not a failure of the delivery: the command ledger records the rejection

@@ -109,6 +109,10 @@ does not cover internal changes.
   `FailurePolicy::resolve` takes a `u32` limit. A message still failing on
   its last attempt is dead-lettered. To retry until a dependency returns,
   set `with_max_attempts(u32::MAX)`.
+- **Breaking:** `spawn_service_consumer_loop_until(build, shutdown)` is
+  `spawn_service_consumer_loop_with(build, options)`: pass
+  `RunOptions::until_shutdown(shutdown)` and any other options (attempt
+  limit, backoff, dead-letter sink).
 - The SQL log and RabbitMQ now count deliveries, so `max_attempts` applies
   to SQL events and to RabbitMQ above 2. RabbitMQ keeps dead letters in a
   durable `{ns}.dead-letters` queue.

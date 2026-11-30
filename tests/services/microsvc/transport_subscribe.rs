@@ -90,3 +90,60 @@ async fn dispatches_from_pubsub() {
         .unwrap();
     assert_eq!(counter.value, 15);
 }
+
+/// A long-running host's consumer loop runs with the options it is given:
+/// an application can set its own attempt limit (or `u32::MAX` to wait for a
+/// dependency however long it is down) and its own dead-letter sink.
+#[tokio::test]
+async fn the_consumer_loop_runs_with_the_options_it_is_given() {
+    use distributed::bus::{InMemoryDeadLetters, RetryBackoff, Shutdown};
+    use distributed::microsvc::spawn_service_consumer_loop_with;
+
+    let bus = InMemoryBus::new();
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let build = {
+        let (bus, calls) = (bus.clone(), calls.clone());
+        move || {
+            let calls = calls.clone();
+            Service::new()
+                .named("loop-options")
+                .routes(
+                    Routes::new()
+                        .with_dependencies(())
+                        .event("dependency.needed")
+                        .handle(move |_ctx: &Context<()>| {
+                            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            async { Err::<Value, _>(HandlerError::Other("still down".into())) }
+                        }),
+                )
+                .with_bus(bus.clone())
+        }
+    };
+    bus.publish_message(
+        Message::new("dependency.needed", MessageKind::Event, b"{}".to_vec()).with_id("e1"),
+    )
+    .await
+    .unwrap();
+
+    let shutdown = Shutdown::new();
+    let dead_letters = Arc::new(InMemoryDeadLetters::new());
+    let consumer = spawn_service_consumer_loop_with(
+        build,
+        RunOptions::until_shutdown(shutdown.clone())
+            .with_max_attempts(2)
+            .with_backoff(RetryBackoff::immediate())
+            .with_dead_letters(dead_letters.clone()),
+    );
+    // Hang guard only: the dead letter is what is waited for.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while dead_letters.all().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the message was given up on after two attempts");
+    shutdown.trigger();
+    consumer.await.unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(dead_letters.all()[0].attempts, 2);
+}

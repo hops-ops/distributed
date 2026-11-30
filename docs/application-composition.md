@@ -166,7 +166,7 @@ async fn host<St: SqlStores>(backend: &str, stores: St, options: HostOptions) ->
 |---|---|
 | Event store, read models, outbox | The one database (`SqliteStores` / `PostgresStores`, migrated on connect) |
 | Locks | The matching lock manager in the same stores |
-| Bus | `stores.bus(group)`, the SQL bus on the same database |
+| Bus | `stores.bus(group)`, the SQL bus on the same database. `spawn_service_consumer_loop` runs it with the default `RunOptions` (a failing message is given up on after 100 deliveries, about 8 minutes); `spawn_service_consumer_loop_with(build, options)` takes others, such as `with_max_attempts(u32::MAX)` to wait for a dependency however long it is down |
 | GraphQL | `stores.graphql_pool()` and `stores.read_model_changes()` for live queries |
 
 [`examples/quickstart`](../examples/quickstart/src/main.rs) is the same host
