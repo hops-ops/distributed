@@ -317,7 +317,14 @@ async fn settle_result<M: ReceivedMessage>(
                 message: received.message().clone(),
                 reason: error.to_string(),
                 consumer: consumer.unwrap_or_default().to_owned(),
+                subscriber: subscriber.map(str::to_owned),
+                error_kind: error.kind(),
                 attempts,
+                failed_at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    }),
             };
             if let Err(sink_error) = sink.dead_letter(dead).await {
                 hand_back(received).await?;

@@ -286,7 +286,8 @@ bus.listen(
 - **Permanent failures** follow the `FailurePolicy`: `DeadLetter` (default),
   `Retry`, `LogAndAck`, or `Stop`. A deterministic, durably recorded rejection
   is a permanent error, not a retryable one.
-- **Dead letters.** The runner stores `{message, reason, consumer, attempts}`
+- **Dead letters.** The runner stores `{message, reason, consumer,
+  subscriber, error_kind, attempts, failed_at_ms}`
   and only then acknowledges the delivery. A bus stores dead letters by
   publishing a `distributed.dead_letter` event to itself; `with_dead_letters`
   names another `DeadLetterSink`. If the dead letter cannot be stored the

@@ -738,23 +738,29 @@ impl crate::bus::MessageRouter for Scoped {
 }
 
 /// Two consumers of one service may dead-letter the same message. Each
-/// dead letter names its own consumer, so neither replaces the other.
+/// dead letter names its own consumer and the subscriber that failed, so
+/// neither replaces the other and an operator knows whose failure it is.
 #[test]
-fn a_dead_letter_names_the_scoped_consumer() {
+fn a_dead_letter_names_the_scoped_consumer_and_its_subscriber() {
     let recorder = Recorder::new();
     let scoped = Arc::new(Scoped(Arc::new(
         router(&recorder).as_ref().clone().named("billing"),
     )));
+    let stored = Arc::new(crate::bus::InMemoryDeadLetters::new());
     block_on(run_source(
         scoped,
         source(&recorder, &["permanent"], 1),
-        RunOptions::until_idle().with_dead_letters(recorder.clone()),
+        RunOptions::until_idle().with_dead_letters(stored.clone()),
     ))
     .unwrap();
-    assert!(recorder.events().iter().any(|event| matches!(
-        event,
-        Event::DeadLetter(_, consumer, _) if consumer == "billing-ledger"
-    )));
+    let stored = stored.all();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].consumer, "billing-ledger");
+    assert_eq!(stored[0].subscriber.as_deref(), Some("ledger"));
+    assert_eq!(
+        stored[0].error_kind,
+        crate::bus::TransportErrorKind::Permanent
+    );
 }
 
 /// Every failed delivery logs one line with what the runner does about it:

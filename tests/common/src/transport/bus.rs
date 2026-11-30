@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use distributed::bus::{
     Bus, BusConsumer, DeadLetter, Handlers, RetryBackoff, RunOptions, Shutdown, TransportError,
-    DEAD_LETTER_EVENT,
+    TransportErrorKind, DEAD_LETTER_EVENT,
 };
 use distributed::bus::{Message, MessageKind};
 use distributed::outbox_worker::{SOURCE_AGGREGATE_ID, SOURCE_AGGREGATE_TYPE};
@@ -567,6 +567,9 @@ pub async fn retries_stop_at_max_attempts<H: BusHarness>(harness: &H, kind: Mess
         assert_eq!(dead[0].message.id(), Some("poison"));
         assert_eq!(dead[0].attempts, MAX_ATTEMPTS);
         assert!(dead[0].reason.contains("still down"), "{}", dead[0].reason);
+        assert_eq!(dead[0].error_kind, TransportErrorKind::Retryable);
+        assert_eq!(dead[0].consumer, GROUP);
+        assert_failed_recently(&dead[0]);
     } else {
         assert_eq!(
             *calls.lock().unwrap(),
@@ -621,6 +624,19 @@ pub async fn redelivery_waits_for_the_backoff<H: BusHarness>(harness: &H, kind: 
         let waited = calls[1] - calls[0];
         assert!(waited >= BACKOFF, "redelivered after {waited:?}");
     }
+}
+
+/// `failed_at_ms` is a time during this test run, not a default.
+fn assert_failed_recently(dead: &DeadLetter) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(
+        dead.failed_at_ms <= now_ms && now_ms - dead.failed_at_ms < GUARD.as_millis() as u64 * 2,
+        "failed at {} ms, now {now_ms} ms",
+        dead.failed_at_ms
+    );
 }
 
 /// Every dead letter stored on the bus so far, read by a dead-letter group.
@@ -772,6 +788,12 @@ where
     assert_eq!(dead.message.name(), name_for(kind));
     assert_eq!(dead.attempts, 1);
     assert_eq!(dead.consumer, GROUP, "the consumer is named");
+    assert_eq!(
+        dead.subscriber, None,
+        "a handler consumer has no subscriber"
+    );
+    assert_eq!(dead.error_kind, TransportErrorKind::Permanent);
+    assert_failed_recently(&dead);
     dead.reason
 }
 

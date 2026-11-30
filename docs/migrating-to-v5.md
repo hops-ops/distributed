@@ -112,6 +112,10 @@ does not cover internal changes.
 - The SQL log and RabbitMQ now count deliveries, so `max_attempts` applies
   to SQL events and to RabbitMQ above 2. RabbitMQ keeps dead letters in a
   durable `{ns}.dead-letters` queue.
+- **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
+  `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
+  `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that
+  builds a `DeadLetter` sets the new fields.
 
 ## Storage
 
