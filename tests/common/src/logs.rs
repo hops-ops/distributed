@@ -8,12 +8,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use std::future::Future;
 
 use tracing::field::{Field, Visit};
 use tracing::instrument::WithSubscriber as _;
+use tracing::subscriber::NoSubscriber;
 pub use tracing::Level;
 use tracing::{Dispatch, Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
@@ -48,7 +49,17 @@ impl Logs {
     }
 
     /// A subscriber that stores every event here.
+    ///
+    /// tracing caches whether each callsite is enabled, and decides it the
+    /// first time the callsite is hit. While exactly one dispatcher exists it
+    /// asks only the dispatcher of the thread that hit it: a test thread with
+    /// no subscriber then caches the callsite as disabled, and this capture,
+    /// running in parallel, never sees it. With a second dispatcher alive the
+    /// cache asks every live dispatcher, so one that does nothing is kept for
+    /// the rest of the process before any capture is created.
     pub fn dispatch(&self) -> Dispatch {
+        static BYSTANDER: OnceLock<Dispatch> = OnceLock::new();
+        BYSTANDER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
         Dispatch::new(tracing_subscriber::registry().with(Capture(self.clone())))
     }
 
@@ -97,5 +108,25 @@ impl Visit for Fields {
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe() {
+        tracing::warn!("probe");
+    }
+
+    /// A callsite first hit on a thread with no subscriber is still captured
+    /// here afterwards, even when this is the only capture alive.
+    #[test]
+    fn a_callsite_first_hit_on_another_thread_is_still_captured() {
+        let logs = Logs::new();
+        let dispatch = logs.dispatch();
+        std::thread::spawn(probe).join().unwrap();
+        tracing::dispatcher::with_default(&dispatch, probe);
+        assert_eq!(logs.containing("probe").len(), 1, "{:?}", logs.lines());
     }
 }
