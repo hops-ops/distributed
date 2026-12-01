@@ -12,8 +12,10 @@
 //!
 //! Each event carries its cell's post-transition state, so a row is an
 //! upsert of the body ([`ZONE_LEASES`], [`ZONE_SNAPSHOTS`],
-//! [`ZONE_ACTIVITIES`]); the projector runtime orders and deduplicates per
-//! stream. [`ZoneStatus::of`] combines a zone's rows: a zone hosted as a
+//! [`ZONE_ACTIVITIES`]). The bus does not promise commit order: a celld
+//! outbox Queue retry relays an older activity report after a newer one, so
+//! [`ZONE_ACTIVITIES`] is fenced on the cell's aggregate sequence
+//! (`source: aggregate_snapshot`). [`ZoneStatus::of`] combines a zone's rows: a zone hosted as a
 //! celld object ([`crate::celld_zone`]) has only an activity row (active /
 //! dormant / hibernated); a zone on the native multi-host server has lease
 //! and snapshot rows. Mount [`projectors`] on a consumer service (any read
@@ -157,8 +159,13 @@ distributed::projection! {
 distributed::projection! {
     pub const ZONE_ACTIVITIES: ProjectionDescriptor<EventualOnly> = {
         name: "project_zone_activities",
-        version: 1,
+        version: 2,
         model: ZoneActivities,
+        // Each event carries the zone's whole post-transition status, and
+        // the celld outbox Queue retries a refused relay after the next
+        // report went through: a late, older status must not overwrite a
+        // newer row (a hibernated room would read as dormant for good).
+        source: aggregate_snapshot,
         on {
             events: [ZoneActivityActivityChangedDomainEvent],
             mutation: SaveZoneActivity,

@@ -380,3 +380,113 @@ async fn zone_activity_reports_project_into_zone_status() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A zone's `zone.activity_changed` events can reach the bus out of commit
+/// order: the celld outbox Queue retries a refused relay after its
+/// `retry_delay` while the next report is relayed at once. Each event
+/// carries the whole post-transition status, so the late `dormant` must not
+/// overwrite the newer `hibernated` row (a room would read as dormant for
+/// good). The order below is the bus log of a failed
+/// `bots_fight_in_a_room_on_celld_and_the_room_sleeps_and_restores` run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_activity_report_does_not_roll_the_row_back() {
+    use distributed::bus::{Bus, RunOptions};
+    use distributed_game::cell::trusted_session;
+    use distributed_game::world::zone_activity::{
+        mount_zone_activity, zone_principal, RecordActivity, ZoneActivity, RECORD,
+    };
+    use distributed_game::world::zone_status::{activity_projector_for, ZONE_ACTIVITIES};
+    use distributed_game::{Fact, FactStamp};
+
+    let clock = ManualClock::new(SystemTime::UNIX_EPOCH + Duration::from_millis(T0));
+    let cell = mount_zone_activity(cell::<ZoneActivity>("ZoneActivity", "pit.0.2", &clock));
+    let principal = zone_principal("pit.0.2");
+    for (seq, status) in [(1, "active"), (2, "dormant"), (3, "hibernated")] {
+        let fact = Fact::trusted(
+            format!("zone_activity.record:pit.0.2:9:{seq}"),
+            RECORD,
+            serde_json::to_value(RecordActivity {
+                status: status.into(),
+                activation: "act-1".into(),
+                restored: false,
+                players: u32::from(status == "active"),
+                node: String::new(),
+                isolate: String::new(),
+            })
+            .unwrap(),
+            Some(principal.clone()),
+            FactStamp {
+                zone_id: "pit.0.2".into(),
+                activation: 9,
+                seq,
+                emitted_at_ms: T0 + seq,
+                ..FactStamp::default()
+            },
+        );
+        let identity = CellCommandIdentity::new(
+            "celld-zone",
+            &principal,
+            command_id_for("celld-zone", fact.key()),
+        )
+        .unwrap();
+        let applied = cell
+            .dispatch_idempotent(
+                RECORD,
+                &identity,
+                fact.input().clone(),
+                trusted_session(&principal, &fact),
+            )
+            .await
+            .unwrap();
+        assert_eq!(applied.payload()["applied"], true, "{status}");
+    }
+    let mut events = cell.durable_outbox().unwrap();
+    events.sort_by_key(|m| m.created_at);
+    assert_eq!(events.len(), 3, "one event per report");
+    // `dormant`'s first relay is refused; its retry lands after `hibernated`.
+    let dormant = events.remove(1);
+    events.push(dormant);
+
+    let dir = std::env::temp_dir().join(unique::unique("zone-activity-late"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bus_url = format!("sqlite:{}?mode=rwc", dir.join("bus.db").display());
+    let pool = sqlx::SqlitePool::connect(&bus_url).await.unwrap();
+    let bus = SqliteBus::new(pool.clone());
+    bus.ensure_tables().await.unwrap();
+    for event in events {
+        bus.publish_message(Message::from(event)).await.unwrap();
+    }
+    let read_url = format!("sqlite:{}?mode=rwc", dir.join("read.db").display());
+    let repo = SqliteRepository::connect_and_migrate(&read_url)
+        .await
+        .unwrap();
+    repo.bootstrap_table_schema_for_dev(&read_model_catalog().table_registry().unwrap())
+        .await
+        .unwrap();
+    async fn project(
+        context: CausalProjectorContext,
+        projection: ModeledProjection,
+    ) -> Result<(), HandlerError> {
+        projection.apply(ZONE_ACTIVITIES, &context).await
+    }
+    Service::new()
+        .named("zone-minimap")
+        .routes(
+            Routes::new()
+                .with_read_model_store(repo.clone())
+                .modeled_projector(activity_projector_for("zone-minimap"))
+                .handle(project),
+        )
+        .with_bus(SqliteBus::new(pool))
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+
+    let status: String = sqlx::query_scalar("SELECT status FROM zone_activities WHERE zone_id = ?")
+        .bind("pit.0.2")
+        .fetch_one(repo.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "hibernated");
+    let _ = std::fs::remove_dir_all(dir);
+}
