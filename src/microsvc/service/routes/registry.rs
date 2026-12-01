@@ -40,7 +40,7 @@ use crate::command_ledger::ExternalDispatchBinding;
 #[cfg(feature = "graphql")]
 use crate::command_ledger::{CommandId, CommandLedgerKey};
 use crate::graphql::SurfaceProjector;
-use crate::microsvc::cell_host::CellCommandIdentity;
+use crate::microsvc::cell_host::{CellCommandIdentity, CellWake};
 use crate::microsvc::context::Context;
 use crate::microsvc::dependencies::{
     CausalProjectionRouteDependencies, CausalRouteDependencies, HasReadModelStore, HasRepo,
@@ -172,9 +172,10 @@ impl<D: Send + Sync + 'static> Routes<D> {
         input: Value,
         session: Session,
         shard: &StreamIdentity,
+        wake: Option<&dyn CellWake>,
     ) -> Result<CausalDispatchResult, CausalDispatchError> {
         self.causal_handler(command)?
-            .dispatch_cell_causal(&self.dependencies, identity, input, session, shard)
+            .dispatch_cell_causal(&self.dependencies, identity, input, session, shard, wake)
             .await
     }
 

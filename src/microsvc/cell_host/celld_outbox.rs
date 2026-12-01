@@ -2,7 +2,7 @@
 
 #[cfg(any(target_arch = "wasm32", test))]
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 use std::time::Duration;
@@ -11,13 +11,15 @@ use std::time::SystemTime;
 
 use worker::Env;
 #[cfg(target_arch = "wasm32")]
-use worker::Storage;
+use worker::{send::SendWrapper, Storage};
 
 #[cfg(any(target_arch = "wasm32", test))]
-use super::cell::AggregateCell;
+use super::cell::{AggregateCell, CellBatchCommand, CellWake};
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::bus::MessagePublisher;
 use crate::bus::{CelldQueuePublisher, TransportError};
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::microsvc::{CausalDispatchError, CausalDispatchResult};
 use crate::outbox_worker::OutboxDispatchOutcome;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::Aggregate;
@@ -73,8 +75,10 @@ impl CelldOutboxDrainOutcome {
 /// celld Queue binding and drain policy attached to an [`AggregateCell`](super::AggregateCell).
 ///
 /// Domain aggregates remain transport-independent. The infrastructure-facing
-/// cell host selects this binding once. Dispatch arms the watchdog before
-/// invoking a command; draining publishes and deletes leased SQLite rows.
+/// cell host selects this binding once. A command arms the watchdog just
+/// before a commit that writes outbox or alarm rows (never for a replay, a
+/// rejection or a commit with neither); draining publishes and deletes
+/// leased SQLite rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CelldOutbox {
     binding: String,
@@ -186,7 +190,7 @@ impl CelldOutbox {
         &self,
         cell: &AggregateCell<A>,
         env: &Env,
-        storage: &Storage,
+        storage: &SendWrapper<Storage>,
         next_alarm: Option<SystemTime>,
     ) -> Result<CelldOutboxDrainOutcome, TransportError>
     where
@@ -205,8 +209,10 @@ impl CelldOutbox {
     /// The one Durable Object alarm slot is shared by this watchdog and the
     /// cell's domain alarms. Every write targets the earliest due time, so a
     /// watchdog rearm never postpones a domain alarm and a far domain alarm
-    /// never postpones a drain. Returns `false` (and leaves the slot alone:
-    /// never delete an alarm) when neither wants a wake.
+    /// never postpones a drain. A slot already set to wake by then (and not
+    /// yet due) is left as it is: that wake re-plans, and setting the alarm
+    /// is a durable write. Returns `false` (and leaves the slot alone: never
+    /// delete an alarm) when neither wants a wake.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(super) async fn schedule<W: CelldOutboxAlarm>(
         &self,
@@ -220,28 +226,64 @@ impl CelldOutbox {
             (Some(watchdog), Some(domain)) => Some(watchdog.min(domain)),
             (watchdog, domain) => watchdog.or(domain),
         };
-        match target {
-            Some(target) => {
-                alarm.set(target, now).await?;
-                Ok(true)
-            }
-            None => Ok(false),
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        let armed = alarm.get().await?;
+        if !armed.is_some_and(|armed| armed > now && armed <= target) {
+            alarm.set(target).await?;
         }
+        Ok(true)
     }
 
+    /// Dispatch `commands` through `cell`'s command ledger (see
+    /// [`AggregateCell::dispatch_idempotent_batch`]). The watchdog is armed
+    /// only before a commit that writes outbox or alarm rows, and the slot
+    /// is moved earlier afterwards only if one did: a replay, a rejection or
+    /// a commit with neither never touches the alarm.
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) async fn begin_command<W: CelldOutboxAlarm>(
+    pub(super) async fn dispatch<A, W>(
         &self,
-        activity: &CommandActivity,
+        cell: &AggregateCell<A>,
         alarm: &W,
         now: SystemTime,
-        next_alarm: Option<SystemTime>,
-    ) -> Result<CommandGuard, TransportError> {
-        // Count the command before yielding to setAlarm. An alarm firing while
-        // this command is suspended must keep the next wake scheduled.
-        let guard = activity.enter()?;
-        self.schedule(alarm, now, true, next_alarm).await?;
-        Ok(guard)
+        commands: Vec<CellBatchCommand>,
+    ) -> Vec<Result<CausalDispatchResult, CausalDispatchError>>
+    where
+        A: Aggregate + Send + Sync + 'static,
+        W: CelldOutboxAlarm + Sync,
+    {
+        // Count the command before anything yields. An alarm firing while
+        // this command is suspended must keep the next wake scheduled. The
+        // count is memory, not a write.
+        let _active = match cell.command_activity().enter() {
+            Ok(guard) => guard,
+            Err(error) => return vec![Err(CausalDispatchError::Internal(error.to_string()))],
+        };
+        let wake = CommandWake {
+            outbox: self,
+            cell,
+            alarm,
+            now,
+            armed: AtomicBool::new(false),
+        };
+        let results = cell.dispatch_commands(commands, Some(&wake)).await;
+        if wake.armed.load(Ordering::SeqCst) {
+            // A commit may have armed a domain alarm due before the watchdog:
+            // move the slot earlier. Failure is only logged: the watchdog
+            // armed before the commit still wakes the cell, which re-plans.
+            let rescheduled = match cell.next_schedule_due() {
+                Ok(next_alarm) => self.schedule(alarm, now, true, next_alarm).await,
+                Err(error) => Err(TransportError::retryable(format!(
+                    "cell alarm lookup failed after command: {error}"
+                ))),
+            };
+            if let Err(_error) = rescheduled {
+                #[cfg(target_arch = "wasm32")]
+                worker::console_error!("cell alarm reschedule failed after command: {_error}");
+            }
+        }
+        results
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -298,15 +340,16 @@ impl CelldOutbox {
     }
 }
 
-/// Tracks only currently executing commands, not durable data. The prearmed
-/// alarm and pending SQL rows carry recovery across process loss.
+/// Tracks only currently executing commands, not durable data. The alarm
+/// armed before a commit and the pending SQL rows carry recovery across
+/// process loss.
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Default)]
 pub(super) struct CommandActivity(Arc<AtomicUsize>);
 
 #[cfg(any(target_arch = "wasm32", test))]
 impl CommandActivity {
-    fn enter(&self) -> Result<CommandGuard, TransportError> {
+    pub(super) fn enter(&self) -> Result<CommandGuard, TransportError> {
         self.0
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 count.checked_add(1)
@@ -314,7 +357,7 @@ impl CommandActivity {
             .map_err(|_| TransportError::retryable("cell command concurrency limit exceeded"))?;
         Ok(CommandGuard(Arc::clone(&self.0)))
     }
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         self.0.load(Ordering::SeqCst) != 0
     }
 }
@@ -328,21 +371,75 @@ impl Drop for CommandGuard {
     }
 }
 
+/// One dispatch's [`CellWake`]: arms the watchdog at most once, before the
+/// first commit that writes outbox or alarm rows.
+#[cfg(any(target_arch = "wasm32", test))]
+struct CommandWake<'a, A, W>
+where
+    A: Aggregate + Send + Sync + 'static,
+{
+    outbox: &'a CelldOutbox,
+    cell: &'a AggregateCell<A>,
+    alarm: &'a W,
+    now: SystemTime,
+    armed: AtomicBool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl<A, W> CellWake for CommandWake<'_, A, W>
+where
+    A: Aggregate + Send + Sync + 'static,
+    W: CelldOutboxAlarm + Sync,
+{
+    fn arm(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        // The Durable Object alarm future is not `Send`; a cell runs on one
+        // thread, and the command future that awaits this stays on it.
+        Box::pin(worker::send::SendFuture::new(async move {
+            if self.armed.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let next_alarm = self
+                .cell
+                .next_schedule_due()
+                .map_err(|error| format!("cell alarm storage: {error}"))?;
+            self.outbox
+                .schedule(self.alarm, self.now, true, next_alarm)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.armed.store(true, Ordering::SeqCst);
+            Ok(())
+        }))
+    }
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 #[async_trait::async_trait(?Send)]
 pub(super) trait CelldOutboxAlarm {
-    /// Set the single Durable Object alarm to `at` (`now` is the caller's
-    /// clock reading; a past `at` fires as soon as possible).
-    async fn set(&self, at: SystemTime, now: SystemTime) -> Result<(), TransportError>;
+    /// The time the single Durable Object alarm is set to, if any. A read.
+    async fn get(&self) -> Result<Option<SystemTime>, TransportError>;
+    /// Set the single Durable Object alarm to `at` (a past `at` fires as
+    /// soon as possible).
+    async fn set(&self, at: SystemTime) -> Result<(), TransportError>;
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) struct WorkerAlarm<'a>(pub &'a Storage);
+pub(super) struct WorkerAlarm<'a>(pub &'a SendWrapper<Storage>);
 #[cfg(target_arch = "wasm32")]
 #[async_trait::async_trait(?Send)]
 impl CelldOutboxAlarm for WorkerAlarm<'_> {
-    async fn set(&self, at: SystemTime, now: SystemTime) -> Result<(), TransportError> {
-        let offset = at.duration_since(now).unwrap_or(Duration::ZERO);
+    async fn get(&self) -> Result<Option<SystemTime>, TransportError> {
+        let armed = self.0.get_alarm().await.map_err(|error| {
+            TransportError::retryable(format!("cannot read celld cell alarm: {error}"))
+        })?;
+        Ok(armed.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64)))
+    }
+    async fn set(&self, at: SystemTime) -> Result<(), TransportError> {
+        // An offset from the runtime clock now, so the slot holds `at` itself.
+        let offset = at
+            .duration_since(crate::time::now())
+            .unwrap_or(Duration::ZERO);
         self.0.set_alarm(offset).await.map_err(|error| {
             TransportError::retryable(format!("cannot arm celld cell alarm: {error}"))
         })
@@ -373,7 +470,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::entity::{Entity, EventRecord};
     use crate::outbox::{OutboxMessage, OutboxMessageStatus};
@@ -414,27 +511,44 @@ mod tests {
             }
         }
     }
-    struct RecordingAlarm {
-        log: Arc<Mutex<Vec<&'static str>>>,
-        targets: Mutex<Vec<Duration>>,
-        fail: bool,
+
+    /// The Durable Object alarm slot. Every `set` is a durable write; `get`
+    /// is a read. The runtime clears the slot when the alarm runs: `fire`.
+    #[derive(Default)]
+    pub(in crate::microsvc::cell_host) struct RecordingAlarm {
+        pub log: Arc<Mutex<Vec<&'static str>>>,
+        /// Each write's target, as an offset from `NOW`.
+        pub targets: Mutex<Vec<Duration>>,
+        pub slot: Mutex<Option<SystemTime>>,
+        pub fail: bool,
+    }
+    impl RecordingAlarm {
+        pub fn writes(&self) -> usize {
+            self.targets.lock().unwrap().len()
+        }
+        pub fn fire(&self) {
+            *self.slot.lock().unwrap() = None;
+        }
     }
     #[async_trait::async_trait(?Send)]
     impl CelldOutboxAlarm for RecordingAlarm {
-        async fn set(&self, at: SystemTime, now: SystemTime) -> Result<(), TransportError> {
+        async fn get(&self) -> Result<Option<SystemTime>, TransportError> {
+            Ok(*self.slot.lock().unwrap())
+        }
+        async fn set(&self, at: SystemTime) -> Result<(), TransportError> {
             self.log.lock().unwrap().push("arm");
+            if self.fail {
+                return Err(TransportError::retryable("alarm unavailable"));
+            }
             self.targets
                 .lock()
                 .unwrap()
-                .push(at.duration_since(now).unwrap_or(Duration::ZERO));
-            if self.fail {
-                Err(TransportError::retryable("alarm unavailable"))
-            } else {
-                Ok(())
-            }
+                .push(at.duration_since(NOW).unwrap_or(Duration::ZERO));
+            *self.slot.lock().unwrap() = Some(at);
+            Ok(())
         }
     }
-    const NOW: SystemTime = SystemTime::UNIX_EPOCH;
+    pub(in crate::microsvc::cell_host) const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
     fn cell(pending: bool) -> AggregateCell<TestAggregate> {
         let cell = AggregateCell::new("aggregate-1").unwrap();
@@ -450,16 +564,12 @@ mod tests {
         cell
     }
     fn fixtures() -> (CelldOutbox, RecordingAlarm, RecordingPublisher) {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        (
-            CelldOutbox::new("OUTBOX").unwrap(),
-            RecordingAlarm {
-                log: log.clone(),
-                targets: Mutex::new(Vec::new()),
-                fail: false,
-            },
-            RecordingPublisher { log, fail: false },
-        )
+        let alarm = RecordingAlarm::default();
+        let publisher = RecordingPublisher {
+            log: alarm.log.clone(),
+            fail: false,
+        };
+        (CelldOutbox::new("OUTBOX").unwrap(), alarm, publisher)
     }
 
     #[test]
@@ -487,16 +597,10 @@ mod tests {
         assert!(base.with_max_attempts(0).is_err());
     }
     #[test]
-    fn arms_before_dispatch_and_publish_then_deletes_delivered_rows() {
+    fn arms_before_publish_then_deletes_delivered_rows() {
         block_on(async {
             let cell = cell(true);
             let (outbox, alarm, publisher) = fixtures();
-            let guard = outbox
-                .begin_command(cell.command_activity(), &alarm, NOW, None)
-                .await
-                .unwrap();
-            alarm.log.lock().unwrap().push("command");
-            drop(guard);
             let result = outbox
                 .drain_with(&cell, || Ok(publisher), &alarm, NOW, None)
                 .await
@@ -504,10 +608,8 @@ mod tests {
             assert_eq!(result.dispatch.published, 1);
             assert!(!result.is_deferred());
             assert!(cell.durable_outbox().unwrap().is_empty());
-            assert_eq!(
-                *alarm.log.lock().unwrap(),
-                ["arm", "command", "arm", "publish"]
-            );
+            assert_eq!(*alarm.log.lock().unwrap(), ["arm", "publish"]);
+            alarm.fire();
             let (_, _, publisher) = fixtures();
             assert!(!outbox
                 .drain_with(&cell, || Ok(publisher), &alarm, NOW, None)
@@ -515,10 +617,42 @@ mod tests {
                 .unwrap()
                 .is_deferred());
             assert_eq!(
-                alarm.log.lock().unwrap().len(),
-                4,
-                "idle wake neither rearms nor deletes another wake"
+                alarm.writes(),
+                1,
+                "an idle wake neither rearms nor deletes another wake"
             );
+        });
+    }
+    #[test]
+    fn a_slot_already_due_by_the_target_is_not_written_again() {
+        block_on(async {
+            let (outbox, alarm, _) = fixtures();
+            let interval = outbox.drain_interval();
+            // Empty slot: written.
+            assert!(outbox.schedule(&alarm, NOW, true, None).await.unwrap());
+            assert_eq!(alarm.writes(), 1);
+            // Same target, and an earlier one still to come: left alone.
+            outbox.schedule(&alarm, NOW, true, None).await.unwrap();
+            let later = NOW + Duration::from_secs(1);
+            outbox.schedule(&alarm, later, true, None).await.unwrap();
+            assert_eq!(alarm.writes(), 1);
+            // An earlier target moves it.
+            let soon = NOW + Duration::from_millis(250);
+            outbox
+                .schedule(&alarm, NOW, true, Some(soon))
+                .await
+                .unwrap();
+            assert_eq!(
+                *alarm.targets.lock().unwrap(),
+                [interval, Duration::from_millis(250)]
+            );
+            // A slot no longer in the future (the alarm now running) is
+            // rewritten: it will not wake the cell again.
+            outbox
+                .schedule(&alarm, NOW + Duration::from_millis(250), true, None)
+                .await
+                .unwrap();
+            assert_eq!(alarm.writes(), 3);
         });
     }
     #[test]
@@ -539,51 +673,34 @@ mod tests {
         });
     }
     #[test]
-    fn failed_prearm_does_not_admit_command_and_releases_activity_guard() {
-        block_on(async {
-            let cell = cell(false);
-            let (outbox, mut alarm, _) = fixtures();
-            alarm.fail = true;
-            assert!(outbox
-                .begin_command(cell.command_activity(), &alarm, NOW, None)
-                .await
-                .is_err());
-            assert!(!cell.command_activity().is_active());
-            assert_eq!(*alarm.log.lock().unwrap(), ["arm"]);
-        });
-    }
-    #[test]
     fn alarm_keeps_waking_while_a_command_is_suspended_before_commit() {
         block_on(async {
             let cell = cell(false);
             let (outbox, alarm, publisher) = fixtures();
-            let first = outbox
-                .begin_command(cell.command_activity(), &alarm, NOW, None)
-                .await
-                .unwrap();
+            // A command in flight holds the activity count (memory only).
+            let first = cell.command_activity().enter().unwrap();
             assert!(!outbox
                 .drain_with(&cell, || Ok(publisher.clone()), &alarm, NOW, None)
                 .await
                 .unwrap()
                 .is_deferred());
-            let second = outbox
-                .begin_command(cell.command_activity(), &alarm, NOW, None)
-                .await
-                .unwrap();
+            let second = cell.command_activity().enter().unwrap();
             drop(first);
+            alarm.fire();
             assert!(!outbox
                 .drain_with(&cell, || Ok(publisher.clone()), &alarm, NOW, None)
                 .await
                 .unwrap()
                 .is_deferred());
-            assert_eq!(*alarm.log.lock().unwrap(), ["arm", "arm", "arm", "arm"]);
+            assert_eq!(alarm.writes(), 2, "each wake during a command rearms");
             drop(second);
+            alarm.fire();
             assert!(!outbox
                 .drain_with(&cell, || Ok(publisher), &alarm, NOW, None)
                 .await
                 .unwrap()
                 .is_deferred());
-            assert_eq!(alarm.log.lock().unwrap().len(), 4);
+            assert_eq!(alarm.writes(), 2);
         });
     }
     #[test]
@@ -652,11 +769,6 @@ mod tests {
             let cell = cell(true);
             let (outbox, alarm, publisher) = fixtures();
             let soon = NOW + Duration::from_millis(250);
-            let guard = outbox
-                .begin_command(cell.command_activity(), &alarm, NOW, Some(soon))
-                .await
-                .unwrap();
-            drop(guard);
             let result = outbox
                 .drain_with(&cell, || Ok(publisher), &alarm, NOW, Some(soon))
                 .await
@@ -664,7 +776,7 @@ mod tests {
             assert_eq!(result.dispatch.published, 1);
             assert_eq!(
                 *alarm.targets.lock().unwrap(),
-                [Duration::from_millis(250), Duration::from_millis(250)],
+                [Duration::from_millis(250)],
                 "a watchdog rearm must never postpone an earlier domain alarm"
             );
         });
@@ -701,13 +813,20 @@ mod tests {
                 .unwrap()
                 .is_deferred());
             assert_eq!(*alarm.targets.lock().unwrap(), [Duration::from_secs(60)]);
+            // The next request's drain finds that domain alarm already armed.
+            assert!(!outbox
+                .drain_with(&cell, || Ok(publisher.clone()), &alarm, NOW, Some(later))
+                .await
+                .unwrap()
+                .is_deferred());
+            alarm.fire();
             assert!(!outbox
                 .drain_with(&cell, || Ok(publisher), &alarm, NOW, None)
                 .await
                 .unwrap()
                 .is_deferred());
             assert_eq!(
-                alarm.targets.lock().unwrap().len(),
+                alarm.writes(),
                 1,
                 "with no work and no domain alarm the slot is left alone"
             );

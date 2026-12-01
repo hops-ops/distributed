@@ -210,6 +210,10 @@ where
     /// Same principal/command ID plus the same canonical typed input replays
     /// the original payload without invoking the handler. Reusing the ID for a
     /// different command or input fails before domain effects can commit.
+    ///
+    /// The cell records every answer below 500 for the command ID, rejections
+    /// included, and replays it: a replay commits nothing, and retrying a
+    /// 4xx with the same ID returns the same 4xx.
     pub async fn dispatch_idempotent(
         &self,
         command: &str,
@@ -217,18 +221,15 @@ where
         input: Value,
         session: Session,
     ) -> Result<CausalDispatchResult, CausalDispatchError> {
-        #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
-        let _command = self
-            .begin_command()
-            .await
-            .map_err(|error| CausalDispatchError::Internal(error.to_string()))?;
-        let result = self
-            .routes
-            .dispatch_cell_causal(command, identity, input, session, &self.shard)
-            .await;
-        #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
-        self.reschedule_after_command().await;
-        result
+        self.dispatch_idempotent_batch(vec![CellBatchCommand {
+            command: command.to_string(),
+            identity: identity.clone(),
+            input,
+            session,
+        }])
+        .await
+        .pop()
+        .expect("a batch of one command returns one result")
     }
 
     /// Dispatch `commands` in order, each exactly as
@@ -249,10 +250,31 @@ where
             return Vec::new();
         }
         #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
-        let _command = match self.begin_command().await {
-            Ok(guard) => guard,
-            Err(error) => return vec![Err(CausalDispatchError::Internal(error.to_string()))],
-        };
+        {
+            let outbox = match self.outbox_config() {
+                Ok(outbox) => outbox,
+                Err(error) => return vec![Err(CausalDispatchError::Internal(error.to_string()))],
+            };
+            outbox
+                .dispatch(
+                    self,
+                    &super::celld_outbox::WorkerAlarm(&self.storage),
+                    crate::time::now(),
+                    commands,
+                )
+                .await
+        }
+        #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
+        self.dispatch_commands(commands, None).await
+    }
+
+    /// Run `commands` in order through the command ledger, arming `wake`
+    /// before each commit that leaves it work.
+    pub(super) async fn dispatch_commands(
+        &self,
+        commands: Vec<CellBatchCommand>,
+        wake: Option<&dyn CellWake>,
+    ) -> Vec<Result<CausalDispatchResult, CausalDispatchError>> {
         let mut results = Vec::with_capacity(commands.len());
         for command in commands {
             let result = self
@@ -263,6 +285,7 @@ where
                     command.input,
                     command.session,
                     &self.shard,
+                    wake,
                 )
                 .await;
             let stop = result.as_ref().is_err_and(ends_batch);
@@ -271,8 +294,6 @@ where
                 break;
             }
         }
-        #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
-        self.reschedule_after_command().await;
         results
     }
 
@@ -509,34 +530,6 @@ where
         })
     }
 
-    /// A command may have armed an alarm due before the prearmed watchdog
-    /// wake; move the one Durable Object alarm earlier if so. Failure is only
-    /// logged: the prearmed watchdog still wakes the cell, which re-plans.
-    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
-    async fn reschedule_after_command(&self) {
-        let Ok(outbox) = self.outbox_config() else {
-            return;
-        };
-        let next_alarm = match self.next_schedule_due() {
-            Ok(next_alarm) => next_alarm,
-            Err(error) => {
-                worker::console_error!("cell alarm lookup failed after command: {error}");
-                return;
-            }
-        };
-        if let Err(error) = outbox
-            .schedule(
-                &super::celld_outbox::WorkerAlarm(&self.storage),
-                crate::time::now(),
-                true,
-                next_alarm,
-            )
-            .await
-        {
-            worker::console_error!("cell alarm reschedule failed after command: {error}");
-        }
-    }
-
     #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     fn outbox_config(
         &self,
@@ -546,21 +539,6 @@ where
                 "aggregate cell has no celld outbox binding configured",
             )
         })
-    }
-
-    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
-    async fn begin_command(
-        &self,
-    ) -> Result<super::celld_outbox::CommandGuard, crate::bus::TransportError> {
-        let next_alarm = self.next_schedule_due().map_err(alarm_transport_error)?;
-        self.outbox_config()?
-            .begin_command(
-                &self.activity,
-                &super::celld_outbox::WorkerAlarm(&self.storage),
-                crate::time::now(),
-                next_alarm,
-            )
-            .await
     }
 
     #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
@@ -708,6 +686,20 @@ where
             activity: Default::default(),
         })
     }
+}
+
+/// The cell host's durable wake: the Durable Object alarm on celld.
+///
+/// A command whose commit leaves the wake work to do (outbox rows to
+/// deliver, alarm rows to fire) arms it before that commit, so a crash right
+/// after the commit still wakes the cell. Nothing else arms it: a replay
+/// commits nothing, and a rejection or a commit with neither writes only its
+/// ledger answer.
+pub(crate) trait CellWake: Sync {
+    /// Arm the wake. An error abandons the command before it commits.
+    fn arm(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
 }
 
 /// One command of [`AggregateCell::dispatch_idempotent_batch`].
