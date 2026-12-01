@@ -18,9 +18,11 @@ chart therefore mounts the containing checkout: hostPath without
 the Environment root to `/workspace`, so it cannot run this fixture with
 hops-cli v0.57.1; CI uses hostPath on kind. A Node init container places
 the pinned Node/npm toolchain beside the Rust toolchain without a custom local
-image or chart-level package installer. The linked framework package pins and
-installs its required `wasm-pack` compiler, so declared Rust/WASM pures are
-built inside the same lifecycle too. Dependency and framework builds are owned
+image. The container builds the pinned `wasm-pack` from crates.io
+(`cargo install --locked`) before `distributed dev`, which runs it from `PATH`,
+so declared Rust/WASM pures are built inside the same lifecycle too. That
+build repeats on every pod start, because the image's Cargo home is not
+persisted. Dependency and framework builds are owned
 by `distributed dev`, not by chart shell scripts or a second UI Deployment.
 
 OIDC project, demo humans, and web application resources live in the explicit

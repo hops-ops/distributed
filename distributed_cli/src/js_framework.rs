@@ -189,13 +189,6 @@ impl JavascriptFrameworkPackage {
             .map(|root| receipt_path(project_root, root))
     }
 
-    pub(crate) fn wasm_pack_launcher(&self, ui_root: &Path) -> PathBuf {
-        match &self.source {
-            JavascriptPackageSource::Local { root } => root.join("node_modules/wasm-pack/run.js"),
-            JavascriptPackageSource::Registry => ui_root.join("node_modules/wasm-pack/run.js"),
-        }
-    }
-
     pub(crate) fn verify_installed(&self, ui_root: &Path) -> Result<(), LifecycleError> {
         let installed_root = ui_root.join("node_modules").join(DISTRIBUTED_JS_PACKAGE);
         match &self.source {
@@ -309,9 +302,6 @@ fn prepare_local_package(
         dependencies_installed(root),
     );
     if current {
-        if !check {
-            prepare_local_wasm_pack(root, stop)?;
-        }
         return Ok(());
     }
     if check {
@@ -340,7 +330,6 @@ fn prepare_local_package(
             stop,
         )?;
     }
-    prepare_local_wasm_pack(root, stop)?;
     eprintln!(
         "distributed: compiling local {DISTRIBUTED_JS_PACKAGE} from {}",
         root.display()
@@ -418,32 +407,6 @@ fn receipt_is_current(
                 && receipt.tool_identity == tool_identity
                 && current_output == Some(receipt.output_identity.as_str())
         })
-}
-
-fn prepare_local_wasm_pack(root: &Path, stop: Option<&AtomicBool>) -> Result<(), LifecycleError> {
-    let package = root.join("node_modules/wasm-pack/package.json");
-    if !package.is_file() {
-        return Ok(());
-    }
-    let binary = root
-        .join("node_modules/wasm-pack/binary")
-        .join(if cfg!(windows) {
-            "wasm-pack.exe"
-        } else {
-            "wasm-pack"
-        });
-    if binary.is_file() {
-        return Ok(());
-    }
-    eprintln!(
-        "distributed: installing the pinned wasm-pack binary required by {DISTRIBUTED_JS_PACKAGE}"
-    );
-    run_npm(
-        root,
-        &["rebuild", "wasm-pack"],
-        "JavaScript framework wasm-pack install",
-        stop,
-    )
 }
 
 fn build_local_package_staged(
@@ -1190,17 +1153,6 @@ mod tests {
             },
         };
         local.verify_installed(&ui).unwrap();
-        assert_eq!(
-            local.wasm_pack_launcher(&ui),
-            installed
-                .canonicalize()
-                .unwrap()
-                .join("node_modules/wasm-pack/run.js")
-        );
-        assert_eq!(
-            registry("0.1.0").wasm_pack_launcher(&ui),
-            ui.join("node_modules/wasm-pack/run.js")
-        );
         let error = local
             .verify_installed(&fixture.path().join("elsewhere"))
             .unwrap_err()

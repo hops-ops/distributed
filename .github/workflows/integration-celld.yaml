@@ -169,6 +169,12 @@ jobs:
       - name: Install worker-build
         run: cargo install worker-build --version 0.8.7 --locked || cargo install worker-build --version 0.8.7
 
+      # The e2e-ui blob pure compiles with the `wasm-pack` on PATH. Built from
+      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
+      # download from GitHub release assets.
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.0 --locked
+
       - name: Install celld CLI (pinned in /.celld-version)
         run: |
           scripts/celld.sh install

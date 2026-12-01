@@ -380,7 +380,7 @@ fn discover_from_metadata(
     } else {
         format!("{{root}}/{}/Cargo.toml", portable_path(cargo_relative)?)
     };
-    let mut describe_args = Vec::from([
+    let describe_args = Vec::from([
         "describe".to_string(),
         "--manifest-path".to_string(),
         cargo_manifest,
@@ -391,16 +391,6 @@ fn discover_from_metadata(
         "--distributed-path".to_string(),
         distributed_root.to_string_lossy().into_owned(),
     ]);
-    if let Some(wasm_pack_launcher) = javascript
-        .as_ref()
-        .zip(ui_root)
-        .map(|(javascript, ui)| javascript.wasm_pack_launcher(ui))
-    {
-        describe_args.extend([
-            "--wasm-pack-launcher".to_string(),
-            wasm_pack_launcher.to_string_lossy().into_owned(),
-        ]);
-    }
     let mut executors = BTreeMap::from([(
         "distributed.application-manifest".to_string(),
         LifecycleExecutor {
@@ -1980,11 +1970,6 @@ mod tests {
                     "--distributed-path",
                 ]),
                 vec![format!("/registry/distributed-{CLI_VERSION}")],
-                strings(&["--wasm-pack-launcher"]),
-                vec![ui
-                    .join("node_modules/wasm-pack/run.js")
-                    .to_string_lossy()
-                    .into_owned()],
             ]
             .concat()
         );
@@ -2054,9 +2039,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["distributed.application-manifest"]
         );
-        assert!(!config.executors["distributed.application-manifest"]
-            .args
-            .contains(&"--wasm-pack-launcher".to_string()));
         assert_eq!(config.source.rust, config.source.cli);
         assert_eq!(
             project

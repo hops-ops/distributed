@@ -66,14 +66,10 @@
     "prepack": "npm run build"
   },
   "peerDependencies": {
-    "svelte": "^5.7.0",
-    "wasm-pack": "0.15.0"
+    "svelte": "^5.7.0"
   },
   "peerDependenciesMeta": {
     "svelte": {
-      "optional": true
-    },
-    "wasm-pack": {
       "optional": true
     }
   },
@@ -82,8 +78,7 @@
     "esbuild": "^0.28.0",
     "publint": "^0.3.22",
     "svelte": "5.57.1",
-    "typescript": "5.9.3",
-    "wasm-pack": "0.15.0"
+    "typescript": "5.9.3"
   },
   "engines": {
     "node": ">=20.3.0"
