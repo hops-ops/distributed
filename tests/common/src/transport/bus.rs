@@ -31,10 +31,9 @@ use distributed::bus::{
 };
 use distributed::bus::{Message, MessageKind};
 use distributed::outbox_worker::{SOURCE_AGGREGATE_ID, SOURCE_AGGREGATE_TYPE};
-use tracing::instrument::WithSubscriber as _;
 use tracing::Level;
 
-use crate::logs::{LogLine, Logs};
+use crate::logs::{capture, LogLine};
 
 /// How a test target connects its transport.
 pub trait BusHarness: Sized {
@@ -470,17 +469,14 @@ pub async fn retried_delivery_is_logged<H: BusHarness>(harness: &H, kind: Messag
     produce(&bus, message(kind, "flaky")).await;
 
     let handled = Handled::default();
-    let logs = Logs::new();
     let router = handlers(
         kind,
         GROUP,
         &[name_for(kind)],
         fail_first("flaky", &handled),
     );
-    consume(&bus, kind, router, RunOptions::until_idle())
-        .with_subscriber(logs.dispatch())
-        .await
-        .expect("the consumer drains");
+    let (consumed, logs) = capture(consume(&bus, kind, router, RunOptions::until_idle())).await;
+    consumed.expect("the consumer drains");
     assert_eq!(
         handled.ids(),
         vec!["flaky".to_string()],
@@ -752,10 +748,7 @@ where
             Ok(())
         })
     };
-    let logs = Logs::new();
-    drain(&bus, kind, router())
-        .with_subscriber(logs.dispatch())
-        .await;
+    let ((), logs) = capture(drain(&bus, kind, router())).await;
     let dead_lettered = logs.containing("dead-lettering");
     assert_eq!(dead_lettered.len(), 1, "{dead_lettered:?}");
     assert_eq!(dead_lettered[0].level, Level::ERROR);
