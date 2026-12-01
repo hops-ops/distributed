@@ -76,9 +76,6 @@ spec:
               {{- end }}
               echo "source present; starting coherent Distributed lifecycle"
               cargo --version
-              # Browser WASM pures compile with the wasm-pack on PATH, built
-              # from crates.io (no GitHub release download).
-              cargo install wasm-pack --version 0.15.0 --locked
               node --version
               npm --version
               exec cargo run --manifest-path /workspace/Cargo.toml \
@@ -118,6 +115,11 @@ spec:
             {{- end }}
             - name: PATH
               value: "/opt/node/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            # `distributed` installs its pinned wasm-pack under
+            # $XDG_CACHE_HOME/distributed/tools on first need; the volume keeps
+            # it across container restarts.
+            - name: XDG_CACHE_HOME
+              value: /var/cache/distributed-dev
             {{- if and .Values.browserIngress.enabled .Values.browserIngress.caConfigMap }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/hops-local-ca/ca.crt
@@ -138,6 +140,8 @@ spec:
               mountPath: /workspace/js/node_modules
             - name: node-toolchain
               mountPath: /opt/node
+            - name: tool-cache
+              mountPath: /var/cache/distributed-dev
       volumes:
         {{- if and .Values.browserIngress.enabled .Values.browserIngress.caConfigMap }}
         - name: hops-local-ca
@@ -159,4 +163,6 @@ spec:
         - name: js-node-modules
           emptyDir: {}
         - name: node-toolchain
+          emptyDir: {}
+        - name: tool-cache
           emptyDir: {}
