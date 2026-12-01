@@ -44,6 +44,7 @@ pub mod commands;
 pub mod env;
 pub mod ids;
 pub mod lease;
+pub mod logs;
 pub mod outbox;
 pub mod read_models;
 pub mod repository;

@@ -1,0 +1,89 @@
+//! Log lines a test can assert on.
+//!
+//! [`Logs::dispatch`] is a subscriber that keeps every event it sees. Scope
+//! it to a future with [`tracing::instrument::WithSubscriber`] (it follows
+//! the future across a multi-threaded runtime's workers) or to a closure with
+//! [`tracing::dispatcher::with_default`]; events from anywhere else are not
+//! captured.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use tracing::field::{Field, Visit};
+use tracing::{Dispatch, Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+/// One captured event: its level and every field as text. The event's own
+/// text is the `message` field.
+#[derive(Clone, Debug)]
+pub struct LogLine {
+    pub level: Level,
+    pub fields: BTreeMap<String, String>,
+}
+
+impl LogLine {
+    /// The value of `field`, if the event recorded it.
+    pub fn field(&self, field: &str) -> Option<&str> {
+        self.fields.get(field).map(String::as_str)
+    }
+
+    /// The event's text.
+    pub fn message(&self) -> &str {
+        self.field("message").unwrap_or_default()
+    }
+}
+
+/// Every event logged while [`Logs::dispatch`] was the subscriber.
+#[derive(Clone, Default)]
+pub struct Logs(Arc<Mutex<Vec<LogLine>>>);
+
+impl Logs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A subscriber that stores every event here.
+    pub fn dispatch(&self) -> Dispatch {
+        Dispatch::new(tracing_subscriber::registry().with(Capture(self.clone())))
+    }
+
+    /// Every captured line, oldest first.
+    pub fn lines(&self) -> Vec<LogLine> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// The captured lines whose text contains `text`.
+    pub fn containing(&self, text: &str) -> Vec<LogLine> {
+        self.lines()
+            .into_iter()
+            .filter(|line| line.message().contains(text))
+            .collect()
+    }
+}
+
+struct Capture(Logs);
+
+impl<S: Subscriber> Layer<S> for Capture {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0 .0.lock().unwrap().push(LogLine {
+            level: *event.metadata().level(),
+            fields: fields.0,
+        });
+    }
+}
+
+#[derive(Default)]
+struct Fields(BTreeMap<String, String>);
+
+impl Visit for Fields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}

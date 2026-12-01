@@ -284,6 +284,17 @@ bus.listen(
   publishing a `distributed.dead_letter` event to itself; `with_dead_letters`
   names another `DeadLetterSink`. If the dead letter cannot be stored the
   delivery is handed back and the run ends with an error.
+- **Every failed delivery is logged**, once per attempt, by the runner, so
+  the line is the same on every bus. A delivery that will be retried logs at
+  `warn` ("a delivery failed; it will be redelivered after the backoff"); one
+  that is dead-lettered, dropped (`LogAndAck`) or stops the consumer logs at
+  `error`. Fields: `consumer` (the group with its scope), `subscriber` (the
+  projector, for a projector's consumer), `message_name`, `message_id`,
+  `attempt`, `error`, `error_kind` (`retryable` or `permanent`) and, for a
+  retry, `backoff_ms`. Nothing is rate-limited: a delivery that keeps
+  failing logs at the pace of its backoff. The
+  `distributed_transport_failures_total` metric carries the same
+  `message` name (`unknown` when the transport could not decode it).
 
 RabbitMQ reports only whether a delivery is a redelivery, so `max_attempts`
 above 2 never triggers there. Positional sources (Kafka, the SQL log) cannot

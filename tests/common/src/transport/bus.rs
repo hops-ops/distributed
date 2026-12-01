@@ -30,6 +30,10 @@ use distributed::bus::{
 };
 use distributed::bus::{Message, MessageKind};
 use distributed::outbox_worker::{SOURCE_AGGREGATE_ID, SOURCE_AGGREGATE_TYPE};
+use tracing::instrument::WithSubscriber as _;
+use tracing::Level;
+
+use crate::logs::{LogLine, Logs};
 
 /// How a test target connects its transport.
 pub trait BusHarness: Sized {
@@ -446,6 +450,54 @@ pub async fn retryable_failure_is_redelivered<H: BusHarness>(harness: &H, kind: 
     );
 }
 
+/// A failed delivery that will be retried is logged once, at `warn`, with
+/// the consumer, the message's name and id, the attempt, the error and its
+/// kind, and the backoff chosen. The runner logs it above the transport, so
+/// every bus logs the same line.
+pub async fn retried_delivery_is_logged<H: BusHarness>(harness: &H, kind: MessageKind) {
+    let bus = harness.bus().await;
+    establish(&bus, kind, GROUP, &[name_for(kind)]).await;
+    produce(&bus, message(kind, "flaky")).await;
+
+    let handled = Handled::default();
+    let logs = Logs::new();
+    let router = handlers(
+        kind,
+        GROUP,
+        &[name_for(kind)],
+        fail_first("flaky", &handled),
+    );
+    consume(&bus, kind, router, RunOptions::until_idle())
+        .with_subscriber(logs.dispatch())
+        .await
+        .expect("the consumer drains");
+    assert_eq!(
+        handled.ids(),
+        vec!["flaky".to_string()],
+        "then it succeeded"
+    );
+
+    let retried = logs.containing("will be redelivered");
+    assert_eq!(retried.len(), 1, "one line per failed attempt: {retried:?}");
+    let line = &retried[0];
+    assert_eq!(line.level, Level::WARN);
+    assert_failed_delivery(line, kind, "flaky", "retryable");
+    assert!(line.field("error").unwrap().contains("not yet"), "{line:?}");
+    // `until_idle` redelivers at once.
+    assert_eq!(line.field("backoff_ms"), Some("0"));
+}
+
+/// The fields every failed-delivery line carries, on a consumer with no
+/// projector (so no `subscriber`) on its first attempt.
+fn assert_failed_delivery(line: &LogLine, kind: MessageKind, id: &str, error_kind: &str) {
+    assert_eq!(line.field("consumer"), Some(GROUP), "{line:?}");
+    assert_eq!(line.field("subscriber"), None, "{line:?}");
+    assert_eq!(line.field("message_name"), Some(name_for(kind)), "{line:?}");
+    assert_eq!(line.field("message_id"), Some(id), "{line:?}");
+    assert_eq!(line.field("attempt"), Some("1"), "{line:?}");
+    assert_eq!(line.field("error_kind"), Some(error_kind), "{line:?}");
+}
+
 /// Reordered delivery: whether a message retried at once can be overtaken
 /// by the one behind it is declared, and holds.
 pub async fn retried_message_keeps_its_declared_position<H: BusHarness>(
@@ -535,7 +587,14 @@ where
             Ok(())
         })
     };
-    drain(&bus, kind, router()).await;
+    let logs = Logs::new();
+    drain(&bus, kind, router())
+        .with_subscriber(logs.dispatch())
+        .await;
+    let dead_lettered = logs.containing("dead-lettering");
+    assert_eq!(dead_lettered.len(), 1, "{dead_lettered:?}");
+    assert_eq!(dead_lettered[0].level, Level::ERROR);
+    assert_failed_delivery(&dead_lettered[0], kind, "poison", "permanent");
     // A second run finds nothing: the poison message was acknowledged.
     drain(&bus, kind, router()).await;
     assert_eq!(handled.ids(), vec!["ok".to_string()]);
@@ -774,6 +833,12 @@ macro_rules! bus_conformance_tests {
                 retryable_failure_is_redelivered,
                 Event
             );
+            scenario!(
+                retried_command_is_logged,
+                retried_delivery_is_logged,
+                Command
+            );
+            scenario!(retried_event_is_logged, retried_delivery_is_logged, Event);
             scenario!(
                 retried_command_keeps_declared_position,
                 retried_message_keeps_its_declared_position,

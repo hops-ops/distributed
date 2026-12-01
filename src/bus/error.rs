@@ -34,6 +34,14 @@ impl TransportErrorKind {
     pub fn is_permanent(self) -> bool {
         matches!(self, TransportErrorKind::Permanent)
     }
+
+    /// `"retryable"` or `"permanent"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TransportErrorKind::Retryable => "retryable",
+            TransportErrorKind::Permanent => "permanent",
+        }
+    }
 }
 
 /// An error raised by a transport adapter or runner, classified as retryable or
@@ -131,11 +139,12 @@ pub(crate) fn retryable(context: &str, err: impl fmt::Display) -> TransportError
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self.kind {
-            TransportErrorKind::Retryable => "retryable",
-            TransportErrorKind::Permanent => "permanent",
-        };
-        write!(f, "transport error ({kind}): {}", self.message)
+        write!(
+            f,
+            "transport error ({}): {}",
+            self.kind.as_str(),
+            self.message
+        )
     }
 }
 
