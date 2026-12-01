@@ -1204,20 +1204,28 @@ impl Service {
     /// Deliver one event to one projector, as that projector's consumer does.
     ///
     /// The projector owns raw parsing, so it can durably record a decode
-    /// failure at the authenticated source cursor.
+    /// failure at the authenticated source cursor. On the delivery's
+    /// `final_attempt` a retryable failure is recorded as terminal too, and
+    /// one that cannot be recorded halts the projector: it is never returned
+    /// as retryable, so it is never dead-lettered.
     pub(crate) async fn dispatch_projector(
         &self,
         projector: usize,
         message: &Message,
         ordered: Option<&OrderedDelivery>,
+        final_attempt: bool,
     ) -> Result<(), HandlerError> {
         #[cfg(feature = "metrics")]
         let started = Instant::now();
         let route = &self.projectors[projector];
         let result = match self.ensure_mutations_open() {
             Ok(()) => {
-                let work =
-                    self.routes[route.route].dispatch_projector(&route.name, message, ordered);
+                let work = self.routes[route.route].dispatch_projector(
+                    &route.name,
+                    message,
+                    ordered,
+                    final_attempt,
+                );
                 #[cfg(feature = "otel")]
                 let work = {
                     use tracing::Instrument as _;
@@ -1267,7 +1275,9 @@ impl Service {
     /// transport principal.
     ///
     /// The ledger command ID derives from the message ID, so a redelivery
-    /// replays the committed receipt and the handler does not run again.
+    /// replays the committed receipt and the handler does not run again. A
+    /// rejection the ledger recorded succeeds with `null`: the ledger is its
+    /// record, so a consumer acknowledges it instead of dead-lettering it.
     async fn dispatch_transport_command(
         &self,
         message: &Message,
@@ -1298,7 +1308,7 @@ impl Service {
             ))
         })?;
         let input = message_to_json_input(message)?;
-        CommandHost::invoke(
+        let result = CommandHost::invoke(
             self,
             &message.name,
             &transport_command_id(service_id, &message.name, message_id),
@@ -1307,9 +1317,30 @@ impl Service {
             VerifiedPrincipal::trusted_transport(TRANSPORT_USER_ID),
             None,
         )
-        .await
-        .map(|result| result.payload)
-        .map_err(transport_command_error)
+        .await;
+        match result {
+            Ok(result) => Ok(result.payload),
+            // The handler refused the command and the ledger recorded the
+            // refusal; every redelivery replays it. The ledger is the record,
+            // so the delivery is done, not a dead letter. (An unauthorized
+            // session is refused before the ledger and is not recorded.)
+            Err(CausalDispatchError::Rejected {
+                code,
+                status,
+                message: reason,
+            }) if status < 500 && code != "UNAUTHORIZED" => {
+                tracing::info!(
+                    command = message.name(),
+                    message_id,
+                    code,
+                    status,
+                    %reason,
+                    "a command was rejected; the command ledger records it, so the delivery is acknowledged"
+                );
+                Ok(Value::Null)
+            }
+            Err(error) => Err(transport_command_error(error)),
+        }
     }
 
     fn lane_route_indices(

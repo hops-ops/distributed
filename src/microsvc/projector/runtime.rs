@@ -52,6 +52,7 @@ pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
         dependencies: &'a D,
         message: &'a Message,
         ordered: Option<&'a OrderedDelivery>,
+        final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a>;
 
     fn compiled(&self) -> &CompiledProjectionTopology;
@@ -167,6 +168,7 @@ where
         dependencies: &'a D,
         message: &'a Message,
         ordered: Option<&'a OrderedDelivery>,
+        final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let ordered = ordered.ok_or_else(|| {
@@ -212,6 +214,7 @@ where
                         HandlerError::DecodeFailed(
                             "domain occurrence differs from its transport envelope".into(),
                         ),
+                        final_attempt,
                     )
                     .await
                 }
@@ -229,6 +232,7 @@ where
                         HandlerError::DecodeFailed(format!(
                             "domain occurrence could not be decoded: {error}"
                         )),
+                        final_attempt,
                     )
                     .await
                 }
@@ -245,6 +249,7 @@ where
                             message_id,
                             causation_id,
                             HandlerError::Other(Box::new(error)),
+                            final_attempt,
                         )
                         .await
                     }
@@ -345,8 +350,14 @@ where
                 let (projection, applied) =
                     ModeledProjection::new(self.executor.program_id, lowered);
                 if let Err(error) = handle(context, projection).await {
-                    return handle_projector_error(store, failure_input, "modeled_handler", error)
-                        .await;
+                    return handle_projector_error(
+                        store,
+                        failure_input,
+                        "modeled_handler",
+                        error,
+                        final_attempt,
+                    )
+                    .await;
                 }
                 if !applied.load(std::sync::atomic::Ordering::Acquire) {
                     return handle_projector_error(
@@ -357,13 +368,20 @@ where
                             "modeled projector handler returned without applying its projection"
                                 .into(),
                         ),
+                        final_attempt,
                     )
                     .await;
                 }
             } else if let Some(lowered) = lowered {
                 if let Err(error) = context.apply_portable(lowered).await {
-                    return handle_projector_error(store, failure_input, "modeled_apply", error)
-                        .await;
+                    return handle_projector_error(
+                        store,
+                        failure_input,
+                        "modeled_apply",
+                        error,
+                        final_attempt,
+                    )
+                    .await;
                 }
             }
             let workspace = workspace
@@ -379,6 +397,7 @@ where
                         failure_input,
                         "modeled_workspace_seal",
                         error,
+                        final_attempt,
                     )
                     .await
                 }
@@ -395,6 +414,7 @@ where
                         failure_input,
                         "modeled_commit_projection",
                         error,
+                        final_attempt,
                     )
                     .await
                 }
@@ -476,6 +496,7 @@ where
         dependencies: &'a D,
         message: &'a Message,
         ordered: Option<&'a OrderedDelivery>,
+        final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let ordered = ordered.ok_or_else(|| {
@@ -517,6 +538,7 @@ where
                                 message_id,
                                 causation_id,
                                 error.into(),
+                                final_attempt,
                             )
                             .await
                         }
@@ -530,6 +552,7 @@ where
                             message_id,
                             causation_id,
                             HandlerError::from(error),
+                            final_attempt,
                         )
                         .await
                     }
@@ -616,6 +639,7 @@ where
                             failure_input,
                             "json_decode",
                             HandlerError::from(error),
+                            final_attempt,
                         )
                         .await
                     }
@@ -629,6 +653,7 @@ where
                         failure_input,
                         "typed_decode",
                         HandlerError::from(error),
+                        final_attempt,
                     )
                     .await
                 }
@@ -638,7 +663,14 @@ where
             let (context, workspace) =
                 CausalProjectorContext::new(message, D::Store::clone(store), workspace);
             if let Err(error) = (self.handle)(context, input).await {
-                return handle_projector_error(store, failure_input, "handler_error", error).await;
+                return handle_projector_error(
+                    store,
+                    failure_input,
+                    "handler_error",
+                    error,
+                    final_attempt,
+                )
+                .await;
             }
             let workspace = workspace
                 .lock()
@@ -653,6 +685,7 @@ where
                         failure_input,
                         "workspace_seal",
                         error,
+                        final_attempt,
                     )
                     .await
                 }
@@ -669,6 +702,7 @@ where
                         failure_input,
                         "commit_projection",
                         error,
+                        final_attempt,
                     )
                     .await
                 }

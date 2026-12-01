@@ -16,8 +16,9 @@ derived from the delivery count: `base * 2^(attempt - 1)`, capped (defaults
 runner computes the delay above the transport, so every bus uses the same
 policy; on NATS JetStream it is the NAK delay. The first retry is still prompt,
 and a message that fails every time is not redelivered ahead of newer messages
-in a hot loop. Retries are unlimited unless `RunOptions::with_max_attempts`
-sets a limit, after which the message is dead-lettered.
+in a hot loop. After `RunOptions::max_attempts` failed deliveries (100 by
+default; `with_max_attempts`) the message is given up on: dead-lettered, or,
+for a projector, recorded as its terminal failure.
 `RetryBackoff::immediate()` (the `RunOptions::until_idle()` default) redelivers
 at once and is meant for tests.
 

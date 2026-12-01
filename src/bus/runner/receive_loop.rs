@@ -87,13 +87,21 @@ where
 
     while let Some(received) = next_delivery(source, &options.until, service, transport).await? {
         let result = if let Some(error) = received.decode_error() {
-            Err(TransportError::new(error.kind(), error.message()))
+            let error = TransportError::new(error.kind(), error.message());
+            Err(router.undecodable(received.message(), error))
         } else if !router.handles(received.message().kind, received.message().name()) {
             settle_ignored(service, transport, received).await?;
             continue;
         } else {
             let _dispatching = dispatching(&options.until);
-            dispatch(router, received.message(), received.ordered_delivery()).await
+            let last = received.attempts() >= options.max_attempts;
+            dispatch(
+                router,
+                received.message(),
+                received.ordered_delivery(),
+                last,
+            )
+            .await
         };
         settle_result(
             service,
@@ -310,7 +318,14 @@ async fn settle_result<M: ReceivedMessage>(
                 message: received.message().clone(),
                 reason: error.to_string(),
                 consumer: consumer.unwrap_or_default().to_owned(),
+                subscriber: subscriber.map(str::to_owned),
+                error_kind: error.kind(),
                 attempts,
+                failed_at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    }),
             };
             if let Err(sink_error) = sink.dead_letter(dead).await {
                 hand_back(received).await?;
@@ -590,6 +605,7 @@ where
         };
         if let Some(error) = received.decode_error() {
             let error = TransportError::new(error.kind(), error.message());
+            let error = self.router.undecodable(received.message(), error);
             let consumer = consumer_name(self.router.as_ref());
             let outcome = settle_result(
                 service,
@@ -649,7 +665,10 @@ where
     ) {
         let stops = |error: &TransportError, options: &RunOptions| {
             error.should_retain_and_stop()
-                || options.failure_policy.resolve(error, 1, None) == FailureAction::Stop
+                || options
+                    .failure_policy
+                    .resolve(error, 1, options.max_attempts)
+                    == FailureAction::Stop
         };
         let Some(entry) = self.in_flight.get_mut(&sequence) else {
             return;
@@ -758,11 +777,20 @@ where
     }
 }
 
+/// Dispatch one delivery; `last` when it is the delivery's last attempt.
 async fn dispatch<R: MessageRouter>(
     router: &R,
     message: &Message,
     ordered: Option<&OrderedDelivery>,
+    last: bool,
 ) -> Result<(), TransportError> {
+    let work = async {
+        if last {
+            router.dispatch_final(message, ordered).await
+        } else {
+            router.dispatch_ordered(message, ordered).await
+        }
+    };
     #[cfg(feature = "otel")]
     {
         use tracing::Instrument as _;
@@ -772,15 +800,12 @@ async fn dispatch<R: MessageRouter>(
             &span,
             &message.metadata,
         );
-        return router
-            .dispatch_ordered(message, ordered)
-            .instrument(span)
-            .await;
+        return work.instrument(span).await;
     }
 
     #[cfg(not(feature = "otel"))]
     {
-        router.dispatch_ordered(message, ordered).await
+        work.await
     }
 }
 

@@ -36,7 +36,7 @@ use lapin::{Channel, ExchangeKind};
 use super::rabbitmq::{connect_channel, publish_confirmed, RabbitSource};
 use super::{
     retryable, run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, PublishDeadLetters,
-    RunOptions, TransportError,
+    RunOptions, TransportError, DEAD_LETTER_EVENT,
 };
 use super::{validate_message_name, Message};
 
@@ -191,6 +191,37 @@ impl RabbitBus {
         Ok(format!("{}.evt.{group}", self.validated_namespace()?))
     }
 
+    /// The durable queue every dead letter of the namespace lands in, bound
+    /// to the events exchange for [`DEAD_LETTER_EVENT`]. A topic exchange
+    /// drops an event no queue is bound for, so without it a dead letter
+    /// with no subscriber would be lost.
+    fn dead_letter_queue(&self) -> Result<String, TransportError> {
+        Ok(format!("{}.dead-letters", self.validated_namespace()?))
+    }
+
+    /// Declare and bind the dead-letter queue, once per process.
+    async fn ensure_dead_letter_queue(&self) -> Result<(), TransportError> {
+        let queue = self.dead_letter_queue()?;
+        if self.already_declared(&queue) {
+            return Ok(());
+        }
+        let exchange = self.events_exchange()?;
+        self.ensure_events_exchange(&exchange).await?;
+        self.declare_queue(&self.channel, &queue).await?;
+        self.channel
+            .queue_bind(
+                ShortString::from(queue.as_str()),
+                ShortString::from(exchange.as_str()),
+                ShortString::from(DEAD_LETTER_EVENT),
+                QueueBindOptions::default(),
+                FieldTable::default(),
+            )
+            .await
+            .map_err(|err| retryable("amqp queue_bind", err))?;
+        self.mark_declared(&queue);
+        Ok(())
+    }
+
     /// Whether this process already declared `name`. Never poisoned in
     /// practice (the guarded section runs no user code); recover defensively.
     fn already_declared(&self, name: &str) -> bool {
@@ -310,6 +341,9 @@ impl Bus for RabbitBus {
 
     async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
         checked_name(message.name())?;
+        if message.name() == DEAD_LETTER_EVENT {
+            self.ensure_dead_letter_queue().await?;
+        }
         let exchange = self.events_exchange()?;
         self.ensure_events_exchange(&exchange).await?;
         let routing_key = message.name().to_string();

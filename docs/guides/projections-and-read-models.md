@@ -248,6 +248,14 @@ a restart; an empty list means none is stopped. Fix the cause, call
 `Service::repair_projection(&handle)`, and restart consumption: the projector
 resumes from its failed input, so no later event passes it.
 
+A delivery the transport cannot decode at all (a corrupt row, an envelope
+with a malformed header) is not an input the projector can record: there may
+be no id or position to record it under. Its consumer retains the delivery
+and stops instead, logging the projection and the decode error, and resumes
+once the delivery can be decoded (a consumer that understands it). It is
+never dead-lettered and passed. A delivery whose name is readable and is not
+one of the projector's events goes the ordinary way.
+
 A projector needs ordered delivery evidence from the bus. The in-memory, SQL
 and NATS JetStream buses provide it. On Kafka, RabbitMQ, Redis Streams and
 the Knative ingress a projector's consumer stops at its first event.

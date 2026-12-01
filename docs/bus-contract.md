@@ -16,8 +16,8 @@ difference (`BusCapabilities`) and the suite checks the declared behaviour.
 | **A group shares its work** | Consumers of one group running side by side handle each message once between them (Kafka: see below). |
 | **The message arrives unchanged** | Name, kind, id, payload, content type and user metadata are what was sent. |
 | **One stream keeps its order** | Messages of one aggregate (the `x-distributed-source-aggregate-id` metadata the outbox sets) of one name arrive in the order they were produced. |
-| **Retryable failures are redelivered** | The message is handed back and delivered again after a backoff that grows with each delivery (`RunOptions::with_backoff`, `with_max_attempts`). |
-| **Permanent failures are dead-lettered** | The runner stores `{message, reason, consumer, attempts}` as a `distributed.dead_letter` event on the same bus, then acknowledges the delivery. Later messages are not held up. A payload the handler cannot decode is a permanent failure like any other. |
+| **Retryable failures are redelivered, a bounded number of times** | The message is handed back and delivered again after a backoff that grows with each delivery (`RunOptions::with_backoff`). On its `max_attempts`th failed delivery (100 by default, about 7 min 46 s with the default backoff; `with_max_attempts`) it is given up on like a permanent failure. |
+| **Permanent failures are dead-lettered** | The runner stores `{message, reason, consumer, subscriber, error_kind, attempts, failed_at_ms}` as a `distributed.dead_letter` event on the same bus (its id is `dead-letter:{consumer}:{message id}:{failed_at_ms}`, so a message that dies twice is stored twice), then acknowledges the delivery. Later messages are not held up. A payload the handler cannot decode is a permanent failure like any other, and so is a delivery the transport cannot decode, except that a projector's consumer retains such a delivery and stops (`MessageRouter::undecodable`). |
 | **A consumer runs until shutdown** | A quiet transport does not end a run. `Shutdown::trigger` ends it with `Ok(())` after the delivery in hand is settled. `RunOptions::until_idle()` is the drain for tests: it ends when the transport has nothing to deliver (a Kafka consumer: its group joined and every assigned partition read to its end). |
 
 Retry, the attempt limit, dead-lettering, shutdown and the log line for each
@@ -33,6 +33,8 @@ Declared in each harness and checked by the suite:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Same id produced twice is stored once | events | events | yes, within the dedupe window | no | no | yes, within the dedupe window | events |
 | A message retried at once keeps its place | yes | yes | no | yes | no | yes | yes |
+| Delivery count seen by `max_attempts` | yes | yes (the log counts in the consumer process) | yes | yes (per consumer process) | yes (per consumer process) | yes | yes |
+| Backoff delay honoured | no, redelivered at once | yes | yes | yes, by holding the consumer | yes, by holding the consumer | yes, capped at the lease | no |
 | Order across names (one stream) | yes | yes | yes | yes, keyed by stream | events only | yes | yes |
 | A group member joining or leaving may redeliver | no | no | no | yes (partition rebalance) | no | no | no |
 | Metadata added on delivery | none | none | none | none | none | none | `source` |
@@ -41,8 +43,6 @@ Not covered by the suite; do not rely on them across transports:
 
 | Behaviour | In-memory | SQLite / Postgres | NATS | Kafka | RabbitMQ | Redis Streams |
 | --- | --- | --- | --- | --- | --- | --- |
-| Backoff delay honoured | no, redelivered at once | yes | yes | yes, by holding the consumer | yes, by holding the consumer | yes, capped at the lease |
-| Delivery count seen by `max_attempts` | exact | exact (queue); not counted (log) | exact | counted per consumer process | 1 or 2 only | exact |
 | Ordered-delivery evidence for projections | yes | yes | yes | no | no | no |
 | Events published before a group first subscribes | delivered | delivered | delivered | delivered | dropped | delivered |
 
@@ -75,7 +75,15 @@ The shapes behind the table:
   answering cannot hang a drain.
 - **RabbitMQ** declares one queue per command name on send, so a command
   sent before any listener is kept; a listener of two names reads two
-  queues. A group's events share one queue.
+  queues. A group's events share one queue. Dead letters are also kept in
+  the durable `{ns}.dead-letters` queue, declared before the first one is
+  published, so none is lost when no group subscribes to them. AMQP only
+  flags a redelivery, so the consumer counts the deliveries of each message
+  (by queue and id) itself: a restart, or a requeue to another consumer,
+  starts the count again at 2.
+- **The SQL log** (SQLite / Postgres events) has no per-entry delivery
+  count; the subscriber counts the deliveries of the entry it holds, so a
+  restart or a lease handed to another subscriber starts again at 1.
 - **Redis Streams** sends every message of a kind to one stream
   (`<prefix>:{<ns>}:cmd`, `…:evt`) read with a consumer group. A nacked or
   abandoned entry is claimed (`XAUTOCLAIM`) before new ones are read.

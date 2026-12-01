@@ -1285,6 +1285,7 @@ impl<DB: SqlBusStore> BusConsumer for SqlBus<DB> {
             renewal: None,
             buffer: VecDeque::new(),
             last_delivered: None,
+            last_attempts: 0,
             settled_seq: Arc::new(AtomicI64::new(0)),
             flushed_seq: 0,
             source_epoch,
@@ -1464,6 +1465,11 @@ struct SqlLogSource<DB: SqlBusStore> {
     buffer: VecDeque<ReceivedRow>,
     /// `seq` of the entry most recently handed to the runner.
     last_delivered: Option<i64>,
+    /// How many times this source has delivered `last_delivered`. A nacked
+    /// entry is the next one delivered, so one count is enough. It lives in
+    /// this process: a restart, or another consumer of the group taking the
+    /// lease, counts from 1 again.
+    last_attempts: u32,
     /// Highest `seq` acknowledged by this source's deliveries.
     settled_seq: Arc<AtomicI64>,
     /// Highest `seq` written as the group's offset.
@@ -1586,11 +1592,16 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
             .map_err(|error| corrupt_row(DB::BACKEND, error.to_string()))?;
         let ordered = OrderedDelivery::new(source, self.source_epoch.clone(), position, false)
             .map_err(|error| corrupt_row(DB::BACKEND, error.to_string()))?;
+        self.last_attempts = match self.last_delivered {
+            Some(last) if last == row.seq => self.last_attempts.saturating_add(1),
+            _ => 1,
+        };
         self.last_delivered = Some(row.seq);
         Ok(Some(SqlLogReceived {
             settled_seq: self.settled_seq.clone(),
             row,
             ordered,
+            attempts: self.last_attempts,
         }))
     }
 
@@ -1619,11 +1630,17 @@ pub struct SqlLogReceived {
     settled_seq: Arc<AtomicI64>,
     row: ReceivedRow,
     ordered: OrderedDelivery,
+    attempts: u32,
 }
 
 impl ReceivedMessage for SqlLogReceived {
     fn message(&self) -> &Message {
         &self.row.message
+    }
+
+    /// Counted by the source in this process; see `SqlLogSource`.
+    fn attempts(&self) -> u32 {
+        self.attempts
     }
 
     fn ordered_delivery(&self) -> Option<&OrderedDelivery> {

@@ -103,6 +103,35 @@ does not cover internal changes.
   message's name, `unknown` when there is none), and
   `metrics::record_transport_failure` takes the message name. A dashboard
   that sums the series by its old labels keeps working.
+- **Breaking:** retries are bounded by default. `RunOptions::max_attempts`
+  is a `u32` (was `Option<u32>`, `None` meaning unlimited) and defaults to
+  `DEFAULT_MAX_ATTEMPTS` (100, about 7 min 46 s with the default backoff);
+  `FailurePolicy::resolve` takes a `u32` limit. A message still failing on
+  its last attempt is dead-lettered. To retry until a dependency returns,
+  set `with_max_attempts(u32::MAX)`.
+- **Breaking:** `spawn_service_consumer_loop_until(build, shutdown)` is
+  `spawn_service_consumer_loop_with(build, options)`: pass
+  `RunOptions::until_shutdown(shutdown)` and any other options (attempt
+  limit, backoff, dead-letter sink).
+- The SQL log and RabbitMQ now count deliveries, so `max_attempts` applies
+  to SQL events and to RabbitMQ above 2. RabbitMQ keeps dead letters in a
+  durable `{ns}.dead-letters` queue.
+- **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
+  `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
+  `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that
+  builds a `DeadLetter` sets the new fields.
+- A typed command a bus or Knative delivers and the handler rejects (a
+  4xx the command ledger records) is acknowledged, not dead-lettered;
+  `Service::dispatch_message` returns `Ok(null)` for it. Read rejections
+  from the command ledger.
+- NATS: a delivery whose envelope cannot be decoded (a repeated reserved
+  header, a forged dedup id) is dead-lettered like on every other bus;
+  `NatsJetStreamSource::recv` no longer fails with it, so it no longer ends
+  the run.
+- A projector's consumer no longer dead-letters a delivery its transport
+  cannot decode: it retains the delivery and stops, so no input passes the
+  projector unrecorded. A custom `MessageRouter` can do the same by
+  overriding `MessageRouter::undecodable`.
 
 ## Storage
 

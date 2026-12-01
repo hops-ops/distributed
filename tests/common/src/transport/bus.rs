@@ -26,7 +26,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use distributed::bus::{
-    Bus, BusConsumer, DeadLetter, Handlers, RunOptions, Shutdown, TransportError, DEAD_LETTER_EVENT,
+    Bus, BusConsumer, DeadLetter, Handlers, RetryBackoff, RunOptions, Shutdown, TransportError,
+    TransportErrorKind, DEAD_LETTER_EVENT,
 };
 use distributed::bus::{Message, MessageKind};
 use distributed::outbox_worker::{SOURCE_AGGREGATE_ID, SOURCE_AGGREGATE_TYPE};
@@ -82,6 +83,13 @@ pub struct KindCapabilities {
     /// Messages of different names are delivered in the order they were
     /// produced. Otherwise only each name keeps its own order.
     pub ordered_across_names: bool,
+    /// Every delivery of a message is counted, so
+    /// [`RunOptions::with_max_attempts`] gives up on the delivery it names.
+    /// Otherwise the count stays low and the limit is never reached.
+    pub counts_attempts: bool,
+    /// A redelivery waits for the backoff the runner asked for. Otherwise
+    /// the message is delivered again at once.
+    pub honours_backoff: bool,
 }
 
 impl KindCapabilities {
@@ -90,6 +98,8 @@ impl KindCapabilities {
         dedupes_ids: true,
         retry_holds_position: true,
         ordered_across_names: true,
+        counts_attempts: true,
+        honours_backoff: true,
     };
 }
 
@@ -498,6 +508,161 @@ fn assert_failed_delivery(line: &LogLine, kind: MessageKind, id: &str, error_kin
     assert_eq!(line.field("error_kind"), Some(error_kind), "{line:?}");
 }
 
+/// A message that keeps failing with a retryable error is given up on its
+/// `max_attempts`th delivery: dead-lettered with the attempts it took, not
+/// delivered again, and the messages behind it are delivered. Where the bus
+/// cannot count deliveries this is declared, and the message is retried
+/// past the limit until it succeeds.
+pub async fn retries_stop_at_max_attempts<H: BusHarness>(harness: &H, kind: MessageKind) {
+    const MAX_ATTEMPTS: u32 = 3;
+    // The poison message succeeds on its fifth delivery, past the limit, so a
+    // bus that never reaches the limit shows it instead of hanging.
+    const SUCCEEDS_ON: u32 = 5;
+    let bus = harness.bus().await;
+    establish(&bus, kind, GROUP, &[name_for(kind)]).await;
+    establish(
+        &harness.bus().await,
+        MessageKind::Event,
+        DEAD_LETTER_GROUP,
+        &[DEAD_LETTER_EVENT],
+    )
+    .await;
+    produce(&bus, message(kind, "poison")).await;
+    produce(&bus, message(kind, "ok")).await;
+
+    let calls = Arc::new(Mutex::new(0u32));
+    let handled = Handled::default();
+    let router = {
+        let (calls, handled) = (calls.clone(), handled.clone());
+        handlers(kind, GROUP, &[name_for(kind)], move |message| {
+            if message.id() == Some("poison") {
+                let mut calls = calls.lock().unwrap();
+                *calls += 1;
+                if *calls < SUCCEEDS_ON {
+                    return Err(TransportError::retryable("still down"));
+                }
+            }
+            handled.push(message);
+            Ok(())
+        })
+    };
+    consume(
+        &bus,
+        kind,
+        router,
+        RunOptions::until_idle().with_max_attempts(MAX_ATTEMPTS),
+    )
+    .await
+    .expect("the consumer drains");
+
+    let dead = stored_dead_letters(harness).await;
+    if H::CAPABILITIES.of(kind).counts_attempts {
+        assert_eq!(
+            *calls.lock().unwrap(),
+            MAX_ATTEMPTS,
+            "delivered up to the limit"
+        );
+        assert_eq!(handled.ids(), vec!["ok".to_string()]);
+        assert_eq!(dead.len(), 1, "one dead letter was stored");
+        assert_eq!(dead[0].message.id(), Some("poison"));
+        assert_eq!(dead[0].attempts, MAX_ATTEMPTS);
+        assert!(dead[0].reason.contains("still down"), "{}", dead[0].reason);
+        assert_eq!(dead[0].error_kind, TransportErrorKind::Retryable);
+        assert_eq!(dead[0].consumer, GROUP);
+        assert_failed_recently(&dead[0]);
+    } else {
+        assert_eq!(
+            *calls.lock().unwrap(),
+            SUCCEEDS_ON,
+            "the limit is not reached"
+        );
+        assert_eq!(
+            handled.sorted(),
+            vec!["ok".to_string(), "poison".to_string()]
+        );
+        assert!(dead.is_empty(), "{dead:?}");
+    }
+}
+
+/// A redelivery waits at least the backoff the runner asked for, where the
+/// bus declares it does. The check is a lower bound, so a slow machine
+/// cannot fail it.
+pub async fn redelivery_waits_for_the_backoff<H: BusHarness>(harness: &H, kind: MessageKind) {
+    const BACKOFF: Duration = Duration::from_millis(300);
+    let bus = harness.bus().await;
+    establish(&bus, kind, GROUP, &[name_for(kind)]).await;
+    produce(&bus, message(kind, "slow")).await;
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    // A delayed redelivery is not visible yet, so an idle drain would stop
+    // before it: run until the handler has seen the redelivery.
+    let shutdown = Shutdown::new();
+    let router = {
+        let (calls, shutdown) = (calls.clone(), shutdown.clone());
+        handlers(kind, GROUP, &[name_for(kind)], move |_| {
+            let mut calls = calls.lock().unwrap();
+            calls.push(std::time::Instant::now());
+            if calls.len() == 1 {
+                return Err(TransportError::retryable("not yet"));
+            }
+            shutdown.trigger();
+            Ok(())
+        })
+    };
+    consume(
+        &bus,
+        kind,
+        router,
+        RunOptions::until_shutdown(shutdown).with_backoff(RetryBackoff::new(BACKOFF, BACKOFF)),
+    )
+    .await
+    .expect("the consumer stops on shutdown");
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2, "failed once, then succeeded");
+    if H::CAPABILITIES.of(kind).honours_backoff {
+        let waited = calls[1] - calls[0];
+        assert!(waited >= BACKOFF, "redelivered after {waited:?}");
+    }
+}
+
+/// `failed_at_ms` is a time during this test run, not a default.
+fn assert_failed_recently(dead: &DeadLetter) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(
+        dead.failed_at_ms <= now_ms && now_ms - dead.failed_at_ms < GUARD.as_millis() as u64 * 2,
+        "failed at {} ms, now {now_ms} ms",
+        dead.failed_at_ms
+    );
+}
+
+/// Every dead letter stored on the bus so far, read by a dead-letter group.
+async fn stored_dead_letters<H: BusHarness>(harness: &H) -> Vec<DeadLetter> {
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let store = stored.clone();
+    drain(
+        &harness.bus().await,
+        MessageKind::Event,
+        handlers(
+            MessageKind::Event,
+            DEAD_LETTER_GROUP,
+            &[DEAD_LETTER_EVENT],
+            move |message| {
+                let dead: DeadLetter =
+                    serde_json::from_slice(message.payload()).expect("dead letter payload decodes");
+                store.lock().unwrap().push(dead);
+                Ok(())
+            },
+        ),
+    )
+    .await;
+    let stored = stored.lock().unwrap().clone();
+    stored
+}
+
 /// Reordered delivery: whether a message retried at once can be overtaken
 /// by the one behind it is declared, and holds.
 pub async fn retried_message_keeps_its_declared_position<H: BusHarness>(
@@ -623,6 +788,12 @@ where
     assert_eq!(dead.message.name(), name_for(kind));
     assert_eq!(dead.attempts, 1);
     assert_eq!(dead.consumer, GROUP, "the consumer is named");
+    assert_eq!(
+        dead.subscriber, None,
+        "a handler consumer has no subscriber"
+    );
+    assert_eq!(dead.error_kind, TransportErrorKind::Permanent);
+    assert_failed_recently(&dead);
     dead.reason
 }
 
@@ -839,6 +1010,26 @@ macro_rules! bus_conformance_tests {
                 Command
             );
             scenario!(retried_event_is_logged, retried_delivery_is_logged, Event);
+            scenario!(
+                command_retries_stop_at_max_attempts,
+                retries_stop_at_max_attempts,
+                Command
+            );
+            scenario!(
+                event_retries_stop_at_max_attempts,
+                retries_stop_at_max_attempts,
+                Event
+            );
+            scenario!(
+                command_redelivery_waits_for_the_backoff,
+                redelivery_waits_for_the_backoff,
+                Command
+            );
+            scenario!(
+                event_redelivery_waits_for_the_backoff,
+                redelivery_waits_for_the_backoff,
+                Event
+            );
             scenario!(
                 retried_command_keeps_declared_position,
                 retried_message_keeps_its_declared_position,

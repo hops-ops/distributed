@@ -59,8 +59,12 @@ ctx.schedule(Schedule::at("tick", due, "pool.tick", &input)?)?;
   so callers cannot invoke them. A crash after the handler committed but
   before the schedule settled replays the receipt; the handler never runs
   twice for one arm.
-- Rejections disarm the schedule (reported as `failed`). Retryable failures
-  back off from 1 s, doubling, up to 5 min (`retried`). At most 32 schedules
+- Failures are classified as a bus consumer classifies a delivered
+  command. Rejections disarm the schedule (reported as `failed`, logged at
+  `error`). Retryable failures back off from 1 s, doubling, up to 5 min
+  (`retried`, logged at `warn` with the delay); there is no attempt limit
+  yet. `ScheduleWorker` logs one line per failed fire, naming the owner,
+  schedule, command, generation, attempt and error. At most 32 schedules
   fire per wake, 16 schedule writes per command and 1,024 armed schedules
   per aggregate.
 

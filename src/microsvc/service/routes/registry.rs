@@ -782,6 +782,7 @@ where
         projector: &'a str,
         message: &'a Message,
         ordered: Option<&'a OrderedDelivery>,
+        final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let routed = self
@@ -791,21 +792,23 @@ where
                 .ok_or_else(|| HandlerError::UnknownCommand(message.name.clone()))?;
             match routed
                 .handler
-                .dispatch(&self.dependencies, message, ordered)
+                .dispatch(&self.dependencies, message, ordered, final_attempt)
                 .await
             {
                 Ok(()) => Ok(()),
                 Err(error)
-                    if error.is_projection_retryable()
+                    if (error.is_projection_retryable() && !final_attempt)
                         || matches!(error, HandlerError::ProjectionTerminalRecorded { .. }) =>
                 {
                     Err(error)
                 }
                 // Projector delivery is stricter than the ordinary
                 // permanent-failure policy. A permanent error that was not
-                // converted to a durable terminal record must not be
-                // dead-lettered or acknowledged: later input would cross an
-                // unproven gap. This projector's consumer retains it and stops.
+                // converted to a durable terminal record, or a retryable one
+                // on the final attempt that could not be (the store is down),
+                // must not be dead-lettered or acknowledged: later input
+                // would cross an unproven gap. This projector's consumer
+                // retains it and stops.
                 Err(error) => Err(HandlerError::ProjectionDeliveryHalted {
                     projection: projector.to_owned(),
                     source: Box::new(error),

@@ -26,6 +26,8 @@ const KAFKA: KindCapabilities = KindCapabilities {
     dedupes_ids: false,
     retry_holds_position: true,
     ordered_across_names: true,
+    counts_attempts: true,
+    honours_backoff: true,
 };
 
 impl BusHarness for Kafka {

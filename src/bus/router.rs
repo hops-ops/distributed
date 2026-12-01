@@ -72,6 +72,38 @@ pub trait MessageRouter: Send + Sync {
         self.dispatch(message)
     }
 
+    /// Route a delivery on its last attempt
+    /// ([`RunOptions::max_attempts`](super::RunOptions::max_attempts)): a
+    /// failure now is given up on, so even a retryable one is dead-lettered.
+    ///
+    /// A router whose inputs must never be skipped (a projector) overrides
+    /// this to record the failure itself and return a retain-and-stop error,
+    /// which the runner never dead-letters. The default is
+    /// [`dispatch_ordered`](Self::dispatch_ordered).
+    ///
+    /// Only the single-lane runner calls this. A router that overrides it
+    /// keeps one delivery lane, as a projector's consumer does: a laned
+    /// runner settles a last attempt by the failure policy alone.
+    fn dispatch_final(
+        &self,
+        message: &Message,
+        ordered: Option<&OrderedDelivery>,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.dispatch_ordered(message, ordered)
+    }
+
+    /// The error a delivery its transport could not decode
+    /// ([`ReceivedMessage::decode_error`](super::ReceivedMessage::decode_error))
+    /// is settled with. The message holds whatever the transport could read.
+    ///
+    /// The default is `error`, which the failure policy settles
+    /// (dead-letters, by default). A router whose inputs must never be
+    /// skipped (a projector) returns a retain-and-stop error instead, so the
+    /// delivery is kept and its consumer stops on it.
+    fn undecodable(&self, _message: &Message, error: TransportError) -> TransportError {
+        error
+    }
+
     /// Number of independent delivery lanes (at least 1).
     ///
     /// Lanes are opt-in route groups that a receive loop may run concurrently

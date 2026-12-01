@@ -118,10 +118,69 @@ async fn time_out<D: SagaDefinition>(
     }
 }
 
+/// The handler error a saga error is, classified as everywhere else
+/// ([`HandlerError::transport_error_kind`]). Only a saga that refuses the
+/// timeout rejects it; a rejection is recorded and replayed, so a fault a
+/// release can fix must not become one.
 fn handler_error(error: SagaError) -> HandlerError {
     match error {
         SagaError::Repository(error) => HandlerError::Repository(error),
         SagaError::NotFound { saga_id } => HandlerError::NotFound(saga_id),
-        other => HandlerError::Rejected(other.to_string()),
+        SagaError::NotStarted => HandlerError::Rejected(SagaError::NotStarted.to_string()),
+        error @ (SagaError::Malformed(_) | SagaError::Event(_)) => {
+            HandlerError::DecodeFailed(error.to_string())
+        }
+        // The definition produced an invalid step: a code fault, retried so
+        // a corrected release completes the timeout.
+        error @ SagaError::Definition(_) => HandlerError::Other(Box::new(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::EventRecordError;
+    use crate::repository::RepositoryError;
+
+    /// A saga timeout's error means what the same error means on the bus:
+    /// a fault a release or a later run can fix is retried, a bad input is
+    /// a decode failure, and only the saga refusing is a rejection.
+    #[test]
+    fn a_timeout_error_keeps_its_meaning() {
+        let kind = |error: SagaError| {
+            let error = handler_error(error);
+            (error.transport_error_kind().is_retryable(), error)
+        };
+        let (retryable, error) = kind(SagaError::Definition("no step".into()));
+        assert!(
+            retryable,
+            "a definition fault is fixed by a release: {error:?}"
+        );
+        let (retryable, error) = kind(SagaError::Repository(RepositoryError::NotFound {
+            id: "s".into(),
+        }));
+        assert!(retryable, "{error:?}");
+        let (retryable, error) = kind(SagaError::NotFound {
+            saga_id: "s".into(),
+        });
+        assert!(
+            retryable && matches!(error, HandlerError::NotFound(_)),
+            "{error:?}"
+        );
+        for malformed in [
+            SagaError::Malformed("no saga id".into()),
+            SagaError::Event(EventRecordError::encode("bad")),
+        ] {
+            let (retryable, error) = kind(malformed);
+            assert!(
+                !retryable && matches!(error, HandlerError::DecodeFailed(_)),
+                "{error:?}"
+            );
+        }
+        let (retryable, error) = kind(SagaError::NotStarted);
+        assert!(
+            !retryable && matches!(error, HandlerError::Rejected(_)),
+            "{error:?}"
+        );
     }
 }

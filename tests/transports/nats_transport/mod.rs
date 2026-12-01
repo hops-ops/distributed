@@ -96,7 +96,7 @@ async fn external_identity_content_conflicts_and_retained_archive_survive_broker
 
 #[tokio::test]
 async fn archive_and_live_decode_reject_the_same_poisoned_identity_and_kind_headers() {
-    use distributed::bus::MessageSource;
+    use distributed::bus::{MessageSource, ReceivedMessage as _};
     use sha2::{Digest, Sha256};
     let Some(url) = nats_url() else { return };
     let js = async_nats::jetstream::new(async_nats::connect(&url).await.unwrap());
@@ -173,14 +173,19 @@ async fn archive_and_live_decode_reject_the_same_poisoned_identity_and_kind_head
             bus.retained_domain_events().await.is_err(),
             "archive accepted {case}"
         );
-        assert!(source.recv().await.is_err(), "live accepted {case}");
+        let live = source.recv().await.unwrap().expect("a delivery");
+        assert!(
+            live.decode_error()
+                .is_some_and(TransportError::is_permanent),
+            "live accepted {case}"
+        );
         js.delete_stream(&stream_name).await.unwrap();
     }
 }
 
 #[tokio::test]
-async fn malformed_external_headers_fail_closed_without_ack_or_false_progress() {
-    use distributed::bus::MessageSource;
+async fn malformed_external_headers_are_handed_over_unacknowledged() {
+    use distributed::bus::{MessageSource, ReceivedMessage as _};
     let Some(url) = nats_url() else { return };
     let prefix = unique("external_poison");
     let subject = format!("{prefix}.ledger.external_balance");
@@ -217,11 +222,12 @@ async fn malformed_external_headers_fail_closed_without_ack_or_false_progress() 
         )
         .await
         .unwrap();
-    let error = match source.recv().await {
-        Err(error) => error,
-        _ => panic!("poison must fail closed"),
-    };
-    assert!(error.is_permanent());
+    // The receive hands the poison over undecoded; the runner dead-letters
+    // it. Until it is settled nothing is acknowledged or passed.
+    let poison = source.recv().await.unwrap().expect("a delivery");
+    assert!(poison
+        .decode_error()
+        .is_some_and(TransportError::is_permanent));
     let mut stream = js.get_stream(&stream_name).await.unwrap();
     let mut consumer: async_nats::jetstream::consumer::Consumer<
         async_nats::jetstream::consumer::pull::Config,
@@ -234,6 +240,69 @@ async fn malformed_external_headers_fail_closed_without_ack_or_false_progress() 
         "later input was not dispatched past poison"
     );
     assert_eq!(stream.info().await.unwrap().state.messages, 2);
+    js.delete_stream(&stream_name).await.unwrap();
+}
+
+/// A delivery whose envelope cannot be decoded is dead-lettered and
+/// acknowledged, as on every other bus, and the messages behind it are
+/// delivered: it does not end the run.
+#[tokio::test]
+async fn an_undecodable_envelope_is_dead_lettered_and_passed() {
+    let Some(url) = nats_url() else { return };
+    let subject = unique("undecodable.event");
+    let stream_name = unique("UNDECODABLE");
+    let durable = unique("undecodable_consumer");
+    let source = NatsJetStreamSource::connect(&url, &stream_name, vec![subject.clone()], &durable)
+        .await
+        .unwrap();
+    let js = async_nats::jetstream::new(async_nats::connect(&url).await.unwrap());
+    let mut headers = async_nats::HeaderMap::new();
+    headers.insert("x-distributed-kind", "event");
+    headers.append("X-Distributed-Id", "poison");
+    headers.append("x-distributed-id", "forged");
+    js.publish_with_headers(subject.clone(), headers, b"{}".to_vec().into())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+    NatsPublisher::connect(&url)
+        .await
+        .unwrap()
+        .publish(Message::new(&subject, MessageKind::Event, b"{}".to_vec()).with_id("ok"))
+        .await
+        .unwrap();
+
+    let handled = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = handled.clone();
+    let router = Arc::new(
+        Handlers::new().on_event(&subject, move |message: &Message| {
+            log.lock()
+                .unwrap()
+                .push(message.id().unwrap_or_default().to_owned());
+            async { Ok(()) }
+        }),
+    );
+    let dead_letters = Arc::new(distributed::bus::InMemoryDeadLetters::new());
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        run_source(
+            router,
+            source,
+            RunOptions::until_idle().with_dead_letters(dead_letters.clone()),
+        ),
+    )
+    .await
+    .expect("the consumer returned")
+    .expect("an undecodable envelope does not end the run");
+
+    assert_eq!(*handled.lock().unwrap(), ["ok"]);
+    let dead = dead_letters.all();
+    assert_eq!(dead.len(), 1, "{dead:?}");
+    assert!(
+        dead[0].reason.contains("more than once"),
+        "{}",
+        dead[0].reason
+    );
     js.delete_stream(&stream_name).await.unwrap();
 }
 
@@ -348,6 +417,8 @@ const JETSTREAM: KindCapabilities = KindCapabilities {
     dedupes_ids: true,
     retry_holds_position: false,
     ordered_across_names: true,
+    counts_attempts: true,
+    honours_backoff: true,
 };
 
 impl BusHarness for Nats {

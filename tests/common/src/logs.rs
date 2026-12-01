@@ -10,8 +10,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use std::future::Future;
+
 use tracing::field::{Field, Visit};
-use tracing::{Dispatch, Event, Level, Subscriber};
+use tracing::instrument::WithSubscriber as _;
+pub use tracing::Level;
+use tracing::{Dispatch, Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 /// One captured event: its level and every field as text. The event's own
@@ -60,6 +64,14 @@ impl Logs {
             .filter(|line| line.message().contains(text))
             .collect()
     }
+}
+
+/// Run `future` with a fresh [`Logs`] as its subscriber; return its output
+/// and every line it logged.
+pub async fn capture<F: Future>(future: F) -> (F::Output, Logs) {
+    let logs = Logs::new();
+    let output = future.with_subscriber(logs.dispatch()).await;
+    (output, logs)
 }
 
 struct Capture(Logs);

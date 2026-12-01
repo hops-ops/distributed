@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bus::{LaneSet, MessageRouter, OrderedDelivery, TransportError};
 use crate::bus::{Message, MessageKind, SubscriptionPlan};
-use crate::microsvc::Service;
+use crate::microsvc::{HandlerError, Service};
 
 impl MessageRouter for Service {
     fn consumer_group(&self) -> Option<&str> {
@@ -128,7 +128,36 @@ impl MessageRouter for ProjectorConsumer {
         ordered: Option<&OrderedDelivery>,
     ) -> Result<(), TransportError> {
         self.service
-            .dispatch_projector(self.projector, message, ordered)
+            .dispatch_projector(self.projector, message, ordered, false)
+            .await
+            .map_err(TransportError::from)
+    }
+
+    /// A delivery this projector consumes, or whose name could not be read,
+    /// halts it: skipping it would cross an input the projector cannot
+    /// prove it may skip. The consumer retains the delivery and stops, and
+    /// resumes once the delivery can be decoded (a consumer that understands
+    /// it). A delivery of another event goes the ordinary way.
+    fn undecodable(&self, message: &Message, error: TransportError) -> TransportError {
+        if !message.name().is_empty() && !self.handles(message.kind, message.name()) {
+            return error;
+        }
+        TransportError::from(HandlerError::ProjectionDeliveryHalted {
+            projection: self.projection().to_owned(),
+            source: Box::new(HandlerError::DecodeFailed(error.to_string())),
+        })
+    }
+
+    /// The input's failure is recorded as this projector's terminal failure
+    /// and the consumer stops on it: a projector input is never dead-lettered
+    /// and passed.
+    async fn dispatch_final(
+        &self,
+        message: &Message,
+        ordered: Option<&OrderedDelivery>,
+    ) -> Result<(), TransportError> {
+        self.service
+            .dispatch_projector(self.projector, message, ordered, true)
             .await
             .map_err(TransportError::from)
     }

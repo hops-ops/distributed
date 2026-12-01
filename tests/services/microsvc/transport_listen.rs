@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use distributed::bus::{Bus, BusConsumer, FailurePolicy, InMemoryBus, RunOptions};
+use distributed::bus::{
+    Bus, BusConsumer, FailurePolicy, InMemoryBus, InMemoryDeadLetters, RunOptions,
+};
 use distributed::bus::{Message, MessageKind};
 use distributed::microsvc::{Routes, Service, TRANSPORT_ROLE};
 use distributed::{AggregateBuilder, InMemoryRepository, Queueable};
@@ -79,8 +81,8 @@ async fn tolerates_handler_failures_and_keeps_processing() {
     let service = counter_service(store.clone());
 
     // A failing message (increment a counter that was never created → NotFound)
-    // must not wedge the consumer. The ledger records the refusal, so the
-    // delivery fails permanently and is dead-lettered.
+    // must not wedge the consumer. The ledger records the refusal and is its
+    // record, so the delivery is acknowledged, not dead-lettered.
     bus.send_message(command(
         "counter.increment",
         "counter.rejected",
@@ -103,12 +105,20 @@ async fn tolerates_handler_failures_and_keeps_processing() {
     .await
     .expect("good increment should enqueue");
 
+    let dead_letters = Arc::new(InMemoryDeadLetters::new());
     bus.listen(
         service.clone(),
-        RunOptions::until_idle().with_max_attempts(3),
+        RunOptions::until_idle()
+            .with_max_attempts(3)
+            .with_dead_letters(dead_letters.clone()),
     )
     .await
     .expect("listen should drain past the failed message");
+    assert!(
+        dead_letters.all().is_empty(),
+        "a recorded rejection is not a dead letter: {:?}",
+        dead_letters.all()
+    );
 
     // The good aggregate was still created and incremented, proving the failure
     // did not stop the consumer.
