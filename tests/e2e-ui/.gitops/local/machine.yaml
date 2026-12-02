@@ -1,0 +1,73 @@
+apiVersion: hops.local/v1alpha1
+kind: Environment
+metadata:
+  # The same application as environment.yaml, on the machine's one Hops
+  # Cluster (`hops local configure`: name hops, OrbStack) instead of CI's
+  # disposable kind Cluster. Off until enabled; see README "Hops local
+  # (machine cluster)". The runtime name and namespace come from the checkout
+  # (e2e-ui, or <worktree>-tests-e2e-ui), as for environment.yaml, so enable
+  # it by this file's path.
+  name: e2e-ui-machine
+spec:
+  clusterRef:
+    name: hops
+  # Resolved from the checkout that holds .gitops/local (tests/e2e-ui).
+  root: .
+  # Builds the generated assets, and creates this Environment's CA ConfigMap
+  # and session Secret.
+  setup:
+    - path: scripts/hops-machine-setup.sh
+  values:
+    local: true
+    preview: false
+    # UI at http://ui.<namespace>.<localDomain> through the machine Gateway.
+    browserIngress:
+      enabled: true
+  deploys:
+    - path: api/.gitops/local
+      type: helm
+      values:
+        clusterDev:
+          # The machine is arm64: wasm-pack's prebuilt aarch64 wasm-bindgen
+          # needs glibc 2.38 (bookworm has 2.36). CI's amd64 one is static.
+          image: rust:1.94-trixie
+        identity:
+          enabled: true
+          oidcGeneration: 1
+        env:
+          # The machine AuthStack's Zitadel; its domain is the issuer.
+          OIDC_ISSUER: https://auth.hops.localhost
+          OIDC_JWKS_URI: https://auth.hops.localhost/oauth/v2/keys
+        browserIngress:
+          gatewayHostnames:
+            - auth.hops.localhost
+          caConfigMap: hops-local-ca
+    - path: ui/.gitops/test-users
+      type: helm
+      values:
+        identity:
+          enabled: true
+          oidcGeneration: 1
+          projectName: e2e-ui
+          # Project, roles, demo humans and Grants live in this
+          # Environment's namespace, so disabling it removes them.
+          projectNamespace: ""
+          humansNamespace: ""
+          # Instance Features are global; the machine's Zitadel is shared
+          # (harmony-system owns them). The app-level Login V2 baseUri is
+          # enough for this app.
+          instanceLoginV2: false
+          demoUsers: true
+          # The machine's Zitadel already has users alice and bob (another
+          # organization); login names are instance-unique.
+          demoUserNames:
+            alice: e2e-alice
+            bob: e2e-bob
+            admin: admin
+          # Its own Zitadel Organization, referenced by name: the machine's
+          # provider-upjet-zitadel (v0.3) needs an org for Roles, and the
+          # whole identity tree goes away with the Environment.
+          organization: e2e-ui
+          providerConfigRef:
+            name: default
+            kind: ClusterProviderConfig

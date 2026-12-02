@@ -1,3 +1,10 @@
+//! The canonical merge of projection-delta operations and recoveries.
+//!
+//! Generic over the field value `V` and partition `P`: the server merges
+//! concrete [`DeltaValue`](super::DeltaValue)s, the client compiler merges the
+//! symbolic expressions of a command preview, and both get the same merge,
+//! recovery and ordering semantics.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
@@ -5,9 +12,20 @@ use super::{
     ProjectionDeltaRecovery, ProjectionDeltaRecoveryCondition, ProjectionDeltaRecoveryTarget,
 };
 
-pub(crate) fn canonicalize_operations(
-    operations: Vec<ProjectionDeltaOperation>,
-) -> Result<Vec<ProjectionDeltaOperation>, ProjectionDeltaError> {
+/// Merge every operation on one scope into its final mutation, ordered by
+/// scope.
+///
+/// Within one scope the later occurrence wins, except that a patch extends an
+/// upsert (inside its replacement mask) and cannot revive a delete.
+///
+/// # Errors
+///
+/// [`ProjectionDeltaError::InvalidOperation`] when one occurrence contributes
+/// two different mutations to a scope, or the mutations on a scope cannot
+/// compose.
+pub fn canonicalize_operations<V: Clone + Ord, P: Clone + Ord>(
+    operations: Vec<ProjectionDeltaOperation<V, P>>,
+) -> Result<Vec<ProjectionDeltaOperation<V, P>>, ProjectionDeltaError> {
     let mut by_scope = BTreeMap::new();
     for operation in operations {
         let scope = operation.canonical_scope();
@@ -22,15 +40,20 @@ pub(crate) fn canonicalize_operations(
     Ok(operations)
 }
 
-pub(crate) fn canonicalize_recoveries(
-    recoveries: Vec<ProjectionDeltaRecovery>,
-    operations: &[ProjectionDeltaOperation],
-) -> Vec<ProjectionDeltaRecovery> {
+/// Merge recoveries by target, ordered by target.
+///
+/// `Always` wins over `IfRecordMissing`, and an `IfRecordMissing` recovery is
+/// kept only while a conditional patch of the same record remains in the
+/// canonical `operations`.
+pub fn canonicalize_recoveries<V: Clone + Ord, P: Clone + Ord>(
+    recoveries: Vec<ProjectionDeltaRecovery<V, P>>,
+    operations: &[ProjectionDeltaOperation<V, P>],
+) -> Vec<ProjectionDeltaRecovery<V, P>> {
     let mut by_target = BTreeMap::new();
     for recovery in recoveries {
         by_target
             .entry(recovery.target.clone())
-            .and_modify(|existing: &mut ProjectionDeltaRecovery| {
+            .and_modify(|existing: &mut ProjectionDeltaRecovery<V, P>| {
                 existing.occurrence_ordinal =
                     existing.occurrence_ordinal.max(recovery.occurrence_ordinal);
                 if recovery.condition == ProjectionDeltaRecoveryCondition::Always {
@@ -66,9 +89,9 @@ pub(crate) fn canonicalize_recoveries(
     recoveries
 }
 
-fn merge_operation(
-    existing: &mut ProjectionDeltaOperation,
-    incoming: ProjectionDeltaOperation,
+fn merge_operation<V: Clone + Ord, P: Clone + Ord>(
+    existing: &mut ProjectionDeltaOperation<V, P>,
+    incoming: ProjectionDeltaOperation<V, P>,
 ) -> Result<(), ProjectionDeltaError> {
     if existing.occurrence_ordinal == incoming.occurrence_ordinal {
         if existing.mutation != incoming.mutation {
@@ -91,10 +114,10 @@ fn merge_operation(
     Ok(())
 }
 
-fn merge_mutation(
-    existing: ProjectionDeltaMutation,
-    incoming: ProjectionDeltaMutation,
-) -> Result<ProjectionDeltaMutation, ProjectionDeltaError> {
+fn merge_mutation<V: Clone + Ord, P: Clone + Ord>(
+    existing: ProjectionDeltaMutation<V, P>,
+    incoming: ProjectionDeltaMutation<V, P>,
+) -> Result<ProjectionDeltaMutation<V, P>, ProjectionDeltaError> {
     if !same_merge_scope(&existing, &incoming) {
         return Err(incompatible_final_mutations());
     }
@@ -223,9 +246,9 @@ fn merge_mutation(
     }
 }
 
-fn same_merge_scope(
-    existing: &ProjectionDeltaMutation,
-    incoming: &ProjectionDeltaMutation,
+fn same_merge_scope<V: PartialEq, P: PartialEq>(
+    existing: &ProjectionDeltaMutation<V, P>,
+    incoming: &ProjectionDeltaMutation<V, P>,
 ) -> bool {
     match (existing, incoming) {
         (
@@ -413,26 +436,88 @@ mod tests {
         assert_eq!(actual.mutation, expected);
     }
 
+    /// A later upsert, delete, link or unlink replaces whatever the record
+    /// or edge held before: the merged mutation is the incoming one.
     #[test]
-    fn patch_then_upsert_keeps_the_later_upsert() {
-        let scope = scope("Todos");
-        let expected = upsert(
-            &scope,
-            &[("status", "closed"), ("title", "new")],
-            &["status", "title"],
-        );
-        let actual = merge_pair(patch(&scope, &[("status", "open")], &[]), expected.clone());
+    fn a_later_replacing_mutation_wins_the_merge() {
+        struct Case {
+            name: &'static str,
+            existing: ProjectionDeltaMutation,
+            incoming: ProjectionDeltaMutation,
+        }
+        let (source, target) = (scope("Todos"), scope("Tags"));
+        let scope = source.clone();
+        let old_upsert = || {
+            upsert(
+                &scope,
+                &[("status", "open"), ("title", "old")],
+                &["status", "title"],
+            )
+        };
+        let new_upsert = || {
+            upsert(
+                &scope,
+                &[("status", "closed"), ("title", "new")],
+                &["status", "title"],
+            )
+        };
+        let link = || ProjectionDeltaMutation::Link {
+            relationship: "tags".to_owned(),
+            source: source.clone(),
+            target: target.clone(),
+        };
+        let unlink = || ProjectionDeltaMutation::Unlink {
+            relationship: "tags".to_owned(),
+            source: source.clone(),
+            target: target.clone(),
+        };
+        let cases = [
+            Case {
+                name: "patch then upsert keeps the later upsert",
+                existing: patch(&scope, &[("status", "open")], &[]),
+                incoming: new_upsert(),
+            },
+            Case {
+                name: "patch then delete keeps the delete",
+                existing: patch(&scope, &[("status", "open")], &[]),
+                incoming: delete(&scope),
+            },
+            Case {
+                name: "upsert then upsert keeps the later upsert",
+                existing: old_upsert(),
+                incoming: new_upsert(),
+            },
+            Case {
+                name: "upsert then delete keeps the delete",
+                existing: old_upsert(),
+                incoming: delete(&scope),
+            },
+            Case {
+                name: "delete then upsert keeps the recreating upsert",
+                existing: delete(&scope),
+                incoming: new_upsert(),
+            },
+            Case {
+                name: "delete then delete keeps the later delete",
+                existing: delete(&scope),
+                incoming: delete(&scope),
+            },
+            Case {
+                name: "link then unlink keeps the later edge state",
+                existing: link(),
+                incoming: unlink(),
+            },
+            Case {
+                name: "unlink then link keeps the later edge state",
+                existing: unlink(),
+                incoming: link(),
+            },
+        ];
 
-        assert_eq!(actual.mutation, expected);
-    }
-
-    #[test]
-    fn patch_then_delete_keeps_the_delete() {
-        let scope = scope("Todos");
-        let expected = delete(&scope);
-        let actual = merge_pair(patch(&scope, &[("status", "open")], &[]), expected.clone());
-
-        assert_eq!(actual.mutation, expected);
+        for case in cases {
+            let actual = merge_pair(case.existing, case.incoming.clone());
+            assert_eq!(actual.mutation, case.incoming, "{}", case.name);
+        }
     }
 
     #[test]
@@ -452,42 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn upsert_then_upsert_keeps_the_later_upsert() {
-        let scope = scope("Todos");
-        let expected = upsert(
-            &scope,
-            &[("status", "closed"), ("title", "new")],
-            &["status", "title"],
-        );
-        let actual = merge_pair(
-            upsert(
-                &scope,
-                &[("status", "open"), ("title", "old")],
-                &["status", "title"],
-            ),
-            expected.clone(),
-        );
-
-        assert_eq!(actual.mutation, expected);
-    }
-
-    #[test]
-    fn upsert_then_delete_keeps_the_delete() {
-        let scope = scope("Todos");
-        let expected = delete(&scope);
-        let actual = merge_pair(
-            upsert(
-                &scope,
-                &[("status", "open"), ("title", "old")],
-                &["status", "title"],
-            ),
-            expected.clone(),
-        );
-
-        assert_eq!(actual.mutation, expected);
-    }
-
-    #[test]
     fn delete_then_patch_keeps_the_delete() {
         let scope = scope("Todos");
         let expected = delete(&scope);
@@ -495,28 +544,6 @@ mod tests {
             expected.clone(),
             patch(&scope, &[("status", "closed")], &[]),
         );
-
-        assert_eq!(actual.mutation, expected);
-    }
-
-    #[test]
-    fn delete_then_upsert_keeps_the_recreating_upsert() {
-        let scope = scope("Todos");
-        let expected = upsert(
-            &scope,
-            &[("status", "closed"), ("title", "new")],
-            &["status", "title"],
-        );
-        let actual = merge_pair(delete(&scope), expected.clone());
-
-        assert_eq!(actual.mutation, expected);
-    }
-
-    #[test]
-    fn delete_then_delete_keeps_the_later_delete() {
-        let scope = scope("Todos");
-        let expected = delete(&scope);
-        let actual = merge_pair(delete(&scope), expected.clone());
 
         assert_eq!(actual.mutation, expected);
     }
@@ -568,48 +595,6 @@ mod tests {
             (actual.occurrence_ordinal, actual.projection_refs),
             (7, vec![1, 2, 3])
         );
-    }
-
-    #[test]
-    fn link_then_unlink_keeps_the_later_edge_state() {
-        let source = scope("Todos");
-        let target = scope("Tags");
-        let expected = ProjectionDeltaMutation::Unlink {
-            relationship: "tags".to_owned(),
-            source: source.clone(),
-            target: target.clone(),
-        };
-        let actual = merge_pair(
-            ProjectionDeltaMutation::Link {
-                relationship: "tags".to_owned(),
-                source,
-                target,
-            },
-            expected.clone(),
-        );
-
-        assert_eq!(actual.mutation, expected);
-    }
-
-    #[test]
-    fn unlink_then_link_keeps_the_later_edge_state() {
-        let source = scope("Todos");
-        let target = scope("Tags");
-        let expected = ProjectionDeltaMutation::Link {
-            relationship: "tags".to_owned(),
-            source: source.clone(),
-            target: target.clone(),
-        };
-        let actual = merge_pair(
-            ProjectionDeltaMutation::Unlink {
-                relationship: "tags".to_owned(),
-                source,
-                target,
-            },
-            expected.clone(),
-        );
-
-        assert_eq!(actual.mutation, expected);
     }
 
     #[test]

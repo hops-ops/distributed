@@ -59,6 +59,21 @@ spec:
                 fi
               done
               {{- end }}
+              {{- if .Values.browserIngress.enabled }}
+              {{- $gatewayHosts := prepend .Values.browserIngress.gatewayHostnames (include "e2e-ui-api.browserHost" .) }}
+              # The machine Gateway's hosts resolve to loopback outside the
+              # pod; send them to the Gateway Service instead.
+              gateway_ip="$(getent hosts {{ .Values.browserIngress.gatewayService }} | awk '{print $1; exit}')"
+              if [ -z "$gateway_ip" ]; then
+                echo "cannot resolve Gateway Service {{ .Values.browserIngress.gatewayService }}" >&2
+                exit 1
+              fi
+              echo "$gateway_ip {{ join " " $gatewayHosts }}" >> /etc/hosts
+              {{- if .Values.browserIngress.caConfigMap }}
+              cp /etc/hops-local-ca/ca.crt /usr/local/share/ca-certificates/hops-local-ca.crt
+              update-ca-certificates >/dev/null
+              {{- end }}
+              {{- end }}
               echo "source present; starting coherent Distributed lifecycle"
               cargo --version
               node --version
@@ -69,17 +84,14 @@ spec:
           ports:
             - containerPort: {{ .Values.service.targetPort }}
               name: api
-            - containerPort: {{ .Values.uiService.targetPort }}
+            - containerPort: {{ .Values.env.UI_PORT | int }}
               name: ui
           env:
             {{- include "e2e-ui-api.oidcClientEnv" . | nindent 12 }}
             {{- range $k, $v := .Values.env }}
-            {{- if eq $k "AUTH_URL" }}
-            - name: AUTH_URL
-              value: {{ printf "http://e2e-ui-ui.%s.svc.cluster.local:5180" (include "e2e-ui-api.releaseNamespace" $) | quote }}
-            {{- else if eq $k "UI_URL" }}
-            - name: UI_URL
-              value: {{ printf "http://e2e-ui-ui.%s.svc.cluster.local:5180" (include "e2e-ui-api.releaseNamespace" $) | quote }}
+            {{- if or (eq $k "AUTH_URL") (eq $k "UI_URL") (eq $k "PUBLIC_ORIGIN") }}
+            - name: {{ $k }}
+              value: {{ include "e2e-ui-api.publicOrigin" $ | quote }}
             {{- else if and $v (ne $v "") }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -103,7 +115,21 @@ spec:
             {{- end }}
             - name: PATH
               value: "/opt/node/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            # `distributed` installs its pinned wasm-pack under
+            # $XDG_CACHE_HOME/distributed/tools on first need; the volume keeps
+            # it across container restarts.
+            - name: XDG_CACHE_HOME
+              value: /var/cache/distributed-dev
+            {{- if and .Values.browserIngress.enabled .Values.browserIngress.caConfigMap }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/hops-local-ca/ca.crt
+            {{- end }}
           volumeMounts:
+            {{- if and .Values.browserIngress.enabled .Values.browserIngress.caConfigMap }}
+            - name: hops-local-ca
+              mountPath: /etc/hops-local-ca
+              readOnly: true
+            {{- end }}
             - name: source
               mountPath: {{ .Values.sourceDelivery.mountPath }}
             - name: cargo-target
@@ -114,11 +140,18 @@ spec:
               mountPath: /workspace/js/node_modules
             - name: node-toolchain
               mountPath: /opt/node
+            - name: tool-cache
+              mountPath: /var/cache/distributed-dev
       volumes:
+        {{- if and .Values.browserIngress.enabled .Values.browserIngress.caConfigMap }}
+        - name: hops-local-ca
+          configMap:
+            name: {{ .Values.browserIngress.caConfigMap | quote }}
+        {{- end }}
         - name: source
           {{- if eq .Values.sourceDelivery.mode "hostPath" }}
           hostPath:
-            path: {{ .Values.sourceDelivery.hostPath | quote }}
+            path: {{ include "e2e-ui-api.sourceCheckoutPath" . | quote }}
             type: Directory
           {{- else }}
           emptyDir: {}
@@ -130,4 +163,6 @@ spec:
         - name: js-node-modules
           emptyDir: {}
         - name: node-toolchain
+          emptyDir: {}
+        - name: tool-cache
           emptyDir: {}
