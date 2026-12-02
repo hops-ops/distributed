@@ -74,10 +74,19 @@ endpoint and credential and runs every live query over it as a separate
 of its subscriptions ends with a retryable error and is reopened as above; the
 first one to reopen dials the socket again and the others share it. The
 connection keeps its own backoff, so the queries of one page cause one dial
-per attempt. A close that reconnecting cannot fix is not retried: a refused
-`connection_init` (1002) and the 4400-4499 codes, except 4408 and 4401 with
-the reason `token expired`. An `error` message for one subscription is retried
-only when it is `LIVE_RESET_REQUIRED` or `FRESHNESS_SCOPE_CHANGED`.
+per attempt. A close that reconnecting cannot fix is not retried: a protocol
+violation (1002) and the 4400-4499 codes except 4408 and 4401. An `error`
+message for one subscription is retried only when it is `LIVE_RESET_REQUIRED`
+or `FRESHNESS_SCOPE_CHANGED`.
+
+4401 is a refused or expired credential (`unauthorized` at `connection_init`,
+`token expired` later). The client asks the session source's `renew()` for a
+fresh credential, once for every request and socket refused while it runs,
+and reports nothing meanwhile. With a new credential the subscriptions reopen
+on it; without one they end with the 4401 error and are not retried. An HTTP
+request refused 401 is sent once more after a renewal that changed the
+credential. Ending a session that cannot be renewed (sending the user to sign
+in) is the application's, in its `renew()`.
 
 A lost connection is not a query error. The query keeps its data, status and
 `errors`; its `live` state is `reconnecting` until the reopened stream delivers

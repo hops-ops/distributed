@@ -264,9 +264,15 @@ Clients send the access token in `connection_init` (`authorization` /
 string. Under `Gateway` the secret must be on the upgrade request and the
 `connection_init` payload is ignored. e2e-ui chat demonstrates the OIDC path.
 
+A refused `connection_init` closes the socket `4401 unauthorized` (`4403
+forbidden` for a valid credential without access, `1013` when the identity
+provider cannot be reached), never `1002`, which `graphql-transport-ws`
+keeps for protocol errors. A service with its own executor or authenticator
+serves its sockets with `serve_graphql_ws` to get the same codes and bounds.
+
 Each origin WebSocket is bounded by `WebsocketLimits` (set with
 `.websocket_limits(..)`): it closes when the token that opened it expires
-(close code `4401`) or after `max_lifetime` (12h), whichever is first; the
+(close code `4401 token expired`) or after `max_lifetime` (12h), whichever is first; the
 server pings and drops a peer silent for `idle_timeout` (60s); and one
 connection holds at most `max_live_queries` (100) subscriptions.
 

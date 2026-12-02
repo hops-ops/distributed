@@ -1147,7 +1147,52 @@ async fn ws_url_identity_params_are_ignored_under_oidc() {
         ws_server(engine_with_identity(IdentityConfig::oidc_bearer(oidc_cfg(&keys))).await).await;
     let mut socket = ws_connect(address, SPOOF, &[]).await.unwrap();
     ws_send(&mut socket, json!({ "type": "connection_init" })).await;
-    assert!(ws_next(&mut socket).await.is_err(), "no bearer, no session");
+    assert_eq!(
+        ws_next(&mut socket).await,
+        Err(Some(4401)),
+        "no bearer, no session"
+    );
+}
+
+/// A refused credential is closed 4401 `unauthorized`, which a client
+/// answers by renewing it, not 1002, which `graphql-transport-ws` reserves
+/// for protocol errors and a client cannot tell from a broken peer.
+#[tokio::test]
+async fn ws_refuses_an_expired_bearer_with_4401_unauthorized() {
+    let keys = mint_keys();
+    let address =
+        ws_server(engine_with_identity(IdentityConfig::oidc_bearer(oidc_cfg(&keys))).await).await;
+    let expired = sign_claims(
+        &keys,
+        json!({
+            "iss": "http://localhost:8080",
+            "aud": "graphql-api",
+            "sub": "user-a-001",
+            "exp": 1_000_000_000_i64,
+            "iat": 999_999_000_i64,
+            "groups": ["customer"]
+        }),
+    );
+    let mut socket = ws_connect(address, "", &[]).await.unwrap();
+    ws_send(
+        &mut socket,
+        json!({ "type": "connection_init", "payload": { "authorization": format!("Bearer {expired}") } }),
+    )
+    .await;
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let close = loop {
+        match socket.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(_)) => continue,
+            other => panic!("expected a close frame, got {other:?}"),
+        }
+    };
+    let close = close.expect("a refused init carries a close frame");
+    assert_eq!(
+        (u16::from(close.code), close.reason.as_str()),
+        (4401, "unauthorized")
+    );
 }
 
 #[tokio::test]

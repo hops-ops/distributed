@@ -266,15 +266,18 @@ test('no socket is dialed for subscriptions that ended during the delay', async 
 test('closes and operation errors are classified by what the server sent', async () => {
 	const { scheduler, sockets, subscribe } = harness();
 	const cases = [
-		// Engine: refused connection_init or a protocol violation.
-		[1002, 'unauthorized', false],
-		// Gateway: refused credential; duplicate or excessive operation ids.
+		// A protocol violation.
+		[1002, 'Invalid message', false],
+		// A refused or expired credential that is still the current one: no
+		// renewal produced another, so reconnecting would be refused again.
 		[4401, 'unauthorized', false],
+		[4401, 'token expired', false],
+		// A valid credential without access; duplicate or excessive ids.
+		[4403, 'forbidden', false],
 		[4409, 'duplicate or excessive operation ID', false],
-		// The accepted token ran out: a fresh credential may be accepted.
-		[4401, 'token expired', true],
 		[1000, 'connection lifetime reached', true],
 		[1013, 'LIVE_RESET_REQUIRED', true],
+		[1013, 'identity unavailable', true],
 		[1006, '', true]
 	];
 	for (const [code, reason, retryable] of cases) {
@@ -282,6 +285,7 @@ test('closes and operation errors are classified by what the server sent', async
 		await scheduler.advance(60_000);
 		sockets.at(-1).accept();
 		sockets.at(-1).drop(code, reason);
+		await flush();
 		assert.equal(events.length, 1);
 		assert.equal(events[0].error.retryable, retryable, `${code} ${reason}`);
 		assert.equal(events[0].error.code, code);
@@ -321,4 +325,81 @@ test('a refused credential source ends only its subscription', async () => {
 	assert.equal(events.length, 1);
 	assert.equal(events[0].error.message, 'no session');
 	assert.notEqual(events[0].error.retryable, true);
+});
+
+test('a refused credential is renewed once for every subscription on its socket, which then reconnect with the new one', async () => {
+	let token = 'expired';
+	const refused = [];
+	let finishRenewal;
+	const { scheduler, sockets, subscribe } = harness({
+		getAuth: () => ({ accessToken: token }),
+		renewAuth: (auth) => {
+			refused.push(auth.accessToken);
+			return new Promise((resolve) => {
+				finishRenewal = () => {
+					token = 'fresh';
+					resolve(true);
+				};
+			});
+		}
+	});
+	const a = subscribe('subscription A { a }');
+	const b = subscribe('subscription B { b }');
+	const c = subscribe('subscription C { c }');
+	await flush();
+	const socket = sockets[0];
+	socket.onopen?.({});
+	assert.equal(socket.sent[0].payload.accessToken, 'expired');
+	socket.drop(4401, 'unauthorized');
+	await flush();
+	assert.deepEqual(refused, ['expired'], 'one renewal for the whole socket');
+	assert.deepEqual(a.events, [], 'nothing is reported while the credential is renewed');
+	c.stop();
+
+	finishRenewal();
+	await flush();
+	for (const { events } of [a, b]) {
+		assert.equal(events.length, 1);
+		assert.equal(events[0].error.retryable, true);
+		assert.equal(events[0].error.code, 4401);
+	}
+	assert.deepEqual(c.events, [], 'an owner that left during the renewal hears nothing');
+
+	// The owners subscribe again: one new socket, with the renewed credential.
+	subscribe('subscription A { a }');
+	subscribe('subscription B { b }');
+	await scheduler.advance(60_000);
+	assert.equal(sockets.length, 2);
+	sockets[1].accept();
+	assert.equal(sockets[1].sent[0].payload.accessToken, 'fresh');
+	assert.equal(sockets[1].subscribed().length, 2);
+});
+
+test('a refused credential that cannot be renewed ends its subscriptions for good', async () => {
+	for (const renewAuth of [async () => false, async () => { throw new Error('offline'); }]) {
+		const { sockets, subscribe } = harness({
+			getAuth: () => ({ accessToken: 'expired' }),
+			renewAuth
+		});
+		const { events } = subscribe();
+		await flush();
+		sockets[0].accept();
+		sockets[0].drop(4401, 'token expired');
+		await flush();
+		assert.equal(events.length, 1);
+		assert.equal(events[0].error.retryable, false);
+		assert.equal(events[0].error.message, 'GraphQL WebSocket closed (4401: token expired)');
+	}
+});
+
+test('without a renewal hook a refusal is outlived only when the credential source already moved on', async () => {
+	let token = 'expired';
+	const { sockets, subscribe } = harness({ getAuth: () => ({ accessToken: token }) });
+	const first = subscribe();
+	await flush();
+	sockets[0].accept();
+	token = 'fresh';
+	sockets[0].drop(4401, 'token expired');
+	await flush();
+	assert.equal(first.events[0].error.retryable, true);
 });

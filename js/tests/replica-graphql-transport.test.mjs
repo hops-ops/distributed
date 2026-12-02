@@ -273,3 +273,51 @@ test('canceling a live request before async auth resolves prevents a socket', as
 	release({});
 	await tick();
 });
+
+test('a request refused 401 is sent once more after its credential is renewed, and only then', async () => {
+	const request = {
+		operation: 'query',
+		operationId: 'query:todos',
+		document: 'query Todos { todos { id } }',
+		variables: {},
+		artifact: { id: 'query:todos', document: '', roots: [] }
+	};
+	const run = async ({ renews, refuse }) => {
+		let token = 'expired';
+		const sent = [];
+		const renewed = [];
+		const transport = createReplicaGraphqlTransport({
+			getUrl: () => '/graphql',
+			getAuth: () => ({ accessToken: token }),
+			renewAuth: async (refused) => {
+				renewed.push(refused.accessToken);
+				if (renews) token = 'fresh';
+				return renews;
+			},
+			fetch: async (_url, init) => {
+				const bearer = init.headers.authorization;
+				sent.push(bearer);
+				return refuse(bearer)
+					? jsonResponse({ errors: [{ message: 'unauthorized' }] }, 401)
+					: jsonResponse({ data: { todos: [] } });
+			}
+		});
+		return { result: await transport.fetch(request), sent, renewed };
+	};
+
+	const renewedOnce = await run({ renews: true, refuse: (bearer) => bearer === 'Bearer expired' });
+	assert.deepEqual(renewedOnce.sent, ['Bearer expired', 'Bearer fresh']);
+	assert.deepEqual(renewedOnce.renewed, ['expired']);
+	assert.deepEqual(renewedOnce.result.data, { todos: [] });
+
+	// A renewed credential refused again is the answer: no second renewal.
+	const refusedAgain = await run({ renews: true, refuse: () => true });
+	assert.deepEqual(refusedAgain.sent, ['Bearer expired', 'Bearer fresh']);
+	assert.deepEqual(refusedAgain.renewed, ['expired']);
+	assert.equal(refusedAgain.result.errors[0].message, 'unauthorized');
+
+	// A session that cannot be renewed is not asked again.
+	const ended = await run({ renews: false, refuse: () => true });
+	assert.deepEqual(ended.sent, ['Bearer expired']);
+	assert.equal(ended.result.errors[0].message, 'unauthorized');
+});
