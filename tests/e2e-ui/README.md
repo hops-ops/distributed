@@ -141,9 +141,11 @@ dependencies, compiles stale source, verifies every declared package export,
 and then installs the UI dependencies. Ordinary applications resolve the same
 package from npm. When an application declares a Rust/WASM pure,
 `distributed build` and `distributed dev` compile it from its declaring Cargo
-package before Vite starts, with the `wasm-pack` on `PATH` (this fixture's blob
-pure needs it: `cargo install --locked wasm-pack` and `rustup target add
-wasm32-unknown-unknown`, once).
+package before Vite starts, with `wasm-pack`. This fixture's blob pure needs
+the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`,
+once). `wasm-pack` needs nothing from you: the CLI uses the one on `PATH`, or
+installs its pinned version from crates.io the first time it is needed (a
+minute or two) and reuses it after that.
 
 CI runs `npm run test:lifecycle-reload` against the real `distributed dev`
 process. It proves a source-only application edit, a linked framework edit, and

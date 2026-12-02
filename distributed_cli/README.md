@@ -45,9 +45,13 @@ authored crates and preserves the framework's separation of responsibility:
   browser optimism;
 - Rust/WASM pure functions cover optimistic transitions that cannot be
   predicted from command inputs alone; once declared, they are required build
-  artifacts compiled by `distributed build` and `distributed dev` before Vite,
-  with the `wasm-pack` on `PATH` (`cargo install --locked wasm-pack`) and the
-  `wasm32-unknown-unknown` target;
+  artifacts compiled by `distributed build` and `distributed dev` before Vite
+  with `wasm-pack` and the `wasm32-unknown-unknown` target. The CLI uses the
+  `wasm-pack` on `PATH` when there is one; otherwise it installs its pinned
+  version from crates.io (`cargo install --locked`) into
+  `$XDG_CACHE_HOME/distributed/tools` (default `~/.cache`) the first time a
+  pure is built, which takes a minute or two, and reuses it after that. The
+  build log names the one it used;
 - SvelteKit `+page.graphql` documents add page-level `@load` loaders and `@live`
   subscriptions, generated against the read-model query surface and hydrated
   into the browser replica.

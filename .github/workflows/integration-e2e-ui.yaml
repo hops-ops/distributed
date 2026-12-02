@@ -45,11 +45,14 @@ jobs:
           shared-key: e2e-ui
           save-if: false
 
-      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
-      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
-      # download from GitHub release assets.
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.15.0 --locked
+      # Browser WASM pures compile with `wasm-pack`. With none on PATH, the CLI
+      # installs its pinned version from crates.io into this directory on first
+      # need (no GitHub release download); the key follows the pin's file.
+      - name: Cache the CLI's wasm-pack
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/distributed/tools
+          key: distributed-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('distributed_cli/src/wasm_pack.rs') }}
 
       - uses: actions/setup-node@v7
         with:
@@ -91,11 +94,14 @@ jobs:
           shared-key: e2e-ui
           save-if: ${{ github.event_name != 'pull_request' }}
 
-      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
-      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
-      # download from GitHub release assets.
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.15.0 --locked
+      # Browser WASM pures compile with `wasm-pack`. With none on PATH, the CLI
+      # installs its pinned version from crates.io into this directory on first
+      # need (no GitHub release download); the key follows the pin's file.
+      - name: Cache the CLI's wasm-pack
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/distributed/tools
+          key: distributed-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('distributed_cli/src/wasm_pack.rs') }}
 
       - uses: actions/setup-node@v7
         with:
@@ -251,11 +257,14 @@ jobs:
           shared-key: e2e-ui
           save-if: false
 
-      # Browser WASM pures compile with the `wasm-pack` on PATH. Built from
-      # crates.io and kept in ~/.cargo/bin by rust-cache: no install-time
-      # download from GitHub release assets.
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.15.0 --locked
+      # Browser WASM pures compile with `wasm-pack`. With none on PATH, the CLI
+      # installs its pinned version from crates.io into this directory on first
+      # need (no GitHub release download); the key follows the pin's file.
+      - name: Cache the CLI's wasm-pack
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/distributed/tools
+          key: distributed-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('distributed_cli/src/wasm_pack.rs') }}
 
       - uses: actions/setup-node@v7
         with:

@@ -76,9 +76,9 @@ struct WasmStamp {
     import: String,
 }
 
-/// Compile the browser WASM the manifest declares with the `wasm-pack` on
-/// `PATH`. `stop` is the session's stop flag, or `None` outside a session (see
-/// [`crate::process`]).
+/// Compile the browser WASM the manifest declares with the `wasm-pack`
+/// [`crate::wasm_pack`] resolves. `stop` is the session's stop flag, or `None`
+/// outside a session (see [`crate::process`]).
 pub(crate) fn build_declared_wasm_pures(
     manifest: &Value,
     cargo_manifest: &Path,
@@ -89,27 +89,21 @@ pub(crate) fn build_declared_wasm_pures(
         return Ok(0);
     }
     let metadata = cargo_metadata(cargo_manifest)?;
-    build_wasm_pures(&pures, &metadata, wasm_pack_on_path().as_deref(), stop)
+    build_wasm_pures(
+        &pures,
+        &metadata,
+        || crate::wasm_pack::wasm_pack(stop),
+        stop,
+    )
 }
 
-/// The first `wasm-pack` executable file on `PATH`.
-fn wasm_pack_on_path() -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "wasm-pack.exe"
-    } else {
-        "wasm-pack"
-    };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
-/// Compile `pures` for the workspace `metadata` describes with `wasm_pack`,
-/// skipping each whose stamp and outputs are current.
+/// Compile `pures` for the workspace `metadata` describes with the
+/// `wasm-pack` that `wasm_pack` yields, skipping each whose stamp and outputs
+/// are current. `wasm_pack` is called only when there is a UI to compile into.
 fn build_wasm_pures(
     pures: &BTreeSet<WasmPure>,
     metadata: &CargoMetadata,
-    wasm_pack: Option<&Path>,
+    wasm_pack: impl FnOnce() -> Result<PathBuf, Box<dyn Error>>,
     stop: Option<&AtomicBool>,
 ) -> Result<usize, Box<dyn Error>> {
     let project_root = &metadata.workspace_root;
@@ -118,11 +112,8 @@ fn build_wasm_pures(
     };
     let ui_root = ui.root;
     let ui_lib = ui_root.join("src/lib");
-    let wasm_pack = wasm_pack.ok_or(
-        "browser WASM pures need `wasm-pack` on PATH; install it with \
-         `cargo install --locked wasm-pack`",
-    )?;
-    let compiler_identity = compiler_identity(wasm_pack)?;
+    let wasm_pack = wasm_pack()?;
+    let compiler_identity = compiler_identity(&wasm_pack)?;
     let mut outputs = BTreeMap::<PathBuf, &WasmPure>::new();
     for pure in pures {
         let relative = portable_import_path(&pure.import)?;
@@ -178,7 +169,7 @@ fn build_wasm_pures(
         build_wasm_pure(
             project_root,
             &ui_root,
-            wasm_pack,
+            &wasm_pack,
             package_dir,
             output_name,
             &destination,
@@ -1053,7 +1044,13 @@ mod tests {
         fs::write(&stamp_path, serde_json::to_vec(&stamp).unwrap()).unwrap();
 
         assert_eq!(
-            build_wasm_pures(&declared, &metadata, Some(&workspace.wasm_pack), None).unwrap(),
+            build_wasm_pures(
+                &declared,
+                &metadata,
+                || Ok(workspace.wasm_pack.clone()),
+                None
+            )
+            .unwrap(),
             1
         );
         assert!(stamp_matches(&stamp_path, &destination, &stamp).unwrap());
@@ -1070,15 +1067,9 @@ mod tests {
         assert!(!stamp_matches(&stamp_path, &destination, &edited).unwrap());
     }
 
-    /// Declared pures, the package features, an extra package, the
-    /// `wasm-pack` found on `PATH` and the expected refusal.
-    type PlanRow<'a> = (
-        BTreeSet<WasmPure>,
-        Value,
-        Option<Value>,
-        Option<&'a Path>,
-        &'a str,
-    );
+    /// Declared pures, the package features, an extra package and the
+    /// expected refusal.
+    type PlanRow<'a> = (BTreeSet<WasmPure>, Value, Option<Value>, &'a str);
 
     /// Each reason declared browser WASM cannot be planned, before any
     /// compiler runs.
@@ -1093,15 +1084,7 @@ mod tests {
             "manifest_path": workspace.root.join("blob/Cargo.toml"),
             "source": null
         });
-        let wasm_pack = Some(workspace.wasm_pack.as_path());
-        let rows: [PlanRow; 6] = [
-            (
-                pures(&[("blob-domain", "wasm/blob/blob_domain")]),
-                with_wasm.clone(),
-                None,
-                None,
-                "need `wasm-pack` on PATH; install it with `cargo install --locked wasm-pack`",
-            ),
+        let rows: [PlanRow; 5] = [
             (
                 pures(&[
                     ("blob-domain", "wasm/blob/a"),
@@ -1109,43 +1092,43 @@ mod tests {
                 ]),
                 with_wasm.clone(),
                 None,
-                wasm_pack,
                 "claim the same output directory",
             ),
             (
                 pures(&[("billing", "wasm/billing/billing")]),
                 with_wasm.clone(),
                 None,
-                wasm_pack,
                 "which is not a local application dependency",
             ),
             (
                 pures(&[("blob-domain", "wasm/blob/blob_domain")]),
                 with_wasm.clone(),
                 Some(duplicate),
-                wasm_pack,
                 "more than one local Cargo package named `blob-domain`",
             ),
             (
                 pures(&[("blob-domain", "wasm/blob/blob_domain")]),
                 json!({}),
                 None,
-                wasm_pack,
                 "to define a `wasm` Cargo feature",
             ),
             (
                 pures(&[("blob-domain", "wasm/blob/bad.name")]),
                 with_wasm,
                 None,
-                wasm_pack,
                 "has an invalid output name",
             ),
         ];
-        for (declared, features, extra, wasm_pack, expected) in rows {
+        for (declared, features, extra, expected) in rows {
             let metadata = workspace.metadata(features, extra);
-            let error = build_wasm_pures(&declared, &metadata, wasm_pack, None)
-                .unwrap_err()
-                .to_string();
+            let error = build_wasm_pures(
+                &declared,
+                &metadata,
+                || Ok(workspace.wasm_pack.clone()),
+                None,
+            )
+            .unwrap_err()
+            .to_string();
             assert!(error.contains(expected), "{expected}: {error}");
         }
 
@@ -1153,7 +1136,7 @@ mod tests {
         let error = build_wasm_pures(
             &pures(&[("blob-domain", "wasm/blob/blob_domain")]),
             &workspace.metadata(json!({ "wasm": [] }), None),
-            Some(&missing),
+            || Ok(missing.clone()),
             None,
         )
         .unwrap_err()
@@ -1169,7 +1152,7 @@ mod tests {
             build_wasm_pures(
                 &pures(&[("blob-domain", "wasm/blob/blob_domain")]),
                 &workspace.metadata(json!({}), None),
-                None,
+                || panic!("no UI: wasm-pack is not resolved"),
                 None
             )
             .unwrap(),
