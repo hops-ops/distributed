@@ -41,6 +41,16 @@ export type DistributedSessionSource = Readonly<{
 	 * The client re-reads `getAuth`; callers never label a cache scope.
 	 */
 	subscribe?(listener: () => void): () => void;
+	/**
+	 * The server refused the current credential (HTTP 401, WebSocket 4401):
+	 * obtain a fresh one. Resolve once `getAuth` returns it; resolve without
+	 * changing it, or reject, when the session cannot be renewed (ending the
+	 * session is the application's: the refused work then fails).
+	 *
+	 * Called at most once at a time, and once per refused credential: work
+	 * refused while a renewal runs waits for it.
+	 */
+	renew?(): Promise<void>;
 }>;
 
 export type DistributedHydration = Readonly<{
@@ -188,6 +198,13 @@ export function createDistributedClient<TCommands>(
 				? configuredUrl
 				: () => configuredUrl ?? '/graphql',
 		getAuth: auth.read,
+		renewAuth: auth.renew,
+		...(options.replica?.scheduler === undefined
+			? {}
+			: { scheduler: options.replica.scheduler }),
+		...(options.replica?.random === undefined
+			? {}
+			: { random: options.replica.random }),
 		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 		...(options.webSocket === undefined
 			? {}
@@ -307,7 +324,11 @@ function createAuthorizationFence(
 	invalidate: () => void,
 	onError: ((error: unknown) => void) | undefined,
 	refresh: (transfer: SessionHydration) => boolean
-): Readonly<{ read(): Promise<GqlAuth>; dispose(): void }> {
+): Readonly<{
+	read(): Promise<GqlAuth>;
+	renew(refused: GqlAuth): Promise<boolean>;
+	dispose(): void;
+}> {
 	let current: Readonly<GqlAuth> | undefined;
 	const seenHydrations = new WeakSet<DistributedHydration>();
 	const seenAuthorities = new WeakSet<DistributedHydrationAuthority>();
@@ -353,6 +374,27 @@ function createAuthorizationFence(
 		);
 		return transition;
 	};
+	let renewal: Promise<void> | undefined;
+	/** One renewal at a time; true when `refused` is no longer current. */
+	const renew = async (refused: GqlAuth): Promise<boolean> => {
+		if (renewal === undefined) {
+			// Refused before an earlier renewal replaced it: nothing to renew.
+			if (!sameAuthCredential(refused, await read())) return true;
+			if (source.renew === undefined || disposed) return false;
+			renewal ??= Promise.resolve()
+				.then(() => source.renew!())
+				.finally(() => {
+					renewal = undefined;
+				});
+		}
+		try {
+			await renewal;
+		} catch (error) {
+			onError?.(error);
+			return false;
+		}
+		return !sameAuthCredential(refused, await read());
+	};
 	const unsubscribe = source.subscribe?.(() => {
 		if (disposed) return;
 		void read().catch((error: unknown) => onError?.(error));
@@ -362,6 +404,7 @@ function createAuthorizationFence(
 	void read().catch((error: unknown) => onError?.(error));
 	return Object.freeze({
 		read,
+		renew,
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;

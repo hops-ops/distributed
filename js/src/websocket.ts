@@ -1,5 +1,6 @@
 /** Minimal multiplexed `graphql-transport-ws` client with injectable browser primitives. */
 import { wsConnectionInitPayload } from './auth-headers.js';
+import { sameAuthCredential } from './identity.js';
 import {
 	backoffDelay,
 	defaultScheduler,
@@ -103,9 +104,9 @@ const REOPENABLE_OPERATION_CODES: ReadonlySet<unknown> = new Set([
  * Why a subscription ended without the server completing it.
  *
  * `retryable` is the classification of what the server sent: a lost or
- * recycled socket, an expired token and a gateway reset can be outlived by
- * a later subscription; a refused credential, a protocol violation and a
- * rejected operation cannot.
+ * recycled socket, a gateway reset and a refused credential that has since
+ * been renewed can be outlived by a later subscription; a credential that
+ * could not be renewed, a protocol violation and a rejected operation cannot.
  */
 export class GraphqlWsError extends Error {
 	readonly retryable: boolean;
@@ -125,6 +126,13 @@ export type GraphqlWsConnectionOptions = Readonly<{
 	getUrl?: () => string;
 	/** Credential for `connection_init`, read once per subscription. */
 	getAuth?: () => GqlAuth | Promise<GqlAuth>;
+	/**
+	 * The server refused `refused` (closed 4401): renew it. Resolves `true`
+	 * when a different credential is now current, so subscribing again may
+	 * succeed, and `false` when it could not be renewed. Default: whether
+	 * `getAuth` now returns a different credential.
+	 */
+	renewAuth?: (refused: GqlAuth) => Promise<boolean>;
 	/** Override the runtime's global WebSocket constructor. */
 	webSocket?: WebSocketConstructor;
 	/** Clock and timers of the redial delay (tests). */
@@ -173,6 +181,8 @@ type Link = {
 	readonly key: string;
 	readonly url: string;
 	readonly init: Record<string, string>;
+	/** The credential `init` carries. */
+	readonly auth: GqlAuth;
 	readonly subscriptions: Map<string, Subscription>;
 	socket: WebSocket | undefined;
 	acknowledged: boolean;
@@ -199,6 +209,10 @@ export function createGraphqlWsConnection(
 	let nextId = 0;
 	let failures = 0;
 	let redialAt = 0;
+	const renewAuth =
+		options.renewAuth ??
+		(async (refused: GqlAuth): Promise<boolean> =>
+			!sameAuthCredential(refused, (await options.getAuth?.()) ?? {}));
 
 	const detach = (link: Link): void => {
 		if (link.dial !== undefined) scheduler.clearTimeout(link.dial);
@@ -254,8 +268,8 @@ export function createGraphqlWsConnection(
 		release(link);
 	};
 
-	/** The socket is gone or unusable: end every subscription on it. */
-	const lose = (link: Link, error: GraphqlWsError): void => {
+	/** Take every subscription off a socket that is gone or unusable. */
+	const end = (link: Link): Subscription[] => {
 		const ended = [...link.subscriptions.values()];
 		link.subscriptions.clear();
 		detach(link);
@@ -266,6 +280,32 @@ export function createGraphqlWsConnection(
 				...REDIAL,
 				...(options.random === undefined ? {} : { random: options.random })
 			});
+		return ended;
+	};
+
+	/** The socket is gone or unusable: end every subscription on it. */
+	const lose = (link: Link, error: GraphqlWsError): void => {
+		fail(end(link), error);
+	};
+
+	/**
+	 * The server refused the socket's credential. Its subscriptions end once
+	 * the credential has been renewed, or could not be: retryable only in the
+	 * first case, so a credential is renewed at most once per refusal and a
+	 * session that is over ends them instead of reconnecting forever. Owners
+	 * that unsubscribe meanwhile hear nothing.
+	 */
+	const refuse = (link: Link, event: { code?: number; reason?: string }): void => {
+		const ended = end(link);
+		void renewAuth(link.auth)
+			.catch(() => false)
+			.then((renewed) => fail(
+				ended.filter((subscription) => !subscription.closed),
+				closeError(event, renewed)
+			));
+	};
+
+	const fail = (ended: readonly Subscription[], error: GraphqlWsError): void => {
 		const thrown: unknown[] = [];
 		for (const subscription of ended) {
 			subscription.closed = true;
@@ -384,7 +424,11 @@ export function createGraphqlWsConnection(
 		};
 		socket.onclose = (event) => {
 			if (link.socket !== socket) return;
-			lose(link, closeError(event));
+			if (event.code === UNAUTHORIZED) {
+				refuse(link, event);
+			} else {
+				lose(link, closeError(event, false));
+			}
 		};
 	};
 
@@ -403,6 +447,7 @@ export function createGraphqlWsConnection(
 				key,
 				url,
 				init,
+				auth,
 				subscriptions: new Map(),
 				socket: undefined,
 				acknowledged: false,
@@ -472,23 +517,28 @@ export function createGraphqlWsConnection(
 	});
 }
 
+/** The credential was refused or has expired (`unauthorized`, `token expired`). */
+const UNAUTHORIZED = 4401;
+
 /**
  * Classify a close by what the servers send (`src/graphql/http.rs`,
- * `src/gateway`): 1002 is a refused `connection_init` or a protocol
- * violation, and 44xx a refused credential or request, except the expiry of
- * a token that was accepted (4401 `token expired`) and an init timeout
- * (4408). Everything else (a lost network, a restart, the connection
- * lifetime, 1013 `LIVE_RESET_REQUIRED`) is outlived by redialing.
+ * `src/gateway`): 4401 is a credential refused at `connection_init` or
+ * expired since, outlived only once `renewed`; 1002 a protocol violation;
+ * other 44xx a refused request (4403 forbidden, 4409 duplicate ids) except
+ * an init timeout (4408). Everything else (a lost network, a restart, the
+ * connection lifetime, 1013 `LIVE_RESET_REQUIRED` or an identity provider
+ * outage) is outlived by redialing.
  */
-function closeError(event: { code?: number; reason?: string }): GraphqlWsError {
+function closeError(
+	event: { code?: number; reason?: string },
+	renewed: boolean
+): GraphqlWsError {
 	const code = event.code ?? 1006;
 	const reason = event.reason ?? '';
 	const refused =
-		code === 1002 ||
-		(code >= 4400 &&
-			code <= 4499 &&
-			code !== 4408 &&
-			!(code === 4401 && reason === 'token expired'));
+		code === UNAUTHORIZED
+			? !renewed
+			: code === 1002 || (code >= 4400 && code <= 4499 && code !== 4408);
 	return new GraphqlWsError(
 		`GraphQL WebSocket closed (${code}${reason ? `: ${reason}` : ''})`,
 		!refused,

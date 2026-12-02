@@ -61,13 +61,6 @@ pub struct GraphqlConnectionGuard {
     pub(crate) lifetime: std::time::Duration,
     pub(crate) _permit: tokio::sync::OwnedSemaphorePermit,
 }
-impl GraphqlConnectionGuard {
-    /// Run a custom executor connection within its admitted lifetime. Keep this
-    /// guard alive until completion to retain the gateway capacity permit.
-    pub async fn run<F: std::future::Future>(&self, connection: F) -> Option<F::Output> {
-        tokio::time::timeout(self.lifetime, connection).await.ok()
-    }
-}
 
 #[derive(Default)]
 struct GraphqlWsOptions {
@@ -482,54 +475,136 @@ async fn graphql_ws_upgrade(
         return unauthorized_response();
     }
     let limits = engine.websocket_limits();
-    let lifetime = options.guard.as_ref().map_or(limits.max_lifetime, |guard| {
-        guard.lifetime.min(limits.max_lifetime)
-    });
     let mut executor = GraphqlSessionExecutor::new(Arc::clone(&engine), Session::new());
     executor.host = host;
     executor.filter = options.filter;
     let guard = options.guard;
     upgrade
         .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |socket| async move {
-            let _guard = guard;
-            let (expiry, token_expiry) = tokio::sync::oneshot::channel();
-            let (sink, stream) = futures_util::StreamExt::split(socket);
-            let (outbound, queued) = futures_channel::mpsc::channel(16);
-            let last_heard = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
-            let heard = Arc::clone(&last_heard);
-            let stream = futures_util::StreamExt::inspect(stream, move |_| {
-                *heard
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = tokio::time::Instant::now();
-            });
-            let serve = GraphQLWebSocket::new_with_pair(outbound, stream, executor, protocol)
-                .on_connection_init(move |payload| async move {
+        .on_upgrade(move |socket| {
+            serve_graphql_ws(
+                socket,
+                protocol,
+                executor,
+                limits,
+                guard,
+                move |payload| async move {
                     let identity = resolve_ws_identity(&engine, &headers, &payload)
                         .await
-                        .map_err(|_| async_graphql::Error::new("unauthorized"))?;
+                        .map_err(|AuthError::Unauthorized| GraphqlWsRefusal::Unauthorized)?;
                     let (session, principal) = identity.into_parts();
-                    let _ = expiry.send(principal.as_ref().and_then(VerifiedPrincipal::expires_at));
+                    let expires_at = principal.as_ref().and_then(VerifiedPrincipal::expires_at);
                     let mut data = Data::default();
                     data.insert(session);
                     if let Some(principal) = principal {
                         data.insert(principal);
                     }
-                    Ok(data)
-                })
-                .serve();
-            serve_bounded(
-                serve,
-                sink,
-                queued,
-                last_heard,
-                token_expiry,
-                lifetime,
-                limits.idle_timeout,
+                    Ok(GraphqlWsAdmission { data, expires_at })
+                },
             )
-            .await;
         })
         .into_response()
+}
+
+/// Why `connection_init` was refused. Each is closed with its own code, so a
+/// client can tell a credential to renew from one that will never be
+/// admitted and from an outage to outlast; async-graphql alone closes every
+/// refusal 1002, which `graphql-transport-ws` reserves for protocol errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphqlWsRefusal {
+    /// No credential, or one that is invalid or expired: 4401 `unauthorized`.
+    /// A client renews its credential and connects again.
+    Unauthorized,
+    /// A valid credential without access: 4403 `forbidden`.
+    Forbidden,
+    /// The credential could not be checked now: 1013 `identity unavailable`.
+    Unavailable,
+}
+
+impl GraphqlWsRefusal {
+    fn close(self) -> (u16, &'static str) {
+        match self {
+            Self::Unauthorized => (4401, "unauthorized"),
+            Self::Forbidden => (4403, "forbidden"),
+            Self::Unavailable => (1013, "identity unavailable"),
+        }
+    }
+}
+
+/// An admitted `connection_init`: the connection data its operations run
+/// with, and when its credential expires (the connection is then closed 4401
+/// `token expired`).
+pub struct GraphqlWsAdmission {
+    pub data: Data,
+    /// Unix seconds.
+    pub expires_at: Option<u64>,
+}
+
+/// Serve one upgraded GraphQL WebSocket with `executor`, admitting its
+/// `connection_init` with `admit`.
+///
+/// The connection is bounded by `limits` and by `guard`'s lifetime (hold the
+/// guard of a native-gateway lease until this returns: it is dropped here),
+/// closed 4401 `token expired` when the admitted credential expires, and a
+/// refused `connection_init` is closed with the refusal's code.
+pub async fn serve_graphql_ws<E, A, F>(
+    socket: axum::extract::ws::WebSocket,
+    protocol: GraphQLProtocol,
+    executor: E,
+    limits: super::WebsocketLimits,
+    guard: Option<Arc<GraphqlConnectionGuard>>,
+    admit: A,
+) where
+    E: Executor,
+    A: FnOnce(serde_json::Value) -> F + Send + 'static,
+    F: std::future::Future<Output = Result<GraphqlWsAdmission, GraphqlWsRefusal>> + Send + 'static,
+{
+    let limits = super::WebsocketLimits {
+        max_lifetime: guard.as_ref().map_or(limits.max_lifetime, |guard| {
+            guard.lifetime.min(limits.max_lifetime)
+        }),
+        ..limits
+    };
+    let _guard = guard;
+    let (expiry, token_expiry) = tokio::sync::oneshot::channel();
+    let refusal = Arc::new(std::sync::OnceLock::new());
+    let refused = Arc::clone(&refusal);
+    let (sink, stream) = futures_util::StreamExt::split(socket);
+    let (outbound, queued) = futures_channel::mpsc::channel(16);
+    let last_heard = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
+    let heard = Arc::clone(&last_heard);
+    let stream = futures_util::StreamExt::inspect(stream, move |_| {
+        *heard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = tokio::time::Instant::now();
+    });
+    let serve = GraphQLWebSocket::new_with_pair(outbound, stream, executor, protocol)
+        .on_connection_init(move |payload| async move {
+            match admit(payload).await {
+                Ok(admission) => {
+                    let _ = expiry.send(admission.expires_at);
+                    Ok(admission.data)
+                }
+                Err(refusal) => {
+                    // Recorded before async-graphql queues its close frame,
+                    // which serve_bounded replaces with this refusal's.
+                    let (_, reason) = refusal.close();
+                    let _ = refused.set(refusal);
+                    Err(async_graphql::Error::new(reason))
+                }
+            }
+        })
+        .serve();
+    serve_bounded(
+        serve,
+        sink,
+        queued,
+        last_heard,
+        token_expiry,
+        refusal,
+        limits,
+    )
+    .await;
 }
 
 /// Drive one WebSocket until the GraphQL session ends, the connection
@@ -545,8 +620,8 @@ async fn serve_bounded<S>(
     mut queued: futures_channel::mpsc::Receiver<axum::extract::ws::Message>,
     last_heard: Arc<std::sync::Mutex<tokio::time::Instant>>,
     token_expiry: tokio::sync::oneshot::Receiver<Option<u64>>,
-    lifetime: std::time::Duration,
-    idle_timeout: std::time::Duration,
+    refusal: Arc<std::sync::OnceLock<GraphqlWsRefusal>>,
+    limits: super::WebsocketLimits,
 ) where
     S: futures_util::Sink<axum::extract::ws::Message> + Unpin,
 {
@@ -566,7 +641,8 @@ async fn serve_bounded<S>(
             _ => std::future::pending().await,
         }
     };
-    let lifetime = tokio::time::sleep(lifetime);
+    let idle_timeout = limits.idle_timeout;
+    let lifetime = tokio::time::sleep(limits.max_lifetime);
     let ping_every = idle_timeout / 3;
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -581,6 +657,11 @@ async fn serve_bounded<S>(
                 continue;
             }
             message = queued.next() => match message {
+                // The close of a refused `connection_init` carries the
+                // refusal's code, not async-graphql's protocol-error 1002.
+                Some(Message::Close(_)) if refusal.get().is_some() => {
+                    break refusal.get().map(|refusal| refusal.close());
+                }
                 Some(message) => message,
                 None => break None,
             },

@@ -70,8 +70,8 @@ impl EmbeddedGraphql {
     /// Bind an application-composed executor (including custom GraphQL fields).
     /// The factory must install the supplied filter in its HTTP and WS execution
     /// paths, just as graphql_router_composed does. Custom WS handlers must also
-    /// retain the request extension `GraphqlConnectionGuard` through the socket
-    /// lifetime and run the connection with its `run` method. It is a trusted executor
+    /// serve the socket with `serve_graphql_ws`, passing the request extension
+    /// `GraphqlConnectionGuard`, which bounds it and keeps its lease. It is a trusted executor
     /// extension seam, not arbitrary field federation. Register fields here at
     /// this executor; declare their registration IDs in the gateway config.
     pub fn custom(
