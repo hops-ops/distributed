@@ -165,11 +165,13 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
            + Send
            + 'a;
 
-    /// The failure IDs currently stopping partitions of `topology`, in
-    /// ascending order. A partition leaves the list when its failure is
-    /// repaired.
+    /// The failures currently stopping partitions of `topology`, in
+    /// ascending failure-ID order. A partition leaves the list when its
+    /// failure is repaired. A service's health check calls this on every
+    /// poll, so it must cost in proportion to the stopped partitions, not
+    /// to all of the topology's partitions.
     fn stopped_projection_failures<'a>(
         &'a self,
         topology: &'a ProjectorTopologyId,
-    ) -> impl Future<Output = Result<Vec<String>, ProjectionProtocolError>> + Send + 'a;
+    ) -> impl Future<Output = Result<Vec<StoppedProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
 }

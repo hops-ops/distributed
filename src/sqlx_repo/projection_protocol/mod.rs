@@ -37,7 +37,7 @@ use crate::projection_protocol::{
     ProjectionRecordExpectation, ProjectionRecordMetadata, ProjectionRecordScope,
     ProjectionScopedRowSnapshot, ProjectionSource, ProjectorTopologyId, RecordRevision,
     RecordTransition, SameTransactionProjectionBatch, SameTransactionProjectionEvidence,
-    TrustedProjectionInput, MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
+    StoppedProjectionFailure, TrustedProjectionInput, MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
 };
 use crate::repository::RepositoryError;
 use crate::sqlx_repo::read_model::{

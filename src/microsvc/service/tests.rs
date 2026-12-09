@@ -824,7 +824,13 @@ impl ProjectionProtocolStore for AmbiguousCommitRepository {
     fn stopped_projection_failures<'a>(
         &'a self,
         topology: &'a ProjectorTopologyId,
-    ) -> impl Future<Output = Result<Vec<String>, ProjectionProtocolError>> + Send + 'a {
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::projection_protocol::StoppedProjectionFailure>,
+            ProjectionProtocolError,
+        >,
+    > + Send
+           + 'a {
         self.inner.stopped_projection_failures(topology)
     }
 }

@@ -248,7 +248,7 @@ Routes:
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/{command}` | Dispatch a command. Body = `{ "commandId", "input" }`, headers = session variables. A body without a `commandId` is a 400. |
-| `GET` | `/health` | Health check: `{ "ok": true, "commands": ["counter.initialize", ...] }` |
+| `GET` | `/health` | Health check, always `200`: `{ "ok": true, "status": "ok", "commands": ["counter.initialize", ...], "stoppedProjections": [] }`. `status` is `"degraded"` while a projection is stopped; see below. |
 
 ```bash
 curl -X POST http://localhost:3000/counter.initialize \
@@ -260,6 +260,33 @@ curl -X POST http://localhost:3000/counter.initialize \
 
 curl http://localhost:3000/health
 ```
+
+A projection a terminal failure has stopped makes the service degraded, not
+unhealthy: `/health` still answers `200`, so neither a liveness nor a
+readiness probe fails on it, and the body names it:
+
+```json
+{
+  "ok": true,
+  "status": "degraded",
+  "commands": ["counter.initialize"],
+  "stoppedProjections": [
+    {
+      "projection": "counter_totals",
+      "failure": "handler_error",
+      "repair": "distributed-repair-v1:<failure id>"
+    }
+  ]
+}
+```
+
+One entry per stopped partition. `failure` is the framework's code for the
+stage that failed, never the error text. `repair` is the handle
+`Service::repair_projection` takes; it names no partition or tenant.
+`stoppedProjections` is `null`, and `status` `"degraded"`, when the
+projection store does not answer within 500 ms. `Service::health()` returns
+the same report for a host that mounts its own health route. See
+[Projections and read models](projections-and-read-models.md).
 
 To expose one command without trusting any header, give it an edge with `Service::with_http_command`. The edge sees the request headers and JSON body (`null` when empty) and returns an `HttpCommandDispatch { command_id, input, session, principal }`, or a `CausalDispatchError` (a 401 for a bad secret). The command runs through the ledger like any other dispatch, with only the session the edge built, and answers `{ payload, receipt }`. No other command path is mounted. Behind a gateway, `Service::command_gateway_routes(binding)` (feature `gateway`) gives every command path to the service binding, so an unexposed one is the service's 404 rather than a UI page:
 
@@ -347,7 +374,7 @@ microsvc::grpc::serve_grpc(service, "[::1]:50051").await?;
 | RPC | Input | Output | Description |
 |---|---|---|---|
 | `Dispatch` | `GrpcRequest` | `GrpcResponse` | Dispatch `command`. `input` = the JSON string `{ "commandId", "input" }`, `session_variables` = string map. The response is `{ status, body }`, `body` the JSON string the HTTP transport would answer. |
-| `Health` | `HealthRequest` | `HealthResponse` | Health check. |
+| `Health` | `HealthRequest` | `HealthResponse` | Health check: `ok`, `commands`, `status` (`"ok"` or `"degraded"`), `stopped_projections` (`projection`, `failure`, `repair`) and `stopped_projections_known` (false when the store did not answer in time). |
 
 Session handling mirrors HTTP — gRPC metadata headers are merged with payload `session_variables`. **Transport metadata (trusted, proxy-injected) takes precedence over the client-controlled payload**, so a client cannot spoof identity via the request body. See [Security / Trust Boundary](#security--trust-boundary) below. Errors are returned inside `GrpcResponse.status` (HTTP-style status codes) with internal (5xx) error detail masked to a generic message, keeping client behavior identical across transports.
 

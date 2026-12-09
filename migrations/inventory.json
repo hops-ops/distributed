@@ -204,6 +204,18 @@
         "path": "migrations/postgres/0017_integer_lease_and_schedule_timestamps.sql",
         "sha256": "7b448eca529161e62ab9dd0ba750755e6b299c685b1cfaadd7b050f3193c1e93"
       }
+    },
+    {
+      "version": 18,
+      "description": "stopped projection index",
+      "sqlite": {
+        "path": "migrations/sqlite/0018_stopped_projection_index.sql",
+        "sha256": "09eb7b77bb39b190798a1b8b490dfe4376be061cdd3c0bb1075fe5d2a291a26b"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0018_stopped_projection_index.sql",
+        "sha256": "09eb7b77bb39b190798a1b8b490dfe4376be061cdd3c0bb1075fe5d2a291a26b"
+      }
     }
   ]
 }

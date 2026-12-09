@@ -75,6 +75,11 @@ does not cover internal changes.
   transport principal: their declaration must list
   `microsvc::TRANSPORT_ROLE`, and the message must carry an id, which becomes
   the ledger command id. `Bus::send(name, payload)` no longer mints one.
+- `GET /health` and the gRPC `Health` RPC add `status` (`"ok"` or
+  `"degraded"`) and the stopped projections. They still answer `200` / `ok`
+  while a projection is stopped; alert on `status`. A client that builds
+  `HealthResponse` or `StoppedProjection` with a struct literal must set
+  the new fields.
 
 ## Outbox, sagas and schedules
 
@@ -137,6 +142,8 @@ does not cover internal changes.
 
 - Framework timestamp columns are integer microseconds. Migrations `0016`
   and `0017` convert existing SQLite and Postgres databases in place.
+- Migration `0018` adds a partial index of stopped projection partitions,
+  which the health check reads.
 - PostgreSQL text range comparisons and `order_by` use `COLLATE "C"`; an
   index meant to serve them must use that collation.
 
