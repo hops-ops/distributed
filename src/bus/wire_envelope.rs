@@ -43,8 +43,21 @@ impl WireEnvelope {
     /// never writes it: an adapter that needs it adds it. When a delivery
     /// carries it, [`decode`](Self::decode) takes the name from it.
     pub const NAME: &'static str = "x-distributed-name";
+    /// Header carrying how many deliveries of the message have failed, on a
+    /// transport that keeps the count with the message rather than on the
+    /// broker (RabbitMQ retries a message by queueing a copy that carries
+    /// it). [`encode`](Self::encode) never writes it, and [`decode`](Self::decode)
+    /// checks it and leaves it out of the message: it is the transport's, not
+    /// the message's.
+    pub const FAILED_DELIVERIES: &'static str = "x-distributed-failed-deliveries";
     /// Every reserved header.
-    pub const RESERVED: [&'static str; 4] = [Self::ID, Self::KIND, Self::CONTENT_TYPE, Self::NAME];
+    pub const RESERVED: [&'static str; 5] = [
+        Self::ID,
+        Self::KIND,
+        Self::CONTENT_TYPE,
+        Self::NAME,
+        Self::FAILED_DELIVERIES,
+    ];
 
     /// Whether `key` names a reserved header (ASCII case-insensitive).
     pub fn is_reserved(key: &str) -> bool {
@@ -133,6 +146,9 @@ impl WireEnvelope {
                     parse_kind(value)?;
                 }
                 Self::NAME => check_name(value)?,
+                Self::FAILED_DELIVERIES => {
+                    parse_failed_deliveries(value)?;
+                }
                 _ => check_content_type(value)?,
             }
         }
@@ -151,6 +167,8 @@ impl WireEnvelope {
                 message.content_type = value;
             } else if key.eq_ignore_ascii_case(Self::NAME) {
                 message.name = value;
+            } else if key.eq_ignore_ascii_case(Self::FAILED_DELIVERIES) {
+                // The transport's count, read before decoding.
             } else {
                 message.metadata.push((key, value));
             }
@@ -178,6 +196,16 @@ fn check_content_type(content_type: &str) -> Result<(), TransportError> {
         )));
     }
     Ok(())
+}
+
+/// The value of a [`WireEnvelope::FAILED_DELIVERIES`] header.
+pub(super) fn parse_failed_deliveries(value: &str) -> Result<u32, TransportError> {
+    value.parse().map_err(|_| {
+        TransportError::permanent(format!(
+            "wire header {} is not a count: {value:?}",
+            WireEnvelope::FAILED_DELIVERIES
+        ))
+    })
 }
 
 fn parse_kind(value: &str) -> Result<MessageKind, TransportError> {
@@ -248,6 +276,7 @@ mod tests {
             "X-Distributed-Kind",
             "X-DISTRIBUTED-CONTENT-TYPE",
             "x-distributed-Name",
+            "X-Distributed-Failed-Deliveries",
         ] {
             let error = WireEnvelope::encode(message().with_metadata(key, "forged")).unwrap_err();
             assert!(error.is_permanent(), "{key}");
@@ -357,6 +386,26 @@ mod tests {
             payload: Vec::new(),
         }
         .decode();
+        assert!(error.expect("refused").is_permanent());
+    }
+
+    /// The transport's failed-delivery count is checked and never becomes
+    /// metadata, so a retried message arrives as it was sent.
+    #[test]
+    fn a_failed_delivery_count_is_the_transports_not_the_messages() {
+        let mut envelope = WireEnvelope::encode(message()).unwrap();
+        envelope
+            .headers
+            .push((WireEnvelope::FAILED_DELIVERIES.into(), "2".into()));
+        let (decoded, error) = envelope.clone().decode();
+        assert!(error.is_none());
+        assert_same(&decoded, &message());
+
+        envelope.headers.pop();
+        envelope
+            .headers
+            .push((WireEnvelope::FAILED_DELIVERIES.into(), "-1".into()));
+        let (_, error) = envelope.decode();
         assert!(error.expect("refused").is_permanent());
     }
 

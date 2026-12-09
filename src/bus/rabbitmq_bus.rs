@@ -27,9 +27,7 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use lapin::options::{
-    ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
-};
+use lapin::options::{ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions};
 use lapin::types::{FieldTable, ShortString};
 use lapin::{Channel, ExchangeKind};
 
@@ -141,10 +139,6 @@ impl RabbitBus {
     ) -> Result<Self, TransportError> {
         let topology = topology.validate_for("rabbitmq")?;
         let channel = connect_channel(&uri).await?;
-        channel
-            .confirm_select(ConfirmSelectOptions::default())
-            .await
-            .map_err(|err| retryable("amqp confirm_select", err))?;
         let bus = Self {
             uri,
             channel,
