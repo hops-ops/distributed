@@ -40,6 +40,12 @@ jobs:
       # The kafka feature alone compiles rdkafka; see above.
       - name: Install librdkafka build dependencies
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+      # A bare `cargo test --workspace` at the root must compile. Default
+      # features unify differently from `--all-features`: members enable
+      # some of `distributed`'s features, which reach the test-support crate
+      # `common` through its dev-dependency forward (tests/common/Cargo.toml).
+      - name: Check every workspace target with default features
+        run: cargo check --workspace --all-targets --locked
       # Catches missing cfg fences: only the no-features and all-features
       # combinations are compiled elsewhere in CI.
       - name: Check each feature in isolation
