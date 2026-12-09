@@ -6,6 +6,7 @@ import {
 	type ReplicaWatch
 } from '../replica/index.js';
 import { GraphqlHttpError, type FetchLike } from '../request.js';
+import { buildAuthHeaders } from '../auth-headers.js';
 import { createAuthRenewal } from '../identity.js';
 import type { GqlAuth, GraphqlVariables } from '../types.js';
 import { authFromPageData, type PageGraphqlData } from './auth.js';
@@ -111,6 +112,8 @@ export function createDistributedSvelteKitServer<
 			};
 			let current = await resolve();
 			const { session } = current;
+			// Renewal belongs to the first pass over the islands only (see below).
+			let renewable = true;
 			const routeId = routeIdentity(event);
 			const selectedBoundaries = boundaries
 				.filter(({ plan }) =>
@@ -127,18 +130,26 @@ export function createDistributedSvelteKitServer<
 			}
 
 			const requestSignal = event.request?.signal;
-			const fetchImpl = event.fetch;
-			const requestFetch: FetchLike | undefined =
-				fetchImpl === undefined || requestSignal === undefined
-					? fetchImpl
-					: ((input, init) => {
-							const transportSignal = init?.signal;
-							const signal =
-								transportSignal === undefined || transportSignal === null
-									? requestSignal
-									: AbortSignal.any([requestSignal, transportSignal]);
-							return fetchImpl(input, { ...init, signal });
-						});
+			// Credentials (as sent) that the API answered with a result.
+			const answered = new Set<string>();
+			const requestFetch: FetchLike = async (input, init) => {
+				const fetchImpl = event.fetch ?? globalThis.fetch;
+				const transportSignal = init?.signal ?? undefined;
+				const signal =
+					requestSignal === undefined
+						? transportSignal
+						: transportSignal === undefined
+							? requestSignal
+							: AbortSignal.any([requestSignal, transportSignal]);
+				const response = await fetchImpl(input, {
+					...init,
+					...(signal === undefined ? {} : { signal })
+				});
+				if (response.status >= 200 && response.status < 300) {
+					answered.add(JSON.stringify(init?.headers));
+				}
+				return response;
+			};
 			const transport = createReplicaGraphqlTransport({
 				getUrl: () => options.getUrl?.(event) ?? '/graphql',
 				getAuth: () => current.auth,
@@ -148,12 +159,13 @@ export function createDistributedSvelteKitServer<
 							renewAuth: createAuthRenewal(
 								() => current.auth,
 								async () => {
+									if (!renewable) return;
 									await options.renew!(event);
 									current = await resolve();
 								}
 							)
 						}),
-				...(requestFetch === undefined ? {} : { fetch: requestFetch })
+				fetch: requestFetch
 			});
 			// One request, discarded whole: nothing to collect.
 			const replica = createDistributedReplica({
@@ -166,10 +178,17 @@ export function createDistributedSvelteKitServer<
 				artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>;
 				variables: GraphqlVariables;
 			}>;
-			type Execution = Scheduled & Readonly<{
-				watch: ReplicaWatch<unknown>;
-				failure: string | null;
-			}>;
+			type Execution = Scheduled & Readonly<{ watch: ReplicaWatch<unknown> }>;
+			const refresh = async (watch: ReplicaWatch<unknown>): Promise<string | null> => {
+				try {
+					await watch.refresh();
+				} catch {
+					return 'Distributed GraphQL island refresh failed';
+				}
+				return watch.get().errors.length > 0
+					? 'Distributed GraphQL island refresh failed'
+					: null;
+			};
 			const activeWatches = new Set<ReplicaWatch<unknown>>();
 			const executions: Execution[] = [];
 			let aborted = requestSignal?.aborted ?? false;
@@ -215,34 +234,40 @@ export function createDistributedSvelteKitServer<
 						variables
 					});
 				}
-				const completed = await mapBounded(
+				let failures = await mapBounded(
 					[...scheduled.values()],
 					maxConcurrency,
-					async (item): Promise<Execution> => {
+					async (item) => {
 						if (aborted) throw requestAborted();
 						const watch = replica.watch(item.artifact, item.variables, { live: false });
 						activeWatches.add(watch);
-						let failure: string | null = null;
-						try {
-							await watch.refresh();
-						} catch {
-							failure = 'Distributed GraphQL island refresh failed';
-						}
-						if (watch.get().errors.length > 0) {
-							failure = 'Distributed GraphQL island refresh failed';
-						}
-						return Object.freeze({ ...item, watch, failure });
+						executions.push(Object.freeze({ ...item, watch }));
+						return refresh(watch);
 					}
 				);
-				executions.push(...completed);
 				if (aborted) throw requestAborted();
+				const renewed = JSON.stringify(buildAuthHeaders(current.auth));
+				if ([...answered].some((sent) => sent !== renewed)) {
+					// Renewed mid-render, after the API answered an island under the
+					// old credential: that answer is in the replica, or replaced a
+					// newer one there. Nothing of the old authorization may be
+					// handed over as current: drop it all and read every island
+					// again under the renewed credential (not renewed again).
+					renewable = false;
+					replica.invalidateAuthorization();
+					failures = await mapBounded(executions, maxConcurrency, async ({ watch }) => {
+						if (aborted) throw requestAborted();
+						return refresh(watch);
+					});
+					if (aborted) throw requestAborted();
+				}
 				// Refused even after renewal: this request cannot render the page;
 				// the application decides what follows (sign in again).
 				const refused = executions
 					.flatMap(({ watch }) => watch.get().errors)
 					.find(({ extensions }) => extensions?.status === 401);
 				if (refused !== undefined) throw new GraphqlHttpError(401, [refused]);
-				const errors = executions.flatMap(({ failure }) =>
+				const errors = failures.flatMap((failure) =>
 					failure === null ? [] : [failure]
 				);
 				// The watches hold what was rendered until the transfer is taken;

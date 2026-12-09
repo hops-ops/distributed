@@ -366,7 +366,9 @@ export const load = async (event) => {
 ```
 
 The page data carries the renewed credential, so the browser continues with
-it. Other refusals (403, 5xx) stay island failures in `gqlError`.
+it. When islands were answered under the old credential before the renewal,
+the load drops them and reads every island again under the renewed one: the
+hydration never mixes two authorizations. Other refusals (403, 5xx) stay island failures in `gqlError`.
 
 The browser layout installs one client in Svelte context for the current
 authorization lifecycle. The generated module retains no client singleton:

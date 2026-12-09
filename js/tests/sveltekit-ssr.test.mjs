@@ -857,3 +857,70 @@ test('an SSR load answered 403 or 5xx reports an island failure without renewing
 		assert.equal(renewals, 0);
 	}
 });
+
+for (const order of ['before', 'after']) {
+	test(`no island fetched with the refused credential reaches the transfer (old result lands ${order} the renewed one)`, async () => {
+		// Todos answers the expired credential; ForwardedTodos is refused it and
+		// renewed. The server's authorization generation follows the credential.
+		let releaseOld;
+		const oldHeld = new Promise((resolve) => {
+			releaseOld = resolve;
+		});
+		const renewed = { done: false };
+		const sent = [];
+		const server = createDistributedSvelteKitServer({
+			boundaries: [todosBoundary, forwardedTodosBoundary],
+			getSession: async (event) => event.locals.session,
+			getRole: () => 'user',
+			async renew(event) {
+				event.locals.session = { ...event.locals.session, accessToken: 'alice:fresh' };
+				renewed.done = true;
+			}
+		});
+		const page = await server.load({
+			locals: { session: { accessToken: 'alice:expired', user: { id: 'alice' } } },
+			route: { id: '/todos' },
+			url: new URL('https://app.example/todos'),
+			parent: async () => ({ filters: {} }),
+			async fetch(_url, init) {
+				const bearer = init.headers.authorization.slice('Bearer '.length);
+				const forwarded = JSON.parse(init.body).query === forwardedTodosArtifact.document;
+				sent.push(`${forwarded ? 'forwarded' : 'todos'}:${bearer}`);
+				if (forwarded && bearer === 'alice:expired') {
+					return { status: 401, statusText: 'Unauthorized', text: async () => '' };
+				}
+				if (bearer === 'alice:expired') {
+					// The old credential's answer arrives before or after the renewal.
+					if (order === 'after') {
+						while (!renewed.done) await flushMicrotasks();
+						await oldHeld;
+					}
+				} else if (order === 'after') {
+					setTimeout(releaseOld, 0);
+				}
+				const artifact = forwarded ? forwardedTodosArtifact : TodosArtifact;
+				return jsonResponse(
+					todoFrame(artifact, [{ id: 'todo-alice', title: bearer, status: 'open' }], {
+						cacheScope: 'cache:alice',
+						authorizationGeneration: `generation:${bearer}`
+					})
+				);
+			}
+		});
+
+		assert.equal(page.gqlError, null);
+		assert.equal(page.accessToken, 'alice:fresh');
+		const transfer = JSON.stringify(page.distributed);
+		assert.equal(page.distributed.state.scope.authorizationGeneration, 'generation:alice:fresh');
+		assert.equal(transfer.includes('alice:expired'), false, 'nothing fetched with the refused credential');
+		assert.deepEqual(
+			page.distributed.state.payload.operations.map(({ query }) => query.operation).sort(),
+			['forwarded-todos-v1', 'query:react-fixture-todos'],
+			'both islands are seeded, under the renewed credential'
+		);
+		assert.equal(sent.filter((request) => request.endsWith(':alice:expired')).length, 2);
+		const settled = sent.length;
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		assert.equal(sent.length, settled, 'no request outlives the load');
+	});
+}
