@@ -1008,6 +1008,9 @@ enum Primary {
     /// Fails every input with a retryable error, the way a projection whose
     /// dependency never comes back does.
     FailsRetryably,
+    /// Fails the first delivery of input `b` with a retryable error and
+    /// projects everything else, the way a dependency that blips does.
+    BlipsOnB,
 }
 
 /// Where [`two_projector_service`] registers its routes.
@@ -1045,13 +1048,26 @@ fn two_projector_service(
                     Primary::FailsRetryably => {
                         return Err(HandlerError::Other("the primary store is down".into()))
                     }
+                    Primary::BlipsOnB => {
+                        let deliveries_of_b = applied
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|seen| **seen == ("primary", "b".to_string()))
+                            .count();
+                        if fact.id == "b" && deliveries_of_b == 1 {
+                            return Err(HandlerError::Other("the primary store blipped".into()));
+                        }
+                    }
                 }
+                let id = fact.id.clone();
                 context
                     .project(&PrimaryView {
                         id: fact.id,
                         title: fact.title,
                     })
                     .await?;
+                applied.lock().unwrap().push(("primary projected", id));
                 Ok(())
             }
         })
@@ -1160,6 +1176,42 @@ async fn a_projector_in_a_delivery_lane_exhausts_its_retries_the_same_way() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group() {
+    projector_stops_alone_on_a_sql_bus(Primary::Rejects).await;
+}
+
+/// On the SQL log, which counts a delivery's attempts itself, a retryable
+/// failure that exhausts them stops the projector on its input: the input is
+/// never dead-lettered and the offset never moves past it.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_projector_exhausting_its_retries_on_a_sql_bus_stops_on_its_input() {
+    projector_stops_alone_on_a_sql_bus(Primary::FailsRetryably).await;
+}
+
+/// On NATS JetStream, which counts deliveries on the broker.
+#[cfg(feature = "nats")]
+#[tokio::test]
+async fn a_projector_on_nats_stops_on_its_input_whether_it_rejects_or_exhausts_its_retries() {
+    let Some(url) = crate::test_env::require_service(
+        "DISTRIBUTED_ARCHIVE_TEST_NATS_URL",
+        "projector isolation on NATS",
+    ) else {
+        return;
+    };
+    for failing in [Primary::Rejects, Primary::FailsRetryably] {
+        let namespace = format!("projector-isolation-{}", uuid::Uuid::now_v7().simple());
+        let bus = crate::bus::NatsBus::connect(&url)
+            .namespace(&namespace)
+            .await
+            .unwrap();
+        bus.ensure_stream().await.unwrap();
+        failing_projector_stops_alone_and_resumes_after_repair(bus, failing, Placement::Routes)
+            .await;
+    }
+}
+
+#[cfg(feature = "sqlite")]
+async fn projector_stops_alone_on_a_sql_bus(failing: Primary) {
     use sqlx::Row as _;
 
     let directory =
@@ -1183,12 +1235,7 @@ async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group()
     let bus = crate::bus::SqliteBus::new(pool.clone()).group("isolation");
     bus.ensure_tables().await.unwrap();
 
-    failing_projector_stops_alone_and_resumes_after_repair(
-        bus,
-        Primary::Rejects,
-        Placement::Routes,
-    )
-    .await;
+    failing_projector_stops_alone_and_resumes_after_repair(bus, failing, Placement::Routes).await;
 
     let mut consumers: Vec<String> = sqlx::query("SELECT consumer FROM bus_offset")
         .fetch_all(&pool)
@@ -1207,6 +1254,87 @@ async fn a_rejecting_projector_stops_alone_on_a_sql_bus_with_an_explicit_group()
 
 /// Deliveries a retryable failure gets before it is given up on.
 const PROJECTOR_ATTEMPTS: u32 = 3;
+
+/// A projector's input that fails once and is retried is projected when
+/// the retry succeeds, even though a later input of the same partition was
+/// projected while it waited for its backoff (a bus whose retry does not
+/// keep the message's place). The retried input must not be taken for one
+/// already covered and passed.
+async fn a_retried_input_is_projected_after_a_later_one<B>(bus: B)
+where
+    B: Bus + crate::bus::BusConsumer + Clone + 'static,
+{
+    let repository = InMemoryRepository::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let service =
+        || two_projector_service(&repository, Primary::BlipsOnB, &applied, Placement::Routes);
+    for id in ["a", "b", "c"] {
+        bus.publish_message(fact_message(id, "title"))
+            .await
+            .unwrap();
+    }
+    let projected = |applied: &Arc<Mutex<Vec<(&'static str, String)>>>| -> Vec<String> {
+        applied
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| *name == "primary projected")
+            .map(|(_, id)| id.clone())
+            .collect()
+    };
+    let shutdown = crate::bus::Shutdown::new();
+    let done = {
+        let (applied, shutdown) = (Arc::clone(&applied), shutdown.clone());
+        async move {
+            while projected(&applied).len() < 3 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            shutdown.trigger();
+        }
+    };
+    // The backoff leaves time for the next input to be delivered while the
+    // failed one waits, on a bus that does that.
+    let backoff = std::time::Duration::from_millis(300);
+    let run = service().with_bus(bus.clone()).run(
+        RunOptions::until_shutdown(shutdown.clone())
+            .with_backoff(crate::bus::RetryBackoff::new(backoff, backoff)),
+    );
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let (result, ()) = tokio::join!(run, done);
+        result
+    })
+    .await;
+    let mut projected = projected(&applied);
+    let calls = applied.lock().unwrap().clone();
+    outcome
+        .unwrap_or_else(|_| panic!("every input is projected; calls: {calls:?}"))
+        .unwrap();
+    projected.sort();
+    assert_eq!(projected, ["a", "b", "c"], "calls: {calls:?}");
+}
+
+#[tokio::test]
+async fn a_retried_input_is_projected_after_a_later_one_in_memory() {
+    a_retried_input_is_projected_after_a_later_one(InMemoryBus::new()).await;
+}
+
+#[cfg(feature = "nats")]
+#[tokio::test]
+async fn a_retried_input_is_projected_after_a_later_one_on_nats() {
+    let Some(url) = crate::test_env::require_service(
+        "DISTRIBUTED_ARCHIVE_TEST_NATS_URL",
+        "projector retry ordering on NATS",
+    ) else {
+        return;
+    };
+    let namespace = format!("projector-retry-{}", uuid::Uuid::now_v7().simple());
+    let bus = crate::bus::NatsBus::connect(&url)
+        .namespace(&namespace)
+        .await
+        .unwrap();
+    bus.ensure_stream().await.unwrap();
+    a_retried_input_is_projected_after_a_later_one(bus).await;
+}
 
 async fn failing_projector_stops_alone_and_resumes_after_repair<B>(
     bus: B,

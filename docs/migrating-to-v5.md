@@ -128,6 +128,12 @@ does not cover internal changes.
   header, a forged dedup id) is dead-lettered like on every other bus;
   `NatsJetStreamSource::recv` no longer fails with it, so it no longer ends
   the run.
+- A projector's consumer retries a failed input itself, holding the
+  delivery through the backoff, instead of handing it back to the bus. On
+  NATS a retried input used to be overtaken by the next one and then skipped
+  as already covered, so the read model silently missed it. A custom
+  `MessageRouter` whose deliveries must stay in order overrides
+  `MessageRouter::ordered`.
 - A projector's consumer no longer dead-letters a delivery its transport
   cannot decode: it retains the delivery and stops, so no input passes the
   projector unrecorded. A custom `MessageRouter` can do the same by

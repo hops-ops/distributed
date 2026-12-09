@@ -234,6 +234,14 @@ aggregate, or react to a later domain event.
 ends when every consumer is idle at the same time, so an event a handler
 publishes during the run is projected in that run.
 
+A projector's input is never passed while it fails. A retryable failure is
+retried by the consumer itself, which holds the delivery through the backoff
+instead of handing it back to the bus: a bus that does not keep a retried
+message's place (NATS JetStream) would otherwise deliver the next input
+first, and the retried one, now older than what the partition holds, would
+be taken as already projected and never applied. When the attempts run out
+(`RunOptions::max_attempts`) the failure is recorded like a permanent one.
+
 A projector that cannot accept an input records a durable failure for that
 partition and its consumer stops, retaining the failed delivery. The other
 projectors keep consuming, and `run` returns the stopped projector's error
