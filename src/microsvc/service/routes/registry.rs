@@ -99,6 +99,9 @@ pub struct Routes<D> {
     projectors: Vec<RoutedProjector<D>>,
     modeled_local_services: BTreeSet<String>,
     outbox_configurator: Option<OutboxConfigurator<D>>,
+    /// The store this bundle's service records its dead letters in.
+    pub(in crate::microsvc::service) dead_letters:
+        Option<crate::microsvc::dead_letters::DeadLetterRecords>,
 }
 
 impl<D: Send + Sync + 'static> Routes<D> {
@@ -112,7 +115,27 @@ impl<D: Send + Sync + 'static> Routes<D> {
             projectors: Vec::new(),
             modeled_local_services: BTreeSet::new(),
             outbox_configurator: None,
+            dead_letters: None,
         }
+    }
+
+    /// Record the service's dead letters in `store`: [`Service::run`] then
+    /// consumes [`DEAD_LETTER_EVENT`](crate::bus::DEAD_LETTER_EVENT) and
+    /// writes each dead letter of this service's consumers there, for
+    /// `distributed dead-letters` to list and redrive.
+    ///
+    /// [`Routes::for_aggregate`] and [`Routes::for_stores`] call this with
+    /// the event store; a bundle wired by hand opts in with its repository's
+    /// [`dead_letter_store`](crate::dead_letters::HasDeadLetterStore::dead_letter_store).
+    /// The service uses the first bundle's store that has one.
+    ///
+    /// [`Service::run`]: crate::microsvc::Service::run
+    pub fn with_dead_letter_store<S>(mut self, store: S) -> Self
+    where
+        S: crate::dead_letters::DeadLetterStore + 'static,
+    {
+        self.dead_letters = Some(std::sync::Arc::new(store));
+        self
     }
 
     pub(in crate::microsvc::service) fn with_outbox_configurator(
@@ -1038,6 +1061,10 @@ where
                 RegisteredHandler::Causal(_) | RegisteredHandler::Event { .. } => None,
             })
             .collect()
+    }
+
+    fn dead_letter_records(&self) -> Option<crate::microsvc::dead_letters::DeadLetterRecords> {
+        self.dead_letters.clone()
     }
 
     fn configure_outbox_publisher(

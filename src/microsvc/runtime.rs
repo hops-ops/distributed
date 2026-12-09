@@ -81,6 +81,12 @@ impl Service {
     /// the run: the other consumers keep going, and the run returns that
     /// projector's error when they have stopped.
     ///
+    /// The service consumes its own dead letters: when a route bundle carries
+    /// a dead-letter store (routes built from service stores do), the run adds
+    /// the framework's [`DEAD_LETTER_EVENT`](crate::bus::DEAD_LETTER_EVENT)
+    /// handler, which records each dead letter of this service's consumers
+    /// in that store ([`crate::dead_letters`]).
+    ///
     /// Producing is handled on the commit path — `repo.outbox(msg).commit(agg)`
     /// publishes immediately once a bus is attached.
     ///
@@ -93,6 +99,7 @@ impl Service {
                 "Service::run requires a bus; call `with_bus` first",
             ));
         };
+        self.record_dead_letters();
         self.bootstrap_projectors()
             .await
             .map_err(TransportError::from)?;

@@ -59,6 +59,7 @@ use crate::table::{
 
 mod backend;
 mod commit;
+mod dead_letters;
 mod errors;
 mod events;
 mod executor;

@@ -7,6 +7,7 @@
 //! [`Routes::for_aggregate`](crate::microsvc::Routes::for_aggregate).
 //! [`Stores`] is the value a host builds from its backend.
 
+use crate::dead_letters::HasDeadLetterStore;
 use crate::lock::LockManager;
 use crate::microsvc::dependencies::{
     CausalProjectionStore, CausalRepositoryBackend, HasOutboxStore, RepoReadModelDependencies,
@@ -46,7 +47,7 @@ impl<R, L, S> Stores<R, L, S> {
 pub trait ServiceStores: Clone + Send + Sync + 'static {
     /// The event store, for commands that own no stream
     /// ([`Routes::for_stores`](crate::microsvc::Routes::for_stores)).
-    type Events: CausalRepositoryBackend + GetStream + HasOutboxStore;
+    type Events: CausalRepositoryBackend + GetStream + HasOutboxStore + HasDeadLetterStore;
     /// The event store behind the locks, for aggregate commands.
     type Queued: CausalRepositoryBackend + GetStream + HasOutboxStore;
     /// The read-model store.
@@ -62,7 +63,7 @@ pub trait ServiceStores: Clone + Send + Sync + 'static {
 
 impl<R, L, S> ServiceStores for Stores<R, L, S>
 where
-    R: CausalRepositoryBackend + GetStream + HasOutboxStore,
+    R: CausalRepositoryBackend + GetStream + HasOutboxStore + HasDeadLetterStore,
     L: LockManager + Clone + 'static,
     S: CausalProjectionStore + ReadModelWritePlanStore + RelationalReadModelQueryStore,
     QueuedRepository<R, L>: CausalRepositoryBackend + GetStream + HasOutboxStore,

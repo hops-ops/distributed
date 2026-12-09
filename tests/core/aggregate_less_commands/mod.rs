@@ -123,7 +123,12 @@ async fn receive(
 
 fn service<R>(repo: R) -> Service
 where
-    R: distributed::microsvc::HasReadModelStore + Clone + Send + Sync + 'static,
+    R: distributed::microsvc::HasReadModelStore
+        + distributed::dead_letters::HasDeadLetterStore
+        + Clone
+        + Send
+        + Sync
+        + 'static,
     distributed::AggregateRepository<R, ()>: distributed::microsvc::HasRepo
         + HasOutboxStore
         + distributed::microsvc::ConfigurableOutboxPublisher

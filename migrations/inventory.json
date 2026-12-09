@@ -216,6 +216,18 @@
         "path": "migrations/postgres/0018_stopped_projection_index.sql",
         "sha256": "09eb7b77bb39b190798a1b8b490dfe4376be061cdd3c0bb1075fe5d2a291a26b"
       }
+    },
+    {
+      "version": 19,
+      "description": "dead letters",
+      "sqlite": {
+        "path": "migrations/sqlite/0019_dead_letters.sql",
+        "sha256": "855b2e4e628d96556e26246727f48a1b82cfdbfd442c768a0977e3845b0482db"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0019_dead_letters.sql",
+        "sha256": "a80f6ee12f72e63ef972e3257b572ba86a3f485e3f71a67117c008e08dfe0376"
+      }
     }
   ]
 }

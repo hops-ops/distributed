@@ -148,3 +148,107 @@ async fn the_consumer_loop_runs_with_the_options_it_is_given() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(dead_letters.all()[0].attempts, 2);
 }
+
+/// A service records its own dead letters: the handler that gives up leaves a
+/// row in the event store, once. A second service on the same bus does not
+/// record another service's dead letters.
+#[cfg(feature = "runtime-tokio")]
+#[tokio::test]
+async fn a_service_records_its_own_dead_letters() {
+    use std::sync::Mutex;
+
+    use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
+    use distributed::outbox::OutboxMessage;
+
+    const PLACED: &str = "order.placed";
+    let bus = InMemoryBus::new();
+    let orders = InMemoryRepository::new();
+    let billing = InMemoryRepository::new();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let service = |name: &'static str, repo: &InMemoryRepository| {
+        let seen = seen.clone();
+        let fails = name == "orders";
+        Service::new()
+            .named(name)
+            .routes(
+                Routes::for_stores(repo.clone(), repo.clone())
+                    .event(PLACED)
+                    .handle(move |ctx: &Context<_>| {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push(format!("{name}:{}", ctx.message().id().unwrap_or_default()));
+                        async move {
+                            if fails {
+                                Err(HandlerError::Rejected("order o-1 for tenant t-9".into()))
+                            } else {
+                                Ok(Value::Null)
+                            }
+                        }
+                    }),
+            )
+            .with_bus(bus.clone())
+    };
+    let message = Message::from(
+        OutboxMessage::create("evt-1", PLACED, br#"{"order":"o-1"}"#.to_vec()).unwrap(),
+    );
+    bus.publish_message(message.clone()).await.unwrap();
+
+    let (ran, logs) = common::logs::capture(async {
+        for (name, repo) in [("orders", &orders), ("billing", &billing)] {
+            service(name, repo).run(RunOptions::until_idle()).await?;
+        }
+        Ok::<_, distributed::bus::TransportError>(())
+    })
+    .await;
+    ran.expect("the runs settle the failure as a dead letter");
+
+    let store = orders.outbox_store();
+    let dead = store.dead_letters(None, 10).await.unwrap();
+    assert_eq!(dead.len(), 1, "{dead:?}");
+    let record = &dead[0];
+    assert_eq!(record.status, DeadLetterStatus::Dead);
+    assert_eq!(record.dead_letter.consumer, "orders");
+    assert_eq!(record.dead_letter.message.id(), Some("evt-1"));
+    assert!(record
+        .dead_letter
+        .reason
+        .contains("order o-1 for tenant t-9"));
+    assert!(
+        billing
+            .outbox_store()
+            .dead_letters(None, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "billing handled the message and records no one else's dead letters"
+    );
+
+    // One line per recorded dead letter, naming it, without the failure's
+    // text (it can carry payload or tenant data).
+    let recorded = logs.containing("a dead letter was recorded");
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let line = &recorded[0];
+    assert_eq!(line.field("dead_letter_id"), Some(record.id.as_str()));
+    assert_eq!(line.field("message_name"), Some(PLACED));
+    assert_eq!(line.field("error_kind"), Some("permanent"));
+    assert!(
+        line.fields
+            .values()
+            .all(|value| !value.contains("tenant t-9")),
+        "{line:?}"
+    );
+
+    // Counted by service, message name and failure class: no ids, no text.
+    #[cfg(feature = "metrics")]
+    {
+        let text = distributed::metrics::prometheus_text();
+        let sample = text
+            .lines()
+            .find(|line| line.starts_with("distributed_dead_letters_recorded_total{"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(
+            sample,
+            "distributed_dead_letters_recorded_total{service=\"orders\",message=\"order.placed\",failure_class=\"permanent\"} 1"
+        );
+        assert!(!text.contains("tenant t-9") && !text.contains("evt-1"));
+    }
+}

@@ -5,7 +5,7 @@ use crate::telemetry::service_label;
 
 use super::prometheus::render_prometheus;
 use super::registry::{
-    registry, DispatchKey, GraphqlRequestKey, MetricsSnapshot, OutboxMessageKey,
+    registry, DeadLetterKey, DispatchKey, GraphqlRequestKey, MetricsSnapshot, OutboxMessageKey,
     TransportFailureKey, TransportMessageKey,
 };
 
@@ -65,6 +65,17 @@ pub fn record_transport_failure(
         message: message.to_string(),
         failure_class: failure_class.to_string(),
         action: action.to_string(),
+    });
+}
+
+/// Record a dead letter written to the service database. `message` is a name
+/// the service consumes (a bounded set) or `unknown`; `failure_class` is
+/// `retryable` (its attempts ran out) or `permanent`.
+pub fn record_dead_letter(service: Option<&str>, message: &str, failure_class: &str) {
+    registry().record_dead_letter(DeadLetterKey {
+        service: service_label(service),
+        message: message.to_string(),
+        failure_class: failure_class.to_string(),
     });
 }
 

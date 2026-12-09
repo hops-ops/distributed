@@ -34,10 +34,12 @@ impl Routes<()> {
         A: crate::Aggregate + Send + Sync + 'static,
         St: crate::microsvc::ServiceStores,
     {
+        use crate::dead_letters::HasDeadLetterStore;
         use crate::AggregateBuilder;
         Routes::new()
             .with_repo(stores.queued().aggregate::<A>())
             .with_read_model_store(stores.read_models().clone())
+            .with_dead_letter_store(stores.events().dead_letter_store())
     }
 
     /// Wire a repository and a read-model store with no aggregate, for
@@ -53,13 +55,16 @@ impl Routes<()> {
         read_models: S,
     ) -> Routes<RepoReadModelDependencies<crate::AggregateRepository<R, ()>, S>>
     where
+        R: crate::dead_letters::HasDeadLetterStore,
         S: HasReadModelStore + Send + Sync + 'static,
         crate::AggregateRepository<R, ()>:
             HasRepo + HasOutboxStore + ConfigurableOutboxPublisher + Send + Sync + 'static,
     {
+        let dead_letters = repo.dead_letter_store();
         Routes::new()
             .with_repo(crate::AggregateRepository::new(repo))
             .with_read_model_store(read_models)
+            .with_dead_letter_store(dead_letters)
     }
 
     /// Use any custom dependency value for this route bundle.
@@ -105,10 +110,12 @@ where
         S: HasReadModelStore + Send + Sync + 'static,
     {
         self.assert_no_registrations("with_read_model_store");
-        Routes::from_dependencies(RepoReadModelDependencies::new(
+        let mut routes = Routes::from_dependencies(RepoReadModelDependencies::new(
             self.dependencies,
             read_model_store,
         ))
-        .with_outbox_configurator(configure_outbox_for::<RepoReadModelDependencies<R, S>>)
+        .with_outbox_configurator(configure_outbox_for::<RepoReadModelDependencies<R, S>>);
+        routes.dead_letters = self.dead_letters;
+        routes
     }
 }

@@ -296,6 +296,22 @@ bus.listen(
   publishing a `distributed.dead_letter` event to itself; `with_dead_letters`
   names another `DeadLetterSink`. If the dead letter cannot be stored the
   delivery is handed back and the run ends with an error.
+- **A service records its own dead letters.** `Service::run` consumes
+  `distributed.dead_letter` with an ordinary event handler and writes each
+  dead letter of its own consumers (its group, or `{group}-{projector}`) to
+  the `dead_letters` table of its event store (migration 19), keyed by
+  `DeadLetter::id` (consumer, message id, failure time): a dead letter
+  delivered twice is one row, a message that dies twice is two. Routes
+  built with `Routes::for_aggregate` or `Routes::for_stores` carry the store;
+  a hand-wired bundle opts in with `.with_dead_letter_store(repo.dead_letter_store())`.
+  A new row logs one `error` line ("a dead letter was recorded") with
+  `dead_letter_id`, `consumer`, `subscriber`, `message_name`, `message_id`,
+  `attempts` and `error_kind`, and counts
+  `distributed_dead_letters_recorded_total{service, message, failure_class}`
+  (`message` is a name the service consumes, else `unknown`). The failure's
+  text is stored in the row's `reason` and never logged or counted: it can
+  carry payload or tenant data. `DeadLetterStore` lists rows and marks them
+  discarded.
 - **Every failed delivery is logged**, once per attempt, by the runner, so
   the line is the same on every bus. A delivery that will be retried logs at
   `warn` ("a delivery failed; it will be redelivered after the backoff"); one

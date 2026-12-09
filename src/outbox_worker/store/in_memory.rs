@@ -211,3 +211,101 @@ impl OutboxStore for InMemoryOutboxStore {
         }
     }
 }
+
+mod dead_letters {
+    use std::future::Future;
+
+    use crate::dead_letters::{DeadLetter, DeadLetterRecord, DeadLetterStatus, DeadLetterStore};
+    use crate::in_memory_repo::InMemoryOutboxStore;
+    use crate::repository::RepositoryError;
+
+    impl DeadLetterStore for InMemoryOutboxStore {
+        fn record_dead_letter<'a>(
+            &'a self,
+            dead: &'a DeadLetter,
+        ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a {
+            async move {
+                let mut stored = self
+                    .dead_letters
+                    .write()
+                    .map_err(|_| RepositoryError::LockPoisoned("dead letters write"))?;
+                let id = dead.id();
+                if stored.contains_key(&id) {
+                    return Ok(false);
+                }
+                stored.insert(
+                    id.clone(),
+                    DeadLetterRecord {
+                        id,
+                        dead_letter: dead.clone(),
+                        status: DeadLetterStatus::Dead,
+                        recorded_at: crate::time::now(),
+                        redrives: 0,
+                        redriven_at: None,
+                        discarded_at: None,
+                    },
+                );
+                Ok(true)
+            }
+        }
+
+        fn dead_letters(
+            &self,
+            status: Option<DeadLetterStatus>,
+            limit: usize,
+        ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + '_
+        {
+            async move {
+                let stored = self
+                    .dead_letters
+                    .read()
+                    .map_err(|_| RepositoryError::LockPoisoned("dead letters read"))?;
+                let mut records = stored
+                    .values()
+                    .filter(|record| status.is_none_or(|status| record.status == status))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                records.sort_by(|a, b| {
+                    (a.dead_letter.failed_at_ms, &a.id).cmp(&(b.dead_letter.failed_at_ms, &b.id))
+                });
+                records.truncate(limit);
+                Ok(records)
+            }
+        }
+
+        fn dead_letter<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a
+        {
+            async move {
+                Ok(self
+                    .dead_letters
+                    .read()
+                    .map_err(|_| RepositoryError::LockPoisoned("dead letters read"))?
+                    .get(id)
+                    .cloned())
+            }
+        }
+
+        fn discard_dead_letter<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+            async move {
+                let mut stored = self
+                    .dead_letters
+                    .write()
+                    .map_err(|_| RepositoryError::LockPoisoned("dead letters write"))?;
+                let record = stored
+                    .get_mut(id)
+                    .ok_or_else(|| RepositoryError::NotFound { id: id.into() })?;
+                if record.status != DeadLetterStatus::Discarded {
+                    record.status = DeadLetterStatus::Discarded;
+                    record.discarded_at = Some(crate::time::now());
+                }
+                Ok(())
+            }
+        }
+    }
+}

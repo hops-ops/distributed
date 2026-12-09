@@ -1521,6 +1521,37 @@ impl Service {
             .then(|| crate::microsvc::workers::LedgerCompactionWorker::spawn(ledgers));
     }
 
+    /// Add the framework's dead-letter handler over the first route bundle's
+    /// dead-letter store, if any bundle has one. A service keeps its dead
+    /// letters in one store; a service whose bundles share one event store
+    /// (the usual case) records them there.
+    pub(crate) fn record_dead_letters(&mut self) {
+        let Some(records) = self
+            .routes
+            .iter()
+            .find_map(|routes| routes.dead_letter_records())
+        else {
+            return;
+        };
+        let consumed = self
+            .handler_specs
+            .iter()
+            .flat_map(|spec| spec.names())
+            .map(|name| name.to_string())
+            .chain(
+                self.projectors
+                    .iter()
+                    .flat_map(|projector| projector.events.iter().cloned()),
+            )
+            .collect();
+        let recorder = crate::microsvc::dead_letters::DeadLetterRecorder::new(
+            records,
+            self.name.clone(),
+            consumed,
+        );
+        self.add_routes(recorder.routes());
+    }
+
     pub(crate) async fn bootstrap_projectors(&self) -> Result<(), HandlerError> {
         let modeled_local_services = self
             .routes
