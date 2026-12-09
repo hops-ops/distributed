@@ -108,6 +108,34 @@ test.describe('unauthenticated access', () => {
 		).toBe(continuityToken);
 	});
 
+	test('credentials typed before the login page hydrates still sign in', async ({ page }) => {
+		// Hold every script so the server-rendered form is usable but not yet
+		// hydrated, as on a slow network or a cold dev server.
+		let releaseScripts!: () => void;
+		const scriptsReleased = new Promise<void>((resolve) => (releaseScripts = resolve));
+		await page.route('**/*', async (route) => {
+			if (route.request().resourceType() === 'script') await scriptsReleased;
+			await route.continue();
+		});
+
+		await page.goto('/todos', { waitUntil: 'domcontentloaded' });
+		await page.waitForURL(/\/login\?authRequest=/, { timeout: 45_000 });
+		await page.locator('#loginName').fill(process.env.E2E_HUMAN_ALICE || 'alice');
+		await page.locator('#password').fill(process.env.E2E_HUMAN_PASSWORD || 'Password1!');
+
+		releaseScripts();
+		// Every module has loaded and hydration has run once the network settles.
+		await page.waitForLoadState('networkidle');
+		await expect(page.locator('#loginName')).toHaveValue(
+			process.env.E2E_HUMAN_ALICE || 'alice'
+		);
+
+		await page.unrouteAll({ behavior: 'wait' });
+		await page.getByRole('button', { name: /continue/i }).click();
+		await page.waitForURL(/\/todos/, { timeout: 30_000 });
+		await expect(page.getByRole('heading', { name: /todos/i })).toBeVisible();
+	});
+
 	test('home page is reachable without a session', async ({ page }) => {
 		await page.goto('/');
 		await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible({
