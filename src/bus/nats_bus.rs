@@ -317,11 +317,19 @@ impl NatsBus {
 
     /// Build a durable pull source over the bus stream, filtered to `subjects`,
     /// stripping `strip_prefix` so the dispatched message name is the bare name.
+    ///
+    /// An `ordered` durable (a projector's, [`MessageRouter::ordered`]) has
+    /// at most one unacknowledged delivery: JetStream then delivers nothing
+    /// after a message, to any consumer of the group, while that message is
+    /// held, redelivered after its ack wait, or held by a process that died.
+    /// Without it another replica, or the next process, could project a
+    /// later input first, and the held one would be skipped as covered.
     async fn source(
         &self,
         durable: &str,
         subjects: Vec<String>,
         strip_prefix: String,
+        ordered: bool,
     ) -> Result<NatsJetStreamSource, TransportError> {
         let stream = self.ensure_stream().await?;
         let mut consumer = stream
@@ -330,6 +338,7 @@ impl NatsBus {
                 PullConfig {
                     durable_name: Some(durable.to_string()),
                     filter_subjects: subjects.clone(),
+                    max_ack_pending: if ordered { 1 } else { 0 },
                     ..Default::default()
                 },
             )
@@ -337,7 +346,9 @@ impl NatsBus {
             .map_err(|err| retryable("nats get_or_create_consumer", err))?;
         // Opening a durable does not reconcile its existing configuration. An
         // added route otherwise never receives events after an application
-        // upgrade. Update filters in place, preserving progress and tuning.
+        // upgrade, and a durable that became ordered would keep delivering
+        // past a held message. Update both in place, preserving progress and
+        // any other tuning.
         let current = &consumer.cached_info().config;
         let mut actual = current.filter_subjects.clone();
         if !current.filter_subject.is_empty() {
@@ -348,12 +359,16 @@ impl NatsBus {
         let mut desired = subjects;
         desired.sort();
         desired.dedup();
-        if actual != desired {
+        let unordered = ordered && current.max_ack_pending != 1;
+        if actual != desired || unordered {
             use async_nats::jetstream::consumer::FromConsumer;
             let mut config = PullConfig::try_from_consumer_config(current.clone())
                 .map_err(|err| retryable("nats read durable config", err))?;
             config.filter_subject.clear();
             config.filter_subjects = desired;
+            if ordered {
+                config.max_ack_pending = 1;
+            }
             consumer = stream
                 .update_consumer(config)
                 .await
@@ -392,6 +407,7 @@ impl NatsBus {
                 &format!("{}_{suffix}", Self::durable_base(&group)),
                 subjects,
                 prefix,
+                router.ordered(),
             )
             .await?;
         let options = options.or_dead_letters(|| Arc::new(PublishDeadLetters(self.clone())));
@@ -467,6 +483,7 @@ mod archive_tests {
                 "filter-proof",
                 vec![added.clone(), first.clone()],
                 format!("{namespace}.evt."),
+                false,
             )
             .await
             .unwrap(),
@@ -512,6 +529,7 @@ mod archive_tests {
                 "filter-proof",
                 vec![added.clone()],
                 format!("{namespace}.evt."),
+                false,
             )
             .await
             .unwrap(),
@@ -521,15 +539,32 @@ mod archive_tests {
                 "filter-proof",
                 vec![added.clone()],
                 format!("{namespace}.evt."),
+                false,
             )
             .await
             .unwrap(),
         );
         assert_eq!(
             consumer.info().await.unwrap().config.filter_subjects,
-            vec![added]
+            vec![added.clone()]
         );
         assert_eq!(consumer.cached_info().created, created);
+        // A durable opened for an ordered router (a projector) is updated in
+        // place to hold one delivery at a time.
+        drop(
+            bus.source(
+                "filter-proof",
+                vec![added.clone()],
+                format!("{namespace}.evt."),
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        let info = consumer.info().await.unwrap();
+        assert_eq!(info.config.max_ack_pending, 1);
+        assert_eq!(info.created, created, "must update, not replace");
+        assert_eq!(info.config.ack_wait, Duration::from_secs(17));
         // The stream was created only by this test under a fresh UUID namespace.
         bus.jetstream
             .delete_stream(NatsBus::stream_name(&namespace))

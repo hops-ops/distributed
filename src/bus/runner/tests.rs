@@ -1001,6 +1001,7 @@ struct InOrder {
     recorder: Arc<Recorder>,
     calls: Mutex<u32>,
     succeeds_on: u32,
+    lanes: usize,
 }
 
 impl InOrder {
@@ -1042,27 +1043,69 @@ impl MessageRouter for InOrder {
     fn ordered(&self) -> bool {
         true
     }
+    fn delivery_lanes(&self) -> usize {
+        self.lanes
+    }
+}
+
+/// A source that settles each delivery on its own, so a router with several
+/// lanes would run on the laned runner.
+struct SettlesIndependently(FakeSource);
+
+impl MessageSource for SettlesIndependently {
+    type Received = FakeReceived;
+    async fn recv(&mut self) -> Result<Option<FakeReceived>, TransportError> {
+        self.0.recv().await
+    }
+    fn settles_independently(&self) -> bool {
+        true
+    }
 }
 
 fn run_in_order(succeeds_on: u32, max_attempts: u32) -> RunResult {
+    run_in_order_on_lanes(succeeds_on, max_attempts, 1)
+}
+
+fn run_in_order_on_lanes(succeeds_on: u32, max_attempts: u32, lanes: usize) -> RunResult {
     let recorder = Recorder::new();
     let router = Arc::new(InOrder {
         recorder: recorder.clone(),
         calls: Mutex::new(0),
         succeeds_on,
+        lanes,
     });
     let options = RunOptions::until_idle()
         .with_max_attempts(max_attempts)
         .with_dead_letters(recorder.clone());
     let outcome = block_on(run_source(
         router,
-        source(&recorder, &["flaky", "next"], 1),
+        SettlesIndependently(source(&recorder, &["flaky", "next"], 1)),
         options,
     ));
     RunResult {
         outcome,
         events: recorder.events(),
     }
+}
+
+/// An ordered router that reports several lanes still runs sequentially, so
+/// its retry is held: the laned runner would hand it back to the transport.
+#[test]
+fn an_ordered_router_with_several_lanes_still_holds_its_retry() {
+    let result = run_in_order_on_lanes(3, 5, 2);
+    result.outcome.unwrap();
+    let flaky = || Event::Handled("flaky".into());
+    assert_eq!(
+        result.events,
+        [
+            flaky(),
+            flaky(),
+            flaky(),
+            Event::Ack,
+            Event::Handled("next".into()),
+            Event::Ack
+        ]
+    );
 }
 
 /// An ordered router's failed delivery is retried by the runner, never

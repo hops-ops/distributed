@@ -39,7 +39,7 @@ use crate::bus::{Message, MessageKind, OrderedDelivery, TransportError, Transpor
 ///
 /// When the router declares several [delivery lanes](MessageRouter::delivery_lanes)
 /// and the source [settles independently](MessageSource::settles_independently),
-/// lanes run concurrently while each keeps receive order, and a delivery is
+/// unless the router is [ordered](MessageRouter::ordered), lanes run concurrently while each keeps receive order, and a delivery is
 /// settled once every lane that received it has finished. See
 /// `docs/consumer-delivery-lanes.md`.
 pub async fn run_source<R, S>(
@@ -52,7 +52,11 @@ where
     S: MessageSource,
 {
     let until = options.until.clone();
-    let outcome = if router.delivery_lanes() > 1 && source.settles_independently() {
+    // An ordered router always runs sequentially: the laned runner hands a
+    // failed delivery back to the transport, which may deliver a later one
+    // first.
+    let laned = router.delivery_lanes() > 1 && !router.ordered();
+    let outcome = if laned && source.settles_independently() {
         LaneRun::new(router, source, options).run().await
     } else {
         run_sequential(router, source, options).await

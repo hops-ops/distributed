@@ -242,6 +242,14 @@ first, and the retried one, now older than what the partition holds, would
 be taken as already projected and never applied. When the attempts run out
 (`RunOptions::max_attempts`) the failure is recorded like a permanent one.
 
+The same holds across processes. On NATS JetStream a projector's durable
+consumer allows one unacknowledged delivery (`max_ack_pending` 1; an
+existing durable is updated in place), so while one replica holds an input,
+or after a process died holding it, no replica receives a later one: the
+held input comes back first, after the consumer's ack wait (30 s by
+default). Running several replicas of a service therefore gives a projector
+failover, not parallelism. The SQL log gets the same from its group lease.
+
 A projector that cannot accept an input records a durable failure for that
 partition and its consumer stops, retaining the failed delivery. The other
 projectors keep consuming, and `run` returns the stopped projector's error

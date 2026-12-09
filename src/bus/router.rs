@@ -102,8 +102,8 @@ pub trait MessageRouter: Send + Sync {
     /// handing it back to a transport that may deliver later messages first.
     /// The default is `false`: a handler's failed delivery is handed back.
     ///
-    /// Only the single-lane runner reads this, like
-    /// [`dispatch_final`](Self::dispatch_final).
+    /// An ordered router always runs on the sequential runner, whatever
+    /// [`delivery_lanes`](Self::delivery_lanes) reports.
     fn ordered(&self) -> bool {
         false
     }

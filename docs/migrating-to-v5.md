@@ -133,7 +133,13 @@ does not cover internal changes.
   NATS a retried input used to be overtaken by the next one and then skipped
   as already covered, so the read model silently missed it. A custom
   `MessageRouter` whose deliveries must stay in order overrides
-  `MessageRouter::ordered`.
+  `MessageRouter::ordered`; it always runs on the sequential runner,
+  whatever delivery lanes it reports.
+- On NATS, a projector's durable consumer is created, or updated in place,
+  with `max_ack_pending` 1, so no replica or restarted process receives a
+  later input while one is held or unacknowledged. Before, another replica
+  (or the next process after a crash) projected it first and the held input
+  was later skipped as already covered.
 - A projector's consumer no longer dead-letters a delivery its transport
   cannot decode: it retains the delivery and stops, so no input passes the
   projector unrecorded. A custom `MessageRouter` can do the same by
