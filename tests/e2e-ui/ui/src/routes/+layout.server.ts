@@ -1,4 +1,5 @@
-import { distributed } from '$lib/server/distributed';
+import { engineRoleFromGroups } from '$lib/roles';
+import { distributed, renderRefusedCredential } from '$lib/server/distributed';
 import type { LayoutServerLoad } from './$types';
 
 /**
@@ -16,5 +17,9 @@ export const load: LayoutServerLoad = (async (event) => {
 			gqlError: null
 		};
 	}
-	return distributed.load(event);
+	return renderRefusedCredential(distributed.load(event), {
+		session,
+		accessToken: session.accessToken ?? null,
+		engineRole: engineRoleFromGroups(session.user.groups)
+	});
 }) satisfies LayoutServerLoad;
