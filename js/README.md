@@ -325,6 +325,49 @@ const distributed = createDistributedSvelteKitServer({
 export const load = distributed.load;
 ```
 
+A GraphQL answer with a non-2xx status is not a result: the transport rejects
+with a `GraphqlHttpError` whose `status` is the HTTP status and `code` its
+class (`UNAUTHENTICATED` 401, `FORBIDDEN` 403, `RATE_LIMITED` 429,
+`UNAVAILABLE` 5xx, `HTTP_ERROR` otherwise). A replica query reports it with
+that `extensions.code` and the `extensions.status`; a WebSocket closed 4401 or
+4403 reports the same codes.
+
+When the API refuses the request's credential (401), `load` renews it if you
+pass `renew(event)`, the server-side counterpart of the browser session
+source's `renew()`: called once per request however many islands were refused,
+then each refused query is sent once more with the credential `getSession`
+now returns. Renew into the event (its cookies and `locals`), never module
+state: the session is the request's. If renewal fails or the renewed
+credential is refused again, `load` rejects with a 401 `GraphqlHttpError`:
+
+```ts
+import { redirect } from '@sveltejs/kit';
+import { GraphqlHttpError } from '@hops-ops/distributed';
+
+const distributed = createDistributedSvelteKitServer({
+  boundaries: DISTRIBUTED_BOUNDARY_OPERATIONS,
+  getSession: ({ locals }) => locals.auth(),
+  getRole: (session) => roleFromSession(session),
+  // Refresh with the request's refresh token; write the new session to the
+  // event so `getSession` returns it and the browser receives it.
+  renew: (event) => refreshSession(event)
+});
+
+export const load = async (event) => {
+  try {
+    return await distributed.load(event);
+  } catch (error) {
+    if (error instanceof GraphqlHttpError && error.status === 401) {
+      redirect(303, `/login?next=${encodeURIComponent(event.url.pathname)}`);
+    }
+    throw error;
+  }
+};
+```
+
+The page data carries the renewed credential, so the browser continues with
+it. Other refusals (403, 5xx) stay island failures in `gqlError`.
+
 The browser layout installs one client in Svelte context for the current
 authorization lifecycle. The generated module retains no client singleton:
 

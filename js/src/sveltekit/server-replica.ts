@@ -5,7 +5,8 @@ import {
 	type ReplicaOperationArtifact,
 	type ReplicaWatch
 } from '../replica/index.js';
-import type { FetchLike } from '../request.js';
+import { GraphqlHttpError, type FetchLike } from '../request.js';
+import { createAuthRenewal } from '../identity.js';
 import type { GqlAuth, GraphqlVariables } from '../types.js';
 import { authFromPageData, type PageGraphqlData } from './auth.js';
 import {
@@ -51,6 +52,18 @@ export type CreateDistributedSvelteKitServerOptions<
 		event: TEvent
 	): string | null | undefined;
 	getAuth?(pageData: PageGraphqlData, event: TEvent): GqlAuth;
+	/**
+	 * The API refused this request's credential (HTTP 401): renew it for this
+	 * request, as `DistributedSessionSource.renew` does in the browser. Resolve
+	 * once `getSession(event)` returns the fresh credential (write it to this
+	 * event, its cookies and `locals`, never to module state); resolve without
+	 * changing it, or reject, when it cannot be renewed.
+	 *
+	 * Called at most once at a time per request, and once per refused
+	 * credential; each refused query is sent again once. Without it, or when
+	 * renewal fails, `load` rejects with a 401 {@link GraphqlHttpError}.
+	 */
+	renew?(event: TEvent): Promise<void>;
 	/** Private API origin or same-origin `/graphql`; defaults to `/graphql`. */
 	getUrl?(event: TEvent): string;
 	/** Maximum simultaneous SSR island refreshes. Defaults to 8, maximum 32. */
@@ -78,21 +91,26 @@ export function createDistributedSvelteKitServer<
 	const maxConcurrency = validateConcurrency(options.maxConcurrency ?? 8);
 	return Object.freeze({
 		async load(event: TEvent) {
-			const session = await options.getSession(event);
-			const accessToken = session?.accessToken ?? null;
-			const engineRole = options.getRole(session, event) ?? null;
-			const pageData: PageGraphqlData = {
-				session,
-				accessToken,
-				engineRole
+			// This request's session; `renew` replaces it. Nothing here outlives
+			// the request, so no other user's request can observe it.
+			const resolve = async () => {
+				const session = await options.getSession(event);
+				const pageData: PageGraphqlData = {
+					session,
+					accessToken: session?.accessToken ?? null,
+					engineRole: options.getRole(session, event) ?? null
+				};
+				// Data requests may rotate the cookie again after an auth refresh, or
+				// observe a credential renewed by a concurrent request. A credential
+				// without fresh server authority cannot preserve the browser's scope.
+				// Resolve the same bounded route selections for document and data loads;
+				// warm same-scope hydration merges without replacing newer command state.
+				const auth =
+					options.getAuth?.(pageData, event) ?? authFromPageData(pageData);
+				return { session, pageData, auth };
 			};
-			// Data requests may rotate the cookie again after an auth refresh, or
-			// observe a credential renewed by a concurrent request. A credential
-			// without fresh server authority cannot preserve the browser's scope.
-			// Resolve the same bounded route selections for document and data loads;
-			// warm same-scope hydration merges without replacing newer command state.
-			const auth =
-				options.getAuth?.(pageData, event) ?? authFromPageData(pageData);
+			let current = await resolve();
+			const { session } = current;
 			const routeId = routeIdentity(event);
 			const selectedBoundaries = boundaries
 				.filter(({ plan }) =>
@@ -103,7 +121,7 @@ export function createDistributedSvelteKitServer<
 				.sort(compareBoundaryOperations);
 			if (selectedBoundaries.length === 0) {
 				return {
-					...pageData,
+					...current.pageData,
 					gqlError: null
 				};
 			}
@@ -123,7 +141,18 @@ export function createDistributedSvelteKitServer<
 						});
 			const transport = createReplicaGraphqlTransport({
 				getUrl: () => options.getUrl?.(event) ?? '/graphql',
-				getAuth: () => auth,
+				getAuth: () => current.auth,
+				...(options.renew === undefined
+					? {}
+					: {
+							renewAuth: createAuthRenewal(
+								() => current.auth,
+								async () => {
+									await options.renew!(event);
+									current = await resolve();
+								}
+							)
+						}),
 				...(requestFetch === undefined ? {} : { fetch: requestFetch })
 			});
 			// One request, discarded whole: nothing to collect.
@@ -207,6 +236,12 @@ export function createDistributedSvelteKitServer<
 				);
 				executions.push(...completed);
 				if (aborted) throw requestAborted();
+				// Refused even after renewal: this request cannot render the page;
+				// the application decides what follows (sign in again).
+				const refused = executions
+					.flatMap(({ watch }) => watch.get().errors)
+					.find(({ extensions }) => extensions?.status === 401);
+				if (refused !== undefined) throw new GraphqlHttpError(401, [refused]);
 				const errors = executions.flatMap(({ failure }) =>
 					failure === null ? [] : [failure]
 				);
@@ -221,7 +256,7 @@ export function createDistributedSvelteKitServer<
 								selectedBoundaries.map(({ binding }) => binding.id)
 							);
 				return {
-					...pageData,
+					...current.pageData,
 					...(transfer === undefined
 						? {}
 						: {
