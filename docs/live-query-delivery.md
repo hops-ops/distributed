@@ -86,7 +86,13 @@ and reports nothing meanwhile. With a new credential the subscriptions reopen
 on it; without one they end with the 4401 error and are not retried. An HTTP
 request refused 401 is sent once more after a renewal that changed the
 credential. Ending a session that cannot be renewed (sending the user to sign
-in) is the application's, in its `renew()`.
+in) is the application's, in its `renew()`. A read still refused ends with
+`extensions.code` `UNAUTHENTICATED`, as a socket closed 4401 does (`FORBIDDEN`
+for 403 and 4403): a non-2xx HTTP answer is classified by its status and never
+read as a protocol envelope. A SvelteKit server render renews the same way
+through `createDistributedSvelteKitServer`'s `renew(event)`, per request, and
+rejects its `load` with a 401 `GraphqlHttpError` when that fails (see
+`js/README.md`).
 
 A lost connection is not a query error. The query keeps its data, status and
 `errors`; its `live` state is `reconnecting` until the reopened stream delivers

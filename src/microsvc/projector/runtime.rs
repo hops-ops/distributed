@@ -30,19 +30,30 @@ pub(in crate::microsvc) type ProjectorRepairFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<ProjectionGeneration>, HandlerError>> + Send + 'a>>;
 pub(in crate::microsvc) type ProjectorRepairLookupFuture<'a> =
     Pin<Box<dyn Future<Output = Result<bool, HandlerError>> + Send + 'a>>;
-pub(in crate::microsvc) type ProjectorStoppedFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<ProjectionRepairHandle>, HandlerError>> + Send + 'a>>;
+pub(in crate::microsvc) type ProjectorStoppedFuture<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<Vec<(ProjectionRepairHandle, String)>, HandlerError>>
+            + Send
+            + 'a,
+    >,
+>;
 
-/// The repair handles of the failures stopping `topology` in `store`.
+/// The repair handle and failure code of each failure stopping `topology`
+/// in `store`.
 async fn stopped_failures<S: ProjectionProtocolStore>(
     store: &S,
     topology: &ProjectorTopologyId,
-) -> Result<Vec<ProjectionRepairHandle>, HandlerError> {
+) -> Result<Vec<(ProjectionRepairHandle, String)>, HandlerError> {
     Ok(store
         .stopped_projection_failures(topology)
         .await?
         .into_iter()
-        .map(ProjectionRepairHandle::for_failure)
+        .map(|stopped| {
+            (
+                ProjectionRepairHandle::for_failure(stopped.failure_id),
+                stopped.failure_code,
+            )
+        })
         .collect())
 }
 

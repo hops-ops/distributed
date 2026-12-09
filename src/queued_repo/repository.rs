@@ -398,7 +398,7 @@ impl<R: ProjectionProtocolStore, L: LockManager> ProjectionProtocolStore
         fn projection_failure_location<'a>(&'a self, failure_id: &'a str)
             -> impl Future<Output = Result<Option<ProjectionFailureLocation>, ProjectionProtocolError>> + Send + 'a;
         fn stopped_projection_failures<'a>(&'a self, topology: &'a ProjectorTopologyId)
-            -> impl Future<Output = Result<Vec<String>, ProjectionProtocolError>> + Send + 'a;
+            -> impl Future<Output = Result<Vec<crate::projection_protocol::StoppedProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
     }
 }
 

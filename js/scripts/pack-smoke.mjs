@@ -417,6 +417,7 @@ assert.equal(result.data.health, 'ok');
 assert.deepEqual(Object.keys(rootSurface).sort(), [
   'DISTRIBUTED_PROTOCOL_VERSION',
   'DistributedProtocolError',
+  'GraphqlHttpError',
   'GraphqlWsError',
   'authIdentityKey',
   'buildAuthHeaders',

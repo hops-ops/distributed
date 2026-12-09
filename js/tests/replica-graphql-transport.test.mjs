@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
 	createReplicaGraphqlTransport
 } from '../dist/replica/index.js';
+import { GraphqlHttpError, requestGraphql } from '../dist/index.js';
 import { FakeScheduler } from './fixtures/game-harness.mjs';
 
 function jsonResponse(body, status = 200) {
@@ -302,7 +303,8 @@ test('a request refused 401 is sent once more after its credential is renewed, a
 					: jsonResponse({ data: { todos: [] } });
 			}
 		});
-		return { result: await transport.fetch(request), sent, renewed };
+		const result = await transport.fetch(request).catch((error) => error);
+		return { result, sent, renewed };
 	};
 
 	const renewedOnce = await run({ renews: true, refuse: (bearer) => bearer === 'Bearer expired' });
@@ -314,10 +316,76 @@ test('a request refused 401 is sent once more after its credential is renewed, a
 	const refusedAgain = await run({ renews: true, refuse: () => true });
 	assert.deepEqual(refusedAgain.sent, ['Bearer expired', 'Bearer fresh']);
 	assert.deepEqual(refusedAgain.renewed, ['expired']);
-	assert.equal(refusedAgain.result.errors[0].message, 'unauthorized');
+	assert.ok(refusedAgain.result instanceof GraphqlHttpError);
+	assert.equal(refusedAgain.result.status, 401);
+	assert.equal(refusedAgain.result.code, 'UNAUTHENTICATED');
+	assert.equal(refusedAgain.result.message, 'unauthorized');
 
 	// A session that cannot be renewed is not asked again.
 	const ended = await run({ renews: false, refuse: () => true });
 	assert.deepEqual(ended.sent, ['Bearer expired']);
-	assert.equal(ended.result.errors[0].message, 'unauthorized');
+	assert.equal(ended.result.code, 'UNAUTHENTICATED');
+});
+
+test('a non-2xx answer is classified by its status, never parsed as a protocol envelope', async () => {
+	const answer = (status, statusText, text) => async () => ({
+		status,
+		statusText,
+		text: async () => text
+	});
+	const cases = [
+		// The gateway's refusals have empty bodies.
+		[answer(401, 'Unauthorized', ''), 401, 'UNAUTHENTICATED', /^no access token/],
+		[answer(403, 'Forbidden', ''), 403, 'FORBIDDEN', /^HTTP 403 Forbidden$/],
+		[answer(429, 'Too Many Requests', 'slow down'), 429, 'RATE_LIMITED', /^HTTP 429 Too Many Requests: slow down$/],
+		[answer(502, 'Bad Gateway', '<html><body>upstream</body></html>'), 502, 'UNAVAILABLE', /^HTTP 502 Bad Gateway$/],
+		[answer(413, 'Payload Too Large', ''), 413, 'HTTP_ERROR', /^HTTP 413 Payload Too Large$/],
+		// A body that looks like a malformed envelope is still only a refusal.
+		[
+			answer(401, 'Unauthorized', JSON.stringify({ extensions: { distributed: { protocolVersion: 'bogus' } } })),
+			401,
+			'UNAUTHENTICATED',
+			/^no access token/
+		]
+	];
+	for (const [fetch, status, code, message] of cases) {
+		const transport = createReplicaGraphqlTransport({
+			getUrl: () => '/graphql',
+			getAuth: () => ({}),
+			fetch
+		});
+		const error = await transport.query('query Todos { todos { id } }', {}).then(
+			() => assert.fail(`HTTP ${status} must reject`),
+			(error) => error
+		);
+		assert.ok(error instanceof GraphqlHttpError, `HTTP ${status}`);
+		assert.equal(error.status, status);
+		assert.equal(error.code, code);
+		assert.match(error.message, message);
+		assert.doesNotMatch(error.message, /protocol envelope/);
+
+		const result = await requestGraphql('/graphql', 'query { ok }', {}, {}, { fetch });
+		assert.equal(result.status, status);
+		assert.equal(result.extensions, undefined);
+		assert.equal(result.errors.length, 1);
+		assert.equal(result.errors[0].extensions.code, code);
+	}
+
+	// The server's own errors are kept, with their codes; a missing code is the status's.
+	const reloading = await requestGraphql('/graphql', 'mutation { m }', {}, {}, {
+		fetch: answer(
+			503,
+			'Service Unavailable',
+			JSON.stringify({
+				errors: [
+					{ message: 'application generation is reloading', extensions: { code: 'APPLICATION_RELOADING' } },
+					{ message: 'and something else' }
+				]
+			})
+		)
+	});
+	assert.deepEqual(
+		reloading.errors.map(({ extensions }) => extensions.code),
+		['APPLICATION_RELOADING', 'UNAVAILABLE']
+	);
 });

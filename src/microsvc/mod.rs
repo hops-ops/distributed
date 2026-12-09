@@ -83,7 +83,11 @@ mod stores;
 // Worker loops need a Tokio runtime (spawn/sleep); only compile when a feature
 // that enables the optional `tokio` dep is active (default feature set does not).
 #[cfg(feature = "runtime-tokio")]
+mod health;
+#[cfg(feature = "runtime-tokio")]
 mod workers;
+#[cfg(feature = "runtime-tokio")]
+pub use health::{ServiceHealth, HEALTH_PROJECTION_READ_TIMEOUT};
 
 pub use causal::AggregateCheckout;
 pub use context::Context;

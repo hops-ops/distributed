@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createLazyReplicaCommandRuntime} from '../dist/replica/lazy.js';
+import { GraphqlHttpError } from '../dist/index.js';
 import test from 'node:test';
 
 import {
@@ -714,5 +715,212 @@ for (const kind of ['missing', 'replayed', 'historical', 'tampered', 'different-
 		assert.deepEqual(todos.get().data, {});
 		assert.equal(client.replica.scope, undefined);
 		unsubscribe(); client.destroy();
+	});
+}
+
+/**
+ * Two islands on `/todos`, whose API refuses `refused` bearers with an empty
+ * 401 (the gateway's answer). `renew` is the application's, per request.
+ */
+function refusingServer({ refused = (bearer) => bearer.endsWith(':expired'), renew } = {}) {
+	const sent = [];
+	const renewals = [];
+	const server = createDistributedSvelteKitServer({
+		boundaries: [todosBoundary, forwardedTodosBoundary],
+		getSession: async (event) => event.locals.session,
+		getRole: () => 'user',
+		...(renew === undefined
+			? {}
+			: {
+					async renew(event) {
+						renewals.push(event.locals.session.user.id);
+						await renew(event);
+					}
+				})
+	});
+	const event = (user, token = `${user}:expired`) => ({
+		locals: { session: { accessToken: token, user: { id: user } } },
+		route: { id: '/todos' },
+		url: new URL('https://app.example/todos'),
+		parent: async () => ({ filters: {} }),
+		async fetch(_url, init) {
+			const bearer = init.headers.authorization;
+			sent.push(bearer);
+			if (refused(bearer)) {
+				return { status: 401, statusText: 'Unauthorized', text: async () => '' };
+			}
+			const artifact = JSON.parse(init.body).query === forwardedTodosArtifact.document
+				? forwardedTodosArtifact
+				: TodosArtifact;
+			return jsonResponse(
+				todoFrame(artifact, [{ id: `todo-${user}`, title: bearer, status: 'open' }], {
+					cacheScope: `cache:${user}`
+				})
+			);
+		}
+	});
+	return { server, event, sent, renewals };
+}
+
+const unauthorized = (error) =>
+	error instanceof GraphqlHttpError &&
+	error.status === 401 &&
+	error.code === 'UNAUTHENTICATED' &&
+	!/protocol envelope/.test(error.message);
+
+test('an SSR load refused 401 without renewal rejects as unauthorized', async () => {
+	const { server, event, sent } = refusingServer();
+	await assert.rejects(server.load(event('alice')), unauthorized);
+	assert.deepEqual(sent, ['Bearer alice:expired', 'Bearer alice:expired'], 'not sent again');
+});
+
+test('an SSR load renews its refused credential once and sends each refused query again once', async () => {
+	const { server, event, sent, renewals } = refusingServer({
+		renew: async (event) => {
+			event.locals.session = { ...event.locals.session, accessToken: 'alice:fresh' };
+		}
+	});
+	const page = await server.load(event('alice'));
+	assert.equal(page.gqlError, null);
+	assert.deepEqual(renewals, ['alice'], 'both islands were refused; one renewal');
+	assert.deepEqual(sent, [
+		'Bearer alice:expired',
+		'Bearer alice:expired',
+		'Bearer alice:fresh',
+		'Bearer alice:fresh'
+	]);
+	// The browser takes over with the renewed credential, not the refused one.
+	assert.equal(page.accessToken, 'alice:fresh');
+	assert.equal(page.session.accessToken, 'alice:fresh');
+	assert.equal(page.distributed.state.scope.cacheScope, 'cache:alice');
+});
+
+test('an SSR load whose renewal fails or is refused again rejects as unauthorized', async () => {
+	const outcomes = [
+		['renewal rejects', async () => { throw new Error('refresh token revoked'); }, undefined, 2],
+		['renewal leaves the credential', async () => undefined, undefined, 2],
+		[
+			'renewed credential refused again',
+			async (event) => {
+				event.locals.session = { ...event.locals.session, accessToken: 'alice:fresh' };
+			},
+			() => true,
+			4
+		]
+	];
+	for (const [label, renew, refused, requests] of outcomes) {
+		const harness = refusingServer({ renew, ...(refused === undefined ? {} : { refused }) });
+		await assert.rejects(harness.server.load(harness.event('alice')), unauthorized, label);
+		assert.deepEqual(harness.renewals, ['alice'], `${label}: renewed once`);
+		assert.equal(harness.sent.length, requests, `${label}: each query sent again at most once`);
+	}
+});
+
+test('concurrent SSR loads renew only their own request\'s session', async () => {
+	const { server, event, renewals } = refusingServer({
+		renew: async (event) => {
+			const { user } = event.locals.session;
+			event.locals.session = { ...event.locals.session, accessToken: `${user.id}:fresh` };
+		}
+	});
+	const [alice, bob] = await Promise.all([
+		server.load(event('alice')),
+		server.load(event('bob', 'bob:valid'))
+	]);
+	assert.deepEqual(renewals, ['alice']);
+	assert.equal(alice.accessToken, 'alice:fresh');
+	assert.equal(bob.accessToken, 'bob:valid');
+	assert.equal(alice.gqlError, null);
+	assert.equal(bob.gqlError, null);
+	assert.equal(JSON.stringify(bob).includes('alice'), false);
+	assert.equal(JSON.stringify(alice).includes('bob'), false);
+});
+
+test('an SSR load answered 403 or 5xx reports an island failure without renewing', async () => {
+	for (const status of [403, 503]) {
+		let renewals = 0;
+		const server = createDistributedSvelteKitServer({
+			boundaries: [todosBoundary],
+			getSession: async (event) => event.locals.session,
+			getRole: () => 'user',
+			renew: async () => {
+				renewals += 1;
+			}
+		});
+		const page = await server.load({
+			locals: { session: { accessToken: 'alice', user: { id: 'alice' } } },
+			route: { id: '/todos' },
+			url: new URL('https://app.example/todos'),
+			fetch: async () => ({ status, statusText: '', text: async () => '' })
+		});
+		assert.equal(page.gqlError, 'Distributed GraphQL island refresh failed', `HTTP ${status}`);
+		assert.equal(renewals, 0);
+	}
+});
+
+for (const order of ['before', 'after']) {
+	test(`no island fetched with the refused credential reaches the transfer (old result lands ${order} the renewed one)`, async () => {
+		// Todos answers the expired credential; ForwardedTodos is refused it and
+		// renewed. The server's authorization generation follows the credential.
+		let releaseOld;
+		const oldHeld = new Promise((resolve) => {
+			releaseOld = resolve;
+		});
+		const renewed = { done: false };
+		const sent = [];
+		const server = createDistributedSvelteKitServer({
+			boundaries: [todosBoundary, forwardedTodosBoundary],
+			getSession: async (event) => event.locals.session,
+			getRole: () => 'user',
+			async renew(event) {
+				event.locals.session = { ...event.locals.session, accessToken: 'alice:fresh' };
+				renewed.done = true;
+			}
+		});
+		const page = await server.load({
+			locals: { session: { accessToken: 'alice:expired', user: { id: 'alice' } } },
+			route: { id: '/todos' },
+			url: new URL('https://app.example/todos'),
+			parent: async () => ({ filters: {} }),
+			async fetch(_url, init) {
+				const bearer = init.headers.authorization.slice('Bearer '.length);
+				const forwarded = JSON.parse(init.body).query === forwardedTodosArtifact.document;
+				sent.push(`${forwarded ? 'forwarded' : 'todos'}:${bearer}`);
+				if (forwarded && bearer === 'alice:expired') {
+					return { status: 401, statusText: 'Unauthorized', text: async () => '' };
+				}
+				if (bearer === 'alice:expired') {
+					// The old credential's answer arrives before or after the renewal.
+					if (order === 'after') {
+						while (!renewed.done) await flushMicrotasks();
+						await oldHeld;
+					}
+				} else if (order === 'after') {
+					setTimeout(releaseOld, 0);
+				}
+				const artifact = forwarded ? forwardedTodosArtifact : TodosArtifact;
+				return jsonResponse(
+					todoFrame(artifact, [{ id: 'todo-alice', title: bearer, status: 'open' }], {
+						cacheScope: 'cache:alice',
+						authorizationGeneration: `generation:${bearer}`
+					})
+				);
+			}
+		});
+
+		assert.equal(page.gqlError, null);
+		assert.equal(page.accessToken, 'alice:fresh');
+		const transfer = JSON.stringify(page.distributed);
+		assert.equal(page.distributed.state.scope.authorizationGeneration, 'generation:alice:fresh');
+		assert.equal(transfer.includes('alice:expired'), false, 'nothing fetched with the refused credential');
+		assert.deepEqual(
+			page.distributed.state.payload.operations.map(({ query }) => query.operation).sort(),
+			['forwarded-todos-v1', 'query:react-fixture-todos'],
+			'both islands are seeded, under the renewed credential'
+		);
+		assert.equal(sent.filter((request) => request.endsWith(':alice:expired')).length, 2);
+		const settled = sent.length;
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		assert.equal(sent.length, settled, 'no request outlives the load');
 	});
 }
