@@ -252,6 +252,42 @@ mod sqlite {
             "the index order serves ORDER BY: {detail:?}"
         );
     }
+
+    /// The health check's read of stopped partitions reads the partial
+    /// index of stopped ones, not every partition of the topology.
+    #[tokio::test]
+    async fn stopped_projection_scan_uses_the_stopped_index() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::SqliteRepository::migrate_pool(&pool).await.unwrap();
+        // The statement of `stopped_projection_failures`, with its bind inlined.
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT partition.stopped_failure_id, failure.failure_code \
+             FROM projection_partitions partition \
+             LEFT JOIN projection_failures failure \
+             ON failure.failure_id = partition.stopped_failure_id \
+             WHERE partition.stopped_failure_id IS NOT NULL \
+             AND partition.topology_hash = x'00' \
+             ORDER BY partition.stopped_failure_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let detail: Vec<_> = plan.into_iter().map(|row| row.3).collect();
+        assert!(
+            detail
+                .iter()
+                .any(|step| step.contains("INDEX projection_partitions_stopped_idx")),
+            "{detail:?}"
+        );
+        assert!(
+            !detail.iter().any(|step| step.contains("TEMP B-TREE")),
+            "the index order serves ORDER BY: {detail:?}"
+        );
+    }
 }
 
 #[cfg(feature = "postgres")]

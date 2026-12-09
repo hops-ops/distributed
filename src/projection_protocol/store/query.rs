@@ -518,6 +518,17 @@ pub struct ProjectionFailure {
     pub change: ProjectionChangeCursor,
 }
 
+/// A terminal failure that stops one partition, as
+/// `stopped_projection_failures` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoppedProjectionFailure {
+    pub(crate) failure_id: String,
+    /// The framework's closed code for the stage that failed
+    /// (`handler_error`, `json_decode`, ...). Never the error text, which
+    /// can carry payload or tenant data.
+    pub(crate) failure_code: String,
+}
+
 /// Adapter-resolved exact scope for one globally unique projection failure ID.
 ///
 /// This is crate-private so an operator supplies only the opaque failure handle;

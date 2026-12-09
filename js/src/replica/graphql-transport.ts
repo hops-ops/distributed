@@ -1,5 +1,10 @@
 import { sameAuthCredential } from '../identity.js';
-import { requestGraphql, type FetchLike, type RequestGraphqlOptions } from '../request.js';
+import {
+	GraphqlHttpError,
+	requestGraphql,
+	type FetchLike,
+	type RequestGraphqlOptions
+} from '../request.js';
 import type { GqlAuth, GqlResult, GraphqlVariables } from '../types.js';
 import type { Scheduler } from '../lib/backoff.js';
 import {
@@ -132,6 +137,26 @@ export function createReplicaGraphqlTransport(
 		return send(await options.getAuth());
 	};
 
+	/**
+	 * POST one read. A non-2xx answer is not a result (it carries no protocol
+	 * envelope): it rejects with a {@link GraphqlHttpError}.
+	 */
+	const read = async <TData, TVariables extends GraphqlVariables>(
+		document: string,
+		variables: TVariables,
+		requestOptions: RequestGraphqlOptions
+	): Promise<ReplicaResultEnvelope<TData>> => {
+		const result = await post<TData, TVariables>(document, variables, requestOptions);
+		if (result.status < 200 || result.status >= 300) {
+			throw new GraphqlHttpError(result.status, result.errors);
+		}
+		return Object.freeze({
+			...(result.data === undefined ? {} : { data: result.data }),
+			...(result.errors === undefined ? {} : { errors: result.errors }),
+			...(result.extensions === undefined ? {} : { extensions: result.extensions })
+		});
+	};
+
 	const execute = async (
 		document: string,
 		variables: Readonly<Record<string, unknown>>,
@@ -159,24 +184,9 @@ export function createReplicaGraphqlTransport(
 		>(
 			request: ReplicaTransportRequest<TData, TVariables>
 		): Promise<ReplicaResultEnvelope<TData>> {
-			const result = await post<TData, TVariables>(
-				request.document,
-				request.variables,
-				{
-					...(request.extensions === undefined
-						? {}
-						: { extensions: request.extensions }),
-					...(request.signal === undefined
-						? {}
-						: { signal: request.signal })
-				}
-			);
-			return Object.freeze({
-				...(result.data === undefined ? {} : { data: result.data }),
-				...(result.errors === undefined ? {} : { errors: result.errors }),
-				...(result.extensions === undefined
-					? {}
-					: { extensions: result.extensions })
+			return read<TData, TVariables>(request.document, request.variables, {
+				...(request.extensions === undefined ? {} : { extensions: request.extensions }),
+				...(request.signal === undefined ? {} : { signal: request.signal })
 			});
 		},
 
@@ -198,18 +208,11 @@ export function createReplicaGraphqlTransport(
 			variables: TVariables,
 			signal?: AbortSignal
 		): Promise<ReplicaResultEnvelope<TData>> {
-			const result = await post<TData, TVariables>(
+			return read<TData, TVariables>(
 				document,
 				variables,
 				signal === undefined ? {} : { signal }
 			);
-			return Object.freeze({
-				...(result.data === undefined ? {} : { data: result.data }),
-				...(result.errors === undefined ? {} : { errors: result.errors }),
-				...(result.extensions === undefined
-					? {}
-					: { extensions: result.extensions })
-			});
 		},
 
 		live<

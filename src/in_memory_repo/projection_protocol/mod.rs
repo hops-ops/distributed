@@ -23,7 +23,8 @@ use crate::projection_protocol::{
     ProjectionQuerySnapshotRequest, ProjectionRecordExpectation, ProjectionRecordMetadata,
     ProjectionRecordScope, ProjectionScopedRowSnapshot, ProjectionSource, ProjectorTopologyId,
     RecordRevision, RecordTransition, RevisionComparison, SameTransactionProjectionBatch,
-    SameTransactionProjectionEvidence, TrustedProjectionInput, MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
+    SameTransactionProjectionEvidence, StoppedProjectionFailure, TrustedProjectionInput,
+    MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
 };
 use crate::read_model::in_memory::{
     apply_read_model_write_plan, relational_storage_key, StoredRow,

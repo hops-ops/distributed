@@ -1011,6 +1011,10 @@ enum Primary {
     /// Fails the first delivery of input `b` with a retryable error and
     /// projects everything else, the way a dependency that blips does.
     BlipsOnB,
+    /// Never returns from the first delivery of input `b` and projects
+    /// everything else, the way a process that dies or stalls holding it
+    /// does: the delivery is neither acknowledged nor handed back.
+    ParksOnB,
 }
 
 /// Where [`two_projector_service`] registers its routes.
@@ -1057,6 +1061,17 @@ fn two_projector_service(
                             .count();
                         if fact.id == "b" && deliveries_of_b == 1 {
                             return Err(HandlerError::Other("the primary store blipped".into()));
+                        }
+                    }
+                    Primary::ParksOnB => {
+                        let deliveries_of_b = applied
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|seen| **seen == ("primary", "b".to_string()))
+                            .count();
+                        if fact.id == "b" && deliveries_of_b == 1 {
+                            std::future::pending::<()>().await;
                         }
                     }
                 }
@@ -1450,6 +1465,7 @@ async fn failing_projector_stops_alone_and_resumes_after_repair<B>(
         stopped_service.stopped_projections().await.unwrap(),
         [crate::microsvc::StoppedProjection {
             projection: "task15_a_primary".into(),
+            failure: "handler_error".into(),
             repair: handle.clone(),
         }]
     );
@@ -1543,6 +1559,91 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
         .unwrap()
         .expect_err("the run reports the stop when it ends");
     assert_eq!(repair_handle(&error), stopped[0].repair);
+}
+
+/// `GET /health` of `service`, which answers `200` whatever it reports.
+#[cfg(feature = "http")]
+async fn health(service: Service) -> serde_json::Value {
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    let response = crate::microsvc::router(Arc::new(service))
+        .oneshot(
+            axum::http::Request::get("/health")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "a stopped projection fails no probe"
+    );
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// `/health` names a stopped projection, with its failure code and repair
+/// handle but not its error text, and says `degraded` until it is repaired.
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn health_reports_a_stopped_projection_until_it_is_repaired() {
+    let repository = InMemoryRepository::new();
+    let bus = InMemoryBus::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let service =
+        |primary| two_projector_service(&repository, primary, &applied, Placement::Routes);
+
+    bus.publish_message(fact_message("a", "before the rollout"))
+        .await
+        .unwrap();
+    service(Primary::Projects)
+        .with_bus(bus.clone())
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+    let healthy = health(service(Primary::Projects)).await;
+    assert_eq!(healthy["ok"], true);
+    assert_eq!(healthy["status"], "ok");
+    assert_eq!(healthy["stoppedProjections"], serde_json::json!([]));
+    assert!(healthy["commands"].is_array());
+
+    bus.publish_message(fact_message("b", "after the rollout"))
+        .await
+        .unwrap();
+    let stopped = service(Primary::Rejects)
+        .with_bus(bus.clone())
+        .run(RunOptions::until_idle())
+        .await
+        .expect_err("the primary projector stops");
+    let handle = repair_handle(&stopped);
+    let degraded = health(service(Primary::Rejects)).await;
+    assert_eq!(degraded["ok"], true);
+    assert_eq!(degraded["status"], "degraded");
+    assert_eq!(
+        degraded["stoppedProjections"],
+        serde_json::json!([{
+            "projection": "task15_a_primary",
+            "failure": "handler_error",
+            "repair": handle.to_string(),
+        }])
+    );
+    // The store records the error's text (`handle_projector_error`); the
+    // body must not repeat it.
+    assert!(HandlerError::rejected("the primary view cannot hold this")
+        .to_string()
+        .contains("cannot hold this"));
+    assert!(
+        !degraded.to_string().contains("cannot hold this"),
+        "the recorded error text stays in the store: {degraded}"
+    );
+
+    let repaired = service(Primary::Projects);
+    repaired.repair_projection(&handle).await.unwrap();
+    let after = health(repaired).await;
+    assert_eq!(after["status"], "ok");
+    assert_eq!(after["stoppedProjections"], serde_json::json!([]));
 }
 
 /// An event handler that retries until a projector has projected the same
@@ -2123,4 +2224,162 @@ async fn a_modeled_projector_halts_on_a_delivery_it_cannot_identify() {
         );
         assert_eq!(invoked.load(Ordering::SeqCst), 0, "{name}");
     }
+}
+
+// --- a later projector input never passes an earlier one on NATS ----------
+
+#[cfg(feature = "nats")]
+type Calls = Arc<Mutex<Vec<(&'static str, String)>>>;
+
+#[cfg(feature = "nats")]
+fn primary_projected(applied: &Calls) -> Vec<String> {
+    applied
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| *name == "primary projected")
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+#[cfg(feature = "nats")]
+async fn wait_for(applied: &Calls, seen: impl Fn(&[(&'static str, String)]) -> bool) {
+    while !seen(&applied.lock().unwrap()) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// A fresh NATS bus with `a`, `b`, `c` published, or `None` without NATS.
+#[cfg(feature = "nats")]
+async fn nats_with_three_inputs(what: &str) -> Option<crate::bus::NatsBus> {
+    let url = crate::test_env::require_service("DISTRIBUTED_ARCHIVE_TEST_NATS_URL", what)?;
+    let namespace = format!("projector-order-{}", uuid::Uuid::now_v7().simple());
+    let bus = crate::bus::NatsBus::connect(&url)
+        .namespace(&namespace)
+        .await
+        .unwrap();
+    bus.ensure_stream().await.unwrap();
+    for id in ["a", "b", "c"] {
+        bus.publish_message(fact_message(id, "title"))
+            .await
+            .unwrap();
+    }
+    Some(bus)
+}
+
+/// Run `replicas` until every input is projected, then assert they were
+/// projected in order. A held input is redelivered only after the broker's
+/// ack wait (30 s by default), hence the generous limit.
+#[cfg(feature = "nats")]
+async fn assert_projected_in_order<F>(applied: &Calls, replicas: F)
+where
+    F: std::future::Future,
+{
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        tokio::select! {
+            _ = replicas => panic!("a replica stopped"),
+            () = wait_for(applied, |calls| {
+                calls.iter().filter(|(name, _)| *name == "primary projected").count() >= 3
+            }) => {}
+        }
+    })
+    .await;
+    let calls = applied.lock().unwrap().clone();
+    assert!(
+        outcome.is_ok(),
+        "every input is projected; calls: {calls:?}"
+    );
+    assert_eq!(
+        primary_projected(applied),
+        ["a", "b", "c"],
+        "calls: {calls:?}"
+    );
+}
+
+/// The process consuming for a projector dies while it holds `b`, which it
+/// never acknowledged or handed back. The next process must not project `c`
+/// first: `b` would then be older than what the partition holds and be
+/// skipped as already covered.
+#[cfg(feature = "nats")]
+#[tokio::test]
+async fn a_projector_input_held_by_a_dead_process_is_not_passed_on_nats() {
+    let Some(bus) = nats_with_three_inputs("projector order after a crash").await else {
+        return;
+    };
+    let repository = InMemoryRepository::new();
+    let applied: Calls = Arc::new(Mutex::new(Vec::new()));
+    let service = || {
+        two_projector_service(&repository, Primary::ParksOnB, &applied, Placement::Routes)
+            .with_bus(bus.clone())
+    };
+    let dies = service().run(RunOptions::until_shutdown(crate::bus::Shutdown::new()));
+    tokio::select! {
+        _ = dies => panic!("the first process stopped"),
+        () = wait_for(&applied, |calls| calls.contains(&("primary", "b".to_string()))) => {}
+    }
+    // The first process is gone: its run was dropped while it held `b`.
+    let restarted = service().run(RunOptions::until_shutdown(crate::bus::Shutdown::new()));
+    assert_projected_in_order(&applied, restarted).await;
+}
+
+/// Two replicas of one service consume each projector in one group. While
+/// one holds `b`, the other must not project `c`.
+#[cfg(feature = "nats")]
+#[tokio::test]
+async fn a_projector_replica_does_not_pass_an_input_another_holds_on_nats() {
+    let Some(bus) = nats_with_three_inputs("projector order across replicas").await else {
+        return;
+    };
+    let repository = InMemoryRepository::new();
+    let applied: Calls = Arc::new(Mutex::new(Vec::new()));
+    let service = || {
+        two_projector_service(&repository, Primary::ParksOnB, &applied, Placement::Routes)
+            .with_bus(bus.clone())
+    };
+    let run = || service().run(RunOptions::until_shutdown(crate::bus::Shutdown::new()));
+    let replicas = async {
+        let (first, second) = tokio::join!(run(), run());
+        (first, second)
+    };
+    assert_projected_in_order(&applied, replicas).await;
+}
+
+/// A process shut down while it holds `b` for a retry hands `b` back; the
+/// next process projects `b` before `c`.
+#[cfg(feature = "nats")]
+#[tokio::test]
+async fn a_projector_input_held_at_shutdown_is_projected_first_on_restart_on_nats() {
+    let Some(bus) = nats_with_three_inputs("projector order after a shutdown").await else {
+        return;
+    };
+    let repository = InMemoryRepository::new();
+    let applied: Calls = Arc::new(Mutex::new(Vec::new()));
+    let service = || {
+        two_projector_service(&repository, Primary::BlipsOnB, &applied, Placement::Routes)
+            .with_bus(bus.clone())
+    };
+    let shutdown = crate::bus::Shutdown::new();
+    // A long backoff, so the shutdown comes while `b` is held.
+    let backoff = std::time::Duration::from_secs(60);
+    let first = service().run(
+        RunOptions::until_shutdown(shutdown.clone())
+            .with_backoff(crate::bus::RetryBackoff::new(backoff, backoff)),
+    );
+    let stop = async {
+        wait_for(&applied, |calls| {
+            calls.contains(&("primary", "b".to_string()))
+        })
+        .await;
+        shutdown.trigger();
+    };
+    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(first, stop)
+    })
+    .await
+    .expect("the shutdown ends the run while it holds `b`");
+    outcome.unwrap();
+    assert_eq!(primary_projected(&applied), ["a"]);
+
+    let restarted = service().run(RunOptions::until_shutdown(crate::bus::Shutdown::new()));
+    assert_projected_in_order(&applied, restarted).await;
 }

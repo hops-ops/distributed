@@ -1,4 +1,8 @@
-import { sameAuthCredential, snapshotAuthCredential } from './identity.js';
+import {
+	createAuthRenewal,
+	sameAuthCredential,
+	snapshotAuthCredential
+} from './identity.js';
 import { createDistributedReplica } from './replica/distributed-replica/index.js';
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
 import type {
@@ -374,27 +378,13 @@ function createAuthorizationFence(
 		);
 		return transition;
 	};
-	let renewal: Promise<void> | undefined;
-	/** One renewal at a time; true when `refused` is no longer current. */
-	const renew = async (refused: GqlAuth): Promise<boolean> => {
-		if (renewal === undefined) {
-			// Refused before an earlier renewal replaced it: nothing to renew.
-			if (!sameAuthCredential(refused, await read())) return true;
-			if (source.renew === undefined || disposed) return false;
-			renewal ??= Promise.resolve()
-				.then(() => source.renew!())
-				.finally(() => {
-					renewal = undefined;
-				});
-		}
-		try {
-			await renewal;
-		} catch (error) {
-			onError?.(error);
-			return false;
-		}
-		return !sameAuthCredential(refused, await read());
-	};
+	const renew = createAuthRenewal(
+		read,
+		source.renew === undefined
+			? undefined
+			: () => (disposed ? Promise.resolve() : source.renew!()),
+		onError
+	);
 	const unsubscribe = source.subscribe?.(() => {
 		if (disposed) return;
 		void read().catch((error: unknown) => onError?.(error));

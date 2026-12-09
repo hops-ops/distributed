@@ -8,7 +8,9 @@
 //! - `Dispatch` — dispatch a typed command. Input = `GrpcRequest` whose `input`
 //!   is the JSON `{ "commandId", "input" }`, output = `GrpcResponse`. An input
 //!   without a `commandId` is a 400.
-//! - `Health` — health check returning available commands.
+//! - `Health` — `ok`, the registered commands, and the stopped projections;
+//!   `status` is `"degraded"` while a projection is stopped (see
+//!   [`Service::health`]).
 //!
 //! ## Example
 //!
@@ -71,10 +73,37 @@ pub struct HealthRequest {}
 
 #[derive(Clone, prost::Message)]
 pub struct HealthResponse {
+    /// The process answers.
     #[prost(bool, tag = "1")]
     pub ok: bool,
     #[prost(string, repeated, tag = "2")]
     pub commands: Vec<String>,
+    /// `"ok"`, or `"degraded"` while a projection is stopped or the
+    /// projection store did not answer in time.
+    #[prost(string, tag = "3")]
+    pub status: String,
+    /// One entry per stopped partition. Empty and not authoritative when
+    /// `stopped_projections_known` is false.
+    #[prost(message, repeated, tag = "4")]
+    pub stopped_projections: Vec<HealthStoppedProjection>,
+    /// Whether the projection store answered, so `stopped_projections` is
+    /// the full list.
+    #[prost(bool, tag = "5")]
+    pub stopped_projections_known: bool,
+}
+
+/// A stopped projection partition, as `Health` reports it.
+#[derive(Clone, prost::Message)]
+pub struct HealthStoppedProjection {
+    /// The projector's topology name.
+    #[prost(string, tag = "1")]
+    pub projection: String,
+    /// The framework's code for the failing stage; never the error text.
+    #[prost(string, tag = "2")]
+    pub failure: String,
+    /// The handle `Service::repair_projection` takes.
+    #[prost(string, tag = "3")]
+    pub repair: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +247,23 @@ impl CommandService for GrpcHandler {
             .map(|s| s.to_string())
             .collect();
 
-        Ok(Response::new(HealthResponse { ok: true, commands }))
+        let health = self.service.health().await;
+        Ok(Response::new(HealthResponse {
+            ok: true,
+            commands,
+            status: health.status().to_owned(),
+            stopped_projections_known: health.stopped_projections.is_some(),
+            stopped_projections: health
+                .stopped_projections
+                .unwrap_or_default()
+                .into_iter()
+                .map(|stopped| HealthStoppedProjection {
+                    projection: stopped.projection,
+                    failure: stopped.failure,
+                    repair: stopped.repair.to_string(),
+                })
+                .collect(),
+        }))
     }
 }
 

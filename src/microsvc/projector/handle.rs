@@ -44,6 +44,11 @@ impl ProjectionRepairHandle {
 pub struct StoppedProjection {
     /// The stopped projector's topology name.
     pub projection: String,
+    /// The framework's code for the stage that failed, such as
+    /// `handler_error`, `json_decode` or `commit_projection`. The error's
+    /// own text is recorded with the failure but not reported here: it can
+    /// carry event payload or tenant data.
+    pub failure: String,
     /// What [`Service::repair_projection`](crate::microsvc::Service::repair_projection)
     /// takes to let it resume from its failed input.
     pub repair: ProjectionRepairHandle,

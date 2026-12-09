@@ -242,6 +242,14 @@ first, and the retried one, now older than what the partition holds, would
 be taken as already projected and never applied. When the attempts run out
 (`RunOptions::max_attempts`) the failure is recorded like a permanent one.
 
+The same holds across processes. On NATS JetStream a projector's durable
+consumer allows one unacknowledged delivery (`max_ack_pending` 1; an
+existing durable is updated in place), so while one replica holds an input,
+or after a process died holding it, no replica receives a later one: the
+held input comes back first, after the consumer's ack wait (30 s by
+default). Running several replicas of a service therefore gives a projector
+failover, not parallelism. The SQL log gets the same from its group lease.
+
 A projector that cannot accept an input records a durable failure for that
 partition and its consumer stops, retaining the failed delivery. The other
 projectors keep consuming, and `run` returns the stopped projector's error
@@ -250,11 +258,24 @@ when they finish. The error names the projection and carries a
 
 A long-running service does not finish, so do not wait for that error. Ask
 instead: `Service::stopped_projections()` reads the stops from the projection
-store and returns each stopped projection's name and repair handle. Any
-service built over the same stores answers, in any process, before and after
-a restart; an empty list means none is stopped. Fix the cause, call
-`Service::repair_projection(&handle)`, and restart consumption: the projector
-resumes from its failed input, so no later event passes it.
+store and returns each stopped projection's name, failure code and repair
+handle. Any service built over the same stores answers, in any process,
+before and after a restart; an empty list means none is stopped. Fix the
+cause, call `Service::repair_projection(&handle)`, and restart consumption:
+the projector resumes from its failed input, so no later event passes it.
+
+`GET /health` (and the gRPC `Health` RPC) report the same list, and say
+`"status": "degraded"` while it is not empty. They still answer `200`: a
+restart does not repair a stopped projection, so failing liveness would
+crash-loop the pod, and the service still serves commands and its other read
+models, so failing readiness would take working capacity away. Alert on the
+body's `status`, not on the probe. The report gives the failure code (the
+stage that failed, such as `handler_error` or `json_decode`), never the
+recorded error text, which can carry event payload or tenant data and
+stays in the projection store (`projection_failures.failure_bytes`). Each
+poll costs one indexed query per projector that
+reads only stopped partitions, bounded by a 500 ms timeout after which the
+report is `degraded` with the list unknown (`null`).
 
 A delivery the transport cannot decode at all (a corrupt row, an envelope
 with a malformed header) is not an input the projector can record: there may

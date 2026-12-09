@@ -998,19 +998,31 @@ impl ProjectionProtocolStore for InMemoryRepository {
     fn stopped_projection_failures<'a>(
         &'a self,
         topology: &'a ProjectorTopologyId,
-    ) -> impl Future<Output = Result<Vec<String>, ProjectionProtocolError>> + Send + 'a {
+    ) -> impl Future<Output = Result<Vec<StoppedProjectionFailure>, ProjectionProtocolError>> + Send + 'a
+    {
         async move {
             let protocol = self
                 .projection_protocol
                 .read()
                 .map_err(|_| RepositoryError::LockPoisoned("stopped projection failures read"))?;
-            let mut stopped: Vec<String> = protocol
+            let mut stopped = protocol
                 .partitions
                 .iter()
                 .filter(|(key, _)| &key.topology == topology)
-                .filter_map(|(_, partition)| partition.stopped_failure_id.clone())
-                .collect();
-            stopped.sort();
+                .filter_map(|(_, partition)| partition.stopped_failure_id.as_ref())
+                .map(|failure_id| {
+                    let failure = protocol.failures.get(failure_id).ok_or_else(|| {
+                        ProjectionProtocolError::StorageCorruption(
+                            "a stopped partition names a failure that is not stored".into(),
+                        )
+                    })?;
+                    Ok(StoppedProjectionFailure {
+                        failure_id: failure_id.clone(),
+                        failure_code: failure.failure_code.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, ProjectionProtocolError>>()?;
+            stopped.sort_by(|a, b| a.failure_id.cmp(&b.failure_id));
             Ok(stopped)
         }
     }
