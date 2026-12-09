@@ -133,6 +133,13 @@ impl MessageRouter for ProjectorConsumer {
             .map_err(TransportError::from)
     }
 
+    /// A projector's inputs stay in order: an input retried after a later
+    /// one was projected would be taken as already covered and never be
+    /// projected.
+    fn ordered(&self) -> bool {
+        true
+    }
+
     /// A delivery this projector consumes, or whose name could not be read,
     /// halts it: skipping it would cross an input the projector cannot
     /// prove it may skip. The consumer retains the delivery and stops, and

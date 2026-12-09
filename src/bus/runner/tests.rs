@@ -991,3 +991,155 @@ fn a_quiet_source_does_not_end_a_run_but_shutdown_does() {
     .unwrap();
     assert!(untouched.events().is_empty());
 }
+
+// --- ordered routers ------------------------------------------------------
+
+/// A router whose deliveries must stay in order, as a projector's: it fails
+/// `flaky` retryably until its `succeeds_on`th call, and on a final attempt
+/// stops the run instead of letting the delivery be dead-lettered.
+struct InOrder {
+    recorder: Arc<Recorder>,
+    calls: Mutex<u32>,
+    succeeds_on: u32,
+    lanes: usize,
+}
+
+impl InOrder {
+    fn handle(&self, message: &Message, last: bool) -> Result<(), TransportError> {
+        self.recorder
+            .push(Event::Handled(message.name().to_string()));
+        if message.name() != "flaky" {
+            return Ok(());
+        }
+        let mut calls = self.calls.lock().unwrap();
+        *calls += 1;
+        match (*calls >= self.succeeds_on, last) {
+            (true, _) => Ok(()),
+            (false, false) => Err(TransportError::retryable("not yet")),
+            (false, true) => {
+                Err(TransportError::permanent("recorded as terminal").retain_and_stop())
+            }
+        }
+    }
+}
+
+impl MessageRouter for InOrder {
+    fn handles(&self, _kind: MessageKind, _name: &str) -> bool {
+        true
+    }
+    fn subscription_plan(&self) -> crate::bus::SubscriptionPlan {
+        crate::bus::SubscriptionPlan::default()
+    }
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
+        self.handle(message, false)
+    }
+    async fn dispatch_final(
+        &self,
+        message: &Message,
+        _ordered: Option<&crate::bus::OrderedDelivery>,
+    ) -> Result<(), TransportError> {
+        self.handle(message, true)
+    }
+    fn ordered(&self) -> bool {
+        true
+    }
+    fn delivery_lanes(&self) -> usize {
+        self.lanes
+    }
+}
+
+/// A source that settles each delivery on its own, so a router with several
+/// lanes would run on the laned runner.
+struct SettlesIndependently(FakeSource);
+
+impl MessageSource for SettlesIndependently {
+    type Received = FakeReceived;
+    async fn recv(&mut self) -> Result<Option<FakeReceived>, TransportError> {
+        self.0.recv().await
+    }
+    fn settles_independently(&self) -> bool {
+        true
+    }
+}
+
+fn run_in_order(succeeds_on: u32, max_attempts: u32) -> RunResult {
+    run_in_order_on_lanes(succeeds_on, max_attempts, 1)
+}
+
+fn run_in_order_on_lanes(succeeds_on: u32, max_attempts: u32, lanes: usize) -> RunResult {
+    let recorder = Recorder::new();
+    let router = Arc::new(InOrder {
+        recorder: recorder.clone(),
+        calls: Mutex::new(0),
+        succeeds_on,
+        lanes,
+    });
+    let options = RunOptions::until_idle()
+        .with_max_attempts(max_attempts)
+        .with_dead_letters(recorder.clone());
+    let outcome = block_on(run_source(
+        router,
+        SettlesIndependently(source(&recorder, &["flaky", "next"], 1)),
+        options,
+    ));
+    RunResult {
+        outcome,
+        events: recorder.events(),
+    }
+}
+
+/// An ordered router that reports several lanes still runs sequentially, so
+/// its retry is held: the laned runner would hand it back to the transport.
+#[test]
+fn an_ordered_router_with_several_lanes_still_holds_its_retry() {
+    let result = run_in_order_on_lanes(3, 5, 2);
+    result.outcome.unwrap();
+    let flaky = || Event::Handled("flaky".into());
+    assert_eq!(
+        result.events,
+        [
+            flaky(),
+            flaky(),
+            flaky(),
+            Event::Ack,
+            Event::Handled("next".into()),
+            Event::Ack
+        ]
+    );
+}
+
+/// An ordered router's failed delivery is retried by the runner, never
+/// handed back to the transport (which may deliver the next one first): the
+/// next delivery is handled only after the retried one succeeded.
+#[test]
+fn an_ordered_routers_retry_is_held_so_nothing_overtakes_it() {
+    let result = run_in_order(3, 5);
+    result.outcome.unwrap();
+    let flaky = || Event::Handled("flaky".into());
+    assert_eq!(
+        result.events,
+        [
+            flaky(),
+            flaky(),
+            flaky(),
+            Event::Ack,
+            Event::Handled("next".into()),
+            Event::Ack
+        ]
+    );
+}
+
+/// When the held retries run out, the last attempt goes to `dispatch_final`
+/// and the run stops on it: never dead-lettered, never acknowledged, and the
+/// next delivery is not handled.
+#[test]
+fn an_ordered_routers_exhausted_retry_stops_on_its_delivery() {
+    let result = run_in_order(u32::MAX, 3);
+    let error = result.outcome.expect_err("the run stops on the delivery");
+    assert!(error.should_retain_and_stop(), "{error}");
+    let flaky = || Event::Handled("flaky".into());
+    assert_eq!(
+        result.events,
+        [flaky(), flaky(), flaky(), Event::Nack(Duration::ZERO)]
+    );
+}

@@ -18,7 +18,11 @@ use crate::bus::{Message, MessageKind, OrderedDelivery, TransportError, Transpor
 ///
 /// - success, or a message the router has no handler for: acknowledge;
 /// - a retryable failure: redeliver after [`RunOptions::backoff`], or
-///   dead-letter once [`RunOptions::max_attempts`] deliveries have failed;
+///   dead-letter once [`RunOptions::max_attempts`] deliveries have failed.
+///   For an [ordered](MessageRouter::ordered) router the runner retries the
+///   delivery itself, holding it through the backoff, so no later delivery
+///   is handled first; its last attempt goes to
+///   [`dispatch_final`](MessageRouter::dispatch_final);
 /// - a permanent failure, including a delivery the transport could not
 ///   decode: [`RunOptions::failure_policy`].
 ///
@@ -35,7 +39,7 @@ use crate::bus::{Message, MessageKind, OrderedDelivery, TransportError, Transpor
 ///
 /// When the router declares several [delivery lanes](MessageRouter::delivery_lanes)
 /// and the source [settles independently](MessageSource::settles_independently),
-/// lanes run concurrently while each keeps receive order, and a delivery is
+/// unless the router is [ordered](MessageRouter::ordered), lanes run concurrently while each keeps receive order, and a delivery is
 /// settled once every lane that received it has finished. See
 /// `docs/consumer-delivery-lanes.md`.
 pub async fn run_source<R, S>(
@@ -48,7 +52,11 @@ where
     S: MessageSource,
 {
     let until = options.until.clone();
-    let outcome = if router.delivery_lanes() > 1 && source.settles_independently() {
+    // An ordered router always runs sequentially: the laned runner hands a
+    // failed delivery back to the transport, which may deliver a later one
+    // first.
+    let laned = router.delivery_lanes() > 1 && !router.ordered();
+    let outcome = if laned && source.settles_independently() {
         LaneRun::new(router, source, options).run().await
     } else {
         run_sequential(router, source, options).await
@@ -86,6 +94,7 @@ where
     let transport = source.transport_name();
 
     while let Some(received) = next_delivery(source, &options.until, service, transport).await? {
+        let mut attempt = received.attempts();
         let result = if let Some(error) = received.decode_error() {
             let error = TransportError::new(error.kind(), error.message());
             Err(router.undecodable(received.message(), error))
@@ -94,14 +103,58 @@ where
             continue;
         } else {
             let _dispatching = dispatching(&options.until);
-            let last = received.attempts() >= options.max_attempts;
-            dispatch(
-                router,
-                received.message(),
-                received.ordered_delivery(),
-                last,
-            )
-            .await
+            let (message, ordered) = (received.message(), received.ordered_delivery());
+            loop {
+                let last = attempt >= options.max_attempts;
+                let result = dispatch(router, message, ordered, last).await;
+                let error = match &result {
+                    Err(error)
+                        if router.ordered()
+                            && !last
+                            && error.is_retryable()
+                            && !error.should_retain_and_stop() =>
+                    {
+                        error
+                    }
+                    _ => break result,
+                };
+                // An ordered router's delivery is retried here, held, so the
+                // transport cannot deliver a later message first.
+                let delay = options.backoff.delay(attempt);
+                let failed = FailedDelivery {
+                    consumer: consumer.as_deref(),
+                    subscriber: router.consumer_scope(),
+                    received: &received,
+                    attempt,
+                    error,
+                };
+                failed.log(FailureAction::Nack, Some(delay));
+                let label = metric_message(&received);
+                record_transport_failure(
+                    service,
+                    transport,
+                    label.as_deref(),
+                    error.kind(),
+                    FailureAction::Nack,
+                );
+                if !hold(delay, &options.until).await {
+                    // Shut down while holding it: hand it back untouched.
+                    use crate::telemetry::transport_outcome::NACK;
+                    let kind = message.kind;
+                    settle_and_record(
+                        service,
+                        transport,
+                        label.as_deref(),
+                        kind,
+                        NACK,
+                        NACK,
+                        || received.nack(Duration::ZERO),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                attempt = attempt.saturating_add(1);
+            }
         };
         settle_result(
             service,
@@ -110,11 +163,37 @@ where
             transport,
             options,
             received,
+            attempt,
             result,
         )
         .await?;
     }
     Ok(())
+}
+
+/// Wait `delay` before retrying a held delivery. `false` when the run's
+/// shutdown signal came first. Without a Tokio runtime there is no timer,
+/// and the retry is immediate, as the in-memory bus's redelivery is; a zero
+/// delay never touches the timer.
+async fn hold(delay: Duration, until: &RunUntil) -> bool {
+    #[cfg(feature = "runtime-tokio")]
+    if !delay.is_zero() {
+        let wait = pin!(tokio::time::sleep(delay));
+        return match until {
+            RunUntil::Shutdown(shutdown) => {
+                matches!(select(wait, shutdown.triggered()).await, Either::Left(_))
+            }
+            RunUntil::Idle | RunUntil::AllIdle(_) => {
+                wait.await;
+                true
+            }
+        };
+    }
+    let _ = delay;
+    match until {
+        RunUntil::Shutdown(shutdown) => !shutdown.is_triggered(),
+        RunUntil::Idle | RunUntil::AllIdle(_) => true,
+    }
 }
 
 /// The durable consumer `router` runs as: its group, with its scope. A
@@ -250,7 +329,14 @@ async fn settle_ignored<M: ReceivedMessage>(
 /// a retry at `warn`, anything that gives up on it or ends the run at
 /// `error`. See [`log_failed_delivery`].
 ///
+/// `attempt` is the delivery's attempt: [`ReceivedMessage::attempts`], or
+/// more when the runner retried it in place.
+///
 /// Returns `Err` when the run must end.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the consumer's identity, the run's policy and the delivery with its outcome"
+)]
 async fn settle_result<M: ReceivedMessage>(
     service: Option<&str>,
     consumer: Option<&str>,
@@ -258,6 +344,7 @@ async fn settle_result<M: ReceivedMessage>(
     transport: &str,
     options: &RunOptions,
     received: M,
+    attempt: u32,
     result: Result<(), TransportError>,
 ) -> Result<(), TransportError> {
     use crate::telemetry::transport_outcome::{ACK, DEAD_LETTER, LOG_AND_ACK, NACK};
@@ -276,6 +363,7 @@ async fn settle_result<M: ReceivedMessage>(
         consumer,
         subscriber,
         received: &received,
+        attempt,
         error: &error,
     };
     if error.should_retain_and_stop() {
@@ -287,7 +375,7 @@ async fn settle_result<M: ReceivedMessage>(
         .await?;
         return Err(error);
     }
-    let attempts = received.attempts();
+    let attempts = attempt;
     let action = options
         .failure_policy
         .resolve(&error, attempts, options.max_attempts);
@@ -354,6 +442,8 @@ struct FailedDelivery<'a, M> {
     /// service's handler consumer.
     subscriber: Option<&'a str>,
     received: &'a M,
+    /// Which attempt failed.
+    attempt: u32,
     error: &'a TransportError,
 }
 
@@ -372,7 +462,7 @@ impl<M: ReceivedMessage> FailedDelivery<'_, M> {
             self.error,
         );
         let (message_name, message_id) = (message.name(), message.id().unwrap_or_default());
-        let (attempt, error_kind) = (self.received.attempts(), error.kind().as_str());
+        let (attempt, error_kind) = (self.attempt, error.kind().as_str());
         macro_rules! log {
             ($level:ident, $($rest:tt)+) => {
                 tracing::$level!(
@@ -607,6 +697,7 @@ where
             let error = TransportError::new(error.kind(), error.message());
             let error = self.router.undecodable(received.message(), error);
             let consumer = consumer_name(self.router.as_ref());
+            let attempt = received.attempts();
             let outcome = settle_result(
                 service,
                 consumer.as_deref(),
@@ -614,6 +705,7 @@ where
                 self.transport,
                 &self.options,
                 received,
+                attempt,
                 Err(error),
             )
             .await;
@@ -699,6 +791,7 @@ where
         let error = entry.stop.or(entry.retryable).or(extra).or(entry.permanent);
         let service = self.service();
         let consumer = consumer_name(self.router.as_ref());
+        let attempt = entry.received.attempts();
         let outcome = settle_result(
             service.as_deref(),
             consumer.as_deref(),
@@ -706,6 +799,7 @@ where
             self.transport,
             &self.options,
             entry.received,
+            attempt,
             error.map_or(Ok(()), Err),
         )
         .await;
