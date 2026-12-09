@@ -6,6 +6,7 @@ import {
 
 import { DISTRIBUTED_BOUNDARY_OPERATIONS } from '$distributed/admin';
 import { engineRoleFromGroups, isAdminEngineRole } from '$lib/roles';
+import { renderRefusedCredential } from '$lib/server/distributed';
 import { graphqlHttpUrl } from '$lib/server/graphql';
 
 import type { LayoutServerLoad } from './$types';
@@ -35,6 +36,11 @@ const distributed = createDistributedSvelteKitServer<Session, LoadEvent>({
 	getUrl: graphqlHttpUrl
 });
 
-export const load: LayoutServerLoad = distributed.load satisfies (
-	event: LoadEvent
-) => Promise<SveltekitDistributedPageData>;
+export const load: LayoutServerLoad = (async (event) => {
+	const session = await event.locals.auth();
+	return renderRefusedCredential(distributed.load(event), {
+		session,
+		accessToken: session?.accessToken ?? null,
+		engineRole: engineRoleFromGroups(session?.user?.groups)
+	});
+}) satisfies (event: LoadEvent) => Promise<SveltekitDistributedPageData>;

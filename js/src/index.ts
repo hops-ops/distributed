@@ -42,7 +42,9 @@ export {
 	wsConnectionInitPayload
 } from './auth-headers.js';
 export {
+	GraphqlHttpError,
 	requestGraphql,
+	type GraphqlHttpErrorCode,
 	type FetchLike,
 	type RequestGraphqlOptions
 } from './request.js';

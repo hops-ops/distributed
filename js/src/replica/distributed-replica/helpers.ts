@@ -8,6 +8,8 @@ import {
 	type OptimisticLayerView
 } from '../../internal/cache-engine.js';
 import type { GqlError, GraphqlVariables } from '../../types.js';
+import { GraphqlHttpError } from '../../request.js';
+import { GraphqlWsError } from '../../websocket.js';
 import {
 	isDistributedTrustedPresetCodec,
 	type DistributedQuerySnapshot,
@@ -840,8 +842,25 @@ export function isGraphqlFailurePayload(envelope: {
 export function graphqlError(error: unknown): GqlError {
 	return Object.freeze({
 		message: error instanceof Error ? error.message : String(error),
-		extensions: Object.freeze({ code: 'REPLICA_TRANSPORT' })
+		extensions: Object.freeze({
+			code: transportErrorCode(error),
+			...(error instanceof GraphqlHttpError ? { status: error.status } : {})
+		})
 	});
+}
+
+/**
+ * A refused credential reads the same over HTTP and WebSocket: 401 and close
+ * 4401 are `UNAUTHENTICATED`, 403 and 4403 `FORBIDDEN`. Other HTTP answers
+ * keep their status class; anything else is `REPLICA_TRANSPORT`.
+ */
+function transportErrorCode(error: unknown): string {
+	if (error instanceof GraphqlHttpError) return error.code;
+	if (error instanceof GraphqlWsError) {
+		if (error.code === 4401) return 'UNAUTHENTICATED';
+		if (error.code === 4403) return 'FORBIDDEN';
+	}
+	return 'REPLICA_TRANSPORT';
 }
 
 export function assertWriteSource(source: ReplicaWriteSource): void {

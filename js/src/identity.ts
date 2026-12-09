@@ -38,6 +38,40 @@ export function sameAuthCredential(left: GqlAuth, right: GqlAuth): boolean {
 	);
 }
 
+/**
+ * Renew refused credentials (HTTP 401, WebSocket 4401) one at a time, once per
+ * refused credential: a refusal that arrives while a renewal runs waits for it,
+ * and one whose credential was already replaced renews nothing. Resolves `true`
+ * when `refused` is no longer the credential `read` returns, so the refused
+ * work may be sent again; `false` when it could not be renewed (`renew` is
+ * absent, rejected, or left the credential in place).
+ */
+export function createAuthRenewal(
+	read: () => GqlAuth | Promise<GqlAuth>,
+	renew: (() => Promise<void>) | undefined,
+	onError?: (error: unknown) => void
+): (refused: GqlAuth) => Promise<boolean> {
+	let renewal: Promise<void> | undefined;
+	return async (refused) => {
+		if (renewal === undefined) {
+			if (!sameAuthCredential(refused, await read())) return true;
+			if (renew === undefined) return false;
+			renewal ??= Promise.resolve()
+				.then(renew)
+				.finally(() => {
+					renewal = undefined;
+				});
+		}
+		try {
+			await renewal;
+		} catch (error) {
+			onError?.(error);
+			return false;
+		}
+		return !sameAuthCredential(refused, await read());
+	};
+}
+
 /** Detach caller-owned auth objects before transport and generation fencing. */
 export function snapshotAuthCredential(auth: GqlAuth): Readonly<GqlAuth> {
 	return Object.freeze({

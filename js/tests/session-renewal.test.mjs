@@ -111,6 +111,7 @@ test('a session that cannot be renewed ends the live query once, without reconne
 		await until(() => watch.get().live === 'error');
 		assert.equal(source.renewals, 1);
 		assert.match(watch.get().errors[0].message, /4401: unauthorized/);
+		assert.equal(watch.get().errors[0].extensions.code, 'UNAUTHENTICATED');
 		await scheduler.advance(120_000);
 		await flush();
 		assert.equal(server.sockets.length, 1, 'no reconnect with a credential the server refused');
@@ -163,4 +164,28 @@ test('requests refused together share one renewal and are each sent again once',
 		'Bearer fresh'
 	]);
 	client.destroy();
+});
+
+test('a refused or failed HTTP read reaches the watch as what it is, not as a protocol error', async () => {
+	const cases = [
+		[401, 'Unauthorized', '', 'UNAUTHENTICATED'],
+		[403, 'Forbidden', '', 'FORBIDDEN'],
+		[503, 'Service Unavailable', '<html>down</html>', 'UNAVAILABLE']
+	];
+	for (const [status, statusText, body, code] of cases) {
+		const source = session('expired');
+		delete source.session.renew;
+		const client = createDistributedClient({
+			session: source.session,
+			fetch: async () => ({ status, statusText, text: async () => body })
+		});
+		const watch = client.replica.watch(Todos, {}, { live: false });
+		await watch.refresh();
+		const [error] = watch.get().errors;
+		assert.equal(error.extensions.code, code, `HTTP ${status}`);
+		assert.equal(error.extensions.status, status);
+		assert.doesNotMatch(error.message, /protocol envelope/);
+		watch.destroy();
+		client.destroy();
+	}
 });
