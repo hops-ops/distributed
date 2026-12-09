@@ -418,6 +418,7 @@ const JETSTREAM: KindCapabilities = KindCapabilities {
     retry_holds_position: false,
     ordered_across_names: true,
     counts_attempts: true,
+    counts_attempts_across_consumers: true,
     honours_backoff: true,
 };
 

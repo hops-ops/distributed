@@ -119,8 +119,18 @@ does not cover internal changes.
   `RunOptions::until_shutdown(shutdown)` and any other options (attempt
   limit, backoff, dead-letter sink).
 - The SQL log and RabbitMQ now count deliveries, so `max_attempts` applies
-  to SQL events and to RabbitMQ above 2. RabbitMQ keeps dead letters in a
+  to SQL events and RabbitMQ. RabbitMQ keeps dead letters in a
   durable `{ns}.dead-letters` queue.
+- RabbitMQ: every message is published persistent (`delivery_mode` 2);
+  before, messages were transient and a broker restart dropped every queued
+  command, event and dead letter. A retried message is queued again as a
+  copy that carries its failed-delivery count, so the count survives a
+  consumer restart and moves to whichever consumer takes it; the copy goes
+  behind the queue's other messages. Every RabbitMQ channel the bus opens
+  has publisher confirms on; a channel passed to `RabbitSource::new` needs
+  them too.
+- **Breaking:** `x-distributed-failed-deliveries` is a reserved wire header:
+  message metadata may not use it.
 - **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that

@@ -33,7 +33,8 @@ Declared in each harness and checked by the suite:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Same id produced twice is stored once | events | events | yes, within the dedupe window | no | no | yes, within the dedupe window | events |
 | A message retried at once keeps its place | yes | yes | no | yes | no | yes | yes |
-| Delivery count seen by `max_attempts` | yes | yes (the log counts in the consumer process) | yes | yes (per consumer process) | yes (per consumer process) | yes | yes |
+| Delivery count seen by `max_attempts` | yes | yes | yes | yes | yes | yes | yes |
+| A consumer that takes over continues the count | yes | commands; events start again at 1 | yes | no, starts again at 1 | yes | yes | yes |
 | Backoff delay honoured | no, redelivered at once | yes | yes | yes, by holding the consumer | yes, by holding the consumer | yes, capped at the lease | no |
 | Order across names (one stream) | yes | yes | yes | yes, keyed by stream | events only | yes | yes |
 | A group member joining or leaving may redeliver | no | no | no | yes (partition rebalance) | no | no | no |
@@ -77,13 +78,24 @@ The shapes behind the table:
   sent before any listener is kept; a listener of two names reads two
   queues. A group's events share one queue. Dead letters are also kept in
   the durable `{ns}.dead-letters` queue, declared before the first one is
-  published, so none is lost when no group subscribes to them. AMQP only
-  flags a redelivery, so the consumer counts the deliveries of each message
-  (by queue and id) itself: a restart, or a requeue to another consumer,
-  starts the count again at 2.
+  published, so none is lost when no group subscribes to them. Every message
+  is published persistent (`delivery_mode` 2), so a durable queue keeps it
+  across a broker restart. AMQP only flags a redelivery, so a retry does not
+  requeue the delivery: after the backoff the consumer queues a persistent
+  copy on the same queue, carrying the failed deliveries so far in the
+  `x-distributed-failed-deliveries` header (and the message name in
+  `x-distributed-name`, since the copy is addressed to the queue), then
+  acknowledges the original. Any consumer that takes the copy continues the
+  count. The copy goes behind the queue's other messages. A delivery the
+  broker requeues because its consumer ended without settling it counts one
+  more. If a consumer stops between storing the copy and acknowledging the
+  original, both are delivered, like any duplicate.
 - **The SQL log** (SQLite / Postgres events) has no per-entry delivery
   count; the subscriber counts the deliveries of the entry it holds, so a
-  restart or a lease handed to another subscriber starts again at 1.
+  restart or a lease handed to another subscriber starts again at 1. Kafka
+  counts the same way, per consumer, for the record it holds. On both, a
+  consumer that restarts more often than its attempts run out never gives
+  up on a message.
 - **Redis Streams** sends every message of a kind to one stream
   (`<prefix>:{<ns>}:cmd`, `…:evt`) read with a consumer group. A nacked or
   abandoned entry is claimed (`XAUTOCLAIM`) before new ones are read.

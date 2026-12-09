@@ -86,6 +86,11 @@ pub struct KindCapabilities {
     /// [`RunOptions::with_max_attempts`] gives up on the delivery it names.
     /// Otherwise the count stays low and the limit is never reached.
     pub counts_attempts: bool,
+    /// The count survives the consumer: a new consumer of the group (another
+    /// process, or the same one restarted) continues it. Otherwise each
+    /// consumer counts from 1, and a consumer that keeps restarting before
+    /// the limit never reaches it.
+    pub counts_attempts_across_consumers: bool,
     /// A redelivery waits for the backoff the runner asked for. Otherwise
     /// the message is delivered again at once.
     pub honours_backoff: bool,
@@ -98,6 +103,7 @@ impl KindCapabilities {
         retry_holds_position: true,
         ordered_across_names: true,
         counts_attempts: true,
+        counts_attempts_across_consumers: true,
         honours_backoff: true,
     };
 }
@@ -297,6 +303,7 @@ pub async fn reserved_header_override_is_refused<H: BusHarness>(harness: &H, kin
         "X-Distributed-Kind",
         "x-distributed-content-type",
         "X-DISTRIBUTED-NAME",
+        "x-distributed-failed-deliveries",
     ] {
         let forged = message(kind, "forged").with_metadata(key, "command");
         let error = match kind {
@@ -577,6 +584,87 @@ pub async fn retries_stop_at_max_attempts<H: BusHarness>(harness: &H, kind: Mess
             vec!["ok".to_string(), "poison".to_string()]
         );
         assert!(dead.is_empty(), "{dead:?}");
+    }
+}
+
+/// A consumer that fails a message twice and stops, and a new consumer of the
+/// group that takes over: where the bus declares it, the new consumer
+/// continues the attempt count, so the message is given up on its
+/// `max_attempts`th delivery in all. Otherwise the new consumer loses at
+/// least part of the count and delivers it more often.
+pub async fn attempts_are_counted_across_consumers<H: BusHarness>(harness: &H, kind: MessageKind) {
+    const MAX_ATTEMPTS: u32 = 4;
+    // Twice, so a bus that only flags a redelivery (and counts it as the
+    // second delivery) shows that it lost the count.
+    const FIRST_CONSUMER_FAILS: u32 = 2;
+    let bus = harness.bus().await;
+    establish(&bus, kind, GROUP, &[name_for(kind)]).await;
+    establish(
+        &harness.bus().await,
+        MessageKind::Event,
+        DEAD_LETTER_GROUP,
+        &[DEAD_LETTER_EVENT],
+    )
+    .await;
+    produce(&bus, message(kind, "poison")).await;
+
+    let shutdown = Shutdown::new();
+    let first = {
+        let (shutdown, calls) = (shutdown.clone(), Arc::new(Mutex::new(0u32)));
+        handlers(kind, GROUP, &[name_for(kind)], move |_| {
+            let mut calls = calls.lock().unwrap();
+            *calls += 1;
+            if *calls == FIRST_CONSUMER_FAILS {
+                shutdown.trigger();
+            }
+            Err(TransportError::retryable("still down"))
+        })
+    };
+    consume(
+        &bus,
+        kind,
+        first,
+        RunOptions::until_shutdown(shutdown)
+            .with_backoff(RetryBackoff::immediate())
+            .with_max_attempts(MAX_ATTEMPTS),
+    )
+    .await
+    .expect("the first consumer stops on shutdown");
+
+    // Another consumer of the group, on its own connection, takes over.
+    let calls = Arc::new(Mutex::new(0u32));
+    let second = {
+        let calls = calls.clone();
+        handlers(kind, GROUP, &[name_for(kind)], move |_| {
+            *calls.lock().unwrap() += 1;
+            Err(TransportError::retryable("still down"))
+        })
+    };
+    consume(
+        &harness.bus().await,
+        kind,
+        second,
+        RunOptions::until_idle().with_max_attempts(MAX_ATTEMPTS),
+    )
+    .await
+    .expect("the second consumer drains");
+
+    let dead = stored_dead_letters(harness).await;
+    assert_eq!(dead.len(), 1, "one dead letter was stored: {dead:?}");
+    assert_eq!(dead[0].message.id(), Some("poison"));
+    assert_eq!(dead[0].attempts, MAX_ATTEMPTS);
+    let calls = *calls.lock().unwrap();
+    if H::CAPABILITIES.of(kind).counts_attempts_across_consumers {
+        assert_eq!(
+            calls,
+            MAX_ATTEMPTS - FIRST_CONSUMER_FAILS,
+            "the second consumer continued the count"
+        );
+    } else {
+        assert!(
+            calls > MAX_ATTEMPTS - FIRST_CONSUMER_FAILS,
+            "the second consumer counted afresh: {calls} deliveries"
+        );
     }
 }
 
@@ -1011,6 +1099,16 @@ macro_rules! bus_conformance_tests {
             scenario!(
                 event_retries_stop_at_max_attempts,
                 retries_stop_at_max_attempts,
+                Event
+            );
+            scenario!(
+                command_attempts_are_counted_across_consumers,
+                attempts_are_counted_across_consumers,
+                Command
+            );
+            scenario!(
+                event_attempts_are_counted_across_consumers,
+                attempts_are_counted_across_consumers,
                 Event
             );
             scenario!(

@@ -165,7 +165,11 @@ impl BusHarness for Postgres {
             dedupes_ids: false,
             ..KindCapabilities::LOG
         },
-        events: KindCapabilities::LOG,
+        // The log's attempt count is kept by the consumer reading it.
+        events: KindCapabilities {
+            counts_attempts_across_consumers: false,
+            ..KindCapabilities::LOG
+        },
         rebalance_may_redeliver: false,
         added_metadata: &[],
     };

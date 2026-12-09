@@ -27,6 +27,8 @@ const KAFKA: KindCapabilities = KindCapabilities {
     retry_holds_position: true,
     ordered_across_names: true,
     counts_attempts: true,
+    // The count is kept by the consumer that read the record.
+    counts_attempts_across_consumers: false,
     honours_backoff: true,
 };
 
