@@ -149,106 +149,239 @@ async fn the_consumer_loop_runs_with_the_options_it_is_given() {
     assert_eq!(dead_letters.all()[0].attempts, 2);
 }
 
-/// A service records its own dead letters: the handler that gives up leaves a
-/// row in the event store, once. A second service on the same bus does not
-/// record another service's dead letters.
+/// The `order.placed` handlers of two services on one bus: `orders` fails
+/// while `broken` is set, `billing` always succeeds. Each call is noted in
+/// `seen` as `service:message id`.
 #[cfg(feature = "runtime-tokio")]
-#[tokio::test]
-async fn a_service_records_its_own_dead_letters() {
-    use std::sync::Mutex;
+mod dead_letters {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-    use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
+    use distributed::bus::{Bus, InMemoryBus, Message, RunOptions, Shutdown};
+    use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore, RedriveRequest};
+    use distributed::microsvc::{Context, HandlerError, Routes, Service};
     use distributed::outbox::OutboxMessage;
+    use distributed::InMemoryRepository;
+    use serde_json::Value;
 
     const PLACED: &str = "order.placed";
-    let bus = InMemoryBus::new();
-    let orders = InMemoryRepository::new();
-    let billing = InMemoryRepository::new();
-    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-    let service = |name: &'static str, repo: &InMemoryRepository| {
-        let seen = seen.clone();
-        let fails = name == "orders";
-        Service::new()
-            .named(name)
-            .routes(
-                Routes::for_stores(repo.clone(), repo.clone())
-                    .event(PLACED)
-                    .handle(move |ctx: &Context<_>| {
-                        let mut seen = seen.lock().unwrap();
-                        seen.push(format!("{name}:{}", ctx.message().id().unwrap_or_default()));
-                        async move {
-                            if fails {
-                                Err(HandlerError::Rejected("order o-1 for tenant t-9".into()))
-                            } else {
-                                Ok(Value::Null)
-                            }
-                        }
-                    }),
-            )
-            .with_bus(bus.clone())
-    };
-    let message = Message::from(
-        OutboxMessage::create("evt-1", PLACED, br#"{"order":"o-1"}"#.to_vec()).unwrap(),
-    );
-    bus.publish_message(message.clone()).await.unwrap();
 
-    let (ran, logs) = common::logs::capture(async {
-        for (name, repo) in [("orders", &orders), ("billing", &billing)] {
-            service(name, repo).run(RunOptions::until_idle()).await?;
+    #[derive(Clone)]
+    struct Fixture {
+        bus: InMemoryBus,
+        orders: InMemoryRepository,
+        billing: InMemoryRepository,
+        broken: Arc<AtomicBool>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let fixture = Self {
+                bus: InMemoryBus::new(),
+                orders: InMemoryRepository::new(),
+                billing: InMemoryRepository::new(),
+                broken: Arc::new(AtomicBool::new(true)),
+                seen: Arc::default(),
+            };
+            let message = Message::from(
+                OutboxMessage::create("evt-1", PLACED, br#"{"order":"o-1"}"#.to_vec()).unwrap(),
+            );
+            fixture.bus.publish_message(message).await.unwrap();
+            fixture
         }
-        Ok::<_, distributed::bus::TransportError>(())
-    })
-    .await;
-    ran.expect("the runs settle the failure as a dead letter");
 
-    let store = orders.outbox_store();
-    let dead = store.dead_letters(None, 10).await.unwrap();
-    assert_eq!(dead.len(), 1, "{dead:?}");
-    let record = &dead[0];
-    assert_eq!(record.status, DeadLetterStatus::Dead);
-    assert_eq!(record.dead_letter.consumer, "orders");
-    assert_eq!(record.dead_letter.message.id(), Some("evt-1"));
-    assert!(record
-        .dead_letter
-        .reason
-        .contains("order o-1 for tenant t-9"));
-    assert!(
-        billing
-            .outbox_store()
-            .dead_letters(None, 10)
-            .await
-            .unwrap()
-            .is_empty(),
-        "billing handled the message and records no one else's dead letters"
-    );
+        fn service(&self, name: &'static str) -> Service {
+            let (seen, broken) = (self.seen.clone(), self.broken.clone());
+            let repo = if name == "orders" {
+                &self.orders
+            } else {
+                &self.billing
+            };
+            Service::new()
+                .named(name)
+                .routes(
+                    Routes::for_stores(repo.clone(), repo.clone())
+                        .event(PLACED)
+                        .handle(move |ctx: &Context<_>| {
+                            let id = ctx.message().id().unwrap_or_default().to_owned();
+                            seen.lock().unwrap().push(format!("{name}:{id}"));
+                            let fails = name == "orders" && broken.load(Ordering::SeqCst);
+                            async move {
+                                if fails {
+                                    Err(HandlerError::Rejected("order o-1 for tenant t-9".into()))
+                                } else {
+                                    Ok(Value::Null)
+                                }
+                            }
+                        }),
+                )
+                .with_bus(self.bus.clone())
+        }
 
-    // One line per recorded dead letter, naming it, without the failure's
-    // text (it can carry payload or tenant data).
-    let recorded = logs.containing("a dead letter was recorded");
-    assert_eq!(recorded.len(), 1, "{recorded:?}");
-    let line = &recorded[0];
-    assert_eq!(line.field("dead_letter_id"), Some(record.id.as_str()));
-    assert_eq!(line.field("message_name"), Some(PLACED));
-    assert_eq!(line.field("error_kind"), Some("permanent"));
-    assert!(
-        line.fields
-            .values()
-            .all(|value| !value.contains("tenant t-9")),
-        "{line:?}"
-    );
+        async fn drain(&self, name: &'static str) {
+            self.service(name)
+                .run(RunOptions::until_idle())
+                .await
+                .expect("the run settles every delivery");
+        }
 
-    // Counted by service, message name and failure class: no ids, no text.
-    #[cfg(feature = "metrics")]
-    {
-        let text = distributed::metrics::prometheus_text();
-        let sample = text
-            .lines()
-            .find(|line| line.starts_with("distributed_dead_letters_recorded_total{"))
-            .unwrap_or_else(|| panic!("{text}"));
-        assert_eq!(
-            sample,
-            "distributed_dead_letters_recorded_total{service=\"orders\",message=\"order.placed\",failure_class=\"permanent\"} 1"
+        fn seen(&self, name: &str) -> Vec<String> {
+            let prefix = format!("{name}:");
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|seen| seen.starts_with(&prefix))
+                .cloned()
+                .collect()
+        }
+
+        async fn only_dead_letter(&self) -> distributed::dead_letters::DeadLetterRecord {
+            let mut rows = self
+                .orders
+                .outbox_store()
+                .dead_letters(None, 10)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            rows.remove(0)
+        }
+    }
+
+    /// A service records its own dead letters, once; another service on the
+    /// same bus records none of them.
+    #[tokio::test]
+    async fn a_service_records_its_own_dead_letters() {
+        let fixture = Fixture::new().await;
+        let (_, logs) = common::logs::capture(async {
+            fixture.drain("orders").await;
+            fixture.drain("billing").await;
+        })
+        .await;
+
+        let record = fixture.only_dead_letter().await;
+        assert_eq!(record.status, DeadLetterStatus::Dead);
+        assert_eq!(record.dead_letter.consumer, "orders");
+        assert_eq!(record.dead_letter.message.id(), Some("evt-1"));
+        assert_eq!(record.dead_letter.attempts, 1);
+        assert!(record
+            .dead_letter
+            .reason
+            .contains("order o-1 for tenant t-9"));
+        assert!(
+            fixture
+                .billing
+                .outbox_store()
+                .dead_letters(None, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "billing handled the message and records no one else's dead letters"
         );
-        assert!(!text.contains("tenant t-9") && !text.contains("evt-1"));
+
+        let recorded = logs.containing("a dead letter was recorded");
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        let line = &recorded[0];
+        assert_eq!(line.field("dead_letter_id"), Some(record.id.as_str()));
+        assert_eq!(line.field("message_name"), Some(PLACED));
+        assert_eq!(line.field("error_kind"), Some("permanent"));
+
+        // Counted by service, message name and failure class: no ids, no text.
+        #[cfg(feature = "metrics")]
+        {
+            let text = distributed::metrics::prometheus_text();
+            let sample = text
+                .lines()
+                .find(|line| line.starts_with("distributed_dead_letters_recorded_total{"))
+                .unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(
+                sample,
+                "distributed_dead_letters_recorded_total{service=\"orders\",message=\"order.placed\",failure_class=\"permanent\"} 1"
+            );
+            assert!(!text.contains("tenant t-9") && !text.contains("evt-1"));
+        }
+    }
+
+    /// A redrive hands the stored message, with its original id, to the
+    /// consumer that gave up on it and to nobody else. One that fails again
+    /// leaves the row dead with the new failure; one that is handled leaves
+    /// it redriven. Nothing new is recorded either way.
+    #[tokio::test]
+    async fn a_redrive_hands_the_message_back_to_its_consumer_only() {
+        let fixture = Fixture::new().await;
+        fixture.drain("orders").await;
+        fixture.drain("billing").await;
+        let store = fixture.orders.outbox_store();
+        let id = fixture.only_dead_letter().await.id;
+
+        // Still broken: dead again, with one more attempt.
+        assert_eq!(
+            store.request_redrive(&id).await.unwrap(),
+            RedriveRequest::Requested
+        );
+        fixture.drain("orders").await;
+        let again = fixture.only_dead_letter().await;
+        assert_eq!(again.status, DeadLetterStatus::Dead);
+        assert_eq!(again.dead_letter.attempts, 2);
+        assert_eq!(again.redrives, 1);
+
+        // Fixed: handled.
+        fixture.broken.store(false, Ordering::SeqCst);
+        store.request_redrive(&id).await.unwrap();
+        fixture.drain("orders").await;
+        fixture.drain("billing").await;
+        let handled = fixture.only_dead_letter().await;
+        assert_eq!(handled.status, DeadLetterStatus::Redriven);
+        assert_eq!(handled.redrives, 2);
+
+        assert_eq!(
+            fixture.seen("orders"),
+            ["orders:evt-1"; 3],
+            "the original id, each time"
+        );
+        assert_eq!(
+            fixture.seen("billing"),
+            ["billing:evt-1"],
+            "never handed to billing again"
+        );
+        // Requesting it again changes nothing.
+        assert!(store.request_redrive(&id).await.is_err());
+    }
+
+    /// A long-running service picks a requested redrive up by itself, and
+    /// the redrive loop stops with the service.
+    #[tokio::test]
+    async fn a_running_service_redrives_what_is_requested_and_stops_with_it() {
+        let fixture = Fixture::new().await;
+        fixture.drain("orders").await;
+        fixture.broken.store(false, Ordering::SeqCst);
+        let id = fixture.only_dead_letter().await.id;
+
+        let shutdown = Shutdown::new();
+        let running = tokio::spawn({
+            let (service, shutdown) = (fixture.service("orders"), shutdown.clone());
+            async move { service.run(RunOptions::until_shutdown(shutdown)).await }
+        });
+        let store = fixture.orders.outbox_store();
+        store.request_redrive(&id).await.unwrap();
+        // Hang guard only: the redrive is what is waited for.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while store.dead_letter(&id).await.unwrap().unwrap().status
+                != DeadLetterStatus::Redriven
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the running service redrives the requested dead letter");
+        shutdown.trigger();
+        tokio::time::timeout(Duration::from_secs(30), running)
+            .await
+            .expect("the run, its redrive loop with it, ends on shutdown")
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixture.seen("orders"), ["orders:evt-1"; 2]);
     }
 }

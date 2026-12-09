@@ -1,42 +1,85 @@
-//! Dead letters kept as records in the service database.
+//! Dead letters kept as records in the service database, and redriven by the
+//! consumer that gave up on them.
 //!
 //! A consumer that gives up on a message publishes it as a
 //! [`DEAD_LETTER_EVENT`] ([`PublishDeadLetters`](crate::bus::PublishDeadLetters)).
 //! [`Service::run`](crate::microsvc::Service::run) consumes that event with an
 //! ordinary event handler that writes one row per death to the
-//! `dead_letters` table of its event store, through [`DeadLetterStore`]. An
-//! operator lists rows and discards those that need nothing more.
+//! `dead_letters` table of its event store, through [`DeadLetterStore`].
 //!
 //! Recording is idempotent: the row's key is [`DeadLetter::id`], so a dead
-//! letter delivered twice is one row, and a message that dies twice (at two
-//! times) is two.
+//! letter delivered twice is one row, and a message that dies twice on the
+//! bus (at two times) is two.
+//!
+//! # Redrive
+//!
+//! A dead letter is the record that one consumer gave up on one message. A
+//! redrive is that consumer trying that message again; nothing goes back on
+//! the bus (which would drop the repeated id, and hand the message to every
+//! other subscriber again). An operator only changes the row
+//! ([`request_redrive`](DeadLetterStore::request_redrive)); the running
+//! service that owns the consumer claims it, dispatches the stored message,
+//! unchanged and with its original id, to that consumer in-process, and
+//! settles the row:
+//!
+//! ```text
+//! dead ──request──▶ redrive_requested ──claim──▶ redriving ──handled──▶ redriven
+//!  ▲                      │                         │  ▲
+//!  │                      │                         │  └─ an expired claim is
+//!  └──────────── failed again (new reason, ◀────────┘     taken by another replica
+//!                attempts + 1)
+//! dead | redrive_requested ──discard──▶ discarded (terminal)
+//! ```
+//!
+//! Every transition is a conditional update, so requesting twice, or two
+//! replicas claiming, gives one dispatch at a time. A projector's dead letter
+//! is never redriven: its consumer is an ordered route, which a repair
+//! restarts ([`Service::repair_projection`](crate::microsvc::Service::repair_projection)).
 //!
 //! A row's [`reason`](DeadLetter::reason) is the failure's own text and can
-//! carry payload or tenant data. It is stored for the operator and never
-//! logged or used as a metric label.
+//! carry payload or tenant data. It is shown to an operator and logged, never
+//! used in a metric.
 
 use std::future::Future;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use crate::bus::TransportErrorKind;
 pub use crate::bus::{DeadLetter, DEAD_LETTER_EVENT};
 use crate::repository::RepositoryError;
 
 /// Where a recorded dead letter stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeadLetterStatus {
-    /// Recorded; nobody has acted on it yet.
+    /// Its consumer gave up on it; nobody has acted on it since, or its last
+    /// redrive failed too.
     Dead,
-    /// Its message was handed back to the consumer, at least once.
+    /// An operator asked for a redrive; the consumer's service has not
+    /// claimed it yet.
+    RedriveRequested,
+    /// A replica of the consumer's service is dispatching it.
+    Redriving,
+    /// A redrive dispatched it and the consumer handled it. Terminal.
     Redriven,
     /// An operator decided it needs nothing more. Terminal.
     Discarded,
 }
 
 impl DeadLetterStatus {
-    /// The stored token: `dead`, `redriven` or `discarded`.
+    /// Every status, in lifecycle order.
+    pub const ALL: [Self; 5] = [
+        Self::Dead,
+        Self::RedriveRequested,
+        Self::Redriving,
+        Self::Redriven,
+        Self::Discarded,
+    ];
+
+    /// The stored token.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dead => "dead",
+            Self::RedriveRequested => "redrive_requested",
+            Self::Redriving => "redriving",
             Self::Redriven => "redriven",
             Self::Discarded => "discarded",
         }
@@ -47,14 +90,12 @@ impl std::str::FromStr for DeadLetterStatus {
     type Err = RepositoryError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "dead" => Ok(Self::Dead),
-            "redriven" => Ok(Self::Redriven),
-            "discarded" => Ok(Self::Discarded),
-            other => Err(RepositoryError::Model(format!(
-                "dead letter status `{other}` is invalid"
-            ))),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+            .ok_or_else(|| {
+                RepositoryError::Model(format!("dead letter status `{value}` is invalid"))
+            })
     }
 }
 
@@ -69,20 +110,45 @@ impl std::fmt::Display for DeadLetterStatus {
 pub struct DeadLetterRecord {
     /// [`DeadLetter::id`] of the recorded dead letter.
     pub id: String,
-    /// The dead letter as the consumer published it: the message unchanged,
-    /// the consumer and subscriber, the error kind and text, the attempts and
-    /// the time it failed.
+    /// The dead letter: the message unchanged, the consumer and subscriber,
+    /// and its latest failure (a failed redrive replaces the reason, error
+    /// kind and time, and adds an attempt).
     pub dead_letter: DeadLetter,
     /// Where it stands.
     pub status: DeadLetterStatus,
     /// When the row was written.
     pub recorded_at: SystemTime,
-    /// How many times it was redriven.
+    /// When a redrive was last requested.
+    pub redrive_requested_at: Option<SystemTime>,
+    /// How many redrives were dispatched.
     pub redrives: u32,
-    /// When it was last redriven.
+    /// When a redrive handled it.
     pub redriven_at: Option<SystemTime>,
     /// When it was discarded.
     pub discarded_at: Option<SystemTime>,
+}
+
+/// What [`request_redrive`](DeadLetterStore::request_redrive) did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedriveRequest {
+    /// The row is now [`RedriveRequested`](DeadLetterStatus::RedriveRequested).
+    Requested,
+    /// A redrive was already requested or running; nothing changed.
+    AlreadyRequested,
+}
+
+/// How a claimed redrive ended.
+#[derive(Clone, Debug)]
+pub enum RedriveOutcome {
+    /// The consumer handled the message.
+    Handled,
+    /// The consumer failed again.
+    Failed {
+        /// The failure's text.
+        reason: String,
+        /// Whether it was retryable or permanent.
+        error_kind: TransportErrorKind,
+    },
 }
 
 /// The `dead_letters` table of a service's event store.
@@ -111,21 +177,110 @@ pub trait DeadLetterStore: Send + Sync {
         id: &'a str,
     ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a;
 
-    /// Mark the dead letter discarded: it stays recorded. Discarding a discarded record changes nothing.
+    /// Ask the consumer's service to redrive a [`Dead`](DeadLetterStatus::Dead)
+    /// row. Asking again while it is requested or running changes nothing.
     ///
     /// # Errors
-    /// [`RepositoryError::NotFound`] for an unknown id.
+    /// [`RepositoryError::NotFound`] for an unknown id;
+    /// [`RepositoryError::InvalidState`] for a projector's dead letter, a
+    /// discarded one, and one a redrive already handled.
+    fn request_redrive<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Future<Output = Result<RedriveRequest, RepositoryError>> + Send + 'a;
+
+    /// Mark a [`Dead`](DeadLetterStatus::Dead) or
+    /// [`RedriveRequested`](DeadLetterStatus::RedriveRequested) row
+    /// discarded: it stays recorded. Discarding a discarded row changes
+    /// nothing.
+    ///
+    /// # Errors
+    /// [`RepositoryError::NotFound`] for an unknown id;
+    /// [`RepositoryError::InvalidState`] for a row being redriven or already
+    /// redriven.
     fn discard_dead_letter<'a>(
         &'a self,
         id: &'a str,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
+
+    /// Claim up to `limit` rows of `consumer` to redrive, oldest request
+    /// first, for `lease`: rows [`RedriveRequested`](DeadLetterStatus::RedriveRequested),
+    /// and rows [`Redriving`](DeadLetterStatus::Redriving) whose claim has
+    /// expired. Each row is claimed by one conditional update, so a row is
+    /// claimed by one `worker` at a time. The service that owns `consumer`
+    /// calls this; an operator does not.
+    fn claim_redrives<'a>(
+        &'a self,
+        consumer: &'a str,
+        worker: &'a str,
+        lease: Duration,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + 'a;
+
+    /// Settle a redrive `worker` claimed: [`Redriven`](DeadLetterStatus::Redriven)
+    /// when handled, [`Dead`](DeadLetterStatus::Dead) with the new failure
+    /// and one more attempt when not. Returns `false`, changing nothing, when
+    /// the claim is no longer `worker`'s (it expired and another replica took
+    /// it).
+    fn settle_redrive<'a>(
+        &'a self,
+        id: &'a str,
+        worker: &'a str,
+        outcome: &'a RedriveOutcome,
+    ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a;
+}
+
+/// Why `record` cannot be asked for a redrive, or `None` if it can. A
+/// request for a row already requested or running is not a refusal.
+pub(crate) fn redrive_refusal(record: &DeadLetterRecord) -> Option<RepositoryError> {
+    let refuse = |expected: &'static str, actual: String| {
+        Some(RepositoryError::InvalidState {
+            id: record.id.clone(),
+            expected,
+            actual,
+        })
+    };
+    if let Some(projector) = &record.dead_letter.subscriber {
+        return refuse(
+            "a dead letter of a handler consumer",
+            format!(
+                "a dead letter of projector `{projector}`, an ordered route that is never \
+                 redriven: repair the stopped projection instead"
+            ),
+        );
+    }
+    match record.status {
+        DeadLetterStatus::Discarded => {
+            refuse("a dead letter that was not discarded", "discarded".into())
+        }
+        DeadLetterStatus::Redriven => refuse(
+            "a dead letter not yet handled",
+            "redriven: a redrive already handled it".into(),
+        ),
+        DeadLetterStatus::Dead
+        | DeadLetterStatus::RedriveRequested
+        | DeadLetterStatus::Redriving => None,
+    }
+}
+
+/// Why `record` cannot be discarded, or `None` if it can.
+pub(crate) fn discard_refusal(record: &DeadLetterRecord) -> Option<RepositoryError> {
+    matches!(
+        record.status,
+        DeadLetterStatus::Redriving | DeadLetterStatus::Redriven
+    )
+    .then(|| RepositoryError::InvalidState {
+        id: record.id.clone(),
+        expected: "a dead letter not being or already redriven",
+        actual: record.status.as_str().into(),
+    })
 }
 
 /// A repository that keeps a `dead_letters` table: the leaf in-memory, SQLite
 /// and Postgres repositories. Routes built from service stores
 /// ([`Routes::for_aggregate`](crate::microsvc::Routes::for_aggregate),
 /// [`Routes::for_stores`](crate::microsvc::Routes::for_stores)) carry it to
-/// the service, which records its dead letters there.
+/// the service, which records and redrives its dead letters there.
 pub trait HasDeadLetterStore {
     /// The store.
     type DeadLetterStore: DeadLetterStore + Clone + 'static;

@@ -301,17 +301,49 @@ bus.listen(
   dead letter of its own consumers (its group, or `{group}-{projector}`) to
   the `dead_letters` table of its event store (migration 19), keyed by
   `DeadLetter::id` (consumer, message id, failure time): a dead letter
-  delivered twice is one row, a message that dies twice is two. Routes
-  built with `Routes::for_aggregate` or `Routes::for_stores` carry the store;
-  a hand-wired bundle opts in with `.with_dead_letter_store(repo.dead_letter_store())`.
-  A new row logs one `error` line ("a dead letter was recorded") with
-  `dead_letter_id`, `consumer`, `subscriber`, `message_name`, `message_id`,
-  `attempts` and `error_kind`, and counts
+  delivered twice is one row, a message that dies twice on the bus is two.
+  Routes built with `Routes::for_aggregate` or `Routes::for_stores` carry the
+  store; a hand-wired bundle opts in with
+  `.with_dead_letter_store(repo.dead_letter_store())`. A new row logs one
+  `error` line ("a dead letter was recorded") with `dead_letter_id`,
+  `consumer`, `subscriber`, `message_name`, `message_id`, `attempts` and
+  `error_kind`, and counts
   `distributed_dead_letters_recorded_total{service, message, failure_class}`
   (`message` is a name the service consumes, else `unknown`). The failure's
-  text is stored in the row's `reason` and never logged or counted: it can
-  carry payload or tenant data. `DeadLetterStore` lists rows and marks them
-  discarded.
+  text is in the row's `reason` and in the runner's log line; it is never a
+  metric label. A service whose bus was configured with a consumer group
+  other than the service's name does not recognise its dead letters.
+- **Redrive is the consumer trying the message again**, not a republish: the
+  bus would drop the repeated id, and every other subscriber would be handed
+  the message again. `DeadLetterStore::request_redrive` only changes the row;
+  the running service that owns the consumer claims it, dispatches the stored
+  message, unchanged and with its original id, to its handler consumer
+  in-process (all of that consumer's handlers for the message, as a
+  redelivery would), and settles it:
+
+  | from | to | by |
+  |---|---|---|
+  | `dead` | `redrive_requested` | an operator (`request_redrive`); again is a no-op |
+  | `redrive_requested` | `redriving` | the consumer's service, a claim with a 5 min lease |
+  | `redriving` (lease expired) | `redriving` | another replica takes the claim over |
+  | `redriving` | `redriven` | the handler succeeded (terminal) |
+  | `redriving` | `dead` | it failed again: new `reason`, `error_kind`, failure time, `attempts + 1` |
+  | `dead`, `redrive_requested` | `discarded` | an operator (terminal; the row stays) |
+
+  Each transition is one conditional update, so a repeated request or two
+  replicas claiming give one dispatch at a time; a late outcome from a
+  replica whose claim expired is not recorded. The redrive runs inside
+  `Service::run`: a drain (`until_idle`) redrives what is requested before it
+  consumes, a long run (`until_shutdown`) looks every second, and it stops
+  with the run. A request for a service that is not running, or whose
+  consumer is gone from the build, stays `redrive_requested`. A projector's
+  dead letter is refused: its consumer is an ordered route, which
+  `Service::repair_projection` restarts. A typed command is dead-lettered
+  only for a server error or a refusal before the ledger; the ledger records
+  neither (it records, and replays, answers below 500, which are
+  acknowledged instead), so a redrive runs the command again. Knative
+  services have no `Service::run` and no redrive loop (see the Knative
+  section).
 - **Every failed delivery is logged**, once per attempt, by the runner, so
   the line is the same on every bus. A delivery that will be retried logs at
   `warn` ("a delivery failed; it will be redelivered after the backoff"); one

@@ -1,10 +1,22 @@
 -- Dead letters a service's consumers gave up on, recorded by the framework's
 -- `distributed.dead_letter` handler. One row per death: a dead letter
 -- delivered twice is one row (its id is the key), a message that dies twice
--- is two (the id carries the time it failed). An operator lists, redrives or
--- discards rows; a row is kept after either, as the record of what was done.
+-- on the bus is two (the id carries the time it failed).
+--
+-- A row moves through:
+--   dead -> redrive_requested      an operator asks for a redrive
+--   redrive_requested -> redriving the consumer's service claims it
+--                                  (claimed_by, claim_expires_at); an expired
+--                                  claim may be taken by another replica
+--   redriving -> redriven          the consumer handled the message
+--   redriving -> dead              it failed again: reason, error_kind and
+--                                  failed_at are the new failure's, attempts
+--                                  one more
+--   dead | redrive_requested -> discarded   an operator gives it up (terminal)
+-- A row is never deleted: it is the record of what was done.
+--
 -- `reason` is the failure's own text and may carry payload or tenant data:
--- it is shown to an operator, never logged or used as a metric label.
+-- it is shown to an operator and logged, never used in a metric or alert.
 CREATE TABLE IF NOT EXISTS dead_letters (
   dead_letter_id TEXT NOT NULL PRIMARY KEY,
   consumer TEXT NOT NULL,
@@ -21,16 +33,25 @@ CREATE TABLE IF NOT EXISTS dead_letters (
   failed_at bigint NOT NULL,
   recorded_at bigint NOT NULL,
   status TEXT NOT NULL,
+  redrive_requested_at bigint,
+  claimed_by TEXT,
+  claim_expires_at bigint,
   redrives bigint NOT NULL DEFAULT 0,
   redriven_at bigint,
   discarded_at bigint,
   CHECK (dead_letter_id <> ''),
   CHECK (message_kind IN ('command', 'event')),
   CHECK (error_kind IN ('retryable', 'permanent')),
-  CHECK (status IN ('dead', 'redriven', 'discarded')),
+  CHECK (status IN ('dead', 'redrive_requested', 'redriving', 'redriven', 'discarded')),
+  CHECK ((status = 'redriving') = (claimed_by IS NOT NULL AND claim_expires_at IS NOT NULL)),
+  CHECK (status NOT IN ('redrive_requested', 'redriving') OR redrive_requested_at IS NOT NULL),
+  CHECK (subscriber IS NULL OR status NOT IN ('redrive_requested', 'redriving', 'redriven')),
   CHECK (attempts >= 0),
   CHECK (redrives >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS dead_letters_status_idx
   ON dead_letters (status, failed_at, dead_letter_id);
+
+CREATE INDEX IF NOT EXISTS dead_letters_redrive_idx
+  ON dead_letters (consumer, status, redrive_requested_at, dead_letter_id);

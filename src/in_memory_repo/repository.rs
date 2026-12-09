@@ -44,7 +44,11 @@ pub struct InMemoryRepository {
     pub(crate) event_store: Arc<RwLock<HashMap<String, Vec<EventRecord>>>>,
     pub(crate) outbox_store: Arc<RwLock<HashMap<String, OutboxMessage>>>,
     /// Recorded dead letters, by [`DeadLetter::id`](crate::bus::DeadLetter::id).
-    dead_letters: Arc<RwLock<HashMap<String, crate::dead_letters::DeadLetterRecord>>>,
+    dead_letters: Arc<
+        RwLock<
+            HashMap<String, crate::outbox_worker::store::in_memory::dead_letters::StoredDeadLetter>,
+        >,
+    >,
     pub(super) model_store: InMemoryReadModelStore,
     snapshot_store: InMemorySnapshotStore,
     /// Consumer inbox: the set of recorded `(consumer, message_id)` receipts.
@@ -75,7 +79,11 @@ pub struct InMemoryRepository {
 #[derive(Clone)]
 pub struct InMemoryOutboxStore {
     pub(crate) storage: Arc<RwLock<HashMap<String, OutboxMessage>>>,
-    pub(crate) dead_letters: Arc<RwLock<HashMap<String, crate::dead_letters::DeadLetterRecord>>>,
+    pub(crate) dead_letters: Arc<
+        RwLock<
+            HashMap<String, crate::outbox_worker::store::in_memory::dead_letters::StoredDeadLetter>,
+        >,
+    >,
 }
 
 impl Default for InMemoryRepository {

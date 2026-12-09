@@ -4,7 +4,7 @@
 )]
 
 mod api;
-mod in_memory;
+pub(crate) mod in_memory;
 
 #[cfg(test)]
 mod tests;

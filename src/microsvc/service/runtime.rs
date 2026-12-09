@@ -102,6 +102,9 @@ pub struct Service {
     /// Started by `with_bus`; stops when the service is dropped.
     #[cfg(feature = "runtime-tokio")]
     ledger_compaction: Option<crate::microsvc::workers::LedgerCompactionWorker>,
+    /// Where the service records and redrives its dead letters, once a run
+    /// has added the handling ([`Service::handle_dead_letters`]).
+    dead_letters: Option<crate::microsvc::dead_letters::DeadLetterRecords>,
 }
 
 impl Service {
@@ -126,6 +129,7 @@ impl Service {
             graphql: None,
             #[cfg(feature = "runtime-tokio")]
             ledger_compaction: None,
+            dead_letters: None,
         }
     }
 
@@ -1521,11 +1525,15 @@ impl Service {
             .then(|| crate::microsvc::workers::LedgerCompactionWorker::spawn(ledgers));
     }
 
-    /// Add the framework's dead-letter handler over the first route bundle's
-    /// dead-letter store, if any bundle has one. A service keeps its dead
-    /// letters in one store; a service whose bundles share one event store
-    /// (the usual case) records them there.
-    pub(crate) fn record_dead_letters(&mut self) {
+    /// Handle this service's dead letters in the first route bundle's
+    /// dead-letter store, if any bundle has one: add the framework's
+    /// recording handler, and keep the store for [`Service::redriver`]. A
+    /// service keeps its dead letters in one store; a service whose bundles
+    /// share one event store (the usual case) keeps them there.
+    pub(crate) fn handle_dead_letters(&mut self) {
+        if self.dead_letters.is_some() {
+            return;
+        }
         let Some(records) = self
             .routes
             .iter()
@@ -1545,11 +1553,20 @@ impl Service {
             )
             .collect();
         let recorder = crate::microsvc::dead_letters::DeadLetterRecorder::new(
-            records,
+            records.clone(),
             self.name.clone(),
             consumed,
         );
         self.add_routes(recorder.routes());
+        self.dead_letters = Some(records);
+    }
+
+    /// The redrive of this service's handler consumer, once
+    /// [`handle_dead_letters`](Self::handle_dead_letters) found a store.
+    pub(crate) fn redriver(&self) -> Option<crate::microsvc::dead_letters::Redriver> {
+        self.dead_letters
+            .clone()
+            .map(|store| crate::microsvc::dead_letters::Redriver::new(store, self.name()))
     }
 
     pub(crate) async fn bootstrap_projectors(&self) -> Result<(), HandlerError> {

@@ -1,9 +1,14 @@
 //! The `dead_letters` table, on every store that keeps one: recording is
-//! idempotent per death, the message is kept unchanged, and discarding is
-//! terminal and repeatable.
+//! idempotent per death, the message is kept unchanged, and every redrive
+//! and discard transition is a conditional one, so repeating it or racing
+//! it changes nothing twice.
 
 use distributed::bus::{DeadLetter, Message, MessageKind, TransportErrorKind};
-use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
+use std::time::Duration;
+
+use distributed::dead_letters::{
+    DeadLetterStatus, DeadLetterStore, RedriveOutcome, RedriveRequest,
+};
 use distributed::outbox::OutboxMessage;
 use distributed::RepositoryError;
 
@@ -85,7 +90,7 @@ async fn exercise<S: DeadLetterStore>(store: S) {
         [first.id()]
     );
 
-    // A projector's dead letter keeps its subscriber.
+    // A projector's dead letter keeps its subscriber and is never redriven.
     let mut projector = dead_letter(published("evt-2"), 3_000);
     projector.subscriber = Some("order_summary".into());
     projector.consumer = "orders-order_summary".into();
@@ -95,21 +100,196 @@ async fn exercise<S: DeadLetterStore>(store: S) {
         record.dead_letter.subscriber.as_deref(),
         Some("order_summary")
     );
-    assert_eq!(record.dead_letter.consumer, "orders-order_summary");
+    let refused = store.request_redrive(&projector.id()).await.unwrap_err();
+    assert!(
+        matches!(&refused, RepositoryError::InvalidState { actual, .. } if actual.contains("repair")),
+        "{refused}"
+    );
+    assert!(
+        matches!(
+            store.request_redrive(&second.id()).await,
+            Err(RepositoryError::InvalidState { .. })
+        ),
+        "a discarded dead letter is not redriven"
+    );
+    assert!(matches!(
+        store.request_redrive("missing").await,
+        Err(RepositoryError::NotFound { .. })
+    ));
+}
+
+/// dead -> redrive_requested -> redriving -> dead (failed again) ->
+/// redrive_requested -> redriving (claim expired, taken over) -> redriven.
+async fn redrive<S: DeadLetterStore>(store: S) {
+    let first = dead_letter(published("evt-1"), 1_000);
+    store.record_dead_letter(&first).await.unwrap();
+    let other = DeadLetter {
+        consumer: "billing".into(),
+        ..dead_letter(published("evt-9"), 1_500)
+    };
+    store.record_dead_letter(&other).await.unwrap();
+    let id = first.id();
+    let lease = Duration::from_secs(60);
+
+    assert!(
+        store
+            .claim_redrives("orders", "w1", lease, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing requested"
+    );
+    assert_eq!(
+        store.request_redrive(&id).await.unwrap(),
+        RedriveRequest::Requested
+    );
+    assert_eq!(
+        store.request_redrive(&id).await.unwrap(),
+        RedriveRequest::AlreadyRequested
+    );
+    store.request_redrive(&other.id()).await.unwrap();
+    let requested = store.dead_letter(&id).await.unwrap().unwrap();
+    assert_eq!(requested.status, DeadLetterStatus::RedriveRequested);
+    assert!(requested.redrive_requested_at.is_some());
+
+    // One claim at a time, of the consumer's own rows only.
+    let claimed = store
+        .claim_redrives("orders", "w1", lease, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        claimed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        [id.as_str()]
+    );
+    assert_eq!(claimed[0].status, DeadLetterStatus::Redriving);
+    assert_eq!(claimed[0].dead_letter.message.id(), Some("evt-1"));
+    assert!(store
+        .claim_redrives("orders", "w2", lease, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store.request_redrive(&id).await.unwrap(),
+        RedriveRequest::AlreadyRequested
+    );
+    assert!(
+        matches!(
+            store.discard_dead_letter(&id).await,
+            Err(RepositoryError::InvalidState { .. })
+        ),
+        "not discarded while a replica redrives it"
+    );
+
+    // Failed again: dead, with the new failure and one more attempt.
+    let failed = RedriveOutcome::Failed {
+        reason: "still broken".into(),
+        error_kind: TransportErrorKind::Retryable,
+    };
+    assert!(
+        !store.settle_redrive(&id, "w2", &failed).await.unwrap(),
+        "not w2's claim"
+    );
+    assert!(store.settle_redrive(&id, "w1", &failed).await.unwrap());
+    assert!(
+        !store.settle_redrive(&id, "w1", &failed).await.unwrap(),
+        "settled once"
+    );
+    let dead = store.dead_letter(&id).await.unwrap().unwrap();
+    assert_eq!(dead.status, DeadLetterStatus::Dead);
+    assert_eq!(dead.dead_letter.reason, "still broken");
+    assert_eq!(dead.dead_letter.error_kind, TransportErrorKind::Retryable);
+    assert_eq!(dead.dead_letter.attempts, 4);
+    assert!(dead.dead_letter.failed_at_ms > 1_000);
+    assert_eq!(dead.redrives, 1);
+    assert_eq!(
+        store.dead_letters(None, 10).await.unwrap().len(),
+        2,
+        "still one row each"
+    );
+
+    // A claim that expires is taken by another replica; the first one's
+    // outcome is then not recorded.
+    store.request_redrive(&id).await.unwrap();
+    assert_eq!(
+        store
+            .claim_redrives("orders", "w1", Duration::ZERO, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(
+        store
+            .claim_redrives("orders", "w2", lease, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!store
+        .settle_redrive(&id, "w1", &RedriveOutcome::Handled)
+        .await
+        .unwrap());
+    assert!(store
+        .settle_redrive(&id, "w2", &RedriveOutcome::Handled)
+        .await
+        .unwrap());
+    let handled = store.dead_letter(&id).await.unwrap().unwrap();
+    assert_eq!(handled.status, DeadLetterStatus::Redriven);
+    assert_eq!(handled.redrives, 2);
+    assert!(handled.redriven_at.is_some());
+    assert_eq!(
+        handled.dead_letter.attempts, 4,
+        "a handled redrive adds no failure"
+    );
+
+    // Handled is terminal.
+    assert!(matches!(
+        store.request_redrive(&id).await,
+        Err(RepositoryError::InvalidState { .. })
+    ));
+    assert!(matches!(
+        store.discard_dead_letter(&id).await,
+        Err(RepositoryError::InvalidState { .. })
+    ));
+
+    // A requested redrive nobody claims can still be discarded.
+    store.discard_dead_letter(&other.id()).await.unwrap();
+    assert_eq!(
+        store
+            .dead_letter(&other.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        DeadLetterStatus::Discarded
+    );
+    assert!(store
+        .claim_redrives("billing", "w1", lease, 10)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
 async fn in_memory() {
     exercise(distributed::InMemoryRepository::new().outbox_store()).await;
+    redrive(distributed::InMemoryRepository::new().outbox_store()).await;
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite() {
-    let repository = distributed::SqliteRepository::connect_and_migrate("sqlite::memory:")
-        .await
-        .unwrap();
-    exercise(repository.outbox_store()).await;
+    for scenario in [0, 1] {
+        let repository = distributed::SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        match scenario {
+            0 => exercise(repository.outbox_store()).await,
+            _ => redrive(repository.outbox_store()).await,
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -123,4 +303,11 @@ async fn postgres() {
     };
     let repository = schema.repository().await;
     exercise(repository.outbox_store()).await;
+    let Some(schema) =
+        common::postgres::PostgresTestSchema::create_from_env("dead_letters", "dead letter store")
+            .await
+    else {
+        return;
+    };
+    redrive(schema.repository().await.outbox_store()).await;
 }

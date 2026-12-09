@@ -1,7 +1,9 @@
 //! [`DeadLetterStore`] over the `dead_letters` table, beside the outbox.
 
 use super::*;
-use crate::dead_letters::{DeadLetter, DeadLetterRecord, DeadLetterStatus, DeadLetterStore};
+use crate::dead_letters::{
+    DeadLetter, DeadLetterRecord, DeadLetterStatus, DeadLetterStore, RedriveOutcome, RedriveRequest,
+};
 use crate::repository::sql::dead_letters as sql;
 
 impl<DB> DeadLetterStore for SqlxOutboxStore<DB>
@@ -54,6 +56,61 @@ where
         async move {
             let mut connection = self.acquire().await?;
             sql::get(&mut ConnectionExecutor::<DB>(&mut connection), id).await
+        }
+    }
+
+    fn request_redrive<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Future<Output = Result<RedriveRequest, RepositoryError>> + Send + 'a {
+        async move {
+            let mut connection = self.acquire().await?;
+            sql::request_redrive(
+                &mut ConnectionExecutor::<DB>(&mut connection),
+                id,
+                crate::time::now(),
+            )
+            .await
+        }
+    }
+
+    fn claim_redrives<'a>(
+        &'a self,
+        consumer: &'a str,
+        worker: &'a str,
+        lease: std::time::Duration,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + 'a {
+        async move {
+            let mut connection = self.acquire().await?;
+            sql::claim(
+                &mut ConnectionExecutor::<DB>(&mut connection),
+                consumer,
+                worker,
+                lease,
+                limit,
+                crate::time::now(),
+            )
+            .await
+        }
+    }
+
+    fn settle_redrive<'a>(
+        &'a self,
+        id: &'a str,
+        worker: &'a str,
+        outcome: &'a RedriveOutcome,
+    ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a {
+        async move {
+            let mut connection = self.acquire().await?;
+            sql::settle(
+                &mut ConnectionExecutor::<DB>(&mut connection),
+                id,
+                worker,
+                outcome,
+                crate::time::now(),
+            )
+            .await
         }
     }
 

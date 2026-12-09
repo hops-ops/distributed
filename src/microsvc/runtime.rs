@@ -99,7 +99,7 @@ impl Service {
                 "Service::run requires a bus; call `with_bus` first",
             ));
         };
-        self.record_dead_letters();
+        self.handle_dead_letters();
         self.bootstrap_projectors()
             .await
             .map_err(TransportError::from)?;
@@ -144,6 +144,25 @@ async fn run_consumers<'b, B>(
 where
     B: Bus + BusConsumer,
 {
+    // Requested redrives of the handler consumer's dead letters run in the
+    // run, so they stop with it. A drain redrives what is requested first,
+    // so whatever a redriven handler publishes is drained with the rest.
+    #[cfg_attr(not(feature = "runtime-tokio"), allow(unused_mut))]
+    let mut redrive = service.redriver();
+    #[cfg(feature = "runtime-tokio")]
+    let redrive_loop = match (redrive.take(), &options.until) {
+        (Some(redriver), RunUntil::Shutdown(shutdown)) => {
+            Some(redriver.run(Arc::clone(&service), shutdown.clone()))
+        }
+        (other, _) => {
+            redrive = other;
+            None
+        }
+    };
+    // Without a timer a run cannot look again later: it redrives once.
+    if let Some(redriver) = redrive {
+        redriver.redrive_requested(&service).await;
+    }
     // A drain ends when all the consumers are idle together: what one
     // handles may publish to another that already found nothing to do.
     let drain = matches!(options.until, RunUntil::Idle).then(IdleGroup::new);
@@ -157,6 +176,10 @@ where
     let plan = MessageRouter::subscription_plan(service.as_ref());
     // Each consumer, and whether it is a projector's.
     let mut consumers: Vec<(bool, ConsumerFuture<'b>)> = Vec::new();
+    #[cfg(feature = "runtime-tokio")]
+    if let Some(redrive) = redrive_loop {
+        consumers.push((false, Box::pin(redrive)));
+    }
     if !plan.commands.is_empty() {
         consumers.push((false, Box::pin(bus.listen(Arc::clone(&service), options()))));
     }

@@ -516,3 +516,70 @@ mod sqlite {
 
     scenarios!("sqlite", SqliteRepository, fresh());
 }
+
+/// What the command ledger says about a dead-lettered command, and so
+/// whether a redrive can do anything.
+///
+/// The ledger records an answer below 500 (a rejection) and every
+/// redelivery replays it, so such a command is acknowledged, never
+/// dead-lettered. A server error abandons the attempt and records nothing,
+/// so the command's dead letter has no ledger answer: a redrive runs the
+/// handler again, and commits once the cause is gone.
+#[tokio::test]
+async fn a_redrive_runs_a_dead_lettered_command_again_because_the_ledger_has_no_answer() {
+    use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore, HasDeadLetterStore};
+    use distributed::InMemoryRepository;
+
+    let bus = InMemoryBus::new();
+    let repo = InMemoryRepository::new();
+    let build = || {
+        Service::new()
+            .named("counters")
+            .routes(
+                Routes::new()
+                    .with_repo(AggregateRepository::<_, Counter>::new(repo.clone()))
+                    .with_dead_letter_store(repo.dead_letter_store())
+                    .mount(Bump(BUMP, &[TRANSPORT_ROLE])),
+            )
+            .with_bus(bus.clone())
+    };
+    let run = || async {
+        build()
+            .run(RunOptions::until_idle().with_max_attempts(1))
+            .await
+            .unwrap()
+    };
+    for (message_id, counter, mode) in [
+        ("m-ledger-flaky", "ledger-flaky", "flaky"),
+        ("m-ledger-reject", "ledger-reject", "reject"),
+    ] {
+        bus.send_message(command(BUMP, message_id, counter, mode))
+            .await
+            .unwrap();
+    }
+    run().await;
+
+    let store = repo.dead_letter_store();
+    let dead = store.dead_letters(None, 10).await.unwrap();
+    assert_eq!(
+        dead.iter()
+            .map(|record| record.dead_letter.message.id())
+            .collect::<Vec<_>>(),
+        [Some("m-ledger-flaky")],
+        "the rejection is the ledger's answer, not a dead letter"
+    );
+    assert_eq!(runs("ledger-reject"), 1);
+    assert_eq!(runs("ledger-flaky"), 1);
+    assert_eq!(bumps(&repo, "ledger-flaky").await, 0);
+
+    store.request_redrive(&dead[0].id).await.unwrap();
+    run().await;
+    let record = store.dead_letter(&dead[0].id).await.unwrap().unwrap();
+    assert_eq!(record.status, DeadLetterStatus::Redriven, "{record:?}");
+    assert_eq!(
+        runs("ledger-flaky"),
+        2,
+        "the handler ran again: no ledger answer replayed"
+    );
+    assert_eq!(bumps(&repo, "ledger-flaky").await, 1);
+}
