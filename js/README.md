@@ -889,8 +889,10 @@ ticket (following `Redirect`s) and swaps authority while the previous world
 keeps rendering; if the target refuses or stays silent the same Hello goes
 back to the source zone, then a fresh ticket. Meanwhile the controlled
 entity is held at its last predicted state; with `prediction.handoffFrame`
-(its predicted fields re-expressed in the target zone's frame, e.g. a cell
-offset for zone-local positions) it is predicted on instead, the inputs of
+(its last drawn fields re-expressed in the target zone's frame, e.g. a cell
+offset for zone-local positions) it is predicted on from where it was drawn
+instead (not from the undrawn prediction, which runs steps ahead after a
+stalled frame), the inputs of
 the transfer go to the target once it welcomes the player (first those the
 source never applied: after the Handoff's `ack_seq`), and the switch to the
 target's state is eased, so a border crossing shows no hold or jump.
