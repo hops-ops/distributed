@@ -5,11 +5,11 @@
 
 use std::time::{Duration, SystemTime};
 
-use distributed::cell_host::{
-    AggregateCell, CellCommandIdentity, CellDispatchError, CellStreamStore,
-};
+use distributed::clock::ManualClock;
+use distributed::microsvc::cell_host::{AggregateCell, CellCommandIdentity, CellStreamStore};
+use distributed::microsvc::CausalDispatchError;
 use distributed::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
-use distributed::{ManualClock, StreamIdentity};
+use distributed::StreamIdentity;
 use distributed_game::cell::command_id_for;
 use distributed_game::world::content_rollout::{
     mount_content_rollout, zone_step, ContentRollout, ZoneStep, CONTENT_ADMIN_ROLE, PHASE_APPLIED,
@@ -40,7 +40,7 @@ async fn start(
     id: &str,
     version: &str,
     admin: bool,
-) -> Result<Value, CellDispatchError> {
+) -> Result<Value, CausalDispatchError> {
     let identity = CellCommandIdentity::new("test", "admin:dev", command_id_for("t", id)).unwrap();
     let input = json!({
         "world": "world", "version": version, "notes": format!("{version} notes"),

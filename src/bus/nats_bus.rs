@@ -20,7 +20,7 @@
 //! the same subscription inventory. Adding a filter does not replay messages
 //! previously skipped by that consumer; historical catch-up is explicit.
 //!
-//! Requires the `nats` feature. Integration-tested in `tests/nats_transport`.
+//! Requires the `nats` feature. Integration-tested in `tests/transports/nats_transport`.
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -39,6 +39,11 @@ use super::{
 use super::{Message, MessageKind};
 
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The outbox's payload-codec metadata key
+/// (`SOURCED_METADATA_PREFIX` + `payload-codec`), which marks an archived
+/// domain-event occurrence.
+const PAYLOAD_CODEC_HEADER: &str = "x-distributed-payload-codec";
 
 /// NATS JetStream [`Bus`] + [`BusConsumer`]. Cheap to clone.
 #[derive(Clone)]
@@ -222,7 +227,7 @@ impl NatsBus {
     /// stop producers and drain outboxes before using this for maintenance.
     pub async fn retained_domain_events(
         &self,
-    ) -> Result<Vec<crate::DomainEventOccurrence>, TransportError> {
+    ) -> Result<Vec<crate::domain_event::DomainEventOccurrence>, TransportError> {
         let namespace = self.validated_namespace()?;
         let mut stream = self
             .jetstream
@@ -270,16 +275,17 @@ impl NatsBus {
             };
             if message
                 .headers
-                .get("x-sourced-payload-codec")
+                .get(PAYLOAD_CODEC_HEADER)
                 .map(|v| v.as_str())
                 != Some("distributed.domain-event-occurrence+json")
             {
                 continue;
             }
-            let event = crate::DomainEventOccurrence::from_canonical_bytes(&message.payload)
-                .map_err(|e| {
-                    TransportError::permanent(format!("invalid archived occurrence: {e}"))
-                })?;
+            let event =
+                crate::domain_event::DomainEventOccurrence::from_canonical_bytes(&message.payload)
+                    .map_err(|e| {
+                        TransportError::permanent(format!("invalid archived occurrence: {e}"))
+                    })?;
             if event.descriptor().name != name
                 || !super::nats::archived_identity_matches(
                     &event,
@@ -500,7 +506,7 @@ mod archive_tests {
         );
         // NATS does not promise historical catch-up for an added filter. Keep
         // any observed retained delivery visible in the test output.
-        eprintln!("filter update delivered: {delivered:?}");
+        tracing::info!(?delivered, "filter update delivered");
         drop(
             bus.source(
                 "filter-proof",
@@ -531,7 +537,7 @@ mod archive_tests {
             .unwrap();
     }
 
-    #[derive(serde::Serialize, serde::Deserialize, crate::DomainState)]
+    #[derive(serde::Serialize, serde::Deserialize, crate::domain_event::DomainState)]
     #[domain_state(version = 1)]
     struct ArchiveState {
         title: String,
@@ -549,9 +555,12 @@ mod archive_tests {
         let bus = NatsBus::connect(&url).namespace(&namespace).await.unwrap();
         let mut stream = bus.ensure_stream().await.unwrap();
         for sequence in 1..=3 {
-            let event = crate::DomainEventOccurrence::capture(
-                crate::DomainEventDescriptor::state::<ArchiveState>("archive.changed", 1),
-                crate::DomainEventEnvelope {
+            let event = crate::domain_event::DomainEventOccurrence::capture(
+                crate::domain_event::DomainEventDescriptor::state::<ArchiveState>(
+                    "archive.changed",
+                    1,
+                ),
+                crate::domain_event::DomainEventEnvelope {
                     aggregate_type: "archive-item".into(),
                     aggregate_id: "a".into(),
                     aggregate_sequence: sequence,
@@ -566,9 +575,11 @@ mod archive_tests {
             .unwrap();
             let mut headers = async_nats::HeaderMap::new();
             headers.insert(
-                "x-sourced-payload-codec",
+                PAYLOAD_CODEC_HEADER,
                 "distributed.domain-event-occurrence+json",
             );
+            headers.insert(crate::bus::WireEnvelope::ID, event.id());
+            headers.insert(crate::bus::WireEnvelope::KIND, "event");
             headers.insert("Nats-Msg-Id", event.id());
             bus.jetstream
                 .publish_with_headers(

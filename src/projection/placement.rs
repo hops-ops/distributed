@@ -1,20 +1,19 @@
 //! Projection deployment identity, placement, and active executor routing.
 //!
 //! A binding describes durable ownership and compatibility. Executor routes
-//! and epochs are deliberately separate: a route may move without changing
-//! ownership semantics, while an epoch fences one physical incarnation.
+//! are deliberately separate: a route may move without changing ownership
+//! semantics.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub use crate::projection_protocol::ProjectionEpoch;
+use crate::domain_event::DomainEventBodyKind;
 use crate::projection_protocol::{
     canonical_projection_topology_bytes, digest_projection_binding, ProjectorTopologyId,
 };
 use crate::table::TableSchema;
-use crate::DomainEventBodyKind;
 
 use super::lower::{DirectCandidate, ProjectionDescriptor};
 use super::{
@@ -530,8 +529,8 @@ impl ProjectionRelationshipBinding {
 /// canonical projection catalog.
 ///
 /// This is a logical scope-codec/storage compatibility pin. It is not an
-/// executor route or physical incarnation and therefore contains no endpoint
-/// or epoch.
+/// executor route or physical incarnation and therefore contains no
+/// endpoint.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ProjectionPhysicalTopology {
     version: u32,

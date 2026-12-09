@@ -2,16 +2,20 @@
 use std::sync::Arc;
 
 use crate::domain_event::DomainEventContract;
+use crate::domain_event::{DomainEventDescriptor, DomainEventEnvelope, DomainEventOccurrence};
 use crate::projection::executor::prepare_portable_projection;
 use crate::projection::lower::{EventualOnly, ProjectionDescriptor};
 use crate::projection_protocol::*;
-use crate::{
-    DomainEventDescriptor, DomainEventEnvelope, DomainEventOccurrence, RelationalReadModel, RowKey,
-    RowValue,
-};
+use crate::read_model::RelationalReadModel;
+use crate::table::{RowKey, RowValue};
 
 #[derive(
-    Clone, Debug, serde::Serialize, serde::Deserialize, crate::DomainState, crate::ReadModel,
+    Clone,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+    crate::domain_event::DomainState,
+    crate::read_model::ReadModel,
 )]
 #[domain_state(version = 1)]
 #[readmodel(table = "source_snapshot_rows", primary_key = ["id"])]
@@ -26,7 +30,7 @@ struct ExternalRow {
     id: String,
     title: String,
 }
-impl crate::DomainEvent for ExternalRow {
+impl crate::domain_event::DomainEvent for ExternalRow {
     const DESCRIPTOR: DomainEventDescriptor = DomainEventDescriptor {
         name: std::borrow::Cow::Borrowed("external.ledger.changed"),
         version: 1,
@@ -43,12 +47,12 @@ impl DomainEventContract for ExternalRow {
     const EVENT_NAME: &'static str = "external.ledger.changed";
     const EVENT_VERSION: u64 = 1;
     fn descriptor() -> DomainEventDescriptor {
-        <Self as crate::DomainEvent>::DESCRIPTOR.clone()
+        <Self as crate::domain_event::DomainEvent>::DESCRIPTOR.clone()
     }
 }
 crate::projection! {
     const EXTERNAL_SNAPSHOTS: ProjectionDescriptor<EventualOnly> = {
-        name: "external-rebuild-test", version: 1, epoch: "external-rebuild-v1", model: SnapshotRow,
+        name: "external-rebuild-test", version: 1, model: SnapshotRow,
         source: external_snapshot,
         on { events: [ExternalRow], mutation: SaveSnapshot, input: { row: body }, },
     };
@@ -88,18 +92,17 @@ impl DomainEventContract for Removed {
     }
 }
 #[allow(non_snake_case)]
-fn SaveSnapshot() -> crate::Mutation<()> {
+fn SaveSnapshot() -> crate::mutation::Mutation<()> {
     crate::mutation_file!("tests/fixtures/source_snapshot_save.graphql")
 }
 #[allow(non_snake_case)]
-fn DeleteSnapshot() -> crate::Mutation<()> {
+fn DeleteSnapshot() -> crate::mutation::Mutation<()> {
     crate::mutation_file!("tests/fixtures/source_snapshot_delete.graphql")
 }
 crate::projection! {
     const SNAPSHOTS: ProjectionDescriptor<EventualOnly> = {
         name: "source-snapshot-test",
         version: 1,
-        epoch: "snapshot-v1",
         model: SnapshotRow,
         source: aggregate_snapshot,
         on { events: [Changed], mutation: SaveSnapshot, input: { row: body }, },
@@ -191,13 +194,7 @@ impl Harness {
             false,
         )
         .unwrap();
-        let mut workspace = ProjectionWorkspace::new(
-            self.codec.clone(),
-            None,
-            input,
-            ProjectionEpoch::new("snapshot-v1").unwrap(),
-        )
-        .unwrap();
+        let mut workspace = ProjectionWorkspace::new(self.codec.clone(), None, input).unwrap();
         let lowered = SNAPSHOTS
             .server_executor()
             .unwrap()
@@ -452,10 +449,13 @@ async fn source_snapshots_sqlite_reordering_and_restart() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn source_snapshots_postgres_reordering_and_restart() {
-    let Some(url) = crate::test_env::require_service(
+    let Some((_schema, url)) = crate::sqlx_repo::postgres_test_schema::postgres_test_schema(
         "DISTRIBUTED_SNAPSHOT_TEST_POSTGRES_URL",
         "Postgres source snapshot test",
-    ) else {
+        "source_snapshots",
+    )
+    .await
+    else {
         return;
     };
     let store = crate::PostgresRepository::connect_and_migrate(&url)
@@ -560,17 +560,14 @@ fn source_snapshots_reject_direct_materialization() {
 }
 
 fn rebuild_projector() -> crate::graphql::SurfaceProjector {
-    let mounts = crate::LocalProjectionMountsBuilder::new("snapshot-test", "events")
-        .unwrap()
-        .eventual_model::<SnapshotRow, _>("rebuild-test", SNAPSHOTS, "snapshot-v1")
-        .unwrap()
+    crate::projection::LocalProjectionMounts::builder("snapshot-test", "events")
+        .eventual(SNAPSHOTS)
         .build()
-        .unwrap();
-    mounts.projector("rebuild-test").unwrap()
+        .unwrap()
+        .projector(SNAPSHOTS)
 }
 
 async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
-    use crate::projection::rebuild::SnapshotProjectionRebuild;
     let projector = rebuild_projector();
     let (_, binding) = projector.modeled[0].raw().unwrap();
     let physical = binding.physical_topology().unwrap();
@@ -604,7 +601,8 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
         vec![second.clone()],
         vec![first.clone(), removed.clone()],
     ] {
-        assert!(SnapshotProjectionRebuild::begin(store, &projector)
+        assert!(projector
+            .begin_snapshot_rebuild(store)
             .await
             .unwrap()
             .from_complete_history(&history)
@@ -612,16 +610,15 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
     }
     let mut conflicting = second.clone();
     conflicting.overwrite_causation_id("another-cause");
-    assert!(SnapshotProjectionRebuild::begin(store, &projector)
+    assert!(projector
+        .begin_snapshot_rebuild(store)
         .await
         .unwrap()
         .from_complete_history(&[first.clone(), second.clone(), conflicting])
         .is_err());
     assert_eq!(h.read(store, "a").await.record, original.record);
 
-    let rebuild = SnapshotProjectionRebuild::begin(store, &projector)
-        .await
-        .unwrap();
+    let rebuild = projector.begin_snapshot_rebuild(store).await.unwrap();
     // Reverse delivery and exact duplicate occurrences are deterministic.
     let plan = rebuild
         .from_complete_history(&[second.clone(), first.clone(), second.clone()])
@@ -654,7 +651,8 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
     h.apply(store, &removed, 3).await.unwrap();
 
     // Exact inventory CAS rejects modifications made after begin, including inserts.
-    let pending = SnapshotProjectionRebuild::begin(store, &projector)
+    let pending = projector
+        .begin_snapshot_rebuild(store)
         .await
         .unwrap()
         .from_complete_history(&[first.clone(), second.clone(), removed.clone()])
@@ -664,14 +662,16 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
     assert!(pending.apply(store).await.is_err());
     assert!(h.read(store, "a").await.row.is_none());
     // Missing the stored tombstone occurrence cannot resurrect it.
-    assert!(SnapshotProjectionRebuild::begin(store, &projector)
+    assert!(projector
+        .begin_snapshot_rebuild(store)
         .await
         .unwrap()
         .from_complete_history(&[first.clone(), second.clone(), other.clone()])
         .is_err());
     let recreated = event("a", 4, "recreated", false);
     let history = [first, second, removed, other, recreated.clone()];
-    SnapshotProjectionRebuild::begin(store, &projector)
+    projector
+        .begin_snapshot_rebuild(store)
         .await
         .unwrap()
         .from_complete_history(&history)
@@ -687,12 +687,10 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
     );
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 async fn rebuild_rollback(store: &impl ProjectionProtocolStore) {
-    use crate::projection::rebuild::SnapshotProjectionRebuild;
     let projector = rebuild_projector();
-    let before = SnapshotProjectionRebuild::begin(store, &projector)
-        .await
-        .unwrap();
+    let before = projector.begin_snapshot_rebuild(store).await.unwrap();
     let h = Harness {
         codec: before.context.compiled.codec(),
     };
@@ -729,7 +727,7 @@ async fn snapshot_rebuild_memory() {
 
 #[tokio::test]
 async fn snapshot_rebuild_original_private_log_coverage() {
-    use crate::projection::rebuild::{AggregateRebuildCoverage, SnapshotProjectionRebuild};
+    use crate::projection::rebuild::AggregateRebuildCoverage;
     let identity = crate::repository::StreamIdentity::new("snapshot-item", "a").unwrap();
     let first = event("a", 1, "old", false);
     let third = event("a", 3, "current", false);
@@ -776,18 +774,21 @@ async fn snapshot_rebuild_original_private_log_coverage() {
         .register_projection_models(compiled.topology(), compiled.ownership())
         .await
         .unwrap();
-    assert!(SnapshotProjectionRebuild::begin(&fresh_store, &projector)
+    assert!(projector
+        .begin_snapshot_rebuild(&fresh_store)
         .await
         .unwrap()
         .from_complete_history(&history)
         .is_err());
-    let plan = SnapshotProjectionRebuild::begin(&fresh_store, &projector)
+    let plan = projector
+        .begin_snapshot_rebuild(&fresh_store)
         .await
         .unwrap()
         .from_complete_history_with_coverage(&history, &[witness.clone()])
         .unwrap();
     assert_eq!(plan.apply(&fresh_store).await.unwrap(), 1);
-    let read = SnapshotProjectionRebuild::begin(&fresh_store, &projector)
+    let read = projector
+        .begin_snapshot_rebuild(&fresh_store)
         .await
         .unwrap();
     let harness = Harness {
@@ -812,7 +813,8 @@ async fn snapshot_rebuild_original_private_log_coverage() {
             event("a", 4, "unwitnessed", false),
         ],
     ] {
-        assert!(SnapshotProjectionRebuild::begin(&fresh_store, &projector)
+        assert!(projector
+            .begin_snapshot_rebuild(&fresh_store)
             .await
             .unwrap()
             .from_complete_history_with_coverage(&altered, &[witness.clone()])
@@ -822,7 +824,8 @@ async fn snapshot_rebuild_original_private_log_coverage() {
     let mut mixed = history.to_vec();
     mixed.push(event("other", 2, "missing prefix", false));
     mixed.push(external_row("ledger", "external", 901, "sparse"));
-    assert!(SnapshotProjectionRebuild::begin(&fresh_store, &projector)
+    assert!(projector
+        .begin_snapshot_rebuild(&fresh_store)
         .await
         .unwrap()
         .from_complete_history_with_coverage(&mixed, &[witness])
@@ -880,19 +883,12 @@ async fn snapshot_rebuild_original_private_log_coverage() {
 
 #[tokio::test]
 async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
-    use crate::projection::rebuild::SnapshotProjectionRebuild;
     let store = crate::InMemoryRepository::new();
-    let mounts = crate::LocalProjectionMountsBuilder::new("external-test", "events")
-        .unwrap()
-        .eventual_model::<SnapshotRow, _>(
-            "external-rebuild",
-            EXTERNAL_SNAPSHOTS,
-            "external-rebuild-v1",
-        )
-        .unwrap()
+    let projector = crate::projection::LocalProjectionMounts::builder("external-test", "events")
+        .eventual(EXTERNAL_SNAPSHOTS)
         .build()
-        .unwrap();
-    let projector = mounts.projector("external-rebuild").unwrap();
+        .unwrap()
+        .projector(EXTERNAL_SNAPSHOTS);
     async fn bootstrap(
         store: &crate::InMemoryRepository,
         projector: &crate::graphql::SurfaceProjector,
@@ -914,9 +910,7 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
             .unwrap();
     }
     bootstrap(&store, &projector).await;
-    let capture = SnapshotProjectionRebuild::begin(&store, &projector)
-        .await
-        .unwrap();
+    let capture = projector.begin_snapshot_rebuild(&store).await.unwrap();
     let a = external_row("ledger-a", "a", 7, "old");
     let b = external_row("ledger-a", "b", 7, "same transaction, different member");
     let newer = external_row("ledger-a", "a", 42, "new");
@@ -933,7 +927,8 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
         .unwrap();
     // Derived facts which match a snapshot arm remain invalid, not silently
     // converted into source versions.
-    assert!(SnapshotProjectionRebuild::begin(&store, &projector)
+    assert!(projector
+        .begin_snapshot_rebuild(&store)
         .await
         .unwrap()
         .from_complete_history(&[a.clone(), derived.clone()])
@@ -948,9 +943,7 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
     let plan = capture.from_complete_history(&history).unwrap();
     assert_eq!(plan.record_count(), 2);
     assert_eq!(plan.apply(&store).await.unwrap(), 2);
-    let read = SnapshotProjectionRebuild::begin(&store, &projector)
-        .await
-        .unwrap();
+    let read = projector.begin_snapshot_rebuild(&store).await.unwrap();
     assert!(
         read.from_complete_history(&[a.clone(), b.clone()]).is_err(),
         "stored newer source evidence cannot disappear"
@@ -961,7 +954,8 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
     ] {
         let mut changed = history.to_vec();
         changed.push(conflict);
-        assert!(SnapshotProjectionRebuild::begin(&store, &projector)
+        assert!(projector
+            .begin_snapshot_rebuild(&store)
             .await
             .unwrap()
             .from_complete_history(&changed)
@@ -974,7 +968,8 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
     bootstrap(&aggregate_store, &aggregate_projector).await;
     let mixed = [aggregate.clone(), a, b, newer, derived];
     assert_eq!(
-        SnapshotProjectionRebuild::begin(&aggregate_store, &aggregate_projector)
+        aggregate_projector
+            .begin_snapshot_rebuild(&aggregate_store)
             .await
             .unwrap()
             .from_complete_history(&mixed)
@@ -982,16 +977,15 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
             .record_count(),
         1
     );
-    assert!(
-        SnapshotProjectionRebuild::begin(&aggregate_store, &aggregate_projector)
-            .await
-            .unwrap()
-            .from_complete_history(&[
-                event("aggregate", 2, "missing prefix", false),
-                external_row("ledger", "c", 100, "unrelated")
-            ])
-            .is_err()
-    );
+    assert!(aggregate_projector
+        .begin_snapshot_rebuild(&aggregate_store)
+        .await
+        .unwrap()
+        .from_complete_history(&[
+            event("aggregate", 2, "missing prefix", false),
+            external_row("ledger", "c", 100, "unrelated")
+        ])
+        .is_err());
 }
 
 #[cfg(feature = "sqlite")]
@@ -1017,10 +1011,13 @@ async fn snapshot_rebuild_sqlite() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn snapshot_rebuild_postgres() {
-    let Some(url) = crate::test_env::require_service(
+    let Some((_schema, url)) = crate::sqlx_repo::postgres_test_schema::postgres_test_schema(
         "DISTRIBUTED_REBUILD_TEST_POSTGRES_URL",
         "Postgres source snapshot test",
-    ) else {
+        "snapshot_rebuild",
+    )
+    .await
+    else {
         return;
     };
     let store = crate::PostgresRepository::connect_and_migrate(&url)
@@ -1038,4 +1035,116 @@ async fn snapshot_rebuild_postgres() {
     sqlx::query("ALTER TABLE source_snapshot_rows ADD CONSTRAINT rebuild_test_reject CHECK (title <> 'reject me')")
         .execute(store.pool()).await.unwrap();
     rebuild_rollback(&store).await;
+}
+
+/// Rebuild `records` rows from their complete history on a counted pool and
+/// pin the statements of the inventory read and of the apply.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+async fn rebuild_statements<DB>(
+    pool: &sqlx::Pool<DB>,
+    store: &impl ProjectionProtocolStore,
+    records: usize,
+    inventory_bound: usize,
+    apply_bound: usize,
+) where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    use crate::sqlx_repo::statement_count_tests::{assert_at_most, statements};
+    let projector = rebuild_projector();
+    let history = (0..records)
+        .map(|index| event(&format!("counted-{index}"), 1, "title", false))
+        .collect::<Vec<_>>();
+    let (rebuild, inventory) = statements(pool, projector.begin_snapshot_rebuild(store)).await;
+    assert_at_most(
+        &format!("rebuild inventory before {records} records"),
+        &inventory,
+        inventory_bound,
+    );
+    let plan = rebuild.unwrap().from_complete_history(&history).unwrap();
+    let (applied, apply) = statements(pool, plan.apply(store)).await;
+    assert_eq!(applied.unwrap(), records);
+    assert_at_most(
+        &format!("rebuild of {records} records"),
+        &apply,
+        apply_bound,
+    );
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+async fn register_rebuild_topology(store: &impl ProjectionProtocolStore) {
+    let projector = rebuild_projector();
+    let (_, binding) = projector.modeled[0].raw().unwrap();
+    let physical = binding.physical_topology().unwrap();
+    let compiled = CompiledProjectionTopology::from_modeled_binding(
+        ProjectorTopologyId::new(physical.version(), physical.name(), physical.digest()).unwrap(),
+        binding
+            .outputs()
+            .iter()
+            .map(|o| (o.model(), o.storage(), o.schema())),
+    )
+    .unwrap();
+    store
+        .register_projection_models(compiled.topology(), compiled.ownership())
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_rebuild_statements_are_pinned() {
+    use crate::sqlx_repo::statement_count_tests::{counted_sqlite_pool, COUNTING};
+    let counting = COUNTING.lock().await;
+    let pool = counted_sqlite_pool(&counting).await;
+    let store = crate::SqliteRepository::new(pool.clone());
+    let mut registry = crate::table::TableSchemaRegistry::new();
+    registry
+        .register_schema(SnapshotRow::schema().clone())
+        .unwrap();
+    store
+        .bootstrap_table_schema_for_dev(&registry)
+        .await
+        .unwrap();
+    register_rebuild_topology(&store).await;
+    // Inventory: partition lock upsert, generation check and one read of
+    // every record; the store's first also reads the registered topology and
+    // inserts the first generation.
+    // Apply: the inventory again, partition ownership, one read of the
+    // records, then per record its row version and row upsert, one change
+    // insert, one record upsert and the partition head update. The first
+    // apply adds the first generation, the registered model and its
+    // ownership. Only the two statements per record grow.
+    rebuild_statements(&pool, &store, 1, 5, 13).await;
+    rebuild_statements(&pool, &store, 10, 3, 28).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_rebuild_statements_are_pinned() {
+    use crate::sqlx_repo::statement_count_tests::{counted_postgres_pool, COUNTING};
+    let counting = COUNTING.lock().await;
+    // Its own schema of the shared protocol database: a rebuild inventories
+    // the whole topology, and this history is the same on every run.
+    let Some((_schema, pool)) = counted_postgres_pool(
+        &counting,
+        "DISTRIBUTED_TEST_POSTGRES_URL",
+        "rebuild_statements",
+    )
+    .await
+    else {
+        return;
+    };
+    let store = crate::PostgresRepository::new(pool.clone());
+    let mut registry = crate::table::TableSchemaRegistry::new();
+    registry
+        .register_schema(SnapshotRow::schema().clone())
+        .unwrap();
+    store
+        .bootstrap_table_schema_for_dev(&registry)
+        .await
+        .unwrap();
+    register_rebuild_topology(&store).await;
+    // As SQLite's first run, plus `pg_notify`; a database that already holds
+    // the partition runs one and two fewer.
+    rebuild_statements(&pool, &store, 10, 5, 32).await;
 }

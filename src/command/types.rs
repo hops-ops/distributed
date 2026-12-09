@@ -90,34 +90,11 @@ impl CommandTypeDef {
         self.type_id = Some(id);
         self
     }
-
-    /// Transitive nested type defs (depth-first, deduped by name).
-    pub fn transitive_nested(&self) -> Vec<CommandTypeDef> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        self.collect_nested(&mut out, &mut seen);
-        out
-    }
-
-    fn collect_nested(
-        &self,
-        out: &mut Vec<CommandTypeDef>,
-        seen: &mut std::collections::BTreeSet<String>,
-    ) {
-        for field in &self.fields {
-            if let Some(nested) = &field.nested {
-                if seen.insert(nested.name.clone()) {
-                    out.push((**nested).clone());
-                    nested.collect_nested(out, seen);
-                }
-            }
-        }
-    }
 }
 
 /// Structural description of the serialized input accepted by a command.
 ///
-/// Prefer deriving [`CommandInput`](crate::CommandInput). Field names follow
+/// Prefer deriving [`CommandInput`](crate::command::CommandInput). Field names follow
 /// Serde's deserialization direction. Transport-specific naming restrictions
 /// are checked when an adapter exposes the declaration.
 pub trait CommandInputType {
@@ -154,7 +131,7 @@ pub const fn __input_has_field(fields: &[&str], name: &str) -> bool {
 
 /// Structural description of a command result, following Serde serialization.
 ///
-/// Prefer deriving [`CommandOutput`](crate::CommandOutput). Atomic read-model
+/// Prefer deriving [`CommandOutput`](crate::command::CommandOutput). Atomic read-model
 /// outcomes derive their shape directly from the relational schema instead.
 pub trait CommandOutputType {
     fn command_type() -> CommandTypeDef;

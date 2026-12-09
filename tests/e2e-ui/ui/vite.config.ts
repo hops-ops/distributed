@@ -19,6 +19,8 @@ export default defineConfig({
 	assetsInclude: ['**/*.wasm'],
 	server: {
 		port: uiPort,
+		// The gateway proxies to this exact port: fail instead of moving.
+		strictPort: true,
 		// hops local cluster-DNS mode uses svc.ns.svc.cluster.local Host headers.
 		host: true,
 		allowedHosts: true
@@ -26,6 +28,6 @@ export default defineConfig({
         // server has no reverse API proxy, so it cannot loop back into ingress.
 	},
 	optimizeDeps: {
-		exclude: ['$lib/blob/pkg/blob_wasm.js']
+		exclude: ['$lib/wasm/blob-domain/blob_domain.js']
 	}
 });

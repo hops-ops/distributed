@@ -40,7 +40,15 @@ const OUTBOX_CONTENT_TYPE: &str = "application/octet-stream";
 /// Reserved metadata key prefix for framework-derived keys. User metadata must
 /// not use this prefix; keys here (payload codec, destination, source context)
 /// carry decode/routing semantics and must not be shadowable by user metadata.
-pub const SOURCED_METADATA_PREFIX: &str = "x-sourced-";
+pub const SOURCED_METADATA_PREFIX: &str = "x-distributed-";
+
+/// Metadata key naming the type of the aggregate a message came from.
+pub const SOURCE_AGGREGATE_TYPE: &str = "x-distributed-source-aggregate-type";
+
+/// Metadata key naming the aggregate a message came from: its stream id.
+/// Transports that partition (Kafka) key by it, so one aggregate's messages
+/// keep their order.
+pub const SOURCE_AGGREGATE_ID: &str = "x-distributed-source-aggregate-id";
 
 impl From<OutboxMessage> for Message {
     /// Map a durable outbox row to a canonical transport message.
@@ -66,7 +74,7 @@ impl From<OutboxMessage> for Message {
         };
 
         // User metadata first (correlation/trace/auth), then framework-derived
-        // keys under the reserved `x-sourced-` prefix. Any user key in the
+        // keys under the reserved `x-distributed-` prefix. Any user key in the
         // reserved namespace is dropped so framework values stay authoritative
         // and cannot be shadowed on case-insensitive lookup.
         let mut metadata: Vec<(String, String)> = outbox
@@ -89,16 +97,10 @@ impl From<OutboxMessage> for Message {
             metadata.push((format!("{SOURCED_METADATA_PREFIX}destination"), destination));
         }
         if let Some(source_type) = outbox.source_aggregate_type {
-            metadata.push((
-                format!("{SOURCED_METADATA_PREFIX}source-aggregate-type"),
-                source_type,
-            ));
+            metadata.push((SOURCE_AGGREGATE_TYPE.to_string(), source_type));
         }
         if let Some(source_id) = outbox.source_aggregate_id {
-            metadata.push((
-                format!("{SOURCED_METADATA_PREFIX}source-aggregate-id"),
-                source_id,
-            ));
+            metadata.push((SOURCE_AGGREGATE_ID.to_string(), source_id));
         }
         if let Some(sequence) = outbox.source_sequence {
             metadata.push((
@@ -386,7 +388,12 @@ where
             Ok(()) => published.push(claim),
             Err(publish_error) => {
                 match store
-                    .record_failure(&claim, &publish_error.to_string(), max_attempts)
+                    .record_failure(
+                        &claim,
+                        &publish_error.to_string(),
+                        publish_error.is_retryable(),
+                        max_attempts,
+                    )
                     .await?
                 {
                     OutboxPublishFailureAction::Released => outcome.released += 1,
@@ -510,9 +517,12 @@ mod tests {
             Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
         );
         assert_eq!(message.tracestate(), Some("vendor=value"));
-        assert_eq!(message.metadata("x-sourced-payload-codec"), Some("bytes"));
         assert_eq!(
-            message.metadata("x-sourced-payload-codec-version"),
+            message.metadata("x-distributed-payload-codec"),
+            Some("bytes")
+        );
+        assert_eq!(
+            message.metadata("x-distributed-payload-codec-version"),
             Some("1")
         );
     }
@@ -525,20 +535,26 @@ mod tests {
             "evt-1",
             "OrderCreated",
             b"\x01".to_vec(),
-            [("x-sourced-payload-codec".to_string(), "evil".to_string())]
-                .into_iter()
-                .collect(),
+            [(
+                "x-distributed-payload-codec".to_string(),
+                "evil".to_string(),
+            )]
+            .into_iter()
+            .collect(),
         )
         .unwrap();
         let message = Message::from(outbox);
         // The user's reserved-prefix key is dropped; lookup returns the
         // authoritative framework value, and there is exactly one such entry.
-        assert_eq!(message.metadata("x-sourced-payload-codec"), Some("bytes"));
+        assert_eq!(
+            message.metadata("x-distributed-payload-codec"),
+            Some("bytes")
+        );
         assert_eq!(
             message
                 .metadata
                 .iter()
-                .filter(|(k, _)| k == "x-sourced-payload-codec")
+                .filter(|(k, _)| k == "x-distributed-payload-codec")
                 .count(),
             1
         );
@@ -550,7 +566,10 @@ mod tests {
             OutboxMessage::create_to("cmd-1", "ShipOrder", "shipping", b"{}".to_vec()).unwrap();
         let message = Message::from(outbox);
         assert_eq!(message.kind, MessageKind::Command);
-        assert_eq!(message.metadata("x-sourced-destination"), Some("shipping"));
+        assert_eq!(
+            message.metadata("x-distributed-destination"),
+            Some("shipping")
+        );
     }
 
     fn dispatcher(
@@ -617,10 +636,41 @@ mod tests {
     }
 
     #[test]
-    fn publish_failure_fails_row_at_attempt_ceiling() {
+    fn an_outage_never_fails_a_row_even_at_the_attempt_ceiling() {
         let repo = InMemoryRepository::new();
         let id = store_message(&repo, outbox("evt-1"));
+        // The publisher fails retryably (unknown outcome); the ceiling is 1.
         let dispatcher = dispatcher(&repo, true, 1);
+
+        let outcome = block_on(dispatcher.dispatch_ids(std::slice::from_ref(&id))).unwrap();
+
+        assert_eq!(outcome.failed, 0);
+        assert_eq!(outcome.released, 1);
+        let row = load(&repo, &id);
+        assert!(row.is_pending());
+        assert!(
+            row.available_at.is_some_and(|at| at > crate::time::now()),
+            "the released row waits before its next attempt"
+        );
+    }
+
+    #[test]
+    fn a_permanent_publish_failure_fails_the_row_at_the_attempt_ceiling() {
+        struct Rejecting;
+        impl MessagePublisher for Rejecting {
+            async fn publish(&self, _message: Message) -> Result<(), TransportError> {
+                Err(TransportError::permanent("message rejected"))
+            }
+        }
+        let repo = InMemoryRepository::new();
+        let id = store_message(&repo, outbox("evt-1"));
+        let dispatcher = OutboxDispatcher::new(
+            repo.outbox_store(),
+            Rejecting,
+            "immediate:test",
+            Duration::from_secs(60),
+            1,
+        );
 
         let outcome = block_on(dispatcher.dispatch_ids(std::slice::from_ref(&id))).unwrap();
 

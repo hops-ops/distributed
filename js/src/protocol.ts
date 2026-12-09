@@ -6,10 +6,8 @@
  * positions remain opaque strings: the JavaScript client compares or returns
  * them, but never parses them as numbers or reconstructs server scopes.
  */
-import {
-	parseCommandProjectionMetadata,
-	type CommandProjectionMetadata
-} from './replica/projection-delta/index.js';
+import { parseCommandProjectionMetadata } from './replica/projection-delta/validate.js';
+import type { CommandProjectionMetadata } from './replica/projection-delta/types.js';
 import {
 	parseDistributedGenerationEnvelope,
 	type DistributedGenerationEnvelope
@@ -102,6 +100,19 @@ export type DistributedRecordRevision = Readonly<
 	}
 >;
 
+/**
+ * One row clock, comparable with a {@link DistributedRecordRevision} that
+ * carries the same `scopeToken`. "At or past" compares `(incarnation,
+ * revision)` only, so it carries no tombstone flag.
+ */
+export type DistributedObservedRecord = Readonly<
+	Record<string, unknown> & {
+		scopeToken: DistributedOpaqueString;
+		incarnation: DistributedDecimalString;
+		revision: DistributedDecimalString;
+	}
+>;
+
 /** Exact observation of one command causation in one projection obligation. */
 export type DistributedProjectionObservation = Readonly<
 	Record<string, unknown> & {
@@ -109,6 +120,12 @@ export type DistributedProjectionObservation = Readonly<
 		projection: string;
 		model: string;
 		scopeToken: DistributedOpaqueString;
+		/**
+		 * The row revision the projector wrote for this causation, read from
+		 * its own observation log. A replica holding that row at or past it
+		 * has the command's effect.
+		 */
+		record?: DistributedObservedRecord;
 	}
 >;
 
@@ -699,12 +716,26 @@ function parseProjectionObservation(
 	path: string
 ): DistributedProjectionObservation {
 	const item = record(value, path);
+	let observed: DistributedObservedRecord | undefined;
+	if (item.record !== undefined) {
+		const row = record(item.record, `${path}.record`);
+		observed = Object.freeze({
+			...row,
+			scopeToken: opaqueString(row.scopeToken, `${path}.record.scopeToken`),
+			incarnation: canonicalDecimal(
+				row.incarnation,
+				`${path}.record.incarnation`
+			),
+			revision: canonicalDecimal(row.revision, `${path}.record.revision`)
+		}) as DistributedObservedRecord;
+	}
 	return Object.freeze({
 		...item,
 		causationId: opaqueString(item.causationId, `${path}.causationId`),
 		projection: publicString(item.projection, `${path}.projection`),
 		model: publicString(item.model, `${path}.model`),
-		scopeToken: opaqueString(item.scopeToken, `${path}.scopeToken`)
+		scopeToken: opaqueString(item.scopeToken, `${path}.scopeToken`),
+		...(observed === undefined ? {} : { record: observed })
 	}) as DistributedProjectionObservation;
 }
 
@@ -1016,10 +1047,11 @@ function canonicalDecimal(
  * Compare two already-validated protocol decimals without converting either
  * through JavaScript's numeric types.
  */
-export function compareDistributedDecimal(
-	left: DistributedDecimalString,
-	right: DistributedDecimalString
-): -1 | 0 | 1 {
+/**
+ * Order two canonical decimal strings as the unsigned integers they spell.
+ * The one decimal comparison in the client; the server compares the integers.
+ */
+export function compareDistributedDecimal(left: string, right: string): -1 | 0 | 1 {
 	if (left.length !== right.length) return left.length < right.length ? -1 : 1;
 	return left === right ? 0 : left < right ? -1 : 1;
 }

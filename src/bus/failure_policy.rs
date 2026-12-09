@@ -36,13 +36,8 @@ pub enum FailurePolicy {
 
 impl FailurePolicy {
     /// The action for `error` on its `attempt`th delivery (1-based).
-    pub fn resolve(
-        self,
-        error: &TransportError,
-        attempt: u32,
-        max_attempts: Option<u32>,
-    ) -> FailureAction {
-        let retry = if max_attempts.is_some_and(|max| attempt >= max) {
+    pub fn resolve(self, error: &TransportError, attempt: u32, max_attempts: u32) -> FailureAction {
+        let retry = if attempt >= max_attempts {
             FailureAction::DeadLetter
         } else {
             FailureAction::Nack
@@ -74,8 +69,11 @@ mod tests {
     fn a_retryable_failure_is_redelivered_under_every_policy() {
         let transient = TransportError::retryable("transient");
         for policy in ALL {
-            assert_eq!(policy.resolve(&transient, 1, None), FailureAction::Nack);
-            assert_eq!(policy.resolve(&transient, 900, None), FailureAction::Nack);
+            assert_eq!(policy.resolve(&transient, 1, 3), FailureAction::Nack);
+            assert_eq!(
+                policy.resolve(&transient, 900, u32::MAX),
+                FailureAction::Nack
+            );
         }
     }
 
@@ -83,19 +81,13 @@ mod tests {
     fn a_retry_that_reaches_max_attempts_is_dead_lettered() {
         let transient = TransportError::retryable("transient");
         for policy in ALL {
-            assert_eq!(policy.resolve(&transient, 2, Some(3)), FailureAction::Nack);
-            assert_eq!(
-                policy.resolve(&transient, 3, Some(3)),
-                FailureAction::DeadLetter
-            );
-            assert_eq!(
-                policy.resolve(&transient, 4, Some(3)),
-                FailureAction::DeadLetter
-            );
+            assert_eq!(policy.resolve(&transient, 2, 3), FailureAction::Nack);
+            assert_eq!(policy.resolve(&transient, 3, 3), FailureAction::DeadLetter);
+            assert_eq!(policy.resolve(&transient, 4, 3), FailureAction::DeadLetter);
         }
         let permanent = TransportError::permanent("terminal");
         assert_eq!(
-            FailurePolicy::Retry.resolve(&permanent, 3, Some(3)),
+            FailurePolicy::Retry.resolve(&permanent, 3, 3),
             FailureAction::DeadLetter
         );
     }
@@ -103,7 +95,7 @@ mod tests {
     #[test]
     fn a_permanent_failure_follows_the_policy() {
         let permanent = TransportError::permanent("terminal");
-        let action = |policy: FailurePolicy| policy.resolve(&permanent, 1, None);
+        let action = |policy: FailurePolicy| policy.resolve(&permanent, 1, 3);
         assert_eq!(action(FailurePolicy::default()), FailureAction::DeadLetter);
         assert_eq!(action(FailurePolicy::Retry), FailureAction::Nack);
         assert_eq!(action(FailurePolicy::LogAndAck), FailureAction::LogAndAck);

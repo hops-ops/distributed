@@ -7,14 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::projection_protocol::{
-    ResolvedProjectionObligation, SameTransactionProjectionBatch, SameTransactionProjectionEvidence,
+    SameTransactionProjectionBatch, SameTransactionProjectionEvidence,
 };
 use crate::repository::CommitBatch;
 
 use super::{
-    ids::COMMAND_REPLAY_VERSION, state::validate_projection_obligation_semantics, AttemptToken,
-    CanonicalInputHash, CausationId, CommandContractFingerprint, CommandId, CommandLedgerError,
-    CommandLedgerKey, CommandLedgerState, TerminalCommandState, SHA256_BYTES,
+    ids::COMMAND_REPLAY_VERSION, state::validate_replay_state_without_projection_metadata,
+    AttemptToken, CanonicalInputHash, CausationId, CommandContractFingerprint, CommandId,
+    CommandLedgerError, CommandLedgerKey, CommandLedgerState, TerminalCommandState, SHA256_BYTES,
 };
 
 const EXTERNAL_BINDING_VERSION: u16 = 1;
@@ -232,8 +232,10 @@ fn validate_positive_duration(label: &str, duration: Duration) -> Result<(), Com
 }
 
 /// Exclusive capability returned to the process that owns the current lease.
-/// It is intentionally not `Clone`: one owned value must be consumed by either
-/// terminal completion or the retryable-unknown transition.
+/// It is intentionally not `Clone`. A local completion borrows it for one
+/// commit transaction: a transaction that rolled back left the ledger row
+/// in progress under this same attempt, so its owner may complete it again.
+/// The stored fence, not this value, decides whether a completion lands.
 pub(crate) struct CommandAttempt {
     pub(super) key: CommandLedgerKey,
     pub(super) contract_fingerprint: CommandContractFingerprint,
@@ -284,29 +286,12 @@ impl CommandAttempt {
     }
 
     pub(crate) fn complete(
-        self,
+        &self,
         state: TerminalCommandState,
         outcome: Value,
         retention: Duration,
-    ) -> Result<CommandCompletion, CommandLedgerError> {
-        self.complete_with_replay_metadata(state, outcome, Vec::new(), None, retention, None)
-    }
-
-    pub(crate) fn complete_with_obligations(
-        self,
-        state: TerminalCommandState,
-        outcome: Value,
-        projection_obligations: Vec<ResolvedProjectionObligation>,
-        retention: Duration,
-    ) -> Result<CommandCompletion, CommandLedgerError> {
-        self.complete_with_replay_metadata(
-            state,
-            outcome,
-            projection_obligations,
-            None,
-            retention,
-            None,
-        )
+    ) -> Result<CommandCompletion<'_>, CommandLedgerError> {
+        self.complete_with_replay_metadata(state, outcome, None, retention, None)
     }
 
     /// Complete an externally dispatched command without appending local
@@ -318,18 +303,9 @@ impl CommandAttempt {
         binding: ExternalDispatchBinding,
         state: TerminalCommandState,
         outcome: Value,
-        projection_obligations: Vec<ResolvedProjectionObligation>,
         retention: Duration,
     ) -> Result<ExternalCommandCompletion, CommandLedgerError> {
-        self.complete_external_with_replay_metadata(
-            binding,
-            state,
-            outcome,
-            projection_obligations,
-            None,
-            retention,
-            None,
-        )
+        self.complete_external_with_replay_metadata(binding, state, outcome, None, retention, None)
     }
 
     /// Complete a remote command while retaining the exact sealed projection
@@ -350,7 +326,6 @@ impl CommandAttempt {
             binding,
             state,
             outcome,
-            Vec::new(),
             Some(projection_metadata),
             retention,
             Some(retention_expires_at),
@@ -362,7 +337,6 @@ impl CommandAttempt {
         binding: ExternalDispatchBinding,
         state: TerminalCommandState,
         outcome: Value,
-        projection_obligations: Vec<ResolvedProjectionObligation>,
         projection_metadata: Option<Vec<u8>>,
         retention: Duration,
         retention_expires_at: Option<SystemTime>,
@@ -377,21 +351,26 @@ impl CommandAttempt {
                 "external command completion binding does not match its reservation".into(),
             ));
         }
-        let completion = self.complete_with_replay_metadata(
+        let CommandCompletion {
+            state,
+            replay,
+            retention,
+            retention_expires_at,
+            ..
+        } = self.complete_with_replay_metadata(
             state,
             outcome,
-            projection_obligations,
             projection_metadata,
             retention,
             retention_expires_at,
         )?;
         Ok(ExternalCommandCompletion {
-            attempt: completion.attempt,
+            attempt: self,
             binding,
-            state: completion.state,
-            replay: completion.replay,
-            retention: completion.retention,
-            retention_expires_at: completion.retention_expires_at,
+            state,
+            replay,
+            retention,
+            retention_expires_at,
         })
     }
 
@@ -404,16 +383,15 @@ impl CommandAttempt {
     /// state invariants.
     #[cfg(test)]
     pub(crate) fn complete_with_projection_metadata(
-        self,
+        &self,
         state: TerminalCommandState,
         outcome: Value,
         projection_metadata: Vec<u8>,
         retention: Duration,
-    ) -> Result<CommandCompletion, CommandLedgerError> {
+    ) -> Result<CommandCompletion<'_>, CommandLedgerError> {
         self.complete_with_replay_metadata(
             state,
             outcome,
-            Vec::new(),
             Some(projection_metadata),
             retention,
             None,
@@ -427,17 +405,16 @@ impl CommandAttempt {
     /// bytes, preventing a retained ledger tail whose metadata has already
     /// expired.
     pub(crate) fn complete_with_projection_metadata_until(
-        self,
+        &self,
         state: TerminalCommandState,
         outcome: Value,
         projection_metadata: Vec<u8>,
         retention: Duration,
         retention_expires_at: SystemTime,
-    ) -> Result<CommandCompletion, CommandLedgerError> {
+    ) -> Result<CommandCompletion<'_>, CommandLedgerError> {
         self.complete_with_replay_metadata(
             state,
             outcome,
-            Vec::new(),
             Some(projection_metadata),
             retention,
             Some(retention_expires_at),
@@ -445,39 +422,25 @@ impl CommandAttempt {
     }
 
     fn complete_with_replay_metadata(
-        self,
+        &self,
         state: TerminalCommandState,
         outcome: Value,
-        projection_obligations: Vec<ResolvedProjectionObligation>,
         projection_metadata: Option<Vec<u8>>,
         retention: Duration,
         retention_expires_at: Option<SystemTime>,
-    ) -> Result<CommandCompletion, CommandLedgerError> {
+    ) -> Result<CommandCompletion<'_>, CommandLedgerError> {
         validate_positive_duration("command replay retention", retention)?;
         if projection_metadata.is_none() {
-            validate_projection_obligation_semantics(state.into(), &projection_obligations)
+            validate_replay_state_without_projection_metadata(state.into())
                 .map_err(CommandLedgerError::Invalid)?;
         }
         validate_projection_metadata_bytes(state.into(), projection_metadata.as_deref())?;
-        if projection_metadata.is_some() && !projection_obligations.is_empty() {
-            return Err(CommandLedgerError::Invalid(
-                "command replay cannot mix legacy and modeled projection obligations".into(),
-            ));
-        }
         let mut replay = serde_json::Map::from_iter([
             (
                 "version".into(),
                 Value::from(u64::from(COMMAND_REPLAY_VERSION)),
             ),
             ("outcome".into(), outcome),
-            (
-                "projection_obligations".into(),
-                serde_json::to_value(projection_obligations).map_err(|error| {
-                    CommandLedgerError::Invalid(format!(
-                        "command replay obligations failed to serialize before commit: {error}"
-                    ))
-                })?,
-            ),
         ]);
         if let Some(projection_metadata) = projection_metadata {
             replay.insert(
@@ -541,17 +504,17 @@ impl AttemptFence {
 
 /// Authorization scope for a command-ledger lookup.
 ///
-/// Public status reads are bound to the selected command route. Ambiguous
-/// commit recovery instead presents the private attempt fence retained by the
+/// Public status reads are bound to a command route. Ambiguous commit
+/// recovery instead presents the private attempt fence retained by the
 /// dispatcher, so it can recover a terminal outcome without trusting a route
 /// name supplied by the caller.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) enum CommandLookupScope<'a> {
     CommandName(&'a str),
-    CommandContract {
-        command_name: &'a str,
-        contract_fingerprint: &'a [u8; SHA256_BYTES],
-    },
+    /// The row names its own route (command name, contract fingerprint) and
+    /// the caller decides whether that route may see it. A row the caller
+    /// declines is `Unknown`, exactly like an absent one.
+    Route(&'a (dyn Fn(&str, &[u8; SHA256_BYTES]) -> bool + Send + Sync)),
     Attempt(&'a AttemptFence),
 }
 
@@ -579,7 +542,6 @@ pub(crate) struct CommandReplay {
     pub(crate) state: CommandLedgerState,
     pub(crate) causation_id: CausationId,
     pub(crate) outcome: Value,
-    pub(crate) projection_obligations: Vec<ResolvedProjectionObligation>,
     /// Exact canonical role-safe delta and opaque obligation bytes.
     pub(crate) projection_metadata: Option<Vec<u8>>,
     /// Exact original direct-projection revision/change evidence.
@@ -597,10 +559,10 @@ pub(super) fn validate_projection_metadata_bytes(
     let Some(bytes) = projection_metadata else {
         return Ok(());
     };
-    if bytes.is_empty() || bytes.len() > crate::MAX_DOMAIN_EVENT_BODY_BYTES {
+    if bytes.is_empty() || bytes.len() > crate::domain_event::MAX_DOMAIN_EVENT_BODY_BYTES {
         return Err(CommandLedgerError::Invalid(format!(
             "command projection metadata must contain 1..={} bytes",
-            crate::MAX_DOMAIN_EVENT_BODY_BYTES
+            crate::domain_event::MAX_DOMAIN_EVENT_BODY_BYTES
         )));
     }
     if !matches!(
@@ -648,8 +610,9 @@ pub(crate) enum CommandLookup {
 }
 
 /// Exactly one fenced ledger completion attached to a domain commit.
-pub(crate) struct CommandCompletion {
-    pub(super) attempt: CommandAttempt,
+#[derive(Debug)]
+pub(crate) struct CommandCompletion<'a> {
+    pub(super) attempt: &'a CommandAttempt,
     pub(super) state: TerminalCommandState,
     pub(super) replay: String,
     direct_projection: Option<Value>,
@@ -699,9 +662,24 @@ impl ExternalCommandCompletion {
     }
 }
 
-impl CommandCompletion {
+impl CommandCompletion<'_> {
     pub(crate) fn attempt(&self) -> &CommandAttempt {
-        &self.attempt
+        self.attempt
+    }
+
+    /// The replay every later lookup of this completion returns once its
+    /// transaction committed: decoded from the exact bytes the row stores.
+    pub(crate) fn into_replay(
+        self,
+        command_name: &str,
+    ) -> Result<CommandReplay, CommandLedgerError> {
+        super::record::decode_replay(
+            &self.attempt.key.command_id,
+            command_name,
+            self.state.into(),
+            &self.attempt.causation_id,
+            &self.replay,
+        )
     }
 
     pub(crate) fn state(&self) -> TerminalCommandState {
@@ -793,18 +771,18 @@ impl CommandCompletion {
 /// Existing public domain batch plus exactly one private ledger completion.
 pub(crate) struct CausalCommitBatch<'a> {
     pub(crate) domain: CommitBatch<'a>,
-    pub(crate) completion: CommandCompletion,
+    pub(crate) completion: CommandCompletion<'a>,
     pub(crate) direct_projection: Option<SameTransactionProjectionBatch>,
 }
 
 impl<'a> CausalCommitBatch<'a> {
-    pub(crate) fn new(domain: CommitBatch<'a>, completion: CommandCompletion) -> Self {
+    pub(crate) fn new(domain: CommitBatch<'a>, completion: CommandCompletion<'a>) -> Self {
         Self::build(domain, completion, None)
     }
 
     pub(crate) fn with_direct_projection(
         domain: CommitBatch<'a>,
-        completion: CommandCompletion,
+        completion: CommandCompletion<'a>,
         direct_projection: SameTransactionProjectionBatch,
     ) -> Self {
         Self::build(domain, completion, Some(direct_projection))
@@ -812,7 +790,7 @@ impl<'a> CausalCommitBatch<'a> {
 
     fn build(
         mut domain: CommitBatch<'a>,
-        completion: CommandCompletion,
+        completion: CommandCompletion<'a>,
         direct_projection: Option<SameTransactionProjectionBatch>,
     ) -> Self {
         // The attempt's stable causation is authoritative at the final boundary:

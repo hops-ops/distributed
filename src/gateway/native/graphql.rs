@@ -4,10 +4,15 @@ use super::{
 };
 use crate::command_dispatch::SharedCommandHost;
 use crate::gateway::{
-    graphql::{admit_operation, admit_request, remove_client_control, OperationError},
+    graphql::{
+        admit_operation, admit_request, remove_client_control,
+        ws::{self, ClientFrame, Operations, ServerFrame, WsProtocol},
+        OperationError,
+    },
     BindingKind, DeliveryCapabilities, Forwarding, GraphqlCapabilities, GraphqlExecutor,
 };
-use crate::graphql::{graphql_router_composed, GraphqlEngine, GraphqlOperationFilter};
+use crate::graphql::http::{graphql_router_composed, GraphqlOperationFilter};
+use crate::graphql::GraphqlEngine;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -17,7 +22,7 @@ use axum::{
     response::IntoResponse,
 };
 use futures_util::{SinkExt, StreamExt};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc};
 use tokio_tungstenite::{
     tungstenite::{protocol::Role, Message as UpstreamMessage},
     WebSocketStream,
@@ -29,7 +34,6 @@ use tower::ServiceExt;
 #[derive(Clone)]
 pub struct EmbeddedGraphql {
     pub(super) router: Router,
-    #[cfg(feature = "gateway-delivery")]
     pub(super) engine: Option<Arc<GraphqlEngine>>,
     capabilities: GraphqlCapabilities,
     extensions: BTreeSet<String>,
@@ -56,7 +60,6 @@ impl EmbeddedGraphql {
             return Err(GatewayError("command surface requires a command host"));
         }
         Ok(Self {
-            #[cfg(feature = "gateway-delivery")]
             engine: Some(engine.clone()),
             router: graphql_router_composed(engine, host, Some(operation_filter(capabilities))),
             capabilities,
@@ -67,8 +70,8 @@ impl EmbeddedGraphql {
     /// Bind an application-composed executor (including custom GraphQL fields).
     /// The factory must install the supplied filter in its HTTP and WS execution
     /// paths, just as graphql_router_composed does. Custom WS handlers must also
-    /// retain the request extension `GraphqlConnectionGuard` through the socket
-    /// lifetime and run the connection with its `run` method. It is a trusted executor
+    /// serve the socket with `serve_graphql_ws`, passing the request extension
+    /// `GraphqlConnectionGuard`, which bounds it and keeps its lease. It is a trusted executor
     /// extension seam, not arbitrary field federation. Register fields here at
     /// this executor; declare their registration IDs in the gateway config.
     pub fn custom(
@@ -85,7 +88,6 @@ impl EmbeddedGraphql {
         }
         Ok(Self {
             router: factory(operation_filter(capabilities)),
-            #[cfg(feature = "gateway-delivery")]
             engine: None,
             capabilities,
             extensions: registered,
@@ -211,7 +213,6 @@ impl GraphqlBinding {
         };
         let upgrade = request.headers().contains_key(header::UPGRADE);
         if upgrade {
-            #[cfg(feature = "gateway-delivery")]
             let shared = request
                 .extensions()
                 .get::<Arc<super::NativeDelivery>>()
@@ -222,7 +223,6 @@ impl GraphqlBinding {
             }
             return match (self, executor) {
                 (Self::Embedded(embedded), _) => {
-                    #[cfg(feature = "gateway-delivery")]
                     if let Some(coordinator) = shared.filter(|_| embedded.engine.is_some()) {
                         let execution = super::live_transport::Execution {
                             binding: self.clone(),
@@ -242,18 +242,8 @@ impl GraphqlBinding {
                         Ok(permit) => permit,
                         Err(_) => return response(StatusCode::SERVICE_UNAVAILABLE),
                     };
-                    let lifetime =
-                        context
-                            .identity()
-                            .map_or(inner.options.limits.upgrade_lifetime, |id| {
-                                inner
-                                    .options
-                                    .limits
-                                    .upgrade_lifetime
-                                    .min(Duration::from_secs(
-                                        id.expires_at().saturating_sub(super::now()),
-                                    ))
-                            });
+                    let lifetime = context
+                        .connection_lifetime(inner.options.limits.upgrade_lifetime, super::now());
                     request.extensions_mut().insert(Arc::new(
                         crate::graphql::http::GraphqlConnectionGuard {
                             lifetime,
@@ -286,7 +276,6 @@ impl GraphqlBinding {
                         *capabilities,
                         context.clone(),
                         request,
-                        #[cfg(feature = "gateway-delivery")]
                         shared.map(|coordinator| {
                             (
                                 super::live_transport::Execution {
@@ -370,7 +359,6 @@ impl GraphqlBinding {
         if let Err(error) = admit_request(&value, *capabilities) {
             return error_response(error);
         }
-        #[cfg(feature = "gateway-delivery")]
         if let Some(coordinator) = parts
             .extensions
             .get::<Arc<super::NativeDelivery>>()
@@ -481,10 +469,7 @@ async fn remote_websocket(
     capabilities: GraphqlCapabilities,
     context: RequestContext,
     request: Request<Body>,
-    #[cfg(feature = "gateway-delivery")] sharing: Option<(
-        super::live_transport::Execution,
-        Arc<super::NativeDelivery>,
-    )>,
+    sharing: Option<(super::live_transport::Execution, Arc<super::NativeDelivery>)>,
 ) -> Response {
     let permit = match inner.permits.clone().try_acquire_owned() {
         Ok(permit) => permit,
@@ -496,14 +481,7 @@ async fn remote_websocket(
         .get(header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let protocol = if offered
-        .split(',')
-        .any(|p| p.trim() == "graphql-transport-ws")
-    {
-        "graphql-transport-ws"
-    } else if offered.split(',').any(|p| p.trim() == "graphql-ws") {
-        "graphql-ws"
-    } else {
+    let Some(protocol) = WsProtocol::negotiate(offered) else {
         return response(StatusCode::BAD_REQUEST);
     };
     let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
@@ -521,7 +499,6 @@ async fn remote_websocket(
     {
         return response(StatusCode::BAD_REQUEST);
     }
-    #[cfg(feature = "gateway-delivery")]
     let sharing = sharing.map(|(execution, coordinator)| {
         (
             execution,
@@ -531,7 +508,7 @@ async fn remote_websocket(
     });
     parts.headers.insert(
         header::SEC_WEBSOCKET_PROTOCOL,
-        HeaderValue::from_static(protocol),
+        HeaderValue::from_static(protocol.name()),
     );
     let Some(key) = parts.headers.get(header::SEC_WEBSOCKET_KEY) else {
         return response(StatusCode::BAD_REQUEST);
@@ -575,7 +552,7 @@ async fn remote_websocket(
             .headers()
             .get(header::SEC_WEBSOCKET_PROTOCOL)
             .and_then(|v| v.to_str().ok())
-            != Some(protocol)
+            != Some(protocol.name())
     {
         return response(StatusCode::BAD_GATEWAY);
     }
@@ -589,20 +566,10 @@ async fn remote_websocket(
     ] {
         headers.remove(name);
     }
-    let lifetime = context
-        .identity()
-        .map_or(inner.options.limits.upgrade_lifetime, |id| {
-            inner
-                .options
-                .limits
-                .upgrade_lifetime
-                .min(Duration::from_secs(
-                    id.expires_at().saturating_sub(super::now()),
-                ))
-        });
+    let lifetime = context.connection_lifetime(inner.options.limits.upgrade_lifetime, super::now());
     let max_message = inner.options.limits.request_body_bytes;
     let mut response = upgrade
-        .protocols([protocol])
+        .protocols([protocol.name()])
         .max_message_size(max_message)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
@@ -619,7 +586,6 @@ async fn remote_websocket(
                     ),
                 )
                 .await;
-                #[cfg(feature = "gateway-delivery")]
                 if let Some((execution, coordinator, parts)) = sharing {
                     super::live_transport::remote(
                         socket,
@@ -647,55 +613,56 @@ async fn bridge(
     mut client: WebSocket,
     mut origin: WebSocketStream<reqwest::Upgraded>,
     capabilities: GraphqlCapabilities,
-    protocol: &str,
+    protocol: WsProtocol,
 ) {
     let mut admitted = false;
-    let mut active = BTreeSet::new();
+    let mut active = Operations::<()>::default();
     loop {
         tokio::select! {
             message = client.recv() => {
                 let Some(Ok(message)) = message else { break };
-                match message {
+                let upstream = match message {
                     Message::Text(text) => {
-                        let mut forwarded = text.to_string();
-                        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) {
-                            match value["type"].as_str() {
-                                Some("subscribe" | "start") => {
-                                    let Some(id) = value["id"].as_str() else { break };
-                                    if !admitted || id.len() > 256 || active.len() >= 128 || active.contains(id) { break; }
-                                    if let Err(error) = admit_request(&value["payload"], capabilities) {
-                                        let payload = serde_json::json!({ "id": id, "type": if protocol == "graphql-ws" { "data" } else { "next" }, "payload": error.envelope() });
-                                        if client.send(Message::Text(payload.to_string().into())).await.is_err() { break; }
-                                        if client.send(Message::Text(serde_json::json!({ "id": id, "type": "complete" }).to_string().into())).await.is_err() { break; }
-                                        continue;
-                                    }
-                                    active.insert(id.to_owned());
-                                    remove_client_control(&mut value["payload"]);
-                                    forwarded = value.to_string();
+                        let frame = match protocol.decode_client_text(&text) {
+                            Ok(ClientFrame::Subscribe { id, mut payload }) => {
+                                if !admitted || active.admit(&id).is_err() { break; }
+                                if let Err(error) = admit_request(&payload, capabilities) {
+                                    if client.send(Message::Text(protocol.next(&id, error.envelope()).to_string().into())).await.is_err() { break; }
+                                    if client.send(Message::Text(ws::complete(&id).to_string().into())).await.is_err() { break; }
+                                    continue;
                                 }
-                                Some("complete" | "stop") => { if let Some(id) = value["id"].as_str() { active.remove(id); } }
-                                _ => {}
+                                remove_client_control(&mut payload);
+                                let _ = active.open(id.clone(), ());
+                                ClientFrame::Subscribe { id, payload }
                             }
-                        }
-                        if origin.send(UpstreamMessage::Text(forwarded.into())).await.is_err() { break; }
+                            Ok(ClientFrame::Complete { id }) => {
+                                active.close(&id);
+                                ClientFrame::Complete { id }
+                            }
+                            Ok(frame) => frame,
+                            // Never bypass operation admission with a frame it cannot read.
+                            Err(_) => break,
+                        };
+                        UpstreamMessage::Text(protocol.encode_client(&frame).to_string().into())
                     }
                     Message::Binary(_) => break, // GraphQL WS uses JSON text; never bypass operation admission.
-                    Message::Ping(bytes) => { if origin.send(UpstreamMessage::Ping(bytes)).await.is_err() { break; } }
-                    Message::Pong(bytes) => { if origin.send(UpstreamMessage::Pong(bytes)).await.is_err() { break; } }
+                    Message::Ping(bytes) => UpstreamMessage::Ping(bytes),
+                    Message::Pong(bytes) => UpstreamMessage::Pong(bytes),
                     Message::Close(frame) => {
                         let frame = frame.map(|frame| tokio_tungstenite::tungstenite::protocol::CloseFrame { code: frame.code.into(), reason: frame.reason.to_string().into() });
                         let _ = origin.send(UpstreamMessage::Close(frame)).await;
                         break;
                     },
-                }
+                };
+                if origin.send(upstream).await.is_err() { break; }
             }
             message = origin.next() => {
                 let Some(Ok(message)) = message else { break };
                 let downstream = match message {
                     UpstreamMessage::Text(text) => {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-                            if value["type"] == "connection_ack" { admitted = true; }
-                            if matches!(value["type"].as_str(), Some("complete" | "error")) { if let Some(id) = value["id"].as_str() { active.remove(id); } }
+                            if let Some(id) = ws::ended_operation(&value) { active.close(id); }
+                            if ws::decode_server(value) == ServerFrame::Ack { admitted = true; }
                         }
                         Message::Text(text.to_string().into())
                     }

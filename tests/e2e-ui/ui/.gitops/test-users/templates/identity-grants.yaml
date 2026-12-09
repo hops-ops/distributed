@@ -7,8 +7,8 @@
 */ -}}
 {{- if and .Values.identity.enabled .Values.identity.demoUsers }}
 {{- $project := include "e2e-ui-ui.clusterProjectName" . -}}
-{{- $projectNs := .Values.identity.projectNamespace | default .Values.identity.mrNamespace | default "default" -}}
-{{- $humansNs := .Values.identity.humansNamespace | default $projectNs -}}
+{{- $projectNs := include "e2e-ui-ui.projectNamespace" . -}}
+{{- $humansNs := include "e2e-ui-ui.humansNamespace" . -}}
 {{- if ne $projectNs $humansNs -}}
 {{- fail "identity grants require identity.projectNamespace and identity.humansNamespace to match" -}}
 {{- end -}}

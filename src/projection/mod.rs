@@ -10,6 +10,7 @@
 mod canonical;
 mod error;
 mod expression;
+mod macros;
 mod plan;
 mod program;
 mod provenance;
@@ -19,10 +20,9 @@ mod provenance;
 // contract before their owning tasks define one.
 pub mod catalog;
 pub mod executor;
-pub mod local_mounts;
+pub(crate) mod local_mounts;
 pub mod lower;
 pub mod placement;
-#[cfg(feature = "graphql")]
 pub mod rebuild;
 
 pub use local_mounts::{
@@ -57,5 +57,5 @@ pub use provenance::{
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "graphql"))]
+#[cfg(test)]
 mod source_snapshot_tests;

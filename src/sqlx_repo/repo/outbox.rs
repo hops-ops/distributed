@@ -24,23 +24,17 @@ where
         limit: usize,
     ) -> impl Future<Output = Result<Vec<OutboxMessage>, RepositoryError>> + Send + '_ {
         async move {
-            let mut builder = QueryBuilder::<DB>::new("SELECT ");
-            builder.push(DB::OUTBOX_SELECT);
-            builder.push(" FROM outbox_messages WHERE status = ");
-            builder.push_bind(status.as_str());
-            builder.push(" ORDER BY ");
-            builder.push(DB::ORDER_BY_CREATED_AT);
-            builder.push(" ASC, message_id ASC LIMIT ");
+            let mut connection = self.pool.acquire().await.map_err(|error| {
+                repository_storage_error::<DB>("acquire outbox connection", error)
+            })?;
             // usize::MAX means "no practical bound"; clamp to what the column
             // type can carry.
-            builder.push_bind(i64::try_from(limit).unwrap_or(i64::MAX));
-            let rows = builder.build().fetch_all(&self.pool).await.map_err(|err| {
-                repository_storage_error::<DB>("load outbox messages by status", err)
-            })?;
-
-            rows.into_iter()
-                .map(outbox_message_from_row::<DB>)
-                .collect()
+            crate::repository::sql::outbox::by_status(
+                &mut executor::ConnectionExecutor::<DB>(&mut connection),
+                status,
+                i64::try_from(limit).unwrap_or(i64::MAX),
+            )
+            .await
         }
     }
 
@@ -48,34 +42,13 @@ where
         &self,
     ) -> impl Future<Output = Result<OutboxBacklogStats, RepositoryError>> + Send + '_ {
         async move {
-            let mut builder = QueryBuilder::<DB>::new("SELECT COUNT(*) AS pending_count, ");
-            builder.push(DB::OUTBOX_OLDEST_CREATED_AT_SELECT);
-            builder.push(" FROM outbox_messages WHERE status = ");
-            builder.push_bind(OutboxMessageStatus::Pending.as_str());
-            let row =
-                builder.build().fetch_one(&self.pool).await.map_err(|err| {
-                    repository_storage_error::<DB>("load outbox backlog stats", err)
-                })?;
-
-            let pending_count: i64 = row.try_get("pending_count").map_err(|err| {
-                repository_storage_error::<DB>("decode outbox backlog count row", err)
+            let mut connection = self.pool.acquire().await.map_err(|error| {
+                repository_storage_error::<DB>("acquire outbox connection", error)
             })?;
-            let pending =
-                repository_u64_from_i64(DB::BACKEND, pending_count, "outbox backlog count")
-                    .and_then(|value| {
-                        usize::try_from(value).map_err(|_| {
-                            RepositoryError::Model(format!(
-                                "{} outbox backlog count value {value} is invalid",
-                                DB::BACKEND
-                            ))
-                        })
-                    })?;
-            let oldest_created_at = DB::decode_optional_timestamp(&row, "oldest_created_at")?;
-
-            Ok(OutboxBacklogStats {
-                pending,
-                oldest_created_at,
-            })
+            crate::repository::sql::outbox::backlog(&mut executor::ConnectionExecutor::<DB>(
+                &mut connection,
+            ))
+            .await
         }
     }
 
@@ -97,8 +70,20 @@ where
         &'a self,
         claim: &'a OutboxClaimRef,
         error: &'a str,
+        retry_after: Duration,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
-        transition_claimed_outbox_message(&self.pool, claim, OutboxTransition::Release(error))
+        transition_claimed_outbox_message(
+            &self.pool,
+            claim,
+            OutboxTransition::Release(error, retry_after),
+        )
+    }
+
+    fn requeue_failed<'a>(
+        &'a self,
+        message_id: &'a str,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+        requeue_failed_outbox_message(&self.pool, message_id)
     }
 
     fn fail<'a>(
@@ -140,6 +125,34 @@ where
     .await
 }
 
+/// Requeue one failed delivery row.
+async fn requeue_failed_outbox_message<'a, DB>(
+    pool: &'a Pool<DB>,
+    message_id: &'a str,
+) -> Result<(), RepositoryError>
+where
+    DB: SqlxRepoBackend,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
+{
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| repository_storage_error::<DB>("acquire outbox connection", error))?;
+    crate::repository::sql::outbox::requeue_failed(
+        &mut executor::ConnectionExecutor::<DB>(&mut connection),
+        message_id,
+        SystemTime::now(),
+    )
+    .await
+}
+
 /// Insert shared delivery-row plans in the command's existing transaction.
 pub(super) async fn insert_outbox_messages_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
@@ -168,7 +181,7 @@ where
                 .and_then(|source| source.downcast_ref::<sqlx::Error>())
                 .is_some_and(DB::is_unique_violation)
             {
-                return Err(RepositoryError::DuplicateOutboxMessageInBatch {
+                return Err(RepositoryError::DuplicateOutboxMessage {
                     id: insert.first_id.to_string(),
                 });
             }
@@ -178,6 +191,7 @@ where
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 pub(crate) fn outbox_message_from_row<DB>(row: DB::Row) -> Result<OutboxMessage, RepositoryError>
 where
     DB: SqlxRepoBackend,

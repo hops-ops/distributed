@@ -17,7 +17,7 @@
 //! **Size.** A snapshot up to [`ZONE_STATE_INLINE_MAX`] bytes is stored in
 //! the cell itself (in the `zone_state.saved` event and the aggregate
 //! snapshot). A larger one goes to object storage: the worker route
-//! (`celld_worker::fetch`, feature `workers-rs`) writes the bytes to an R2 bucket
+//! (`celld_worker::fetch`, feature `cloudflare-workers`) writes the bytes to an R2 bucket
 //! binding of celld (the fleet bucket; RustFS in the Hops stack) under
 //! `zone-state/{zone}/{token}-{sha256}` *before* the command, and the cell
 //! records only `{key, sha256, len}`. The blob a save or delete supersedes
@@ -36,8 +36,8 @@
 //! Callers must hold the `zone-host` role (an internal identity on the
 //! authenticated internal path).
 
-use distributed::cell_host::AggregateCell;
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
+use distributed::microsvc::cell_host::AggregateCell;
 use distributed::microsvc::{
     CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
 };
@@ -59,7 +59,9 @@ pub const STALE_PREFIX: &str = "stale:";
 pub const ZONE_STATE_INLINE_MAX: usize = 64 * 1024;
 
 /// A snapshot stored in object storage.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, distributed::CommandInput)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, distributed::command::CommandInput,
+)]
 pub struct BlobRef {
     /// Object key.
     pub key: String,
@@ -98,7 +100,9 @@ pub struct ZoneState {
 
 /// The public state of a zone's hibernation slot carried by its outward
 /// events: one `zone_snapshots` read-model row (no snapshot bytes).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, distributed::DomainState)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, distributed::domain_event::DomainState,
+)]
 #[domain_state(version = 1)]
 pub struct ZoneSnapshotStatus {
     /// Zone (the cell's stream id).
@@ -186,7 +190,7 @@ impl ZoneState {
 
 /// `zone_state.save` input: exactly one of `inline_b64` (standard base64,
 /// at most [`ZONE_STATE_INLINE_MAX`] bytes decoded) and `blob`.
-#[derive(Debug, Serialize, Deserialize, distributed::CommandInput)]
+#[derive(Debug, Serialize, Deserialize, distributed::command::CommandInput)]
 pub struct SaveInput {
     pub zone_id: String,
     pub token: u64,
@@ -196,14 +200,16 @@ pub struct SaveInput {
 }
 
 /// `zone_state.delete` input.
-#[derive(Debug, Serialize, Deserialize, distributed::CommandInput)]
+#[derive(Debug, Serialize, Deserialize, distributed::command::CommandInput)]
 pub struct DeleteInput {
     pub zone_id: String,
     pub token: u64,
 }
 
 /// Outcome of a save or delete.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, distributed::CommandOutput)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, distributed::command::CommandOutput,
+)]
 pub struct StatePayload {
     pub zone_id: String,
     pub token: u64,
@@ -366,15 +372,16 @@ pub fn blob_key(zone_id: &str, token: u64, sha256: &str) -> String {
 /// celld worker glue: the `zone-state/{zone}` HTTP surface over a
 /// `ZoneState` cell and an R2 bucket binding (see the module docs). The
 /// caller authenticates the internal secret first.
-#[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+#[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
 pub mod celld_worker {
     use super::*;
     use ::worker::{Bucket, Method, Request, Response, Result};
     use base64::Engine as _;
-    use distributed::cell_host::{
-        CellCommandIdentity, CellDispatchError, CellWaitPathRequest,
-        CELL_PRINCIPAL_PARTITION_HEADER, CELL_SERVICE_ID_HEADER,
+    use distributed::microsvc::cell_host::{
+        CellCommandIdentity, CellWaitPathRequest, CELL_PRINCIPAL_PARTITION_HEADER,
+        CELL_SERVICE_ID_HEADER,
     };
+    use distributed::microsvc::CausalDispatchError;
     use distributed::microsvc::Session;
     use serde_json::{json, Value};
 
@@ -391,7 +398,7 @@ pub mod celld_worker {
         Ok(Response::from_json(&body)?.with_status(status))
     }
 
-    fn error_response(error: CellDispatchError) -> Result<Response> {
+    fn error_response(error: CausalDispatchError) -> Result<Response> {
         json_status(
             json!({ "error": error.client_message(), "code": error.code() }),
             error.status_code(),
@@ -435,12 +442,14 @@ pub mod celld_worker {
                 let body: Value = match req.json().await {
                     Ok(body) => body,
                     Err(_) => {
-                        return error_response(CellDispatchError::BadRequest("invalid JSON".into()))
+                        return error_response(CausalDispatchError::BadRequest(
+                            "invalid JSON".into(),
+                        ))
                     }
                 };
                 let parsed = match CellWaitPathRequest::parse(body) {
                     Ok(parsed) => parsed,
-                    Err(error) => return error_response(CellDispatchError::BadRequest(error)),
+                    Err(error) => return error_response(CausalDispatchError::BadRequest(error)),
                 };
                 let header = |name: &str| req.headers().get(name).ok().flatten();
                 let identity = match (
@@ -453,10 +462,13 @@ pub mod celld_worker {
                             Err(error) => return error_response(error),
                         }
                     }
-                    _ => return error_response(CellDispatchError::Unauthorized),
+                    _ => return error_response(CausalDispatchError::Unauthorized),
                 };
                 let mut session = Session::new();
-                for key in [distributed::USER_ID_KEY, distributed::microsvc::ROLE_KEY] {
+                for key in [
+                    distributed::microsvc::USER_ID_KEY,
+                    distributed::microsvc::ROLE_KEY,
+                ] {
                     if let Some(value) = header(key) {
                         session.set(key, value);
                     }
@@ -485,14 +497,14 @@ pub mod celld_worker {
             Some(SnapshotBytes::Blob(blob)) => {
                 let object = bucket.get(blob.key.clone()).execute().await?;
                 let Some(body) = object.as_ref().and_then(|object| object.body()) else {
-                    return error_response(CellDispatchError::Internal(format!(
+                    return error_response(CausalDispatchError::Internal(format!(
                         "zone-state blob {} is missing",
                         blob.key
                     )));
                 };
                 let bytes = body.bytes().await?;
                 if bytes.len() as u64 != blob.len || sha256_hex(&bytes) != blob.sha256 {
-                    return error_response(CellDispatchError::Internal(format!(
+                    return error_response(CausalDispatchError::Internal(format!(
                         "zone-state blob {} does not match its digest",
                         blob.key
                     )));
@@ -520,13 +532,13 @@ pub mod celld_worker {
         let wire: WireSave = match serde_json::from_value(input) {
             Ok(wire) => wire,
             Err(error) => {
-                return error_response(CellDispatchError::BadRequest(format!(
+                return error_response(CausalDispatchError::BadRequest(format!(
                     "zone_state.save input: {error}"
                 )))
             }
         };
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&wire.state_b64) else {
-            return error_response(CellDispatchError::BadRequest(
+            return error_response(CausalDispatchError::BadRequest(
                 "state_b64 is not base64".into(),
             ));
         };
@@ -592,7 +604,7 @@ pub mod celld_worker {
                 json_status(dispatch.wait_path_wire(), 200)
             }
             Err(error) => {
-                if let CellDispatchError::Internal(message) = &error {
+                if let CausalDispatchError::Internal(message) = &error {
                     ::worker::console_error!("zone-state {command}: {message}");
                 }
                 // Refused (stale or invalid): the upload is nobody's.

@@ -19,7 +19,9 @@ use std::sync::Arc;
 
 use distributed::graphql::GraphqlEngine;
 use distributed::microsvc::{serve, Service};
-use distributed::{ColumnType, PrimaryKey, ReadModelCatalog, TableColumn, TableKind, TableSchema};
+use distributed::table::{
+    ColumnType, PrimaryKey, ReadModelCatalog, TableColumn, TableKind, TableSchema,
+};
 use sqlx::sqlite::SqlitePoolOptions;
 
 fn orders_schema() -> TableSchema {
@@ -40,7 +42,6 @@ fn orders_schema() -> TableSchema {
         ],
         primary_key: PrimaryKey::new(["order_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,

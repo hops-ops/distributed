@@ -33,6 +33,13 @@ pub struct GraphqlPoolSource {
     pub(crate) causal_storage_identity: Option<crate::command_ledger::CausalStorageIdentity>,
 }
 
+impl GraphqlPoolSource {
+    /// The pool queries read through.
+    pub fn pool(&self) -> &GraphqlPool {
+        &self.pool
+    }
+}
+
 impl From<GraphqlPool> for GraphqlPoolSource {
     fn from(pool: GraphqlPool) -> Self {
         Self {
@@ -183,7 +190,6 @@ pub(crate) struct ProtocolApplicationInfo {
     /// Eligible wire roles (who may open).
     pub(crate) eligible_roles: Vec<String>,
     /// Privilege packs for portable schema + server execution grants.
-    #[allow(dead_code)] // inspected by tests / future multi-privilege diagnostics
     pub(crate) schema_roles: Vec<String>,
     /// Privilege role key used for SQL grants / prebuilt schema lookup.
     /// Single-privilege apps use that role name; multi-privilege apps use
@@ -225,29 +231,30 @@ pub(crate) struct EngineInner {
     /// opt in with [`GraphqlEngineBuilder::service_id`].
     pub service_id: Option<String>,
     pub command_binding: Option<TypedServiceCommandBinding>,
+    /// The bound service's gate: closed, the engine refuses mutations.
+    pub lifecycle: crate::microsvc::LifecycleGate,
     pub causal_storage_identity: Option<crate::command_ledger::CausalStorageIdentity>,
     pub pool: GraphqlPool,
-    #[cfg(feature = "gateway-delivery")]
+    #[cfg(feature = "gateway")]
     pub read_routing: Option<super::ReadRouting>,
-    #[cfg(feature = "gateway-delivery")]
+    #[cfg(feature = "gateway")]
     pub gateway_versions: Option<crate::graphql::delivery::GatewayVersionStore>,
     pub catalog: BTreeMap<String, CatalogEntry>,
     pub by_table: BTreeMap<String, String>,
-    pub roles: BTreeSet<String>,
     pub anonymous_role: String,
     pub default_limit: u64,
     pub max_limit: u64,
     pub max_depth: usize,
-    #[allow(dead_code)]
-    pub max_complexity: usize,
+    /// Rows one root field may produce (`crate::graphql::cost`).
+    pub max_rows: u64,
     pub max_in_list: usize,
     /// Max length of a single `_and` / `_or` list in client `where` (breadth DoS).
     pub max_bool_width: usize,
+    /// The cost limits above as client manifests export them.
+    pub client_execution: ClientExecutionLimits,
     /// When true (default), unknown/ungranted client `where` and `order_by`
     /// keys fail the request instead of soft-skipping.
     pub strict_where: bool,
-    #[allow(dead_code)]
-    pub introspection_for_anonymous: bool,
     pub statement_timeout: Duration,
     pub graphiql: bool,
     pub(crate) typed_commands: TypedCommandInventory,
@@ -259,6 +266,8 @@ pub(crate) struct EngineInner {
     /// manifest-fingerprinted execution limits.
     pub graphiql_schemas: HashMap<String, async_graphql::dynamic::Schema>,
     pub change_hub: crate::graphql::subscribe::ChangeHub,
+    /// Shared live reads ([`crate::graphql::subscribe`]).
+    pub(crate) live: crate::graphql::subscribe::LiveRegistries,
     pub dialect: SqlDialect,
     /// How HTTP and WebSocket requests become sessions (see `identity` module).
     pub(crate) identity: IdentityResolver,
@@ -268,8 +277,10 @@ pub(crate) struct EngineInner {
     pub(crate) read_stores: BTreeMap<String, crate::graphql::read_store::ReadStoreKind>,
     pub(crate) cell_getters:
         BTreeMap<String, std::sync::Arc<dyn crate::graphql::read_store::CellByKeyGetter>>,
-    /// Leaderboard stores by surface name ([`GraphqlEngineBuilder::leaderboard`]).
-    pub(crate) leaderboard_stores: BTreeMap<String, Arc<dyn crate::leaderboard::LeaderboardStore>>,
+    /// External read executors by (section, source name)
+    /// ([`GraphqlEngineBuilder::external_read_source`]).
+    pub(crate) external_executors:
+        BTreeMap<(String, String), Arc<dyn crate::graphql::surface::ExternalReadExecutor>>,
 }
 
 /// Bounds on one origin GraphQL WebSocket connection.
@@ -316,11 +327,12 @@ pub struct GraphqlEngineBuilder {
     pub(crate) protocol_namespace: Option<String>,
     pub(crate) client_applications: BTreeMap<String, ClientApplicationRegistration>,
     pub(crate) command_binding: Option<TypedServiceCommandBinding>,
+    pub(crate) lifecycle: crate::microsvc::LifecycleGate,
     pub(crate) causal_storage_identity: Option<crate::command_ledger::CausalStorageIdentity>,
     pub(crate) pool: GraphqlPool,
-    #[cfg(feature = "gateway-delivery")]
+    #[cfg(feature = "gateway")]
     pub(crate) read_routing: Option<super::ReadRouting>,
-    #[cfg(feature = "gateway-delivery")]
+    #[cfg(feature = "gateway")]
     pub(crate) gateway_versions: Option<crate::graphql::delivery::GatewayVersionStore>,
     pub(crate) catalog: BTreeMap<String, CatalogEntry>,
     pub(crate) by_table: BTreeMap<String, String>,
@@ -331,7 +343,8 @@ pub struct GraphqlEngineBuilder {
     pub(crate) default_limit: u64,
     pub(crate) max_limit: u64,
     pub(crate) max_depth: usize,
-    pub(crate) max_complexity: usize,
+    pub(crate) max_fields: usize,
+    pub(crate) max_rows: u64,
     pub(crate) max_in_list: usize,
     pub(crate) max_bool_width: usize,
     pub(crate) strict_where: bool,
@@ -345,9 +358,7 @@ pub struct GraphqlEngineBuilder {
     pub(crate) pending_errors: Vec<String>,
     pub(crate) identity: Option<IdentityConfig>,
     pub(crate) websocket: WebsocketLimits,
+    pub(crate) live_concurrency: usize,
     pub(crate) read_stores: BTreeMap<String, crate::graphql::read_store::ReadStore>,
-    pub(crate) leaderboards: Vec<(
-        crate::graphql::surface::LeaderboardSurface,
-        Arc<dyn crate::leaderboard::LeaderboardStore>,
-    )>,
+    pub(crate) external: Vec<Arc<dyn crate::graphql::surface::ExternalReadExecutor>>,
 }

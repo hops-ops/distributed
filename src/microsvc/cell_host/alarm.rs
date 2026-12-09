@@ -10,13 +10,27 @@
 
 pub(crate) use crate::schedule::*;
 
-use super::causal::CellDispatchError;
+use super::CellCommandIdentity;
+use crate::microsvc::CausalDispatchError;
+
+impl ArmedSchedule {
+    /// Stable command-ledger identity of this arm in its cell's own ledger.
+    pub fn command_identity(&self) -> Result<CellCommandIdentity, CausalDispatchError> {
+        CellCommandIdentity::new(
+            SCHEDULE_SERVICE_ID,
+            SCHEDULE_SERVICE_ID,
+            schedule_command_id(&self.name, self.generation),
+        )
+    }
+}
 
 /// Whether a dispatch failure should be retried rather than disarm the
 /// schedule.
-pub(crate) fn is_retryable(error: &CellDispatchError) -> bool {
+pub(crate) fn is_retryable(error: &CausalDispatchError) -> bool {
     matches!(
         error,
-        CellDispatchError::InProgress | CellDispatchError::Internal(_)
+        CausalDispatchError::InProgress
+            | CausalDispatchError::ConcurrentWrite
+            | CausalDispatchError::Internal(_)
     )
 }

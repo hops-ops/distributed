@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{
+use crate::domain_event::{
     DomainEventBodyDescriptor, DomainEventBodyKind, DomainEventDescriptor, DomainEventEnvelope,
     DomainEventOccurrence, DOMAIN_EVENT_BODY_CODEC, DOMAIN_EVENT_BODY_CODEC_VERSION,
 };
@@ -1429,4 +1429,395 @@ fn assert_exact_codec_boundary(kind: &str, limit: usize) -> Result<(), Box<dyn E
         Err(ProjectionProgramError::ValueTooLarge { .. })
     ));
     Ok(())
+}
+
+/// The programs of `tests/fixtures/resolved-projection-plan-v1.json`:
+/// expression keys and an envelope partition (`golden`); mutation input keys
+/// bound through arm bindings and a body partition (`input_keys`); a constant
+/// key and the unit partition (`constant_key`).
+fn resolved_plan_vector_programs(
+) -> Result<Vec<(&'static str, ProjectionProgram)>, ProjectionProgramError> {
+    use crate::mutation::{
+        body_field_binding, compile_projection, envelope_binding, MutationColumn,
+        MutationOperation, MutationProgram, ProjectionHandler,
+    };
+
+    let input_column = |name: &str, input: &str| {
+        MutationColumn::try_new(name, ProjectionValueType::String, [input])
+    };
+    let input_keys = compile_projection(
+        "todo-titles",
+        1,
+        ProjectionPartition::Expression(body_path(&["owner_id"])?),
+        [ProjectionHandler::try_new(
+            "renamed",
+            ProjectionEventSelector::try_from_descriptor(&renamed_descriptor())?,
+            vec![
+                body_field_binding(["id"], ["todo_id"], ProjectionValueType::String)?,
+                body_field_binding(["title"], ["title"], ProjectionValueType::String)?,
+                envelope_binding(["stream"], ProjectionEnvelopeField::AggregateId)?,
+            ],
+            MutationProgram::try_new(
+                "rename-todo",
+                1,
+                vec![MutationOperation::try_new(
+                    "upsert-title",
+                    MutationKind::Upsert,
+                    ProjectionTarget::try_new("TodoTitles", "todo_titles")?,
+                    vec![input_column("todo_id", "id")?],
+                    vec![
+                        input_column("todo_id", "id")?,
+                        input_column("title", "title")?,
+                        input_column("stream", "stream")?,
+                    ],
+                )?],
+            )?,
+        )?],
+    )?;
+    Ok(vec![
+        ("golden", golden_program()?),
+        ("input_keys", input_keys),
+        (
+            "constant_key",
+            simple_program(ProjectionEventSelector::try_from_descriptor(
+                &purged_descriptor(),
+            )?)?,
+        ),
+    ])
+}
+
+fn renamed_descriptor() -> DomainEventDescriptor {
+    descriptor(
+        "todo.renamed",
+        DomainEventBodyKind::Event,
+        "TodoRenamed",
+        PATCH_FP,
+    )
+}
+
+fn purged_descriptor() -> DomainEventDescriptor {
+    descriptor(
+        "todo.purged",
+        DomainEventBodyKind::Deletion,
+        "TodoDeleted",
+        DELETE_FP,
+    )
+}
+
+/// The whole fixture document: the programs, and for each case the program
+/// it runs, the occurrence and the plan that occurrence resolves to.
+///
+/// Cases cover a full upsert with model and relationship invalidations and
+/// JSON string escapes, a patch with an unset field, a composite delete key
+/// with an unlink, a related insert with a link and integer bounds, input
+/// keys with a body partition, and a constant key in the unit partition.
+fn resolved_plan_vector() -> Result<Value, Box<dyn Error>> {
+    let state = descriptor(
+        "todo.state-published",
+        DomainEventBodyKind::State,
+        "TodoState",
+        STATE_FP,
+    );
+    let reassigned = descriptor(
+        "todo.reassigned",
+        DomainEventBodyKind::State,
+        "TodoState",
+        RELATED_FP,
+    );
+    let cases = [
+        (
+            "expression-keys-upsert-invalidations",
+            "golden",
+            occurrence(
+                state,
+                &json!({
+                    "todo_id": "todo-001",
+                    "owner_id": "owner-α",
+                    "owner_count": 9,
+                    "title": "Résumé 🚀 \"quoted\" \\ tab\t",
+                    "status": "completed",
+                    "priority": -1
+                }),
+            )?,
+        ),
+        (
+            "expression-keys-patch-unset",
+            "golden",
+            occurrence(
+                renamed_descriptor(),
+                &json!({"todo_id": "todo-001", "title": "Renamed"}),
+            )?,
+        ),
+        (
+            "composite-key-delete-unlink",
+            "golden",
+            occurrence(
+                purged_descriptor(),
+                &json!({"key": "todo-001", "incarnation": 3, "owner_id": "owner-001"}),
+            )?,
+        ),
+        (
+            "related-insert-link",
+            "golden",
+            occurrence(
+                reassigned,
+                &json!({"todo_id": "todo-001", "owner_id": "owner-002"}),
+            )?,
+        ),
+        (
+            "input-keys-body-partition",
+            "input_keys",
+            occurrence(
+                renamed_descriptor(),
+                &json!({"todo_id": "todo-002", "owner_id": "owner-003", "title": "Bound"}),
+            )?,
+        ),
+        (
+            "constant-key-unit-partition",
+            "constant_key",
+            occurrence(purged_descriptor(), &json!({"key": "ignored"}))?,
+        ),
+    ];
+
+    let programs = resolved_plan_vector_programs()?;
+    let mut case_values = Vec::new();
+    for (name, program_name, occurrence) in &cases {
+        let (_, program) = programs
+            .iter()
+            .find(|(candidate, _)| candidate == program_name)
+            .ok_or("unknown vector program")?;
+        case_values.push(json!({
+            "name": name,
+            "program": program_name,
+            "occurrence": occurrence,
+            "plan": ResolvedProjectionPlan::resolve(program, occurrence)?,
+        }));
+    }
+    let program_values = programs
+        .iter()
+        .map(|(name, program)| Ok(((*name).to_owned(), serde_json::to_value(program)?)))
+        .collect::<Result<serde_json::Map<_, _>, Box<dyn Error>>>()?;
+    Ok(json!({
+        "fixture": "resolved-projection-plan",
+        "version": 1,
+        "programs": program_values,
+        "cases": case_values,
+    }))
+}
+
+#[test]
+fn resolved_plans_match_the_shared_fixture() -> Result<(), Box<dyn Error>> {
+    // The TypeScript suite (`js/tests/resolved-projection-plan.test.mjs`)
+    // canonicalizes the same file to the same bytes, so no digest is pinned.
+    let fixture = include_bytes!("../../tests/fixtures/resolved-projection-plan-v1.json");
+    let fixture = fixture
+        .strip_suffix(b"\n")
+        .ok_or("the resolved-plan fixture must end with one newline")?;
+    let expected = canonical::canonical_json_bytes(&resolved_plan_vector()?)?;
+    assert_eq!(
+        std::str::from_utf8(fixture)?,
+        std::str::from_utf8(&expected)?
+    );
+
+    // Each case maps its occurrence, read back from the file, to its plan bytes.
+    let document: Value = serde_json::from_slice(fixture)?;
+    let programs = resolved_plan_vector_programs()?;
+    let cases = document["cases"].as_array().ok_or("fixture cases")?;
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let program_name = case["program"].as_str().ok_or("case program")?;
+        let (_, program) = programs
+            .iter()
+            .find(|(candidate, _)| *candidate == program_name)
+            .ok_or("unknown vector program")?;
+        assert_eq!(
+            &serde_json::to_value(program)?,
+            &document["programs"][program_name]
+        );
+        let occurrence = DomainEventOccurrence::from_canonical_bytes(
+            &canonical::canonical_json_bytes(&case["occurrence"])?,
+        )?;
+        let plan = ResolvedProjectionPlan::resolve(program, &occurrence)?;
+        assert_eq!(
+            plan.canonical_bytes()?,
+            canonical::canonical_json_bytes(&case["plan"])?,
+            "case {}",
+            case["name"]
+        );
+    }
+    Ok(())
+}
+
+/// Expression resolution over one occurrence: every envelope field, and the
+/// composite expressions' value, absence and rejection rules.
+mod expression_resolution {
+    use super::*;
+
+    fn resolve(
+        expression: &ProjectionExpression,
+        occurrence: &DomainEventOccurrence,
+        body: &Value,
+    ) -> Result<ResolvedProjectionValue, ProjectionProgramError> {
+        expression.resolve(occurrence, body)
+    }
+
+    fn value(value: ProjectionValue) -> ResolvedProjectionValue {
+        ResolvedProjectionValue::Value(value)
+    }
+
+    fn fixture() -> Result<(DomainEventOccurrence, Value), Box<dyn Error>> {
+        let body = json!({"title": "write tests", "nested": {"title": "inner"}});
+        let occurrence = occurrence(
+            descriptor(
+                "todo.renamed",
+                DomainEventBodyKind::Event,
+                "TodoRenamed",
+                PATCH_FP,
+            ),
+            &body,
+        )?;
+        Ok((occurrence, body))
+    }
+
+    #[test]
+    fn every_envelope_field_resolves_from_the_occurrence() -> Result<(), Box<dyn Error>> {
+        use ProjectionEnvelopeField as F;
+        let (occurrence, body) = fixture()?;
+        let string = |text: &str| ProjectionValue::string(text);
+        let cases = [
+            (
+                F::OccurrenceVersion,
+                ProjectionValue::unsigned(occurrence.occurrence_version().into()),
+            ),
+            (F::OccurrenceId, string(occurrence.id())),
+            (F::EventName, string("todo.renamed")),
+            (F::EventVersion, ProjectionValue::unsigned(1)),
+            (F::BodyFingerprint, string(PATCH_FP)),
+            (F::BodyKind, string("event")),
+            (F::BodyTypeName, string("TodoRenamed")),
+            (F::BodyVersion, ProjectionValue::unsigned(1)),
+            (
+                F::BodySchema,
+                string("urn:distributed:test:projection-body:v1"),
+            ),
+            (F::BodyCodec, string(DOMAIN_EVENT_BODY_CODEC)),
+            (
+                F::BodyCodecVersion,
+                ProjectionValue::unsigned(DOMAIN_EVENT_BODY_CODEC_VERSION.into()),
+            ),
+            (F::AggregateType, string("todo")),
+            (F::AggregateId, string("todo-001")),
+            (F::AggregateSequence, ProjectionValue::unsigned(7)),
+            (F::PublicationOrdinal, ProjectionValue::unsigned(2)),
+        ];
+        for (field, expected) in cases {
+            assert_eq!(
+                resolve(&ProjectionExpression::envelope(field), &occurrence, &body)?,
+                value(expected),
+                "{field:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn composite_expressions_resolve_or_propagate_absence() -> Result<(), Box<dyn Error>> {
+        let (occurrence, body) = fixture()?;
+        let title = || body_path(&["title"]);
+        let missing = || body_path(&["missing"]);
+        let constant = |text: &str| ProjectionExpression::constant(ProjectionValue::string(text));
+        let concat = |arguments| {
+            ProjectionExpression::transform(ProjectionScalarTransform::StringConcat, arguments)
+        };
+        let first = |arguments| {
+            ProjectionExpression::transform(ProjectionScalarTransform::FirstPresent, arguments)
+        };
+        let null = || ProjectionExpression::constant(ProjectionValue::null());
+        let absent = ResolvedProjectionValue::Absent;
+        let cases = [
+            (
+                "list",
+                ProjectionExpression::list(vec![title()?, constant("x")])?,
+                value(ProjectionValue::try_from_json(json!(["write tests", "x"]))?),
+            ),
+            (
+                "list with an absent element",
+                ProjectionExpression::list(vec![title()?, missing()?])?,
+                absent.clone(),
+            ),
+            (
+                "object",
+                ProjectionExpression::object([("b", constant("x")), ("a", title()?)])?,
+                value(ProjectionValue::try_from_json(
+                    json!({"a": "write tests", "b": "x"}),
+                )?),
+            ),
+            (
+                "object with an absent field",
+                ProjectionExpression::object([("a", missing()?)])?,
+                absent.clone(),
+            ),
+            (
+                "enum",
+                ProjectionExpression::enum_variant("Status", "Open")?,
+                value(ProjectionValue::enum_variant("Status", "Open")),
+            ),
+            (
+                "nested body path",
+                body_path(&["nested", "title"])?,
+                value(ProjectionValue::string("inner")),
+            ),
+            (
+                "path through a scalar",
+                body_path(&["title", "inner"])?,
+                absent.clone(),
+            ),
+            (
+                "string concat",
+                concat(vec![constant("todo:"), title()?])?,
+                value(ProjectionValue::string("todo:write tests")),
+            ),
+            (
+                "string concat with an absent argument",
+                concat(vec![constant("todo:"), missing()?])?,
+                absent.clone(),
+            ),
+            (
+                "first present skips absence",
+                first(vec![missing()?, title()?])?,
+                value(ProjectionValue::string("write tests")),
+            ),
+            (
+                "explicit null is present",
+                first(vec![null(), title()?])?,
+                value(ProjectionValue::null()),
+            ),
+            ("nothing present", first(vec![missing()?])?, absent),
+        ];
+        for (name, expression, expected) in cases {
+            assert_eq!(
+                resolve(&expression, &occurrence, &body)?,
+                expected,
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            resolve(
+                &concat(vec![
+                    constant("n"),
+                    ProjectionExpression::constant(ProjectionValue::unsigned(1)),
+                ])?,
+                &occurrence,
+                &body,
+            ),
+            Err(ProjectionProgramError::InvalidOperation { reason, .. })
+                if reason == "all arguments must resolve to strings"
+        ));
+        assert!(matches!(
+            first(Vec::new()),
+            Err(ProjectionProgramError::InvalidOperation { reason, .. })
+                if reason == "scalar transforms require at least one argument"
+        ));
+        Ok(())
+    }
 }

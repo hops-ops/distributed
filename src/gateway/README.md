@@ -11,7 +11,7 @@ Contexts are in-process assertions and have no client deserializer.
 The gateway does not translate a cookie or `x-user-id` into a credential.
 A configured session provider may resolve an Auth.js session and supply its
 access token; the backend must still validate that token and authorize the
-operation. With `graphql` enabled, `graphql::identity::OidcGatewayProvider`
+operation. With `graphql` enabled, `graphql::OidcGatewayProvider`
 reuses the existing JWT validator, JWKS cache and role mapping. This optional
 adapter does not make the portable gateway depend on GraphQL.
 
@@ -50,9 +50,17 @@ exhaustion returns 503. Response bytes stream without a whole-body buffer;
 dropping the body releases capacity and cancels its upstream stream. WebSocket
 upgrades require an explicit target opt-in and close on disconnect, identity
 expiry or configured lifetime. Exact public-origin loops fail construction;
-a bounded hop chain also detects loops through aliases at runtime.
+a bounded hop chain also detects loops through aliases at runtime. Both
+adapters apply one rule (`append_hop`): a request whose
+`x-distributed-gateway-hops` chain already names this gateway, already holds
+`MAX_HOPS` (8) entries, or would exceed `MAX_HOPS_BYTES` (1024) returns 508.
 
-`BindingKind::Zones` (`NativeBinding::Zones`) routes a prefix such as
+Credentials fail closed on both adapters (`Credentials::from_fields`): more
+than one Authorization field, or a comma in one (how Fetch runtimes fold
+repeated fields), is unauthorized, as is a credential over
+`MAX_CREDENTIAL_BYTES`. Multiple Cookie fields are joined with `; `.
+
+`BindingKind::Zones` (`NativeBinding::Zones`, `WorkerBinding::Zones`) routes a prefix such as
 `/zones` to a zone host, e.g. celld's public listener. The path is forwarded
 unchanged and WebSocket upgrades are always allowed; zones verify their own
 join tickets, so the gateway forwards no credential. Mount it on the zone
@@ -65,7 +73,7 @@ projector or event consumer. Disabling this mount restores previous entrypoints.
 
 ### GraphQL executors
 
-`gateway-graphql` adds a portable parser-based selected-operation policy; it
+`gateway` includes a portable parser-based selected-operation policy; it
 compiles to Wasm without an executor. `gateway-graphql-native` binds the existing
 GraphQL HTTP/WS executor or a whole remote endpoint to `NativeBinding::Graphql`.
 Build query-only engines without command inventory and with `subscriptions(false)`
@@ -83,7 +91,7 @@ the existing direct executor routes; no migration is required.
 
 ### Causal read routing
 
-`gateway-delivery` supplies bounded exact-scope identity, dependency overlap and
+`gateway` supplies bounded exact-scope identity, dependency overlap and
 record/index minima contracts without a server or SQL dependency. With GraphQL,
 `ReadRouting::new(replica).stale_tolerant(document, operation_name)` explicitly
 registers stale-tolerant reads. Pass it to `GraphqlEngineBuilder::read_routing`;
@@ -114,7 +122,7 @@ to primary; keep client revision fences active during a deployment rollback.
 The isolated physical standby fixture is documented in tests/gateway-postgres.
 
 Snapshot caching is available through the explicit `NativeDelivery::snapshots`
-resource (`gateway-graphql-native,gateway-delivery`). Origin-side
+resource (`gateway-graphql-native`). Origin-side
 `GatewayVersionStore` supplies transactional data/proof dependency versions;
 every hit authenticates and validates at the primary without result SQL.
 See [activation, limits, public-age policy and rollback](../../docs/gateway/snapshot-cache.md).

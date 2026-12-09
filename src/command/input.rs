@@ -17,26 +17,38 @@ use super::{CommandTypeDef, CommandTypeField};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandInputError {
-    message: String,
+    /// The offending value; `None` for a definition error.
+    path: Option<String>,
+    detail: String,
 }
 
 impl CommandInputError {
-    fn at(path: &str, message: impl Into<String>) -> Self {
+    fn at(path: &str, detail: impl Into<String>) -> Self {
         Self {
-            message: format!("command input `{path}` {}", message.into()),
+            path: Some(path.to_string()),
+            detail: detail.into(),
         }
     }
 
-    fn configuration(message: impl Into<String>) -> Self {
+    fn configuration(detail: impl Into<String>) -> Self {
         Self {
-            message: format!("command input definition {}", message.into()),
+            path: None,
+            detail: detail.into(),
+        }
+    }
+
+    /// The error about a value of `subject` (`command input`, `command output`).
+    fn describe(&self, subject: &str) -> String {
+        match &self.path {
+            Some(path) => format!("{subject} `{path}` {}", self.detail),
+            None => format!("{subject} definition {}", self.detail),
         }
     }
 }
 
 impl std::fmt::Display for CommandInputError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+        formatter.write_str(&self.describe("command input"))
     }
 }
 
@@ -46,6 +58,8 @@ impl std::error::Error for CommandInputError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CanonicalCommandInput {
     wire: Value,
+    /// The canonical encoding the digest was taken over.
+    bytes: Vec<u8>,
     digest: [u8; 32],
 }
 
@@ -58,6 +72,50 @@ impl CanonicalCommandInput {
     #[cfg(test)]
     pub(crate) fn hash(&self) -> String {
         format!("sha256:{}", hex_digest(&self.digest))
+    }
+
+    /// Overwrite every `now()` input default with the host clock, as canonical
+    /// unix milliseconds.
+    ///
+    /// The digest keeps identifying the input the caller submitted: a retry of
+    /// the same command id carries the same client preview value and must not
+    /// look like a different command because the server clock moved. Every
+    /// other consumer (decode, effects, the command message) sees the stamped
+    /// value, so the caller's clock never reaches stored state.
+    pub(crate) fn stamp_now(
+        mut self,
+        defaults: &[super::CommandInputDefault],
+        now: Option<std::time::SystemTime>,
+    ) -> Result<Self, CommandInputError> {
+        let mut stamped = false;
+        for default in defaults {
+            if default.generator != super::InputDefaultGenerator::Now {
+                continue;
+            }
+            let [field] = default.path.as_slice() else {
+                return Err(CommandInputError::configuration(
+                    "now() default must target one top-level field",
+                ));
+            };
+            let now = now.ok_or_else(|| {
+                CommandInputError::configuration("now() default requires the host clock")
+            })?;
+            let millis = now
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| CommandInputError::configuration("host clock is before 1970"))?
+                .as_millis();
+            let Value::Object(object) = &mut self.wire else {
+                return Err(CommandInputError::at("$", "must be an object"));
+            };
+            object.insert(field.clone(), Value::String(millis.to_string()));
+            stamped = true;
+        }
+        if stamped {
+            self.bytes = serde_json::to_vec(&self.wire).map_err(|error| {
+                CommandInputError::at("$", format!("cannot be canonically encoded: {error}"))
+            })?;
+        }
+        Ok(self)
     }
 
     /// Decode the retained wire value exactly once into the route's registered
@@ -75,6 +133,7 @@ impl CanonicalCommandInput {
         Ok(CanonicalTypedCommandInput {
             decoded,
             wire: self.wire,
+            bytes: self.bytes,
             digest: self.digest,
         })
     }
@@ -84,6 +143,7 @@ impl CanonicalCommandInput {
 pub(crate) struct CanonicalTypedCommandInput<I> {
     decoded: I,
     wire: Value,
+    bytes: Vec<u8>,
     digest: [u8; 32],
 }
 
@@ -103,8 +163,10 @@ impl<I> CanonicalTypedCommandInput<I> {
         format!("sha256:{}", hex_digest(&self.digest))
     }
 
-    pub(crate) fn into_parts(self) -> (I, Value, [u8; 32]) {
-        (self.decoded, self.wire, self.digest)
+    /// The decoded input, its canonical wire value, that value's canonical
+    /// encoding, and the digest of the encoding.
+    pub(crate) fn into_parts(self) -> (I, Value, Vec<u8>, [u8; 32]) {
+        (self.decoded, self.wire, self.bytes, self.digest)
     }
 }
 
@@ -116,8 +178,25 @@ pub(crate) fn canonicalize_command_input(
     let bytes = serde_json::to_vec(&wire).map_err(|error| {
         CommandInputError::at("$", format!("cannot be canonically encoded: {error}"))
     })?;
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    Ok(CanonicalCommandInput { wire, digest })
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    Ok(CanonicalCommandInput {
+        wire,
+        bytes,
+        digest,
+    })
+}
+
+#[cfg(feature = "http")]
+/// Check a command payload produced elsewhere (an aggregate cell) against
+/// the command's declared output type, by the input rules: every required
+/// field present, no undeclared field, every value of its declared type.
+pub(crate) fn validate_command_output(
+    definition: &CommandTypeDef,
+    output: &Value,
+) -> Result<(), String> {
+    canonicalize_object(definition, output.clone(), "$")
+        .map(|_| ())
+        .map_err(|error| error.describe("command output"))
 }
 
 #[cfg(test)]
@@ -593,5 +672,337 @@ mod tests {
         assert_eq!(typed.decoded(), &RenamedInput { id: "one".into() });
         assert_eq!(typed.wire(), &json!({ "wireId": "one" }));
         assert_eq!(typed.hash().len(), "sha256:".len() + 64);
+    }
+
+    fn scalar(type_name: &str) -> CommandTypeDef {
+        CommandTypeDef::new(
+            "ScalarInput",
+            vec![field("value", type_name, false, false, false, None)],
+        )
+    }
+
+    #[test]
+    fn scalar_leaves_are_normalized_or_rejected_at_their_path() {
+        struct Case {
+            name: &'static str,
+            type_name: &'static str,
+            value: Value,
+            expected: Result<Value, &'static str>,
+        }
+        let cases = [
+            Case {
+                name: "integer id becomes a string",
+                type_name: "ID",
+                value: json!(7),
+                expected: Ok(json!("7")),
+            },
+            Case {
+                name: "string id",
+                type_name: "ID",
+                value: json!("a"),
+                expected: Ok(json!("a")),
+            },
+            Case {
+                name: "fractional id",
+                type_name: "ID",
+                value: json!(1.5),
+                expected: Err("must be a string or integer ID"),
+            },
+            Case {
+                name: "string",
+                type_name: "String",
+                value: json!(1),
+                expected: Err("must be a string"),
+            },
+            Case {
+                name: "timestamp",
+                type_name: "Timestamptz",
+                value: json!("2024-02-29T23:59:60.5+05:30"),
+                expected: Ok(json!("2024-02-29T23:59:60.5+05:30")),
+            },
+            Case {
+                name: "timestamp, not rfc 3339",
+                type_name: "Timestamptz",
+                value: json!("2023-02-29T00:00:00Z"),
+                expected: Err("must be an RFC 3339 timestamp"),
+            },
+            Case {
+                name: "boolean",
+                type_name: "Boolean",
+                value: json!("true"),
+                expected: Err("must be a boolean"),
+            },
+            Case {
+                name: "big int",
+                type_name: "BigInt",
+                value: json!(u64::MAX),
+                expected: Ok(json!(u64::MAX)),
+            },
+            Case {
+                name: "big int from string",
+                type_name: "BigInt",
+                value: json!("1"),
+                expected: Err("must be an integer"),
+            },
+            Case {
+                name: "int from string",
+                type_name: "Int",
+                value: json!("1"),
+                expected: Err("must be a 32-bit integer"),
+            },
+            Case {
+                name: "int at the lower bound",
+                type_name: "Int",
+                value: json!(i32::MIN),
+                expected: Ok(json!(i32::MIN)),
+            },
+            Case {
+                name: "float",
+                type_name: "Float",
+                value: json!(2),
+                expected: Ok(json!(2.0)),
+            },
+            Case {
+                name: "float from string",
+                type_name: "Float",
+                value: json!("2"),
+                expected: Err("must be a number"),
+            },
+            Case {
+                name: "base64",
+                type_name: "Bytea",
+                value: json!("aGk="),
+                expected: Ok(json!("aGk=")),
+            },
+            Case {
+                name: "base64, not canonical",
+                type_name: "Bytea",
+                value: json!("aGk"),
+                expected: Err("must be canonical base64"),
+            },
+            Case {
+                name: "base64 from number",
+                type_name: "Bytea",
+                value: json!(1),
+                expected: Err("must be a base64 string"),
+            },
+            Case {
+                name: "json keeps any value",
+                type_name: "JSON",
+                value: json!([{"b": 1, "a": 2}]),
+                expected: Ok(json!([{"a": 2, "b": 1}])),
+            },
+        ];
+        for case in cases {
+            let result =
+                canonicalize_command_input(&scalar(case.type_name), json!({ "value": case.value }));
+            match (result, case.expected) {
+                (Ok(input), Ok(expected)) => {
+                    assert_eq!(input.wire()["value"], expected, "{}", case.name);
+                }
+                (Err(error), Err(detail)) => assert_eq!(
+                    error,
+                    CommandInputError::at("$.value", detail),
+                    "{}",
+                    case.name
+                ),
+                (result, expected) => panic!("{}: got {result:?}, want {expected:?}", case.name),
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_definitions_and_shapes_are_rejected() {
+        let mut unsigned_string = field("value", "String", false, false, false, None);
+        unsigned_string.unsigned_integer = Some(crate::command::CommandUnsignedInteger::U8);
+        let cases = [
+            (
+                "input is not an object",
+                scalar("String"),
+                json!([1]),
+                CommandInputError::at("$", "must be an object"),
+            ),
+            (
+                "nested input is not an object",
+                definition(),
+                json!({ "id": "one", "tags": [], "nested": 1 }),
+                CommandInputError::at("$.nested", "must be an object"),
+            ),
+            (
+                "list field given a scalar",
+                definition(),
+                json!({ "id": "one", "tags": "a", "nested": { "count": 1 } }),
+                CommandInputError::at("$.tags", "must be a list"),
+            ),
+            (
+                "repeated field",
+                CommandTypeDef::new(
+                    "Twice",
+                    vec![
+                        field("value", "String", false, false, false, None),
+                        field("value", "String", false, false, false, None),
+                    ],
+                ),
+                json!({ "value": "a" }),
+                CommandInputError::configuration("`Twice` repeats field `value`"),
+            ),
+            (
+                "unsupported scalar",
+                scalar("Vector"),
+                json!({ "value": 1 }),
+                CommandInputError::configuration(
+                    "`Vector` field `value` uses unsupported scalar `Vector`",
+                ),
+            ),
+            (
+                "unsigned refinement on a string",
+                CommandTypeDef::new("Unsigned", vec![unsigned_string]),
+                json!({ "value": 1 }),
+                CommandInputError::at("$.value", "unsigned refinement requires BigInt"),
+            ),
+        ];
+        for (name, definition, input, expected) in cases {
+            assert_eq!(
+                canonicalize_command_input(&definition, input).unwrap_err(),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn nullable_list_items_are_kept_as_null() {
+        let definition = CommandTypeDef::new(
+            "Items",
+            vec![field("items", "BigInt", false, true, true, None)],
+        );
+        let input = canonicalize_command_input(&definition, json!({ "items": [1, null] })).unwrap();
+        assert_eq!(input.wire()["items"], json!([1, null]));
+    }
+
+    #[test]
+    fn errors_name_the_value_path_or_the_definition() {
+        assert_eq!(
+            CommandInputError::at("$.id", "is required").to_string(),
+            "command input `$.id` is required"
+        );
+        assert_eq!(
+            CommandInputError::configuration("is broken").describe("command output"),
+            "command output definition is broken"
+        );
+    }
+
+    #[test]
+    fn rfc3339_timestamps_are_checked_field_by_field() {
+        let cases = [
+            ("utc", "2026-01-31T12:30:45Z", true),
+            ("lower-case separators", "2026-01-31t12:30:45z", true),
+            ("fraction and offset", "2026-01-31T12:30:45.123-08:00", true),
+            ("leap day in a leap year", "2000-02-29T00:00:00Z", true),
+            ("leap second", "2026-06-30T23:59:60Z", true),
+            ("leap day in a century year", "1900-02-29T00:00:00Z", false),
+            ("day 31 of a 30-day month", "2026-04-31T00:00:00Z", false),
+            ("day zero", "2026-01-00T00:00:00Z", false),
+            ("month 13", "2026-13-01T00:00:00Z", false),
+            ("hour 24", "2026-01-01T24:00:00Z", false),
+            ("minute 60", "2026-01-01T00:60:00Z", false),
+            ("second 61", "2026-01-01T00:00:61Z", false),
+            ("space separator", "2026-01-01 00:00:00Z", false),
+            ("no zone", "2026-01-01T00:00:00", false),
+            ("empty fraction", "2026-01-01T00:00:00.Z", false),
+            ("trailing text", "2026-01-01T00:00:00Zx", false),
+            ("offset without colon", "2026-01-01T00:00:00+0000", false),
+            ("offset hour 24", "2026-01-01T00:00:00+24:00", false),
+            ("offset minute 60", "2026-01-01T00:00:00+00:60", false),
+            ("non-digit year", "2O26-01-01T00:00:00Z", false),
+        ];
+        for (name, value, expected) in cases {
+            assert_eq!(is_rfc3339_timestamp(value), expected, "{name}: {value}");
+        }
+    }
+
+    fn default(
+        generator: super::super::InputDefaultGenerator,
+        path: &[&str],
+    ) -> super::super::CommandInputDefault {
+        super::super::CommandInputDefault {
+            generator,
+            path: path.iter().map(|segment| segment.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn stamp_now_overwrites_the_client_value_and_keeps_the_submitted_digest() {
+        use super::super::InputDefaultGenerator::{Now, Ulid};
+        let definition = CommandTypeDef::new(
+            "Stamped",
+            vec![
+                field("at", "String", false, false, false, None),
+                field("id", "String", false, false, false, None),
+            ],
+        );
+        let submitted =
+            canonicalize_command_input(&definition, json!({ "at": "1", "id": "client" })).unwrap();
+        let submitted_hash = submitted.hash();
+        let clock = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
+        let stamped = submitted
+            .stamp_now(
+                &[default(Ulid, &["id"]), default(Now, &["at"])],
+                Some(clock),
+            )
+            .unwrap();
+        assert_eq!(
+            stamped.wire(),
+            &json!({ "at": "1700000000123", "id": "client" })
+        );
+        assert_eq!(
+            stamped.hash(),
+            submitted_hash,
+            "the digest names the submitted input"
+        );
+        assert_eq!(stamped.bytes, serde_json::to_vec(stamped.wire()).unwrap());
+
+        let unstamped =
+            canonicalize_command_input(&definition, json!({ "at": "1", "id": "client" })).unwrap();
+        let untouched = unstamped
+            .clone()
+            .stamp_now(&[default(Ulid, &["id"])], None)
+            .unwrap();
+        assert_eq!(untouched, unstamped, "no now() default needs no clock");
+    }
+
+    #[test]
+    fn stamp_now_rejects_nested_targets_and_a_missing_clock() {
+        use super::super::InputDefaultGenerator::Now;
+        let input =
+            || canonicalize_command_input(&scalar("String"), json!({ "value": "1" })).unwrap();
+        let before_epoch = std::time::UNIX_EPOCH - std::time::Duration::from_secs(1);
+        let cases = [
+            (
+                "nested path",
+                default(Now, &["a", "b"]),
+                Some(std::time::SystemTime::now()),
+                "now() default must target one top-level field",
+            ),
+            (
+                "no host clock",
+                default(Now, &["value"]),
+                None,
+                "now() default requires the host clock",
+            ),
+            (
+                "clock before 1970",
+                default(Now, &["value"]),
+                Some(before_epoch),
+                "host clock is before 1970",
+            ),
+        ];
+        for (name, default, clock, detail) in cases {
+            assert_eq!(
+                input().stamp_now(&[default], clock).unwrap_err(),
+                CommandInputError::configuration(detail),
+                "{name}"
+            );
+        }
     }
 }

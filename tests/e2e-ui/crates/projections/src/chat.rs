@@ -8,9 +8,9 @@
 //! partition-wide resume cursors.
 
 use chat_domain::ChatMessagePostedDomainEvent;
+use distributed::mutation::Mutation;
 use distributed::mutation_file;
 use distributed::projection::lower::{DirectCandidate, ProjectionDescriptor};
-use distributed::Mutation;
 use e2e_readmodels::ChatMessages;
 
 /// Mutation: complete-row upsert for chat messages.
@@ -27,7 +27,6 @@ distributed::projection! {
     pub const CHAT_MESSAGES: ProjectionDescriptor<DirectCandidate> = {
         name: "project_chat_messages",
         version: 1,
-        epoch: "e2e-ui-chat-v2",
         model: ChatMessages,
         on {
             events: [ChatMessagePostedDomainEvent],
@@ -40,7 +39,9 @@ distributed::projection! {
 #[cfg(test)]
 mod tests {
     use distributed::domain_event::DomainEventContract;
-    use distributed::{MutationKind, RelationalReadModel, RowValue, TableMutation};
+    use distributed::projection::MutationKind;
+    use distributed::read_model::RelationalReadModel;
+    use distributed::table::RowValue;
 
     use super::*;
     use chat_domain::{ChatMessage, ChatMessagePostedDomainEvent};
@@ -59,11 +60,12 @@ mod tests {
             .unwrap()
             .plan(occurrence)
             .unwrap();
-        let TableMutation::UpsertRow(row) = &lowered.write_plan.mutations[0] else {
-            panic!("expected upsert");
+        let [(resolved, record)] = lowered.records().collect::<Vec<_>>()[..] else {
+            panic!("expected one record");
         };
+        assert_eq!(resolved.kind(), MutationKind::Upsert);
         assert_eq!(
-            row.values.get("body"),
+            record.values().get("body"),
             Some(&RowValue::String("hello".into()))
         );
         assert_eq!(

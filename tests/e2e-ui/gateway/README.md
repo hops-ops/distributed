@@ -2,7 +2,8 @@
 
 Run `npm ci --prefix tests/gateway-auth`, install that fixture's Playwright
 Chromium, then `node tests/e2e-ui/gateway/run.mjs` from the repository root.
-Rust stable, wasm32-unknown-unknown and wasm-pack are required. The runner uses
+Rust stable and wasm32-unknown-unknown are required (`distributed build`
+supplies `wasm-pack`). The runner uses
 `distributed build` to generate a coherent application and production SvelteKit
 bundle; `GATEWAY_SKIP_BUILD=1` reuses an already successful build for iteration.
 

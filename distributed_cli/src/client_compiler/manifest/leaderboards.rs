@@ -4,52 +4,43 @@
 
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
-
 use super::*;
 
 /// The only row type the framework emits for leaderboards.
 pub(crate) const LEADERBOARD_ENTRY_TYPENAME: &str = "LeaderboardEntry";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ManifestLeaderboard {
-    pub(crate) name: String,
-    pub(crate) entry_typename: String,
-    pub(crate) order: String,
-    pub(crate) boards: String,
-    pub(crate) default_first: u32,
-    pub(crate) max_first: u32,
-    pub(crate) max_radius: u32,
-    pub(crate) roots: Vec<ManifestLeaderboardRoot>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ManifestLeaderboardRoot {
-    pub(crate) name: String,
-    pub(crate) operation: String,
-    pub(crate) list: bool,
-    pub(crate) live: bool,
-    pub(crate) arguments: Vec<ManifestLeaderboardArgument>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ManifestLeaderboardArgument {
-    pub(crate) name: String,
-    pub(crate) type_name: String,
-    pub(crate) nullable: bool,
-}
-
 fn invalid(message: impl Into<String>) -> ClientCompileError {
     ClientCompileError::manifest("client.manifest.leaderboard", message)
 }
 
+/// The typed `leaderboards` section of the manifest's external read sources.
+/// Any other section is refused: this compiler cannot generate a client for
+/// it.
+pub(crate) fn external_leaderboards(
+    external: &std::collections::BTreeMap<String, Vec<serde_json::Value>>,
+) -> Result<Vec<ClientLeaderboard>, ClientCompileError> {
+    let mut leaderboards = Vec::new();
+    for (section, values) in external {
+        if section != LEADERBOARDS_SECTION {
+            return Err(ClientCompileError::manifest(
+                "client.manifest.external",
+                format!("unknown external read source section `{section}`"),
+            ));
+        }
+        for value in values {
+            leaderboards.push(
+                serde_json::from_value(value.clone())
+                    .map_err(|error| invalid(format!("malformed leaderboard: {error}")))?,
+            );
+        }
+    }
+    Ok(leaderboards)
+}
+
 /// Validate the leaderboard section against itself and the read-model roots.
 pub(crate) fn validate_leaderboards(
-    leaderboards: &[ManifestLeaderboard],
-    roots: &std::collections::BTreeMap<(RootOperation, String), ManifestRoot>,
+    leaderboards: &[ClientLeaderboard],
+    roots: &std::collections::BTreeMap<(ClientRootOperation, String), ClientRoot>,
     typenames: &BTreeSet<String>,
 ) -> Result<(), ClientCompileError> {
     if !leaderboards.is_empty() && typenames.contains(LEADERBOARD_ENTRY_TYPENAME) {

@@ -3,19 +3,19 @@
 
 use std::any::TypeId;
 
+use distributed::application::{Application, ApplicationManifest, SurfaceSpec};
 use distributed::command::{
     typed_command, Atomic, CommandInputType, CommandOutputType, CommandTypeDef, CommandTypeField,
     PreparedCommand,
 };
 use distributed::graphql::{
-    build_surface, read, surface_for_role, DistributedClientSurfaceExport,
-    SurfaceOptions, SurfaceProjector,
+    build_surface, read, surface_for_role, DistributedClientSurfaceExport, SurfaceOptions,
+    SurfaceProjector,
 };
 use distributed::microsvc::{CausalCommandContext, HandlerError, Routes, Service};
-use distributed::{
-    Aggregate, AggregateRepository, Application, ApplicationManifest, Entity, EventRecord,
-    InMemoryRepository, ReadModel, ReadModelCatalog, SurfaceSpec,
-};
+use distributed::read_model::ReadModel;
+use distributed::table::ReadModelCatalog;
+use distributed::{Aggregate, AggregateRepository, Entity, EventRecord, InMemoryRepository};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
@@ -86,6 +86,10 @@ struct FixtureAggregate {
 impl Aggregate for FixtureAggregate {
     type ReplayError = std::convert::Infallible;
 
+    fn aggregate_type() -> &'static str {
+        "fixture_aggregate"
+    }
+
     fn entity(&self) -> &Entity {
         &self.entity
     }
@@ -154,8 +158,7 @@ pub fn distributed_client_surface() -> DistributedClientSurfaceExport {
         .expect("fixture typed service should bind")
         .with_projectors([SurfaceProjector::new("project_orders")
             .facts(["order.projected"])
-            .models(["OrderView"])
-            .change_epoch("orders-v1")])
+            .models(["OrderView"])])
         .expect("fixture projector should bind");
     let grants = std::collections::BTreeMap::from([(
         "OrderView".to_string(),

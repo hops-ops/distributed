@@ -4,17 +4,27 @@ mod inbox;
 #[cfg(any(
     feature = "sqlite",
     feature = "postgres",
-    all(feature = "workers-rs", target_arch = "wasm32")
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
 ))]
 pub(crate) mod migrations;
+#[cfg(any(
+    feature = "sqlite",
+    feature = "postgres",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
 pub(crate) mod sql;
-pub(crate) mod sqlite_codec;
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+pub(crate) mod sqlite_select;
 mod traits;
 mod validation;
 
 pub use error::RepositoryError;
+pub(crate) use error::CONCURRENT_WRITE_RETRIES;
 pub use identity::StreamIdentity;
-pub use inbox::{InboxOutcome, InboxReceipt};
+pub use inbox::InboxReceipt;
 pub use traits::{
     CommitBatch, GetStream, InboxStore, PreparedEventAppend, ReadModelWritePlanStore,
     RelationalReadModelQueryStore, Repository, SnapshotStore, SnapshotWrite, StreamWrite,

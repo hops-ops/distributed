@@ -16,6 +16,8 @@
 //!   `Near { near: false }` lets it go dormant, `Near { near: true }` makes
 //!   it active again, and when it lets go for good the zone hibernates.
 //!   Without the grant, or without saying near, a watcher stays passive.
+//! - `admission`: `celld dev`. The admission conformance suite
+//!   (`tests/support/admission.rs`), as the `net` server runs it.
 //! - `fleet`: three celld nodes in production mode on one RustFS bucket
 //!   (docker compose). A zone is reached through a node that does not own
 //!   it, the owner is killed while 200 facts are in flight: the socket
@@ -25,11 +27,12 @@
 //! ```text
 //! (cd tests/celld/zone-worker && worker-build --release)
 //! CELLD_BIN=… CELLD_ESBUILD=… cargo test -p distributed_game \
-//!   --features celld,net --test celld_zone
+//!   --features celld,net --test celld_zone -- --ignored
 //! ```
 //!
-//! Skips without a built worker / celld (and, for `fleet`, docker and the
-//! aws CLI) unless `CELLD_ZONE_REQUIRED=1`.
+//! Every test is live (`#[ignore = "live: ..."]`): run them with
+//! `-- --ignored`. Without a built worker or celld (and, for `fleet`, docker
+//! and the aws CLI) they fail.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -44,16 +47,21 @@ use serde_json::Value;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "../support/admission.rs"]
+mod admission;
 #[path = "../support/celld.rs"]
 mod celld_support;
 #[path = "../support/fleet.rs"]
 mod fleet;
+#[path = "../support/unique.rs"]
+mod unique;
 
 const INTERNAL_SECRET: &str = "test-only-internal-secret-change-me-2026";
 const TICKET_SECRET: &str = "test-only-ticket-secret-change-me-2026";
-const REQUIRED: &str = "CELLD_ZONE_REQUIRED";
 
 /// One `celld dev` at a time: two starting together race for the bundler.
+/// This lock holds within one process; across processes the nextest
+/// `celld-dev` test group (`.config/nextest.toml`) does.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -76,13 +84,7 @@ fn ticket_as(principal: &str, zone: &str, role: Role) -> String {
         .unwrap()
         .as_secs()
         + 120;
-    let nonce = format!(
-        "{principal}-{zone}-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
+    let nonce = unique::unique(&format!("{principal}-{zone}"));
     TicketKey::new(TICKET_SECRET)
         .sign(&TicketClaims::new(principal, zone, exp, nonce, role).with_name(principal))
 }
@@ -94,13 +96,7 @@ fn wake_ticket(principal: &str, zone: &str) -> String {
         .unwrap()
         .as_secs()
         + 120;
-    let nonce = format!(
-        "{principal}-{zone}-wake-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
+    let nonce = unique::unique(&format!("{principal}-{zone}-wake"));
     TicketKey::new(TICKET_SECRET).sign(
         &TicketClaims::new(principal, zone, exp, nonce, Role::Observer)
             .with_name(principal)
@@ -181,7 +177,7 @@ impl Player {
             let frame = tokio::time::timeout(left, self.ws.next()).await.ok()?;
             match frame {
                 Some(Ok(Message::Binary(bytes))) => {
-                    match ServerMessage::decode(&bytes, &ClientMirror::speaking(self.protocol)) {
+                    match ServerMessage::decode(&bytes, &ClientMirror::new()) {
                         Ok(message) => return Some(Got::Server(message)),
                         // Deltas need the Welcome's schema; these tests skip them.
                         Err(_) => continue,
@@ -303,11 +299,10 @@ fn exactly_once(value: &Value, count: u64) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn single_node() {
     let _serial = serial();
-    let Some(celld) = celld_support::Celld::start_worker(&worker(), REQUIRED) else {
-        return;
-    };
+    let celld = celld_support::Celld::start_worker(&worker());
     let base = celld.base();
     let long = Duration::from_secs(30);
 
@@ -326,29 +321,23 @@ async fn single_node() {
     assert_eq!(ana.total(2).await, 5);
     until(&base, "/tally/ana", long, |v| exactly_once(v, 5)).await;
 
-    // The zone answers in the client's protocol version: v1 Welcome for a
-    // v1 client, v2 (runtime features) for v2; a version it does not speak
-    // is refused before the ticket is used, so the same ticket then joins.
-    let mut old = Player::connect(&base, "room-a").await;
-    old.protocol = 1;
-    old.hello(&ticket_as("old", "room-a", Role::Observer)).await;
-    let w = old.welcome_message().await;
-    assert_eq!((w.protocol_version, w.features, w.origin), (1, 0, None));
+    // A Welcome carries the runtime features; a version the zone does not
+    // speak is refused before the ticket is used, so the same ticket then
+    // joins.
     let mut new = Player::connect(&base, "room-a").await;
     new.hello(&ticket_as("new", "room-a", Role::Observer)).await;
     let w = new.welcome_message().await;
-    assert_eq!(w.protocol_version, 2);
     assert_eq!(w.features & feature::FOCUS, feature::FOCUS);
     new.send(ClientMessage::Focus { x: 1.0, y: 2.0 }).await;
     let mut future = Player::connect(&base, "room-a").await;
-    future.protocol = PROTOCOL_VERSION + 1;
+    future.protocol = PROTOCOL_VERSION - 1;
     let same = ticket_as("future", "room-a", Role::Observer);
     future.hello(&same).await;
     assert_eq!(future.refused().await, error::VERSION_MISMATCH);
     let mut future = Player::connect(&base, "room-a").await;
     future.hello(&same).await;
     future.welcome().await;
-    drop((old, new, future));
+    drop((new, future));
 
     // A used ticket is refused.
     let mut replay = Player::connect(&base, "room-a").await;
@@ -387,6 +376,7 @@ async fn single_node() {
             Got::Server(ServerMessage::Handoff {
                 target_zone,
                 transfer_ticket,
+                ..
             }) => {
                 assert_eq!(target_zone, "room-b");
                 Some(transfer_ticket.clone())
@@ -406,11 +396,29 @@ async fn single_node() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
+async fn admission() {
+    let _serial = serial();
+    let celld = celld_support::Celld::start_worker(&worker());
+    let base = celld.base();
+    let probe = base.clone();
+    admission::run(admission::Target {
+        base: base.replacen("http://", "ws://", 1),
+        key: TicketKey::new(TICKET_SECRET),
+        hello_timeout: Duration::from_secs(5),
+        awake: move |zone: String| {
+            let probe = probe.clone();
+            async move { get(&probe, &format!("/zones/{zone}/info")).await["awake"] == true }
+        },
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn watchers() {
     let _serial = serial();
-    let Some(celld) = celld_support::Celld::start_worker(&worker(), REQUIRED) else {
-        return;
-    };
+    let celld = celld_support::Celld::start_worker(&worker());
     let base = celld.base();
     let long = Duration::from_secs(30);
 
@@ -466,11 +474,10 @@ async fn watchers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn near_watchers() {
     let _serial = serial();
-    let Some(celld) = celld_support::Celld::start_worker(&worker(), REQUIRED) else {
-        return;
-    };
+    let celld = celld_support::Celld::start_worker(&worker());
     let base = celld.base();
     let long = Duration::from_secs(30);
     let zone = "room-n";
@@ -575,13 +582,10 @@ async fn near_watchers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker, celld, docker and the aws CLI"]
 async fn fleet() {
     let _serial = serial();
-    let Some(mut fleet) =
-        fleet::Fleet::start(&worker(), 3, &[("CELLD_ZONE_NODES", "{nodes}")], REQUIRED)
-    else {
-        return;
-    };
+    let mut fleet = fleet::Fleet::start(&worker(), 3, &[("CELLD_ZONE_NODES", "{nodes}")]);
     let long = Duration::from_secs(60);
     // First touch through node-a places the zone (celld: first touch).
     let a = fleet.base(0);

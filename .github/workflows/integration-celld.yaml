@@ -9,20 +9,24 @@ name: celld (live + e2e-celld)
 #   WATCH=0 WATCH_WORKER=0 make -C tests/e2e-celld run
 #   make -C tests/e2e-celld test-browser   # the full Playwright suite
 #
-# Default `cargo test` (quality) still runs fixture-only celld checks and
-# skips live HTTP unless CELLD_URL is set. This job sets CELLD_URL / NATS_URL.
+# The live celld tests are `#[ignore = "live: ..."]`, so `make test-local`
+# reports them ignored. This workflow runs them with `-- --ignored` through
+# scripts/expect-tests-passed.sh, which fails a step unless exactly the
+# expected number passed (a filter that matches nothing is green otherwise).
 on:
   workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
+  # File and line in backtraces, without the full debug info that makes up
+  # most of a dev build's link time and cache size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
   # Zitadel owns :18080 in the browser topology.
   CELLD_HTTP_PORT: "18880"
   CELLD_URL: http://127.0.0.1:18880
   NATS_PORT: "14222"
   NATS_URL: nats://127.0.0.1:14222
-  # A live test that loses its service fails instead of skipping.
-  DISTRIBUTED_REQUIRE_SERVICES: CELLD_URL,NATS_URL
   DISTRIBUTED_INTERNAL_SECRET: test-only-internal-secret-change-me-2026
 
 jobs:
@@ -46,6 +50,7 @@ jobs:
             tests/celld/fact-worker -> tests/celld/fact-worker/target
             tests/celld/zone-worker -> tests/celld/zone-worker/target
           shared-key: celld-storage
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -72,26 +77,19 @@ jobs:
         working-directory: tests/celld/fact-worker
         run: worker-build --release
       - name: Route zone facts to celld cells (CelldFactSink, outage and restart)
-        env:
-          CELLD_FACTS_REQUIRED: "1"
-        run: cargo test -p distributed_game --features celld,runtime --test celld_facts
+        run: scripts/expect-tests-passed.sh 1 cargo test -p distributed_game --features celld,runtime --test celld_facts -- --ignored
       - name: Zone leases in celld cells (CellZoneOwnership, alarm expiry, GameServer)
-        env:
-          CELLD_FACTS_REQUIRED: "1"
-        run: cargo test -p distributed_game --features celld,runtime,net --test celld_zone_lease
+        run: scripts/expect-tests-passed.sh 1 cargo test -p distributed_game --features celld,runtime,net --test celld_zone_lease -- --ignored
       - name: Zone hibernation state in celld cells (inline + R2 snapshots, crash, GameServer)
-        env:
-          CELLD_FACTS_REQUIRED: "1"
         run: |
-          cargo test -p distributed_game --features celld,runtime --test celld_zone_state
-          cargo test -p distributed_game --features celld,net,lease --test world
+          scripts/expect-tests-passed.sh 1 cargo test -p distributed_game --features celld,runtime --test celld_zone_state -- --ignored
+          # The other 19 world tests run in the services job (make test-local).
+          scripts/expect-tests-passed.sh 2 cargo test -p distributed_game --features celld,net,lease --test world -- --ignored
       - name: Build the celld zone host test Worker
         working-directory: tests/celld/zone-worker
         run: worker-build --release
       - name: Zones as celld objects (celld dev; 3-node fleet on RustFS, crash, facts exactly once)
-        env:
-          CELLD_ZONE_REQUIRED: "1"
-        run: cargo test -p distributed_game --features celld,net --test celld_zone
+        run: scripts/expect-tests-passed.sh 5 cargo test -p distributed_game --features celld,net --test celld_zone -- --ignored
       - name: Retain storage proof results and logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -107,6 +105,7 @@ jobs:
   e2e-celld:
     name: e2e-celld workspace tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: tests/e2e-celld
@@ -119,8 +118,13 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: tests/e2e-celld -> target
-          shared-key: e2e-celld-workspace
+          # Same list as the live job below, which writes the cache.
+          workspaces: |
+            . -> target
+            tests/e2e-celld -> target
+            tests/celld/worker -> tests/celld/worker/target
+          shared-key: celld-live
+          save-if: false
       - name: Run e2e-celld workspace tests
         run: cargo test --workspace --verbose
 
@@ -145,6 +149,7 @@ jobs:
             tests/e2e-celld -> target
             tests/celld/worker -> tests/celld/worker/target
           shared-key: celld-live
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - uses: actions/setup-node@v7
         with:
@@ -164,6 +169,15 @@ jobs:
       - name: Install worker-build
         run: cargo install worker-build --version 0.8.7 --locked || cargo install worker-build --version 0.8.7
 
+      # Browser WASM pures compile with `wasm-pack`. With none on PATH, the CLI
+      # installs its pinned version from crates.io into this directory on first
+      # need (no GitHub release download); the key follows the pin's file.
+      - name: Cache the CLI's wasm-pack
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/distributed/tools
+          key: distributed-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('distributed_cli/src/wasm_pack.rs') }}
+
       - name: Install celld CLI (pinned in /.celld-version)
         run: |
           scripts/celld.sh install
@@ -181,9 +195,8 @@ jobs:
           cargo build -p distributed_cli --bin distributed
           target/debug/distributed build tests/e2e-ui --output json
           target/debug/distributed build tests/e2e-celld --output json
-          cargo test --test celld --no-run
-          cargo test --test e2e_ui_celld_nats_profile \
-            --features graphql,http,sqlite --no-run
+          cargo test --test services --no-run
+          cargo test --test services --features graphql,http,sqlite --no-run
           npm install --prefix tests/e2e-ui
 
       # celld dev watches its project for rebuilds. Complete browser/toolchain

@@ -3,9 +3,8 @@ use std::collections::BTreeSet;
 use serde_json::Value as JsonValue;
 
 use super::super::manifest::{
-    canonical_json_value, ClientManifest, ManifestCommand, ManifestCommandShape,
-    ManifestConsistencyKind, ManifestDirectProjection, ManifestEffectExpression, ManifestTypeDef,
-    ManifestTypeField,
+    canonical_json_value, ClientCommand, ClientCommandShape, ClientManifest, ClientTypeDef,
+    ClientTypeField, CommandConsistency, CommandDirectProjectionExtension, EffectExpression,
 };
 use super::super::projection_delta::{compile_command_preview, CompiledCommandProjection};
 use super::super::ClientCompileError;
@@ -20,13 +19,15 @@ pub(super) fn render_lazy_commands(
         .commands
         .iter()
         .map(|command| {
-            (
-                command.name.clone(),
-                serde_json::json!({
-                    "operationHash": command.operation_hash,
-                    "hasInput": !matches!(command.input, ManifestCommandShape::None),
-                }),
-            )
+            let mut entry = serde_json::json!({
+                "operationHash": command.operation_hash,
+                "hasInput": !matches!(command.input, ClientCommandShape::None),
+            });
+            // Calls return generated ids before the command code loads.
+            if let Some(defaults) = &command.extensions.input_defaults {
+                entry["inputDefaults"] = serde_json::json!(defaults.defaults);
+            }
+            (command.name.clone(), canonical_json_value(entry))
         })
         .collect::<serde_json::Map<_, _>>();
     let catalog = serde_json::to_string_pretty(&catalog).map_err(|error| {
@@ -221,7 +222,6 @@ pub(super) fn render_pures(
         sections.push("import { createWasmJsonPure } from '@hops-ops/distributed/replica';".into());
     }
     let mut entries = Vec::new();
-    let mut ready_calls = Vec::new();
     for (index, (fn_name, delivery)) in inventory.iter().enumerate() {
         match delivery {
             PureDelivery::ClientModule { module, export } => {
@@ -239,8 +239,9 @@ pub(super) fn render_pures(
                     "const {host} = createWasmJsonPure({{\n  load: () => import('{specifier}'),\n  exportName: {export_lit}\n}});",
                     export_lit = serde_json::to_string(export).unwrap_or_else(|_| "\"\"".into()),
                 ));
+                // The host starts loading as soon as the module is imported in
+                // a browser; until it is ready the pure fails closed (no optimism).
                 entries.push(format!("  {}: {host}.pure", quoted_property(fn_name)));
-                ready_calls.push(format!("  await {host}.ensureReady();"));
             }
         }
     }
@@ -248,16 +249,10 @@ pub(super) fn render_pures(
         "export const PURE_FUNCTIONS = {{\n{}\n}} as const;",
         entries.join(",\n")
     ));
-    if !ready_calls.is_empty() {
-        sections.push(format!(
-            "/** Instantiate WASM pure hosts (no-op when none / already ready). */\nexport async function ensurePureFunctionsReady(): Promise<void> {{\n{}\n}}",
-            ready_calls.join("\n")
-        ));
-    }
     Ok(Some(format!("{}\n", sections.join("\n\n"))))
 }
 
-fn validate_command_namespaces(commands: &[ManifestCommand]) -> Result<(), ClientCompileError> {
+fn validate_command_namespaces(commands: &[ClientCommand]) -> Result<(), ClientCompileError> {
     const RESERVED_SEGMENTS: [&str; 3] = ["__proto__", "constructor", "prototype"];
 
     let mut paths = Vec::with_capacity(commands.len());
@@ -313,7 +308,7 @@ fn validate_command_namespaces(commands: &[ManifestCommand]) -> Result<(), Clien
 }
 
 fn render_command(
-    command: &ManifestCommand,
+    command: &ClientCommand,
     manifest: &ClientManifest,
 ) -> Result<String, ClientCompileError> {
     // Domain command names deliberately permit dots and other non-GraphQL
@@ -350,7 +345,7 @@ fn render_command(
         )
     })?;
     let prepare = match command.input {
-        ManifestCommandShape::None => format!(
+        ClientCommandShape::None => format!(
             "export function prepareCommand_{}(\n  options?: PrepareReplicaCommandOptions\n): ReplicaPreparedCommand<{}, {}> {{\n  return prepareReplicaCommand(Command_{}, undefined, options);\n}}",
             identifier, input_name, output_name, identifier
         ),
@@ -370,20 +365,20 @@ fn render_command(
 }
 
 fn render_command_shape_type(
-    shape: &ManifestCommandShape,
+    shape: &ClientCommandShape,
     input: bool,
     defaults: &BTreeSet<Vec<String>>,
 ) -> Result<String, ClientCompileError> {
     match shape {
-        ManifestCommandShape::None => Ok("void".into()),
-        ManifestCommandShape::Object { definition } => {
+        ClientCommandShape::None => Ok("void".into()),
+        ClientCommandShape::Object { definition } => {
             render_command_type_definition(definition, input, defaults, &[], 0)
         }
     }
 }
 
 fn render_command_type_definition(
-    definition: &ManifestTypeDef,
+    definition: &ClientTypeDef,
     input: bool,
     defaults: &BTreeSet<Vec<String>>,
     prefix: &[String],
@@ -417,7 +412,7 @@ fn render_command_type_definition(
 }
 
 fn render_command_field_type(
-    field: &ManifestTypeField,
+    field: &ClientTypeField,
     input: bool,
     defaults: &BTreeSet<Vec<String>>,
     path: &[String],
@@ -457,7 +452,7 @@ fn render_command_field_type(
 }
 
 fn command_artifact_json(
-    command: &ManifestCommand,
+    command: &ClientCommand,
     manifest: &ClientManifest,
 ) -> Result<JsonValue, ClientCompileError> {
     let consistency = &command.extensions.consistency;
@@ -530,7 +525,7 @@ fn command_artifact_json(
         .as_ref()
         .map(CompiledCommandProjection::trusted_preset_names)
         .unwrap_or_default();
-    if let Some(ManifestEffectExpression::TrustedPreset { name }) = command
+    if let Some(EffectExpression::TrustedPreset { name }) = command
         .extensions
         .direct_projection
         .as_ref()
@@ -554,24 +549,24 @@ fn command_artifact_json(
     Ok(JsonValue::Object(artifact))
 }
 
-fn command_shape_json(shape: &ManifestCommandShape) -> JsonValue {
+fn command_shape_json(shape: &ClientCommandShape) -> JsonValue {
     match shape {
-        ManifestCommandShape::None => serde_json::json!({"kind": "none"}),
-        ManifestCommandShape::Object { definition } => serde_json::json!({
+        ClientCommandShape::None => serde_json::json!({"kind": "none"}),
+        ClientCommandShape::Object { definition } => serde_json::json!({
             "kind": "object",
             "definition": command_type_definition_json(definition),
         }),
     }
 }
 
-fn command_type_definition_json(definition: &ManifestTypeDef) -> JsonValue {
+fn command_type_definition_json(definition: &ClientTypeDef) -> JsonValue {
     serde_json::json!({
         "name": definition.name,
         "fields": definition.fields.iter().map(command_type_field_json).collect::<Vec<_>>(),
     })
 }
 
-fn command_type_field_json(field: &ManifestTypeField) -> JsonValue {
+fn command_type_field_json(field: &ClientTypeField) -> JsonValue {
     let mut result = serde_json::Map::new();
     result.insert("name".into(), serde_json::json!(field.name));
     result.insert("typeName".into(), serde_json::json!(field.type_name));
@@ -590,31 +585,31 @@ fn command_type_field_json(field: &ManifestTypeField) -> JsonValue {
     JsonValue::Object(result)
 }
 
-fn consistency_label(kind: ManifestConsistencyKind) -> &'static str {
+fn consistency_label(kind: CommandConsistency) -> &'static str {
     match kind {
-        ManifestConsistencyKind::Succeeded => "succeeded",
-        ManifestConsistencyKind::Eventual => "eventual",
-        ManifestConsistencyKind::Atomic => "atomic",
+        CommandConsistency::Succeeded => "succeeded",
+        CommandConsistency::Eventual => "eventual",
+        CommandConsistency::Atomic => "atomic",
     }
 }
 
-fn effect_expression_json(expression: &ManifestEffectExpression) -> JsonValue {
+fn effect_expression_json(expression: &EffectExpression) -> JsonValue {
     match expression {
-        ManifestEffectExpression::Input { path } => {
+        EffectExpression::Input { path } => {
             serde_json::json!({"kind": "input", "path": path})
         }
-        ManifestEffectExpression::TrustedPreset { name } => {
+        EffectExpression::TrustedPreset { name } => {
             serde_json::json!({"kind": "trusted_preset", "name": name})
         }
-        ManifestEffectExpression::Constant { value } => {
+        EffectExpression::Constant { value } => {
             serde_json::json!({"kind": "constant", "value": value})
         }
-        ManifestEffectExpression::Null => serde_json::json!({"kind": "null"}),
+        EffectExpression::Null => serde_json::json!({"kind": "null"}),
     }
 }
 
 fn direct_projection_json(
-    direct: &ManifestDirectProjection,
+    direct: &CommandDirectProjectionExtension,
     manifest: &ClientManifest,
 ) -> Result<JsonValue, ClientCompileError> {
     let identity = manifest
@@ -651,12 +646,11 @@ fn direct_projection_json(
     if let Some(partition) = &direct.partition {
         result.insert("partition".into(), effect_expression_json(partition));
     }
-    result.insert("changeEpoch".into(), serde_json::json!(direct.change_epoch));
     Ok(JsonValue::Object(result))
 }
 
 fn command_revalidation_json(
-    command: &ManifestCommand,
+    command: &ClientCommand,
     manifest: &ClientManifest,
     projection: Option<&CompiledCommandProjection>,
 ) -> JsonValue {

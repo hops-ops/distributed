@@ -4,9 +4,9 @@ use crate::entity::Entity;
 use crate::repository::{RepositoryError, StreamIdentity};
 
 use super::{
-    AttemptFence, CausalCommitBatch, CausalStorageIdentity, CommandLedgerError, CommandLedgerKey,
-    CommandLookup, CommandLookupScope, CommandReservation, ExternalCommandCompletion,
-    ReservationOutcome,
+    AttemptFence, CausalCommitBatch, CausalStorageIdentity, CommandCompletion, CommandLedgerError,
+    CommandLedgerKey, CommandLookup, CommandLookupScope, CommandReservation,
+    ExternalCommandCompletion, ReservationOutcome,
 };
 
 /// Read capability used by the causal workspace. Unlike ordinary
@@ -60,7 +60,10 @@ pub(crate) trait CommandLedgerStore: Send + Sync {
         completion: ExternalCommandCompletion,
     ) -> impl Future<Output = Result<(), CommandLedgerError>> + Send + '_;
 
-    #[allow(dead_code)]
+    /// Tombstone up to `limit` rows whose retention has lapsed, oldest
+    /// first: the replay payload is dropped and the row stays `expired`, so
+    /// its command ID is never accepted again. Driven by the service's
+    /// background worker, never by a dispatch.
     fn compact_expired_commands(
         &self,
         limit: usize,
@@ -70,8 +73,10 @@ pub(crate) trait CommandLedgerStore: Send + Sync {
 /// Private transaction capability that makes terminal ledger completion an
 /// inseparable participant in the domain commit.
 pub(crate) trait CausalTransactionalCommit: Send + Sync {
+    /// Returns the completion as committed, including evidence the adapter
+    /// allocated inside the transaction.
     fn commit_causal_batch<'a>(
         &'a self,
         batch: CausalCommitBatch<'a>,
-    ) -> impl Future<Output = Result<(), CommandLedgerError>> + Send + 'a;
+    ) -> impl Future<Output = Result<CommandCompletion<'a>, CommandLedgerError>> + Send + 'a;
 }

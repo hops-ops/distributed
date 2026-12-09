@@ -21,6 +21,7 @@ use super::{
     ProjectionDeltaScope, ProjectionDeltaSurfaceIdentity,
 };
 use crate::command_ledger::{CausationId, PrincipalPartitionId};
+use crate::domain_event::DomainEventOccurrence;
 use crate::graphql::client_manifest::DistributedClientSurfaceExport;
 use crate::graphql::protocol::{
     CommandProjectionLifecycleProofV1, CommandProjectionMetadataV1, CommandProjectionObligationV1,
@@ -29,17 +30,16 @@ use crate::graphql::protocol::{
 };
 use crate::graphql::surface::{Surface, SurfaceModeledProjection};
 use crate::projection::placement::{ProjectionBinding, ProjectionExecutorRoute};
+use crate::projection::{
+    ProjectionEventSelector, ProjectionProgram, ProjectionRelationshipEffectKind,
+    ResolvedProjectionKey, ResolvedProjectionMutation, ResolvedProjectionPartition,
+    ResolvedProjectionPartitionRef, ResolvedProjectionPlan, ResolvedProjectionRelationshipEffect,
+};
 use crate::projection_protocol::{
     ProjectionCausationEvidenceBatch, ProjectionObservation, ProjectionObservationKind,
     ProjectionScopeCodec, ProjectorTopologyId, RecordKey, RecordKeyField,
 };
 use crate::table::ColumnType;
-use crate::{
-    DomainEventOccurrence, ProjectionEventSelector, ProjectionProgram,
-    ProjectionRelationshipEffectKind, ResolvedProjectionKey, ResolvedProjectionMutation,
-    ResolvedProjectionPartition, ResolvedProjectionPartitionRef, ResolvedProjectionPlan,
-    ResolvedProjectionRelationshipEffect,
-};
 
 /// Maximum lifetime of a request-scoped modeled projection authority.
 ///
@@ -106,8 +106,11 @@ impl ProtocolProjectionRequestSeed {
         let manifest = export
             .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
-        let expected = crate::graphql::client_manifest::trusted_preset_descriptors(manifest)
-            .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
+        let expected = crate::graphql::client_manifest::trusted_preset_descriptors(
+            &manifest.models,
+            &manifest.commands,
+        )
+        .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         let mut preset_names = BTreeSet::new();
         if trusted_presets.len() != expected.len()
             || trusted_presets.iter().any(|preset| {
@@ -451,7 +454,6 @@ impl ProtocolProjectionRequestSeed {
                 projection.is_causally_eligible()
                     && projection.program_id().to_string() == identity.program_id
                     && projection.binding_id().to_string() == identity.binding_id
-                    && projection.epoch().as_str() == identity.epoch
                     && projection.selected_program().is_some_and(|selected| {
                         selected.ir_version == identity.program_ir_version
                             && selected.operation_semantics_version
@@ -485,7 +487,6 @@ impl ProtocolProjectionRequestSeed {
                 projection.is_causal_evidence_eligible()
                     && projection.program_id().to_string() == identity.program_id
                     && projection.binding_id().to_string() == identity.binding_id
-                    && projection.epoch().as_str() == identity.epoch
                     && projection.selected_program().is_some_and(|selected| {
                         selected.ir_version == identity.program_ir_version
                             && selected.operation_semantics_version
@@ -530,11 +531,11 @@ impl ProtocolProjectionRequestSeed {
         .with_trusted_presets(self.trusted_presets.clone());
         let manifest = self
             .export
-            .manifest()
+            .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         metadata
             .delta
-            .validate_replay_scope(&manifest, &authority)
+            .validate_replay_scope(manifest, &authority)
             .map_err(ProjectionRuntimeAuthorityError::Delta)
     }
 
@@ -582,7 +583,7 @@ impl ProtocolProjectionRequestSeed {
         .with_trusted_presets(self.trusted_presets.clone());
         let manifest = self
             .export
-            .manifest()
+            .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         let identity = &metadata.delta.identity;
         // Lifecycle authority may be exercised against an unchanged outer
@@ -703,7 +704,6 @@ impl ProtocolProjectionRequestSeed {
                 .any(|projection| {
                     projection.program_id().to_string() == identity.program_id
                         && projection.binding_id().to_string() == identity.binding_id
-                        && projection.epoch().as_str() == identity.epoch
                         && projection.selected_program().is_some_and(|program| {
                             program.ir_version == identity.program_ir_version
                                 && program.operation_semantics_version
@@ -765,7 +765,7 @@ impl ProtocolProjectionRequestSeed {
         .with_trusted_presets(self.trusted_presets.clone());
         let manifest = self
             .export
-            .manifest()
+            .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         let identity = &metadata.delta.identity;
         if identity.manifest_version != manifest.manifest_version
@@ -936,7 +936,6 @@ pub(crate) struct ProtocolProjectionProgramRegistry {
 struct ProjectionRegistryKey {
     program_id: String,
     binding_id: String,
-    epoch: String,
 }
 
 #[derive(Clone)]
@@ -998,7 +997,7 @@ impl ProtocolProjectionProgramRegistry {
             };
             if entries.insert(key, entry).is_some() {
                 return Err(ProjectionRuntimeAuthorityError::Registry(
-                    "modeled projection registry repeats one exact program/binding/epoch".into(),
+                    "modeled projection registry repeats one exact program/binding".into(),
                 ));
             }
         }
@@ -1105,7 +1104,6 @@ impl ProtocolProjectionProgramRegistry {
                 .position(|modeled| {
                     modeled.program_id().to_string() == projection.program_id
                         && modeled.binding_id().to_string() == projection.binding_id
-                        && modeled.epoch().as_str() == projection.epoch
                 })
                 .ok_or(ProjectionRuntimeAuthorityError::InvalidAuthority)?;
             used.insert(index);
@@ -1156,7 +1154,6 @@ impl ProtocolProjectionProgramRegistry {
                     .find(|projection| {
                         projection.program_id().to_string() == identity.program_id
                             && projection.binding_id().to_string() == identity.binding_id
-                            && projection.epoch().as_str() == identity.epoch
                     })
                     .ok_or(ProjectionRuntimeAuthorityError::InvalidAuthority)?;
                 let entry = self.exact(projection)?;
@@ -1229,7 +1226,6 @@ impl ProtocolProjectionProgramRegistry {
                     .position(|modeled| {
                         modeled.program_id().to_string() == identity.program_id
                             && modeled.binding_id().to_string() == identity.binding_id
-                            && modeled.epoch().as_str() == identity.epoch
                     })
                     .ok_or(ProjectionRuntimeAuthorityError::InvalidObservation)?;
                 let plan = resolved
@@ -1298,10 +1294,9 @@ impl ProtocolProjectionProgramRegistry {
     ) -> Result<&ProtocolProjectionProgram, ProjectionRuntimeAuthorityError> {
         let entry = self.entries.get(&registry_key(projection)).ok_or_else(|| {
             ProjectionRuntimeAuthorityError::Registry(format!(
-                "selected modeled projection `{}` / `{}` / `{}` is not mounted",
+                "selected modeled projection `{}` / `{}` is not mounted",
                 projection.program_id(),
-                projection.binding_id(),
-                projection.epoch().as_str()
+                projection.binding_id()
             ))
         })?;
         if entry.route != *projection.route()
@@ -1436,7 +1431,6 @@ fn registry_key(projection: &SurfaceModeledProjection) -> ProjectionRegistryKey 
     ProjectionRegistryKey {
         program_id: projection.program_id().to_string(),
         binding_id: projection.binding_id().to_string(),
-        epoch: projection.epoch().as_str().to_owned(),
     }
 }
 
@@ -1487,7 +1481,7 @@ fn delta_value_json(
 }
 
 fn projection_value_json(
-    value: crate::ProjectionValueRef<'_>,
+    value: crate::projection::ProjectionValueRef<'_>,
 ) -> Result<serde_json::Value, ProjectionRuntimeAuthorityError> {
     let delta = super::DeltaValue::try_from_projection_ref(value)
         .map_err(ProjectionRuntimeAuthorityError::Delta)?;
@@ -1539,7 +1533,7 @@ impl ProtocolProjectionDeltaRequestAuthority {
             return Err(ProjectionRuntimeAuthorityError::InvalidAuthority);
         }
         export
-            .manifest()
+            .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         let surface = export.surface().clone();
         SelectedSurfacePolicyVisibility::try_new(&surface)
@@ -1627,9 +1621,8 @@ impl ProtocolProjectionDeltaRequestAuthority {
     ) -> Result<CommandProjectionMetadataV1, ProjectionRuntimeAuthorityError> {
         delta
             .validate_replay_scope(
-                &self
-                    .export
-                    .manifest()
+                self.export
+                    .manifest_ref()
                     .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?,
                 self,
             )
@@ -1642,7 +1635,7 @@ impl ProtocolProjectionDeltaRequestAuthority {
         let mut obligations = Vec::with_capacity(observations.len());
         let manifest = self
             .export
-            .manifest()
+            .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         for observation in observations {
             let projection = delta
@@ -1656,7 +1649,6 @@ impl ProtocolProjectionDeltaRequestAuthority {
             let eligible_projection = eligible.iter().find(|modeled| {
                 modeled.program_id().to_string() == projection.program_id
                     && modeled.binding_id().to_string() == projection.binding_id
-                    && modeled.epoch().as_str() == projection.epoch
             });
             if observation.scope.model() != observation.model
                 || observation.scope.topology().name() != observation.projector
@@ -1731,7 +1723,7 @@ impl ProtocolProjectionDeltaRequestAuthority {
         }
         let manifest = self
             .export
-            .manifest()
+            .manifest_ref()
             .map_err(|_| ProjectionRuntimeAuthorityError::InvalidAuthority)?;
         if surface != &ProjectionDeltaSurfaceIdentity::from(&manifest.surface) {
             return Err(ProjectionRuntimeAuthorityError::InvalidAuthority);
@@ -1773,7 +1765,6 @@ impl ProtocolProjectionDeltaRequestAuthority {
                 Ok(super::ProjectionDeltaProjectionIdentity {
                     program_id: projection.program_id().to_string(),
                     binding_id: projection.binding_id().to_string(),
-                    epoch: projection.epoch().as_str().to_owned(),
                     program_ir_version: selected.ir_version,
                     operation_semantics_version: selected.operation_semantics_version,
                 })
@@ -1932,12 +1923,11 @@ fn evaluate_complete_after_policy(
             .iter()
             .find(|field| field.name() == column.field_name)
             .and_then(|field| match field.value() {
-                crate::ResolvedProjectionValue::Value(value) => {
+                crate::projection::ResolvedProjectionValue::Value(value) => {
                     projection_value_json(value.as_ref()).ok()
                 }
-                crate::ResolvedProjectionValue::Absent | crate::ResolvedProjectionValue::Unset => {
-                    None
-                }
+                crate::projection::ResolvedProjectionValue::Absent
+                | crate::projection::ResolvedProjectionValue::Unset => None,
             })
             .or_else(|| {
                 mutation

@@ -76,6 +76,7 @@ fn snapshot_exposes_bounded_family_shape() {
     record_transport_failure(
         Some("orders"),
         "nats",
+        "orders.created",
         failure_class::RETRYABLE,
         failure_action::NACK,
     );
@@ -155,6 +156,7 @@ fn rendered_metrics_use_only_allowed_low_cardinality_labels() {
     record_transport_failure(
         Some("orders"),
         "rabbitmq",
+        "orders.create",
         failure_class::PERMANENT,
         failure_action::DEAD_LETTER,
     );

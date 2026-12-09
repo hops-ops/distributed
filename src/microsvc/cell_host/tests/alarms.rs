@@ -12,16 +12,15 @@ use serde_json::json;
 
 use super::super::{AggregateCell, CellCommandIdentity, CellStreamStore};
 use super::owner_session;
+use crate::clock::{Clock, ManualClock};
 use crate::command::{typed_command, PreparedCommand, Succeeded};
 use crate::entity::Entity;
+use crate::microsvc::schedule::{schedule_guard, schedule_session, HOST_NOW_CLAIM};
 use crate::microsvc::service::{CausalCommandContext, PortableCommand, Routes};
 use crate::microsvc::HandlerError;
 use crate::repository::{CommitBatch, StreamIdentity, TransactionalCommit};
-use crate::schedule::{
-    schedule_guard, schedule_session, Capability, Schedule, ScheduleWrite, HOST_NOW_CLAIM,
-    SCHEDULE_RETRY_BASE,
-};
-use crate::{sourced, Clock, InMemoryRepository, ManualClock};
+use crate::schedule::{Capability, Schedule, ScheduleWrite, SCHEDULE_RETRY_BASE};
+use crate::{sourced, InMemoryRepository};
 
 #[derive(Clone, Default, Serialize, Deserialize, crate::Snapshot)]
 struct Ticker {
@@ -46,7 +45,7 @@ impl Ticker {
     }
 }
 
-#[derive(Debug, Deserialize, crate::CommandInput)]
+#[derive(Debug, Deserialize, crate::command::CommandInput)]
 struct StartInput {
     id: String,
     limit: u32,
@@ -55,12 +54,12 @@ struct StartInput {
     tick_command: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, crate::CommandInput)]
+#[derive(Debug, Serialize, Deserialize, crate::command::CommandInput)]
 struct TickInput {
     id: String,
 }
 
-#[derive(Debug, Serialize, crate::CommandOutput)]
+#[derive(Debug, Serialize, crate::command::CommandOutput)]
 struct TickerPayload {
     id: String,
     ticks: u32,
@@ -545,10 +544,59 @@ async fn handlers_see_the_cell_clock_and_callers_cannot_forge_it() {
         Some(clock.now() + Duration::from_millis(1000))
     );
     let mut session = crate::microsvc::Session::new();
-    assert_eq!(crate::schedule::host_now(&session), None);
+    assert_eq!(crate::microsvc::schedule::host_now(&session), None);
     session.set(HOST_NOW_CLAIM, "1234");
     assert_eq!(
-        crate::schedule::host_now(&session),
+        crate::microsvc::schedule::host_now(&session),
         Some(SystemTime::UNIX_EPOCH + Duration::from_millis(1234))
+    );
+}
+
+/// On celld the one Durable Object alarm wakes the cell for its domain
+/// alarms. A command that arms one sets the slot before its commit and moves
+/// it to the alarm's due time after; a refused command, or its replay, never
+/// touches the slot.
+#[cfg(feature = "cloudflare-workers")]
+#[tokio::test]
+async fn a_domain_alarm_sets_the_wake_and_a_refusal_does_not() {
+    use super::super::celld_outbox::tests::RecordingAlarm;
+    use super::super::{CellBatchCommand, CelldOutbox};
+
+    let clock = clock();
+    let cell = ticker_cell(&clock);
+    let outbox = CelldOutbox::new("OUTBOX").unwrap();
+    let alarm = RecordingAlarm::default();
+    let command = |id: &str, fail: bool| CellBatchCommand {
+        command: "ticker.start".into(),
+        identity: identity(id),
+        input: json!({ "id": "t1", "limit": 1, "period_ms": 1000, "fail_after_arming": fail, "tick_command": "ticker.tick" }),
+        session: owner_session(),
+    };
+    let refused = "0190a000-0000-7000-8000-000000000002";
+    for _ in 0..3 {
+        let result = outbox
+            .dispatch(&cell, &alarm, clock.now(), vec![command(refused, true)])
+            .await;
+        assert!(result[0].is_err());
+    }
+    assert_eq!(alarm.writes(), 0, "a refused alarm is no work for the wake");
+
+    let started = outbox
+        .dispatch(
+            &cell,
+            &alarm,
+            clock.now(),
+            vec![command("0190a000-0000-7000-8000-000000000001", false)],
+        )
+        .await;
+    assert!(started[0].is_ok());
+    assert_eq!(
+        alarm.writes(),
+        2,
+        "armed before the commit, moved earlier after"
+    );
+    assert_eq!(
+        *alarm.slot.lock().unwrap(),
+        Some(clock.now() + Duration::from_millis(1000))
     );
 }

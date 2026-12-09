@@ -13,6 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::lifecycle::{digest_bytes, LifecycleError};
@@ -168,23 +169,24 @@ impl JavascriptFrameworkPackage {
         }
     }
 
-    pub(crate) fn prepare(&self, project_root: &Path, check: bool) -> Result<(), LifecycleError> {
+    /// Build a local checkout of the package when it is stale. `stop` is the
+    /// session's stop flag, or `None` outside a session (see
+    /// [`crate::process`]).
+    pub(crate) fn prepare(
+        &self,
+        project_root: &Path,
+        check: bool,
+        stop: Option<&AtomicBool>,
+    ) -> Result<(), LifecycleError> {
         let Some(root) = self.local_root() else {
             return Ok(());
         };
-        prepare_local_package(root, project_root, check)
+        prepare_local_package(root, project_root, check, stop)
     }
 
     pub(crate) fn lifecycle_receipt(&self, project_root: &Path) -> Option<PathBuf> {
         self.local_root()
             .map(|root| receipt_path(project_root, root))
-    }
-
-    pub(crate) fn wasm_pack_launcher(&self, ui_root: &Path) -> PathBuf {
-        match &self.source {
-            JavascriptPackageSource::Local { root } => root.join("node_modules/wasm-pack/run.js"),
-            JavascriptPackageSource::Registry => ui_root.join("node_modules/wasm-pack/run.js"),
-        }
     }
 
     pub(crate) fn verify_installed(&self, ui_root: &Path) -> Result<(), LifecycleError> {
@@ -249,7 +251,7 @@ pub(crate) fn watch_local_javascript(
             "failed to resolve local JavaScript watch package: {error}"
         ))
     })?)?;
-    package.prepare(project_root, false)?;
+    package.prepare(project_root, false, None)?;
     let mut observed_source = source_identity(package_root)?;
     loop {
         std::thread::sleep(Duration::from_millis(500));
@@ -263,7 +265,7 @@ pub(crate) fn watch_local_javascript(
         if next_source == observed_source {
             continue;
         }
-        match package.prepare(project_root, false) {
+        match package.prepare(project_root, false, None) {
             Ok(()) => observed_source = next_source,
             Err(error) => {
                 eprintln!("distributed: local JavaScript rebuild failed: {error}");
@@ -276,6 +278,7 @@ fn prepare_local_package(
     root: &Path,
     project_root: &Path,
     check: bool,
+    stop: Option<&AtomicBool>,
 ) -> Result<(), LifecycleError> {
     let package = read_package_json(&root.join("package.json"))?;
     let version = package.version.clone().ok_or_else(|| {
@@ -289,19 +292,16 @@ fn prepare_local_package(
     let receipt_path = receipt_path(project_root, root);
     let previous = read_receipt(&receipt_path);
     let current_output = output_identity(root, &package).ok();
-    let current = previous.as_ref().is_some_and(|receipt| {
-        receipt.schema_version == RECEIPT_SCHEMA_VERSION
-            && receipt.package == DISTRIBUTED_JS_PACKAGE
-            && receipt.version == version
-            && receipt.source_identity == source_identity
-            && receipt.dependency_identity == dependency_identity
-            && receipt.tool_identity == tool_identity
-            && current_output.as_ref() == Some(&receipt.output_identity)
-    });
+    let current = receipt_is_current(
+        previous.as_ref(),
+        &version,
+        &source_identity,
+        &dependency_identity,
+        &tool_identity,
+        current_output.as_deref(),
+        dependencies_installed(root),
+    );
     if current {
-        if !check {
-            prepare_local_wasm_pack(root)?;
-        }
         return Ok(());
     }
     if check {
@@ -314,7 +314,7 @@ fn prepare_local_package(
     let dependencies_changed = previous
         .as_ref()
         .is_none_or(|receipt| receipt.dependency_identity != dependency_identity);
-    if dependencies_changed || !root.join("node_modules").is_dir() {
+    if dependencies_changed || !dependencies_installed(root) {
         let install = if root.join("package-lock.json").is_file() {
             "ci"
         } else {
@@ -327,14 +327,14 @@ fn prepare_local_package(
             root,
             &[install, "--ignore-scripts"],
             "JavaScript framework dependency install",
+            stop,
         )?;
     }
-    prepare_local_wasm_pack(root)?;
     eprintln!(
         "distributed: compiling local {DISTRIBUTED_JS_PACKAGE} from {}",
         root.display()
     );
-    build_local_package_staged(root, &package)?;
+    build_local_package_staged(root, &package, stop)?;
     let output_identity = output_identity(root, &package)?;
     let receipt = JavascriptReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
@@ -377,32 +377,43 @@ fn prepare_local_package(
     Ok(())
 }
 
-fn prepare_local_wasm_pack(root: &Path) -> Result<(), LifecycleError> {
-    let package = root.join("node_modules/wasm-pack/package.json");
-    if !package.is_file() {
-        return Ok(());
-    }
-    let binary = root
-        .join("node_modules/wasm-pack/binary")
-        .join(if cfg!(windows) {
-            "wasm-pack.exe"
-        } else {
-            "wasm-pack"
-        });
-    if binary.is_file() {
-        return Ok(());
-    }
-    eprintln!(
-        "distributed: installing the pinned wasm-pack binary required by {DISTRIBUTED_JS_PACKAGE}"
-    );
-    run_npm(
-        root,
-        &["rebuild", "wasm-pack"],
-        "JavaScript framework wasm-pack install",
-    )
+/// npm records every install in `node_modules/.package-lock.json`. An empty
+/// `node_modules` directory (a fresh volume mounted over the checkout's) has
+/// none.
+fn dependencies_installed(root: &Path) -> bool {
+    root.join("node_modules/.package-lock.json").is_file()
 }
 
-fn build_local_package_staged(root: &Path, package: &PackageJson) -> Result<(), LifecycleError> {
+/// The receipt lives in the project (`.distributed/`), the dependencies in the
+/// package's `node_modules`. A receipt is current only while those
+/// dependencies are still installed: a container that mounts the checkout over
+/// an empty `node_modules` volume must install them again.
+fn receipt_is_current(
+    previous: Option<&JavascriptReceipt>,
+    version: &str,
+    source_identity: &str,
+    dependency_identity: &str,
+    tool_identity: &str,
+    current_output: Option<&str>,
+    dependencies_installed: bool,
+) -> bool {
+    dependencies_installed
+        && previous.is_some_and(|receipt| {
+            receipt.schema_version == RECEIPT_SCHEMA_VERSION
+                && receipt.package == DISTRIBUTED_JS_PACKAGE
+                && receipt.version == version
+                && receipt.source_identity == source_identity
+                && receipt.dependency_identity == dependency_identity
+                && receipt.tool_identity == tool_identity
+                && current_output == Some(receipt.output_identity.as_str())
+        })
+}
+
+fn build_local_package_staged(
+    root: &Path,
+    package: &PackageJson,
+    stop: Option<&AtomicBool>,
+) -> Result<(), LifecycleError> {
     let parent = root
         .parent()
         .ok_or_else(|| LifecycleError::new("local JavaScript package has no parent directory"))?;
@@ -436,6 +447,7 @@ fn build_local_package_staged(root: &Path, package: &PackageJson) -> Result<(), 
         stage.path(),
         &["run", "build"],
         "JavaScript framework build",
+        stop,
     )?;
     output_identity(stage.path(), package)?;
     publish_dist(&stage.path().join("dist"), &root.join("dist"))
@@ -548,14 +560,17 @@ fn publish_dist(staged: &Path, destination: &Path) -> Result<(), LifecycleError>
     Ok(())
 }
 
-fn run_npm(root: &Path, args: &[&str], label: &str) -> Result<(), LifecycleError> {
-    let status = Command::new("npm")
-        .args(args)
-        .current_dir(root)
-        .status()
-        .map_err(|error| {
-            LifecycleError::new(format!("failed to start npm for {label}: {error}"))
-        })?;
+fn run_npm(
+    root: &Path,
+    args: &[&str],
+    label: &str,
+    stop: Option<&AtomicBool>,
+) -> Result<(), LifecycleError> {
+    let mut npm = Command::new("npm");
+    npm.args(args).current_dir(root);
+    let status = crate::process::run(&mut npm, stop)
+        .map_err(|error| LifecycleError::new(format!("failed to start npm for {label}: {error}")))?
+        .ok_or_else(|| LifecycleError::new(format!("{label} was stopped")))?;
     if !status.success() {
         return Err(LifecycleError::new(format!("{label} failed with {status}")));
     }
@@ -872,6 +887,46 @@ mod tests {
     }
 
     #[test]
+    fn matching_receipt_is_stale_without_installed_dependencies() {
+        let receipt = JavascriptReceipt {
+            schema_version: RECEIPT_SCHEMA_VERSION,
+            package: DISTRIBUTED_JS_PACKAGE.to_string(),
+            version: "0.1.0".to_string(),
+            source_identity: "source".to_string(),
+            dependency_identity: "deps".to_string(),
+            tool_identity: "tools".to_string(),
+            output_identity: "output".to_string(),
+        };
+        let current = |installed| {
+            receipt_is_current(
+                Some(&receipt),
+                "0.1.0",
+                "source",
+                "deps",
+                "tools",
+                Some("output"),
+                installed,
+            )
+        };
+
+        assert!(current(true));
+        assert!(!current(false));
+    }
+
+    #[test]
+    fn an_empty_node_modules_directory_is_not_an_install() {
+        let fixture = tempfile::tempdir().unwrap();
+        fs::create_dir_all(fixture.path().join("node_modules")).unwrap();
+        assert!(!dependencies_installed(fixture.path()));
+
+        write(
+            &fixture.path().join("node_modules/.package-lock.json"),
+            "{}\n",
+        );
+        assert!(dependencies_installed(fixture.path()));
+    }
+
+    #[test]
     fn source_identity_changes_for_sources_but_not_generated_dist() {
         let fixture = tempfile::tempdir().unwrap();
         write(&fixture.path().join("package.json"), local_manifest());
@@ -983,6 +1038,202 @@ mod tests {
         assert_eq!(
             fs::read_to_string(target.join("visible.txt")).unwrap(),
             "junction\n"
+        );
+    }
+
+    /// Each UI dependency on the framework package that cannot be resolved,
+    /// and a UI with no dependency at all.
+    #[test]
+    fn a_ui_dependency_that_cannot_be_resolved_is_refused() {
+        let ui_package = |spec: &str| {
+            serde_json::json!({ "devDependencies": { (DISTRIBUTED_JS_PACKAGE): spec } }).to_string()
+        };
+        let fixture = tempfile::tempdir().unwrap();
+        let ui = fixture.path().join("ui");
+        write(&ui.join("package.json"), "{}");
+        assert!(discover_javascript_framework(&ui).unwrap().is_none());
+
+        write(&fixture.path().join("file-not-dir"), "");
+        let named = |name: &str, version: Option<&str>, build: bool| {
+            let mut manifest = serde_json::json!({ "name": name });
+            if let Some(version) = version {
+                manifest["version"] = version.into();
+            }
+            if build {
+                manifest["scripts"] = serde_json::json!({ "build": "tsc" });
+            }
+            manifest.to_string()
+        };
+        write(
+            &fixture.path().join("other/package.json"),
+            named("left-pad", Some("1"), true),
+        );
+        write(
+            &fixture.path().join("versionless/package.json"),
+            named(DISTRIBUTED_JS_PACKAGE, None, true),
+        );
+        write(
+            &fixture.path().join("unbuildable/package.json"),
+            named(DISTRIBUTED_JS_PACKAGE, Some("1"), false),
+        );
+        let rows = [
+            ("file:", "has an empty local file dependency"),
+            (
+                "file:../absent",
+                "failed to resolve local @hops-ops/distributed package",
+            ),
+            ("file:../file-not-dir", "is not a directory"),
+            ("file:../other", "declares package name `left-pad`"),
+            ("file:../versionless", "package has no version"),
+            ("file:../unbuildable", "has no `build` script"),
+            (
+                "^1.0.0",
+                "cannot resolve the installed @hops-ops/distributed version",
+            ),
+        ];
+        for (spec, expected) in rows {
+            write(&ui.join("package.json"), ui_package(spec));
+            let error = discover_javascript_framework(&ui).unwrap_err().to_string();
+            assert!(error.contains(expected), "{spec}: {error}");
+        }
+
+        // Without the package in the lockfile, the installed copy decides.
+        write(&ui.join("package-lock.json"), r#"{"packages":{}}"#);
+        write(
+            &ui.join("node_modules/@hops-ops/distributed/package.json"),
+            named(DISTRIBUTED_JS_PACKAGE, Some("1.2.3"), false),
+        );
+        assert_eq!(
+            discover_javascript_framework(&ui).unwrap().unwrap().version,
+            "1.2.3"
+        );
+        write(&ui.join("package-lock.json"), "not json");
+        let error = discover_javascript_framework(&ui).unwrap_err().to_string();
+        assert!(
+            error.contains("failed to parse npm package lock"),
+            "{error}"
+        );
+    }
+
+    /// The installed copy must be the declared release, published or local,
+    /// and must ship its exports.
+    #[test]
+    fn an_installed_package_that_differs_from_the_resolved_one_is_refused() {
+        let fixture = tempfile::tempdir().unwrap();
+        let ui = fixture.path().join("ui");
+        let installed = ui.join("node_modules/@hops-ops/distributed");
+        let registry = |version: &str| JavascriptFrameworkPackage {
+            version: version.to_string(),
+            source: JavascriptPackageSource::Registry,
+        };
+        fs::create_dir_all(&ui).unwrap();
+        let error = registry("0.1.0")
+            .verify_installed(&ui)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("failed to inspect installed"), "{error}");
+
+        write(&installed.join("package.json"), local_manifest());
+        write(&installed.join("dist/index.js"), "");
+        write(&installed.join("dist/index.d.ts"), "");
+        registry("0.1.0").verify_installed(&ui).unwrap();
+        let error = registry("0.2.0")
+            .verify_installed(&ui)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("version `0.1.0` does not match resolved version `0.2.0`"),
+            "{error}"
+        );
+
+        let local = JavascriptFrameworkPackage {
+            version: "0.1.0".to_string(),
+            source: JavascriptPackageSource::Local {
+                root: installed.canonicalize().unwrap(),
+            },
+        };
+        local.verify_installed(&ui).unwrap();
+        let error = local
+            .verify_installed(&fixture.path().join("elsewhere"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("failed to resolve installed local"),
+            "{error}"
+        );
+
+        #[cfg(unix)]
+        {
+            let linked_ui = fixture.path().join("linked-ui");
+            fs::create_dir_all(linked_ui.join("node_modules/@hops-ops")).unwrap();
+            std::os::unix::fs::symlink(
+                &installed,
+                linked_ui.join("node_modules/@hops-ops/distributed"),
+            )
+            .unwrap();
+            let error = registry("0.1.0")
+                .verify_installed(&linked_ui)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("is locally linked"), "{error}");
+        }
+
+        let exports = |value: Value| PackageJson {
+            name: None,
+            version: None,
+            dependencies: BTreeMap::new(),
+            dev_dependencies: BTreeMap::new(),
+            scripts: BTreeMap::new(),
+            exports: value,
+        };
+        for (value, expected) in [
+            (Value::Null, "declares no file exports"),
+            (serde_json::json!(["./dist/../../x.js"]), "is missing"),
+            (serde_json::json!({ "a": "./dist/absent.js" }), "is missing"),
+        ] {
+            let error = verify_exports(&installed, &exports(value.clone()))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{value}: {error}");
+        }
+    }
+
+    /// What may be hashed as a package build input.
+    #[test]
+    fn build_inputs_are_bounded_regular_package_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let error = build_input_files(root).unwrap_err().to_string();
+        assert!(error.contains("has no build inputs"), "{error}");
+
+        write(&root.join("package.json"), "{}");
+        write(&root.join("tsconfig.build.json"), "{}");
+        write(&root.join("README.md"), "not an input");
+        let files = build_input_files(root).unwrap();
+        assert_eq!(
+            files,
+            [root.join("package.json"), root.join("tsconfig.build.json")]
+        );
+        assert!(hash_files(root, vec![PathBuf::from("/elsewhere/x")]).is_err());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("README.md"), root.join("src")).unwrap();
+            let error = build_input_files(root).unwrap_err().to_string();
+            assert!(error.contains("must not be a symlink"), "{error}");
+        }
+        let mut files = Vec::new();
+        let error = collect_source_files(root, &root.join("absent"), &mut files)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("inspect JavaScript source"), "{error}");
+        let outside = tempfile::tempdir().unwrap();
+        let error = collect_source_files(root, outside.path(), &mut files)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("is not a package file or directory"),
+            "{error}"
         );
     }
 }

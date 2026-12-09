@@ -4,20 +4,29 @@
 //! keep the lease, and a `GameServer` running a zone on it.
 //!
 //!   (cd tests/celld/fact-worker && worker-build --release)
-//!   cargo test -p distributed_game --features celld,runtime,net --test celld_zone_lease
+//!   cargo test -p distributed_game --features celld,runtime,net --test celld_zone_lease -- --ignored
+//!
+//! The test is live (`#[ignore = "live: ..."]`): without a built worker or
+//! celld it fails.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use distributed::cell_host::InternalHttpSecret;
+use distributed::microsvc::cell_host::InternalHttpSecret;
 use distributed_game::celld::CellZoneOwnership;
 use distributed_game::net::{GameServer, ServerConfig, TicketKey, ZoneFactory};
-use distributed_game::world::{ownership_conformance, OwnershipError, ZoneOwnership};
-use distributed_game::*;
+use distributed_game::world::{
+    ownership_conformance, restart_conformance, OwnershipError, ZoneOwnership,
+};
 use serde_json::Value;
 
+#[path = "../support/arena.rs"]
+mod arena;
 #[path = "../support/celld.rs"]
 mod celld_support;
+#[path = "../support/unique.rs"]
+mod unique;
+use arena::{Arena, ArenaConfig};
 use celld_support::{Celld, SECRET};
 
 fn ownership(base: &str, host: &str) -> CellZoneOwnership {
@@ -59,37 +68,10 @@ async fn until(what: &str, within: Duration, mut check: impl AsyncFnMut() -> boo
     panic!("timed out: {what}");
 }
 
-/// A zone with no players or state: enough to run under a lease.
-struct Beacon;
-
-impl Zone for Beacon {
-    type Config = ();
-    type Input = u8;
-    type Timer = ();
-    type Message = NoMessages;
-
-    fn schema() -> EntitySchema {
-        EntitySchema::new()
-    }
-
-    fn on_create(_ctx: &mut Ctx<'_, Self>, _config: ()) -> Self {
-        Beacon
-    }
-
-    fn decode_input(&self, _player: PlayerId, payload: &[u8]) -> Option<u8> {
-        payload.first().copied()
-    }
-
-    fn on_tick(&mut self, _ctx: &mut Ctx<'_, Self>) {}
-
-    fn replicate(&self, _view: &mut WorldView) {}
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "live: needs a built tests/celld/fact-worker and celld"]
 async fn zone_leases_live_in_celld_cells() {
-    let Some(celld) = Celld::start_new() else {
-        return;
-    };
+    let celld = Celld::start_new();
     let base = celld.base();
     let own = ownership(&base, "host-a");
 
@@ -125,6 +107,19 @@ async fn zone_leases_live_in_celld_cells() {
     assert!(next.token > dead.token);
     own.release(&next).await;
 
+    // 2b. A crash-restarted holder (same host, new incarnation): Held while
+    //     the dead claim lives, a larger token once the cell expired it.
+    let base_for_expiry = base.clone();
+    restart_conformance(
+        &own,
+        "zl-restart",
+        Duration::from_millis(1_500),
+        until("restart expiry", Duration::from_secs(20), async move || {
+            lease(&base_for_expiry, "zl-restart").await["state"]["holder"].is_null()
+        }),
+    )
+    .await;
+
     // 3. Renewals keep the lease past many TTLs, without expiry or outward
     //    events.
     let mut live = own
@@ -149,9 +144,10 @@ async fn zone_leases_live_in_celld_cells() {
     let mut config = ServerConfig::new(TicketKey::new("celld-lease-test-ticket-secret"));
     config.ownership_ttl = Duration::from_secs(3);
     config.ownership_renew_every = Duration::from_millis(500);
-    let server = GameServer::<Beacon>::new(config, ZoneFactory::sync(|_| Some(())))
-        .with_host_id("A")
-        .with_ownership(Arc::new(ownership(&base, "host-a")));
+    let server =
+        GameServer::<Arena>::new(config, ZoneFactory::sync(|_| Some(ArenaConfig::default())))
+            .with_host_id("A")
+            .with_ownership(Arc::new(ownership(&base, "host-a")));
     assert!(server.activate("zl-game").await, "zone activated");
     let held = lease(&base, "zl-game").await;
     let holder = held["state"]["holder"]

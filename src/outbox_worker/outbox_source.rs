@@ -153,11 +153,10 @@ where
     }
 
     /// Release for retry, or fail once the attempt ceiling is reached.
-    /// Releases the row for the next claim. The outbox has no delayed
-    /// release, so `delay` is not honoured: the row is claimable at once.
-    async fn nack(self, _delay: Duration) -> Result<(), TransportError> {
+    /// Releases the row; it is claimable again after `delay`.
+    async fn nack(self, delay: Duration) -> Result<(), TransportError> {
         self.store
-            .release(&self.claim, "redelivery requested by the consumer")
+            .release(&self.claim, "redelivery requested by the consumer", delay)
             .await?;
         Ok(())
     }
@@ -168,11 +167,10 @@ mod tests {
     use super::*;
     use crate::bus::{run_source, RunOptions};
     use crate::microsvc::Service;
+    use crate::outbox::{OutboxMessage, OutboxMessageStatus};
     use crate::outbox_worker::testing::block_on;
-    use crate::{
-        CommitBatch, InMemoryRepository, OutboxMessage, OutboxMessageStatus, OutboxStore,
-        TransactionalCommit,
-    };
+    use crate::outbox_worker::OutboxStore;
+    use crate::{CommitBatch, InMemoryRepository, TransactionalCommit};
     use serde_json::json;
 
     fn store_row(repo: &InMemoryRepository, id: &str, name: &str) {
@@ -187,7 +185,6 @@ mod tests {
         [
             OutboxMessageStatus::Pending,
             OutboxMessageStatus::InFlight,
-            OutboxMessageStatus::Published,
             OutboxMessageStatus::Failed,
         ]
         .into_iter()

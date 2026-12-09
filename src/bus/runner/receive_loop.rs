@@ -29,7 +29,8 @@ use crate::bus::{Message, MessageKind, OrderedDelivery, TransportError, Transpor
 ///
 /// The run returns `Ok(())` when its shutdown signal is triggered (after
 /// settling the delivery in hand) or, with [`RunUntil::Idle`], when the source
-/// has nothing to deliver. A receive or settle error ends the run with that
+/// has nothing to deliver ([`RunUntil::AllIdle`]: when its whole group has
+/// nothing to deliver). A receive or settle error ends the run with that
 /// error; effects already committed make the redelivery safe.
 ///
 /// When the router declares several [delivery lanes](MessageRouter::delivery_lanes)
@@ -46,10 +47,16 @@ where
     R: MessageRouter,
     S: MessageSource,
 {
-    if router.delivery_lanes() > 1 && source.settles_independently() {
-        return LaneRun::new(router, source, options).run().await;
+    let until = options.until.clone();
+    let outcome = if router.delivery_lanes() > 1 && source.settles_independently() {
+        LaneRun::new(router, source, options).run().await
+    } else {
+        run_sequential(router, source, options).await
+    };
+    if let RunUntil::AllIdle(member) = &until {
+        member.leave();
     }
-    run_sequential(router, source, options).await
+    outcome
 }
 
 async fn run_sequential<R, S>(
@@ -61,41 +68,127 @@ where
     R: MessageRouter,
     S: MessageSource,
 {
+    let outcome = receive_sequentially(router.as_ref(), &mut source, &options).await;
+    finish(&mut source, outcome).await
+}
+
+async fn receive_sequentially<R, S>(
+    router: &R,
+    source: &mut S,
+    options: &RunOptions,
+) -> Result<(), TransportError>
+where
+    R: MessageRouter,
+    S: MessageSource,
+{
     let service = router.consumer_group();
+    let consumer = consumer_name(router);
     let transport = source.transport_name();
 
-    while let Some(received) =
-        next_delivery(&mut source, &options.until, service, transport).await?
-    {
+    while let Some(received) = next_delivery(source, &options.until, service, transport).await? {
         let result = if let Some(error) = received.decode_error() {
-            Err(TransportError::new(error.kind(), error.message()))
+            let error = TransportError::new(error.kind(), error.message());
+            Err(router.undecodable(received.message(), error))
         } else if !router.handles(received.message().kind, received.message().name()) {
             settle_ignored(service, transport, received).await?;
             continue;
         } else {
+            let _dispatching = dispatching(&options.until);
+            let last = received.attempts() >= options.max_attempts;
             dispatch(
-                router.as_ref(),
+                router,
                 received.message(),
                 received.ordered_delivery(),
+                last,
             )
             .await
         };
-        settle_result(service, transport, &options, received, result).await?;
+        settle_result(
+            service,
+            consumer.as_deref(),
+            router.consumer_scope(),
+            transport,
+            options,
+            received,
+            result,
+        )
+        .await?;
     }
     Ok(())
 }
 
+/// The durable consumer `router` runs as: its group, with its scope. A
+/// service runs several consumers in one group name, so a dead letter names
+/// the consumer, not the service.
+fn consumer_name<R: MessageRouter>(router: &R) -> Option<String> {
+    router
+        .consumer_group()
+        .map(|group| crate::bus::topology::scoped_group(group, router))
+}
+
+/// End a run: let the source write what it still holds. The run's own error
+/// wins over one from finishing.
+async fn finish<S: MessageSource>(
+    source: &mut S,
+    outcome: Result<(), TransportError>,
+) -> Result<(), TransportError> {
+    let finished = source.finish().await;
+    match (outcome, finished) {
+        (Err(error), Err(finish_error)) => {
+            tracing::warn!(%finish_error, "a source failed to finish after its run failed");
+            Err(error)
+        }
+        (outcome, finished) => outcome.and(finished),
+    }
+}
+
+/// Give every other future of the task one turn.
+///
+/// A source may hand a failed delivery straight back (the in-memory bus
+/// ignores the redelivery delay, and [`RetryBackoff::immediate`] asks for
+/// none), so a consumer that keeps retrying would otherwise never return
+/// `Pending`: the consumers run beside it, and the timers that would stop
+/// it, would never be polled again.
+///
+/// [`RetryBackoff::immediate`]: crate::bus::RetryBackoff::immediate
+async fn yield_now() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
+}
+
+/// Mark a dispatch for the run's [`IdleGroup`](crate::bus::IdleGroup), if it
+/// has one.
+fn dispatching(until: &RunUntil) -> Option<crate::bus::idle::Dispatching> {
+    match until {
+        RunUntil::AllIdle(member) => Some(member.dispatching()),
+        RunUntil::Idle | RunUntil::Shutdown(_) => None,
+    }
+}
+
 /// The next delivery, or `None` when the run should end.
+///
+/// Yields first, so a run returns to its executor at least once per delivery
+/// whatever the source does.
 async fn next_delivery<S: MessageSource>(
     source: &mut S,
     until: &RunUntil,
     service: Option<&str>,
     transport: &str,
 ) -> Result<Option<S::Received>, TransportError> {
+    yield_now().await;
     let recv_error = |error: TransportError| {
         record_transport_failure(
             service,
             transport,
+            None,
             error.kind(),
             crate::telemetry::failure_action::RECV_ERROR,
         );
@@ -103,6 +196,16 @@ async fn next_delivery<S: MessageSource>(
     };
     let shutdown = match until {
         RunUntil::Idle => return source.recv().await.map_err(recv_error),
+        RunUntil::AllIdle(member) => loop {
+            let activity = member.activity();
+            if let Some(received) = source.recv().await.map_err(recv_error)? {
+                return Ok(Some(received));
+            }
+            if member.found_empty(activity) {
+                return Ok(None);
+            }
+            select(pin!(source.ready()), pin!(member.changed(activity))).await;
+        },
         RunUntil::Shutdown(shutdown) => shutdown,
     };
     loop {
@@ -132,6 +235,7 @@ async fn settle_ignored<M: ReceivedMessage>(
     settle_and_record(
         service,
         transport,
+        None,
         kind,
         crate::telemetry::transport_outcome::ACK,
         crate::telemetry::transport_outcome::IGNORED,
@@ -142,9 +246,15 @@ async fn settle_ignored<M: ReceivedMessage>(
 
 /// Settle one delivery according to how handling it went.
 ///
+/// Every failed delivery is logged once, here, whatever happens to it next:
+/// a retry at `warn`, anything that gives up on it or ends the run at
+/// `error`. See [`log_failed_delivery`].
+///
 /// Returns `Err` when the run must end.
 async fn settle_result<M: ReceivedMessage>(
     service: Option<&str>,
+    consumer: Option<&str>,
+    subscriber: Option<&str>,
     transport: &str,
     options: &RunOptions,
     received: M,
@@ -153,31 +263,46 @@ async fn settle_result<M: ReceivedMessage>(
     use crate::telemetry::transport_outcome::{ACK, DEAD_LETTER, LOG_AND_ACK, NACK};
 
     let kind = received.message().kind;
+    let label = metric_message(&received);
+    let label = label.as_deref();
     let error = match result {
         Ok(()) => {
-            return settle_and_record(service, transport, kind, ACK, ACK, || received.ack()).await
+            return settle_and_record(service, transport, label, kind, ACK, ACK, || received.ack())
+                .await
         }
         Err(error) => error,
     };
-    let hand_back = |received: M| {
-        settle_and_record(service, transport, kind, NACK, NACK, || {
-            received.nack(Duration::ZERO)
-        })
+    let failed = FailedDelivery {
+        consumer,
+        subscriber,
+        received: &received,
+        error: &error,
     };
     if error.should_retain_and_stop() {
-        record_transport_failure(service, transport, error.kind(), NACK);
-        hand_back(received).await?;
+        failed.log(FailureAction::Stop, None);
+        record_transport_failure(service, transport, label, error.kind(), NACK);
+        settle_and_record(service, transport, label, kind, NACK, NACK, || {
+            received.nack(Duration::ZERO)
+        })
+        .await?;
         return Err(error);
     }
     let attempts = received.attempts();
     let action = options
         .failure_policy
         .resolve(&error, attempts, options.max_attempts);
-    record_transport_failure(service, transport, error.kind(), action);
+    let delay = (action == FailureAction::Nack).then(|| options.backoff.delay(attempts));
+    failed.log(action, delay);
+    record_transport_failure(service, transport, label, error.kind(), action);
+    let hand_back = |received: M| {
+        settle_and_record(service, transport, label, kind, NACK, NACK, || {
+            received.nack(Duration::ZERO)
+        })
+    };
     match action {
         FailureAction::Nack => {
-            let delay = options.backoff.delay(attempts);
-            settle_and_record(service, transport, kind, NACK, NACK, || {
+            let delay = delay.unwrap_or_default();
+            settle_and_record(service, transport, label, kind, NACK, NACK, || {
                 received.nack(delay)
             })
             .await
@@ -192,31 +317,107 @@ async fn settle_result<M: ReceivedMessage>(
             let dead = DeadLetter {
                 message: received.message().clone(),
                 reason: error.to_string(),
-                consumer: service.unwrap_or_default().to_owned(),
+                consumer: consumer.unwrap_or_default().to_owned(),
+                subscriber: subscriber.map(str::to_owned),
+                error_kind: error.kind(),
                 attempts,
+                failed_at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    }),
             };
             if let Err(sink_error) = sink.dead_letter(dead).await {
                 hand_back(received).await?;
                 return Err(sink_error);
             }
-            settle_and_record(service, transport, kind, ACK, DEAD_LETTER, || {
+            settle_and_record(service, transport, label, kind, ACK, DEAD_LETTER, || {
                 received.ack()
             })
             .await
         }
         FailureAction::LogAndAck => {
-            tracing::warn!(
-                message = received.message().name(),
-                consumer = service.unwrap_or_default(),
-                %error,
-                "dropping a message after a permanent failure"
-            );
-            settle_and_record(service, transport, kind, ACK, LOG_AND_ACK, || {
+            settle_and_record(service, transport, label, kind, ACK, LOG_AND_ACK, || {
                 received.ack()
             })
             .await
         }
         FailureAction::Stop => Err(error),
+    }
+}
+
+/// A delivery that failed, and whose it was.
+struct FailedDelivery<'a, M> {
+    /// The durable consumer: its group with its scope.
+    consumer: Option<&'a str>,
+    /// The projector the consumer runs, if it runs one; `None` for a
+    /// service's handler consumer.
+    subscriber: Option<&'a str>,
+    received: &'a M,
+    error: &'a TransportError,
+}
+
+impl<M: ReceivedMessage> FailedDelivery<'_, M> {
+    /// One log line for this failure and what the runner does about it:
+    /// `warn` for a retry (with the backoff chosen), `error` for a dead
+    /// letter, a dropped message or a stopped run.
+    ///
+    /// Nothing is rate-limited or suppressed: a retried delivery logs once
+    /// per attempt, as often as the backoff allows.
+    fn log(&self, action: FailureAction, backoff: Option<Duration>) {
+        let message = self.received.message();
+        let (consumer, subscriber, error) = (
+            self.consumer.unwrap_or_default(),
+            self.subscriber,
+            self.error,
+        );
+        let (message_name, message_id) = (message.name(), message.id().unwrap_or_default());
+        let (attempt, error_kind) = (self.received.attempts(), error.kind().as_str());
+        macro_rules! log {
+            ($level:ident, $($rest:tt)+) => {
+                tracing::$level!(
+                    consumer,
+                    subscriber,
+                    message_name,
+                    message_id,
+                    attempt,
+                    error_kind,
+                    %error,
+                    $($rest)+
+                )
+            };
+        }
+        match action {
+            FailureAction::Nack => log!(
+                warn,
+                backoff_ms = backoff.unwrap_or_default().as_millis() as u64,
+                "a delivery failed; it will be redelivered after the backoff"
+            ),
+            FailureAction::DeadLetter => log!(
+                error,
+                "a delivery failed; giving up on it and dead-lettering it"
+            ),
+            FailureAction::LogAndAck => log!(
+                error,
+                "a delivery failed; dropping it under FailurePolicy::LogAndAck"
+            ),
+            FailureAction::Stop => log!(
+                error,
+                "a delivery failed; the consumer stops and leaves it unsettled"
+            ),
+        }
+    }
+}
+
+/// The `message` label of a transport metric: the name of a message this
+/// consumer handles (a bounded set), or `None` (`unknown`) when the
+/// transport could not decode the delivery and its name is not to be
+/// trusted.
+fn metric_message<M: ReceivedMessage>(received: &M) -> Option<String> {
+    if received.decode_error().is_some() {
+        None
+    } else {
+        Some(received.message().name().to_owned())
     }
 }
 
@@ -315,10 +516,14 @@ where
                 }
             }
             if self.in_flight.is_empty() && self.receiving.is_none() && self.stopping() {
-                if let Some(error) = self.stop_error.take() {
-                    return Err(error);
-                }
-                return self.source_finished.take().unwrap_or(Ok(()));
+                let outcome = match self.stop_error.take() {
+                    Some(error) => Err(error),
+                    None => self.source_finished.take().unwrap_or(Ok(())),
+                };
+                return match self.source.as_mut() {
+                    Some(source) => finish(source, outcome).await,
+                    None => outcome,
+                };
             }
 
             let running = &mut self.running;
@@ -374,8 +579,10 @@ where
             let router = Arc::clone(&self.router);
             let message = Arc::clone(&entry.message);
             let ordered = entry.ordered.clone();
+            let dispatching = dispatching(&self.options.until);
             self.lane_busy[lane] = true;
             self.running.push(Box::pin(async move {
+                let _dispatching = dispatching;
                 let result = dispatch_lane(router.as_ref(), &message, ordered.as_ref(), lane).await;
                 (sequence, lane, result)
             }));
@@ -398,8 +605,18 @@ where
         };
         if let Some(error) = received.decode_error() {
             let error = TransportError::new(error.kind(), error.message());
-            let outcome =
-                settle_result(service, self.transport, &self.options, received, Err(error)).await;
+            let error = self.router.undecodable(received.message(), error);
+            let consumer = consumer_name(self.router.as_ref());
+            let outcome = settle_result(
+                service,
+                consumer.as_deref(),
+                self.router.consumer_scope(),
+                self.transport,
+                &self.options,
+                received,
+                Err(error),
+            )
+            .await;
             self.record_stop(outcome);
             return;
         }
@@ -448,7 +665,10 @@ where
     ) {
         let stops = |error: &TransportError, options: &RunOptions| {
             error.should_retain_and_stop()
-                || options.failure_policy.resolve(error, 1, None) == FailureAction::Stop
+                || options
+                    .failure_policy
+                    .resolve(error, 1, options.max_attempts)
+                    == FailureAction::Stop
         };
         let Some(entry) = self.in_flight.get_mut(&sequence) else {
             return;
@@ -478,8 +698,11 @@ where
         };
         let error = entry.stop.or(entry.retryable).or(extra).or(entry.permanent);
         let service = self.service();
+        let consumer = consumer_name(self.router.as_ref());
         let outcome = settle_result(
             service.as_deref(),
+            consumer.as_deref(),
+            self.router.consumer_scope(),
             self.transport,
             &self.options,
             entry.received,
@@ -526,6 +749,7 @@ async fn dispatch_lane<R: MessageRouter>(
 async fn settle_and_record<F, Fut>(
     service: Option<&str>,
     transport: &str,
+    message: Option<&str>,
     kind: MessageKind,
     settle_action: &'static str,
     outcome: &'static str,
@@ -544,6 +768,7 @@ where
             record_transport_failure(
                 service,
                 transport,
+                message,
                 error.kind(),
                 crate::telemetry::settle_failure_action(settle_action),
             );
@@ -552,11 +777,20 @@ where
     }
 }
 
+/// Dispatch one delivery; `last` when it is the delivery's last attempt.
 async fn dispatch<R: MessageRouter>(
     router: &R,
     message: &Message,
     ordered: Option<&OrderedDelivery>,
+    last: bool,
 ) -> Result<(), TransportError> {
+    let work = async {
+        if last {
+            router.dispatch_final(message, ordered).await
+        } else {
+            router.dispatch_ordered(message, ordered).await
+        }
+    };
     #[cfg(feature = "otel")]
     {
         use tracing::Instrument as _;
@@ -566,15 +800,12 @@ async fn dispatch<R: MessageRouter>(
             &span,
             &message.metadata,
         );
-        return router
-            .dispatch_ordered(message, ordered)
-            .instrument(span)
-            .await;
+        return work.instrument(span).await;
     }
 
     #[cfg(not(feature = "otel"))]
     {
-        router.dispatch_ordered(message, ordered).await
+        work.await
     }
 }
 
@@ -598,6 +829,7 @@ fn record_transport_message(
 fn record_transport_failure<A>(
     service: Option<&str>,
     transport: &str,
+    message: Option<&str>,
     kind: TransportErrorKind,
     action: A,
 ) where
@@ -607,12 +839,13 @@ fn record_transport_failure<A>(
     crate::metrics::record_transport_failure(
         service,
         transport,
+        message.unwrap_or(crate::telemetry::metric_values::UNKNOWN_MESSAGE),
         crate::telemetry::transport_failure_class(kind),
         action.into_failure_action_label(),
     );
     #[cfg(not(feature = "metrics"))]
     {
-        let _ = (service, transport, kind);
+        let _ = (service, transport, message, kind);
         let _ = action.into_failure_action_label();
     }
 }

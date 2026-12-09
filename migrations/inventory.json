@@ -156,6 +156,54 @@
         "path": "migrations/postgres/0013_schedule_claims.sql",
         "sha256": "fb6f15299dad6dde0e98333c11f8cc4f9d13bbee793e856741a5c43fb6d8d48b"
       }
+    },
+    {
+      "version": 14,
+      "description": "hot path indexes",
+      "sqlite": {
+        "path": "migrations/sqlite/0014_hot_path_indexes.sql",
+        "sha256": "79f8aba07265e80a711db60532e8236abf1a04bdcda7982de8e836714bfeb9d5"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0014_hot_path_indexes.sql",
+        "sha256": "519c693c60dea20999b65a666b2010e61caab1ce57340e62776926362a8b4ae7"
+      }
+    },
+    {
+      "version": 15,
+      "description": "outbox without published",
+      "sqlite": {
+        "path": "migrations/sqlite/0015_outbox_without_published.sql",
+        "sha256": "a0076a01ab031b935095918df59c3e55e5c5acd9c363b5895e8112db91e96366"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0015_outbox_without_published.sql",
+        "sha256": "e546fa87ad87b99b5c55625d9d0ad0675de480d746ce71dc419d0e1e1022ba82"
+      }
+    },
+    {
+      "version": 16,
+      "description": "integer timestamps",
+      "sqlite": {
+        "path": "migrations/sqlite/0016_integer_timestamps.sql",
+        "sha256": "7e8f6790c415055788c7ced8a978690ad91f28db691690653a570eb0e202851d"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0016_integer_timestamps.sql",
+        "sha256": "1551fe1787c16a9ef29a1aee807ee35480c91f862461421bc1b41a2e5456d694"
+      }
+    },
+    {
+      "version": 17,
+      "description": "integer lease and schedule timestamps",
+      "sqlite": {
+        "path": "migrations/sqlite/0017_integer_lease_and_schedule_timestamps.sql",
+        "sha256": "1c022c7364bbbd9611bc5b5e658d97c405741dc3fe2fbacbf4a79b861a1cefbc"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0017_integer_lease_and_schedule_timestamps.sql",
+        "sha256": "7b448eca529161e62ab9dd0ba750755e6b299c685b1cfaadd7b050f3193c1e93"
+      }
     }
   ]
 }

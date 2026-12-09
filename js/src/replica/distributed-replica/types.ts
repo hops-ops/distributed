@@ -8,11 +8,11 @@ import type {
 import type {
 	DistributedDecimalString,
 	DistributedLiveCursor,
+	DistributedObservedRecord,
 	DistributedOpaqueString,
 	DistributedTrustedPreset
 } from '../../protocol.js';
-import type { ReplicaTrustedPresetDescriptor } from '../commands.js';
-import type { ValidatedReplicaOperationBinding } from '../operation-binding.js';
+import type { ReplicaTrustedPresetDescriptor } from '../commands/types.js';
 import type {
 	ReplicaLiveState,
 	ReplicaOperationArtifact,
@@ -35,8 +35,8 @@ export type LiveEntry = {
 	operationGeneration?: number;
 	/** Consecutive failed live executions; drives the reopen backoff. */
 	failures?: number;
-	/** Pending reopen of this inactive entry after a live failure frame. */
-	retry?: ReturnType<typeof setTimeout>;
+	/** Pending reopen of this inactive entry after a failed stream. */
+	retry?: unknown;
 	/**
 	 * Shared indexes whose independent owner disagreed with this stream's last
 	 * frame. Another operation rewriting one of them reopens this stream.
@@ -54,6 +54,18 @@ export type ProtocolGeneration = {
 export type RenderedOperation = {
 	readonly artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>;
 	readonly variables: GraphqlVariables;
+};
+
+/** An operation without a watch or retained handle, awaiting collection. */
+export type RetiredOperation = RenderedOperation & {
+	/** Scheduler time at which its grace period ends. */
+	due: number;
+	/** The result held when it retired; a later write restarts the period. */
+	written: {
+		readonly group: OperationProtocolGroup | undefined;
+		readonly query: string | undefined;
+		readonly live: string | undefined;
+	};
 };
 
 export type SerializedOperationProtocolState = {
@@ -121,8 +133,6 @@ export type ReplicaArtifactBinding = {
 	trustedPresets?: readonly ReplicaTrustedPresetDescriptor[];
 };
 
-export type ValidatedArtifactBinding = ValidatedReplicaOperationBinding;
-
 export type RecordProtocolClock = {
 	scopeToken: DistributedOpaqueString;
 	incarnation: DistributedDecimalString;
@@ -170,6 +180,12 @@ export type OptimisticReceiptState = {
 	causationId: DistributedOpaqueString;
 	expectations: ReadonlyMap<string, true>;
 	observed: Set<string>;
+	/**
+	 * Per observed expectation, the row revision the projector wrote for this
+	 * causation. Once the base holds every one at or past it, the layer is
+	 * proven and retires.
+	 */
+	revisions: Map<string, DistributedObservedRecord>;
 };
 
 export type IndexDisposition = 'fresh' | 'equal' | 'higher' | 'lower' | 'incomparable';

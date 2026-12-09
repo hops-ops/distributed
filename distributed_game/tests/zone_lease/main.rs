@@ -6,18 +6,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use distributed::cell_host::{
-    AggregateCell, CellCommandIdentity, CellDispatchError, CellStreamStore,
-};
+use distributed::clock::{Clock, ManualClock};
+use distributed::microsvc::cell_host::{AggregateCell, CellCommandIdentity, CellStreamStore};
+use distributed::microsvc::schedule::schedule_session;
+use distributed::microsvc::CausalDispatchError;
 use distributed::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
-use distributed::schedule::schedule_session;
-use distributed::{Clock, ManualClock, StreamIdentity};
+use distributed::StreamIdentity;
 use distributed_game::cell::command_id_for;
 use distributed_game::world::zone_lease::{
     mount_zone_lease, ownership_error, ClaimPayload, ZoneLease, ACQUIRE, EXPIRE, RELEASE, RENEW,
     ZONE_HOST_ROLE,
 };
-use distributed_game::world::{ownership_conformance, OwnershipError, ZoneClaim, ZoneOwnership};
+use distributed_game::world::{
+    ownership_conformance, restart_conformance, OwnershipError, ZoneClaim, ZoneOwnership,
+};
 use distributed_game::BoxFuture;
 use serde_json::{json, Value};
 
@@ -62,7 +64,7 @@ impl InProcess {
             .await
         {
             Ok(result) => Ok(serde_json::from_value(result.payload().clone()).unwrap()),
-            Err(CellDispatchError::Rejected { message, .. }) => Err(ownership_error(&message)),
+            Err(CausalDispatchError::Rejected { message, .. }) => Err(ownership_error(&message)),
             Err(error) => Err(OwnershipError::Backend(format!("{error:?}"))),
         }
     }
@@ -159,6 +161,18 @@ async fn the_lease_cell_passes_the_ownership_conformance_suite() {
             "zone.released"
         ]
     );
+}
+
+#[tokio::test]
+async fn the_lease_cell_passes_the_restart_conformance_suite() {
+    let clock = clock();
+    let own = in_process(&clock, "restart");
+    let ttl = Duration::from_secs(10);
+    restart_conformance(own.as_ref(), "restart", ttl, async {
+        clock.advance(ttl);
+        assert_eq!(own.cell.fire_due_schedules().await.unwrap().fired.len(), 1);
+    })
+    .await;
 }
 
 #[tokio::test]

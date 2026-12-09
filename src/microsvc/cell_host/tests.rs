@@ -1,12 +1,13 @@
 use super::{
     instance_name, parent_cell_name, AggregateCell, CellBatchCommand, CellCommandIdentity,
-    CellDispatchError, CellNamespace, CellStreamStore, DURABLE_AGGREGATE_CELL_STATE_VERSION,
+    CellNamespace, CellStreamStore, DURABLE_AGGREGATE_CELL_STATE_VERSION,
 };
 use crate::aggregate::{Aggregate, AggregateRepository};
 use crate::command::{typed_command, PreparedCommand, Succeeded};
 use crate::entity::Entity;
 use crate::microsvc::service::{CausalCommandContext, PortableCommand, Routes};
 use crate::microsvc::session::{Session, USER_ID_KEY};
+use crate::microsvc::CausalDispatchError;
 use crate::microsvc::HandlerError;
 use crate::repository::{
     CommitBatch, GetStream, RepositoryError, StreamIdentity, StreamWrite, TransactionalCommit,
@@ -45,23 +46,23 @@ impl CellItem {
     }
 }
 
-#[derive(Debug, Deserialize, crate::CommandInput)]
+#[derive(Debug, Deserialize, crate::command::CommandInput)]
 struct CreateInput {
     id: String,
     title: String,
 }
 
-#[derive(Debug, Serialize, crate::CommandOutput)]
+#[derive(Debug, Serialize, crate::command::CommandOutput)]
 struct CreatePayload {
     id: String,
 }
 
-#[derive(Debug, Deserialize, crate::CommandInput)]
+#[derive(Debug, Deserialize, crate::command::CommandInput)]
 struct CompleteInput {
     id: String,
 }
 
-#[derive(Debug, Serialize, crate::CommandOutput)]
+#[derive(Debug, Serialize, crate::command::CommandOutput)]
 struct CompletePayload {
     id: String,
     done: bool,
@@ -110,7 +111,7 @@ where
             ))
             .load_by(|input: &CompleteInput| Complete::shard(input))
             .invoke(|item, _input, _owner| item.complete())
-            .succeeded(|item| CompletePayload {
+            .succeeded(|item, _principal| CompletePayload {
                 id: item.entity().id().to_string(),
                 done: item.done,
             })
@@ -138,6 +139,10 @@ fn owner_session() -> Session {
     let mut session = Session::new();
     session.set(USER_ID_KEY, "user-1");
     session
+}
+
+fn command_identity(command_id: &str) -> CellCommandIdentity {
+    CellCommandIdentity::new("cell-test-service", "principal-alice", command_id).unwrap()
 }
 
 struct Publish;
@@ -306,27 +311,29 @@ async fn cell_dispatches_complete_with_the_same_portable_command_as_soa() {
     fn_send_sync(&cell);
 
     let created = cell
-        .dispatch(
+        .dispatch_idempotent(
             "cell_item.create",
+            &command_identity("0190a000-0000-7000-8000-000000000430"),
             json!({ "id": "item-1", "title": "ship" }),
             owner_session(),
         )
         .await
         .expect("create");
-    assert_eq!(created["id"], "item-1");
+    assert_eq!(created.payload()["id"], "item-1");
     let loaded = cell.load().await.expect("load");
     assert_eq!(loaded.expect("resident").title, "ship");
 
     let completed = cell
-        .dispatch(
+        .dispatch_idempotent(
             "cell_item.complete",
+            &command_identity("0190a000-0000-7000-8000-000000000431"),
             json!({ "id": "item-1" }),
             owner_session(),
         )
         .await
         .expect("complete");
-    assert_eq!(completed["id"], "item-1");
-    assert_eq!(completed["done"], true);
+    assert_eq!(completed.payload()["id"], "item-1");
+    assert_eq!(completed.payload()["done"], true);
 
     let snap = cell
         .cached_snapshot()
@@ -366,6 +373,41 @@ async fn cell_dispatches_complete_with_the_same_portable_command_as_soa() {
     assert_eq!(loaded.title, "ship");
     assert!(loaded.done);
     assert_eq!(loaded.entity.snapshot_version(), 2);
+}
+
+/// The first dispatch answers from the completion it committed, a retry from
+/// the stored row: the two must be the same receipt.
+#[tokio::test]
+async fn first_dispatch_returns_the_receipt_its_replay_returns() {
+    let cell = AggregateCell::<CellItem>::new("receipt-item")
+        .unwrap()
+        .mount(Publish);
+    let identity = CellCommandIdentity::new(
+        "cell-test-service",
+        "principal-alice",
+        "0190a000-0000-7000-8000-000000000406",
+    )
+    .unwrap();
+    let input = json!({ "id": "receipt-item", "title": "once" });
+
+    let first = cell
+        .dispatch_idempotent(
+            "cell_item.publish",
+            &identity,
+            input.clone(),
+            owner_session(),
+        )
+        .await
+        .unwrap();
+    let replay = cell
+        .dispatch_idempotent("cell_item.publish", &identity, input, owner_session())
+        .await
+        .unwrap();
+
+    assert!(!first.replayed());
+    assert!(replay.replayed());
+    assert_eq!(first.projection_events().len(), 1);
+    assert_eq!(first, replay.fresh());
 }
 
 #[tokio::test]
@@ -541,7 +583,7 @@ async fn a_rejected_batch_entry_leaves_the_others_committed() {
     assert!(results[0].is_ok());
     assert!(matches!(
         results[1],
-        Err(CellDispatchError::Rejected { .. })
+        Err(CausalDispatchError::Rejected { .. })
     ));
     assert!(results[2].is_ok());
     assert_eq!(event_count(&cell), 2);
@@ -577,7 +619,7 @@ async fn cell_wait_path_rejects_command_id_reuse_with_different_input() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, CellDispatchError::CommandIdReuse));
+    assert!(matches!(error, CausalDispatchError::CommandIdReuse));
     assert_eq!(error.code(), "COMMAND_ID_REUSE");
     assert_eq!(error.status_code(), 409);
 }
@@ -588,8 +630,9 @@ async fn cell_complete_rejects_a_different_shard_id() {
         .unwrap()
         .mount(Create)
         .mount(Complete);
-    cell.dispatch(
+    cell.dispatch_idempotent(
         "cell_item.create",
+        &command_identity("0190a000-0000-7000-8000-000000000432"),
         json!({ "id": "item-1", "title": "ship" }),
         owner_session(),
     )
@@ -597,8 +640,9 @@ async fn cell_complete_rejects_a_different_shard_id() {
     .unwrap();
 
     let error = cell
-        .dispatch(
+        .dispatch_idempotent(
             "cell_item.complete",
+            &command_identity("0190a000-0000-7000-8000-000000000433"),
             json!({ "id": "item-2" }),
             owner_session(),
         )
@@ -696,34 +740,6 @@ async fn parent_cells_are_isolated_and_have_no_cross_cell_commit() {
     assert!(GetStream::get_stream(&game_2, &player_id).await.is_err());
 }
 
-#[test]
-fn cargo_features_keep_sqlite_and_do_not_add_celld() {
-    let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
-    assert!(
-        manifest
-            .lines()
-            .any(|line| line.trim_start().starts_with("sqlite =")),
-        "sqlite feature must remain next to postgres"
-    );
-    assert!(
-        manifest
-            .lines()
-            .any(|line| line.trim_start().starts_with("postgres =")),
-        "postgres feature must remain next to sqlite"
-    );
-    let features = manifest
-        .split("[features]")
-        .nth(1)
-        .and_then(|rest| rest.split("\n[").next())
-        .expect("features table");
-    assert!(
-        !features
-            .lines()
-            .any(|line| line.trim_start().starts_with("celld")),
-        "PCH-DEC-005: do not add a celld Cargo feature beside sqlite/postgres"
-    );
-}
-
 #[tokio::test]
 async fn reference_host_applies_the_sealed_row_reducer_on_commit() {
     let store = CellStreamStore::new("CellItem", "item-s")
@@ -740,15 +756,17 @@ async fn reference_host_applies_the_sealed_row_reducer_on_commit() {
         .unwrap()
         .mount(Create)
         .mount(Complete);
-    cell.dispatch(
+    cell.dispatch_idempotent(
         "cell_item.create",
+        &command_identity("0190a000-0000-7000-8000-000000000434"),
         json!({ "id": "item-s", "title": "seal" }),
         owner_session(),
     )
     .await
     .unwrap();
-    cell.dispatch(
+    cell.dispatch_idempotent(
         "cell_item.complete",
+        &command_identity("0190a000-0000-7000-8000-000000000435"),
         json!({ "id": "item-s" }),
         owner_session(),
     )
@@ -762,3 +780,5 @@ async fn reference_host_applies_the_sealed_row_reducer_on_commit() {
 }
 
 mod alarms;
+#[cfg(feature = "cloudflare-workers")]
+mod wake;

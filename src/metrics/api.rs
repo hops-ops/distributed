@@ -48,15 +48,21 @@ pub fn record_transport_message(
 }
 
 /// Record a classified transport failure and the action chosen for it.
+///
+/// `message` is the name of the message that failed: one the consumer has a
+/// handler for, so the label stays a bounded set. Pass `unknown` when there
+/// is no message (a failed receive) or its name was not decoded.
 pub fn record_transport_failure(
     service: Option<&str>,
     transport: &str,
+    message: &str,
     failure_class: &str,
     action: &str,
 ) {
     registry().record_transport_failure(TransportFailureKey {
         service: service_label(service),
         transport: transport.to_string(),
+        message: message.to_string(),
         failure_class: failure_class.to_string(),
         action: action.to_string(),
     });

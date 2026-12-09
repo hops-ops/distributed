@@ -1,11 +1,11 @@
 //! Explicit, bounded maintenance for full-state snapshot projections.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::graphql::SurfaceProjector;
+use crate::domain_event::DomainEventOccurrence;
 use crate::projection::lower::ProjectionServerExecutorDescriptor;
+use crate::projection::MutationKind;
 use crate::projection_protocol::*;
 use crate::table::{TableMutation, TableWritePlan};
-use crate::DomainEventOccurrence;
 use crate::{repository::StreamIdentity, EventRecord};
 use sha2::{Digest, Sha256};
 
@@ -217,7 +217,6 @@ pub struct SnapshotProjectionRebuild {
 #[derive(Clone, Debug)]
 pub(crate) struct RebuildContext {
     pub(crate) compiled: CompiledProjectionTopology,
-    pub(crate) epoch: ProjectionEpoch,
 }
 
 impl RebuildContext {
@@ -276,53 +275,30 @@ impl RebuildRow {
 #[allow(private_bounds)]
 impl SnapshotProjectionRebuild {
     /// Capture the current record inventory before reading the source archive.
+    ///
+    /// `topology` is the physical topology the generated `executor` is bound
+    /// to. The caller vouches that this binding is the active local eventual
+    /// one; `SurfaceProjector::begin_snapshot_rebuild` checks that for a
+    /// mounted projector.
     pub async fn begin(
         store: &impl ProjectionProtocolStore,
-        projector: &SurfaceProjector,
+        topology: ProjectorTopologyId,
+        executor: ProjectionServerExecutorDescriptor,
     ) -> Result<Self, ProjectionProtocolError> {
-        let [projection] = projector.modeled.as_slice() else {
-            return Err(invalid(
-                "snapshot rebuild requires exactly one modeled binding",
-            ));
-        };
-        if !projection.is_causally_eligible()
-            || !matches!(
-                projection.route(),
-                crate::projection::placement::ProjectionExecutorRoute::Local { .. }
-            )
-        {
-            return Err(invalid(
-                "snapshot rebuild requires an active local eventual binding",
-            ));
-        }
-        let (program, binding) = projection
-            .raw()
-            .ok_or_else(|| invalid("snapshot rebuild requires a generated binding"))?;
-        if !program.source_snapshots() {
+        if !executor.source_snapshots() {
             return Err(invalid(
                 "snapshot rebuild requires source: aggregate_snapshot",
             ));
         }
-        let physical = binding
-            .physical_topology()
-            .ok_or_else(|| invalid("snapshot rebuild requires a physical topology"))?;
-        let topology =
-            ProjectorTopologyId::new(physical.version(), physical.name(), physical.digest())?;
         let compiled = CompiledProjectionTopology::from_modeled_binding(
             topology,
-            binding
-                .outputs()
+            executor
+                .outputs
+                .models
                 .iter()
-                .map(|o| (o.model(), o.storage(), o.schema())),
+                .map(|o| (o.model.as_str(), o.storage.as_str(), &o.schema)),
         )?;
-        let executor = projection
-            .server_executor()
-            .cloned()
-            .ok_or_else(|| invalid("snapshot rebuild requires a generated executor"))?;
-        let context = RebuildContext {
-            compiled,
-            epoch: ProjectionEpoch::new(projection.epoch().as_str())?,
-        };
+        let context = RebuildContext { compiled };
         let expected = store.projection_rebuild_records(&context).await?;
         Ok(Self {
             context,
@@ -423,26 +399,26 @@ impl SnapshotProjectionRebuild {
             if !lowered.resolved.source_snapshots() {
                 return Err(invalid("snapshot rebuild resolved a non-snapshot program"));
             }
-            lowered.write_plan.validate()?;
             let source = SourceSnapshotVersion::from_occurrence(event)?;
-            for mut mutation in lowered.write_plan.mutations {
-                // Protocol inventory CAS, not a domain version column, fences maintenance.
-                match &mut mutation {
-                    TableMutation::UpsertRow(row) => {
-                        row.expected_version = crate::table::ExpectedVersion::Any;
-                        row.mode = crate::table::RowWriteMode::Upsert;
+            for (index, record) in lowered.records {
+                // Protocol inventory CAS, not a domain version column, fences
+                // maintenance: every snapshot row is written unfenced.
+                let mutation = match lowered.resolved.mutations()[index].kind() {
+                    MutationKind::Delete => record.delete(),
+                    MutationKind::Patch | MutationKind::UpsertPatch => {
+                        return Err(invalid("snapshot rebuild cannot apply patches"))
                     }
-                    TableMutation::DeleteRow(row) => {
-                        row.expected_version = crate::table::ExpectedVersion::Any
-                    }
-                    _ => {}
-                }
+                    MutationKind::Insert
+                    | MutationKind::Upsert
+                    | MutationKind::Recreate
+                    | MutationKind::InsertRelated
+                    | MutationKind::UpsertRelated => record.upsert(),
+                };
+                mutation.validate()?;
                 let (schema, key) = match &mutation {
                     TableMutation::UpsertRow(row) => (row.schema, &row.key),
                     TableMutation::DeleteRow(row) => (row.schema, &row.key),
-                    TableMutation::PatchRow(_) => {
-                        return Err(invalid("snapshot rebuild cannot apply patches"))
-                    }
+                    TableMutation::PatchRow(_) => unreachable!("patches were rejected above"),
                 };
                 let scope = self
                     .context

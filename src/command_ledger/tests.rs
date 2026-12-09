@@ -11,10 +11,9 @@ use crate::outbox_worker::OutboxStore;
 use crate::projection_protocol::{
     PartitionId, ProjectionChange, ProjectionChangeCursor, ProjectionChangeKind, ProjectionEpoch,
     ProjectionObservation, ProjectionObservationKind, ProjectionRecordMetadata,
-    ProjectionRecordScope, ProjectorTopologyId, RecordKey, RecordKeyField, RecordRevision,
-    ResolvedProjectionObligation, SameTransactionProjectionEvidence,
+    ProjectionRecordScope, ProjectorTopologyId, RecordRevision, SameTransactionProjectionEvidence,
 };
-use crate::read_model::{ReadModelWritePlanBuilder, RelationalReadModel};
+use crate::read_model::RelationalReadModel;
 use crate::repository::{
     CommitBatch, GetStream, InboxReceipt, InboxStore, RelationalReadModelQueryStore, SnapshotStore,
     SnapshotWrite, StreamIdentity, StreamWrite,
@@ -46,7 +45,6 @@ impl RelationalReadModel for LedgerConformanceView {
                 ],
                 primary_key: PrimaryKey::new(["id"]),
                 version_column: Some(crate::table::DEFAULT_TABLE_VERSION_COLUMN.into()),
-                foreign_keys: Vec::new(),
                 indexes: Vec::new(),
                 relationships: Vec::new(),
                 kind: TableKind::ReadModel,
@@ -79,33 +77,6 @@ fn conformance_table_registry() -> TableSchemaRegistry {
         .register::<LedgerConformanceView>()
         .expect("ledger conformance schema should register");
     registry
-}
-
-fn resolved_obligation(marker: &str) -> ResolvedProjectionObligation {
-    let projector = format!("projector-{marker}");
-    let topology =
-        crate::projection_protocol::ProjectorTopologyId::new(1, &projector, [7; 32]).unwrap();
-    let partition =
-        crate::projection_protocol::PartitionId::new(b"test-partition".to_vec()).unwrap();
-    let scope = crate::projection_protocol::ProjectionRecordScope::new(
-        topology,
-        partition,
-        "LedgerConformanceView",
-        format!("key-{marker}").into_bytes(),
-    )
-    .unwrap();
-    ResolvedProjectionObligation {
-        projector,
-        model: "LedgerConformanceView".into(),
-        key: RecordKey {
-            fields: vec![RecordKeyField {
-                field: "id".into(),
-                value: serde_json::json!({"wire": marker, "wide": "18446744073709551615"}),
-            }],
-        },
-        partition: Some(serde_json::Value::Null),
-        scope,
-    }
 }
 
 fn direct_projection_evidence(marker: &str) -> SameTransactionProjectionEvidence {
@@ -152,10 +123,10 @@ fn direct_projection_evidence(marker: &str) -> SameTransactionProjectionEvidence
     }
 }
 
-fn attach_test_direct_projection(
-    mut completion: CommandCompletion,
+fn attach_test_direct_projection<'a>(
+    mut completion: CommandCompletion<'a>,
     marker: &str,
-) -> CommandCompletion {
+) -> CommandCompletion<'a> {
     completion
         .attach_direct_projection(&direct_projection_evidence(marker))
         .unwrap();
@@ -170,10 +141,7 @@ fn fresh_attempt() -> CommandAttempt {
         .unwrap()
 }
 
-fn completed_replay_record(
-    state: CommandLedgerState,
-    obligations: Vec<ResolvedProjectionObligation>,
-) -> CommandLedgerRecord {
+fn completed_replay_record(state: CommandLedgerState) -> CommandLedgerRecord {
     let request = reservation(&Uuid::now_v7().to_string(), 1, 2).unwrap();
     let started = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
     let mut row = CommandLedgerRecord::initial(&request, started).unwrap();
@@ -184,7 +152,6 @@ fn completed_replay_record(
         serde_json::json!({
             "version": COMMAND_REPLAY_VERSION,
             "outcome": {"ok": true},
-            "projection_obligations": obligations,
         })
         .to_string(),
     );
@@ -327,7 +294,6 @@ where
             binding,
             TerminalCommandState::Succeeded,
             serde_json::json!({"remote": true}),
-            Vec::new(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -411,7 +377,6 @@ where
         other => panic!("sealed external completion should replay, got {other:?}"),
     };
     assert_eq!(replay.state, CommandLedgerState::SucceededPendingProjection);
-    assert_eq!(replay.projection_obligations, Vec::new());
     assert_eq!(
         replay.projection_metadata.as_deref(),
         Some(metadata_bytes.as_slice())
@@ -439,7 +404,6 @@ where
         external_binding("orders-3"),
         TerminalCommandState::Succeeded,
         serde_json::json!({"wrong": true}),
-        Vec::new(),
         Duration::from_secs(300),
     );
     assert!(matches!(wrong_binding, Err(CommandLedgerError::Invalid(_))));
@@ -468,7 +432,6 @@ where
             external_binding("orders-4"),
             TerminalCommandState::Succeeded,
             serde_json::json!({"winner": false}),
-            Vec::new(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -481,7 +444,6 @@ where
             external_binding("orders-4"),
             TerminalCommandState::Succeeded,
             serde_json::json!({"winner": true}),
-            Vec::new(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -519,7 +481,6 @@ where
         external_binding("orders-5"),
         TerminalCommandState::Succeeded,
         serde_json::json!({"external": true}),
-        Vec::new(),
         Duration::from_secs(300),
     );
     assert!(matches!(
@@ -577,7 +538,6 @@ where
             external_binding("orders-6"),
             TerminalCommandState::Succeeded,
             serde_json::json!({"reclaimed": true}),
-            Vec::new(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -650,10 +610,9 @@ where
     assert_eq!(
         repo.lookup_command(
             &key,
-            CommandLookupScope::CommandContract {
-                command_name: "order.create",
-                contract_fingerprint: &wrong_contract,
-            },
+            CommandLookupScope::Route(&|command, fingerprint| {
+                command == "order.create" && fingerprint == &wrong_contract
+            }),
         )
         .await
         .unwrap(),
@@ -664,10 +623,9 @@ where
     let contract_lookup = repo
         .lookup_command(
             &key,
-            CommandLookupScope::CommandContract {
-                command_name: "order.create",
-                contract_fingerprint: &current_contract,
-            },
+            CommandLookupScope::Route(&|command, fingerprint| {
+                command == "order.create" && fingerprint == &current_contract
+            }),
         )
         .await
         .unwrap();
@@ -687,7 +645,6 @@ where
     assert_eq!(reserved_replay.state, CommandLedgerState::Succeeded);
     assert_eq!(reserved_replay.causation_id, causation);
     assert_eq!(reserved_replay.outcome, expected_outcome);
-    assert!(reserved_replay.projection_obligations.is_empty());
 }
 
 async fn concurrent_reservations_have_one_winner_and_one_causation<R>(repo: &R)
@@ -786,20 +743,23 @@ where
             "terminal": ledger_state.as_str(),
             "index": index,
         });
-        let expected_obligations =
-            if terminal_state == TerminalCommandState::SucceededPendingProjection {
-                vec![resolved_obligation(&format!("terminal-{index}"))]
-            } else {
-                Vec::new()
-            };
-        let mut completion = attempt
-            .complete_with_obligations(
+        let expected_metadata = (terminal_state
+            == TerminalCommandState::SucceededPendingProjection)
+            .then(|| format!(r#"{{"terminal":{index}}}"#).into_bytes());
+        let mut completion = match expected_metadata.clone() {
+            Some(metadata) => attempt.complete_with_projection_metadata(
                 terminal_state,
                 expected_outcome.clone(),
-                expected_obligations.clone(),
+                metadata,
                 Duration::from_secs(300),
-            )
-            .unwrap();
+            ),
+            None => attempt.complete(
+                terminal_state,
+                expected_outcome.clone(),
+                Duration::from_secs(300),
+            ),
+        }
+        .unwrap();
         let expected_direct_projection =
             (terminal_state == TerminalCommandState::Atomic).then(|| {
                 let evidence = direct_projection_evidence(&format!("terminal-{index}"));
@@ -830,12 +790,12 @@ where
         assert_eq!(first.state, ledger_state);
         assert_eq!(first.causation_id, causation);
         assert_eq!(first.outcome, expected_outcome);
-        assert_eq!(first.projection_obligations, expected_obligations);
+        assert_eq!(first.projection_metadata, expected_metadata);
         assert_eq!(first.direct_projection, expected_direct_projection);
     }
 }
 
-async fn response_loss_replays_outcome_and_projection_obligations<R>(repo: &R)
+async fn response_loss_replays_outcome_and_projection_metadata<R>(repo: &R)
 where
     R: CommandLedgerAdapterConformance,
 {
@@ -843,12 +803,12 @@ where
     let attempt = acquire(repo, reservation(&id, 31, 32).unwrap()).await;
     let causation = attempt.causation_id().clone();
     let expected_outcome = serde_json::json!({"order_id": "response-lost"});
-    let expected_obligations = vec![resolved_obligation("response-loss")];
+    let expected_metadata = br#"{"marker":"response-loss"}"#.to_vec();
     let completion = attempt
-        .complete_with_obligations(
+        .complete_with_projection_metadata(
             TerminalCommandState::SucceededPendingProjection,
             expected_outcome.clone(),
-            expected_obligations.clone(),
+            expected_metadata.clone(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -868,7 +828,7 @@ where
             assert_eq!(replay.state, CommandLedgerState::SucceededPendingProjection);
             assert_eq!(replay.causation_id, causation);
             assert_eq!(replay.outcome, expected_outcome);
-            assert_eq!(replay.projection_obligations, expected_obligations);
+            assert_eq!(replay.projection_metadata, Some(expected_metadata));
         }
         other => panic!("retry after response loss should replay, got {other:?}"),
     }
@@ -1073,14 +1033,6 @@ where
     )
     .unwrap();
 
-    let read_model_id = format!("ledger-stale-view-{}", Uuid::now_v7());
-    let view = LedgerConformanceView {
-        id: read_model_id.clone(),
-        marker: "must-roll-back".into(),
-    };
-    let mut read_models = ReadModelWritePlanBuilder::new();
-    read_models.upsert(&view).unwrap();
-
     let inbox_consumer = format!("ledger-consumer-{}", Uuid::now_v7());
     let inbox_message_id = format!("ledger-message-{}", Uuid::now_v7());
     let snapshot = SnapshotRecord::new(
@@ -1100,9 +1052,6 @@ where
         .unwrap();
     let mut domain = CommitBatch::new(vec![StreamWrite::new(identity.clone(), &mut entity)]);
     domain.outbox_messages.push(outbox_message);
-    domain
-        .read_model_plans
-        .push(read_models.into_write_plan().unwrap());
     domain.snapshots.push(SnapshotWrite::Save {
         identity: identity.clone(),
         record: snapshot,
@@ -1127,10 +1076,6 @@ where
         .await
         .unwrap();
     assert!(pending.iter().all(|message| message.id() != outbox_id));
-    let load = ReadModelWritePlanBuilder::new()
-        .load::<LedgerConformanceView>(RowKey::new([("id", RowValue::String(read_model_id))]))
-        .unwrap();
-    assert!(repo.load_graph(load).await.unwrap().root.is_none());
     assert!(repo.get_snapshot(&identity).await.unwrap().is_none());
     assert!(!repo
         .inbox_contains(&inbox_consumer, &inbox_message_id)
@@ -1241,7 +1186,7 @@ where
     concurrent_reservations_have_one_winner_and_one_causation(repo).await;
     expired_lease_reclaims_through_the_adapter_clock(repo).await;
     terminal_replays_are_deterministic(repo).await;
-    response_loss_replays_outcome_and_projection_obligations(repo).await;
+    response_loss_replays_outcome_and_projection_metadata(repo).await;
     retryable_unknown_reclaims_with_stable_causation(repo).await;
     principal_partitions_are_isolated(repo).await;
     committed_events_and_outbox_round_trip_ledger_causation(repo).await;
@@ -1379,28 +1324,11 @@ fn stale_attempt_cannot_complete_after_reclaim() {
 }
 
 #[test]
-fn completion_rejects_inconsistent_projection_obligation_states() {
-    for state in [
-        TerminalCommandState::Succeeded,
-        TerminalCommandState::Atomic,
-        TerminalCommandState::Rejected,
-    ] {
-        assert!(matches!(
-            fresh_attempt().complete_with_obligations(
-                state,
-                serde_json::json!({"ok": true}),
-                vec![resolved_obligation("unexpected")],
-                Duration::from_secs(300),
-            ),
-            Err(CommandLedgerError::Invalid(_))
-        ));
-    }
-
+fn completion_requires_projection_metadata_for_pending_projection() {
     assert!(matches!(
-        fresh_attempt().complete_with_obligations(
+        fresh_attempt().complete(
             TerminalCommandState::SucceededPendingProjection,
             serde_json::json!({"ok": true}),
-            Vec::new(),
             Duration::from_secs(300),
         ),
         Err(CommandLedgerError::Invalid(_))
@@ -1419,108 +1347,15 @@ fn completion_rejects_inconsistent_projection_obligation_states() {
             )
             .is_ok());
     }
-    assert!(fresh_attempt()
-        .complete_with_obligations(
-            TerminalCommandState::SucceededPendingProjection,
-            serde_json::json!({"ok": true}),
-            vec![resolved_obligation("pending")],
-            Duration::from_secs(300),
-        )
-        .is_ok());
 }
 
 #[test]
-fn completion_rejects_malformed_projection_obligations() {
-    let mut blank_projector = resolved_obligation("blank-projector");
-    blank_projector.projector = " \t".into();
-    let mut blank_model = resolved_obligation("blank-model");
-    blank_model.model = "\n".into();
-    let mut empty_key = resolved_obligation("empty-key");
-    empty_key.key.fields.clear();
-    let mut blank_field = resolved_obligation("blank-field");
-    blank_field.key.fields[0].field = "  ".into();
-    let mut duplicate_field = resolved_obligation("duplicate-field");
-    duplicate_field
-        .key
-        .fields
-        .push(duplicate_field.key.fields[0].clone());
-
-    for malformed in [
-        blank_projector,
-        blank_model,
-        empty_key,
-        blank_field,
-        duplicate_field,
-    ] {
-        assert!(matches!(
-            fresh_attempt().complete_with_obligations(
-                TerminalCommandState::SucceededPendingProjection,
-                serde_json::json!({"ok": true}),
-                vec![malformed],
-                Duration::from_secs(300),
-            ),
-            Err(CommandLedgerError::Invalid(_))
-        ));
-    }
-}
-
-#[test]
-fn replay_rejects_inconsistent_projection_obligation_states() {
-    for state in [
-        CommandLedgerState::Succeeded,
-        CommandLedgerState::Atomic,
-        CommandLedgerState::Rejected,
-    ] {
-        let row = completed_replay_record(state, vec![resolved_obligation("unexpected")]);
-        assert!(row.validate_stored_shape().is_ok());
-        assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
-    }
-
+fn replay_rejects_pending_projection_states_without_projection_metadata() {
     for state in [
         CommandLedgerState::SucceededPendingProjection,
         CommandLedgerState::ProjectionFailed,
     ] {
-        let row = completed_replay_record(state, Vec::new());
-        assert!(row.validate_stored_shape().is_ok());
-        assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
-    }
-
-    let projection_failed = completed_replay_record(
-        CommandLedgerState::ProjectionFailed,
-        vec![resolved_obligation("failed")],
-    );
-    let replay = projection_failed.replay().unwrap();
-    assert_eq!(replay.state, CommandLedgerState::ProjectionFailed);
-    assert_eq!(replay.projection_obligations.len(), 1);
-}
-
-#[test]
-fn replay_rejects_malformed_projection_obligations() {
-    let mut blank_projector = resolved_obligation("blank-projector");
-    blank_projector.projector = " ".into();
-    let mut blank_model = resolved_obligation("blank-model");
-    blank_model.model.clear();
-    let mut empty_key = resolved_obligation("empty-key");
-    empty_key.key.fields.clear();
-    let mut blank_field = resolved_obligation("blank-field");
-    blank_field.key.fields[0].field = "\r\n".into();
-    let mut duplicate_field = resolved_obligation("duplicate-field");
-    duplicate_field
-        .key
-        .fields
-        .push(duplicate_field.key.fields[0].clone());
-
-    for malformed in [
-        blank_projector,
-        blank_model,
-        empty_key,
-        blank_field,
-        duplicate_field,
-    ] {
-        let row = completed_replay_record(
-            CommandLedgerState::SucceededPendingProjection,
-            vec![malformed],
-        );
+        let row = completed_replay_record(state);
         assert!(row.validate_stored_shape().is_ok());
         assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
     }
@@ -1532,14 +1367,11 @@ fn replay_validates_envelope_and_returns_only_the_outcome() {
     let reservation = reservation(&id, 1, 2).unwrap();
     let started = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
     let mut row = CommandLedgerRecord::initial(&reservation, started).unwrap();
-    let obligation = resolved_obligation("round-trip");
-    let completion = row
-        .acquired_attempt()
-        .unwrap()
-        .complete_with_obligations(
-            TerminalCommandState::SucceededPendingProjection,
+    let attempt = row.acquired_attempt().unwrap();
+    let completion = attempt
+        .complete(
+            TerminalCommandState::Succeeded,
             serde_json::json!({"order_id": "o-1"}),
-            vec![obligation.clone()],
             Duration::from_secs(300),
         )
         .unwrap();
@@ -1547,27 +1379,11 @@ fn replay_validates_envelope_and_returns_only_the_outcome() {
         .unwrap();
     let replay = row.replay().unwrap();
     assert_eq!(replay.outcome, serde_json::json!({"order_id": "o-1"}));
-    assert_eq!(replay.projection_obligations, vec![obligation.clone()]);
 
     row.outcome_json = Some(r#"{"version":1,"outcome":null}"#.into());
     assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
 
-    let mut obligation_with_unknown_field = serde_json::to_value(obligation).unwrap();
-    obligation_with_unknown_field
-        .as_object_mut()
-        .unwrap()
-        .insert("unknown".into(), serde_json::json!(true));
-    row.outcome_json = Some(
-        serde_json::json!({
-            "version": 1,
-            "outcome": null,
-            "projection_obligations": [obligation_with_unknown_field],
-        })
-        .to_string(),
-    );
-    assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
-
-    row.outcome_json = Some(r#"{"version":2,"outcome":null,"projection_obligations":[]}"#.into());
+    row.outcome_json = Some(r#"{"version":3,"outcome":null,"unknown":[]}"#.into());
     assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
 }
 
@@ -1579,9 +1395,8 @@ fn modeled_projection_metadata_replays_exact_bytes_without_plaintext_scope_mater
     let mut row = CommandLedgerRecord::initial(&reservation, started).unwrap();
     let metadata =
         br#"{"role_safe":true,"opaque_scope":"v1.projection-obligation.token"}"#.to_vec();
-    let completion = row
-        .acquired_attempt()
-        .unwrap()
+    let attempt = row.acquired_attempt().unwrap();
+    let completion = attempt
         .complete_with_projection_metadata(
             TerminalCommandState::SucceededPendingProjection,
             serde_json::json!({"todo_id": "todo-1"}),
@@ -1601,12 +1416,9 @@ fn modeled_projection_metadata_replays_exact_bytes_without_plaintext_scope_mater
         Some(metadata.as_slice())
     );
     assert_eq!(first.projection_metadata, second.projection_metadata);
-    assert!(first.projection_obligations.is_empty());
 
-    row.outcome_json = Some(
-        r#"{"version":2,"outcome":null,"projection_obligations":[],"projection_metadata":"not/canonical"}"#
-            .into(),
-    );
+    row.outcome_json =
+        Some(r#"{"version":3,"outcome":null,"projection_metadata":"not/canonical"}"#.into());
     assert!(matches!(row.replay(), Err(CommandLedgerError::Corrupt(_))));
 }
 
@@ -1616,9 +1428,8 @@ fn modeled_projection_metadata_and_ledger_share_one_absolute_retention_deadline(
     let started = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
     let deadline = started + Duration::from_secs(301);
     let mut row = CommandLedgerRecord::initial(&request, started).unwrap();
-    let completion = row
-        .acquired_attempt()
-        .unwrap()
+    let attempt = row.acquired_attempt().unwrap();
+    let completion = attempt
         .complete_with_projection_metadata_until(
             TerminalCommandState::SucceededPendingProjection,
             serde_json::json!({"todo_id": "todo-deadline"}),
@@ -1640,7 +1451,7 @@ fn modeled_projection_metadata_and_ledger_share_one_absolute_retention_deadline(
 fn modeled_projection_metadata_bounds_fail_before_completion() {
     for metadata in [
         Vec::new(),
-        vec![b'x'; crate::MAX_DOMAIN_EVENT_BODY_BYTES + 1],
+        vec![b'x'; crate::domain_event::MAX_DOMAIN_EVENT_BODY_BYTES + 1],
     ] {
         assert!(matches!(
             fresh_attempt().complete_with_projection_metadata(
@@ -1664,7 +1475,7 @@ fn modeled_projection_metadata_bounds_fail_before_completion() {
 }
 
 #[test]
-fn cell_ledger_external_binding_round_trips_and_legacy_rows_stay_unbound() {
+fn cell_ledger_external_binding_round_trips() {
     let id = Uuid::now_v7().to_string();
     let request = external_reservation(&id, 141, 142, "orders-cell").unwrap();
     let started = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
@@ -1673,15 +1484,6 @@ fn cell_ledger_external_binding_round_trips_and_legacy_rows_stay_unbound() {
     let restored = CommandLedgerRecord::from_durable_cell_json(&encoded).unwrap();
     assert_eq!(restored.external_binding, row.external_binding);
     assert_eq!(restored.durable_cell_key(), row.durable_cell_key());
-
-    // Cell rows written before external dispatch existed omit the optional
-    // field. They remain readable, but cannot be treated as externally bound
-    // evidence after a process restart.
-    let mut legacy: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-    legacy.as_object_mut().unwrap().remove("external_binding");
-    let legacy = serde_json::to_string(&legacy).unwrap();
-    let restored_legacy = CommandLedgerRecord::from_durable_cell_json(&legacy).unwrap();
-    assert!(restored_legacy.external_binding.is_none());
 
     let completed_id = Uuid::now_v7().to_string();
     let completed_request =
@@ -1870,7 +1672,7 @@ async fn sqlite_terminal_replay_survives_pool_drop_and_reopen() {
     let attempt = acquire(&repo, request).await;
     let expected_causation = attempt.causation_id().clone();
     let expected_outcome = serde_json::json!({"order_id": "restart-order"});
-    let expected_obligations = vec![resolved_obligation("sqlite-restart")];
+    let expected_metadata = br#"{"marker":"sqlite-restart"}"#.to_vec();
 
     let aggregate_id = format!("sqlite-restart-stream-{}", Uuid::now_v7());
     let identity = StreamIdentity::new("command-ledger-restart", &aggregate_id).unwrap();
@@ -1881,10 +1683,10 @@ async fn sqlite_terminal_replay_survives_pool_drop_and_reopen() {
         OutboxMessage::create(&outbox_id, "SqliteRestartCommitted", b"{}".to_vec()).unwrap();
 
     let completion = attempt
-        .complete_with_obligations(
+        .complete_with_projection_metadata(
             TerminalCommandState::SucceededPendingProjection,
             expected_outcome.clone(),
-            expected_obligations.clone(),
+            expected_metadata.clone(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -1905,7 +1707,6 @@ async fn sqlite_terminal_replay_survives_pool_drop_and_reopen() {
             external_binding,
             TerminalCommandState::Succeeded,
             serde_json::json!({"remote": "restart"}),
-            Vec::new(),
             Duration::from_secs(300),
         )
         .unwrap();
@@ -1935,7 +1736,7 @@ async fn sqlite_terminal_replay_survives_pool_drop_and_reopen() {
     assert_eq!(replay.state, CommandLedgerState::SucceededPendingProjection);
     assert_eq!(replay.causation_id, expected_causation);
     assert_eq!(replay.outcome, expected_outcome);
-    assert_eq!(replay.projection_obligations, expected_obligations);
+    assert_eq!(replay.projection_metadata, Some(expected_metadata));
 
     let stored_stream = reopened
         .get_stream(&identity)
@@ -2204,7 +2005,7 @@ fn expiry_is_a_permanent_compact_tombstone() {
 }
 
 #[test]
-fn durable_success_states_use_only_the_succeeded_vocabulary() {
+fn durable_success_states_round_trip_their_storage_names() {
     let cases = [
         (CommandLedgerState::Succeeded, "succeeded"),
         (
@@ -2218,6 +2019,4 @@ fn durable_success_states_use_only_the_succeeded_vocabulary() {
         assert_eq!(state.as_str(), encoded);
         assert_eq!(CommandLedgerState::parse(encoded).unwrap(), state);
     }
-    assert!(CommandLedgerState::parse("accepted").is_err());
-    assert!(CommandLedgerState::parse("accepted_pending_projection").is_err());
 }

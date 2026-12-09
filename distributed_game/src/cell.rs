@@ -1,70 +1,31 @@
-//! [`CellFactSink`]: commit facts as idempotent commands into a
-//! `distributed` [`AggregateCell`].
+//! Helpers for committing facts as idempotent commands into a
+//! `distributed` [`AggregateCell`](distributed::microsvc::cell_host::AggregateCell)
+//! (the sinks themselves are `CommandFactSink` and `CelldFactSink`):
 //!
-//! For each fact the sink:
-//! 1. takes the principal **only** from [`Fact::principal`] — bound by the
-//!    host from the player's verified ticket — or a configured system
-//!    principal for zone facts; client payloads never supply identity;
-//! 2. builds a trusted server-side [`Session`] (`x-user-id` = principal, plus
-//!    the [`FactStamp`](crate::FactStamp) as `x-game-*` variables so handlers
-//!    can [`stamp_metadata`](crate::stamp_metadata) their events);
-//! 3. derives a deterministic UUIDv7-shaped command id from
-//!    `sha256(service_id ‖ 0x00 ‖ fact key)`, so retries and re-emissions of
-//!    the same key replay through the cell's command ledger instead of
-//!    committing twice;
-//! 4. calls [`AggregateCell::dispatch_idempotent`].
-//!
-//! `InProgress` and `Internal` errors are retryable; everything else is
-//! permanent.
+//! - the principal comes **only** from [`Fact::principal`] — bound by the
+//!   host from the player's verified ticket — or a system principal for
+//!   zone facts; client payloads never supply identity;
+//! - [`trusted_session`] builds the server-side [`Session`] (`x-user-id` =
+//!   principal, plus the [`FactStamp`](crate::FactStamp) as `x-game-*`
+//!   variables so handlers can [`stamp_metadata`](crate::stamp_metadata)
+//!   their events);
+//! - [`command_id_for`] derives a deterministic UUIDv7-shaped command id
+//!   from `sha256(service_id ‖ 0x00 ‖ fact key)`, so retries and
+//!   re-emissions of the same key replay through the cell's command ledger
+//!   instead of committing twice;
+//! - [`run_fact_batch`] answers a celld object host's fact batch.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
-
-use distributed::cell_host::{
-    AggregateCell, CellBatchCommand, CellCommandIdentity, CellDispatchError, CellWaitPathRequest,
+use distributed::microsvc::cell_host::{
+    AggregateCell, CellBatchCommand, CellCommandIdentity, CellWaitPathRequest,
 };
+use distributed::microsvc::CausalDispatchError;
 use distributed::microsvc::Session;
+use distributed::microsvc::USER_ID_KEY;
 use distributed::Aggregate;
-use distributed::USER_ID_KEY;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::facts::Fact;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::facts::{BoxFuture, FactError, FactReceipt, FactSink};
-
-/// Fact sink backed by an aggregate cell hosted in the zone server's own
-/// process (native only: on wasm32 a cell is a Durable Object, reached over
-/// the network with [`crate::celld::CelldFactSink`]).
-#[cfg(not(target_arch = "wasm32"))]
-pub struct CellFactSink<A>
-where
-    A: Aggregate + Send + Sync + 'static,
-{
-    cell: Arc<AggregateCell<A>>,
-    service_id: String,
-    system_principal: String,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<A> CellFactSink<A>
-where
-    A: Aggregate + Send + Sync + 'static,
-{
-    /// Sink dispatching into `cell` under command-ledger `service_id`.
-    /// Zone facts without a player use `system_principal`.
-    pub fn new(
-        cell: Arc<AggregateCell<A>>,
-        service_id: impl Into<String>,
-        system_principal: impl Into<String>,
-    ) -> Self {
-        Self {
-            cell,
-            service_id: service_id.into(),
-            system_principal: system_principal.into(),
-        }
-    }
-}
 
 /// Deterministic UUIDv7-shaped command id for a fact key.
 pub fn command_id_for(service_id: &str, key: &str) -> String {
@@ -140,14 +101,14 @@ pub async fn run_fact_batch<A>(
     service: &str,
     body: &Value,
     sessions: impl Fn(&dyn Fn(&str) -> Option<String>) -> Option<Session>,
-) -> Result<Value, CellDispatchError>
+) -> Result<Value, CausalDispatchError>
 where
     A: Aggregate + Send + Sync + 'static,
 {
     let entries = body
         .get("entries")
         .and_then(Value::as_array)
-        .ok_or_else(|| CellDispatchError::BadRequest("`entries` is required".into()))?;
+        .ok_or_else(|| CausalDispatchError::BadRequest("`entries` is required".into()))?;
     // An entry that does not parse never reaches the cell; it is answered
     // in its place.
     let mut refused = Vec::with_capacity(entries.len());
@@ -195,10 +156,10 @@ fn batch_command(
     service: &str,
     entry: &Value,
     sessions: &impl Fn(&dyn Fn(&str) -> Option<String>) -> Option<Session>,
-) -> Result<CellBatchCommand, CellDispatchError> {
+) -> Result<CellBatchCommand, CausalDispatchError> {
     let field = |name: &str| entry.get(name).and_then(Value::as_str);
     let (Some(command), Some(partition)) = (field("command"), field("partition")) else {
-        return Err(CellDispatchError::BadRequest(
+        return Err(CausalDispatchError::BadRequest(
             "`command` and `partition` are required".into(),
         ));
     };
@@ -206,7 +167,7 @@ fn batch_command(
         "commandId": entry.get("commandId"),
         "input": entry.get("input"),
     }))
-    .map_err(CellDispatchError::BadRequest)?;
+    .map_err(CausalDispatchError::BadRequest)?;
     let identity = CellCommandIdentity::new(
         service.to_string(),
         partition.to_string(),
@@ -218,7 +179,7 @@ fn batch_command(
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    let session = sessions(&header).ok_or(CellDispatchError::Forbidden)?;
+    let session = sessions(&header).ok_or(CausalDispatchError::Forbidden)?;
     Ok(CellBatchCommand {
         command: command.to_string(),
         identity,
@@ -227,44 +188,16 @@ fn batch_command(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn classify(error: CellDispatchError) -> FactError {
-    match error {
-        CellDispatchError::InProgress | CellDispatchError::Internal(_) => {
-            FactError::Retryable(format!("{error:?}"))
-        }
-        other => FactError::Permanent(format!("{}: {other:?}", other.code())),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::command_id_for;
 
-#[cfg(not(target_arch = "wasm32"))]
-impl<A> FactSink for CellFactSink<A>
-where
-    A: Aggregate + Send + Sync + 'static,
-{
-    fn commit<'a>(&'a self, fact: &'a Fact) -> BoxFuture<'a, Result<FactReceipt, FactError>> {
-        Box::pin(async move {
-            let principal = fact.principal().unwrap_or(&self.system_principal);
-            let identity = CellCommandIdentity::new(
-                self.service_id.clone(),
-                principal,
-                command_id_for(&self.service_id, fact.key()),
-            )
-            .map_err(|e| FactError::Permanent(format!("{e:?}")))?;
-            let result = self
-                .cell
-                .dispatch_idempotent(
-                    fact.command(),
-                    &identity,
-                    fact.input().clone(),
-                    trusted_session(principal, fact),
-                )
-                .await
-                .map_err(classify)?;
-            Ok(FactReceipt {
-                payload: result.payload().clone(),
-                replayed: result.replayed(),
-            })
-        })
+    #[test]
+    fn command_ids_are_deterministic_uuidv7_shaped() {
+        let a = command_id_for("svc", "coin:z1:7");
+        assert_eq!(a, command_id_for("svc", "coin:z1:7"));
+        assert_ne!(a, command_id_for("svc", "coin:z1:8"));
+        assert_eq!(&a[14..15], "7");
+        assert!(matches!(&a[19..20], "8" | "9" | "a" | "b"));
     }
 }

@@ -1,8 +1,12 @@
 //! End-to-end: a real WebSocket client joins through signed-ticket
 //! admission, sends inputs, receives deltas, reconnects and is shut down.
 
-#[path = "../zone_runtime/arena.rs"]
+#[path = "../support/admission.rs"]
+mod admission;
+#[path = "../support/arena.rs"]
 mod arena;
+#[path = "../support/unique.rs"]
+mod unique;
 
 use std::time::Duration;
 
@@ -552,7 +556,8 @@ fn bff_ticket(jti: &str, exp_in: u64, zone_route: Option<&str>) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn custom_verifier_admits_web_bff_tickets_with_replay_protection() {
-    let config = ServerConfig::new(TicketKey::new(SECRET)).with_ticket_verifier(bff_verifier);
+    let mut config = ServerConfig::new(TicketKey::new(SECRET));
+    config.admission = config.admission.with_ticket_verifier(bff_verifier);
     let server = GameServer::<Arena>::new(
         config,
         ZoneFactory::sync(|a| a.zone_id.starts_with('z').then(ArenaConfig::default)),
@@ -691,7 +696,8 @@ fn extended_ticket(nonce: &str, ext: serde_json::Value) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn extension_claims_reach_on_auth_and_player_info() {
     assert_eq!(MatchClaims::CLAIMS, ["match_id", "team", "party"]);
-    let config = ServerConfig::new(TicketKey::new(SECRET)).with_ticket_extensions::<MatchClaims>();
+    let mut config = ServerConfig::new(TicketKey::new(SECRET));
+    config.admission = config.admission.with_ticket_extensions::<MatchClaims>();
     let server =
         GameServer::<Arena>::new(config, ZoneFactory::sync(|_| Some(ArenaConfig::default())));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -966,33 +972,27 @@ async fn hello_version(ws: &mut Ws, version: u32, ticket: String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn negotiates_the_protocol_version_in_hello() {
+async fn refuses_any_other_protocol_version() {
     use distributed_game::protocol::feature;
     let (url, server, handle) = start(None).await;
 
-    // v1 client: v1 Welcome (no features, no origin).
-    let mut ws = connect(&url, "z1").await;
-    hello_version(&mut ws, 1, ticket("ana", "z1", "v-1", Role::Player)).await;
-    let mut v1 = ClientMirror::speaking(1);
-    let Some(ServerMessage::Welcome(w)) = next(&mut ws, &mut v1).await else {
-        panic!("v1 Welcome")
-    };
-    assert_eq!((w.protocol_version, w.features), (1, 0));
-
-    // v2 client: v2 Welcome with the runtime features.
     let mut ws2 = connect(&url, "z1").await;
-    hello_version(&mut ws2, 2, ticket("bo", "z1", "v-2", Role::Observer)).await;
+    hello_version(
+        &mut ws2,
+        PROTOCOL_VERSION,
+        ticket("bo", "z1", "v-2", Role::Observer),
+    )
+    .await;
     let Some(ServerMessage::Welcome(w)) = next(&mut ws2, &mut ClientMirror::new()).await else {
-        panic!("v2 Welcome")
+        panic!("Welcome")
     };
-    assert_eq!(w.protocol_version, 2);
     assert_eq!(w.features & feature::FOCUS, feature::FOCUS);
 
     // A version the server does not speak is refused before the ticket is
     // used (message starting `protocol`): the same ticket then joins.
     let mut ws3 = connect(&url, "z1").await;
     let same = ticket("cy", "z1", "v-3", Role::Player);
-    hello_version(&mut ws3, 3, same.clone()).await;
+    hello_version(&mut ws3, PROTOCOL_VERSION - 1, same.clone()).await;
     match next(&mut ws3, &mut ClientMirror::new()).await {
         Some(ServerMessage::Error { code, message }) => {
             assert_eq!(code, error::VERSION_MISMATCH);
@@ -1001,11 +1001,393 @@ async fn negotiates_the_protocol_version_in_hello() {
         other => panic!("expected VERSION_MISMATCH, got {other:?}"),
     }
     let mut ws4 = connect(&url, "z1").await;
-    hello_version(&mut ws4, 2, same).await;
+    hello_version(&mut ws4, PROTOCOL_VERSION, same).await;
     assert!(matches!(
         next(&mut ws4, &mut ClientMirror::new()).await,
         Some(ServerMessage::Welcome(_))
     ));
-    drop((ws, ws2, ws3, ws4));
+    drop((ws2, ws3, ws4));
+    stop(server, handle).await;
+}
+
+/// Ownership that records every acquisition (a lease per entry).
+#[derive(Default)]
+struct CountingOwnership {
+    inner: distributed_game::world::LocalOwnership,
+    acquired: std::sync::Mutex<Vec<String>>,
+}
+
+impl distributed_game::world::ZoneOwnership for CountingOwnership {
+    fn acquire<'a>(
+        &'a self,
+        zone_id: &'a str,
+        holder: &'a str,
+        ttl: Duration,
+    ) -> distributed_game::BoxFuture<
+        'a,
+        Result<distributed_game::world::ZoneClaim, distributed_game::world::OwnershipError>,
+    > {
+        self.acquired.lock().unwrap().push(zone_id.to_string());
+        self.inner.acquire(zone_id, holder, ttl)
+    }
+
+    fn renew<'a>(
+        &'a self,
+        claim: &'a distributed_game::world::ZoneClaim,
+        ttl: Duration,
+    ) -> distributed_game::BoxFuture<
+        'a,
+        Result<distributed_game::world::ZoneClaim, distributed_game::world::OwnershipError>,
+    > {
+        self.inner.renew(claim, ttl)
+    }
+
+    fn release<'a>(
+        &'a self,
+        claim: &'a distributed_game::world::ZoneClaim,
+    ) -> distributed_game::BoxFuture<'a, ()> {
+        self.inner.release(claim)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unauthenticated_hellos_activate_nothing() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    let ownership = Arc::new(CountingOwnership::default());
+    let created = Arc::new(AtomicU32::new(0));
+    let counted = created.clone();
+    let server = GameServer::<Arena>::new(
+        ServerConfig::new(TicketKey::new(SECRET)),
+        ZoneFactory::sync(move |a| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            a.zone_id.starts_with('z').then(ArenaConfig::default)
+        }),
+    )
+    .with_fact_sink(MemoryFactSink::new(), 64, RetryPolicy::default())
+    .with_ownership(ownership.clone());
+    let (url, handle) = serve_arena(&server).await;
+
+    let expired = TicketKey::new(SECRET).sign(&TicketClaims {
+        expires_at: 1,
+        ..claims_for("ana", "zg3", "g3")
+    });
+    let forged = TicketKey::new("not-the-server-key").sign(&claims_for("ana", "zg2", "g2"));
+    for (zone, ticket) in [
+        ("zg1", "garbage".to_string()),
+        ("zg2", forged),
+        ("zg3", expired),
+        ("zg4", ticket("ana", "zg9", "g4", Role::Player)),
+    ] {
+        expect_error(&url, zone, ticket, error::UNAUTHORIZED).await;
+    }
+    // A reconnect token never activates a zone either.
+    let mut ws = connect(&url, "zg5").await;
+    hello(&mut ws, String::new(), "forged-token".into()).await;
+    match next(&mut ws, &mut ClientMirror::new()).await {
+        Some(ServerMessage::Error { code, .. }) => assert_eq!(code, error::RECONNECT_FAILED),
+        other => panic!("expected RECONNECT_FAILED, got {other:?}"),
+    }
+    assert!(server.zone_ids().is_empty(), "{:?}", server.zone_ids());
+
+    // A real join afterwards: the only zone, lease and factory call.
+    let mut ws = connect(&url, "zok").await;
+    hello(
+        &mut ws,
+        ticket("ana", "zok", "ok1", Role::Player),
+        String::new(),
+    )
+    .await;
+    assert!(matches!(
+        next(&mut ws, &mut ClientMirror::new()).await,
+        Some(ServerMessage::Welcome(_))
+    ));
+    assert_eq!(server.zone_ids(), ["zok"]);
+    assert_eq!(*ownership.acquired.lock().unwrap(), ["zok"]);
+    assert_eq!(created.load(Ordering::SeqCst), 1);
+    stop(server, handle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_zones_caps_activations() {
+    let mut config = ServerConfig::new(TicketKey::new(SECRET));
+    config.max_zones = 1;
+    let server = GameServer::<Arena>::new(
+        config,
+        ZoneFactory::sync(|a| a.zone_id.starts_with('z').then(ArenaConfig::default)),
+    );
+    let (url, handle) = serve_arena(&server).await;
+    let mut ws = connect(&url, "z1").await;
+    hello(
+        &mut ws,
+        ticket("ana", "z1", "m1", Role::Player),
+        String::new(),
+    )
+    .await;
+    assert!(matches!(
+        next(&mut ws, &mut ClientMirror::new()).await,
+        Some(ServerMessage::Welcome(_))
+    ));
+    expect_error(
+        &url,
+        "z2",
+        ticket("bo", "z2", "m2", Role::Player),
+        error::ZONE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(server.zone_ids(), ["z1"]);
+    assert!(
+        !server.activate("z3").await,
+        "the cap applies to activate too"
+    );
+    // The running zone still admits.
+    let mut ws2 = connect(&url, "z1").await;
+    hello(
+        &mut ws2,
+        ticket("bo", "z1", "m3", Role::Player),
+        String::new(),
+    )
+    .await;
+    assert!(matches!(
+        next(&mut ws2, &mut ClientMirror::new()).await,
+        Some(ServerMessage::Welcome(_))
+    ));
+    stop(server, handle).await;
+}
+
+fn claims_for(principal: &str, zone: &str, nonce: &str) -> TicketClaims {
+    TicketClaims {
+        principal: principal.into(),
+        zone: zone.into(),
+        expires_at: 4_000_000_000,
+        nonce: nonce.into(),
+        role: Role::Player,
+        name: None,
+        extensions: Default::default(),
+        wake: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passes_the_admission_conformance_suite() {
+    let hello_timeout = Duration::from_millis(500);
+    let mut config = ServerConfig::new(TicketKey::new(SECRET));
+    config.admission.hello_timeout = hello_timeout;
+    let server = GameServer::<Arena>::new(
+        config,
+        ZoneFactory::sync(|a| a.zone_id.starts_with("room-").then(ArenaConfig::default)),
+    );
+    let (url, handle) = serve_arena(&server).await;
+    let probe = server.clone();
+    admission::run(admission::Target {
+        base: url,
+        key: TicketKey::new(SECRET),
+        hello_timeout,
+        awake: move |zone: String| {
+            let probe = probe.clone();
+            async move { probe.is_active(&zone) }
+        },
+    })
+    .await;
+    stop(server, handle).await;
+}
+
+/// Commands queued faster than the zone handles them (each handler here
+/// takes 1 ms, as an expensive game hook might) never hold a due tick
+/// back for more than a bounded batch.
+///
+/// The whole flood is queued before the zone takes any of it: a gate command
+/// holds the zone until the test has sent the other 400. Without it, a zone
+/// that started draining a half-filled queue took a short batch, found no
+/// tick due yet, and took a full one: more than 64 commands at one tick
+/// with no due tick held back, which the run-length check cannot tell from
+/// a held-back tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_flood_never_holds_ticks_back() {
+    use std::future::Future;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::task::Poll;
+    let mut config = ServerConfig::new(TicketKey::new(SECRET));
+    config.host.idle_tick_rate = Some(30);
+    let server =
+        GameServer::<Arena>::new(config, ZoneFactory::sync(|_| Some(ArenaConfig::default())));
+    assert!(server.activate("zflood").await);
+    // `inspect` queues its command on the first poll and then waits for the
+    // reply. Unconstrained, so Tokio's cooperative budget cannot turn that
+    // first poll into a Pending that has not sent.
+    async fn send<F: Future + Unpin>(command: &mut F) {
+        tokio::task::unconstrained(std::future::poll_fn(|context| {
+            let _ = std::pin::Pin::new(&mut *command).poll(context);
+            Poll::Ready(())
+        }))
+        .await;
+    }
+    let (open, gate) = mpsc::channel::<()>();
+    let mut gated = Box::pin(server.inspect("zflood", move |_| {
+        gate.recv().expect("the test opens the gate");
+    }));
+    send(&mut gated).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut flood: Vec<_> = (0..400)
+        .map(|_| {
+            let seen = seen.clone();
+            Box::pin(server.inspect("zflood", move |host| {
+                std::thread::sleep(Duration::from_millis(1));
+                seen.lock().unwrap().push(host.tick());
+            }))
+        })
+        .collect();
+    for command in &mut flood {
+        send(command).await;
+    }
+    open.send(()).unwrap();
+    gated.await.expect("gate handled");
+    for command in flood {
+        command.await.expect("handled");
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 400);
+    let longest = seen
+        .chunk_by(|a, b| a == b)
+        .map(<[u64]>::len)
+        .max()
+        .unwrap();
+    // 64 handlers (64 ms) then a look at the clock: a 33 ms tick is due.
+    assert!(longest <= 64, "{longest} commands without a tick: {seen:?}");
+    assert!(seen.last() > seen.first(), "ticks advanced: {seen:?}");
+    server.shutdown();
+}
+
+/// A session on the native driver with recording on: two players join over
+/// WebSockets, move, one drops and reconnects with its token, the other is
+/// kicked through the service inbox; facts (heartbeats and lifecycle) commit
+/// through the real worker. Replaying the recording reproduces every join
+/// and input outcome, every per-tick hash, the final state and the facts
+/// the sink committed, byte for byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_session_records_and_replays_identically() {
+    use distributed_game::inbox::ZoneInbound;
+    use distributed_game::replay::{replay_with, Recording};
+
+    let arena = || ArenaConfig {
+        fact_every_tick: true,
+        spawn_every: Some(Duration::from_millis(100)),
+        ..ArenaConfig::default()
+    };
+    let mut config = ServerConfig::new(TicketKey::new(SECRET));
+    config.host.record = true;
+    config.host.lifecycle_facts = true;
+    let sink = MemoryFactSink::new();
+    let server = GameServer::<Arena>::new(config, ZoneFactory::sync(move |_| Some(arena())))
+        .with_fact_sink(sink.clone(), 64, RetryPolicy::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let serving = server.clone();
+    let handle = tokio::spawn(async move {
+        serving
+            .serve(listener, std::future::pending())
+            .await
+            .unwrap();
+    });
+
+    // Inputs until the server acked them all (consumed by ticks).
+    async fn moves(ws: &mut Ws, mirror: &mut ClientMirror, seqs: std::ops::RangeInclusive<u32>) {
+        let last = *seqs.end();
+        for seq in seqs {
+            let payload = vec![(seq % 3) as u8, 1];
+            let input = ClientMessage::Input {
+                seq,
+                client_tick: seq,
+                payload,
+            };
+            send(ws, input).await;
+        }
+        while mirror.ack_seq < last {
+            next(ws, mirror).await.expect("acked");
+        }
+    }
+
+    let mut ana = connect(&url, "zr").await;
+    hello(
+        &mut ana,
+        ticket("ana", "zr", "r1", Role::Player),
+        String::new(),
+    )
+    .await;
+    let mut ana_mirror = ClientMirror::new();
+    let Some(ServerMessage::Welcome(welcome)) = next(&mut ana, &mut ana_mirror).await else {
+        panic!("Welcome")
+    };
+    let mut bo = connect(&url, "zr").await;
+    hello(
+        &mut bo,
+        ticket("bo", "zr", "r2", Role::Player),
+        String::new(),
+    )
+    .await;
+    let mut bo_mirror = ClientMirror::new();
+    let Some(ServerMessage::Welcome(_)) = next(&mut bo, &mut bo_mirror).await else {
+        panic!("Welcome")
+    };
+    moves(&mut ana, &mut ana_mirror, 1..=8).await;
+    moves(&mut bo, &mut bo_mirror, 1..=5).await;
+    drop(ana); // abrupt: reconnect grace
+    let mut ana = connect(&url, "zr").await;
+    hello(&mut ana, String::new(), welcome.reconnect_token.clone()).await;
+    let mut ana_mirror = ClientMirror::new();
+    let Some(ServerMessage::Welcome(_)) = next(&mut ana, &mut ana_mirror).await else {
+        panic!("Welcome on reconnect")
+    };
+    moves(&mut ana, &mut ana_mirror, 9..=14).await;
+    let kicked = server
+        .send(
+            "zr",
+            ZoneInbound::Kick {
+                principal: "bo".into(),
+                reason: "test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(kicked.players_kicked, 1);
+    moves(&mut ana, &mut ana_mirror, 15..=20).await;
+
+    // Everything applied so far is in the recording: the live state now is
+    // the state after its last entry.
+    let (recording, live_hash) = server
+        .inspect("zr", |h| (h.recording().cloned(), h.state_hash()))
+        .await
+        .expect("zone active");
+    let recording = Recording::decode(&recording.expect("recording on").encode()).unwrap();
+    let mut replayed_hash = None;
+    let summary = replay_with::<Arena>(&recording, arena(), |h| {
+        replayed_hash = Some(h.state_hash())
+    })
+    .unwrap_or_else(|d| panic!("{d}"));
+    assert_eq!(replayed_hash, Some(live_hash), "final state");
+    assert!(summary.ticks > 0);
+
+    // The facts the replay emitted are exactly those the sink committed
+    // (it commits each one, later: wait for the last of them).
+    assert!(summary.facts.iter().any(|f| f.principal() == Some("ana")));
+    assert!(summary.facts.iter().any(|f| f.principal().is_none()));
+    let mut committed = Vec::new();
+    for _ in 0..500 {
+        committed = sink.committed();
+        if summary
+            .facts
+            .iter()
+            .all(|f| committed.iter().any(|c| c.key() == f.key()))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for fact in &summary.facts {
+        let live = committed.iter().find(|c| c.key() == fact.key());
+        assert_eq!(live, Some(fact), "fact {}", fact.key());
+    }
+    drop(ana);
     stop(server, handle).await;
 }

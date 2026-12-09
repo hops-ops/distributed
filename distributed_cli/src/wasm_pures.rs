@@ -11,6 +11,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 const MAX_SOURCE_FILES: usize = 20_000;
 const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
@@ -75,26 +76,46 @@ struct WasmStamp {
     import: String,
 }
 
+/// Compile the browser WASM the manifest declares with the `wasm-pack`
+/// [`crate::wasm_pack`] resolves. `stop` is the session's stop flag, or `None`
+/// outside a session (see [`crate::process`]).
 pub(crate) fn build_declared_wasm_pures(
     manifest: &Value,
     cargo_manifest: &Path,
-    wasm_pack_launcher: Option<&Path>,
+    stop: Option<&AtomicBool>,
 ) -> Result<usize, Box<dyn Error>> {
     let pures = collect_wasm_pures(manifest)?;
     if pures.is_empty() {
         return Ok(0);
     }
     let metadata = cargo_metadata(cargo_manifest)?;
+    build_wasm_pures(
+        &pures,
+        &metadata,
+        || crate::wasm_pack::wasm_pack(stop),
+        stop,
+    )
+}
+
+/// Compile `pures` for the workspace `metadata` describes with the
+/// `wasm-pack` that `wasm_pack` yields, skipping each whose stamp and outputs
+/// are current. `wasm_pack` is called only when there is a UI to compile into.
+fn build_wasm_pures(
+    pures: &BTreeSet<WasmPure>,
+    metadata: &CargoMetadata,
+    wasm_pack: impl FnOnce() -> Result<PathBuf, Box<dyn Error>>,
+    stop: Option<&AtomicBool>,
+) -> Result<usize, Box<dyn Error>> {
     let project_root = &metadata.workspace_root;
-    let Some(ui_root) = crate::lifecycle::discover_ui(&metadata.metadata, project_root)? else {
+    let Some(ui) = crate::lifecycle::discover_ui(&metadata.metadata, project_root)? else {
         return Ok(0);
     };
+    let ui_root = ui.root;
     let ui_lib = ui_root.join("src/lib");
-    let wasm_pack_launcher = wasm_pack_launcher
-        .ok_or("browser WASM pures require @hops-ops/distributed in the application UI")?;
-    let compiler_identity = compiler_identity(wasm_pack_launcher)?;
+    let wasm_pack = wasm_pack()?;
+    let compiler_identity = compiler_identity(&wasm_pack)?;
     let mut outputs = BTreeMap::<PathBuf, &WasmPure>::new();
-    for pure in &pures {
+    for pure in pures {
         let relative = portable_import_path(&pure.import)?;
         let destination = ui_lib.join(relative.parent().ok_or_else(|| {
             format!(
@@ -116,7 +137,7 @@ pub(crate) fn build_declared_wasm_pures(
     }
 
     for (destination, pure) in outputs {
-        let package = resolve_local_package(&metadata, pure)?;
+        let package = resolve_local_package(metadata, pure)?;
         if !package.features.contains_key("wasm") {
             return Err(format!(
                 "WASM pure `{}` requires package `{}` to define a `wasm` Cargo feature",
@@ -130,7 +151,7 @@ pub(crate) fn build_declared_wasm_pures(
             .ok_or_else(|| format!("WASM import `{}` has no UTF-8 output name", pure.import))?;
         let stamp = WasmStamp {
             schema_version: 2,
-            source_identity: package_source_identity(&metadata, &package.id)?,
+            source_identity: package_source_identity(metadata, &package.id)?,
             compiler_identity: compiler_identity.clone(),
             rust_package: pure.rust_package.clone(),
             import: pure.import.clone(),
@@ -148,12 +169,13 @@ pub(crate) fn build_declared_wasm_pures(
         build_wasm_pure(
             project_root,
             &ui_root,
-            wasm_pack_launcher,
+            &wasm_pack,
             package_dir,
             output_name,
             &destination,
             &stamp_path,
             &stamp,
+            stop,
         )?;
     }
     Ok(pures.len())
@@ -201,7 +223,7 @@ fn collect_wasm_pures(manifest: &Value) -> Result<BTreeSet<WasmPure>, Box<dyn Er
                             .filter(|package| !package.is_empty())
                             .ok_or_else(|| {
                                 format!(
-                                    "WASM pure `{import}` does not identify its declaring Cargo package; declare it through `portable_command!`"
+                                    "WASM pure `{import}` does not identify its declaring Cargo package; declare it with `distributed::wasm_pure!`"
                                 )
                             })?;
                         found.insert(WasmPure {
@@ -410,81 +432,30 @@ fn collect_source_files(
     Ok(())
 }
 
-fn compiler_identity(launcher: &Path) -> Result<String, Box<dyn Error>> {
-    let launcher = launcher.canonicalize().map_err(|error| {
-        format!(
-            "failed to resolve browser WASM compiler `{}`: {error}",
-            launcher.display()
-        )
-    })?;
-    if !launcher.is_file() {
+/// What `wasm_pack --version` prints. A version manager's shim keeps its bytes
+/// across versions, so the identity is the version it reports, not a hash of
+/// the file on `PATH`.
+fn compiler_identity(wasm_pack: &Path) -> Result<String, Box<dyn Error>> {
+    let output = Command::new(wasm_pack)
+        .arg("--version")
+        .output()
+        .map_err(|error| {
+            format!(
+                "failed to run browser WASM compiler `{}`: {error}",
+                wasm_pack.display()
+            )
+        })?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || version.is_empty() {
         return Err(format!(
-            "browser WASM compiler `{}` is not a file",
-            launcher.display()
+            "browser WASM compiler `{} --version` failed ({}): {}",
+            wasm_pack.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
         )
         .into());
     }
-    let package_root = launcher
-        .parent()
-        .ok_or("browser WASM compiler has no package directory")?;
-    let mut files = BTreeSet::new();
-    collect_compiler_files(package_root, package_root, &mut files)?;
-    let mut hash = Sha256::new();
-    let mut bytes = 0_u64;
-    for file in files {
-        let content = fs::read(&file)?;
-        bytes = bytes.saturating_add(content.len() as u64);
-        if bytes > MAX_SOURCE_BYTES {
-            return Err(format!(
-                "browser WASM compiler exceeds the {MAX_SOURCE_BYTES}-byte fingerprint limit"
-            )
-            .into());
-        }
-        hash.update(
-            file.strip_prefix(package_root)?
-                .to_string_lossy()
-                .as_bytes(),
-        );
-        hash.update([0]);
-        hash.update(&content);
-        hash.update([0]);
-    }
-    Ok(format!("sha256:{:x}", hash.finalize()))
-}
-
-fn collect_compiler_files(
-    root: &Path,
-    directory: &Path,
-    files: &mut BTreeSet<PathBuf>,
-) -> Result<(), Box<dyn Error>> {
-    let mut entries = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "browser WASM compiler package contains symlink `{}`",
-                path.display()
-            )
-            .into());
-        }
-        if metadata.is_dir() {
-            if !path.starts_with(root) {
-                return Err("browser WASM compiler package escapes its root".into());
-            }
-            collect_compiler_files(root, &path, files)?;
-        } else if metadata.is_file() {
-            files.insert(path);
-            if files.len() > MAX_SOURCE_FILES {
-                return Err(format!(
-                    "browser WASM compiler contains more than {MAX_SOURCE_FILES} files"
-                )
-                .into());
-            }
-        }
-    }
-    Ok(())
+    Ok(version)
 }
 
 fn stamp_matches(
@@ -503,6 +474,9 @@ fn stamp_matches(
         && observed.compiler_identity == expected.compiler_identity
         && observed.rust_package == expected.rust_package
         && observed.import == expected.import
+        && destination
+            .join(crate::lifecycle::GENERATED_DIRECTORY_MARKER)
+            .is_file()
         && destination
             .join(format!(
                 "{}_bg.wasm",
@@ -526,12 +500,13 @@ fn stamp_matches(
 fn build_wasm_pure(
     project_root: &Path,
     ui_root: &Path,
-    wasm_pack_launcher: &Path,
+    wasm_pack: &Path,
     package_dir: &Path,
     output_name: &str,
     destination: &Path,
     stamp_path: &Path,
     stamp: &WasmStamp,
+    stop: Option<&AtomicBool>,
 ) -> Result<(), Box<dyn Error>> {
     let parent = destination
         .parent()
@@ -555,22 +530,32 @@ fn build_wasm_pure(
         "distributed: compiling required browser WASM {} from Cargo package {}",
         stamp.import, stamp.rust_package
     );
-    let output = Command::new("node")
-        .arg(wasm_pack_launcher)
+    let mut compiler = Command::new(wasm_pack);
+    compiler
         .arg("build")
         .arg(package_dir)
         .args(["--target", "web", "--out-dir"])
         .arg(stage.path())
-        .args(["--out-name", output_name, "--", "--no-default-features", "--features", "wasm"])
+        .args([
+            "--out-name",
+            output_name,
+            "--",
+            "--no-default-features",
+            "--features",
+            "wasm",
+        ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .status()
+        .stderr(std::process::Stdio::inherit());
+    let output = crate::process::run(&mut compiler, stop)
         .map_err(|error| {
             format!(
-                "failed to start the @hops-ops/distributed WASM compiler `{}` for pure `{}`; run `distributed build` from `{}`: {error}",
-                wasm_pack_launcher.display(), stamp.import, project_root.display()
+                "failed to start `{}` for pure `{}` from `{}`: {error}",
+                wasm_pack.display(),
+                stamp.import,
+                project_root.display()
             )
-        })?;
+        })?
+        .ok_or_else(|| format!("WASM compiler for pure `{}` was stopped", stamp.import))?;
     if !output.success() {
         return Err(format!(
             "required WASM pure `{}` failed to compile with {output}",
@@ -591,6 +576,14 @@ fn build_wasm_pure(
             .into());
         }
     }
+    // The package lands under the UI's `src/lib`, which the lifecycle watches.
+    // The marker keeps it out of the watched inputs.
+    fs::write(
+        stage
+            .path()
+            .join(crate::lifecycle::GENERATED_DIRECTORY_MARKER),
+        "Generated by `distributed` from a Rust package. Not a lifecycle input.\n",
+    )?;
     let staged_path = stage.keep();
     let backup = tempfile::Builder::new()
         .prefix(".distributed-wasm-backup-")
@@ -669,19 +662,20 @@ mod tests {
     #[test]
     fn collects_declared_wasm_pures_recursively() {
         let manifest = json!({"commands": [{"pure_reduces": [{
-            "wasm_package": "blob/pkg/blob_wasm",
+            "wasm_package": "wasm/blob-domain/blob_domain",
             "wasm_rust_package": "blob-domain"
         }]}]});
         let found = collect_wasm_pures(&manifest).unwrap();
         assert!(found.contains(&WasmPure {
             rust_package: "blob-domain".to_string(),
-            import: "blob/pkg/blob_wasm".to_string(),
+            import: "wasm/blob-domain/blob_domain".to_string(),
         }));
     }
 
     #[test]
     fn rejects_declared_wasm_without_a_rust_package() {
-        let error = collect_wasm_pures(&json!({"wasm_package": "blob/pkg/blob_wasm"})).unwrap_err();
+        let error = collect_wasm_pures(&json!({"wasm_package": "wasm/blob-domain/blob_domain"}))
+            .unwrap_err();
         assert!(error.to_string().contains("declaring Cargo package"));
     }
 
@@ -691,19 +685,32 @@ mod tests {
         assert!(error.to_string().contains("portable relative path"));
     }
 
-    #[test]
-    fn compiler_identity_tracks_the_installed_package() {
-        let fixture = tempfile::tempdir().unwrap();
-        let launcher = fixture.path().join("run.js");
-        let binary = fixture.path().join("binary/wasm-pack");
-        fs::create_dir(fixture.path().join("binary")).unwrap();
-        fs::write(&launcher, "require('./binary');\n").unwrap();
-        fs::write(&binary, "compiler-v1\n").unwrap();
+    /// A fake `wasm-pack` that reports `version`.
+    #[cfg(unix)]
+    fn fake_wasm_pack(path: &Path, version: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, format!("#!/bin/sh\necho 'wasm-pack {version}'\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
-        let initial = compiler_identity(&launcher).unwrap();
-        assert_eq!(initial, compiler_identity(&launcher).unwrap());
-        fs::write(&binary, "compiler-v2\n").unwrap();
-        assert_ne!(initial, compiler_identity(&launcher).unwrap());
+    #[cfg(unix)]
+    #[test]
+    fn compiler_identity_is_the_reported_version() {
+        let fixture = tempfile::tempdir().unwrap();
+        let wasm_pack = fixture.path().join("wasm-pack");
+        fake_wasm_pack(&wasm_pack, "0.15.0");
+        let initial = compiler_identity(&wasm_pack).unwrap();
+        assert_eq!(initial, "wasm-pack 0.15.0");
+        fake_wasm_pack(&wasm_pack, "0.16.0");
+        assert_ne!(initial, compiler_identity(&wasm_pack).unwrap());
+
+        let error = compiler_identity(&fixture.path().join("absent"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("failed to run browser WASM compiler"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -945,5 +952,246 @@ mod tests {
         assert!(error
             .to_string()
             .contains("more than one local Cargo package"));
+    }
+
+    /// A workspace with a conventional UI, a local `blob-domain` package
+    /// with a `wasm` feature, and a fake `wasm-pack` to fingerprint.
+    #[cfg(unix)]
+    struct WasmWorkspace {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        wasm_pack: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl WasmWorkspace {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            fs::create_dir_all(root.join("ui/src/lib")).unwrap();
+            fs::write(root.join("ui/package.json"), "{}").unwrap();
+            fs::create_dir_all(root.join("blob/src")).unwrap();
+            fs::write(root.join("blob/Cargo.toml"), "[package]\n").unwrap();
+            fs::write(root.join("blob/src/lib.rs"), "").unwrap();
+            let wasm_pack = root.join("wasm-pack");
+            fake_wasm_pack(&wasm_pack, "0.15.0");
+            Self {
+                _dir: dir,
+                root,
+                wasm_pack,
+            }
+        }
+
+        fn metadata(&self, features: Value, extra_package: Option<Value>) -> CargoMetadata {
+            let mut packages = vec![json!({
+                "id": "blob 0.1.0",
+                "name": "blob-domain",
+                "manifest_path": self.root.join("blob/Cargo.toml"),
+                "source": null,
+                "features": features,
+                "targets": [{ "name": "blob", "kind": ["lib"], "src_path": self.root.join("blob/src/lib.rs") }]
+            })];
+            packages.extend(extra_package);
+            serde_json::from_value(json!({
+                "workspace_root": self.root,
+                "packages": packages,
+                "resolve": { "nodes": [{ "id": "blob 0.1.0", "dependencies": [] }] },
+                "metadata": null
+            }))
+            .unwrap()
+        }
+    }
+
+    fn pures(imports: &[(&str, &str)]) -> BTreeSet<WasmPure> {
+        imports
+            .iter()
+            .map(|(rust_package, import)| WasmPure {
+                rust_package: (*rust_package).into(),
+                import: (*import).into(),
+            })
+            .collect()
+    }
+
+    /// A pure whose stamp and outputs are current is not rebuilt, so no
+    /// compiler runs; a stamp for other sources is not current.
+    #[cfg(unix)]
+    #[test]
+    fn a_current_browser_wasm_build_is_reused() {
+        let workspace = WasmWorkspace::new();
+        let metadata = workspace.metadata(json!({ "wasm": [] }), None);
+        let declared = pures(&[("blob-domain", "wasm/blob/blob_domain")]);
+        let destination = workspace.root.join("ui/src/lib/wasm/blob");
+        fs::create_dir_all(&destination).unwrap();
+        for name in [
+            crate::lifecycle::GENERATED_DIRECTORY_MARKER,
+            "blob_domain_bg.wasm",
+            "blob_domain.js",
+        ] {
+            fs::write(destination.join(name), "").unwrap();
+        }
+        let stamp = WasmStamp {
+            schema_version: 2,
+            source_identity: package_source_identity(&metadata, "blob 0.1.0").unwrap(),
+            compiler_identity: compiler_identity(&workspace.wasm_pack).unwrap(),
+            rust_package: "blob-domain".into(),
+            import: "wasm/blob/blob_domain".into(),
+        };
+        let stamp_path = workspace.root.join(".distributed/wasm").join(format!(
+            "{:x}.json",
+            Sha256::digest("wasm/blob/blob_domain".as_bytes())
+        ));
+        fs::create_dir_all(stamp_path.parent().unwrap()).unwrap();
+        fs::write(&stamp_path, serde_json::to_vec(&stamp).unwrap()).unwrap();
+
+        assert_eq!(
+            build_wasm_pures(
+                &declared,
+                &metadata,
+                || Ok(workspace.wasm_pack.clone()),
+                None
+            )
+            .unwrap(),
+            1
+        );
+        assert!(stamp_matches(&stamp_path, &destination, &stamp).unwrap());
+
+        let mut edited = WasmStamp {
+            source_identity: "sha256:other".into(),
+            ..stamp
+        };
+        assert!(!stamp_matches(&stamp_path, &destination, &edited).unwrap());
+        edited.source_identity = package_source_identity(&metadata, "blob 0.1.0").unwrap();
+        fs::remove_file(destination.join("blob_domain.js")).unwrap();
+        assert!(!stamp_matches(&stamp_path, &destination, &edited).unwrap());
+        fs::write(&stamp_path, "not a stamp").unwrap();
+        assert!(!stamp_matches(&stamp_path, &destination, &edited).unwrap());
+    }
+
+    /// Declared pures, the package features, an extra package and the
+    /// expected refusal.
+    type PlanRow<'a> = (BTreeSet<WasmPure>, Value, Option<Value>, &'a str);
+
+    /// Each reason declared browser WASM cannot be planned, before any
+    /// compiler runs.
+    #[cfg(unix)]
+    #[test]
+    fn browser_wasm_that_cannot_be_planned_is_refused() {
+        let workspace = WasmWorkspace::new();
+        let with_wasm = json!({ "wasm": [] });
+        let duplicate = json!({
+            "id": "blob 0.2.0",
+            "name": "blob-domain",
+            "manifest_path": workspace.root.join("blob/Cargo.toml"),
+            "source": null
+        });
+        let rows: [PlanRow; 5] = [
+            (
+                pures(&[
+                    ("blob-domain", "wasm/blob/a"),
+                    ("blob-domain", "wasm/blob/b"),
+                ]),
+                with_wasm.clone(),
+                None,
+                "claim the same output directory",
+            ),
+            (
+                pures(&[("billing", "wasm/billing/billing")]),
+                with_wasm.clone(),
+                None,
+                "which is not a local application dependency",
+            ),
+            (
+                pures(&[("blob-domain", "wasm/blob/blob_domain")]),
+                with_wasm.clone(),
+                Some(duplicate),
+                "more than one local Cargo package named `blob-domain`",
+            ),
+            (
+                pures(&[("blob-domain", "wasm/blob/blob_domain")]),
+                json!({}),
+                None,
+                "to define a `wasm` Cargo feature",
+            ),
+            (
+                pures(&[("blob-domain", "wasm/blob/bad.name")]),
+                with_wasm,
+                None,
+                "has an invalid output name",
+            ),
+        ];
+        for (declared, features, extra, expected) in rows {
+            let metadata = workspace.metadata(features, extra);
+            let error = build_wasm_pures(
+                &declared,
+                &metadata,
+                || Ok(workspace.wasm_pack.clone()),
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+
+        let missing = workspace.root.join("absent/wasm-pack");
+        let error = build_wasm_pures(
+            &pures(&[("blob-domain", "wasm/blob/blob_domain")]),
+            &workspace.metadata(json!({ "wasm": [] }), None),
+            || Ok(missing.clone()),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("failed to run browser WASM compiler"),
+            "{error}"
+        );
+
+        // No UI: nothing to compile into.
+        fs::remove_file(workspace.root.join("ui/package.json")).unwrap();
+        assert_eq!(
+            build_wasm_pures(
+                &pures(&[("blob-domain", "wasm/blob/blob_domain")]),
+                &workspace.metadata(json!({}), None),
+                || panic!("no UI: wasm-pack is not resolved"),
+                None
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    /// Import paths and generated directories must be portable, real
+    /// directories inside the project.
+    #[test]
+    fn import_paths_and_generated_directories_stay_portable() {
+        for import in [
+            "module",
+            "/abs/module",
+            "wasm\\module",
+            "wasm/../module",
+            "wasm/mod ule",
+        ] {
+            assert!(portable_import_path(import).is_err(), "{import}");
+        }
+        assert_eq!(
+            portable_import_path("wasm/blob/blob_domain").unwrap(),
+            PathBuf::from("wasm/blob/blob_domain")
+        );
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        ensure_real_directory_path(&root, &root.join("ui/src/lib/wasm")).unwrap();
+        assert!(root.join("ui/src/lib/wasm").is_dir());
+        fs::write(root.join("file"), "").unwrap();
+        for (directory, expected) in [
+            (PathBuf::from("/elsewhere"), "escapes project"),
+            (root.join("file/child"), "must be a real directory"),
+            (root.join("ui/../x"), "is not a portable project path"),
+        ] {
+            let error = ensure_real_directory_path(&root, &directory)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{}: {error}", directory.display());
+        }
     }
 }

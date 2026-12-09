@@ -59,46 +59,16 @@ const PROJECTION_SOURCE_PARTITION_DIGEST_DOMAIN: &[u8] =
     b"distributed.projection.source-partition.v1\0";
 const PROJECTION_RECORD_KEY_DIGEST_DOMAIN: &[u8] = b"distributed.projection.record-key.v1\0";
 
-/// One declaration-owned projection obligation after every portable command
-/// expression has been resolved against the retained canonical GraphQL input.
-///
-/// The command ledger persists this adapter-neutral value. Projector
-/// registration later lowers it through the same scope codec that encodes
-/// projector-side rows, so there is no second string or key interpretation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ResolvedProjectionObligation {
-    pub(crate) projector: String,
-    pub(crate) model: String,
-    pub(crate) key: RecordKey,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_present_json_value"
-    )]
-    pub(crate) partition: Option<serde_json::Value>,
-    /// Canonical topology/partition/key identity computed by the bound compiler
-    /// before ledger I/O. Consumers validate the logical fields against this
-    /// exact scope; they never rebind old strings under a newer topology.
-    pub(crate) scope: ProjectionRecordScope,
-}
-
-fn deserialize_present_json_value<'de, D>(
-    deserializer: D,
-) -> Result<Option<serde_json::Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    serde_json::Value::deserialize(deserializer).map(Some)
-}
-
 /// Complete projection key in declaration order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(any(feature = "graphql", test))]
 pub(crate) struct RecordKey {
     pub(crate) fields: Vec<RecordKeyField>,
 }
 
 /// One resolved field in a complete projection key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(any(feature = "graphql", test))]
 pub(crate) struct RecordKeyField {
     pub(crate) field: String,
     pub(crate) value: serde_json::Value,
@@ -473,6 +443,7 @@ impl ProjectionSource {
     /// This is crate-private because source adapters mint trusted identities;
     /// public callers cannot turn arbitrary database-shaped bytes into cursor
     /// authority.
+    #[cfg(any(feature = "graphql", feature = "sqlite", feature = "postgres", test))]
     pub(crate) fn from_canonical_name_bytes(
         canonical_name_bytes: &[u8],
         canonical_partition_bytes: impl Into<Vec<u8>>,
@@ -544,6 +515,14 @@ impl ProjectionEpoch {
             MAX_PROJECTION_EPOCH_BYTES,
         )
         .map(Self)
+    }
+
+    /// Mint the change epoch of a partition that is being created.
+    ///
+    /// The value is a random identity. The store keeps it with the partition
+    /// and every later reader and writer uses the stored value.
+    pub(crate) fn mint() -> Self {
+        Self(format!("projection-{}", uuid::Uuid::now_v7()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -1019,6 +998,7 @@ fn append_length_prefixed(target: &mut Vec<u8>, value: &[u8]) {
     target.extend_from_slice(value);
 }
 
+#[cfg(any(feature = "graphql", feature = "sqlite", feature = "postgres", test))]
 fn take_length_prefixed(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let length_bytes: [u8; std::mem::size_of::<u64>()] =
         bytes.get(..std::mem::size_of::<u64>())?.try_into().ok()?;

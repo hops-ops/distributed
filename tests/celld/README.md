@@ -20,7 +20,9 @@ let cell = AggregateCell::<Todo>::from_state_with_snapshots(state, 100)?
     .mount(complete())
     .with_celld_outbox(CelldOutbox::from_env(&env, "OUTBOX")?);
 
-// Dispatch arms the durable watchdog before invoking the command.
+// A command whose commit writes outbox or alarm rows arms the durable
+// watchdog just before that commit. A replay commits nothing; a rejection or a
+// commit with neither writes only its ledger answer.
 let result = cell.dispatch_idempotent(command, &identity, input, session).await?;
 
 // Optional immediate delivery after commit. A drain error is diagnostic here:
@@ -41,7 +43,9 @@ match cell.drain_outbox(&env).await {
 Domain cell alarms share the one Durable Object alarm with the outbox
 watchdog; every wake is set to the earliest of the two. `alarm-worker/` is a
 Ticker cell that arms, re-arms and cancels alarms, and `alarms.mjs` proves it
-on an isolated `celld dev` (including a crash and restart):
+on an isolated `celld dev` (including a crash and restart). It also counts the
+LTX objects celld uploads (one per committed SQLite transaction of a cell) and
+proves that replays of an accepted and of a rejected command commit nothing:
 
 ```sh
 (cd tests/celld/alarm-worker && worker-build --release)
@@ -50,7 +54,7 @@ CELLD_BIN=celld node tests/celld/alarms.mjs
 
 The Queue lives in another cell: its acceptance is **not** part of the
 aggregate's SQLite transaction. celld's output gate orders Queue egress after
-the aggregate write becomes durable. The prearmed alarm covers the gap between
+the aggregate write becomes durable. The alarm armed before that commit covers the gap between
 that commit and Queue acceptance, including process loss without another request.
 
 A drain claims rows, sends them, and deletes each matching lease-fenced row
@@ -102,7 +106,7 @@ native `BusPublisher<B>` changes.
 ## Command retry receipts
 
 The wait-path response gets its projection inputs from
-`CellDispatchResult::projection_events()`, stored atomically with the command's
+`CausalDispatchResult::projection_events()`, stored atomically with the command's
 terminal retry receipt. It does not scan the outbox. A retry therefore returns
 the same result and projection inputs even when delivery has removed the outbox
 rows. Receipt evidence follows the existing command replay retention; event
@@ -178,8 +182,10 @@ then delivered to the e2e-celld native host, accepted by NATS JetStream, and
 applied by the normal Todo projection. A deployed fleet can keep the producer
 and consumer deployments as separate scripts without changing the relay code.
 
-Without `CELLD_URL`, `cargo test --test celld` checks the fixtures and skips the
-live HTTP round trips.
+The live HTTP round trips in `tests/services/celld.rs` are ignored in the root
+suite (`#[ignore = "live: ..."]`). Run them against a running host with
+`CELLD_URL=… DISTRIBUTED_INTERNAL_SECRET=… cargo test --test services celld:: -- --ignored`
+(or `make -C tests/e2e-ui test-celld-http`); without `CELLD_URL` they fail.
 
 The independent storage proof owns a temporary celld fleet and deliberately
 kills only the processes it starts:
@@ -226,5 +232,9 @@ in-flight facts reach the cell exactly once):
 
 ```sh
 (cd tests/celld/zone-worker && worker-build --release)
-CELLD_BIN=… CELLD_ESBUILD=… cargo test -p distributed_game --features celld,net --test celld_zone
+CELLD_BIN=… CELLD_ESBUILD=… cargo test -p distributed_game --features celld,net --test celld_zone -- --ignored
 ```
+
+The five tests are live (`#[ignore = "live: ..."]`): they run only under
+`--ignored`, and fail without the built Worker or celld (`fleet` also
+without docker and the aws CLI).

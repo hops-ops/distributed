@@ -13,13 +13,7 @@ pub fn surface_for_role(
     grants: &BTreeMap<String, ReadPermission>,
 ) -> Result<Surface, String> {
     // Validate the complete declared topology before authorization filtering.
-    // Only a projector hidden by a valid role selection may become
-    // `confirmation_unavailable`; an omitted catalog topology is an error.
-    validate_command_confirmation_topology(
-        &surface.commands,
-        &surface.projectors,
-        &surface.models,
-    )?;
+    validate_command_projection_topology(&surface.commands, &surface.projectors, &surface.models)?;
     validate_role_grants(surface, role, grants)?;
     let mut models: BTreeMap<String, SurfaceModel> = BTreeMap::new();
 
@@ -204,7 +198,6 @@ pub fn surface_for_role(
     for command in &mut commands {
         command.roles = vec![role.to_string()];
     }
-    sanitize_command_effects_for_models(&mut commands, &models);
 
     let mut projectors = Vec::new();
     for projector in &surface.projectors {
@@ -264,13 +257,11 @@ pub fn surface_for_role(
             facts: selected_facts,
             models: selected_models,
             dependencies,
-            change_epoch: projector.change_epoch.clone(),
             partition: projector.partition.clone(),
             kind: projector.kind,
             modeled,
         });
     }
-    sanitize_command_confirmations(&mut commands, &projectors, &models);
 
     Ok(Surface {
         selection: SurfaceSelection::Role {
@@ -291,10 +282,10 @@ pub fn surface_for_role(
         projectors,
         projectors_attached: surface.projectors_attached,
         service_binding: surface.service_binding.clone(),
-        leaderboards: surface
-            .leaderboards
+        external: surface
+            .external
             .iter()
-            .filter_map(|leaderboard| leaderboard.for_role(role))
+            .filter_map(|source| source.select(role, &[role.to_string()]))
             .collect(),
     })
 }
@@ -488,33 +479,6 @@ pub(in crate::graphql::surface) fn validate_surface_filter(
     Ok(())
 }
 
-/// Build an explicit named application surface as the structural intersection
-/// of its declared schema roles, with a separate eligible opener set.
-///
-/// A missing role declaration is an error rather than an accidental empty or
-/// admin surface. Commands must be granted to every schema role. Differing row
-/// predicates are all enforced (their conjunction) and exported as
-/// `ServerOnly`, so the client revalidates membership without learning another
-/// role's policy.
-///
-/// Prefer [`surface_for_application_contract`] when eligible principals are a
-/// superset of the schema privilege set (portable multi-role principals).
-pub fn surface_for_application(
-    surface: &Surface,
-    application: &str,
-    eligible_roles: &[String],
-    schema_roles: &[String],
-    grants_by_role: &BTreeMap<String, BTreeMap<String, ReadPermission>>,
-) -> Result<Surface, String> {
-    surface_for_application_contract(
-        surface,
-        application,
-        eligible_roles,
-        schema_roles,
-        grants_by_role,
-    )
-}
-
 /// Build an application surface with distinct **eligible** and **schema** roles.
 ///
 /// - `eligible_roles`: protocol identity — who may open this client contract
@@ -525,7 +489,13 @@ pub fn surface_for_application(
 ///
 /// Example: eligible `{admin,user}` + schema `{user}` keeps owner-portable
 /// optimism while multi-role admin principals may open the surface.
-pub fn surface_for_application_contract(
+///
+/// A missing role declaration is an error rather than an accidental empty or
+/// admin surface. Commands must be granted to every schema role. Differing row
+/// predicates are all enforced (their conjunction) and exported as
+/// `ServerOnly`, so the client revalidates membership without learning another
+/// role's policy.
+pub fn surface_for_application(
     surface: &Surface,
     application: &str,
     eligible_roles: &[String],
@@ -676,21 +646,15 @@ pub fn surface_for_application_contract(
             command
         })
         .collect();
-    sanitize_command_effects_for_models(&mut selected.commands, &selected.models);
-    sanitize_command_confirmations(
-        &mut selected.commands,
-        &selected.projectors,
-        &selected.models,
-    );
     selected
         .commands
         .sort_by(|a, b| a.command_name.cmp(&b.command_name));
-    // Leaderboard operations on the client contract are those every schema
-    // role is granted.
-    selected.leaderboards = surface
-        .leaderboards
+    // External roots on the client contract are those every schema role is
+    // granted.
+    selected.external = surface
+        .external
         .iter()
-        .filter_map(|leaderboard| leaderboard.for_roles(application, &schema_roles))
+        .filter_map(|source| source.select(application, &schema_roles))
         .collect();
     selected.selection = SurfaceSelection::Application {
         name: application.to_string(),

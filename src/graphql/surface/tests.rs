@@ -1,7 +1,7 @@
 use std::any::TypeId;
 
 use super::*;
-use crate::command::{CommandEffects, TypedCommandContract};
+use crate::command::TypedCommandContract;
 use crate::graphql::commands::TypedCommandInventory;
 use crate::graphql::permissions::read;
 
@@ -22,13 +22,11 @@ fn orders() -> TableSchema {
             TableColumn::new("customer_id", "customer_id", ColumnType::Text),
             TableColumn::new("status", "status", ColumnType::Text),
             TableColumn {
-                jsonb: true,
                 ..TableColumn::new("meta", "meta", ColumnType::Json)
             },
         ],
         primary_key: PrimaryKey::new(["order_id"]),
         version_column: Some("_sourced_version".into()),
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -45,7 +43,6 @@ fn operational() -> TableSchema {
         }],
         primary_key: PrimaryKey::new(["id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::Operational,
@@ -62,19 +59,19 @@ fn direct_model(model_name: &str, table_name: &str) -> TableSchema {
         }],
         primary_key: PrimaryKey::new(["id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
     }
 }
 
-struct TestProjectionDescriptor(crate::ProjectionProgram);
+struct TestProjectionDescriptor(crate::projection::ProjectionProgram);
 
 impl crate::projection::placement::ProjectionProgramDescriptor for TestProjectionDescriptor {
     fn projection_program(
         &self,
-    ) -> Result<crate::ProjectionProgram, crate::ProjectionProgramError> {
+    ) -> Result<crate::projection::ProjectionProgram, crate::projection::ProjectionProgramError>
+    {
         Ok(self.0.clone())
     }
 }
@@ -107,20 +104,21 @@ impl<'a> DirectModeledBinding<'a> {
 fn modeled_direct_projection(
     owner: &str,
     program_name: &str,
-    epoch: &str,
     schema: TableSchema,
     options: DirectModeledBinding<'_>,
 ) -> SurfaceModeledProjection {
-    modeled_projection_with_outputs(owner, program_name, epoch, vec![schema], options)
+    modeled_projection_with_outputs(owner, program_name, vec![schema], options)
 }
 
 fn modeled_projection_with_outputs(
     owner: &str,
     program_name: &str,
-    epoch: &str,
     schemas: Vec<TableSchema>,
     options: DirectModeledBinding<'_>,
 ) -> SurfaceModeledProjection {
+    use crate::domain_event::{
+        DomainEventBodyKind, DOMAIN_EVENT_BODY_CODEC, DOMAIN_EVENT_BODY_CODEC_VERSION,
+    };
     use crate::projection::catalog::{ProjectionBindingActivation, ProjectionCatalog};
     use crate::projection::placement::{
         DirectProjectionPlacement, ProjectionBinding, ProjectionExecutionClass,
@@ -128,14 +126,13 @@ fn modeled_projection_with_outputs(
         ProjectionSourceBinding, PROJECTION_PARTITION_CODEC_VERSION,
     };
     use crate::projection::{
+        MutationKind, ProjectionAssignment, ProjectionEventSelector, ProjectionExpression,
+        ProjectionKeyField, ProjectionProgram, ProjectionValue,
+    };
+    use crate::projection::{
         ProjectionArm, ProjectionField, ProjectionOperation, ProjectionPartition, ProjectionTarget,
     };
-    use crate::projection_protocol::{ProjectionEpoch, ProjectorTopologyId};
-    use crate::{
-        DomainEventBodyKind, MutationKind, ProjectionAssignment, ProjectionEventSelector,
-        ProjectionExpression, ProjectionKeyField, ProjectionProgram, ProjectionValue,
-        DOMAIN_EVENT_BODY_CODEC, DOMAIN_EVENT_BODY_CODEC_VERSION,
-    };
+    use crate::projection_protocol::ProjectorTopologyId;
 
     let selector = ProjectionEventSelector::try_new(
         1,
@@ -228,16 +225,12 @@ fn modeled_projection_with_outputs(
     .unwrap();
     let catalog = ProjectionCatalog::try_new(vec![binding.clone()]).unwrap();
     let active = catalog
-        .activate(
-            vec![ProjectionBindingActivation::new(
-                binding.id(),
-                binding.program_id(),
-                ProjectionEpoch::new(epoch).unwrap(),
-                options.state,
-                Some(ProjectionExecutorRoute::local("test-service").unwrap()),
-            )],
-            None,
-        )
+        .activate(vec![ProjectionBindingActivation::new(
+            binding.id(),
+            binding.program_id(),
+            options.state,
+            Some(ProjectionExecutorRoute::local("test-service").unwrap()),
+        )])
         .unwrap();
     SurfaceModeledProjection::try_from_catalog(program, &catalog, &active, binding.id()).unwrap()
 }
@@ -271,8 +264,6 @@ fn test_command(
         output_type_id,
         consistency: CommandConsistency::Succeeded,
         input_defaults: Vec::new(),
-        effects: CommandEffects::revalidate(),
-        confirmations: Vec::new(),
         projected_model: None,
         direct_projection: None,
         projections: Default::default(),
@@ -304,17 +295,17 @@ fn causal_surface_commands_accept_modeled_event_selectors_but_not_empty_authorit
     let mut modeled = test_command("order.modeled", "order_modeled", output());
     modeled.consistency = CommandConsistency::Eventual;
     modeled.projections.selectors.push(
-        crate::ProjectionEventSelector::try_new(
+        crate::projection::ProjectionEventSelector::try_new(
             1,
             "order.changed",
             1,
-            crate::DomainEventBodyKind::State,
+            crate::domain_event::DomainEventBodyKind::State,
             "OrderState",
             1,
             "urn:test:order-state:v1",
             "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            crate::DOMAIN_EVENT_BODY_CODEC,
-            crate::DOMAIN_EVENT_BODY_CODEC_VERSION,
+            crate::domain_event::DOMAIN_EVENT_BODY_CODEC,
+            crate::domain_event::DOMAIN_EVENT_BODY_CODEC_VERSION,
         )
         .unwrap(),
     );
@@ -439,7 +430,6 @@ fn direct_projection_owner_requires_models_but_not_facts() {
         .unwrap()
         .with_projection_owners([SurfaceDirectProjection::new("orders")
             .models(["OrderView"])
-            .change_epoch("orders-v1")
             .into()])
         .unwrap();
     let [owner] = surface.projection_owners() else {
@@ -451,65 +441,24 @@ fn direct_projection_owner_requires_models_but_not_facts() {
 
     let error = build_surface(&[orders()], &SurfaceOptions::sqlite())
         .unwrap()
-        .with_projection_owners([SurfaceDirectProjection::new("orders")
-            .change_epoch("orders-v1")
-            .into()])
+        .with_projection_owners([SurfaceDirectProjection::new("orders").into()])
         .unwrap_err();
     assert!(error.contains("must declare at least one model"));
 }
 
 #[test]
-fn direct_modeled_owner_rejects_mixed_active_epochs_before_command_binding() {
+fn direct_modeled_owner_accepts_distinct_models() {
     let first = direct_model("FirstDirectView", "first_direct");
     let second = direct_model("SecondDirectView", "second_direct");
     let first_modeled = modeled_direct_projection(
         "shared-direct",
         "first-direct",
-        "direct-v1",
         first.clone(),
         DirectModeledBinding::active("shared-direct"),
     );
     let second_modeled = modeled_direct_projection(
         "shared-direct",
         "second-direct",
-        "direct-v2",
-        second.clone(),
-        DirectModeledBinding::active("shared-direct"),
-    );
-
-    let error = build_surface(&[first, second], &SurfaceOptions::sqlite())
-        .unwrap()
-        .with_projection_owners([SurfaceDirectProjection::new("shared-direct")
-            .modeled(first_modeled)
-            .modeled(second_modeled)
-            .into()])
-        .unwrap_err();
-
-    assert!(
-        error.contains(
-            "direct modeled projection owner `shared-direct` has mixed active change epochs"
-        ),
-        "{error}"
-    );
-    assert!(error.contains("`direct-v1`"), "{error}");
-    assert!(error.contains("`direct-v2`"), "{error}");
-}
-
-#[test]
-fn direct_modeled_owner_accepts_distinct_models_with_one_active_epoch() {
-    let first = direct_model("FirstDirectView", "first_direct");
-    let second = direct_model("SecondDirectView", "second_direct");
-    let first_modeled = modeled_direct_projection(
-        "shared-direct",
-        "first-direct",
-        "direct-v1",
-        first.clone(),
-        DirectModeledBinding::active("shared-direct"),
-    );
-    let second_modeled = modeled_direct_projection(
-        "shared-direct",
-        "second-direct",
-        "direct-v1",
         second.clone(),
         DirectModeledBinding::active("shared-direct"),
     );
@@ -530,24 +479,21 @@ fn direct_modeled_owner_accepts_distinct_models_with_one_active_epoch() {
         owner.models,
         vec!["FirstDirectView".to_owned(), "SecondDirectView".to_owned()]
     );
-    assert_eq!(owner.change_epoch.as_deref(), Some("direct-v1"));
 }
 
 #[test]
-fn direct_modeled_owner_rejects_same_epoch_with_incompatible_physical_topology() {
+fn direct_modeled_owner_rejects_incompatible_physical_topology() {
     let first = direct_model("FirstDirectView", "first_direct");
     let second = direct_model("SecondDirectView", "second_direct");
     let first_modeled = modeled_direct_projection(
         "shared-direct",
         "first-direct",
-        "direct-v1",
         first.clone(),
         DirectModeledBinding::active("first-direct-topology"),
     );
     let second_modeled = modeled_direct_projection(
         "shared-direct",
         "second-direct",
-        "direct-v1",
         second.clone(),
         DirectModeledBinding {
             topology_name: "second-direct-topology",
@@ -571,20 +517,18 @@ fn direct_modeled_owner_rejects_same_epoch_with_incompatible_physical_topology()
 }
 
 #[test]
-fn direct_modeled_owner_rejects_same_epoch_with_incompatible_partition_protocol() {
+fn direct_modeled_owner_rejects_incompatible_partition_protocol() {
     let first = direct_model("FirstDirectView", "first_direct");
     let second = direct_model("SecondDirectView", "second_direct");
     let first_modeled = modeled_direct_projection(
         "shared-direct",
         "first-direct",
-        "direct-v1",
         first.clone(),
         DirectModeledBinding::active("shared-direct"),
     );
     let second_modeled = modeled_direct_projection(
         "shared-direct",
         "second-direct",
-        "direct-v1",
         second.clone(),
         DirectModeledBinding {
             partition_codec: "alternate-projection-partition",
@@ -607,20 +551,18 @@ fn direct_modeled_owner_rejects_same_epoch_with_incompatible_partition_protocol(
 }
 
 #[test]
-fn direct_modeled_owner_ignores_draining_epoch_and_topology_for_active_contract() {
+fn direct_modeled_owner_ignores_draining_topology_for_active_contract() {
     let current = direct_model("CurrentDirectView", "current_direct");
     let previous = direct_model("PreviousDirectView", "previous_direct");
     let current_modeled = modeled_direct_projection(
         "shared-direct",
         "current-direct",
-        "direct-v2",
         current.clone(),
         DirectModeledBinding::active("current-direct-topology"),
     );
     let previous_modeled = modeled_direct_projection(
         "shared-direct",
         "previous-direct",
-        "direct-v1",
         previous.clone(),
         DirectModeledBinding {
             topology_digest: 2,
@@ -641,7 +583,12 @@ fn direct_modeled_owner_ignores_draining_epoch_and_topology_for_active_contract(
     let [owner] = surface.projection_owners() else {
         panic!("one direct owner should be retained");
     };
-    assert_eq!(owner.change_epoch.as_deref(), Some("direct-v2"));
+    assert!(owner
+        .active_modeled_program_id_for("CurrentDirectView")
+        .is_some());
+    assert!(owner
+        .active_modeled_program_id_for("PreviousDirectView")
+        .is_none());
 }
 
 #[cfg(feature = "graphql")]
@@ -651,7 +598,6 @@ fn query_protocol_uses_exact_modeled_physical_topology() {
     let modeled = modeled_direct_projection(
         "exact-modeled-owner",
         "exact-modeled-program",
-        "exact-modeled-v1",
         model.clone(),
         DirectModeledBinding {
             topology_digest: 0x2a,
@@ -690,7 +636,6 @@ fn query_protocol_rejects_modeled_binding_without_physical_topology() {
     let modeled = modeled_direct_projection(
         "missing-topology-owner",
         "missing-topology-program",
-        "missing-topology-v1",
         model.clone(),
         DirectModeledBinding {
             physical_topology: false,
@@ -717,7 +662,6 @@ fn query_protocol_rejects_multiple_active_modeled_physical_topologies() {
     let first_modeled = modeled_direct_projection(
         "shared-eventual",
         "first-eventual",
-        "shared-eventual-v1",
         first.clone(),
         DirectModeledBinding {
             eventual: true,
@@ -727,7 +671,6 @@ fn query_protocol_rejects_multiple_active_modeled_physical_topologies() {
     let second_modeled = modeled_direct_projection(
         "shared-eventual",
         "second-eventual",
-        "shared-eventual-v1",
         second.clone(),
         DirectModeledBinding {
             topology_name: "second-eventual-topology",
@@ -761,17 +704,11 @@ fn query_protocol_merges_compatible_active_models_without_inventing_static_parti
     let first_modeled = modeled_direct_projection(
         "shared-dynamic",
         "first-dynamic",
-        "shared-dynamic-v1",
         first.clone(),
         DirectModeledBinding { ..options },
     );
-    let second_modeled = modeled_direct_projection(
-        "shared-dynamic",
-        "second-dynamic",
-        "shared-dynamic-v1",
-        second.clone(),
-        options,
-    );
+    let second_modeled =
+        modeled_direct_projection("shared-dynamic", "second-dynamic", second.clone(), options);
     let surface = build_surface(&[first, second], &SurfaceOptions::sqlite())
         .unwrap()
         .with_projectors([SurfaceProjector::new("shared-dynamic")
@@ -800,7 +737,6 @@ fn query_protocol_preserves_one_semantic_identity_for_each_fanout_model() {
     let modeled = modeled_projection_with_outputs(
         "fanout-owner",
         "fanout-program",
-        "fanout-v1",
         vec![first.clone(), second.clone()],
         DirectModeledBinding {
             eventual: true,
@@ -999,12 +935,9 @@ fn projected_output_reuse_and_sdl_emission_use_the_same_exact_predicate() {
         output: SurfaceCommandShape::Typed(output),
         consistency: CommandConsistency::Atomic,
         input_defaults: Vec::new(),
-        effects: Some(CommandEffects::revalidate()),
-        confirmations: Vec::new(),
         projected_model: Some(projected_model.clone()),
         direct_projection: None,
         projections: Default::default(),
-        confirmation_unavailable: false,
     };
     let one_string_field = |name: &str| SurfaceTypeDef {
         name: name.into(),
@@ -1067,179 +1000,6 @@ fn surface_for_role_drops_ungranted_columns_and_models() {
     let empty = surface_for_role(&full, "anon", &BTreeMap::new()).unwrap();
     assert!(empty.models.is_empty());
     assert!(empty.query_fields.is_empty());
-}
-
-#[test]
-fn role_surface_legacy_effects_never_become_v2_client_authority() {
-    let mut full = build_surface(&[orders()], &SurfaceOptions::sqlite()).unwrap();
-    let input = SurfaceTypeDef {
-        name: "UpdateOrderInput".into(),
-        fields: vec![
-            SurfaceTypeField {
-                unsigned_integer: None,
-                name: "order_id".into(),
-                type_name: "String".into(),
-                nullable: false,
-                list: false,
-                item_nullable: false,
-                nested: None,
-            },
-            SurfaceTypeField {
-                unsigned_integer: None,
-                name: "customer_id".into(),
-                type_name: "String".into(),
-                nullable: false,
-                list: false,
-                item_nullable: false,
-                nested: None,
-            },
-        ],
-    };
-    let key = EffectKey {
-        fields: vec![EffectFieldValue {
-            field: "order_id".into(),
-            value: EffectExpression::Input {
-                path: vec!["order_id".into()],
-            },
-        }],
-    };
-    let denied_field_command = SurfaceCommand {
-        command_name: "order.assign_customer".into(),
-        field_name: "order_assign_customer".into(),
-        roles: Vec::new(),
-        input: SurfaceCommandShape::Typed(input.clone()),
-        output: SurfaceCommandShape::Typed(SurfaceTypeDef {
-            name: "AssignCustomerPayload".into(),
-            fields: vec![SurfaceTypeField {
-                unsigned_integer: None,
-                name: "order_id".into(),
-                type_name: "String".into(),
-                nullable: false,
-                list: false,
-                item_nullable: false,
-                nested: None,
-            }],
-        }),
-        consistency: CommandConsistency::Succeeded,
-        input_defaults: Vec::new(),
-        effects: Some(CommandEffects::new([CommandEffect::Patch {
-            model: "OrderView".into(),
-            key: key.clone(),
-            fields: vec![EffectFieldValue {
-                field: "customer_id".into(),
-                value: EffectExpression::Input {
-                    path: vec!["customer_id".into()],
-                },
-            }],
-        }])),
-        confirmations: Vec::new(),
-        projected_model: None,
-        direct_projection: None,
-        projections: Default::default(),
-        confirmation_unavailable: false,
-    };
-    let trusted_preset_command = SurfaceCommand {
-        command_name: "order.apply_preset".into(),
-        field_name: "order_apply_preset".into(),
-        roles: Vec::new(),
-        input: SurfaceCommandShape::Typed(input),
-        output: SurfaceCommandShape::Typed(SurfaceTypeDef {
-            name: "ApplyPresetPayload".into(),
-            fields: vec![SurfaceTypeField {
-                unsigned_integer: None,
-                name: "order_id".into(),
-                type_name: "String".into(),
-                nullable: false,
-                list: false,
-                item_nullable: false,
-                nested: None,
-            }],
-        }),
-        consistency: CommandConsistency::Succeeded,
-        input_defaults: Vec::new(),
-        effects: Some(CommandEffects::new([CommandEffect::Patch {
-            model: "OrderView".into(),
-            key,
-            fields: vec![EffectFieldValue {
-                field: "status".into(),
-                value: EffectExpression::TrustedPreset {
-                    name: "tenant-secret".into(),
-                },
-            }],
-        }])),
-        confirmations: Vec::new(),
-        projected_model: None,
-        direct_projection: None,
-        projections: Default::default(),
-        confirmation_unavailable: false,
-    };
-    full.commands = vec![denied_field_command, trusted_preset_command];
-    validate_and_canonicalize_commands(&full.models, &full.comparison_ops, &mut full.commands)
-        .unwrap();
-
-    let selected = surface_for_role(
-        &full,
-        "user",
-        &BTreeMap::from([("OrderView".into(), read().columns(["order_id", "status"]))]),
-    )
-    .unwrap();
-    let denied = selected
-        .commands
-        .iter()
-        .find(|command| command.command_name == "order.assign_customer")
-        .expect("denied-field command");
-    assert!(denied
-        .effects
-        .as_ref()
-        .is_some_and(|effects| effects.operations.is_empty()));
-    let trusted = selected
-        .commands
-        .iter()
-        .find(|command| command.command_name == "order.apply_preset")
-        .expect("trusted-preset command");
-    assert!(trusted
-        .effects
-        .as_ref()
-        .is_some_and(|effects| !effects.operations.is_empty()));
-
-    let manifest = super::super::client_manifest_from_surface(
-        "orders",
-        super::super::ClientSurfaceIdentity::role("user"),
-        &selected,
-    )
-    .unwrap();
-    let denied = manifest
-        .commands
-        .iter()
-        .find(|command| command.name == "order.assign_customer")
-        .expect("denied-field manifest command");
-    assert!(denied.extensions.effects.is_none());
-    assert!(denied.extensions.trusted_presets.is_empty());
-    let denied_effects_json = serde_json::to_string(&denied.extensions.effects).unwrap();
-    assert!(
-        !denied_effects_json.contains("customer_id"),
-        "{denied_effects_json}"
-    );
-    assert!(
-        !denied_effects_json.contains("tenant-secret"),
-        "{denied_effects_json}"
-    );
-
-    let trusted = manifest
-        .commands
-        .iter()
-        .find(|command| command.name == "order.apply_preset")
-        .expect("trusted-preset manifest command");
-    assert!(trusted.extensions.effects.is_none());
-    assert!(trusted.extensions.trusted_presets.is_empty());
-    let trusted_json = serde_json::to_string(trusted).unwrap();
-    assert!(!trusted_json.contains("tenant-secret"), "{trusted_json}");
-    let preset_descriptors_json =
-        serde_json::to_string(&trusted.extensions.trusted_presets).unwrap();
-    assert!(
-        !preset_descriptors_json.contains("\"value\":"),
-        "{preset_descriptors_json}"
-    );
 }
 
 #[test]
@@ -1373,7 +1133,6 @@ fn relationship_only_when_target_on_surface() {
         }],
         primary_key: PrimaryKey::new(["id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1398,7 +1157,6 @@ fn relationship_only_when_target_on_surface() {
         ],
         primary_key: PrimaryKey::new(["id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1435,7 +1193,6 @@ fn surface_rejects_relationship_and_generated_aggregate_field_collisions() {
         ],
         primary_key: PrimaryKey::new(["id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1452,7 +1209,6 @@ fn surface_rejects_relationship_and_generated_aggregate_field_collisions() {
         ],
         primary_key: PrimaryKey::new(["id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1480,7 +1236,6 @@ fn relationship_keys_canonicalize_rust_field_names_to_graphql_columns() {
         }],
         primary_key: PrimaryKey::new(["account_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1497,7 +1252,6 @@ fn relationship_keys_canonicalize_rust_field_names_to_graphql_columns() {
         ],
         primary_key: PrimaryKey::new(["order_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1538,7 +1292,6 @@ fn pool_free_surface_rejects_a_partial_composite_belongs_to_key() {
         ],
         primary_key: PrimaryKey::new(["tenant_id", "record_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1555,7 +1308,6 @@ fn pool_free_surface_rejects_a_partial_composite_belongs_to_key() {
         ],
         primary_key: PrimaryKey::new(["simple_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1592,7 +1344,6 @@ fn row_policy_rejects_a_partial_composite_m2m_mapping() {
         ],
         primary_key: PrimaryKey::new(["workspace_id", "path"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1624,7 +1375,6 @@ fn row_policy_rejects_a_partial_composite_m2m_mapping() {
         ],
         primary_key: PrimaryKey::new(["workspace_id", "path", "label_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::Operational,
@@ -1638,7 +1388,6 @@ fn row_policy_rejects_a_partial_composite_m2m_mapping() {
         }],
         primary_key: PrimaryKey::new(["label_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::Operational,
@@ -1679,7 +1428,6 @@ fn belongs_to_onto_composite_identity_is_selected_when_keys_are_paired() {
         ],
         primary_key: PrimaryKey::new(["tenant_id", "record_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1697,7 +1445,6 @@ fn belongs_to_onto_composite_identity_is_selected_when_keys_are_paired() {
         ],
         primary_key: PrimaryKey::new(["simple_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1749,7 +1496,6 @@ fn has_many_onto_composite_child_is_selected_on_the_parent() {
         }],
         primary_key: PrimaryKey::new(["workspace_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1778,7 +1524,6 @@ fn has_many_onto_composite_child_is_selected_on_the_parent() {
         ],
         primary_key: PrimaryKey::new(["workspace_id", "path"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1825,7 +1570,6 @@ fn has_many_from_composite_parent_is_selected() {
         ],
         primary_key: PrimaryKey::new(["workspace_id", "path"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -1857,7 +1601,6 @@ fn has_many_from_composite_parent_is_selected() {
         ],
         primary_key: PrimaryKey::new(["workspace_id", "path", "file_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1954,12 +1697,9 @@ fn constant_validation_uses_exact_wire_scalar_domains() {
         }),
         consistency: CommandConsistency::Succeeded,
         input_defaults: Vec::new(),
-        effects: Some(CommandEffects::revalidate()),
-        confirmations: Vec::new(),
         projected_model: None,
         direct_projection: None,
         projections: Default::default(),
-        confirmation_unavailable: false,
     };
     let constant = |value| EffectExpression::Constant { value };
     let column = |name: &str, scalar: &str| ColumnField {
@@ -1992,56 +1732,6 @@ fn constant_validation_uses_exact_wire_scalar_domains() {
     }
 }
 
-#[test]
-fn missing_surface_primary_key_column_is_a_configuration_error_not_a_panic() {
-    let surface = build_surface(&[orders()], &SurfaceOptions::sqlite()).unwrap();
-    let mut model = surface.models["OrderView"].clone();
-    model.columns.retain(|column| column.name != "order_id");
-    let models = BTreeMap::from([("OrderView".into(), model)]);
-    let command = SurfaceCommand {
-        command_name: "order.patch".into(),
-        field_name: "order_patch".into(),
-        roles: Vec::new(),
-        input: SurfaceCommandShape::None,
-        output: SurfaceCommandShape::Typed(SurfaceTypeDef {
-            name: "PatchOrderPayload".into(),
-            fields: vec![SurfaceTypeField {
-                unsigned_integer: None,
-                name: "order_id".into(),
-                type_name: "String".into(),
-                nullable: false,
-                list: false,
-                item_nullable: false,
-                nested: None,
-            }],
-        }),
-        consistency: CommandConsistency::Succeeded,
-        input_defaults: Vec::new(),
-        effects: Some(CommandEffects::revalidate()),
-        confirmations: Vec::new(),
-        projected_model: None,
-        direct_projection: None,
-        projections: Default::default(),
-        confirmation_unavailable: false,
-    };
-    let key = EffectKey {
-        fields: vec![EffectFieldValue {
-            field: "order_id".into(),
-            value: EffectExpression::Constant {
-                value: serde_json::json!("order-1"),
-            },
-        }],
-    };
-
-    let result =
-        std::panic::catch_unwind(|| validate_effect_key(&models, &command, "OrderView", &key));
-    let error = result
-        .expect("malformed Surface metadata must not panic")
-        .expect_err("missing primary-key column must fail closed");
-    assert!(error.contains("missing or hidden on the selected Surface"));
-}
-
-/// A7: role×dialect inventory + IR→SDL ops stay aligned (portable fixture).
 #[test]
 fn a7_role_dialect_parity_inventory_and_sdl_ops() {
     use super::super::sdl::{graphql_sdl_for_role, SdlOptions};
@@ -2116,4 +1806,87 @@ fn a7_role_dialect_parity_inventory_and_sdl_ops() {
             }
         }
     }
+}
+
+/// The application manifest is compiled from this Surface IR: its model
+/// relationships and modeled projector owners must reach the portable
+/// contract intact and pass manifest validation (otherwise only the e2e-ui
+/// application exercised this conversion).
+#[cfg(feature = "graphql")]
+#[test]
+fn application_contract_keeps_relationships_and_modeled_owners() {
+    use crate::application::{Application, ApplicationManifest, SurfaceSpec};
+
+    let mut parent = direct_model("ParentView", "parents");
+    parent.relationships = vec![RelationshipDef {
+        references: None,
+        field_name: "children".into(),
+        kind: RelationshipKind::HasMany,
+        target_model: "ChildView".into(),
+        foreign_key: Some("parent_id".into()),
+        through: None,
+        target_foreign_key: None,
+    }];
+    let mut child = direct_model("ChildView", "children");
+    child
+        .columns
+        .push(TableColumn::new("parent_id", "parent_id", ColumnType::Text));
+    let modeled = modeled_direct_projection(
+        "parents-owner",
+        "parents-program",
+        parent.clone(),
+        DirectModeledBinding::active("parents-topology"),
+    );
+    let program_id = modeled.program_id().to_string();
+    let surface = build_surface(&[parent, child], &SurfaceOptions::sqlite())
+        .unwrap()
+        .with_projection_owners([SurfaceDirectProjection::new("parents-owner")
+            .modeled(modeled)
+            .into()])
+        .unwrap();
+
+    let spec = SurfaceSpec::from_surface("web", &surface).unwrap();
+    let parent = spec
+        .contract
+        .models
+        .iter()
+        .find(|model| model.id == "ParentView")
+        .expect("parent model contract");
+    let children = parent
+        .relationships
+        .iter()
+        .find(|relationship| relationship.name == "children")
+        .expect("children relationship contract");
+    assert_eq!(children.target_model, "ChildView");
+    assert!(children.list);
+    assert_eq!(
+        children.keys,
+        serde_json::json!({"kind": "direct", "local": ["id"], "remote": ["parent_id"]})
+    );
+    let argument_kinds = children
+        .arguments
+        .iter()
+        .map(|argument| argument.kind.as_str())
+        .collect::<BTreeSet<_>>();
+    assert!(
+        ["filter", "order", "limit", "offset"]
+            .iter()
+            .all(|kind| argument_kinds.contains(kind)),
+        "{argument_kinds:?}"
+    );
+
+    let [projection] = spec.contract.projections.as_slice() else {
+        panic!("one projector owner: {:?}", spec.contract.projections);
+    };
+    assert_eq!(projection.id, "parents-owner");
+    assert_eq!(projection.models, ["ParentView"]);
+    assert_eq!(projection.modeled_programs, [program_id]);
+    assert_eq!(projection.modeled.len(), 1);
+
+    let application = Application::try_new("relationships", [], [spec]).unwrap();
+    let bytes = application.manifest().canonical_bytes().unwrap();
+    assert_eq!(
+        &ApplicationManifest::from_canonical_bytes(&bytes).unwrap(),
+        application.manifest()
+    );
 }

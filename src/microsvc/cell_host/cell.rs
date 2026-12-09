@@ -7,21 +7,21 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use super::alarm::{ArmedSchedule, ScheduleFireReport, ScheduleSettlement};
-use super::causal::{CellCommandIdentity, CellDispatchError, CellDispatchResult};
+use super::causal::CellCommandIdentity;
 use super::store::CellStreamStore;
-#[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+#[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
 use super::store::{
     DurableAggregateCellState, DurableCellCommand, DurableCellEvents, DurableCellSnapshot,
 };
 use crate::aggregate::{Aggregate, AggregateRepository};
 use crate::entity::EventRecord;
-use crate::microsvc::error::HandlerError;
 use crate::microsvc::service::{PortableCommand, Routes};
 use crate::microsvc::session::Session;
 use crate::microsvc::HasOutboxStore;
+use crate::microsvc::{CausalDispatchError, CausalDispatchResult};
+use crate::outbox_worker::OutboxDispatcher;
 use crate::repository::{GetStream, RepositoryError, SnapshotStore, StreamIdentity};
 use crate::snapshot::{SnapshotRecord, Snapshottable};
-use crate::OutboxDispatcher;
 
 /// Cell class for aggregate `A`. Equivalent to
 /// `#[distributed::cell(aggregate = A)]`: mount the same domain
@@ -31,7 +31,7 @@ use crate::OutboxDispatcher;
 /// (`PCH-REQ-005`).
 ///
 /// ```compile_fail
-/// fn projectors_are_not_cell_methods<A>(cell: distributed::cell_host::AggregateCell<A>)
+/// fn projectors_are_not_cell_methods<A>(cell: distributed::microsvc::cell_host::AggregateCell<A>)
 /// where
 ///     A: distributed::Aggregate + Send + Sync + 'static,
 /// {
@@ -40,7 +40,7 @@ use crate::OutboxDispatcher;
 /// ```
 ///
 /// ```compile_fail
-/// fn graphql_is_not_a_cell_method<A>(cell: distributed::cell_host::AggregateCell<A>)
+/// fn graphql_is_not_a_cell_method<A>(cell: distributed::microsvc::cell_host::AggregateCell<A>)
 /// where
 ///     A: distributed::Aggregate + Send + Sync + 'static,
 /// {
@@ -53,11 +53,11 @@ where
 {
     shard: StreamIdentity,
     routes: Routes<AggregateRepository<CellStreamStore, A>>,
-    #[cfg(feature = "workers-rs")]
+    #[cfg(feature = "cloudflare-workers")]
     celld_outbox: Option<super::celld_outbox::CelldOutbox>,
-    #[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+    #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
     activity: super::celld_outbox::CommandActivity,
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     storage: worker::send::SendWrapper<worker::Storage>,
 }
 
@@ -66,23 +66,23 @@ where
     A: Aggregate + Send + Sync + 'static,
 {
     /// Open a cell instance addressed as `{aggregate_type}:{shard_id}`.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn new(shard_id: impl Into<String>) -> Result<Self, RepositoryError> {
         let shard = StreamIdentity::new(A::aggregate_type(), shard_id.into())?;
         let store = CellStreamStore::for_identity(shard.clone());
         Ok(Self {
             shard,
             routes: Routes::from_dependencies(AggregateRepository::new(store)),
-            #[cfg(feature = "workers-rs")]
+            #[cfg(feature = "cloudflare-workers")]
             celld_outbox: None,
-            #[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+            #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
             activity: Default::default(),
         })
     }
 
     /// Host a prepared exclusive store (for example a SQLite cell configured
     /// with [`CellStreamStore::with_sealed_row_reducer`]).
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn from_store(store: CellStreamStore) -> Result<Self, RepositoryError> {
         let shard = Self::store_shard(&store)?;
         Ok(Self::from_repository(
@@ -91,7 +91,7 @@ where
         ))
     }
 
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     fn store_shard(store: &CellStreamStore) -> Result<StreamIdentity, RepositoryError> {
         match store.identity() {
             Some(identity) if identity.aggregate_type() == A::aggregate_type() => {
@@ -107,7 +107,7 @@ where
         }
     }
 
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     fn from_repository(
         shard: StreamIdentity,
         repository: AggregateRepository<CellStreamStore, A>,
@@ -115,9 +115,9 @@ where
         Self {
             shard,
             routes: Routes::from_dependencies(repository),
-            #[cfg(feature = "workers-rs")]
+            #[cfg(feature = "cloudflare-workers")]
             celld_outbox: None,
-            #[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+            #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
             activity: Default::default(),
         }
     }
@@ -131,7 +131,7 @@ where
     /// released (or failed after `max_attempts`) for the next pass. A crash
     /// between publish and delete re-delivers the same stable message id, so
     /// delivery is at-least-once and consumers must deduplicate.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub async fn drain_outbox_with<P>(
         &self,
         publisher: P,
@@ -154,7 +154,7 @@ where
 
     /// Open the named runtime-owned SQLite cell. Mount commands and configure
     /// its Queue binding before dispatch; no in-memory persistence path exists.
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     pub fn from_state(state: worker::State) -> Result<Self, RepositoryError> {
         let name = state.id().name().ok_or_else(|| {
             RepositoryError::Model("aggregate cells require a named Durable Object".into())
@@ -205,51 +205,31 @@ where
         self.routes.is_command_only()
     }
 
-    /// Dispatch a mounted command through the cell-local workspace adapter.
-    pub async fn dispatch(
-        &self,
-        command: &str,
-        input: Value,
-        session: Session,
-    ) -> Result<Value, HandlerError> {
-        #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-        let _command = self
-            .begin_command()
-            .await
-            .map_err(|error| HandlerError::Other(Box::new(error)))?;
-        let result = self
-            .routes
-            .dispatch_cell_command(command, input, session, &self.shard)
-            .await;
-        #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-        self.reschedule_after_command().await;
-        result
-    }
-
     /// Dispatch a wait-path command through this cell's fenced command ledger.
     ///
     /// Same principal/command ID plus the same canonical typed input replays
     /// the original payload without invoking the handler. Reusing the ID for a
     /// different command or input fails before domain effects can commit.
+    ///
+    /// The cell records every answer below 500 for the command ID, rejections
+    /// included, and replays it: a replay commits nothing, and retrying a
+    /// 4xx with the same ID returns the same 4xx.
     pub async fn dispatch_idempotent(
         &self,
         command: &str,
         identity: &CellCommandIdentity,
         input: Value,
         session: Session,
-    ) -> Result<CellDispatchResult, CellDispatchError> {
-        #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-        let _command = self
-            .begin_command()
-            .await
-            .map_err(|error| CellDispatchError::Internal(error.to_string()))?;
-        let result = self
-            .routes
-            .dispatch_cell_causal(command, identity, input, session, &self.shard)
-            .await;
-        #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-        self.reschedule_after_command().await;
-        result
+    ) -> Result<CausalDispatchResult, CausalDispatchError> {
+        self.dispatch_idempotent_batch(vec![CellBatchCommand {
+            command: command.to_string(),
+            identity: identity.clone(),
+            input,
+            session,
+        }])
+        .await
+        .pop()
+        .expect("a batch of one command returns one result")
     }
 
     /// Dispatch `commands` in order, each exactly as
@@ -265,15 +245,36 @@ where
     pub async fn dispatch_idempotent_batch(
         &self,
         commands: Vec<CellBatchCommand>,
-    ) -> Vec<Result<CellDispatchResult, CellDispatchError>> {
+    ) -> Vec<Result<CausalDispatchResult, CausalDispatchError>> {
         if commands.is_empty() {
             return Vec::new();
         }
-        #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-        let _command = match self.begin_command().await {
-            Ok(guard) => guard,
-            Err(error) => return vec![Err(CellDispatchError::Internal(error.to_string()))],
-        };
+        #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
+        {
+            let outbox = match self.outbox_config() {
+                Ok(outbox) => outbox,
+                Err(error) => return vec![Err(CausalDispatchError::Internal(error.to_string()))],
+            };
+            outbox
+                .dispatch(
+                    self,
+                    &super::celld_outbox::WorkerAlarm(&self.storage),
+                    crate::time::now(),
+                    commands,
+                )
+                .await
+        }
+        #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
+        self.dispatch_commands(commands, None).await
+    }
+
+    /// Run `commands` in order through the command ledger, arming `wake`
+    /// before each commit that leaves it work.
+    pub(super) async fn dispatch_commands(
+        &self,
+        commands: Vec<CellBatchCommand>,
+        wake: Option<&dyn CellWake>,
+    ) -> Vec<Result<CausalDispatchResult, CausalDispatchError>> {
         let mut results = Vec::with_capacity(commands.len());
         for command in commands {
             let result = self
@@ -284,6 +285,7 @@ where
                     command.input,
                     command.session,
                     &self.shard,
+                    wake,
                 )
                 .await;
             let stop = result.as_ref().is_err_and(ends_batch);
@@ -292,8 +294,6 @@ where
                 break;
             }
         }
-        #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-        self.reschedule_after_command().await;
         results
     }
 
@@ -315,7 +315,7 @@ where
     /// Fire this cell's alarms that are due now by the cell clock.
     ///
     /// The in-process reference host has no timer: tests give the store a
-    /// [`ManualClock`](crate::ManualClock) ([`CellStreamStore::with_clock`]),
+    /// [`ManualClock`](crate::clock::ManualClock) ([`CellStreamStore::with_clock`]),
     /// advance it, and call this, exactly as the celld alarm handler does on
     /// every Durable Object wake.
     pub async fn fire_due_schedules(&self) -> Result<ScheduleFireReport, RepositoryError> {
@@ -344,7 +344,7 @@ where
                         &alarm.command,
                         &identity,
                         alarm.input.clone(),
-                        super::schedule_session(&alarm),
+                        crate::microsvc::schedule::schedule_session(&alarm),
                     )
                     .await
                 }
@@ -369,7 +369,7 @@ where
                         command: alarm.command.clone(),
                         code: error.code(),
                         message: match &error {
-                            CellDispatchError::Internal(message) => message.clone(),
+                            CausalDispatchError::Internal(message) => message.clone(),
                             other => other.client_message(),
                         },
                     };
@@ -426,13 +426,13 @@ where
     /// SQLite cells persist rows directly and return an error here; read
     /// history with [`history`](Self::history) /
     /// [`stream_events`](Self::stream_events) instead.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn durable_events(&self) -> Result<Vec<DurableCellEvents>, RepositoryError> {
         self.routes.repo().repo().durable_events()
     }
 
     /// Restore the working event log from Durable Object SQLite.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn restore_durable_events(
         &self,
         events: Vec<DurableCellEvents>,
@@ -441,8 +441,8 @@ where
     }
 
     /// Outbox rows committed with the aggregate (same cell SQLite).
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
-    pub fn durable_outbox(&self) -> Result<Vec<crate::OutboxMessage>, RepositoryError> {
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
+    pub fn durable_outbox(&self) -> Result<Vec<crate::outbox::OutboxMessage>, RepositoryError> {
         self.routes.repo().repo().durable_outbox()
     }
 
@@ -483,7 +483,7 @@ where
     }
 
     /// Attach the celld Queue binding and drain policy used by this cell host.
-    #[cfg(feature = "workers-rs")]
+    #[cfg(feature = "cloudflare-workers")]
     pub fn with_celld_outbox(mut self, outbox: super::celld_outbox::CelldOutbox) -> Self {
         self.celld_outbox = Some(outbox);
         self
@@ -492,7 +492,7 @@ where
     /// Drain committed rows to the configured Queue. Call from the alarm handler
     /// and optionally after dispatch for low latency. No persistence callback is
     /// needed. A post-commit drain error must not reject an accepted command.
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     pub async fn drain_outbox(
         &self,
         env: &worker::Env,
@@ -514,7 +514,7 @@ where
     ///     Response::ok("ok")
     /// }
     /// ```
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     pub async fn alarm(
         &self,
         env: &worker::Env,
@@ -530,35 +530,7 @@ where
         })
     }
 
-    /// A command may have armed an alarm due before the prearmed watchdog
-    /// wake; move the one Durable Object alarm earlier if so. Failure is only
-    /// logged: the prearmed watchdog still wakes the cell, which re-plans.
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-    async fn reschedule_after_command(&self) {
-        let Ok(outbox) = self.outbox_config() else {
-            return;
-        };
-        let next_alarm = match self.next_schedule_due() {
-            Ok(next_alarm) => next_alarm,
-            Err(error) => {
-                worker::console_error!("cell alarm lookup failed after command: {error}");
-                return;
-            }
-        };
-        if let Err(error) = outbox
-            .schedule(
-                &super::celld_outbox::WorkerAlarm(&self.storage),
-                crate::time::now(),
-                true,
-                next_alarm,
-            )
-            .await
-        {
-            worker::console_error!("cell alarm reschedule failed after command: {error}");
-        }
-    }
-
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     fn outbox_config(
         &self,
     ) -> Result<&super::celld_outbox::CelldOutbox, crate::bus::TransportError> {
@@ -569,48 +541,33 @@ where
         })
     }
 
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
-    async fn begin_command(
-        &self,
-    ) -> Result<super::celld_outbox::CommandGuard, crate::bus::TransportError> {
-        let next_alarm = self.next_schedule_due().map_err(alarm_transport_error)?;
-        self.outbox_config()?
-            .begin_command(
-                &self.activity,
-                &super::celld_outbox::WorkerAlarm(&self.storage),
-                crate::time::now(),
-                next_alarm,
-            )
-            .await
-    }
-
-    #[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+    #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
     pub(super) fn command_activity(&self) -> &super::celld_outbox::CommandActivity {
         &self.activity
     }
 
-    #[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+    #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
     pub(super) fn outbox_store(&self) -> <CellStreamStore as HasOutboxStore>::OutboxStore {
         self.routes.repo().repo().outbox_store()
     }
 
     /// Restore outbox rows from Durable Object SQLite.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn restore_durable_outbox(
         &self,
-        messages: Vec<crate::OutboxMessage>,
+        messages: Vec<crate::outbox::OutboxMessage>,
     ) -> Result<(), RepositoryError> {
         self.routes.repo().repo().restore_durable_outbox(messages)
     }
 
     /// Snapshot cache for Durable Object SQLite.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn durable_snapshots(&self) -> Result<Vec<DurableCellSnapshot>, RepositoryError> {
         self.routes.repo().repo().durable_snapshots()
     }
 
     /// Restore the working snapshot cache from Durable Object SQLite.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn restore_durable_snapshots(
         &self,
         snapshots: Vec<DurableCellSnapshot>,
@@ -622,13 +579,13 @@ where
     }
 
     /// Command-ledger rows for Durable Object SQLite.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn durable_commands(&self) -> Result<Vec<DurableCellCommand>, RepositoryError> {
         self.routes.repo().repo().durable_commands()
     }
 
     /// Restore command-ledger rows before accepting another wait-path request.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn restore_durable_commands(
         &self,
         commands: Vec<DurableCellCommand>,
@@ -638,13 +595,13 @@ where
 
     /// Export events, snapshots, command ledger, outbox, and sealed row as one
     /// versioned value suitable for a single durable storage write.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn durable_state(&self) -> Result<DurableAggregateCellState, RepositoryError> {
         self.routes.repo().repo().durable_state()
     }
 
     /// Restore the complete working copy from one durable storage value.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn restore_durable_state(
         &self,
         state: DurableAggregateCellState,
@@ -658,13 +615,13 @@ where
     }
 
     /// Sealed read-model JSON for GET on this instance.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn sealed_row(&self) -> Result<Option<Value>, RepositoryError> {
         self.routes.repo().repo().sealed_row()
     }
 
     /// Persist the sealed read-model row next to events/snapshots.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn replace_sealed_row(&self, row: Value) -> Result<(), RepositoryError> {
         self.routes.repo().repo().replace_sealed_row(row)
     }
@@ -675,7 +632,7 @@ where
     A: Aggregate + Snapshottable + Send + Sync + 'static,
 {
     /// Open a SQL cell with the ordinary repository snapshot policy.
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     pub fn from_state_with_snapshots(
         state: worker::State,
         frequency: u64,
@@ -698,7 +655,7 @@ where
     }
 
     /// Host a prepared exclusive store with repository snapshot caching.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn from_store_with_snapshots(
         store: CellStreamStore,
         frequency: u64,
@@ -711,7 +668,7 @@ where
     }
 
     /// Open a cell with repository snapshot caching (`with_snapshots`).
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn new_with_snapshots(
         shard_id: impl Into<String>,
         frequency: u64,
@@ -723,12 +680,26 @@ where
             routes: Routes::from_dependencies(
                 AggregateRepository::new(store).with_snapshots(frequency),
             ),
-            #[cfg(feature = "workers-rs")]
+            #[cfg(feature = "cloudflare-workers")]
             celld_outbox: None,
-            #[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+            #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
             activity: Default::default(),
         })
     }
+}
+
+/// The cell host's durable wake: the Durable Object alarm on celld.
+///
+/// A command whose commit leaves the wake work to do (outbox rows to
+/// deliver, alarm rows to fire) arms it before that commit, so a crash right
+/// after the commit still wakes the cell. Nothing else arms it: a replay
+/// commits nothing, and a rejection or a commit with neither writes only its
+/// ledger answer.
+pub(crate) trait CellWake: Sync {
+    /// Arm the wake. An error abandons the command before it commits.
+    fn arm(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
 }
 
 /// One command of [`AggregateCell::dispatch_idempotent_batch`].
@@ -746,7 +717,7 @@ pub struct CellBatchCommand {
 
 /// A batch stops at a result worth retrying: the command is in progress,
 /// timed out, throttled or failed inside the cell.
-fn ends_batch(error: &CellDispatchError) -> bool {
+fn ends_batch(error: &CausalDispatchError) -> bool {
     let status = error.status_code();
     status >= 500 || matches!(status, 408 | 429) || error.code() == "COMMAND_IN_PROGRESS"
 }
@@ -794,7 +765,7 @@ where
     }
 
     /// Create or return the cell for `shard_id`.
-    #[cfg(not(all(feature = "workers-rs", target_arch = "wasm32")))]
+    #[cfg(not(all(feature = "cloudflare-workers", target_arch = "wasm32")))]
     pub fn get_or_create(
         &mut self,
         shard_id: &str,
@@ -809,7 +780,7 @@ where
     }
 }
 
-#[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+#[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
 fn alarm_transport_error(error: RepositoryError) -> crate::bus::TransportError {
     crate::bus::TransportError::retryable(format!("cell alarm storage: {error}"))
 }

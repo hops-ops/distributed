@@ -9,7 +9,7 @@
 
 .PHONY: all up down run run-api stop test ci-offline test-domain test-suite \
 	test-browser test-browser-install application-build js-install js-build ui-install ui-test \
-	contracts-check check clean help \
+	check clean help \
 	up-celld-nats down-celld-nats down-celld test-celld test-celld-http test-celld-nats
 
 # Defaults only — do NOT `include e2e-ui.env` (shell-quoted dotenv breaks Make).
@@ -212,22 +212,23 @@ down-celld:
 	fi; \
 	echo "celld stopped; $(CELLD_PROJECT)/.celld/dev preserved. NATS: make down-celld-nats."
 
-## Live celld tests (needs make up-celld-nats). Fixture-only checks still run
-## in root `cargo test` without CELLD_URL; these set CELLD_URL so HTTP runs.
+## Live celld tests (needs make up-celld-nats). They are ignored in the root
+## suite (`#[ignore = "live: ..."]`); these targets run them with `--ignored`
+## and fail unless exactly the expected number passed.
 test-celld: test-celld-http test-celld-nats
 
 test-celld-http:
 	cd $(REPO_ROOT) && \
 	  CELLD_URL="$(CELLD_URL)" \
 	  DISTRIBUTED_INTERNAL_SECRET="$(DISTRIBUTED_INTERNAL_SECRET)" \
-	  cargo test --test celld -- --nocapture
+	  scripts/expect-tests-passed.sh 4 cargo test --test services celld:: -- --ignored --nocapture
 
 test-celld-nats:
 	@echo "optional profile smoke — default make test / make run unchanged"
 	cd $(REPO_ROOT) && \
 	  CELLD_URL="$(CELLD_URL)" NATS_URL="$(NATS_URL)" \
 	  DISTRIBUTED_INTERNAL_SECRET="$(DISTRIBUTED_INTERNAL_SECRET)" \
-	  cargo test --test e2e_ui_celld_nats_profile --features graphql,http,sqlite -- --nocapture
+	  scripts/expect-tests-passed.sh 1 cargo test --test services --features graphql,http,sqlite e2e_ui_celld_nats_profile:: -- --ignored --nocapture
 
 application-build:
 	$(DISTRIBUTED) build .
@@ -281,10 +282,6 @@ ui-install: js-build
 ui-test:
 	cd ui && $(NPM) test
 
-## Aggregate read-only contract check (the repository's distributed.contracts.json).
-contracts-check:
-	$(MAKE) -C ../.. contracts-check
-
 check: application-build
 	cargo check --workspace
 	cargo test -p todo-domain -p chat-domain -p blob-domain --no-run
@@ -293,7 +290,7 @@ check: application-build
 clean: stop
 	cargo clean
 	rm -f e2e-ui.db
-	rm -rf ui/node_modules ui/build ui/.svelte-kit ui/src/lib/blob/pkg
+	rm -rf ui/node_modules ui/build ui/.svelte-kit ui/src/lib/wasm
 
 help:
 	@echo "e2e-ui"
@@ -305,8 +302,8 @@ help:
 	@echo "  make up-celld-nats    optional celld+NATS profile (not make run)"
 	@echo "                        celld :18880, version in /.celld-version; CELLD_BIN=<path>"
 	@echo "  rebuild/restart with make up-celld-nats after Worker source changes"
-	@echo "  make test-celld      live --test celld + e2e_ui_celld_nats_profile (CI)"
-	@echo "  make test-celld-nats  cargo test --test e2e_ui_celld_nats_profile"
+	@echo "  make test-celld      live services celld:: + e2e_ui_celld_nats_profile:: (CI)"
+	@echo "  make test-celld-nats  cargo test --test services e2e_ui_celld_nats_profile::"
 	@echo "  make down-celld-nats  stop NATS profile only"
 	@echo "  make down-celld       stop celld and preserve its local dev store"
 	@echo "  GRAPHIQL=0      disable GraphiQL when running the API"

@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
 	createReplicaGraphqlTransport
 } from '../dist/replica/index.js';
+import { FakeScheduler } from './fixtures/game-harness.mjs';
 
 function jsonResponse(body, status = 200) {
 	return {
@@ -133,10 +134,12 @@ test('replica GraphQL live work merges surface binding with resume and closes on
 	const next = [];
 	const errors = [];
 	let completions = 0;
+	const scheduler = new FakeScheduler();
 	const transport = createReplicaGraphqlTransport({
 		getUrl: () => '/graphql',
 		getAuth: () => ({ userId: 'alice', role: 'user' }),
-		webSocket: FakeWebSocket
+		webSocket: FakeWebSocket,
+		scheduler
 	});
 	const extensions = {
 		distributed: {
@@ -202,19 +205,29 @@ test('replica GraphQL live work merges surface binding with resume and closes on
 	assert.deepEqual(socket.sent.at(-1), { type: 'pong', payload: credit });
 	socket.message({ type: 'ping' });
 	assert.deepEqual(socket.sent.at(-1), { type: 'pong' });
-	socket.message({ type: 'next', payload: { data: { todos: [{ id: '1' }] } } });
+	socket.message({ type: 'next', id: '1', payload: { data: { todos: [{ id: '1' }] } } });
 	assert.deepEqual(next, [{ data: { todos: [{ id: '1' }] } }]);
 	assert.deepEqual(errors, []);
 	socket.message({ type: 'complete', id: '1' });
 	assert.equal(completions, 1);
-	assert.equal(socket.closed, true);
+	assert.equal(socket.closed, false);
+	await scheduler.advance(1_000);
+	assert.equal(socket.closed, true, 'a socket without subscriptions closes');
 
 	const stopError = transport.subscribe(liveRequest, observer);
 	await tick();
 	const errorSocket = FakeWebSocket.instances[1];
 	errorSocket.open();
-	errorSocket.message({ type: 'error', id: '1', payload: 'terminal error' });
-	assert.deepEqual(errors, ['terminal error']);
+	errorSocket.message({ type: 'connection_ack' });
+	// Operation ids are never reused, so a stale frame matches nothing.
+	assert.equal(errorSocket.sent[1].id, '2');
+	errorSocket.message({ type: 'error', id: '1', payload: [{ message: 'stale' }] });
+	assert.deepEqual(errors, []);
+	errorSocket.message({ type: 'error', id: '2', payload: [{ message: 'terminal error' }] });
+	assert.equal(errors.length, 1);
+	assert.equal(errors[0].message, 'terminal error');
+	assert.equal(errors[0].retryable, false);
+	await scheduler.advance(1_000);
 	assert.equal(errorSocket.closed, true);
 	assert.equal(completions, 1);
 
@@ -259,4 +272,52 @@ test('canceling a live request before async auth resolves prevents a socket', as
 	stop();
 	release({});
 	await tick();
+});
+
+test('a request refused 401 is sent once more after its credential is renewed, and only then', async () => {
+	const request = {
+		operation: 'query',
+		operationId: 'query:todos',
+		document: 'query Todos { todos { id } }',
+		variables: {},
+		artifact: { id: 'query:todos', document: '', roots: [] }
+	};
+	const run = async ({ renews, refuse }) => {
+		let token = 'expired';
+		const sent = [];
+		const renewed = [];
+		const transport = createReplicaGraphqlTransport({
+			getUrl: () => '/graphql',
+			getAuth: () => ({ accessToken: token }),
+			renewAuth: async (refused) => {
+				renewed.push(refused.accessToken);
+				if (renews) token = 'fresh';
+				return renews;
+			},
+			fetch: async (_url, init) => {
+				const bearer = init.headers.authorization;
+				sent.push(bearer);
+				return refuse(bearer)
+					? jsonResponse({ errors: [{ message: 'unauthorized' }] }, 401)
+					: jsonResponse({ data: { todos: [] } });
+			}
+		});
+		return { result: await transport.fetch(request), sent, renewed };
+	};
+
+	const renewedOnce = await run({ renews: true, refuse: (bearer) => bearer === 'Bearer expired' });
+	assert.deepEqual(renewedOnce.sent, ['Bearer expired', 'Bearer fresh']);
+	assert.deepEqual(renewedOnce.renewed, ['expired']);
+	assert.deepEqual(renewedOnce.result.data, { todos: [] });
+
+	// A renewed credential refused again is the answer: no second renewal.
+	const refusedAgain = await run({ renews: true, refuse: () => true });
+	assert.deepEqual(refusedAgain.sent, ['Bearer expired', 'Bearer fresh']);
+	assert.deepEqual(refusedAgain.renewed, ['expired']);
+	assert.equal(refusedAgain.result.errors[0].message, 'unauthorized');
+
+	// A session that cannot be renewed is not asked again.
+	const ended = await run({ renews: false, refuse: () => true });
+	assert.deepEqual(ended.sent, ['Bearer expired']);
+	assert.equal(ended.result.errors[0].message, 'unauthorized');
 });

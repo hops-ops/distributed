@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createLazyReplicaCommandRuntime} from '../dist/replica/command-runtime/lazy.js';
+import {createLazyReplicaCommandRuntime} from '../dist/replica/lazy.js';
 import test from 'node:test';
 
 import {
@@ -10,7 +10,7 @@ import {
 	defineDistributedBoundaryOperation
 } from '../dist/sveltekit/index.js';
 import {
-	REACT_FIXTURE_SCHEMA,
+	FIXTURE_SCHEMA,
 	TodosArtifact,
 	TodoModel,
 	todoFrame
@@ -135,7 +135,7 @@ function serverHarness(mode = 'resumable') {
 			calls.push({ url, init, body, authorization });
 			assert.deepEqual(body.extensions.distributed.client, {
 				surface: { kind: 'role', name: 'user' },
-				schemaHash: REACT_FIXTURE_SCHEMA
+				schemaHash: FIXTURE_SCHEMA
 			});
 			assert.equal(authorization, `Bearer ${token}`);
 			return jsonResponse(
@@ -229,7 +229,7 @@ test(`static @load SSR is isolated and hydration avoids a duplicate fetch (${mod
 		'query-to-live handoff must not fetch through transient cache state'
 	);
 	unsubscribe();
-	assert.equal(socket.closed, true);
+	assert.deepEqual(socket.sent.at(-1), { type: 'complete', id: subscribed.id });
 	client.destroy();
 });
 }

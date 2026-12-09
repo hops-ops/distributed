@@ -1,5 +1,6 @@
 //! Compile event→mutation projections for service registration.
 
+use crate::domain_event::DomainEventDescriptor;
 use crate::projection::lower::{
     finish_lowering, lower_model_mutation, LoweredProjectionPlan, ProjectionLoweringError,
     ProjectionOutputInventory, ProjectionOutputModel, ProjectionReadModelMetadata,
@@ -10,7 +11,6 @@ use crate::projection::{
     ResolvedProjectionPlan,
 };
 use crate::read_model::RelationalReadModel;
-use crate::DomainEventDescriptor;
 
 use super::bind::{envelope_binding, MutationInputBinding, ProjectionHandler};
 use super::program::{complete_row, MutationColumn, MutationOperation, MutationProgram};
@@ -110,11 +110,12 @@ pub fn lower_single_model<M>(
 where
     M: ProjectionReadModelMetadata,
 {
-    let mut builder = crate::read_model::ReadModelWritePlanBuilder::new();
-    for mutation in plan.mutations() {
-        lower_model_mutation::<M>(&mut builder, mutation)?;
-    }
-    finish_lowering(builder, plan)
+    let records = plan
+        .mutations()
+        .iter()
+        .map(lower_model_mutation::<M>)
+        .collect::<Result<Vec<_>, _>>()?;
+    finish_lowering(plan, records)
 }
 
 /// Inventory for a single output model.

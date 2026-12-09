@@ -34,6 +34,16 @@ pub trait MessageRouter: Send + Sync {
         None
     }
 
+    /// Names this router's consumer within its group, for a service that
+    /// consumes through several durable consumers (one per projector).
+    ///
+    /// A transport appends it to the group it resolved, whether that came
+    /// from [`consumer_group`](Self::consumer_group) or from the bus's own
+    /// configuration, so two scopes never share a cursor.
+    fn consumer_scope(&self) -> Option<&str> {
+        None
+    }
+
     /// Whether this router has a handler for `(kind, name)`. The runner acks and
     /// ignores a delivered message it does not handle rather than dead-lettering it.
     fn handles(&self, kind: MessageKind, name: &str) -> bool;
@@ -60,6 +70,38 @@ pub trait MessageRouter: Send + Sync {
         _ordered: Option<&OrderedDelivery>,
     ) -> impl Future<Output = Result<(), TransportError>> + Send {
         self.dispatch(message)
+    }
+
+    /// Route a delivery on its last attempt
+    /// ([`RunOptions::max_attempts`](super::RunOptions::max_attempts)): a
+    /// failure now is given up on, so even a retryable one is dead-lettered.
+    ///
+    /// A router whose inputs must never be skipped (a projector) overrides
+    /// this to record the failure itself and return a retain-and-stop error,
+    /// which the runner never dead-letters. The default is
+    /// [`dispatch_ordered`](Self::dispatch_ordered).
+    ///
+    /// Only the single-lane runner calls this. A router that overrides it
+    /// keeps one delivery lane, as a projector's consumer does: a laned
+    /// runner settles a last attempt by the failure policy alone.
+    fn dispatch_final(
+        &self,
+        message: &Message,
+        ordered: Option<&OrderedDelivery>,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        self.dispatch_ordered(message, ordered)
+    }
+
+    /// The error a delivery its transport could not decode
+    /// ([`ReceivedMessage::decode_error`](super::ReceivedMessage::decode_error))
+    /// is settled with. The message holds whatever the transport could read.
+    ///
+    /// The default is `error`, which the failure policy settles
+    /// (dead-letters, by default). A router whose inputs must never be
+    /// skipped (a projector) returns a retain-and-stop error instead, so the
+    /// delivery is kept and its consumer stops on it.
+    fn undecodable(&self, _message: &Message, error: TransportError) -> TransportError {
+        error
     }
 
     /// Number of independent delivery lanes (at least 1).

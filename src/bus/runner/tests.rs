@@ -1,8 +1,8 @@
 use super::run_source;
 use crate::bus::source::{MessageSource, ReceivedMessage};
 use crate::bus::{
-    DeadLetter, DeadLetterSink, FailurePolicy, Handlers, Message, MessageKind, RetryBackoff,
-    RunOptions, Shutdown, TransportError,
+    DeadLetter, DeadLetterSink, FailurePolicy, Handlers, Message, MessageKind, MessageRouter,
+    RetryBackoff, RunOptions, Shutdown, TransportError,
 };
 use std::collections::VecDeque;
 use std::future::Future;
@@ -360,7 +360,7 @@ fn metrics_record_success_and_failure_settlement_outcomes() {
         );
     assert!(
             text.contains(
-                "distributed_transport_failures_total{service=\"metrics-runner-settlement\",transport=\"unknown\",failure_class=\"retryable\",action=\"nack\"} 1"
+                "distributed_transport_failures_total{service=\"metrics-runner-settlement\",transport=\"unknown\",message=\"retryable\",failure_class=\"retryable\",action=\"nack\"} 1"
             ),
             "metrics should include the retryable failure action:\n{text}"
         );
@@ -396,7 +396,7 @@ fn metrics_record_settle_failures_before_propagating() {
     let text = crate::metrics::prometheus_text();
     assert!(
             text.contains(
-                "distributed_transport_failures_total{service=\"metrics-runner-settle-failure\",transport=\"unknown\",failure_class=\"retryable\",action=\"settle_ack\"} 1"
+                "distributed_transport_failures_total{service=\"metrics-runner-settle-failure\",transport=\"unknown\",message=\"ok\",failure_class=\"retryable\",action=\"settle_ack\"} 1"
             ),
             "metrics should include the settle failure:\n{text}"
         );
@@ -599,6 +599,57 @@ fn corrupt_row_dead_letters_under_default_policy_not_acked_and_ignored() {
     ));
 }
 
+/// A router whose inputs must never be skipped: it answers an undecodable
+/// delivery with a retain-and-stop error, as a projector does.
+struct NeverSkips(Arc<Handlers>);
+
+impl MessageRouter for NeverSkips {
+    fn handles(&self, kind: MessageKind, name: &str) -> bool {
+        self.0.handles(kind, name)
+    }
+    fn subscription_plan(&self) -> crate::bus::SubscriptionPlan {
+        self.0.subscription_plan()
+    }
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
+        self.0.dispatch(message).await
+    }
+    fn undecodable(&self, _message: &Message, error: TransportError) -> TransportError {
+        TransportError::permanent(format!("halted: {error}")).retain_and_stop()
+    }
+}
+
+#[test]
+fn an_undecodable_delivery_a_router_must_not_skip_is_retained_and_stops_the_run() {
+    let recorder = Recorder::new();
+    let source = FakeSource {
+        queue: [
+            event_message("ok", Some("bad")),
+            event_message("ok", Some("next")),
+        ]
+        .into_iter()
+        .collect(),
+        recorder: recorder.clone(),
+        settle_ok: true,
+        recv_error: false,
+        decode_error: true,
+        attempts: 1,
+    };
+    let options = RunOptions::until_idle().or_dead_letters(|| recorder.clone());
+    let outcome = block_on(run_source(
+        Arc::new(NeverSkips(router(&recorder))),
+        source,
+        options,
+    ));
+    let error = outcome.expect_err("the run stops on the undecodable delivery");
+    assert!(error.should_retain_and_stop(), "{error}");
+    assert!(error.to_string().contains("corrupt row"), "{error}");
+    assert_eq!(
+        recorder.events(),
+        [Event::Nack(Duration::ZERO)],
+        "neither dead-lettered nor acknowledged, and nothing after it runs"
+    );
+}
+
 #[test]
 fn corrupt_row_stops_under_stop_policy_with_permanent_error() {
     let result = run_decode_error(
@@ -714,6 +765,149 @@ fn a_retry_that_reaches_max_attempts_is_dead_lettered_then_acked() {
             Event::Ack,
         ]
     );
+}
+
+/// A router that is one of several consumers in its group.
+struct Scoped(Arc<Handlers>);
+
+impl crate::bus::MessageRouter for Scoped {
+    fn consumer_group(&self) -> Option<&str> {
+        crate::bus::MessageRouter::consumer_group(self.0.as_ref())
+    }
+    fn consumer_scope(&self) -> Option<&str> {
+        Some("ledger")
+    }
+    fn handles(&self, kind: MessageKind, name: &str) -> bool {
+        crate::bus::MessageRouter::handles(self.0.as_ref(), kind, name)
+    }
+    fn subscription_plan(&self) -> crate::bus::SubscriptionPlan {
+        crate::bus::MessageRouter::subscription_plan(self.0.as_ref())
+    }
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
+        crate::bus::MessageRouter::dispatch(self.0.as_ref(), message).await
+    }
+}
+
+/// Two consumers of one service may dead-letter the same message. Each
+/// dead letter names its own consumer and the subscriber that failed, so
+/// neither replaces the other and an operator knows whose failure it is.
+#[test]
+fn a_dead_letter_names_the_scoped_consumer_and_its_subscriber() {
+    let recorder = Recorder::new();
+    let scoped = Arc::new(Scoped(Arc::new(
+        router(&recorder).as_ref().clone().named("billing"),
+    )));
+    let stored = Arc::new(crate::bus::InMemoryDeadLetters::new());
+    block_on(run_source(
+        scoped,
+        source(&recorder, &["permanent"], 1),
+        RunOptions::until_idle().with_dead_letters(stored.clone()),
+    ))
+    .unwrap();
+    let stored = stored.all();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].consumer, "billing-ledger");
+    assert_eq!(stored[0].subscriber.as_deref(), Some("ledger"));
+    assert_eq!(
+        stored[0].error_kind,
+        crate::bus::TransportErrorKind::Permanent
+    );
+}
+
+/// Every failed delivery logs one line with what the runner does about it:
+/// a retry at `warn` with its backoff, anything that gives up on the
+/// delivery or ends the run at `error`.
+#[test]
+fn every_failed_delivery_logs_one_line_naming_what_happens_next() {
+    use common::logs::Logs;
+    use tracing::Level;
+
+    struct Case {
+        name: &'static str,
+        attempts: u32,
+        options: RunOptions,
+        level: Level,
+        says: &'static str,
+        error_kind: &'static str,
+        backoff_ms: Option<&'static str>,
+    }
+    let backoff = RetryBackoff::new(Duration::from_millis(10), Duration::from_millis(35));
+    let cases = [
+        Case {
+            name: "retryable",
+            attempts: 2,
+            options: RunOptions::until_idle().with_backoff(backoff),
+            level: Level::WARN,
+            says: "will be redelivered",
+            error_kind: "retryable",
+            backoff_ms: Some("20"),
+        },
+        Case {
+            name: "retryable",
+            attempts: 3,
+            options: RunOptions::until_idle().with_max_attempts(3),
+            level: Level::ERROR,
+            says: "dead-lettering",
+            error_kind: "retryable",
+            backoff_ms: None,
+        },
+        Case {
+            name: "permanent",
+            attempts: 1,
+            options: RunOptions::until_idle().with_failure_policy(FailurePolicy::LogAndAck),
+            level: Level::ERROR,
+            says: "dropping it",
+            error_kind: "permanent",
+            backoff_ms: None,
+        },
+        Case {
+            name: "permanent",
+            attempts: 1,
+            options: RunOptions::until_idle().with_failure_policy(FailurePolicy::Stop),
+            level: Level::ERROR,
+            says: "consumer stops",
+            error_kind: "permanent",
+            backoff_ms: None,
+        },
+        Case {
+            name: "terminal",
+            attempts: 1,
+            options: RunOptions::until_idle(),
+            level: Level::ERROR,
+            says: "consumer stops",
+            error_kind: "permanent",
+            backoff_ms: None,
+        },
+    ];
+    for case in cases {
+        let recorder = Recorder::new();
+        let scoped = Arc::new(Scoped(Arc::new(
+            router(&recorder).as_ref().clone().named("billing"),
+        )));
+        let logs = Logs::new();
+        let options = case.options.with_dead_letters(recorder.clone());
+        let _ = tracing::dispatcher::with_default(&logs.dispatch(), || {
+            block_on(run_source(
+                scoped,
+                source(&recorder, &[case.name], case.attempts),
+                options,
+            ))
+        });
+        let failed = logs.containing("a delivery failed");
+        assert_eq!(failed.len(), 1, "{}: {failed:?}", case.says);
+        let line = &failed[0];
+        assert!(line.message().contains(case.says), "{line:?}");
+        assert_eq!(line.level, case.level, "{line:?}");
+        assert_eq!(line.field("consumer"), Some("billing-ledger"));
+        assert_eq!(line.field("subscriber"), Some("ledger"));
+        assert_eq!(line.field("message_name"), Some(case.name));
+        assert_eq!(line.field("message_id"), Some("m1"));
+        let attempt = case.attempts.to_string();
+        assert_eq!(line.field("attempt"), Some(attempt.as_str()));
+        assert_eq!(line.field("error_kind"), Some(case.error_kind));
+        assert!(line.field("error").is_some_and(|e| !e.is_empty()));
+        assert_eq!(line.field("backoff_ms"), case.backoff_ms, "{line:?}");
+    }
 }
 
 #[test]

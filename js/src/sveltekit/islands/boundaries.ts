@@ -14,6 +14,9 @@ import { pathToFileURL } from 'node:url';
 
 import { parse } from 'svelte/compiler';
 
+import { fnv1a64 } from '../../lib/fnv1a64.js';
+import { isMissing, isWithin } from '../../lib/node-fs.js';
+
 import {
 	DISTRIBUTED_BOUNDARY_BINDING_VERSION,
 	type DistributedBoundaryVariableSource
@@ -1113,11 +1116,6 @@ function contained(root: string, value: string, label: string): string {
 	return path;
 }
 
-function isWithin(root: string, target: string): boolean {
-	const path = relative(root, target);
-	return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !isAbsolute(path));
-}
-
 function projectPath(cwd: string, path: string): string {
 	return portable(relative(cwd, path));
 }
@@ -1202,15 +1200,3 @@ function freezeStable(value: unknown): unknown {
 	return Object.freeze(value);
 }
 
-function fnv1a64(value: string): string {
-	let hash = 0xcbf29ce484222325n;
-	for (const byte of new TextEncoder().encode(value)) {
-		hash ^= BigInt(byte);
-		hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-	}
-	return hash.toString(16).padStart(16, '0');
-}
-
-function isMissing(error: unknown): boolean {
-	return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
-}

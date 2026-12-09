@@ -1,9 +1,10 @@
 //! Typed projection authoring metadata and authoritative ORM lowering.
 //!
 //! Portable declarations resolve through [`super::ProjectionPlanTemplate`].
-//! This module then maps their logical field names through the existing
-//! [`crate::RelationalReadModel`] schema and stages the same
-//! [`crate::read_model::ReadModelWritePlanBuilder`] used by hand-written server code.
+//! This module then maps each resolved mutation's logical field names through
+//! the existing [`crate::read_model::RelationalReadModel`] schema into one
+//! [`LoweredRecord`]. The executor turns each record into its table mutation
+//! once it knows the record's current state.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,19 +12,28 @@ use std::marker::PhantomData;
 use std::sync::{OnceLock, RwLock};
 
 use super::ResolvedProjectionField;
-use crate::read_model::{ReadModelWritePlanBuilder, RelationalReadModel};
-use crate::table::validate_row_values;
-use crate::{
-    ColumnType, DomainEvent, DomainEventOccurrence, DomainState, ExpectedVersion, MutationKind,
-    PatchMode, ProjectionArm, ProjectionAssignment, ProjectionEventSelector, ProjectionEventSet,
-    ProjectionExpression, ProjectionField, ProjectionInvalidation, ProjectionKeyField,
-    ProjectionOperation, ProjectionPartition, ProjectionPlanTemplate, ProjectionProgram,
-    ProjectionProgramError, ProjectionProgramId, ProjectionRelationship,
-    ProjectionRelationshipEffect, ProjectionTarget, ProjectionValue, ProjectionValueRef,
-    ProjectionValueType, ResolvedProjectionKey, ResolvedProjectionMutation, ResolvedProjectionPlan,
-    ResolvedProjectionValue, RowKey, RowPatch, RowValue, RowValues, RowWriteMode,
-    TableAdapterCapabilities, TableSchema, TableStoreError, TableWritePlan,
+use crate::domain_event::{DomainEventOccurrence, DomainState};
+use crate::projection::{
+    MutationKind, ProjectionAssignment, ProjectionEventSelector, ProjectionExpression,
+    ProjectionField, ProjectionInvalidation, ProjectionKeyField, ProjectionOperation,
+    ProjectionPartition, ProjectionProgram, ProjectionProgramError, ProjectionProgramId,
+    ProjectionRelationship, ProjectionRelationshipEffect, ProjectionTarget, ProjectionValue,
+    ProjectionValueRef, ProjectionValueType, ResolvedProjectionKey, ResolvedProjectionMutation,
+    ResolvedProjectionPlan, ResolvedProjectionValue,
 };
+use crate::read_model::{ReadModelWritePlanBuilder, RelationalReadModel};
+#[cfg(any(feature = "graphql", test))]
+use crate::table::PatchTableRowMutation;
+use crate::table::{
+    sort_writes, validate_key, validate_row_values, DeleteTableRowMutation, TableMutation,
+    TableRowMutation, WritePosition,
+};
+use crate::table::{
+    ColumnType, ExpectedVersion, RowKey, RowValue, RowValues, RowWriteMode, TableSchema,
+    TableStoreError,
+};
+#[cfg(any(feature = "graphql", test))]
+use crate::table::{PatchMode, RowPatch};
 
 /// Flat portable Rust field category emitted by the domain-state/event derives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,120 +138,6 @@ pub trait ProjectionDeletionMetadata {
     const BODY_SCHEMA: &'static str;
     /// Canonical SHA-256 body-schema fingerprint.
     const BODY_FINGERPRINT: &'static str;
-}
-
-/// Compile-time proof that the common state-upsert shorthand has exact flat
-/// coverage.
-///
-/// Renamed, missing, extra, omitted, nested, type-incompatible, or
-/// nullability-incompatible fields intentionally fail constant evaluation.
-#[doc(hidden)]
-pub const fn assert_state_upsert_compatible(
-    state: &[ProjectionBodyFieldMetadata],
-    model: &[ProjectionModelFieldMetadata],
-) {
-    let mut state_index = 0;
-    while state_index < state.len() {
-        if !state[state_index].present || !state[state_index].always_present {
-            panic!("projection state-upsert rejects omitted state fields");
-        }
-        state_index += 1;
-    }
-    if state.len() != model.len() {
-        panic!("projection state-upsert requires exact field coverage");
-    }
-
-    let mut model_index = 0;
-    while model_index < model.len() {
-        let model_field = &model[model_index];
-        let mut found = false;
-        let mut candidate_index = 0;
-        while candidate_index < state.len() {
-            let candidate = &state[candidate_index];
-            if candidate.present && const_str_eq(candidate.wire_name, model_field.field_name) {
-                if !const_str_eq(candidate.rust_name, candidate.wire_name) {
-                    panic!("projection state-upsert rejects renamed state fields");
-                }
-                if !const_str_eq(candidate.rust_type, model_field.rust_type)
-                    || !portable_type_eq(candidate.portable_type, model_field.portable_type)
-                {
-                    panic!("projection state-upsert field type mismatch");
-                }
-                if candidate.nullable != model_field.nullable {
-                    panic!("projection state-upsert field nullability mismatch");
-                }
-                if matches!(
-                    candidate.portable_type,
-                    ProjectionPortableType::Json | ProjectionPortableType::Bytes
-                ) {
-                    panic!(
-                        "projection state-upsert nested/collection fields require an explicit block"
-                    );
-                }
-                found = true;
-                break;
-            }
-            candidate_index += 1;
-        }
-        if !found {
-            panic!("projection state-upsert field is missing or renamed");
-        }
-        model_index += 1;
-    }
-}
-
-/// Compile-time proof for one explicit direct body-field mapping.
-#[doc(hidden)]
-pub const fn assert_explicit_field_compatible(
-    body: &[ProjectionBodyFieldMetadata],
-    source: &str,
-    model: &[ProjectionModelFieldMetadata],
-    target: &str,
-) {
-    let mut source_index = 0;
-    while source_index < body.len() && !const_str_eq(body[source_index].rust_name, source) {
-        source_index += 1;
-    }
-    if source_index == body.len() || !body[source_index].present {
-        panic!("projection body field does not exist");
-    }
-    let mut target_index = 0;
-    while target_index < model.len() && !const_str_eq(model[target_index].field_name, target) {
-        target_index += 1;
-    }
-    if target_index == model.len() {
-        panic!("projection read-model field does not exist");
-    }
-    let source_field = &body[source_index];
-    let target_field = &model[target_index];
-    if !const_str_eq(source_field.rust_type, target_field.rust_type)
-        || !portable_type_eq(source_field.portable_type, target_field.portable_type)
-    {
-        panic!("projection explicit field type mismatch");
-    }
-    if source_field.nullable && !target_field.nullable {
-        panic!("projection nullable body field cannot target a non-null read-model field");
-    }
-}
-
-const fn portable_type_eq(left: ProjectionPortableType, right: ProjectionPortableType) -> bool {
-    left as u8 == right as u8
-}
-
-const fn const_str_eq(left: &str, right: &str) -> bool {
-    let left = left.as_bytes();
-    let right = right.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
 }
 
 /// Generated candidate for direct placement.
@@ -379,7 +275,6 @@ pub type ProjectionInventoryFactory =
 pub struct ProjectionDescriptor<D = EventualOnly> {
     name: &'static str,
     version: u64,
-    epoch: &'static str,
     program: ProjectionProgramFactory,
     lower: ProjectionLowerer,
     inventory: ProjectionInventoryFactory,
@@ -392,7 +287,6 @@ impl<D> fmt::Debug for ProjectionDescriptor<D> {
             .debug_struct("ProjectionDescriptor")
             .field("name", &self.name)
             .field("version", &self.version)
-            .field("epoch", &self.epoch)
             .finish_non_exhaustive()
     }
 }
@@ -403,7 +297,6 @@ impl<D> ProjectionDescriptor<D> {
     pub const fn new(
         name: &'static str,
         version: u64,
-        epoch: &'static str,
         program: ProjectionProgramFactory,
         lower: ProjectionLowerer,
         inventory: ProjectionInventoryFactory,
@@ -411,7 +304,6 @@ impl<D> ProjectionDescriptor<D> {
         Self {
             name,
             version,
-            epoch,
             program,
             lower,
             inventory,
@@ -427,14 +319,6 @@ impl<D> ProjectionDescriptor<D> {
     /// Return the independently evolving declaration version.
     pub fn version(&self) -> u64 {
         self.version
-    }
-
-    /// Return the rebuild/ownership incarnation.
-    ///
-    /// Epoch is binding metadata and is intentionally excluded from
-    /// [`ProjectionProgramId`].
-    pub fn epoch(&self) -> &'static str {
-        self.epoch
     }
 
     /// Return the compiled program. It is built on the first call and shared
@@ -502,7 +386,6 @@ impl<D> ProjectionDescriptor<D> {
         Ok(ProjectionServerExecutorDescriptor {
             name: self.name,
             version: self.version,
-            epoch: self.epoch,
             program_id: program.id(),
             outputs: self.output_inventory()?,
             selectors: program
@@ -524,8 +407,6 @@ pub struct ProjectionServerExecutorDescriptor {
     pub name: &'static str,
     /// Declaration version.
     pub version: u64,
-    /// Rebuild/ownership epoch.
-    pub epoch: &'static str,
     /// Canonical portable program identity.
     pub program_id: ProjectionProgramId,
     /// Canonical output inventory.
@@ -542,6 +423,10 @@ impl ProjectionServerExecutorDescriptor {
         self.selectors
             .iter()
             .any(|selector| selector.matches(occurrence))
+    }
+
+    pub(crate) fn source_snapshots(&self) -> bool {
+        self.program.source_snapshots()
     }
 
     #[cfg(feature = "graphql")]
@@ -618,26 +503,145 @@ pub fn register_placement_selected_direct_descriptor(
     Ok(())
 }
 
-/// Physical ORM plan plus the canonical logical plan that produced it.
+/// The resolved logical plan plus one [`LoweredRecord`] per resolved mutation.
+///
+/// Records are held in canonical apply order (rows, then patches, then
+/// deletes; parents before children). Each record carries what lowering
+/// knows; the record's lifecycle (insert or upsert, patch or insert-missing)
+/// depends on its current state and is chosen once, by the executor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoweredProjectionPlan {
-    /// Existing authoritative adapter write plan.
-    pub write_plan: TableWritePlan,
-    /// Resolved logical plan retaining occurrence and relationship provenance.
-    pub resolved: ResolvedProjectionPlan,
+    pub(crate) resolved: ResolvedProjectionPlan,
+    /// `(resolved mutation index, record)` in apply order; every index occurs
+    /// exactly once.
+    pub(crate) records: Vec<(usize, LoweredRecord)>,
 }
 
 impl LoweredProjectionPlan {
-    /// Validate adapter support before executing any mutation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an adapter-capability or row-shape error.
-    pub fn validate_for(
-        &self,
-        capabilities: &TableAdapterCapabilities,
-    ) -> Result<(), TableStoreError> {
-        self.write_plan.validate_for(capabilities)
+    /// The resolved logical plan, retaining occurrence and relationship
+    /// provenance.
+    pub fn resolved(&self) -> &ResolvedProjectionPlan {
+        &self.resolved
+    }
+
+    /// Each resolved mutation with its lowered record, in apply order.
+    pub fn records(&self) -> impl Iterator<Item = (&ResolvedProjectionMutation, &LoweredRecord)> {
+        self.records
+            .iter()
+            .map(|(index, record)| (&self.resolved.mutations()[*index], record))
+    }
+}
+
+/// One resolved mutation mapped onto its read-model table.
+///
+/// `values` are complete for row kinds, the sparse patch for patch kinds and
+/// empty for deletes. Turning a record into a [`TableMutation`] needs the
+/// record's current state, so only the executor (and rebuild and the direct
+/// path, which fix that state by construction) does it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoweredRecord {
+    pub(crate) schema: &'static TableSchema,
+    pub(crate) key: RowKey,
+    pub(crate) values: RowValues,
+}
+
+impl LoweredRecord {
+    /// Target table schema.
+    pub fn schema(&self) -> &'static TableSchema {
+        self.schema
+    }
+
+    /// Primary key columns.
+    pub fn key(&self) -> &RowKey {
+        &self.key
+    }
+
+    /// Column values: the full row, the patch, or nothing for a delete.
+    pub fn values(&self) -> &RowValues {
+        &self.values
+    }
+
+    /// A full row that must not exist yet.
+    #[cfg(any(feature = "graphql", test))]
+    pub(crate) fn insert(self) -> TableMutation {
+        self.full_row(RowWriteMode::Insert, ExpectedVersion::NotExists)
+    }
+
+    /// A full row that replaces whatever is there.
+    pub(crate) fn upsert(self) -> TableMutation {
+        self.full_row(RowWriteMode::Upsert, ExpectedVersion::Any)
+    }
+
+    /// The patch applied to an existing row.
+    #[cfg(any(feature = "graphql", test))]
+    pub(crate) fn patch(self) -> TableMutation {
+        let patch = self
+            .values
+            .into_iter()
+            .fold(RowPatch::new(), |patch, (column, value)| {
+                patch.set(column, value)
+            });
+        TableMutation::PatchRow(PatchTableRowMutation {
+            schema: self.schema,
+            key: self.key,
+            patch,
+            expected_version: ExpectedVersion::Any,
+            mode: PatchMode::UpdateExisting,
+        })
+    }
+
+    /// The patch inserted as a new row, completed by its primary key.
+    #[cfg(any(feature = "graphql", test))]
+    pub(crate) fn insert_patched(self) -> Result<TableMutation, TableStoreError> {
+        let mut values = RowValues::new();
+        for (column, value) in self.key.iter() {
+            values.insert(column, value.clone());
+        }
+        for (column, value) in self.values {
+            if self.key.get(&column).is_some_and(|key| *key != value) {
+                return Err(TableStoreError::Metadata(format!(
+                    "model `{}` patch changes primary-key column `{column}`",
+                    self.schema.model_name
+                )));
+            }
+            values.insert(column, value);
+        }
+        Ok(Self { values, ..self }.insert())
+    }
+
+    /// A delete of whatever row has this key.
+    pub(crate) fn delete(self) -> TableMutation {
+        TableMutation::DeleteRow(DeleteTableRowMutation {
+            schema: self.schema,
+            key: self.key,
+            expected_version: ExpectedVersion::Any,
+        })
+    }
+
+    fn full_row(self, mode: RowWriteMode, expected_version: ExpectedVersion) -> TableMutation {
+        TableMutation::UpsertRow(TableRowMutation {
+            schema: self.schema,
+            key: self.key,
+            values: self.values,
+            expected_version,
+            mode,
+        })
+    }
+
+    fn write_position(&self, kind: MutationKind, sequence: u64) -> WritePosition {
+        match kind {
+            MutationKind::Patch | MutationKind::UpsertPatch => {
+                WritePosition::patch(self.schema, &self.key, sequence)
+            }
+            MutationKind::Delete => WritePosition::delete(self.schema, &self.key, sequence),
+            MutationKind::Insert
+            | MutationKind::Upsert
+            | MutationKind::Recreate
+            | MutationKind::InsertRelated
+            | MutationKind::UpsertRelated => {
+                WritePosition::full_row(self.schema, &self.key, sequence)
+            }
+        }
     }
 }
 
@@ -757,48 +761,9 @@ pub fn state_selector<S>(
 where
     S: DomainState,
 {
-    ProjectionEventSelector::try_from_descriptor(&crate::DomainEventDescriptor::state::<S>(
-        name, version,
-    ))
-}
-
-/// Build an exact typed domain-event selector.
-///
-/// # Errors
-///
-/// Returns descriptor validation failures.
-#[doc(hidden)]
-pub fn event_selector<E>() -> Result<ProjectionEventSelector, ProjectionProgramError>
-where
-    E: DomainEvent,
-{
-    ProjectionEventSelector::try_from_descriptor(&E::DESCRIPTOR)
-}
-
-/// Build an exact sourced deletion selector without a duplicate event DTO.
-///
-/// # Errors
-///
-/// Returns descriptor validation failures.
-#[doc(hidden)]
-pub fn deletion_selector<I>(
-    name: &'static str,
-    version: u64,
-) -> Result<ProjectionEventSelector, ProjectionProgramError>
-where
-    I: ProjectionDeletionMetadata,
-{
-    ProjectionEventSelector::try_from_descriptor(&crate::DomainEventDescriptor {
-        name: std::borrow::Cow::Borrowed(name),
-        version,
-        body: crate::DomainEventBodyDescriptor::distributed_json(
-            crate::DomainEventBodyKind::Deletion,
-            I::BODY_TYPE_NAME,
-            1,
-            I::BODY_SCHEMA,
-            I::BODY_FINGERPRINT,
-        ),
-    })
+    ProjectionEventSelector::try_from_descriptor(
+        &crate::domain_event::DomainEventDescriptor::state::<S>(name, version),
+    )
 }
 
 /// Construct a model target from the existing ORM schema.
@@ -813,50 +778,6 @@ where
 {
     let schema = projection_schema::<M>()?;
     ProjectionTarget::try_new(schema.model_name.clone(), schema.table_name.clone())
-}
-
-/// Construct the exact common full-state upsert operation.
-///
-/// # Errors
-///
-/// Returns invalid body/model metadata or task-7 operation validation failures.
-#[doc(hidden)]
-pub fn state_upsert_operation<S, M>(
-    operation_id: &'static str,
-    staging_ordinal: u32,
-) -> Result<ProjectionOperation, ProjectionProgramError>
-where
-    S: DomainState + ProjectionBodyMetadata,
-    M: ProjectionReadModelMetadata,
-{
-    let schema = projection_schema::<M>()?;
-    let mut key = Vec::with_capacity(schema.primary_key.columns.len());
-    for (ordinal, column) in schema.primary_key.columns.iter().enumerate() {
-        let model_field = model_field_for_column::<M>(column)?;
-        key.push(ProjectionKeyField::try_new(
-            ordinal as u32,
-            model_field.field_name,
-            body_path_for_model_field::<S>(model_field)?,
-        )?);
-    }
-    let mut fields = Vec::with_capacity(M::PROJECTION_FIELDS.len());
-    for (ordinal, model_field) in M::PROJECTION_FIELDS.iter().enumerate() {
-        fields.push(ProjectionField::try_new(
-            ordinal as u32,
-            model_field.field_name,
-            ProjectionAssignment::Set(body_path_for_model_field::<S>(model_field)?),
-        )?);
-    }
-    ProjectionOperation::try_new(
-        operation_id,
-        staging_ordinal,
-        MutationKind::Upsert,
-        projection_target::<M>()?,
-        key,
-        fields,
-        Vec::new(),
-        Vec::new(),
-    )
 }
 
 /// Construct one explicit model operation from closed expressions.
@@ -943,9 +864,9 @@ where
     }
     let effect_kind = match kind {
         MutationKind::InsertRelated | MutationKind::UpsertRelated => {
-            Some(crate::ProjectionRelationshipEffectKind::Link)
+            Some(crate::projection::ProjectionRelationshipEffectKind::Link)
         }
-        MutationKind::Delete => Some(crate::ProjectionRelationshipEffectKind::Unlink),
+        MutationKind::Delete => Some(crate::projection::ProjectionRelationshipEffectKind::Unlink),
         _ => None,
     }
     .ok_or_else(|| ProjectionProgramError::InvalidOperation {
@@ -973,19 +894,23 @@ where
         child_schema.model_name.clone(),
     )?;
     let effect = match effect_kind {
-        crate::ProjectionRelationshipEffectKind::Link => ProjectionRelationshipEffect::link(
-            0,
-            relationship,
-            parent.key().to_vec(),
-            built.key().to_vec(),
-        )?,
-        crate::ProjectionRelationshipEffectKind::Unlink => ProjectionRelationshipEffect::unlink(
-            0,
-            relationship,
-            parent.key().to_vec(),
-            built.key().to_vec(),
-        )?,
-        crate::ProjectionRelationshipEffectKind::Invalidate => unreachable!(),
+        crate::projection::ProjectionRelationshipEffectKind::Link => {
+            ProjectionRelationshipEffect::link(
+                0,
+                relationship,
+                parent.key().to_vec(),
+                built.key().to_vec(),
+            )?
+        }
+        crate::projection::ProjectionRelationshipEffectKind::Unlink => {
+            ProjectionRelationshipEffect::unlink(
+                0,
+                relationship,
+                parent.key().to_vec(),
+                built.key().to_vec(),
+            )?
+        }
+        crate::projection::ProjectionRelationshipEffectKind::Invalidate => unreachable!(),
     };
     ProjectionOperation::try_new(
         built.operation_id().to_owned(),
@@ -1004,52 +929,29 @@ where
 ///
 /// # Errors
 ///
-/// Returns target, key, row, patch, nullability, completeness or adapter
-/// validation failures.
+/// Returns target, key, row, patch, nullability or completeness failures.
 #[doc(hidden)]
 pub fn lower_model_mutation<M>(
-    builder: &mut ReadModelWritePlanBuilder,
     mutation: &ResolvedProjectionMutation,
-) -> Result<(), ProjectionLoweringError>
+) -> Result<LoweredRecord, ProjectionLoweringError>
 where
     M: ProjectionReadModelMetadata,
 {
     validate_target::<M>(mutation)?;
+    let schema = ReadModelWritePlanBuilder::projection_validated_schema::<M>()?;
     let key = resolved_key::<M>(mutation.key())?;
-    match mutation.kind() {
-        MutationKind::Insert => {
-            let values = resolved_full_row::<M>(mutation.fields())?;
-            builder.stage_projection_full_row::<M>(
-                key,
-                values,
-                RowWriteMode::Insert,
-                ExpectedVersion::NotExists,
-            )?;
+    validate_key(schema, &key)?;
+    let values = match mutation.kind() {
+        MutationKind::Insert | MutationKind::Upsert | MutationKind::Recreate => {
+            resolved_full_row::<M>(mutation.fields())?
         }
-        MutationKind::Upsert | MutationKind::Recreate => {
-            let values = resolved_full_row::<M>(mutation.fields())?;
-            builder.stage_projection_full_row::<M>(
-                key,
-                values,
-                RowWriteMode::Upsert,
-                ExpectedVersion::Any,
-            )?;
-        }
-        MutationKind::Patch => {
-            builder.stage_projection_patch::<M>(
-                key,
-                resolved_patch::<M>(mutation.fields())?,
-                PatchMode::UpdateExisting,
-            )?;
-        }
+        MutationKind::Patch => resolved_patch::<M>(mutation.fields())?,
         MutationKind::UpsertPatch => {
             let patch = resolved_patch::<M>(mutation.fields())?;
             validate_insert_missing_patch::<M>(&key, &patch)?;
-            builder.stage_projection_patch::<M>(key, patch, PatchMode::InsertMissing)?;
+            patch
         }
-        MutationKind::Delete => {
-            builder.stage_projection_delete::<M>(key)?;
-        }
+        MutationKind::Delete => RowValues::new(),
         MutationKind::InsertRelated | MutationKind::UpsertRelated => {
             return Err(ProjectionLoweringError::Table(TableStoreError::Metadata(
                 format!(
@@ -1058,8 +960,12 @@ where
                 ),
             )));
         }
-    }
-    Ok(())
+    };
+    Ok(LoweredRecord {
+        schema,
+        key,
+        values,
+    })
 }
 
 /// Lower one generated related child mutation through the existing
@@ -1071,15 +977,15 @@ where
 /// validation failures.
 #[doc(hidden)]
 pub fn lower_related_mutation<R>(
-    builder: &mut ReadModelWritePlanBuilder,
     plan: &ResolvedProjectionPlan,
     mutation: &ResolvedProjectionMutation,
     parent_operation_id: &'static str,
-) -> Result<(), ProjectionLoweringError>
+) -> Result<LoweredRecord, ProjectionLoweringError>
 where
     R: ProjectionRelationshipMetadata,
 {
     validate_target::<R::Target>(mutation)?;
+    let schema = ReadModelWritePlanBuilder::projection_validated_schema::<R::Target>()?;
     let parent = plan
         .mutations()
         .iter()
@@ -1099,50 +1005,71 @@ where
     let parent_row = resolved_full_row::<R::Source>(parent.fields())?;
     match mutation.kind() {
         MutationKind::InsertRelated | MutationKind::UpsertRelated => {
-            let child_row = resolved_full_row::<R::Target>(mutation.fields())?;
-            let (mode, expected) = match mutation.kind() {
-                MutationKind::InsertRelated => (RowWriteMode::Insert, ExpectedVersion::NotExists),
-                MutationKind::UpsertRelated => (RowWriteMode::Upsert, ExpectedVersion::Any),
-                _ => unreachable!(),
-            };
-            builder.stage_projection_related_row::<R::Source, R::Target>(
+            let mut values = resolved_full_row::<R::Target>(mutation.fields())?;
+            let key = ReadModelWritePlanBuilder::projection_related_row::<R::Source, R::Target>(
                 R::FIELD,
                 &parent_row,
-                child_row,
-                mode,
-                expected,
+                &mut values,
             )?;
+            validate_key(schema, &key)?;
+            Ok(LoweredRecord {
+                schema,
+                key,
+                values,
+            })
         }
         MutationKind::Delete => {
             let key = resolved_key::<R::Target>(mutation.key())?;
-            builder.stage_projection_delete::<R::Target>(key)?;
+            validate_key(schema, &key)?;
+            Ok(LoweredRecord {
+                schema,
+                key,
+                values: RowValues::new(),
+            })
         }
-        kind => {
-            return Err(ProjectionLoweringError::Table(TableStoreError::Metadata(
-                format!("unsupported related projection mutation `{kind:?}`"),
-            )));
-        }
+        kind => Err(ProjectionLoweringError::Table(TableStoreError::Metadata(
+            format!("unsupported related projection mutation `{kind:?}`"),
+        ))),
     }
-    Ok(())
 }
 
-/// Finish generated staging and retain the logical provenance.
+/// Pair each resolved mutation with its lowered record and put the records
+/// in canonical apply order.
+///
+/// `records` must hold exactly one record per resolved mutation, in the
+/// resolved plan's order.
 ///
 /// # Errors
 ///
-/// Returns canonical ORM validation failures.
+/// Returns a metadata failure when the counts differ.
 #[doc(hidden)]
 pub fn finish_lowering(
-    builder: ReadModelWritePlanBuilder,
     resolved: &ResolvedProjectionPlan,
+    records: Vec<LoweredRecord>,
 ) -> Result<LoweredProjectionPlan, ProjectionLoweringError> {
+    let mutations = resolved.mutations();
+    if records.len() != mutations.len() {
+        return Err(ProjectionLoweringError::Table(TableStoreError::Metadata(
+            format!(
+                "projection lowering produced {} records for {} resolved mutations",
+                records.len(),
+                mutations.len()
+            ),
+        )));
+    }
+    let records = sort_writes(
+        records.into_iter().enumerate().collect(),
+        |(index, record): &(usize, LoweredRecord)| {
+            record.write_position(mutations[*index].kind(), *index as u64)
+        },
+    );
     Ok(LoweredProjectionPlan {
-        write_plan: builder.into_write_plan()?,
         resolved: resolved.clone(),
+        records,
     })
 }
 
-fn projection_schema<M>() -> Result<&'static crate::TableSchema, ProjectionProgramError>
+fn projection_schema<M>() -> Result<&'static crate::table::TableSchema, ProjectionProgramError>
 where
     M: ProjectionReadModelMetadata,
 {
@@ -1182,25 +1109,6 @@ where
             operation: "read-model metadata".to_owned(),
             reason: format!("column `{column}` has no portable field metadata"),
         })
-}
-
-fn body_path_for_model_field<B>(
-    model: &ProjectionModelFieldMetadata,
-) -> Result<ProjectionExpression, ProjectionProgramError>
-where
-    B: ProjectionBodyMetadata,
-{
-    let body = B::PROJECTION_FIELDS
-        .iter()
-        .find(|field| field.present && field.wire_name == model.field_name)
-        .ok_or_else(|| ProjectionProgramError::RequiredValueAbsent {
-            path: model.field_name.to_owned(),
-        })?;
-    ProjectionExpression::body_path(value_type_for_model(model), [body.wire_name])
-}
-
-fn value_type_for_model(model: &ProjectionModelFieldMetadata) -> ProjectionValueType {
-    projection_value_type(model.portable_type)
 }
 
 fn build_model_operation<M>(
@@ -1321,7 +1229,7 @@ fn unique_authoring_fields(
 
 fn operation_expression_for_column(
     operation: &ProjectionOperation,
-    schema: &crate::TableSchema,
+    schema: &crate::table::TableSchema,
     column: &str,
 ) -> Result<ProjectionExpression, ProjectionProgramError> {
     let logical_name = schema
@@ -1432,15 +1340,20 @@ where
 
 fn resolved_patch<M>(
     fields: &[ResolvedProjectionField],
-) -> Result<RowPatch, ProjectionLoweringError>
+) -> Result<RowValues, ProjectionLoweringError>
 where
     M: ProjectionReadModelMetadata,
 {
-    let values = resolved_values::<M>(fields, true)?;
-    let mut patch = RowPatch::new();
-    for (column, value) in values {
-        patch = patch.set(column, value);
+    let schema = ReadModelWritePlanBuilder::projection_validated_schema::<M>()?;
+    let patch = resolved_values::<M>(fields, true)?;
+    if patch.is_empty() {
+        return Err(TableStoreError::Metadata(format!(
+            "model `{}` patch must set at least one column",
+            schema.model_name
+        ))
+        .into());
     }
+    validate_row_values(schema, &patch, false)?;
     Ok(patch)
 }
 
@@ -1504,7 +1417,7 @@ where
 
 fn validate_insert_missing_patch<M>(
     key: &RowKey,
-    patch: &RowPatch,
+    patch: &RowValues,
 ) -> Result<(), ProjectionLoweringError>
 where
     M: ProjectionReadModelMetadata,
@@ -1632,53 +1545,144 @@ fn projection_value_to_json(
     })
 }
 
-/// Construct a complete projection program from generated arms.
-///
-/// # Errors
-///
-/// Returns task-7 validation failures.
-#[doc(hidden)]
-pub fn projection_program(
-    name: &'static str,
-    version: u64,
-    partition: ProjectionPartition,
-    arms: Vec<ProjectionArm>,
-) -> Result<ProjectionProgram, ProjectionProgramError> {
-    ProjectionProgram::try_new(name, version, partition, arms)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Resolve through an exact generated event-set marker.
-///
-/// # Errors
-///
-/// Returns event-set, selector, expression, or logical-plan failures.
-#[doc(hidden)]
-pub fn resolve_typed<E>(
-    program: ProjectionProgram,
-    occurrence: &DomainEventOccurrence,
-) -> Result<ResolvedProjectionPlan, ProjectionProgramError>
-where
-    E: ProjectionEventSet,
-{
-    ProjectionPlanTemplate::<E>::try_new(program)?.resolve(occurrence)
-}
+    fn json(value: serde_json::Value) -> ProjectionValue {
+        ProjectionValue::try_from_json(value).unwrap()
+    }
 
-/// Build a canonical relationship output entry.
-///
-/// # Errors
-///
-/// Returns invalid ORM relationship metadata.
-#[doc(hidden)]
-pub fn output_relationship<R>() -> Result<ProjectionRelationship, ProjectionLoweringError>
-where
-    R: ProjectionRelationshipMetadata,
-{
-    let source = ReadModelWritePlanBuilder::projection_validated_schema::<R::Source>()?;
-    let target = ReadModelWritePlanBuilder::projection_validated_schema::<R::Target>()?;
-    ReadModelWritePlanBuilder::projection_relationship_for(source, R::FIELD, target)?;
-    Ok(ProjectionRelationship::try_new(
-        source.model_name.clone(),
-        R::FIELD,
-        target.model_name.clone(),
-    )?)
+    #[test]
+    fn portable_values_lower_to_the_row_value_of_their_column() {
+        let object = json(serde_json::json!({"b": [1, -2], "a": {"on": true}, "f": 1.5}));
+        let cases = [
+            (
+                "null in any column",
+                ProjectionValue::null(),
+                ColumnType::Integer,
+                RowValue::Null,
+            ),
+            (
+                "boolean",
+                ProjectionValue::boolean(true),
+                ColumnType::Boolean,
+                RowValue::Bool(true),
+            ),
+            (
+                "signed",
+                ProjectionValue::signed(-7),
+                ColumnType::Integer,
+                RowValue::I64(-7),
+            ),
+            (
+                "unsigned within i64",
+                ProjectionValue::unsigned(7),
+                ColumnType::UnsignedInteger,
+                RowValue::I64(7),
+            ),
+            (
+                "unsigned above i64",
+                ProjectionValue::unsigned(u64::MAX),
+                ColumnType::UnsignedInteger,
+                RowValue::U64(u64::MAX),
+            ),
+            (
+                "float",
+                ProjectionValue::try_float(1.5).unwrap(),
+                ColumnType::Float,
+                RowValue::F64(1.5),
+            ),
+            (
+                "text",
+                ProjectionValue::string("hi"),
+                ColumnType::Text,
+                RowValue::String("hi".into()),
+            ),
+            (
+                "timestamp text",
+                ProjectionValue::string("2026-01-01T00:00:00Z"),
+                ColumnType::Timestamp,
+                RowValue::String("2026-01-01T00:00:00Z".into()),
+            ),
+            (
+                "enum variant as text",
+                ProjectionValue::enum_variant("Status", "Open"),
+                ColumnType::Text,
+                RowValue::String("Open".into()),
+            ),
+            (
+                "byte list",
+                json(serde_json::json!([0, 255])),
+                ColumnType::Bytes,
+                RowValue::Bytes(vec![0, 255]),
+            ),
+            (
+                "json object",
+                object,
+                ColumnType::Json,
+                RowValue::Json(serde_json::json!({"a": {"on": true}, "b": [1, -2], "f": 1.5})),
+            ),
+            (
+                "enum variant as json",
+                ProjectionValue::enum_variant("Status", "Open"),
+                ColumnType::Json,
+                RowValue::Json(serde_json::json!("Open")),
+            ),
+        ];
+        for (name, value, column, expected) in cases {
+            assert_eq!(
+                projection_value_to_row(&value, &column).unwrap(),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_of_another_kind_is_rejected_by_its_column() {
+        let cases = [
+            (
+                "string into boolean",
+                ProjectionValue::string("true"),
+                ColumnType::Boolean,
+            ),
+            (
+                "unsigned into signed",
+                ProjectionValue::unsigned(7),
+                ColumnType::Integer,
+            ),
+            (
+                "signed into unsigned",
+                ProjectionValue::signed(-7),
+                ColumnType::UnsignedInteger,
+            ),
+            (
+                "byte above 255",
+                json(serde_json::json!([256])),
+                ColumnType::Bytes,
+            ),
+            (
+                "non-numeric byte",
+                json(serde_json::json!(["a"])),
+                ColumnType::Bytes,
+            ),
+            (
+                "unsupported column",
+                ProjectionValue::string("x"),
+                ColumnType::Unsupported("fn()".into()),
+            ),
+        ];
+        for (name, value, column) in cases {
+            let error = projection_value_to_row(&value, &column).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ProjectionLoweringError::Table(TableStoreError::Metadata(reason))
+                        if reason.starts_with("portable projection value is incompatible with column type")
+                ),
+                "{name}: {error:?}"
+            );
+        }
+    }
 }

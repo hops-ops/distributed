@@ -10,24 +10,32 @@ use std::{
 };
 
 const MAX_TABLES: usize = 128;
-// The cached envelope includes projection evidence as well as model data.
-// Version all persisted evidence dependencies, including no-op/empty commits.
-const PROOF_TABLES: &[&str] = &[
-    "projection_partitions",
-    "projection_generations",
-    "projection_source_capabilities",
-    "projection_input_identities",
-    "projection_input_cursors",
-    "projection_input_receipts",
-    "projection_table_ownership_fences",
-    "projection_causal_tables",
-    "projection_registered_models",
-    "projection_model_ownership",
-    "projection_records",
-    "projection_observations",
-    "projection_failures",
-    "projection_changes",
-];
+// The cached envelope includes projection evidence as well as model data, so
+// every persisted evidence dependency is versioned, no-op commits included.
+use crate::projection_protocol::PROOF_TABLES;
+
+/// Why dependency versions could not be read.
+#[derive(Debug)]
+pub(crate) enum VersionError {
+    /// The store does not version every table the query reads, or a trigger
+    /// is missing or disabled: the query is not cacheable.
+    Uncovered(&'static str),
+    /// The database could not answer: try again later.
+    Storage(String),
+}
+
+impl std::fmt::Display for VersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Uncovered(reason) => f.write_str(reason),
+            Self::Storage(detail) => write!(f, "dependency version read failed: {detail}"),
+        }
+    }
+}
+
+fn storage(error: impl std::fmt::Display) -> VersionError {
+    VersionError::Storage(error.to_string())
+}
 
 /// Installed transactional dependency coverage for one origin database. Create
 /// after application migrations, before enabling gateway caching. Every covered
@@ -141,7 +149,14 @@ impl GatewayVersionStore {
         match pool {
             #[cfg(feature = "sqlite")]
             GraphqlPool::Sqlite(pool) => {
-                let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+                // Take the write lock first. A deferred transaction that
+                // reads and then writes is refused outright when another
+                // connection commits in between; waiting for the lock is
+                // what `busy_timeout` is for.
+                let mut tx = pool
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let existing: Vec<String> =
                     sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table'")
                         .fetch_all(&mut *tx)
@@ -191,11 +206,12 @@ impl GatewayVersionStore {
         Ok(store)
     }
     fn install_sql(&self, epoch: &str, postgres: bool) -> Vec<String> {
-        let mut sql =
-            vec![
-                include_str!("../../../migrations/postgres/0006_gateway_dependency_versions.sql")
-                    .to_owned(),
-            ];
+        let migration = if postgres {
+            include_str!("../../../migrations/postgres/0006_gateway_dependency_versions.sql")
+        } else {
+            include_str!("../../../migrations/sqlite/0006_gateway_dependency_versions.sql")
+        };
+        let mut sql = vec![migration.to_owned()];
         for table in self.tables.union(&self.proof_tables) {
             let ns = literal(&self.namespace);
             let table_literal = literal(table);
@@ -245,29 +261,37 @@ impl GatewayVersionStore {
         &self,
         pool: &GraphqlPool,
         tables: &[String],
-    ) -> Result<VersionVector, String> {
+    ) -> Result<VersionVector, VersionError> {
+        #[cfg(any(feature = "sqlite", feature = "postgres"))]
+        use crate::sqlx_repo::repo::SqlxRepoBackend;
         match pool {
             #[cfg(feature = "sqlite")]
             GraphqlPool::Sqlite(pool) => {
-                let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+                let mut tx = pool
+                    .begin_with(sqlx::Sqlite::BEGIN_READ_SNAPSHOT)
+                    .await
+                    .map_err(storage)?;
                 let result = self.sqlite(&mut tx, tables).await?;
-                tx.commit().await.map_err(|e| e.to_string())?;
+                tx.commit().await.map_err(storage)?;
                 Ok(result)
             }
             #[cfg(feature = "postgres")]
             GraphqlPool::Postgres(pool) => {
-                let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .execute(&mut *tx)
+                let mut tx = pool
+                    .begin_with(sqlx::Postgres::BEGIN_READ_SNAPSHOT)
                     .await
-                    .map_err(|e| e.to_string())?;
-                super::super::execute::ensure_primary_backend(&mut tx, true).await?;
+                    .map_err(storage)?;
+                super::super::execute::ensure_primary_backend(&mut tx, true)
+                    .await
+                    .map_err(VersionError::Storage)?;
                 let result = self.postgres(&mut tx, tables).await?;
-                tx.commit().await.map_err(|e| e.to_string())?;
+                tx.commit().await.map_err(storage)?;
                 Ok(result)
             }
             #[allow(unreachable_patterns)]
-            _ => Err("dependency versions require a SQL adapter".into()),
+            _ => Err(VersionError::Uncovered(
+                "dependency versions require a SQL adapter",
+            )),
         }
     }
     /// Activate a new explicit epoch after a rebuild or writer-coverage change.
@@ -306,18 +330,18 @@ impl GatewayVersionStore {
 macro_rules! version_reader {
     ($method:ident, $connection:ty, $coverage:expr) => {
         impl GatewayVersionStore {
-            pub(crate) async fn $method(&self, connection: &mut $connection, tables: &[String]) -> Result<VersionVector, String> {
-                if !self.covers(tables) { return Err("query dependency coverage is incomplete".into()); }
+            pub(crate) async fn $method(&self, connection: &mut $connection, tables: &[String]) -> Result<VersionVector, VersionError> {
+                if !self.covers(tables) { return Err(VersionError::Uncovered("query dependency coverage is incomplete")); }
                 let selected: BTreeSet<_> = tables.iter().chain(self.proof_tables.iter()).collect();
                 let queries = selected.iter().map(|table| {
                     let coverage_sql: String = ($coverage)(self, table);
                     format!("SELECT table_name, epoch, version, ({coverage_sql}) AS covered FROM distributed_gateway_versions WHERE namespace={} AND table_name={}",literal(&self.namespace),literal(table))
                 }).collect::<Vec<_>>().join(" UNION ALL ");
-                let rows: Vec<(String,String,i64,i64)> = sqlx::query_as(sqlx::AssertSqlSafe(queries)).fetch_all(&mut *connection).await.map_err(|e| e.to_string())?;
-                if rows.len() != selected.len() { return Err("dependency version coverage is unavailable".into()); }
+                let rows: Vec<(String,String,i64,i64)> = sqlx::query_as(sqlx::AssertSqlSafe(queries)).fetch_all(&mut *connection).await.map_err(storage)?;
+                if rows.len() != selected.len() { return Err(VersionError::Uncovered("dependency version coverage is unavailable")); }
                 let mut result = BTreeMap::new();
                 for (table, epoch, version, covered) in rows {
-                    if covered != 1 || version < 0 { return Err("dependency invalidation coverage is unavailable".into()); }
+                    if covered != 1 || version < 0 { return Err(VersionError::Uncovered("dependency invalidation coverage is unavailable")); }
                     result.insert(table, DependencyVersion { epoch, version: version.to_string() });
                 }
                 Ok(result)
@@ -479,6 +503,74 @@ mod tests {
             serde_json::to_value(restored.current(&adapter, &tables).await.unwrap()).unwrap(),
             before
         );
+    }
+    /// Composition runs `install` while the service's background workers
+    /// already write to the same database. A deferred transaction that read
+    /// and then wrote was refused outright ("database is locked") whenever
+    /// a writer committed in between.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sqlite_install_waits_for_a_concurrent_writer() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let directory =
+            std::env::temp_dir().join(format!("gateway-install-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&directory).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(directory.clone());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(directory.join("app.sqlite"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE install_race (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = tokio::spawn({
+            let (pool, stop) = (pool.clone(), stop.clone());
+            async move {
+                while !stop.load(Ordering::Relaxed) {
+                    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                    sqlx::query("INSERT INTO install_race (title) VALUES ('row')")
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    // Hold the lock so every install has to wait for it, then
+                    // free it before taking it again. SQLite's busy handler
+                    // polls instead of queueing: a writer that retakes the
+                    // lock straight after commit (as a slow Linux fsync makes
+                    // it look) starves the installer past busy_timeout, which
+                    // is lock unfairness, not the refusal this test guards.
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                    tx.commit().await.unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            }
+        });
+        let adapter = GraphqlPool::Sqlite(pool.clone());
+        for round in 0..50 {
+            GatewayVersionStore::install(
+                &adapter,
+                &format!("install-race-{round}"),
+                vec!["install_race".to_owned()],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("round {round}: {error}"));
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer.await.unwrap();
     }
     #[cfg(feature = "postgres")]
     #[tokio::test]

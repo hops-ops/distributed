@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use super::error::ApplicationResult;
 use super::manifest::{ApplicationExtension, ApplicationManifest, ManifestProvenance};
-use super::module::{Module, SurfaceSpec};
+use super::module::Module;
+use super::surface::SurfaceSpec;
 use crate::graphql::surface::Surface;
 use crate::graphql::{
     ClientManifestError, DistributedClientManifest, DistributedClientSurfaceExport,
@@ -109,7 +110,6 @@ pub struct ApplicationBuilder {
     name: String,
     modules: Vec<Module>,
     surfaces: Vec<SurfaceSpec>,
-    required_capabilities: Vec<String>,
     extensions: Vec<ApplicationExtension>,
     provenance: Option<ManifestProvenance>,
 }
@@ -120,7 +120,6 @@ impl ApplicationBuilder {
             name: name.into(),
             modules: Vec::new(),
             surfaces: Vec::new(),
-            required_capabilities: Vec::new(),
             extensions: Vec::new(),
             provenance: None,
         }
@@ -146,20 +145,6 @@ impl ApplicationBuilder {
         self
     }
 
-    pub fn required_capability(mut self, capability: impl Into<String>) -> Self {
-        self.required_capabilities.push(capability.into());
-        self
-    }
-
-    pub fn required_capabilities(
-        mut self,
-        capabilities: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.required_capabilities
-            .extend(capabilities.into_iter().map(Into::into));
-        self
-    }
-
     pub fn extension(mut self, extension: ApplicationExtension) -> Self {
         self.extensions.push(extension);
         self
@@ -180,12 +165,6 @@ impl ApplicationBuilder {
 
     pub fn build(self) -> ApplicationResult<Application> {
         let mut application = Application::try_new(self.name, self.modules, self.surfaces)?;
-        application
-            .manifest
-            .required_capabilities
-            .extend(self.required_capabilities);
-        application.manifest.required_capabilities.sort();
-        application.manifest.required_capabilities.dedup();
         application.manifest.extensions.extend(self.extensions);
         if let Some(provenance) = self.provenance {
             application.manifest = application.manifest.with_provenance(provenance);
@@ -336,5 +315,130 @@ impl ContractCompiler {
         self.surface_spec
             .clone()
             .ok_or_else(|| "ContractCompiler requires one bound Surface contract".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphql::surface::{build_surface, SurfaceOptions};
+    use crate::table::{ColumnType, PrimaryKey, TableColumn, TableKind, TableSchema};
+
+    fn table(model: &str, table: &str) -> TableSchema {
+        TableSchema {
+            model_name: model.into(),
+            table_name: table.into(),
+            columns: vec![TableColumn {
+                primary_key: true,
+                ..TableColumn::new("id", "id", ColumnType::Text)
+            }],
+            primary_key: PrimaryKey::new(["id"]),
+            version_column: None,
+            indexes: Vec::new(),
+            relationships: Vec::new(),
+            kind: TableKind::ReadModel,
+        }
+    }
+
+    fn surface(models: &[(&str, &str)]) -> Arc<Surface> {
+        let tables = models
+            .iter()
+            .map(|(model, name)| table(model, name))
+            .collect::<Vec<_>>();
+        Arc::new(build_surface(&tables, &SurfaceOptions::sqlite()).unwrap())
+    }
+
+    const UNBOUND: &str = "ContractCompiler requires one bound Surface contract";
+
+    #[test]
+    fn an_unbound_compiler_produces_nothing() {
+        let compiler = ContractCompiler::new("contracts");
+        assert_eq!(compiler.surface().unwrap_err(), UNBOUND);
+        assert_eq!(compiler.graphql_sdl().unwrap_err(), UNBOUND);
+        assert_eq!(compiler.client_manifest().unwrap_err().0, UNBOUND);
+        assert_eq!(
+            compiler.manifest().unwrap_err(),
+            crate::application::ApplicationError::InvalidSpec(UNBOUND.into())
+        );
+        assert_eq!(
+            compiler.compile().unwrap_err(),
+            crate::application::ApplicationError::InvalidSpec(UNBOUND.into())
+        );
+    }
+
+    #[test]
+    fn a_compiler_binds_exactly_one_surface() {
+        let todos = surface(&[("TodoView", "todos")]);
+        let bound = ContractCompiler::from_surface("contracts", "web", Arc::clone(&todos)).unwrap();
+        let again = ContractCompiler::from_surface("contracts", "web", Arc::clone(&todos))
+            .unwrap()
+            .with_surface("web", Arc::clone(&todos))
+            .err();
+        assert_eq!(
+            again.as_deref(),
+            Some("ContractCompiler accepts exactly one authoritative Surface contract")
+        );
+        let other = bound
+            .with_surface("web", surface(&[("ChatView", "chats")]))
+            .err();
+        assert_eq!(
+            other.as_deref(),
+            Some("ContractCompiler already has a different authoritative Surface contract")
+        );
+    }
+
+    #[test]
+    fn compile_pins_the_application_to_the_bound_surface() {
+        let todos = surface(&[("TodoView", "todos")]);
+        let compiler = ContractCompiler::from_surface("contracts", "web", Arc::clone(&todos))
+            .unwrap()
+            .modules(Vec::new());
+        assert_eq!(
+            SurfaceSpec::from_surface("web", &compiler.surface().unwrap()).unwrap(),
+            SurfaceSpec::from_surface("web", &todos).unwrap()
+        );
+        let application = compiler.compile().unwrap();
+        assert_eq!(application.name(), "contracts");
+        assert!(application.modules().is_empty());
+        let expected = SurfaceSpec::from_surface("web", &todos).unwrap();
+        assert_eq!(application.surfaces(), std::slice::from_ref(&expected));
+        assert_eq!(application.manifest(), &compiler.manifest().unwrap());
+        assert_eq!(
+            application.fingerprint().unwrap(),
+            application.manifest().fingerprint().unwrap()
+        );
+    }
+
+    #[test]
+    fn the_builder_records_extensions_and_provenance_in_the_fingerprint() {
+        let spec = SurfaceSpec::from_surface("web", &surface(&[("TodoView", "todos")])).unwrap();
+        let plain = Application::new("app")
+            .surfaces([spec.clone()])
+            .build()
+            .unwrap();
+        let extension =
+            ApplicationExtension::try_new("ui", 1, serde_json::json!({"theme": "dark"})).unwrap();
+        let provenance = ManifestProvenance {
+            generator: "test".into(),
+            source_revision: Some("git:abc".into()),
+            sources: Vec::new(),
+        };
+        let annotated = Application::new("app")
+            .surfaces([spec])
+            .extensions([extension.clone()])
+            .provenance(provenance.clone())
+            .build()
+            .unwrap();
+        assert!(annotated.manifest().extensions.contains(&extension));
+        assert_eq!(annotated.manifest().provenance, provenance);
+        assert_ne!(
+            annotated.fingerprint().unwrap(),
+            plain.fingerprint().unwrap()
+        );
+        let copy = annotated.clone();
+        assert_eq!(
+            copy.canonical_bytes().unwrap(),
+            annotated.canonical_bytes().unwrap()
+        );
     }
 }

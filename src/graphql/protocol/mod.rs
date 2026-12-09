@@ -6,6 +6,8 @@
 //! never client-decodable identities and never bearer credentials.
 
 mod accumulator;
+#[cfg(test)]
+mod envelope_fixture;
 mod projection_metadata;
 #[cfg(test)]
 mod tests;
@@ -25,7 +27,8 @@ pub(crate) use token::{
 pub(crate) use types::{
     DistributedCommandConsistency, DistributedCommandMetadata, DistributedCommandState,
     DistributedEnvelopeV1, DistributedIndexRevision, DistributedLiveCursor,
-    DistributedLiveMetadata, DistributedLiveMode, DistributedProjectionDisposition,
-    DistributedProjectionExpectation, DistributedProjectionObservation, DistributedQuerySnapshot,
-    DistributedRecordRevision, DistributedTrustedPreset, RequestedLiveResume,
+    DistributedLiveMetadata, DistributedLiveMode, DistributedObservedRecord,
+    DistributedProjectionDisposition, DistributedProjectionExpectation,
+    DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
+    DistributedTrustedPreset, RequestedLiveResume,
 };

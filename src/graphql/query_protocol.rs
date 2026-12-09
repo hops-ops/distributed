@@ -8,15 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use async_graphql::Value;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::{Encode, Executor, IntoArguments, Type};
 
 use super::compile::{ExtractedQueryEvidence, QueryResponsePathSegment, SqlPlan};
-use super::engine::EngineInner;
-use super::engine::GraphqlPool;
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-use super::execute;
 use super::protocol::{
     DistributedIndexRevision, DistributedLiveMetadata, DistributedLiveMode,
     DistributedQuerySnapshot, DistributedRecordRevision, ProtocolResponseAccumulator,
@@ -26,14 +21,13 @@ use super::surface::{Surface, SurfaceProjectionOwner, SurfaceRowPolicy};
 use crate::projection::placement::ProjectionBindingState;
 use crate::projection_protocol::{
     CompiledProjectionTopology, PartitionId, ProjectionChangeCursor, ProjectionChangeRead,
-    ProjectionEpoch, ProjectionLiveRecordBatchRequest, ProjectionLiveRecordRequest,
-    ProjectionPartitionSnapshot, ProjectionPartitionSpec, ProjectionProtocolError,
-    ProjectionScopeCodec, ProjectorTopologyId,
+    ProjectionLiveRecordBatchRequest, ProjectionLiveRecordRequest, ProjectionPartitionSnapshot,
+    ProjectionPartitionSpec, ProjectionProtocolError, ProjectionScopeCodec, ProjectorTopologyId,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::sqlx_repo::projection_protocol::{
     read_projection_changes_in_executor, read_projection_live_record_batch_in_executor,
-    read_projection_partition_snapshot_in_executor, with_projection_read_snapshot,
+    read_projection_partition_snapshot_in_executor,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::sqlx_repo::repo::SqlxRepoBackend;
@@ -43,7 +37,6 @@ pub(crate) struct QueryProjectorRuntime {
     pub(crate) name: String,
     pub(crate) codec: Arc<ProjectionScopeCodec>,
     pub(crate) static_partition: Option<PartitionId>,
-    pub(crate) change_epoch: Option<ProjectionEpoch>,
     models: BTreeSet<String>,
     dependencies: BTreeSet<String>,
     /// Public causal-observation identity for each output model. Modeled
@@ -57,7 +50,7 @@ pub(crate) struct QueryProjectorRuntime {
 
 impl QueryProjectorRuntime {
     pub(crate) fn supports_resume(&self) -> bool {
-        self.static_partition.is_some() && self.change_epoch.is_some()
+        self.static_partition.is_some()
     }
 
     pub(crate) fn public_projection_for_model(&self, model: &str) -> Option<&str> {
@@ -173,7 +166,7 @@ impl QueryProtocolRuntime {
     }
 
     /// Build one conservative vector over every physical dependency touched by
-    /// an exact query plan. Missing, denied, dynamic, epochless, or ambiguous
+    /// an exact query plan. Missing, denied, dynamic, or ambiguous
     /// ownership makes the vector incomparable; no scalar maximum is invented.
     ///
     /// Tables with **zero** surface projectors are skipped rather than failing
@@ -237,11 +230,6 @@ impl QueryProtocolRuntime {
             comparable: true,
             projectors: selected.into_values().collect(),
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.projectors.is_empty()
     }
 
     #[cfg(test)]
@@ -326,22 +314,10 @@ fn compile_legacy_query_projector(
             projector.name
         )
     })?;
-    let change_epoch = projector
-        .change_epoch
-        .as_deref()
-        .map(ProjectionEpoch::new)
-        .transpose()
-        .map_err(|error| {
-            format!(
-                "query protocol projector `{}` has invalid change epoch: {error}",
-                projector.name
-            )
-        })?;
     Ok(Arc::new(QueryProjectorRuntime {
         name: projector.name.clone(),
         codec,
         static_partition,
-        change_epoch,
         models: projector.models.iter().cloned().collect(),
         dependencies: projector.dependencies.iter().cloned().collect(),
         public_projection_by_model: projector
@@ -416,14 +392,6 @@ fn compile_modeled_query_projector(
                 projector.name
             ));
         }
-        if modeled.epoch() != first.epoch() {
-            return Err(format!(
-                "query protocol modeled owner `{}` has incompatible active change epochs `{}` and `{}`",
-                projector.name,
-                first.epoch().as_str(),
-                modeled.epoch().as_str()
-            ));
-        }
         if binding.partition() != first_binding.partition()
             || program.partition() != first_program.partition()
         {
@@ -488,12 +456,6 @@ fn compile_modeled_query_projector(
     } else {
         None
     };
-    let change_epoch = ProjectionEpoch::new(first.epoch().as_str()).map_err(|error| {
-        format!(
-            "query protocol modeled owner `{}` has invalid active change epoch: {error}",
-            projector.name
-        )
-    })?;
     let dependencies = models
         .iter()
         .map(|model| {
@@ -510,7 +472,6 @@ fn compile_modeled_query_projector(
         name: projector.name.clone(),
         codec,
         static_partition,
-        change_epoch: Some(change_epoch),
         models,
         dependencies,
         public_projection_by_model,
@@ -539,12 +500,6 @@ fn validate_modeled_partition_binding(
     Ok(())
 }
 
-pub(crate) struct ProtocolQueryExecution {
-    pub(crate) value: Value,
-    pub(crate) snapshot: DistributedQuerySnapshot,
-    pub(crate) live: Option<DistributedLiveMetadata>,
-}
-
 struct PreparedRecordProbe {
     request: ProjectionLiveRecordRequest,
     paths: Vec<Vec<String>>,
@@ -556,7 +511,9 @@ struct PreparedQueryEvidence {
     indexes: QueryIndexPlan,
 }
 
-const MAX_PROTOCOL_EVIDENCE_ITEMS: usize = 4_096;
+/// Records, indexes or observations one envelope may carry; pinned for the
+/// client in `tests/fixtures/protocol-envelope-v1.json`.
+pub(crate) const MAX_PROTOCOL_EVIDENCE_ITEMS: usize = 4_096;
 
 struct PreparedLiveChange {
     /// Physical owner used for change-log routing and opaque scope tokens.
@@ -571,198 +528,18 @@ struct PreparedLiveMetadata {
     changes: Vec<PreparedLiveChange>,
 }
 
-/// Execute the physical query and all record/index evidence reads inside one
-/// adapter snapshot. The returned GraphQL value has already had every hidden
-/// compiler key removed.
+/// Read every record/index evidence row a query result needs, inside the
+/// result's own snapshot (`connection`), and assemble the wire metadata.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub(crate) async fn execute_query_with_protocol(
-    inner: &EngineInner,
-    pool: &GraphqlPool,
-    primary: bool,
-    role_surface: Arc<Surface>,
-    accumulator: ProtocolResponseAccumulator,
-    plan: &SqlPlan,
-    live_resume: Option<RequestedLiveResume>,
-) -> Result<ProtocolQueryExecution, String> {
-    #[derive(serde::Serialize)]
-    struct QueryPlanInstance<'a> {
-        domain: &'static str,
-        version: u32,
-        sql: &'a str,
-        binds: &'a [super::compile::BindValue],
-        tables: &'a [String],
-    }
-
-    // Query and subscription documents retain distinct public operation
-    // hashes, but matching compiler plans share one comparable snapshot scope.
-    // This prevents a lagging refresh from being treated as authoritative over
-    // a newer live frame merely because the transport operation differs.
-    accumulator
-        .bind_query_snapshot_scope(&QueryPlanInstance {
-            domain: "distributed.graphql.query-plan-instance",
-            version: 1,
-            sql: &plan.sql,
-            binds: &plan.binds,
-            tables: &plan.tables_touched,
-        })
-        .map_err(|error| format!("query snapshot scope failed: {error}"))?;
-
-    // The snapshot helper accepts an HRTB closure whose returned future may
-    // borrow only its connection. Keep every other input owned by the closure
-    // so plan/runtime references cannot escape into that future.
-    let _ = primary;
-    let plan = plan.clone();
-    let runtime = inner.query_protocol.clone();
-    let statement_timeout = inner.statement_timeout;
-    #[cfg(feature = "gateway-delivery")]
-    let gateway_versions = inner.gateway_versions.clone();
-    match pool {
-        #[cfg(feature = "sqlite")]
-        GraphqlPool::Sqlite(pool) => {
-            let run = with_projection_read_snapshot(pool, move |connection| {
-                let role_surface = Arc::clone(&role_surface);
-                let accumulator = accumulator.clone();
-                let plan = plan.clone();
-                let runtime = runtime.clone();
-                let live_resume = live_resume.clone();
-                #[cfg(feature = "gateway-delivery")]
-                let gateway_versions = gateway_versions.clone();
-                Box::pin(async move {
-                    #[cfg(feature = "gateway-delivery")]
-                    if let Some(store) = &gateway_versions {
-                        store.record_result();
-                    }
-                    let executed = execute::execute_sqlite_in_connection(connection, &plan)
-                        .await
-                        .map_err(query_execution_error)?;
-                    let result = finish_protocol_query::<sqlx::Sqlite>(
-                        connection,
-                        &runtime,
-                        &role_surface,
-                        &accumulator,
-                        &plan,
-                        executed,
-                        live_resume,
-                    )
-                    .await?;
-                    #[cfg(feature = "gateway-delivery")]
-                    if accumulator.gateway_enabled() {
-                        if let Some(store) = &gateway_versions {
-                            if store.covers(&plan.tables_touched) {
-                                let versions = store
-                                    .sqlite(connection, &plan.tables_touched)
-                                    .await
-                                    .map_err(query_execution_error)?;
-                                accumulator
-                                    .record_gateway_versions(&versions)
-                                    .map_err(query_execution_error)?;
-                            }
-                        }
-                    }
-                    Ok(result)
-                })
-            });
-            execute::apply_statement_timeout(statement_timeout, async {
-                run.await.map_err(|error| error.to_string())
-            })
-            .await
-        }
-        #[cfg(feature = "postgres")]
-        GraphqlPool::Postgres(pool) => {
-            let run = with_projection_read_snapshot(pool, move |connection| {
-                let role_surface = Arc::clone(&role_surface);
-                let accumulator = accumulator.clone();
-                let plan = plan.clone();
-                let runtime = runtime.clone();
-                let live_resume = live_resume.clone();
-                #[cfg(feature = "gateway-delivery")]
-                let gateway_versions = gateway_versions.clone();
-                Box::pin(async move {
-                    let timeout_ms =
-                        i64::try_from(statement_timeout.as_millis()).unwrap_or(i64::MAX);
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "SET LOCAL statement_timeout = '{timeout_ms}ms'"
-                    )))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(|error| {
-                        query_execution_error(format!("statement_timeout: {error}"))
-                    })?;
-                    execute::ensure_primary_backend(connection, primary)
-                        .await
-                        .map_err(query_execution_error)?;
-                    #[cfg(feature = "gateway-delivery")]
-                    if let Some(store) = &gateway_versions {
-                        store.record_result();
-                    }
-                    let executed = execute::execute_postgres_in_connection(connection, &plan)
-                        .await
-                        .map_err(query_execution_error)?;
-                    let result = finish_protocol_query::<sqlx::Postgres>(
-                        connection,
-                        &runtime,
-                        &role_surface,
-                        &accumulator,
-                        &plan,
-                        executed,
-                        live_resume,
-                    )
-                    .await?;
-                    #[cfg(feature = "gateway-delivery")]
-                    if accumulator.gateway_enabled() {
-                        if let Some(store) = &gateway_versions {
-                            if store.covers(&plan.tables_touched) {
-                                let versions = store
-                                    .postgres(connection, &plan.tables_touched)
-                                    .await
-                                    .map_err(query_execution_error)?;
-                                accumulator
-                                    .record_gateway_versions(&versions)
-                                    .map_err(query_execution_error)?;
-                            }
-                        }
-                    }
-                    Ok(result)
-                })
-            });
-            execute::apply_statement_timeout(statement_timeout, async {
-                run.await.map_err(|error| error.to_string())
-            })
-            .await
-        }
-        #[allow(unreachable_patterns)]
-        _ => Err("no database pool available for GraphQL execution".into()),
-    }
-}
-
-#[cfg(not(any(feature = "sqlite", feature = "postgres")))]
-pub(crate) async fn execute_query_with_protocol(
-    _inner: &EngineInner,
-    _pool: &GraphqlPool,
-    _primary: bool,
-    _role_surface: Arc<Surface>,
-    _accumulator: ProtocolResponseAccumulator,
-    _plan: &SqlPlan,
-    _live_resume: Option<RequestedLiveResume>,
-) -> Result<ProtocolQueryExecution, String> {
-    Err("no database pool available for GraphQL execution".into())
-}
-
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-fn query_execution_error(error: String) -> ProjectionProtocolError {
-    ProjectionProtocolError::InvalidBatch(format!("GraphQL query snapshot failed: {error}"))
-}
-
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-async fn finish_protocol_query<DB>(
+pub(crate) async fn finish_protocol_query<DB>(
     connection: &mut DB::Connection,
     runtime: &QueryProtocolRuntime,
     role_surface: &Surface,
     accumulator: &ProtocolResponseAccumulator,
     plan: &SqlPlan,
-    executed: execute::ExecutedSql,
+    evidence: ExtractedQueryEvidence,
     live_resume: Option<RequestedLiveResume>,
-) -> Result<ProtocolQueryExecution, ProjectionProtocolError>
+) -> Result<(DistributedQuerySnapshot, Option<DistributedLiveMetadata>), ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -774,7 +551,7 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let prepared = prepare_query_evidence(runtime, role_surface, plan, executed.evidence)?;
+    let prepared = prepare_query_evidence(runtime, role_surface, plan, evidence)?;
     // Store evidence batches are deliberately capped at 128 to bound one SQL
     // statement. A query snapshot may carry up to 4,096 records, so read it in
     // bounded chunks inside this same database snapshot and preserve positional
@@ -801,16 +578,11 @@ where
             .static_partition
             .as_ref()
             .expect("comparable index plans retain a static partition");
-        let epoch = projector
-            .change_epoch
-            .as_ref()
-            .expect("comparable index plans retain a change epoch");
         partitions.push(
             read_projection_partition_snapshot_in_executor::<DB>(
                 connection,
                 projector.codec.topology(),
                 partition,
-                epoch,
             )
             .await?,
         );
@@ -847,11 +619,7 @@ where
         snapshot.indexes.clear();
         snapshot.observations.clear();
     }
-    Ok(ProtocolQueryExecution {
-        value: executed.value,
-        snapshot,
-        live,
-    })
+    Ok((snapshot, live))
 }
 
 fn prepare_query_evidence(
@@ -964,10 +732,7 @@ where
             .static_partition
             .as_ref()
             .expect("comparable live plans retain a static partition");
-        let epoch = projector
-            .change_epoch
-            .as_ref()
-            .expect("comparable live plans retain a change epoch");
+        let epoch = partition_snapshot.epoch.as_ref();
         let position = partition_snapshot
             .head
             .as_ref()
@@ -1023,10 +788,7 @@ where
                 .static_partition
                 .as_ref()
                 .expect("comparable live plans retain a static partition");
-            let epoch = projector
-                .change_epoch
-                .as_ref()
-                .expect("comparable live plans retain a change epoch");
+            let epoch = partition_snapshot.epoch.as_ref();
             if accumulator
                 .verify_live_resume_position(
                     &supplied,
@@ -1046,14 +808,18 @@ where
             let after = if position == 0 {
                 None
             } else {
-                match ProjectionChangeCursor::new(
-                    projector.codec.topology().clone(),
-                    partition.clone(),
-                    epoch.clone(),
-                    position,
-                ) {
-                    Ok(cursor) => Some(cursor),
-                    Err(_) => {
+                // A position past zero names a change, so its partition and
+                // epoch exist.
+                match epoch.map(|epoch| {
+                    ProjectionChangeCursor::new(
+                        projector.codec.topology().clone(),
+                        partition.clone(),
+                        epoch.clone(),
+                        position,
+                    )
+                }) {
+                    Some(Ok(cursor)) => Some(cursor),
+                    Some(Err(_)) | None => {
                         reset = true;
                         continue;
                     }
@@ -1245,22 +1011,14 @@ fn wire_query_snapshot(
             .static_partition
             .as_ref()
             .expect("comparable index plans retain a static partition");
-        let epoch = projector
-            .change_epoch
-            .as_ref()
-            .expect("comparable index plans retain a change epoch");
+        let epoch = partition_snapshot.epoch.as_ref();
         let position = partition_snapshot
             .head
             .as_ref()
             .map(|cursor| cursor.position())
             .unwrap_or(0);
         let scope_token = accumulator
-            .issue_index_scope_parts(
-                &snapshot_scope,
-                projector.codec.topology(),
-                partition,
-                epoch,
-            )
+            .issue_index_scope_parts(&snapshot_scope, projector.codec.topology(), partition)
             .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
         let resume = if issue_index_resumes {
             Some(
@@ -1352,6 +1110,8 @@ fn wire_query_snapshot(
                             .map_err(|error| {
                                 ProjectionProtocolError::InvalidBatch(error.to_string())
                             })?,
+                        // The frame's own record evidence carries the row clock.
+                        record: None,
                     };
                     if observation_tokens.insert((
                         observation.projection.clone(),
@@ -1390,6 +1150,8 @@ fn wire_query_snapshot(
                             .map_err(|error| {
                                 ProjectionProtocolError::InvalidBatch(error.to_string())
                             })?,
+                        // The frame's own record evidence carries the row clock.
+                        record: None,
                     };
                     if observation_tokens.insert((
                         observation.projection.clone(),
@@ -1489,7 +1251,6 @@ mod tests {
                 ],
                 primary_key: PrimaryKey::new(["id"]),
                 version_column: Some(crate::table::DEFAULT_TABLE_VERSION_COLUMN.into()),
-                foreign_keys: Vec::new(),
                 indexes: Vec::new(),
                 relationships: Vec::new(),
                 kind: TableKind::ReadModel,
@@ -1504,8 +1265,11 @@ mod tests {
             .bootstrap_table_schema_for_dev(&table_registry)
             .await
             .unwrap();
-        let program_id =
-            crate::ProjectionProgramId::parse(&format!("pp1:sha256:{}", "4".repeat(64))).unwrap();
+        let program_id = crate::projection::ProjectionProgramId::parse(&format!(
+            "pp1:sha256:{}",
+            "4".repeat(64)
+        ))
+        .unwrap();
         let ownership = ProjectionModelOwnership::new("WireView", "wire_views")
             .unwrap()
             .with_program_id(program_id);
@@ -1532,7 +1296,6 @@ mod tests {
             expected_version: ExpectedVersion::Any,
             mode: RowWriteMode::Upsert,
         });
-        let change_epoch = ProjectionEpoch::new("query-wire-modeled-v1").unwrap();
         let input = TrustedProjectionInput::mint(
             ProjectionInputCursor::new(
                 topology.clone(),
@@ -1552,7 +1315,6 @@ mod tests {
         let commit = repository
             .commit_projection(ProjectionCommitBatch {
                 input,
-                change_epoch: change_epoch.clone(),
                 ownership: vec![ownership],
                 mutations: vec![ProjectionRecordMutation::new(
                     scope.clone(),
@@ -1611,7 +1373,6 @@ mod tests {
             name: "wire-physical-projector".into(),
             codec: Arc::clone(&codec),
             static_partition: Some(partition.clone()),
-            change_epoch: Some(change_epoch.clone()),
             models: BTreeSet::from(["WireView".into()]),
             dependencies: BTreeSet::from(["wire_views".into()]),
             public_projection_by_model: BTreeMap::from([(
@@ -1627,11 +1388,12 @@ mod tests {
                 &snapshot_scope,
                 runtime.codec.topology(),
                 &partition,
-                &change_epoch,
+                Some(stored_change.cursor.epoch()),
                 0,
             )
             .unwrap();
         let partition_snapshot = ProjectionPartitionSnapshot {
+            epoch: Some(stored_change.cursor.epoch().clone()),
             head: Some(stored_change.cursor.clone()),
             compacted_through: 0,
         };

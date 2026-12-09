@@ -1,12 +1,23 @@
 //! Delivery rows shared by native SQL and cell-local SQL. Transactions belong
 //! to the caller, so these inserts join the command's event and receipt writes.
 
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+use super::timestamp_micros;
 use super::{json_error, signed, unsigned, SqlBind, SqlExecutor, SqlPart, SqlRow, Statement};
 use crate::outbox::{OutboxMessage, OutboxMessageStatus};
-use crate::outbox_worker::{ensure_active_claim, ClaimOutboxMessages, OutboxClaimRef};
-use crate::repository::{sqlite_codec, RepositoryError};
+use crate::outbox_worker::store::ensure_active_claim;
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+use crate::outbox_worker::ClaimOutboxMessages;
+use crate::outbox_worker::{OutboxBacklogStats, OutboxClaimRef};
+use crate::repository::RepositoryError;
 use std::borrow::Cow;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub(crate) struct OutboxInsert<'a> {
     pub statement: Statement<'a>,
@@ -52,14 +63,11 @@ pub(crate) fn inserts(
                     serde_json::to_string(&message.metadata).map_err(json_error)?,
                 )),
                 Some(SqlBind::from(message.status.as_str())),
-                Some(SqlBind::Timestamp(message.created_at)),
-                // `next_available_at` doubles as the durable timer: a scheduled
-                // message is invisible to every claim query until it is due.
-                Some(SqlBind::Timestamp(
-                    message.deliver_at.unwrap_or(message.created_at),
-                )),
+                Some(SqlBind::timestamp(message.created_at)?),
+                // A new row is claimable at once; only a release delays it.
+                Some(SqlBind::timestamp(message.created_at)?),
                 message.worker_id.as_deref().map(SqlBind::from),
-                message.leased_until.map(SqlBind::Timestamp),
+                message.leased_until.map(SqlBind::timestamp).transpose()?,
                 Some(SqlBind::Integer(i64::from(message.attempts))),
                 message.last_error.as_deref().map(SqlBind::from),
                 message.source_aggregate_type.as_deref().map(SqlBind::from),
@@ -100,10 +108,8 @@ pub(crate) fn from_row(row: impl SqlRow) -> Result<OutboxMessage, RepositoryErro
         }
     }
     let created_at = row.timestamp("created_at")?;
-    // A row is "scheduled" only while its availability is later than its
-    // creation; releases bump `next_available_at` to the release time, which is
-    // already past, so the decoded value never delays a claimable row.
-    let deliver_at = Some(row.timestamp("next_available_at")?).filter(|at| *at > created_at);
+    // Only a release with a backoff moves `next_available_at` past creation.
+    let available_at = Some(row.timestamp("next_available_at")?).filter(|at| *at > created_at);
     Ok(OutboxMessage {
         id: row.text("message_id")?,
         event_type: row.text("event_type")?,
@@ -126,18 +132,31 @@ pub(crate) fn from_row(row: impl SqlRow) -> Result<OutboxMessage, RepositoryErro
             .optional_integer("source_sequence")?
             .map(|value| unsigned(value, "outbox source sequence"))
             .transpose()?,
-        deliver_at,
+        available_at,
     })
 }
 
-fn sqlite_claimable(statement: &mut Statement<'_>, now: SystemTime) {
-    statement.push("((status = 'pending' AND CAST(next_available_at AS REAL) <= CAST(");
-    statement.push_bind(SqlBind::Timestamp(now));
-    statement.push(" AS REAL)) OR (status = 'in_flight' AND (claimed_until IS NULL OR CAST(claimed_until AS REAL) <= CAST(");
-    statement.push_bind(SqlBind::Timestamp(now));
-    statement.push(" AS REAL))))");
+/// Rows a claim may take at `now`: pending and due, or in flight with an
+/// expired lease. The leading term is the claim index's own WHERE clause,
+/// which SQLite needs to see verbatim before it uses that index.
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+fn claimable(statement: &mut Statement<'_>, now: i64) {
+    statement.push(
+        "status IN ('pending', 'in_flight') AND ((status = 'pending' AND next_available_at <= ",
+    );
+    statement.push_bind(now);
+    statement.push(") OR (status = 'in_flight' AND (claimed_until IS NULL OR claimed_until <= ");
+    statement.push_bind(now);
+    statement.push(")))");
 }
 
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
 fn destination(statement: &mut Statement<'_>, request: &ClaimOutboxMessages) {
     if let Some(destination) = request.destination.as_deref() {
         statement.push(" AND destination = ");
@@ -147,8 +166,12 @@ fn destination(statement: &mut Statement<'_>, request: &ClaimOutboxMessages) {
 
 /// SQLite has no row-lock/SKIP LOCKED claim. Both SQLx SQLite and cells use
 /// this candidate scan plus conditional update in a caller-owned transaction.
-pub(crate) async fn claim_sqlite(
-    executor: &mut impl SqlExecutor,
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+pub(crate) async fn claim_sqlite<E: SqlExecutor>(
+    executor: &mut E,
     request: ClaimOutboxMessages,
     now: SystemTime,
 ) -> Result<Vec<OutboxMessage>, RepositoryError> {
@@ -158,13 +181,15 @@ pub(crate) async fn claim_sqlite(
     let deadline = now
         .checked_add(request.lease)
         .ok_or_else(|| RepositoryError::Model("failed to compute outbox lease deadline".into()))?;
+    let deadline = timestamp_micros(deadline)?;
+    let now = timestamp_micros(now)?;
     let ids = if let Some(ids) = request.message_ids.clone() {
         ids
     } else {
         let mut query = Statement::new("SELECT message_id FROM outbox_messages WHERE ");
-        sqlite_claimable(&mut query, now);
+        claimable(&mut query, now);
         destination(&mut query, &request);
-        query.push(" ORDER BY CAST(created_at AS REAL) ASC, message_id ASC LIMIT ");
+        query.push(" ORDER BY created_at ASC, message_id ASC LIMIT ");
         query.push_bind(signed(request.batch_size as u64, "outbox claim limit")?);
         executor
             .query(query)
@@ -182,13 +207,13 @@ pub(crate) async fn claim_sqlite(
             Statement::new("UPDATE outbox_messages SET status = 'in_flight', claimed_by = ")
                 .bind(request.worker_id.as_str().into())
                 .sql(", claimed_until = ")
-                .bind(SqlBind::Timestamp(deadline))
-                .sql(
-                    ", attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP WHERE message_id = ",
-                )
+                .bind(deadline.into())
+                .sql(", attempts = attempts + 1, updated_at = ")
+                .sql(E::NOW)
+                .sql(" WHERE message_id = ")
                 .bind(id.as_str().into())
                 .sql(" AND ");
-        sqlite_claimable(&mut update, now);
+        claimable(&mut update, now);
         destination(&mut update, &request);
         if executor.execute(update).await? == 0 {
             continue;
@@ -196,7 +221,7 @@ pub(crate) async fn claim_sqlite(
         let rows = executor
             .query(
                 Statement::new("SELECT ")
-                    .sql(sqlite_codec::OUTBOX_SELECT)
+                    .sql(E::OUTBOX_SELECT)
                     .sql(" FROM outbox_messages WHERE message_id = ")
                     .bind(id.as_str().into()),
             )
@@ -210,9 +235,51 @@ pub(crate) async fn claim_sqlite(
     Ok(claimed)
 }
 
+/// Rows of one status, oldest first.
+pub(crate) async fn by_status<E: SqlExecutor>(
+    executor: &mut E,
+    status: OutboxMessageStatus,
+    limit: i64,
+) -> Result<Vec<OutboxMessage>, RepositoryError> {
+    executor
+        .query(
+            Statement::new("SELECT ")
+                .sql(E::OUTBOX_SELECT)
+                .sql(" FROM outbox_messages WHERE status = ")
+                .bind(status.as_str().into())
+                .sql(" ORDER BY created_at ASC, message_id ASC LIMIT ")
+                .bind(limit.into()),
+        )
+        .await?
+        .into_iter()
+        .map(from_row)
+        .collect()
+}
+
+/// How many rows are pending, and since when.
+pub(crate) async fn backlog<E: SqlExecutor>(
+    executor: &mut E,
+) -> Result<OutboxBacklogStats, RepositoryError> {
+    let rows = executor
+        .query(Statement::new(
+            "SELECT COUNT(*) AS pending, MIN(created_at) AS oldest FROM outbox_messages \
+             WHERE status = 'pending'",
+        ))
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| RepositoryError::Model("outbox count returned no row".into()))?;
+    Ok(OutboxBacklogStats {
+        pending: usize::try_from(row.integer("pending")?)
+            .map_err(|_| RepositoryError::Model("outbox count is not representable".into()))?,
+        oldest_created_at: row.optional_timestamp("oldest")?,
+    })
+}
+
 pub(crate) enum Transition<'a> {
     Complete,
-    Release(&'a str),
+    /// Back to pending, claimable again after the delay.
+    Release(&'a str, Duration),
     Fail(&'a str),
 }
 
@@ -226,8 +293,8 @@ pub(crate) async fn transition<E: SqlExecutor>(
 ) -> Result<(), RepositoryError> {
     let mut statement = match transition {
         Transition::Complete => Statement::new("DELETE FROM outbox_messages"),
-        Transition::Release(error) | Transition::Fail(error) => {
-            let released = matches!(transition, Transition::Release(_));
+        Transition::Release(error, _) | Transition::Fail(error) => {
+            let released = matches!(transition, Transition::Release(..));
             let mut statement = Statement::new("UPDATE outbox_messages SET status = ")
                 .bind(if released { "pending" } else { "failed" }.into())
                 .sql(", claimed_by = NULL, claimed_until = NULL, last_error = ");
@@ -237,7 +304,10 @@ pub(crate) async fn transition<E: SqlExecutor>(
             } else {
                 ", failed_at = "
             });
-            statement.push_bind(SqlBind::Timestamp(now));
+            statement.push_bind(SqlBind::timestamp(match transition {
+                Transition::Release(_, retry_after) => now + retry_after,
+                _ => now,
+            })?);
             statement.push(", updated_at = ");
             statement.push(E::NOW);
             statement
@@ -249,12 +319,8 @@ pub(crate) async fn transition<E: SqlExecutor>(
     statement.push_bind(claim.worker_id.as_str());
     statement.push(" AND attempts = ");
     statement.push_bind(i64::from(claim.attempt));
-    statement.push(" AND claimed_until IS NOT NULL AND ");
-    statement.part(SqlPart::TimestampCompare {
-        column: "claimed_until",
-        operator: ">",
-        value: now,
-    });
+    statement.push(" AND claimed_until > ");
+    statement.push_bind(SqlBind::timestamp(now)?);
     if executor.execute(statement).await? > 0 {
         return Ok(());
     }
@@ -277,6 +343,46 @@ pub(crate) async fn transition<E: SqlExecutor>(
         id: claim.message_id.clone(),
         expected: "settled outbox claim",
         actual: "conditional settlement changed no row".into(),
+    })
+}
+
+/// Put a failed row back in the queue with a fresh attempt count, claimable
+/// at once.
+pub(crate) async fn requeue_failed<E: SqlExecutor>(
+    executor: &mut E,
+    message_id: &str,
+    now: SystemTime,
+) -> Result<(), RepositoryError> {
+    let mut statement = Statement::new(
+        "UPDATE outbox_messages SET status = 'pending', attempts = 0, failed_at = NULL, \
+         next_available_at = ",
+    );
+    statement.push_bind(SqlBind::timestamp(now)?);
+    statement.push(", updated_at = ");
+    statement.push(E::NOW);
+    statement.push(" WHERE status = 'failed' AND message_id = ");
+    statement.push_bind(message_id);
+    if executor.execute(statement).await? > 0 {
+        return Ok(());
+    }
+    let row = executor
+        .query(
+            Statement::new("SELECT ")
+                .sql(E::OUTBOX_SELECT)
+                .sql(" FROM outbox_messages WHERE message_id = ")
+                .bind(message_id.into()),
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| RepositoryError::NotFound {
+            id: message_id.to_string(),
+        })?;
+    let message = from_row(row)?;
+    Err(RepositoryError::InvalidState {
+        id: message_id.to_string(),
+        expected: "failed",
+        actual: format!("{:?}", message.status),
     })
 }
 
@@ -374,7 +480,7 @@ mod tests {
         let mut executor = ConnectionExecutor::<sqlx::Sqlite>(&mut connection);
         for action in [
             Transition::Complete,
-            Transition::Release("late"),
+            Transition::Release("late", Duration::ZERO),
             Transition::Fail("late"),
         ] {
             assert!(matches!(
@@ -411,8 +517,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn delivery_settlement_rolls_back_with_its_transaction() {
+        use crate::outbox_worker::OutboxStore;
         use crate::sqlx_repo::repo::ConnectionExecutor;
-        use crate::{CommitBatch, OutboxStore, SqliteRepository, TransactionalCommit};
+        use crate::{CommitBatch, SqliteRepository, TransactionalCommit};
         use std::time::Duration;
         let repo = SqliteRepository::connect_and_migrate("sqlite::memory:")
             .await
@@ -454,5 +561,92 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    /// A stream append reads the stream version before it inserts, and an
+    /// outbox claim scans before it updates, so both must hold the write
+    /// lock from the start. While another connection holds it they wait; a
+    /// deferred transaction would be refused as busy the moment it wrote.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sqlite_stream_append_and_outbox_claim_wait_for_a_concurrent_writer() {
+        use crate::outbox_worker::OutboxStore;
+        use crate::{
+            CommitBatch, Entity, SqliteRepository, StreamIdentity, StreamWrite, TransactionalCommit,
+        };
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let directory =
+            std::env::temp_dir().join(format!("sqlite-write-wait-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&directory).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(directory.clone());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(directory.join("app.sqlite"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let repo = SqliteRepository::new(pool.clone());
+        repo.migrate().await.unwrap();
+
+        let append = {
+            let repo = repo.clone();
+            async move {
+                let mut entity = Entity::with_id("one");
+                entity.digest_empty("created").unwrap();
+                let mut batch = CommitBatch::new(vec![StreamWrite::new(
+                    StreamIdentity::new("Item", "one").unwrap(),
+                    &mut entity,
+                )]);
+                batch.outbox_messages.push(
+                    OutboxMessage::create("event-1", "Created", b"payload".to_vec()).unwrap(),
+                );
+                repo.commit_batch(batch)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        };
+        while_another_connection_writes(&pool, append).await;
+        let claim = {
+            let outbox = repo.outbox_store();
+            async move {
+                let claimed = outbox
+                    .claim(ClaimOutboxMessages::new(
+                        "worker",
+                        1,
+                        std::time::Duration::from_secs(60),
+                    ))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(claimed.len(), 1);
+                Ok(())
+            }
+        };
+        while_another_connection_writes(&pool, claim).await;
+    }
+
+    /// Run `operation` while another connection holds the write lock: it must
+    /// still be waiting after a pause, and succeed once the lock is released.
+    #[cfg(feature = "sqlite")]
+    async fn while_another_connection_writes(
+        pool: &sqlx::SqlitePool,
+        operation: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) {
+        let writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let mut operation = tokio::spawn(operation);
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_millis(200), &mut operation).await;
+        assert!(waited.is_err(), "did not wait for the writer: {waited:?}");
+        writer.commit().await.unwrap();
+        operation.await.unwrap().unwrap();
     }
 }

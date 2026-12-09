@@ -14,11 +14,12 @@ use axum::routing::{get, post};
 use axum::Router;
 use futures_util::stream::BoxStream;
 
-use crate::command_dispatch::{LocalCommandDispatcher, LocalCommandHost, SharedCommandHost};
+use crate::command_dispatch::SharedCommandHost;
 use crate::microsvc::{Service, Session, MAX_HTTP_BODY_BYTES, USER_ID_KEY};
 
 use super::engine::GraphqlEngine;
-use super::identity::{AuthError, IdentityConfig, ResolvedIdentity, VerifiedPrincipal};
+use super::identity::{AuthError, IdentityConfig, ResolvedIdentity};
+use crate::command_dispatch::VerifiedPrincipal;
 
 /// DevHeaders baked into GraphiQL for local exploration (not production security).
 const GRAPHIQL_DEV_USER: &str = "demo";
@@ -27,7 +28,7 @@ const GRAPHIQL_DEV_ROLE: &str = "user";
 /// HTML for the GraphiQL IDE served on `GET /graphql` when GraphiQL is enabled.
 ///
 /// Default identity headers (`x-roles: user`, `x-user-id: demo`) are injected
-/// only for local exploration. Production scaffolds use `OidcBearer` (D6) —
+/// only for local exploration. Production services use `OidcBearer` (D6) —
 /// these headers are **not** a security mechanism. GraphiQL is off under
 /// production env policy (`graphiql_enabled_from_env`).
 ///
@@ -59,13 +60,6 @@ pub type GraphqlOperationFilter = Arc<dyn Fn(&Request) -> Result<(), ServerError
 pub struct GraphqlConnectionGuard {
     pub(crate) lifetime: std::time::Duration,
     pub(crate) _permit: tokio::sync::OwnedSemaphorePermit,
-}
-impl GraphqlConnectionGuard {
-    /// Run a custom executor connection within its admitted lifetime. Keep this
-    /// guard alive until completion to retain the gateway capacity permit.
-    pub async fn run<F: std::future::Future>(&self, connection: F) -> Option<F::Output> {
-        tokio::time::timeout(self.lifetime, connection).await.ok()
-    }
 }
 
 #[derive(Default)]
@@ -232,28 +226,13 @@ pub fn graphql_router(engine: Arc<GraphqlEngine>) -> Router {
     router.with_state(engine)
 }
 
-/// GraphQL router that wait-dispatches through a local [`Service`] wrapped as
-/// a [`LocalCommandHost`]. Request data holds the host, not `Arc<Service>`.
+/// GraphQL router that wait-dispatches through a local [`Service`], the
+/// in-process command host. Request data holds it as a [`SharedCommandHost`].
 pub fn graphql_router_with_service(engine: Arc<GraphqlEngine>, service: Arc<Service>) -> Router {
     service
         .validate_graphql_engine(&engine)
         .unwrap_or_else(|error| panic!("cannot serve GraphQL with this service: {error}"));
-    graphql_router_with_host(engine, Arc::new(LocalCommandHost::new(service)))
-}
-
-/// GraphQL router whose mutations dispatch through a local
-/// [`LocalCommandDispatcher`] as a [`crate::command_dispatch::CommandHost`].
-///
-/// Does **not** unwrap [`LocalCommandDispatcher::service`] into GraphQL
-/// request data (`DCS-AC-007.1`). Schema/client compilation never requires
-/// this handle. [`RemoteCommandDispatcher`] HTTPS-mTLS
-/// (`APPROVED_REMOTE_DISPATCH_PROFILE`) stays the CMP task-20 envelope;
-/// wait-path remote is [`crate::command_dispatch::HttpCommandHost`].
-pub fn graphql_router_with_dispatcher(
-    engine: Arc<GraphqlEngine>,
-    dispatcher: Arc<LocalCommandDispatcher>,
-) -> Router {
-    graphql_router_with_host(engine, dispatcher)
+    graphql_router_with_host(engine, service)
 }
 
 /// GraphQL router that wait-dispatches through an explicit command host.
@@ -324,7 +303,7 @@ async fn resolve_http_identity(
     headers: &HeaderMap,
     request: &Request,
 ) -> Result<ResolvedIdentity, AuthError> {
-    #[cfg(feature = "gateway-delivery")]
+    #[cfg(feature = "gateway")]
     if let Some(init) = request
         .extensions
         .get("gatewayDelivery")
@@ -342,13 +321,8 @@ async fn graphql_handler(
     headers: axum::http::HeaderMap,
     req: GraphQLRequest,
 ) -> Response {
-    let request = req.into_inner();
-    if !crate::microsvc::lifecycle_mutations_open()
-        && matches!(
-            websocket_operation_type(&request),
-            Ok(OperationType::Mutation)
-        )
-    {
+    let mut request = req.into_inner();
+    if engine.refuses_mutation(&mut request) {
         return lifecycle_reloading_response();
     }
     let identity = match resolve_http_identity(&engine, &headers, &request).await {
@@ -357,7 +331,7 @@ async fn graphql_handler(
     };
     let (session, principal) = identity.into_parts();
     let request = request_with_principal(request, principal);
-    let response = engine.execute(&session, request).await;
+    let response = engine.execute_admitted(&session, request).await;
     GraphQLResponse::from(response).into_response()
 }
 
@@ -366,13 +340,8 @@ async fn graphql_handler_with_service(
     headers: axum::http::HeaderMap,
     req: GraphQLRequest,
 ) -> Response {
-    let request = req.into_inner();
-    if !crate::microsvc::lifecycle_mutations_open()
-        && matches!(
-            websocket_operation_type(&request),
-            Ok(OperationType::Mutation)
-        )
-    {
+    let mut request = req.into_inner();
+    if state.engine.refuses_mutation(&mut request) {
         return lifecycle_reloading_response();
     }
     let identity = match resolve_http_identity(&state.engine, &headers, &request).await {
@@ -387,7 +356,7 @@ async fn graphql_handler_with_service(
     if let Some(host) = &state.host {
         request = request.data(Arc::clone(host));
     }
-    let response = state.engine.execute(&session, request).await;
+    let response = state.engine.execute_admitted(&session, request).await;
     GraphQLResponse::from(response).into_response()
 }
 
@@ -397,26 +366,21 @@ pub async fn microsvc_graphql_handler(
     headers: axum::http::HeaderMap,
     req: GraphQLRequest,
 ) -> Response {
-    let request = req.into_inner();
-    if !crate::microsvc::lifecycle_mutations_open()
-        && matches!(
-            websocket_operation_type(&request),
-            Ok(OperationType::Mutation)
-        )
-    {
-        return lifecycle_reloading_response();
-    }
+    let mut request = req.into_inner();
     let engine = service
         .graphql_engine()
         .expect("graphql route mounted without engine");
+    if engine.refuses_mutation(&mut request) {
+        return lifecycle_reloading_response();
+    }
     let identity = match resolve_http_identity(&engine, &headers, &request).await {
         Ok(identity) => identity,
         Err(AuthError::Unauthorized) => return unauthorized_response(),
     };
     let (session, principal) = identity.into_parts();
-    let host: SharedCommandHost = Arc::new(LocalCommandHost::new(Arc::clone(&service)));
+    let host: SharedCommandHost = Arc::clone(&service) as SharedCommandHost;
     let request = request_with_principal(request, principal).data(host);
-    let response = engine.execute(&session, request).await;
+    let response = engine.execute_admitted(&session, request).await;
     GraphQLResponse::from(response).into_response()
 }
 
@@ -447,7 +411,7 @@ pub async fn microsvc_graphql_get(State(service): State<Arc<Service>>) -> Respon
 /// `wsConnectionParams` (`x-user-id` / `x-roles`). Empty clients remain
 /// anonymous; the GraphiQL page sends its demo identity explicitly.
 ///
-/// Every connection is bounded by the engine's [`WebsocketLimits`].
+/// Every connection is bounded by the engine's [`WebsocketLimits`](super::WebsocketLimits).
 pub async fn microsvc_graphql_ws(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
@@ -459,7 +423,7 @@ pub async fn microsvc_graphql_ws(
         Some(e) => e,
         None => return StatusCode::NOT_FOUND.into_response(),
     };
-    let host: SharedCommandHost = Arc::new(LocalCommandHost::new(Arc::clone(&service)));
+    let host: SharedCommandHost = Arc::clone(&service) as SharedCommandHost;
     graphql_ws_upgrade(
         engine,
         Some(host),
@@ -511,54 +475,136 @@ async fn graphql_ws_upgrade(
         return unauthorized_response();
     }
     let limits = engine.websocket_limits();
-    let lifetime = options.guard.as_ref().map_or(limits.max_lifetime, |guard| {
-        guard.lifetime.min(limits.max_lifetime)
-    });
     let mut executor = GraphqlSessionExecutor::new(Arc::clone(&engine), Session::new());
     executor.host = host;
     executor.filter = options.filter;
     let guard = options.guard;
     upgrade
         .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |socket| async move {
-            let _guard = guard;
-            let (expiry, token_expiry) = tokio::sync::oneshot::channel();
-            let (sink, stream) = futures_util::StreamExt::split(socket);
-            let (outbound, queued) = futures_channel::mpsc::channel(16);
-            let last_heard = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
-            let heard = Arc::clone(&last_heard);
-            let stream = futures_util::StreamExt::inspect(stream, move |_| {
-                *heard
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = tokio::time::Instant::now();
-            });
-            let serve = GraphQLWebSocket::new_with_pair(outbound, stream, executor, protocol)
-                .on_connection_init(move |payload| async move {
+        .on_upgrade(move |socket| {
+            serve_graphql_ws(
+                socket,
+                protocol,
+                executor,
+                limits,
+                guard,
+                move |payload| async move {
                     let identity = resolve_ws_identity(&engine, &headers, &payload)
                         .await
-                        .map_err(|_| async_graphql::Error::new("unauthorized"))?;
+                        .map_err(|AuthError::Unauthorized| GraphqlWsRefusal::Unauthorized)?;
                     let (session, principal) = identity.into_parts();
-                    let _ = expiry.send(principal.as_ref().and_then(VerifiedPrincipal::expires_at));
+                    let expires_at = principal.as_ref().and_then(VerifiedPrincipal::expires_at);
                     let mut data = Data::default();
                     data.insert(session);
                     if let Some(principal) = principal {
                         data.insert(principal);
                     }
-                    Ok(data)
-                })
-                .serve();
-            serve_bounded(
-                serve,
-                sink,
-                queued,
-                last_heard,
-                token_expiry,
-                lifetime,
-                limits.idle_timeout,
+                    Ok(GraphqlWsAdmission { data, expires_at })
+                },
             )
-            .await;
         })
         .into_response()
+}
+
+/// Why `connection_init` was refused. Each is closed with its own code, so a
+/// client can tell a credential to renew from one that will never be
+/// admitted and from an outage to outlast; async-graphql alone closes every
+/// refusal 1002, which `graphql-transport-ws` reserves for protocol errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphqlWsRefusal {
+    /// No credential, or one that is invalid or expired: 4401 `unauthorized`.
+    /// A client renews its credential and connects again.
+    Unauthorized,
+    /// A valid credential without access: 4403 `forbidden`.
+    Forbidden,
+    /// The credential could not be checked now: 1013 `identity unavailable`.
+    Unavailable,
+}
+
+impl GraphqlWsRefusal {
+    fn close(self) -> (u16, &'static str) {
+        match self {
+            Self::Unauthorized => (4401, "unauthorized"),
+            Self::Forbidden => (4403, "forbidden"),
+            Self::Unavailable => (1013, "identity unavailable"),
+        }
+    }
+}
+
+/// An admitted `connection_init`: the connection data its operations run
+/// with, and when its credential expires (the connection is then closed 4401
+/// `token expired`).
+pub struct GraphqlWsAdmission {
+    pub data: Data,
+    /// Unix seconds.
+    pub expires_at: Option<u64>,
+}
+
+/// Serve one upgraded GraphQL WebSocket with `executor`, admitting its
+/// `connection_init` with `admit`.
+///
+/// The connection is bounded by `limits` and by `guard`'s lifetime (hold the
+/// guard of a native-gateway lease until this returns: it is dropped here),
+/// closed 4401 `token expired` when the admitted credential expires, and a
+/// refused `connection_init` is closed with the refusal's code.
+pub async fn serve_graphql_ws<E, A, F>(
+    socket: axum::extract::ws::WebSocket,
+    protocol: GraphQLProtocol,
+    executor: E,
+    limits: super::WebsocketLimits,
+    guard: Option<Arc<GraphqlConnectionGuard>>,
+    admit: A,
+) where
+    E: Executor,
+    A: FnOnce(serde_json::Value) -> F + Send + 'static,
+    F: std::future::Future<Output = Result<GraphqlWsAdmission, GraphqlWsRefusal>> + Send + 'static,
+{
+    let limits = super::WebsocketLimits {
+        max_lifetime: guard.as_ref().map_or(limits.max_lifetime, |guard| {
+            guard.lifetime.min(limits.max_lifetime)
+        }),
+        ..limits
+    };
+    let _guard = guard;
+    let (expiry, token_expiry) = tokio::sync::oneshot::channel();
+    let refusal = Arc::new(std::sync::OnceLock::new());
+    let refused = Arc::clone(&refusal);
+    let (sink, stream) = futures_util::StreamExt::split(socket);
+    let (outbound, queued) = futures_channel::mpsc::channel(16);
+    let last_heard = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
+    let heard = Arc::clone(&last_heard);
+    let stream = futures_util::StreamExt::inspect(stream, move |_| {
+        *heard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = tokio::time::Instant::now();
+    });
+    let serve = GraphQLWebSocket::new_with_pair(outbound, stream, executor, protocol)
+        .on_connection_init(move |payload| async move {
+            match admit(payload).await {
+                Ok(admission) => {
+                    let _ = expiry.send(admission.expires_at);
+                    Ok(admission.data)
+                }
+                Err(refusal) => {
+                    // Recorded before async-graphql queues its close frame,
+                    // which serve_bounded replaces with this refusal's.
+                    let (_, reason) = refusal.close();
+                    let _ = refused.set(refusal);
+                    Err(async_graphql::Error::new(reason))
+                }
+            }
+        })
+        .serve();
+    serve_bounded(
+        serve,
+        sink,
+        queued,
+        last_heard,
+        token_expiry,
+        refusal,
+        limits,
+    )
+    .await;
 }
 
 /// Drive one WebSocket until the GraphQL session ends, the connection
@@ -574,8 +620,8 @@ async fn serve_bounded<S>(
     mut queued: futures_channel::mpsc::Receiver<axum::extract::ws::Message>,
     last_heard: Arc<std::sync::Mutex<tokio::time::Instant>>,
     token_expiry: tokio::sync::oneshot::Receiver<Option<u64>>,
-    lifetime: std::time::Duration,
-    idle_timeout: std::time::Duration,
+    refusal: Arc<std::sync::OnceLock<GraphqlWsRefusal>>,
+    limits: super::WebsocketLimits,
 ) where
     S: futures_util::Sink<axum::extract::ws::Message> + Unpin,
 {
@@ -595,7 +641,8 @@ async fn serve_bounded<S>(
             _ => std::future::pending().await,
         }
     };
-    let lifetime = tokio::time::sleep(lifetime);
+    let idle_timeout = limits.idle_timeout;
+    let lifetime = tokio::time::sleep(limits.max_lifetime);
     let ping_every = idle_timeout / 3;
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -610,6 +657,11 @@ async fn serve_bounded<S>(
                 continue;
             }
             message = queued.next() => match message {
+                // The close of a refused `connection_init` carries the
+                // refusal's code, not async-graphql's protocol-error 1002.
+                Some(Message::Close(_)) if refusal.get().is_some() => {
+                    break refusal.get().map(|refusal| refusal.close());
+                }
                 Some(message) => message,
                 None => break None,
             },
@@ -749,25 +801,7 @@ mod connection_init_tests {
     #[test]
     fn websocket_request_context_retains_command_host_not_service() {
         let service = Arc::new(Service::new());
-        let host: SharedCommandHost = Arc::new(LocalCommandHost::new(Arc::clone(&service)));
-        let request = request_with_context(
-            Request::new("{ __typename }"),
-            None,
-            Some(Arc::clone(&host)),
-        );
-        assert!(request.data.get(&TypeId::of::<Arc<Service>>()).is_none());
-        request
-            .data
-            .get(&TypeId::of::<SharedCommandHost>())
-            .and_then(|host| host.downcast_ref::<SharedCommandHost>())
-            .expect("command host request data");
-    }
-
-    #[test]
-    fn dispatcher_as_command_host_does_not_put_service_in_request_data() {
-        let service = Arc::new(Service::new());
-        let dispatcher = Arc::new(LocalCommandDispatcher::new(Arc::clone(&service)));
-        let host: SharedCommandHost = dispatcher;
+        let host: SharedCommandHost = Arc::clone(&service) as SharedCommandHost;
         let request = request_with_context(
             Request::new("{ __typename }"),
             None,

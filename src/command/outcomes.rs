@@ -35,34 +35,25 @@ mod sealed {
 
 /// A successfully committed command result.
 ///
-/// There is intentionally no public constructor. The durable command
-/// committer is the only framework component allowed to create this wrapper.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Succeeded<T> {
-    payload: T,
-}
+/// A type-level marker: it names the outcome and its payload type and is
+/// never constructed.
+pub struct Succeeded<T>(std::marker::PhantomData<fn() -> T>);
 
 /// Eventual aggregate + read-model update: domain events committed; projectors
 /// apply later. Client may use `.applies` previews until obligations complete.
 ///
-/// There is intentionally no public constructor. The durable command
-/// committer is the only framework component allowed to create this wrapper.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Eventual<T> {
-    payload: T,
-}
+/// A type-level marker: it names the outcome and its payload type and is
+/// never constructed.
+pub struct Eventual<T>(std::marker::PhantomData<fn() -> T>);
 
 /// Atomic aggregate + read-model update: exact row staged and returned in the
 /// command transaction (`readmodel(row).…commit()?.atomic()`).
 ///
-/// There is intentionally no public constructor. The durable command
-/// committer is the only framework component allowed to create this wrapper.
+/// A type-level marker: it names the outcome and its payload type and is
+/// never constructed.
 /// `T` must be a relational read model, and preparation is available only
 /// through the framework-owned workspace that stages the exact row upsert.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Atomic<T> {
-    payload: T,
-}
+pub struct Atomic<T>(std::marker::PhantomData<fn() -> T>);
 
 macro_rules! committed_outcome {
     ($wrapper:ident, $kind:expr) => {
@@ -74,14 +65,6 @@ macro_rules! committed_outcome {
         {
             type Payload = T;
             const CONSISTENCY: CommandConsistency = $kind;
-
-            fn payload(&self) -> &T {
-                &self.payload
-            }
-
-            fn __finalize_committed(payload: T) -> Self {
-                Self::from_committed_payload(payload)
-            }
 
             fn __command_output_type() -> CommandTypeDef {
                 T::command_type()
@@ -101,14 +84,6 @@ where
 {
     type Payload = T;
     const CONSISTENCY: CommandConsistency = CommandConsistency::Atomic;
-
-    fn payload(&self) -> &T {
-        &self.payload
-    }
-
-    fn __finalize_committed(payload: T) -> Self {
-        Self::from_committed_payload(payload)
-    }
 
     fn __command_output_type() -> CommandTypeDef {
         read_model_command_type::<T>()
@@ -134,30 +109,6 @@ where
     }
 }
 
-macro_rules! crate_committed_constructor {
-    ($wrapper:ident) => {
-        impl<T> $wrapper<T> {
-            /// The ledger-aware committer is the only intended caller.
-            pub(crate) fn from_committed_payload(payload: T) -> Self {
-                Self { payload }
-            }
-        }
-    };
-}
-
-crate_committed_constructor!(Succeeded);
-crate_committed_constructor!(Eventual);
-
-impl<T> Atomic<T>
-where
-    T: RelationalReadModel,
-{
-    /// Created only after a proof-bearing staged projection commits.
-    fn from_committed_payload(payload: T) -> Self {
-        Self { payload }
-    }
-}
-
 impl<T> sealed::PreparableOutcome for Succeeded<T> {}
 impl<T> sealed::PreparableOutcome for Eventual<T> {}
 
@@ -165,11 +116,6 @@ impl<T> sealed::PreparableOutcome for Eventual<T> {}
 pub trait CommandOutcome: sealed::Outcome + Send + Sync + 'static {
     type Payload: Serialize + Send + Sync + 'static;
     const CONSISTENCY: CommandConsistency;
-
-    fn payload(&self) -> &Self::Payload;
-
-    #[doc(hidden)]
-    fn __finalize_committed(payload: Self::Payload) -> Self;
 
     #[doc(hidden)]
     fn __command_output_type() -> CommandTypeDef;
@@ -292,14 +238,11 @@ impl<K: CommandOutcome> PreparedCommand<K> {
                 if self.projection_proof.is_some() || modeled_direct_plan.is_some() {
                     return Err(CommandCommitProofError::UnexpectedProjectionProof);
                 }
-                contract.validate_outbox_fact_coverage(outbox_messages)
+                contract.validate_declares_projection_events()
             }
             CommandConsistency::Atomic => {
                 if !has_staged_aggregate_events && outbox_messages.is_empty() {
                     return Err(CommandCommitProofError::DurableEventMissing);
-                }
-                if !contract.confirmations.is_empty() {
-                    return Err(CommandCommitProofError::ProjectedHasConfirmations);
                 }
                 let proof = self
                     .projection_proof
@@ -312,10 +255,10 @@ impl<K: CommandOutcome> PreparedCommand<K> {
                                 .into(),
                         ));
                     }
-                    validate_resolved_direct_plan(modeled)?;
+                    let mutation = validate_resolved_direct_plan(modeled)?;
                     proof.validate(
                         contract.output_type_id,
-                        std::iter::once(&modeled.write_plan),
+                        std::iter::once(&TableWritePlan::new(vec![mutation])),
                     )
                 } else {
                     proof.validate(contract.output_type_id, read_model_plans.iter())
@@ -324,15 +267,10 @@ impl<K: CommandOutcome> PreparedCommand<K> {
         }
     }
 
-    /// The durable committer is the sole intended consumer.
-    pub(crate) fn finalize_after_commit(self) -> (K, serde_json::Value) {
-        let payload = self
-            .payload
-            .expect("prepared command payload is materialized before commit");
-        let serialized_payload = self
-            .serialized_payload
-            .expect("prepared command payload is serialized before commit");
-        (K::__finalize_committed(payload), serialized_payload)
+    #[cfg(test)]
+    pub(crate) fn finalize_after_commit(self) -> serde_json::Value {
+        self.serialized_payload
+            .expect("prepared command payload is serialized before commit")
     }
 
     /// Materialize the typed result from the exact modeled full-row upsert.
@@ -352,14 +290,13 @@ impl<K: CommandOutcome> PreparedCommand<K> {
                 "modeled projected result has no resolved projection plan".into(),
             )
         })?;
-        validate_resolved_direct_plan(modeled)?;
-        let [crate::table::TableMutation::UpsertRow(row)] = modeled.write_plan.mutations.as_slice()
+        let crate::table::TableMutation::UpsertRow(row) = validate_resolved_direct_plan(modeled)?
         else {
             return Err(CommandCommitProofError::DirectProjection(
                 "modeled projected result must contain one complete row".into(),
             ));
         };
-        let payload = K::__projected_payload_from_row(row.values.clone())
+        let payload = K::__projected_payload_from_row(row.values)
             .map_err(|error| CommandCommitProofError::DirectProjection(error.to_string()))?
             .ok_or_else(|| {
                 CommandCommitProofError::DirectProjection(
@@ -389,12 +326,13 @@ impl<K: CommandOutcome> PreparedCommand<K> {
         Ok(())
     }
 
-    /// Remove the proof-matched projected upsert from ordinary table plans and
-    /// seal it as the repository's causal direct-projection participant.
+    /// Remove the proof-matched projected upsert from the workspace's staged
+    /// row and seal it as the repository's causal direct-projection
+    /// participant.
     ///
     /// Succeeded and Eventual commands return no participant. An Atomic command
-    /// must have exactly one resolved declaration-owned target; the extracted
-    /// mutation is never also submitted through the legacy/raw plan path.
+    /// must have exactly one resolved declaration-owned target; the staged row
+    /// commits only through that participant.
     pub(crate) fn seal_direct_projection(
         &self,
         target: Option<ResolvedDirectProjectionTarget>,
@@ -423,19 +361,14 @@ impl<K: CommandOutcome> PreparedCommand<K> {
                                 .into(),
                         ));
                     }
-                    validate_resolved_direct_plan(&modeled)?;
-                    proof.validate(
-                        TypeId::of::<K::Payload>(),
-                        std::iter::once(&modeled.write_plan),
-                    )?;
-                    let LoweredProjectionPlan {
-                        mut write_plan,
-                        resolved,
-                    } = modeled;
-                    let mutation = write_plan
+                    let plan = TableWritePlan::new(vec![validate_resolved_direct_plan(&modeled)?]);
+                    proof.validate(TypeId::of::<K::Payload>(), std::iter::once(&plan))?;
+                    let resolved = modeled.resolved;
+                    let mutation = plan
                         .mutations
-                        .pop()
-                        .expect("validated modeled direct plan has one physical mutation");
+                        .into_iter()
+                        .next()
+                        .expect("the validated modeled direct plan has one physical mutation");
                     target.seal_resolved(&resolved, mutation, causation_id)
                 } else {
                     let mutation =

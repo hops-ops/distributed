@@ -2,28 +2,24 @@
 //! (docker compose, its own project and port) holding the fleet bucket, the
 //! worker deployed to it with `celld deploy`, and N `celld` nodes in
 //! production mode. Kills only what it started; removes the container on
-//! drop. Skips (None) without docker / aws / a built worker unless env
-//! `required` is set.
+//! drop. The test that uses it is live (`#[ignore = "live: ..."]`, run with
+//! `--ignored`): without docker, aws or a built worker it panics with the
+//! reason.
 
 #![allow(dead_code)]
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+// Picked outside the ephemeral ranges. A node's ports are deployed into
+// the worker's vars (`{nodes}`) before the nodes start, so a taken port is
+// not retried here: that would mean a redeploy.
+use super::celld_support::ports::free_port;
 use super::celld_support::{blocking_get, copy_dir};
 
 const ACCESS_KEY: &str = "fleettest";
 const SECRET_KEY: &str = "fleettestsecret123";
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 pub struct Node {
     pub name: String,
@@ -41,45 +37,32 @@ pub struct Fleet {
     pub nodes: Vec<Node>,
 }
 
-fn skip(required: &str, reason: String) -> Option<Fleet> {
-    assert!(
-        std::env::var_os(required).is_none(),
-        "{required} is set but the fleet is unavailable: {reason}"
-    );
-    eprintln!("skipping the celld fleet test: {reason}");
-    None
-}
-
 impl Fleet {
     /// Start `nodes` nodes serving the worker in `worker` with extra
     /// string `vars` (`{nodes}` in a value is replaced by the operator
     /// listeners, `node-a=127.0.0.1:p,…`).
-    pub fn start(
-        worker: &Path,
-        nodes: usize,
-        vars: &[(&str, &str)],
-        required: &str,
-    ) -> Option<Self> {
-        if !worker.join("build/worker/shim.mjs").exists() {
-            return skip(required, format!("build {} first", worker.display()));
-        }
+    /// Panics with the reason when the fleet cannot start; a fleet started
+    /// so far is torn down by its `Drop` while the panic unwinds.
+    pub fn start(worker: &Path, nodes: usize, vars: &[(&str, &str)]) -> Self {
+        assert!(
+            worker.join("build/worker/shim.mjs").exists(),
+            "live celld fleet test: build {} first",
+            worker.display()
+        );
         for tool in ["docker", "aws"] {
-            if Command::new(tool).arg("--version").output().is_err() {
-                return skip(required, format!("`{tool}` is not available"));
-            }
+            assert!(
+                Command::new(tool).arg("--version").output().is_ok(),
+                "live celld fleet test: `{tool}` is not available"
+            );
         }
         let binary = std::env::var("CELLD_BIN").unwrap_or_else(|_| "celld".into());
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        let dir = std::env::temp_dir().join(format!(
-            "distributed-celld-fleet-{}-{stamp}",
-            std::process::id()
-        ));
+        // One name for the temp directory and the compose project (lowercase
+        // ASCII letters, digits and `-`, as compose requires).
+        let name = crate::unique::unique("dg-fleet");
+        let dir = std::env::temp_dir().join(&name);
         std::fs::create_dir_all(&dir).unwrap();
         let mut fleet = Self {
-            project: format!("dg-fleet-{}-{}", std::process::id(), stamp % 100_000),
+            project: name,
             s3_port: free_port(),
             bucket: "dg-fleet".into(),
             binary,
@@ -95,7 +78,7 @@ impl Fleet {
             });
         }
         if let Err(reason) = fleet.s3_up() {
-            return skip(required, reason);
+            unavailable(reason);
         }
         let listeners = fleet
             .nodes
@@ -108,14 +91,14 @@ impl Fleet {
             .map(|(k, v)| (k.to_string(), v.replace("{nodes}", &listeners)))
             .collect();
         if let Err(reason) = fleet.deploy(worker, &vars) {
-            return skip(required, reason);
+            unavailable(reason);
         }
         for i in 0..fleet.nodes.len() {
             if let Err(reason) = fleet.start_node(i) {
-                return skip(required, reason);
+                unavailable(reason);
             }
         }
-        Some(fleet)
+        fleet
     }
 
     fn env(&self, command: &mut Command) {
@@ -297,6 +280,10 @@ impl Drop for Fleet {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
+}
+
+fn unavailable(reason: String) -> ! {
+    panic!("live celld fleet test: the fleet did not start: {reason}");
 }
 
 /// Drop `//` line comments (wrangler.jsonc).

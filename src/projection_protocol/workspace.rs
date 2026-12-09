@@ -8,20 +8,21 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+#[cfg(any(feature = "graphql", test))]
+use super::ProjectionExecutionSnapshotBatchRequest;
 use super::{
-    ProjectionCommitBatch, ProjectionEpoch, ProjectionExecutionSnapshotBatchRequest,
-    ProjectionGraphSnapshotRequest, ProjectionModelOwnership, ProjectionObservationKind,
+    ProjectionCommitBatch, ProjectionModelOwnership, ProjectionObservationKind,
     ProjectionObservationRequest, ProjectionObservationTarget, ProjectionProtocolError,
     ProjectionQuerySnapshotRequest, ProjectionRecordExpectation, ProjectionRecordMutation,
     ProjectionRecordScope, ProjectionScopeCodec, RecordRevision, RecordTransition,
     TrustedProjectionInput,
 };
-use crate::read_model::{RelationalReadModel, RelationalReadModelIncludes};
+use crate::projection::ProjectionProgramId;
+use crate::read_model::RelationalReadModel;
 use crate::table::{
     DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey, RowPatch,
     RowWriteMode, TableMutation, TableRowMutation, TableSchema,
 };
-use crate::ProjectionProgramId;
 
 /// Typed, commit-less workspace passed to a causal projector handler.
 ///
@@ -33,7 +34,6 @@ pub struct ProjectionWorkspace {
     codec: Arc<ProjectionScopeCodec>,
     partition_value: Option<serde_json::Value>,
     input: TrustedProjectionInput,
-    change_epoch: ProjectionEpoch,
     program_id: Option<ProjectionProgramId>,
     ownership: BTreeMap<String, String>,
     mutations: Vec<ProjectionRecordMutation>,
@@ -46,16 +46,14 @@ impl ProjectionWorkspace {
         codec: Arc<ProjectionScopeCodec>,
         partition_value: Option<serde_json::Value>,
         input: TrustedProjectionInput,
-        change_epoch: ProjectionEpoch,
     ) -> Result<Self, ProjectionProtocolError> {
-        Self::new_with_program_id(codec, partition_value, input, change_epoch, None)
+        Self::new_with_program_id(codec, partition_value, input, None)
     }
 
     pub(crate) fn new_with_program_id(
         codec: Arc<ProjectionScopeCodec>,
         partition_value: Option<serde_json::Value>,
         input: TrustedProjectionInput,
-        change_epoch: ProjectionEpoch,
         program_id: Option<ProjectionProgramId>,
     ) -> Result<Self, ProjectionProtocolError> {
         if codec.topology() != input.cursor.topology() {
@@ -75,7 +73,6 @@ impl ProjectionWorkspace {
             codec,
             partition_value,
             input,
-            change_epoch,
             program_id,
             ownership: BTreeMap::new(),
             mutations: Vec::new(),
@@ -252,13 +249,13 @@ impl ProjectionWorkspace {
         )
     }
 
+    #[cfg(any(feature = "graphql", test))]
     pub(crate) fn execution_snapshot_request(
         &self,
-        mutations: &[TableMutation],
+        records: &[(&'static TableSchema, &RowKey)],
     ) -> Result<ProjectionExecutionSnapshotBatchRequest, ProjectionProtocolError> {
-        let mut requests = Vec::with_capacity(mutations.len());
-        for mutation in mutations {
-            let (schema, key) = mutation_schema_key(mutation);
+        let mut requests = Vec::with_capacity(records.len());
+        for &(schema, key) in records {
             self.ensure_registered_schema(schema)?;
             requests.push(ProjectionQuerySnapshotRequest::new(
                 &self.codec,
@@ -271,40 +268,7 @@ impl ProjectionWorkspace {
         ProjectionExecutionSnapshotBatchRequest::new(requests)
     }
 
-    /// Graph include snapshot builder (protocol store API). Retained for
-    /// adapter conformance; portable projectors use single-scope loads.
-    #[allow(dead_code)]
-    pub(crate) fn graph_snapshot_request<M>(
-        &self,
-        key: RowKey,
-        includes: Vec<String>,
-        max_unique_record_scopes: usize,
-    ) -> Result<ProjectionGraphSnapshotRequest, ProjectionProtocolError>
-    where
-        M: RelationalReadModel + RelationalReadModelIncludes,
-    {
-        let includes = includes
-            .into_iter()
-            .map(|include| {
-                let schema = M::include_target_schema(&include)?;
-                self.ensure_registered_schema(schema)?;
-                Ok((
-                    include,
-                    self.codec
-                        .registered_schema_owned(&schema.model_name)
-                        .map_err(|error| {
-                            ProjectionProtocolError::InvalidBatch(error.to_string())
-                        })?,
-                ))
-            })
-            .collect::<Result<Vec<_>, ProjectionProtocolError>>()?;
-        ProjectionGraphSnapshotRequest::new(
-            self.query_snapshot_request::<M>(key)?,
-            includes,
-            max_unique_record_scopes,
-        )
-    }
-
+    #[cfg(any(feature = "graphql", test))]
     pub(crate) fn record_scope(
         &self,
         schema: &'static TableSchema,
@@ -321,10 +285,12 @@ impl ProjectionWorkspace {
             .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))
     }
 
+    #[cfg(any(feature = "graphql", test))]
     pub(crate) fn partition_value(&self) -> Option<&serde_json::Value> {
         self.partition_value.as_ref()
     }
 
+    #[cfg(any(feature = "graphql", test))]
     pub(crate) fn stage_execution_mutation(
         &mut self,
         mutation: TableMutation,
@@ -394,7 +360,6 @@ impl ProjectionWorkspace {
         let ownership = self.ownership()?;
         let batch = ProjectionCommitBatch {
             input: self.input,
-            change_epoch: self.change_epoch,
             ownership,
             mutations: self.mutations,
             observations: self.observations,
@@ -491,6 +456,7 @@ impl ProjectionWorkspace {
     }
 }
 
+#[cfg(any(feature = "graphql", test))]
 fn mutation_schema_key(mutation: &TableMutation) -> (&'static TableSchema, &RowKey) {
     match mutation {
         TableMutation::UpsertRow(mutation) => (mutation.schema, &mutation.key),
@@ -499,6 +465,7 @@ fn mutation_schema_key(mutation: &TableMutation) -> (&'static TableSchema, &RowK
     }
 }
 
+#[cfg(any(feature = "graphql", test))]
 fn validate_execution_mutation_shape(
     mutation: &TableMutation,
     expectation: &ProjectionRecordExpectation,
@@ -545,8 +512,8 @@ fn validate_execution_mutation_shape(
 mod tests {
     use super::*;
     use crate::projection_protocol::{
-        ProjectionGeneration, ProjectionInputCursor, ProjectionInputFingerprint, ProjectionSource,
-        ProjectorTopologyId,
+        ProjectionEpoch, ProjectionGeneration, ProjectionInputCursor, ProjectionInputFingerprint,
+        ProjectionSource, ProjectorTopologyId,
     };
     use crate::table::{ColumnType, PrimaryKey, RowValue, RowValues, TableColumn, TableKind};
 
@@ -571,7 +538,6 @@ mod tests {
                 ],
                 primary_key: PrimaryKey::new(["todo_id"]),
                 version_column: Some("_sourced_version".into()),
-                foreign_keys: Vec::new(),
                 indexes: Vec::new(),
                 relationships: Vec::new(),
                 kind: TableKind::ReadModel,
@@ -619,13 +585,7 @@ mod tests {
             true,
         )
         .unwrap();
-        ProjectionWorkspace::new(
-            Arc::new(codec),
-            partition_value,
-            input,
-            ProjectionEpoch::new("changes-v1").unwrap(),
-        )
-        .unwrap()
+        ProjectionWorkspace::new(Arc::new(codec), partition_value, input).unwrap()
     }
 
     #[test]

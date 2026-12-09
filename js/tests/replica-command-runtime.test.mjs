@@ -1,16 +1,17 @@
-import { createLazyReplicaCommandRuntime } from '../dist/replica/command-runtime/lazy.js';
+import { createLazyReplicaCommandRuntime } from '../dist/replica/lazy.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { createCacheEngine } from '../dist/internal/cache-engine.js';
+import { createReplicaCommandRuntime, ReplicaCommandRuntimeError } from '../dist/replica/index.js';
 import {
-	createReplicaCommandRuntime,
 	replicaCommandAuthority,
+	replicaCommandAwaitsFetch,
 	replicaCommandDirectProjection,
-	replicaCommandProjectionDelta,
-	ReplicaCommandRuntimeError
-} from '../dist/replica/command-runtime.js';
+	replicaCommandLayerHeld,
+	replicaCommandProjectionDelta
+} from '../dist/replica/command-runtime/symbols.js';
 import {
 	createDistributedReplica,
 	prepareReplicaCommand,
@@ -27,8 +28,6 @@ import {
 	TodoModel,
 	todoFrame
 } from './fixtures/adapter-conformance.mjs';
-import { createReplicaIndexedDbPersistence } from '../dist/replica/persistence.js';
-import { FakeIndexedDb } from './fixtures/fake-indexeddb.mjs';
 
 const HASH_A = `sha256:${'a'.repeat(64)}`;
 const HASH_B = `sha256:${'b'.repeat(64)}`;
@@ -214,7 +213,6 @@ function projection(operation = 'upsert', model = Todo) {
 			Object.freeze({
 				programId: PROGRAM,
 				bindingId: BINDING,
-				epoch: 'todos-v1',
 				programIrVersion: 1,
 				operationSemanticsVersion: 1
 			})
@@ -312,8 +310,7 @@ function directProjectionArtifact() {
 					digest: HASH_D
 				}),
 				model: Todo.id,
-				identityFields: Todo.identityFields,
-				changeEpoch: 'todos-v1'
+				identityFields: Todo.identityFields
 			})
 		}),
 		output: Object.freeze({
@@ -452,7 +449,6 @@ function commandMetadata(request, options = {}) {
 				{
 					program_id: PROGRAM,
 					binding_id: options.bindingId ?? BINDING,
-					epoch: 'todos-v1',
 					program_ir_version: 1,
 					operation_semantics_version: 1
 				}
@@ -646,6 +642,10 @@ class TestReplica {
 
 	layer(id) {
 		return this.engine.optimisticLayerState(id);
+	}
+
+	[replicaCommandLayerHeld](id) {
+		return this.layer(id) !== undefined;
 	}
 
 	invalidate() {
@@ -898,14 +898,623 @@ test('generated command runtime retains an accepted projection until a matching 
 	watch.destroy();
 });
 
+/*
+ * Retention: the per-command state of the runtime and of the replica returns
+ * to its baseline once every command has succeeded, failed or retired, however
+ * its layer left. (The watch-destroy half lives in replica-retention.test.mjs;
+ * this half needs this file's command fixtures.)
+ */
+test('per-command state returns to baseline after commands succeed, fail, are cancelled and retire', async () => {
+	const BASE = { id: 'todo-1', title: 'base', status: 'open' };
+	let liveObserver;
+	let position = 1;
+	const frame = (source, observations = []) =>
+		commandFrame(CommandTodos, [BASE], {
+			source,
+			position: String(source === 'live' ? ++position : position),
+			observations
+		});
+	const replica = createDistributedReplica({
+		transport: {
+			fetch: () => Promise.resolve(frame('query')),
+			subscribe(_request, observer) {
+				liveObserver = observer;
+				return () => undefined;
+			}
+		}
+	});
+	replica.writeResult(CommandTodos, {}, frame('query'), 'network');
+	const watch = replica.watch(CommandTodos, {}, { live: true });
+	liveObserver.next(frame('live'));
+	const settle = async () => {
+		for (let turn = 0; turn < 5; turn += 1) {
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+	};
+	const observe = (metadata) =>
+		metadata.expects.map((expectation) => ({
+			...expectation,
+			causationId: metadata.causationId
+		}));
+
+	// Per command id: how dispatch and status answer, and the dispatched request.
+	const dispatches = new Map();
+	const statuses = new Map();
+	const requests = new Map();
+	const background = [];
+	const runtime = createReplicaCommandRuntime(
+		replica,
+		{
+			dispatch(request) {
+				requests.set(request.commandId, request);
+				return dispatches.get(request.commandId)(request);
+			},
+			status(request) {
+				const command = requests.get(request.commandId);
+				return Promise.resolve(
+					statusEnvelope(request, statuses.get(request.commandId)(command))
+				);
+			}
+		},
+		{
+			change: artifact({ model: TodoModel }),
+			refresh: artifact({
+				name: 'todo.refresh',
+				model: TodoModel,
+				modeled: false,
+				revalidate: true
+			})
+		},
+		{ status: STATUS, onBackgroundError: (error) => background.push(error) }
+	);
+	const runtimeBaseline = runtime._sizes();
+	const replicaBaseline = replica._sizes();
+	const nextId = (() => {
+		let counter = 0;
+		return () =>
+			`018f47de-3d2a-7${(++counter).toString(16).padStart(3, '0')}-8abc-0123456789ab`;
+	})();
+	const change = (commandId, options = {}) =>
+		runtime.commands.change(
+			{ id: 'todo-1', title: 'optimistic' },
+			{ commandId, ...options }
+		);
+
+	const ROUNDS = 3;
+	for (let round = 0; round < ROUNDS; round += 1) {
+		// 1. Accepted, then retired by a live frame proving its receipt.
+		const proven = nextId();
+		dispatches.set(proven, (request) =>
+			Promise.resolve(envelope(request, { model: TodoModel }))
+		);
+		const receipt = await change(proven);
+		assert.ok(runtime._sizes().appliedProjections > 0);
+		liveObserver.next(frame('live', observe(receipt.metadata)));
+		assert.equal((await receipt.projected).state, 'atomic');
+
+		// 2. Outcome pending, recovered by status, then retired by a live frame
+		// the runtime never sees as its own: no pending projection tracks it.
+		const recovered = nextId();
+		dispatches.set(recovered, (request) =>
+			Promise.resolve(
+				envelope(request, {
+					command: commandMetadata(request, {
+						state: 'in_progress',
+						projection: false
+					})
+				})
+			)
+		);
+		let metadata;
+		statuses.set(recovered, (request) =>
+			(metadata = commandMetadata(request, { model: TodoModel }))
+		);
+		let recovery;
+		await assert.rejects(change(recovered), (error) => {
+			recovery = error.recovery;
+			return error.code === 'REPLICA_COMMAND_OUTCOME_PENDING';
+		});
+		assert.equal((await recovery.status()).state, 'succeeded_pending_projection');
+		assert.deepEqual(runtime.pendingCommandIds(), [recovered]);
+		liveObserver.next(frame('live', observe(metadata)));
+		assert.deepEqual(
+			runtime.pendingCommandIds(),
+			[],
+			'a layer the replica retired is no longer pending'
+		);
+
+		// 3. Ambiguous transport, then a terminal rejection by status.
+		const ambiguous = nextId();
+		dispatches.set(ambiguous, () => Promise.reject(new Error('connection reset')));
+		statuses.set(ambiguous, (request) =>
+			commandMetadata(request, { model: TodoModel, state: 'rejected' })
+		);
+		await assert.rejects(change(ambiguous), (error) => {
+			recovery = error.recovery;
+			return error.code === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS';
+		});
+		assert.equal((await recovery.status()).state, 'rejected');
+
+		// 4. A receipt with GraphQL errors fails closed and revalidates.
+		const invalid = nextId();
+		dispatches.set(invalid, (request) =>
+			Promise.resolve(
+				envelope(request, {
+					model: TodoModel,
+					errors: [{ message: 'unexpected resolver error' }]
+				})
+			)
+		);
+		await assert.rejects(change(invalid), {
+			code: 'REPLICA_COMMAND_PROTOCOL_INVALID'
+		});
+
+		// 5. A second command on the same record queues behind the first and
+		// is cancelled before it dispatches.
+		const first = nextId();
+		const queued = nextId();
+		let release;
+		dispatches.set(first, (request) =>
+			new Promise((resolve) => {
+				release = () => resolve(envelope(request, { model: TodoModel }));
+			})
+		);
+		dispatches.set(queued, () => assert.fail('a cancelled command dispatched'));
+		const firstCall = change(first);
+		const caller = new AbortController();
+		const queuedCall = change(queued, { signal: caller.signal });
+		await settle();
+		assert.ok(runtime._sizes().dispatchTails > 0);
+		caller.abort(new Error('superseded'));
+		release();
+		await assert.rejects(queuedCall, { code: 'REPLICA_COMMAND_ABORTED' });
+		const firstReceipt = await firstCall;
+		liveObserver.next(frame('live', observe(firstReceipt.metadata)));
+		await firstReceipt.projected;
+
+		// 6. Required revalidation without a modeled projection: retired by the
+		// refetch the runtime starts.
+		const refreshed = nextId();
+		dispatches.set(refreshed, (request) =>
+			Promise.resolve(
+				envelope(request, {
+					command: commandReceipt({
+						commandId: request.commandId,
+						causationId: `cause:${request.commandId}`,
+						state: COMMAND_STATE.SUCCEEDED,
+						consistency: COMMAND_CONSISTENCY.EVENTUAL
+					})
+				})
+			)
+		);
+		await runtime.commands.refresh(
+			{ id: 'todo-1', title: 'refresh' },
+			{ commandId: refreshed }
+		);
+		await settle();
+
+		await settle();
+		assert.deepEqual(runtime._sizes(), runtimeBaseline, `runtime, round ${round}`);
+		assert.deepEqual(replica._sizes(), replicaBaseline, `replica, round ${round}`);
+		assert.deepEqual(runtime.pendingCommandIds(), []);
+	}
+	assert.deepEqual(background, []);
+	assert.equal(watch.get().data.todos[0].title, 'base');
+	runtime.dispose();
+	watch.destroy();
+});
+
+// A created row (`todo-2`) the base does not hold yet, proven by its receipt
+// or by a later status read. `race` lets a refetch store the server row
+// before the receipt arrives; `live` keeps an open stream covering the list.
+async function provenCreate({ via, race = false, live = false }) {
+	const BASE = { id: 'todo-1', title: 'base', status: 'open' };
+	const SERVER = { id: 'todo-2', title: 'server', status: 'open' };
+	// Each query answers with the rows it is given when the test releases it.
+	const fetches = [];
+	let liveObserver;
+	const replica = createDistributedReplica({
+		transport: {
+			fetch() {
+				let resolve;
+				const response = new Promise((settle) => (resolve = settle));
+				fetches.push((rows, position) =>
+					resolve(commandFrame(CommandTodos, rows, { position }))
+				);
+				return response;
+			},
+			...(live
+				? {
+						subscribe(_request, observer) {
+							liveObserver = observer;
+							return () => undefined;
+						}
+					}
+				: {})
+		}
+	});
+	replica.writeResult(
+		CommandTodos,
+		{},
+		commandFrame(CommandTodos, [BASE]),
+		'network'
+	);
+	const watch = replica.watch(CommandTodos, {}, live ? { live: true } : {});
+	if (live) assert.ok(liveObserver, 'live stream must be open');
+	const observed = (metadata) =>
+		Object.freeze({
+			...metadata,
+			observations: Object.freeze(
+				metadata.expects.map((expectation) =>
+					Object.freeze({
+						...expectation,
+						causationId: metadata.causationId
+					})
+				)
+			)
+		});
+	let respond;
+	let metadata;
+	const runtime = createReplicaCommandRuntime(
+		replica,
+		{
+			dispatch(request) {
+				return new Promise((resolve) => {
+					respond = () => {
+						metadata = commandMetadata(request, {
+							model: TodoModel,
+							actualTitle: 'server'
+						});
+						resolve(
+							envelope(request, {
+								command: via === 'receipt' ? observed(metadata) : metadata
+							})
+						);
+					};
+				});
+			},
+			status(request) {
+				return Promise.resolve(statusEnvelope(request, observed(metadata)));
+			}
+		},
+		{ change: artifact({ model: TodoModel }) },
+		{ status: STATUS }
+	);
+	const call = runtime.commands.change(
+		{ id: 'todo-2', title: 'server' },
+		{ commandId: COMMAND_A }
+	);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.ok(respond, 'dispatch must be in flight');
+	// Queries started before the proof answer now; under `race` the server
+	// row reaches the base this way, before the receipt does.
+	for (const release of fetches.splice(0)) {
+		release(race ? [BASE, SERVER] : [BASE], '2');
+	}
+	await new Promise((resolve) => setImmediate(resolve));
+	respond();
+	const receipt = await call;
+	assert.equal(receipt.state, 'succeeded_pending_projection');
+	// Let the receipt, or the status monitor's first read, prove it.
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const layerRetained = () => {
+		try {
+			replica.createOptimisticLayer(COMMAND_A, () => undefined);
+		} catch {
+			return true;
+		}
+		replica.rejectOptimisticLayer(COMMAND_A);
+		return false;
+	};
+	/** Queries started after the proof. */
+	const refetches = fetches;
+	const serve = () => refetches[0]([BASE, SERVER], '3');
+	return { watch, runtime, receipt, refetches, serve, layerRetained };
+}
+
+for (const via of ['receipt', 'status']) {
+	test(`a created row proven by its ${via} retires through a fetch without live delivery`, async () => {
+		// No live stream will ever deliver the row, so only a query started
+		// after the proof can bring it into the base and retire the layer.
+		const { watch, runtime, receipt, refetches, serve, layerRetained } =
+			await provenCreate({ via });
+		try {
+			assert.equal(refetches.length, 1);
+			// Until that fetch lands, the layer (and its preview) stays.
+			assert.equal(layerRetained(), true);
+			serve();
+			assert.equal((await receipt.projected).state, 'atomic');
+			assert.equal(layerRetained(), false);
+			assert.equal(watch.get().data.todos[1].title, 'server');
+			assert.equal(watch.get().pending.size, 0);
+			assert.equal(refetches.length, 1);
+		} finally {
+			runtime.dispose();
+			watch.destroy();
+		}
+	});
+
+	test(`a created row proven by its ${via} waits for an open live stream instead of fetching`, async () => {
+		const { watch, runtime, refetches, layerRetained } = await provenCreate({
+			via,
+			live: true
+		});
+		try {
+			// The stream will deliver the authoritative frame: no command-
+			// triggered query races sibling commands.
+			assert.equal(refetches.length, 0);
+			assert.equal(layerRetained(), true);
+		} finally {
+			runtime.dispose();
+			watch.destroy();
+		}
+	});
+}
+
+test('a created row a refetch already stored before its receipt is neither pending nor refetched', async () => {
+	const { watch, runtime, refetches } = await provenCreate({
+		via: 'receipt',
+		race: true
+	});
+	try {
+		// The base holds the server row, so the row is usable at once and the
+		// exact delta needs no further fetch.
+		assert.equal(refetches.length, 0);
+		assert.equal(watch.get().pending.size, 0);
+		assert.equal(watch.get().data.todos[1].title, 'server');
+	} finally {
+		runtime.dispose();
+		watch.destroy();
+	}
+});
+
+/*
+ * Command receipts carry record revisions. An atomic receipt names the row
+ * its own transaction wrote; an eventual receipt names only the write-side
+ * causation, and the read side's observation names the row revision the
+ * projector wrote. A layer retires once the base holds that row at or past
+ * that revision, and never hides a later one.
+ */
+function revisionReplica(initial = {}) {
+	const fetches = [];
+	const replica = createDistributedReplica({
+		transport: {
+			fetch(request) {
+				fetches.push(request);
+				return Promise.reject(new Error('no refetch expected'));
+			}
+		}
+	});
+	replica.writeResult(
+		CommandTodos,
+		{},
+		commandFrame(CommandTodos, [
+			{ id: 'todo-1', title: 'base', status: 'open', ...initial }
+		]),
+		'network'
+	);
+	const watch = replica.watch(CommandTodos, {});
+	return {
+		replica,
+		watch,
+		fetches,
+		row: () => watch.get().data.todos[0],
+		held: () => replica[replicaCommandLayerHeld](COMMAND_A),
+		serverRow(fields, position) {
+			replica.writeResult(
+				CommandTodos,
+				{},
+				commandFrame(
+					CommandTodos,
+					[{ id: 'todo-1', title: 'base', status: 'open', ...fields }],
+					{ position }
+				),
+				'network'
+			);
+		}
+	};
+}
+
+/** The status a read side reports once its projector wrote `revision`. */
+function observedAt(metadata, revision) {
+	return Object.freeze({
+		...metadata,
+		state: COMMAND_STATE.ATOMIC,
+		observations: Object.freeze(
+			metadata.expects.map((expectation) =>
+				Object.freeze({
+					...expectation,
+					causationId: metadata.causationId,
+					record: Object.freeze({
+						scopeToken: 'record:todo-1',
+						incarnation: '1',
+						revision
+					})
+				})
+			)
+		)
+	});
+}
+
+function eventualStatusRuntime(harness, observedRevision) {
+	let metadata;
+	const runtime = createReplicaCommandRuntime(
+		harness.replica,
+		{
+			dispatch(request) {
+				metadata = commandMetadata(request, {
+					model: TodoModel,
+					actualTitle: request.variables.input.title
+				});
+				return Promise.resolve(envelope(request, { command: metadata }));
+			},
+			status(request) {
+				return Promise.resolve(
+					statusEnvelope(request, observedAt(metadata, observedRevision))
+				);
+			}
+		},
+		{ change: artifact({ model: TodoModel }) },
+		{ status: STATUS }
+	);
+	return runtime;
+}
+
+for (const edit of ['done', 'reopen']) {
+	test(`an atomic ${edit} edit without live delivery retires on its receipt, without a refetch`, async () => {
+		const [from, to] = edit === 'done' ? ['open', 'completed'] : ['completed', 'open'];
+		const harness = revisionReplica({ status: from });
+		const runtime = createReplicaCommandRuntime(
+			harness.replica,
+			{
+				dispatch(request) {
+					// The same transaction wrote the row at revision 2.
+					return Promise.resolve(
+						envelope(request, {
+							command: {
+								commandId: request.commandId,
+								causationId: `cause:${request.commandId}`,
+								state: 'atomic',
+								consistency: COMMAND_CONSISTENCY.ATOMIC,
+								expects: [],
+								observations: [],
+								records: [
+									{
+										model: TodoModel.id,
+										scopeToken: 'record:todo-1',
+										incarnation: '1',
+										revision: '2',
+										tombstone: false
+									}
+								]
+							},
+							data: {
+								[request.mutationField]: {
+									id: 'todo-1',
+									title: 'base',
+									status: to
+								}
+							}
+						})
+					);
+				}
+			},
+			{
+				[edit]: Object.freeze({
+					...artifact({
+						name: `todo.${edit}`,
+						model: TodoModel,
+						consistency: COMMAND_CONSISTENCY.ATOMIC,
+						modeled: false,
+						directProjection: Object.freeze({
+							topology: Object.freeze({ version: 1, name: 'todos', digest: HASH_D }),
+							model: TodoModel.id,
+							identityFields: TodoModel.identityFields
+						})
+					}),
+					output: Object.freeze({
+						kind: 'object',
+						definition: Object.freeze({
+							name: TodoModel.id,
+							fields: Object.freeze([
+								scalar('id', 'ID'),
+								scalar('title'),
+								scalar('status')
+							])
+						})
+					})
+				})
+			}
+		);
+		try {
+			const receipt = await runtime.commands[edit](
+				{ id: 'todo-1', title: 'base' },
+				{ commandId: COMMAND_A }
+			);
+			assert.equal(receipt.state, 'atomic');
+			assert.equal((await receipt.projected).state, 'atomic');
+			assert.equal(harness.held(), false);
+			assert.equal(harness.row().status, to);
+			assert.equal(harness.watch.get().pending.size, 0);
+			assert.deepEqual(harness.fetches, []);
+		} finally {
+			runtime.dispose();
+			harness.watch.destroy();
+		}
+	});
+}
+
+test('an eventual edit waits for a frame that shows its projected revision', async () => {
+	const harness = revisionReplica();
+	const runtime = eventualStatusRuntime(harness, '2');
+	try {
+		const receipt = await runtime.commands.change(
+			{ id: 'todo-1', title: 'edited' },
+			{ commandId: COMMAND_A }
+		);
+		assert.equal(receipt.state, 'succeeded_pending_projection');
+		// The read side wrote the row at revision 2; the base holds revision 1.
+		assert.equal((await receipt.status()).state, 'atomic');
+		assert.equal((await receipt.projected).state, 'atomic');
+		assert.equal(harness.held(), true);
+		assert.equal(harness.row().title, 'edited');
+
+		// A frame still at revision 1 proves nothing.
+		harness.serverRow({}, '1');
+		assert.equal(harness.held(), true);
+		assert.equal(harness.row().title, 'edited');
+
+		// A frame at revision 2 holds the write: the layer retires.
+		harness.serverRow({ title: 'edited' }, '2');
+		assert.equal(harness.held(), false);
+		assert.equal(harness.row().title, 'edited');
+		assert.deepEqual(harness.fetches, []);
+	} finally {
+		runtime.dispose();
+		harness.watch.destroy();
+	}
+});
+
+for (const order of ['frame-after-status', 'frame-before-status']) {
+	test(`a later concurrent server change is never masked (${order})`, async () => {
+		const harness = revisionReplica();
+		const runtime = eventualStatusRuntime(harness, '2');
+		try {
+			const receipt = await runtime.commands.change(
+				{ id: 'todo-1', title: 'edited' },
+				{ commandId: COMMAND_A }
+			);
+			// Someone else renamed the row after the projector applied this
+			// command: the frame is at revision 3.
+			if (order === 'frame-after-status') {
+				assert.equal((await receipt.status()).state, 'atomic');
+				assert.equal(harness.held(), true);
+				harness.serverRow({ title: 'renamed elsewhere' }, '3');
+			} else {
+				harness.serverRow({ title: 'renamed elsewhere' }, '3');
+				// Until the status names the projected revision, nothing
+				// relates revision 3 to this command.
+				assert.equal(harness.held(), true);
+				assert.equal((await receipt.status()).state, 'atomic');
+			}
+			assert.equal(harness.held(), false);
+			assert.equal(harness.row().title, 'renamed elsewhere');
+			assert.equal((await receipt.projected).state, 'atomic');
+			assert.deepEqual(harness.fetches, []);
+		} finally {
+			runtime.dispose();
+			harness.watch.destroy();
+		}
+	});
+}
+
 test('artifact v1 is rejected at the public boundary', () => {
 	assert.throws(
 		() =>
 			prepareReplicaCommand(
 				{
 					...artifact(),
-					version: 1,
-					effects: { version: 1, operations: [], fallback: 'revalidate' }
+					version: 1
 				},
 				{ id: 'todo-1', title: 'preview' },
 				{ commandId: COMMAND_A }
@@ -1449,6 +2058,11 @@ test('draining lifecycle live frames keep polling while pending and retire only 
 			},
 			status(request) {
 				statusCalls += 1;
+				// Status is durable and monotonic: a poll issued after the terminal
+				// frame can never report the earlier state. Polls back off on a
+				// timer (25 ms, then 75 ms, ...), so one may land while this test
+				// drives the live frames; hold it so it cannot race them.
+				if (terminalObserved) return new Promise(() => undefined);
 				return Promise.resolve(
 					statusEnvelope(
 						request,
@@ -2602,6 +3216,42 @@ test('terminal status rolls back only its tracked optimistic layer', async () =>
 	runtime.dispose();
 });
 
+test('a closed authorization generation drops the entries of the layers its purge removed', async () => {
+	const replica = new TestReplica();
+	const runtime = createReplicaCommandRuntime(
+		replica,
+		{
+			dispatch: (request) =>
+				Promise.resolve(
+					envelope(request, {
+						command: commandMetadata(request, {
+							state: 'in_progress',
+							projection: false
+						})
+					})
+				),
+			status: () => Promise.reject(new Error('not read'))
+		},
+		{ change: artifact() },
+		{ status: STATUS }
+	);
+	await assert.rejects(
+		runtime.commands.change(
+			{ id: 'todo-1', title: 'preview' },
+			{ commandId: COMMAND_A }
+		),
+		{ code: 'REPLICA_COMMAND_OUTCOME_PENDING' }
+	);
+	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
+	// The replica aborts the generation, then empties its cache.
+	replica.invalidate();
+	replica.engine.rejectOptimisticLayer(COMMAND_A);
+	await Promise.resolve();
+	assert.deepEqual(runtime.pendingCommandIds(), []);
+	assert.equal(runtime._sizes().unmanagedLayers, 0);
+	runtime.dispose();
+});
+
 test('caller abort after acceptance only bounds its projected awaitable', async () => {
 	const replica = new TestReplica();
 	const caller = new AbortController();
@@ -3045,8 +3695,7 @@ test('Atomic with portable preview IR does not require an eventual projection-de
 					digest: HASH_D
 				}),
 				model: Todo.id,
-				identityFields: Todo.identityFields,
-				changeEpoch: 'todos-v1'
+				identityFields: Todo.identityFields
 			})
 		}),
 		output: Object.freeze({
@@ -3171,8 +3820,7 @@ async function directProjectionRuntime() {
 					digest: HASH_D
 				}),
 				model: Todo.id,
-				identityFields: Todo.identityFields,
-				changeEpoch: 'todos-v1'
+				identityFields: Todo.identityFields
 			})
 		}),
 		output: Object.freeze({
@@ -3388,65 +4036,117 @@ test('calls made after preload cannot overtake earlier commands waiting for the 
 	runtime.dispose();
 });
 
-test('offline outbox: optimistic command waits offline, drains in order and surfaces rejection', async () => {
+const ID_DEFAULT = Object.freeze({
+	version: 1,
+	defaults: Object.freeze([
+		Object.freeze({ path: Object.freeze(['id']), generator: 'uuid_v7' })
+	])
+});
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+test('a command call holds its command id and generated input before dispatch settles', async () => {
 	const replica = new TestReplica();
-	const factory = new FakeIndexedDb();
-	const persistence = createReplicaIndexedDbPersistence({
-		indexedDB: factory,
-		databaseName: 'runtime-outbox'
-	});
-	let online = false;
-	const sent = [];
-	const network = {
-		dispatch(request) {
-			sent.push(request.commandId);
-			if (!online) return Promise.reject(new TypeError('Failed to fetch'));
-			return Promise.resolve(
-				request.commandId === COMMAND_B
-					? envelope(request, { state: 'rejected', projection: false, obligations: 0 })
-					: envelope(request, { actualTitle: 'actual-a' })
-			);
-		}
-	};
-	const settled = [];
-	const outbox = persistence.commandOutbox({
-		transport: network,
-		scope: () => replica.scope,
-		policy: { commands: { 'todo.upsert': { durable: true, sensitive: false } } },
-		isOnline: () => online,
-		onSettled: (s) => settled.push([s.commandId, s.outcome])
-	});
-	const runtime = createReplicaCommandRuntime(replica, outbox.transport, {
-		change: artifact()
-	});
-
-	const a = runtime.commands.change({ id: 'todo-1', title: 'preview-a' }, { commandId: COMMAND_A });
-	const b = runtime.commands.change({ id: 'todo-1', title: 'preview-b' }, { commandId: COMMAND_B });
-	const bRejected = assert.rejects(b, { code: 'REPLICA_COMMAND_REJECTED' });
-	assert.equal(replica.record('todo-1').fields.title, 'preview-b', 'optimism applies offline');
-	await tick();
-	await tick();
-	assert.deepEqual(sent, [], 'nothing was sent while offline');
-	assert.deepEqual(
-		(await outbox.pending()).map((p) => p.commandId),
-		[COMMAND_A],
-		'same-record dispatch order: B waits behind A inside the runtime'
+	const requests = [];
+	const runtime = createReplicaCommandRuntime(
+		replica,
+		{ dispatch: async (request) => (requests.push(request), envelope(request)) },
+		{ change: Object.freeze({ ...artifact(), inputDefaults: ID_DEFAULT }) }
 	);
+	const call = runtime.commands.change({ title: 'drafted' });
+	assert.match(call.commandId, UUID_V7);
+	assert.match(call.input.id, UUID_V7);
+	assert.equal(call.input.title, 'drafted');
+	assert.ok(Object.isFrozen(call));
+	// The preview row is keyed by the id the caller already holds.
+	assert.equal(replica.record(call.input.id).fields.title, 'drafted');
+	const receipt = await call;
+	assert.equal(receipt.commandId, call.commandId);
+	assert.equal(requests[0].variables.commandId, call.commandId);
+	assert.equal(requests[0].variables.input.id, call.input.id);
 
-	online = true;
-	const first = await outbox.drain();
-	assert.deepEqual(first.settled.map((s) => [s.commandId, s.outcome]), [[COMMAND_A, 'accepted']]);
-	const receipt = await a;
-	assert.equal(receipt.commandId, COMMAND_A);
-	// B is enqueued once A settles and drains automatically while online.
-	await bRejected;
-	assert.deepEqual(sent, [COMMAND_A, COMMAND_B]);
-	assert.deepEqual(settled, [
-		[COMMAND_A, 'accepted'],
-		[COMMAND_B, 'rejected']
-	]);
-	assert.equal(replica.record('todo-1').fields.title, 'actual-a', 'rejected layer rolled back');
-	assert.equal(factory.store('runtime-outbox', 'command-outbox').size, 0);
+	// An explicit value is sent as given and never regenerated.
+	const explicit = runtime.commands.change(
+		{ id: 'todo-9', title: 'mine' },
+		{ commandId: COMMAND_B }
+	);
+	assert.equal(explicit.commandId, COMMAND_B);
+	assert.equal(explicit.input.id, 'todo-9');
+	await explicit;
+	assert.equal(requests[1].variables.input.id, 'todo-9');
 	runtime.dispose();
-	persistence.close();
+});
+
+test('a failed call rejects and leaves no provisional row behind', async () => {
+	const replica = new TestReplica();
+	const runtime = createReplicaCommandRuntime(
+		replica,
+		{ dispatch: async () => ({ status: 503, errors: [{ message: 'down' }] }) },
+		{ change: Object.freeze({ ...artifact(), inputDefaults: ID_DEFAULT }) }
+	);
+	const call = runtime.commands.change({ title: 'doomed' });
+	assert.ok(replica.layer(call.commandId), 'the preview exists while in flight');
+	await assert.rejects(call);
+	assert.equal(replica.layer(call.commandId), undefined);
+	assert.equal(replica.record(call.input.id), undefined);
+	runtime.dispose();
+});
+
+test('lazy commands generate catalog defaults before their code loads', async () => {
+	const replica = new TestReplica();
+	const gate = deferred();
+	const requests = [];
+	const runtime = createLazyReplicaCommandRuntime(
+		replica,
+		{
+			dispatch: async (request) => (requests.push(request), envelope(request)),
+			status: async () => { throw new Error('not requested'); }
+		},
+		{
+			commands: {
+				'todo.upsert': {
+					operationHash: HASH_A,
+					hasInput: true,
+					inputDefaults: ID_DEFAULT.defaults
+				}
+			},
+			status: STATUS
+		},
+		() => gate.promise
+	);
+	const call = runtime.commands.todo.upsert({ title: 'early' });
+	assert.match(call.commandId, UUID_V7);
+	assert.match(call.input.id, UUID_V7);
+	gate.resolve({
+		entries: {
+			'todo.upsert': Object.freeze({ ...artifact(), inputDefaults: ID_DEFAULT })
+		}
+	});
+	await call;
+	assert.equal(requests[0].variables.commandId, call.commandId);
+	assert.equal(requests[0].variables.input.id, call.input.id);
+	runtime.dispose();
+});
+
+test('lazy catalog defaults must match the loaded command', async () => {
+	const replica = new TestReplica();
+	const runtime = createLazyReplicaCommandRuntime(
+		replica,
+		{
+			dispatch: async () => { throw new Error('not dispatched'); },
+			status: async () => { throw new Error('not requested'); }
+		},
+		{
+			commands: {
+				'todo.upsert': {
+					operationHash: HASH_A,
+					hasInput: true,
+					inputDefaults: ID_DEFAULT.defaults
+				}
+			},
+			status: STATUS
+		},
+		async () => ({ entries: { 'todo.upsert': artifact() } })
+	);
+	await assert.rejects(runtime.preload(), /does not match its catalog/);
+	runtime.dispose();
 });

@@ -17,12 +17,13 @@
 //! is rebuilt from the trusted fact headers (`fact_session_from_headers`):
 //! the principal and the `FactStamp`; handlers refuse anything else.
 
-use distributed::cell_host::{
-    AggregateCell, CellCommandIdentity, CellDispatchError, CellWaitPathRequest, CelldOutbox,
-    InternalHttpSecret, CELL_INTERNAL_SECRET_ENV, CELL_INTERNAL_SECRET_HEADER,
-    CELL_PRINCIPAL_PARTITION_HEADER, CELL_SERVICE_ID_HEADER,
-};
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
+use distributed::microsvc::cell_host::{
+    AggregateCell, CellCommandIdentity, CellWaitPathRequest, CelldOutbox, InternalHttpSecret,
+    CELL_INTERNAL_SECRET_ENV, CELL_INTERNAL_SECRET_HEADER, CELL_PRINCIPAL_PARTITION_HEADER,
+    CELL_SERVICE_ID_HEADER,
+};
+use distributed::microsvc::CausalDispatchError;
 use distributed::microsvc::{
     CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes, Session,
 };
@@ -43,7 +44,7 @@ fn is_fact<A: Aggregate + Send + Sync + 'static>(ctx: &CausalCommandContext<'_, 
     ctx.session().user_id().is_some() && session_stamp(ctx.session()).is_some()
 }
 
-#[derive(Debug, Serialize, distributed::CommandOutput)]
+#[derive(Debug, Serialize, distributed::command::CommandOutput)]
 pub struct Recorded {
     pub count: u32,
 }
@@ -67,7 +68,7 @@ impl Kills {
     }
 }
 
-#[derive(Debug, Deserialize, distributed::CommandInput)]
+#[derive(Debug, Deserialize, distributed::command::CommandInput)]
 pub struct KillInput {
     pub mob: String,
 }
@@ -120,7 +121,7 @@ impl Match {
     }
 }
 
-#[derive(Debug, Deserialize, distributed::CommandInput)]
+#[derive(Debug, Deserialize, distributed::command::CommandInput)]
 pub struct MatchResultInput {
     pub match_id: String,
     pub winner_slot: u32,
@@ -175,14 +176,14 @@ impl Presence {
     }
 }
 
-#[derive(Debug, Deserialize, distributed::CommandInput)]
+#[derive(Debug, Deserialize, distributed::command::CommandInput)]
 pub struct JoinedInput {
     pub zone: String,
     pub via: String,
     pub from_zone: Option<String>,
 }
 
-#[derive(Debug, Deserialize, distributed::CommandInput)]
+#[derive(Debug, Deserialize, distributed::command::CommandInput)]
 pub struct LeftInput {
     pub zone: String,
     pub reason: String,
@@ -262,11 +263,11 @@ where
 {
     let body: Value = match req.json().await {
         Ok(body) => body,
-        Err(_) => return error_response(CellDispatchError::BadRequest("invalid JSON".into())),
+        Err(_) => return error_response(CausalDispatchError::BadRequest("invalid JSON".into())),
     };
     let parsed = match CellWaitPathRequest::parse(body) {
         Ok(parsed) => parsed,
-        Err(error) => return error_response(CellDispatchError::BadRequest(error)),
+        Err(error) => return error_response(CausalDispatchError::BadRequest(error)),
     };
     let header = |name: &str| req.headers().get(name).ok().flatten();
     let identity = match (
@@ -279,13 +280,16 @@ where
                 Err(error) => return error_response(error),
             }
         }
-        _ => return error_response(CellDispatchError::Unauthorized),
+        _ => return error_response(CausalDispatchError::Unauthorized),
     };
     // Facts carry principal + stamp; zone hosts (lease commands) carry a
     // user and role. Both arrive only on the authenticated internal path.
     let session = fact_session_from_headers(header).unwrap_or_else(|| {
         let mut session = Session::new();
-        for key in [distributed::USER_ID_KEY, distributed::microsvc::ROLE_KEY] {
+        for key in [
+            distributed::microsvc::USER_ID_KEY,
+            distributed::microsvc::ROLE_KEY,
+        ] {
             if let Some(value) = header(key) {
                 session.set(key, value);
             }
@@ -517,7 +521,7 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     stub.fetch_with_request(req).await
 }
 
-fn authenticate(req: &Request, env: &Env) -> std::result::Result<(), CellDispatchError> {
+fn authenticate(req: &Request, env: &Env) -> std::result::Result<(), CausalDispatchError> {
     let configured = env
         .secret(CELL_INTERNAL_SECRET_ENV)
         .map(|value| value.to_string())
@@ -525,22 +529,22 @@ fn authenticate(req: &Request, env: &Env) -> std::result::Result<(), CellDispatc
             env.var(CELL_INTERNAL_SECRET_ENV)
                 .map(|value| value.to_string())
         })
-        .map_err(|_| CellDispatchError::Internal("internal secret is required".into()))?;
-    let secret = InternalHttpSecret::new(configured).map_err(CellDispatchError::Internal)?;
+        .map_err(|_| CausalDispatchError::Internal("internal secret is required".into()))?;
+    let secret = InternalHttpSecret::new(configured).map_err(CausalDispatchError::Internal)?;
     let candidate = req
         .headers()
         .get(CELL_INTERNAL_SECRET_HEADER)
         .ok()
         .flatten()
-        .ok_or(CellDispatchError::Unauthorized)?;
+        .ok_or(CausalDispatchError::Unauthorized)?;
     if secret.matches(&candidate) {
         Ok(())
     } else {
-        Err(CellDispatchError::Unauthorized)
+        Err(CausalDispatchError::Unauthorized)
     }
 }
 
-fn error_response(error: CellDispatchError) -> Result<Response> {
+fn error_response(error: CausalDispatchError) -> Result<Response> {
     json_status(
         json!({ "error": error.client_message(), "code": error.code() }),
         error.status_code(),

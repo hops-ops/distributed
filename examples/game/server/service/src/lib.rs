@@ -34,27 +34,29 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use distributed::application::{Application, ApplicationManifest, SurfaceSpec};
 use distributed::bus::{BusConsumer, RunOptions, SqliteBus};
-use distributed::graphql::surface::{LeaderboardGrant, LeaderboardSurface};
+use distributed::graphql::ExternalReadSource;
 use distributed::graphql::{
-    build_surface, read, surface_for_application_contract, DistributedClientSurfaceExport,
-    GraphqlEngine, IdentityConfig, ModelPermissions, OidcConfig, ReadPermission, Surface,
-    SurfaceOptions,
+    build_surface, read, surface_for_application, DistributedClientSurfaceExport, GraphqlEngine,
+    IdentityConfig, ModelPermissions, OidcConfig, ReadPermission, Surface, SurfaceOptions,
 };
-use distributed::leaderboard::{Board, LeaderboardStore, RedisLeaderboard};
 use distributed::microsvc::{
-    spawn_service_consumer_loop, CausalProjectorContext, HandlerError, ModeledProjection, Routes,
-    Service,
+    spawn_service_consumer_loop, CausalProjectorContext, HandlerError, LifecycleGate,
+    ModeledProjection, Routes, Service,
 };
-use distributed::{
-    Application, ApplicationManifest, RelationalReadModel, SqliteRepository, SurfaceSpec,
+use distributed::read_model::RelationalReadModel;
+use distributed::SqliteRepository;
+use distributed_leaderboard::{
+    Board, LeaderboardGrant, LeaderboardRoots, LeaderboardStore, LeaderboardSurface,
+    RedisLeaderboard,
 };
 
 /// The rooms' status rows and their projection.
 pub use distributed_game::world::zone_status::{ZoneActivities, ZONE_ACTIVITIES};
 /// The read model and its projection (shared with the zone server).
 pub use mobpit_crawler::stats::{
-    projector, PlayerStats, SavePlayerStats, APPLICATION, EPOCH, PLAYER_STATS, PROJECTOR,
+    projector, PlayerStats, SavePlayerStats, APPLICATION, PLAYER_STATS,
 };
 
 /// The boroughs (bosses down, weather, the world event running) and their
@@ -62,7 +64,7 @@ pub use mobpit_crawler::stats::{
 pub use mobpit_tiers::events::{Boroughs, BOROUGHS};
 
 /// The tables: `player_stats`, `zone_activities` and `boroughs`.
-pub fn read_model_catalog() -> distributed::ReadModelCatalog {
+pub fn read_model_catalog() -> distributed::table::ReadModelCatalog {
     mobpit_crawler::stats::read_model_catalog()
         .table_schema(ZoneActivities::schema().clone())
         .table_schema(Boroughs::schema().clone())
@@ -154,10 +156,17 @@ pub fn projection_service(read_models: SqliteRepository) -> Service {
 }
 
 /// Run the projector against the bus forever (restarted on errors; the
-/// cursor lives in the read-model database, so a restart resumes).
-pub fn spawn_projector(read_models: SqliteRepository, bus: sqlx::SqlitePool) {
+/// cursor lives in the read-model database, so a restart resumes). It
+/// projects only while `lifecycle` is open.
+pub fn spawn_projector(
+    read_models: SqliteRepository,
+    bus: sqlx::SqlitePool,
+    lifecycle: LifecycleGate,
+) {
     spawn_service_consumer_loop(move || {
-        projection_service(read_models.clone()).with_bus(SqliteBus::new(bus.clone()))
+        projection_service(read_models.clone())
+            .with_lifecycle(lifecycle.clone())
+            .with_bus(SqliteBus::new(bus.clone()))
     });
 }
 
@@ -187,7 +196,11 @@ fn grants() -> BTreeMap<String, BTreeMap<String, ReadPermission>> {
 fn full_surface() -> Surface {
     build_surface(&read_model_catalog().tables, &SurfaceOptions::sqlite())
         .expect("mobpit Surface should build")
-        .with_leaderboards(leaderboard_surfaces())
+        .with_external_sources(
+            leaderboard_surfaces()
+                .into_iter()
+                .map(|surface| Arc::new(surface) as Arc<dyn ExternalReadSource>),
+        )
         .expect("mobpit boards should attach")
         .with_projection_owners([
             projector().into(),
@@ -212,9 +225,8 @@ pub fn application_manifest() -> ApplicationManifest {
 /// Pool-free client export consumed by `distributed client-manifest`.
 pub fn distributed_client_surface() -> DistributedClientSurfaceExport {
     let roles = [ROLE.to_string()];
-    let selected =
-        surface_for_application_contract(&full_surface(), APPLICATION, &roles, &roles, &grants())
-            .expect("mobpit application Surface should select");
+    let selected = surface_for_application(&full_surface(), APPLICATION, &roles, &roles, &grants())
+        .expect("mobpit application Surface should select");
     DistributedClientSurfaceExport::from_selected(APPLICATION, selected)
         .expect("mobpit application Surface should export")
 }
@@ -252,7 +264,8 @@ pub fn build_engine(
 ) -> Result<GraphqlEngine, String> {
     let mut builder = GraphqlEngine::builder(repo.pool().clone());
     for surface in leaderboard_surfaces() {
-        builder = builder.leaderboard(surface, boards.clone());
+        builder =
+            builder.external_read_source(Arc::new(LeaderboardRoots::new(surface, boards.clone())));
     }
     builder
         .service_id(APPLICATION)
@@ -294,7 +307,10 @@ pub async fn open_shared_sqlite(url: &str) -> Result<sqlx::SqlitePool, sqlx::Err
 pub fn spawn_board_notices(engine: Arc<GraphqlEngine>, bus: sqlx::SqlitePool) {
     tokio::spawn(async move {
         loop {
-            let handlers = Arc::new(engine.leaderboard_change_handlers(BOARD_NOTICE_GROUP));
+            let handlers = Arc::new(distributed_leaderboard::change_handlers(
+                &engine,
+                BOARD_NOTICE_GROUP,
+            ));
             let bus = SqliteBus::new(bus.clone());
             if let Err(error) = bus.subscribe(handlers, RunOptions::default()).await {
                 eprintln!("mobpit-service: board notices: {error}");
@@ -349,7 +365,8 @@ pub async fn run(options: ServiceOptions) -> Result<(), Box<dyn std::error::Erro
         &options.identity,
         options.protocol_key,
     )?);
-    spawn_projector(repo.clone(), bus_pool.clone());
+    // Under `distributed dev`, only the active generation may project.
+    spawn_projector(repo.clone(), bus_pool.clone(), LifecycleGate::from_env());
     spawn_board_notices(engine.clone(), bus_pool);
     let app = http::router(engine, &options.allowed_origins);
     let listener = tokio::net::TcpListener::bind(&options.bind).await?;

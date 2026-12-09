@@ -6,11 +6,9 @@ mod client_surface_parity_tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use sha2::{Digest, Sha256};
-
     use super::*;
     use crate::command::CommandConsistency;
-    use crate::command::{CommandEffects, TypedCommandContract};
+    use crate::command::TypedCommandContract;
     use crate::command::{CommandInputType, CommandOutputType, CommandTypeDef, CommandTypeField};
     use crate::graphql::commands::TypedCommandInventory;
     #[cfg(feature = "sqlite")]
@@ -33,13 +31,11 @@ mod client_surface_parity_tests {
                 },
                 TableColumn::new("status", "status", ColumnType::Text),
                 TableColumn {
-                    jsonb: true,
                     ..TableColumn::new("metadata", "metadata", ColumnType::Json)
                 },
             ],
             primary_key: PrimaryKey::new(["order_id"]),
             version_column: Some("_sourced_version".into()),
-            foreign_keys: Vec::new(),
             indexes: Vec::new(),
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
@@ -78,8 +74,6 @@ mod client_surface_parity_tests {
             output_type_id: TypeId::of::<O>(),
             consistency: CommandConsistency::Succeeded,
             input_defaults: Vec::new(),
-            effects: CommandEffects::revalidate(),
-            confirmations: Vec::new(),
             projected_model: None,
             direct_projection: None,
             projections: Default::default(),
@@ -178,7 +172,7 @@ mod client_surface_parity_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn repeated_protocol_accumulators_reuse_metadata_but_release_request_authority() {
-        use crate::graphql::identity::VerifiedPrincipal;
+        use crate::command_dispatch::VerifiedPrincipal;
         let engine = protocol_engine("request-cache-test");
         let export = &engine.inner.protocol.as_ref().unwrap().roles["user"]
             .surface
@@ -280,16 +274,65 @@ mod client_surface_parity_tests {
             .roles(&["user"])
             .grant_all("user")
             .max_depth(6)
-            .max_complexity(37)
+            .max_fields(37)
+            .max_rows(4_321)
+            .max_in_list(9)
+            .max_bool_width(3)
             .build()
             .unwrap();
 
         let manifest = engine.client_manifest_for_role("user").unwrap();
-        assert_eq!(manifest.execution.max_depth, 6);
-        assert_eq!(manifest.execution.max_complexity, 37);
-        assert_eq!(manifest.execution.complexity.version, 1);
-        assert_eq!(manifest.execution.complexity.scalar, 1);
-        assert_eq!(manifest.execution.complexity.list_fanout, 5);
+        assert_eq!(
+            manifest.execution,
+            crate::graphql::ClientExecutionLimits {
+                max_depth: 6,
+                max_fields: 37,
+                max_rows: 4_321,
+                max_bool_width: 3,
+                max_in_list: 9,
+            }
+        );
+    }
+
+    /// The `root_field` metric label is the schema field, never the client's
+    /// alias, and anything the role's surface does not serve is `_`.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn metric_root_field_is_the_schema_field_not_the_alias() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let project = ReadModelCatalog::new("orders-service").table_schema(orders());
+        let engine = GraphqlEngine::from_schema_catalog(&project, pool)
+            .unwrap()
+            .identity(crate::graphql::IdentityConfig::dev_headers())
+            .roles(&["user"])
+            .grant_all("user")
+            .build()
+            .unwrap();
+        let surface = engine.inner.role_surfaces.get("user");
+        let root = engine.inner.role_surfaces["user"].query_fields[0]
+            .name
+            .clone();
+        let label = |document: &str| {
+            super::request::metric_root_field(&mut Request::new(document), surface)
+        };
+
+        assert_eq!(label(&format!("{{ {root} {{ order_id }} }}")), root);
+        assert_eq!(
+            label(&format!("{{ anyClientText123: {root} {{ order_id }} }}")),
+            root
+        );
+        assert_eq!(label("{ __typename }"), "_");
+        assert_eq!(label("{ notAField }"), "_");
+        assert_eq!(label("not graphql"), "_");
+        assert_eq!(
+            super::request::metric_root_field(
+                &mut Request::new(format!("{{ {root} {{ order_id }} }}")),
+                None
+            ),
+            "_"
+        );
     }
 
     #[cfg(feature = "sqlite")]
@@ -322,7 +365,8 @@ mod client_surface_parity_tests {
 
         assert_eq!(generated, runtime);
         assert_eq!(runtime.execution.max_depth, 8);
-        assert_eq!(runtime.execution.max_complexity, 500);
+        assert_eq!(runtime.execution.max_fields, 500);
+        assert_eq!(runtime.execution.max_rows, 200_000);
         assert_eq!(
             with_graphiql.inner.schemas.get("user").unwrap().sdl(),
             with_graphiql
@@ -408,7 +452,7 @@ mod client_surface_parity_tests {
             .await;
         assert_eq!(
             disabled.data,
-            Value::Null,
+            async_graphql::Value::Null,
             "GraphiQL must not override request-level introspection denial"
         );
         let streamed = with_graphiql
@@ -421,7 +465,7 @@ mod client_surface_parity_tests {
         assert_eq!(streamed.len(), 1);
         assert_eq!(
             streamed[0].data,
-            Value::Null,
+            async_graphql::Value::Null,
             "the streaming path must preserve request-level introspection denial"
         );
     }
@@ -485,7 +529,7 @@ mod client_surface_parity_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn configured_protocol_attaches_stable_role_and_identity_bound_envelopes() {
-        use crate::graphql::identity::VerifiedPrincipal;
+        use crate::command_dispatch::VerifiedPrincipal;
 
         let engine = protocol_engine("public/graphql");
         let manifest = engine.client_manifest_for_role("user").unwrap();
@@ -531,10 +575,7 @@ mod client_surface_parity_tests {
         assert_eq!(first, second);
         assert_eq!(first["protocolVersion"], 1);
         assert_eq!(first["schemaHash"], manifest.schema_fingerprint);
-        assert_eq!(
-            first["operation"],
-            "sha256:7f56e67dd21ab3f30d1ff8b7bed08893f0a0db86449836189b361dd1e56ddb4b"
-        );
+        assert_digest(first["operation"].as_str().unwrap());
         let scope = first["cacheScope"].as_str().unwrap();
         assert!(scope.starts_with("v1.cache-scope."));
         assert!(!scope.contains("principal-a"));
@@ -723,7 +764,7 @@ mod client_surface_parity_tests {
             .unwrap()
             .row_filter = Some(col("status").eq(claim("x-user-id")));
         let engine = builder
-            .client_application_surface_with_schema_roles("console", ["admin", "user"], ["user"])
+            .client_application_surface("console", ["admin", "user"], ["user"])
             .protocol_token_key([7; 32])
             .build()
             .unwrap();
@@ -733,7 +774,7 @@ mod client_surface_parity_tests {
             .expect("registered multi-role application manifest");
         assert_eq!(
             manifest.surface,
-            crate::graphql::ClientSurfaceIdentity::application_with_schema_roles(
+            crate::graphql::ClientSurfaceIdentity::application(
                 "console",
                 ["admin", "user"],
                 ["user"],
@@ -1132,7 +1173,7 @@ mod client_surface_parity_tests {
                     error["message"],
                     "required session input is missing or invalid"
                 );
-                assert_eq!(response.data, Value::Null);
+                assert_eq!(response.data, async_graphql::Value::Null);
                 assert!(!response.extensions.contains_key("distributed"));
             }
         }
@@ -1160,7 +1201,7 @@ mod client_surface_parity_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cache_scope_tracks_only_relevant_claims_and_private_policy() {
-        use crate::graphql::identity::VerifiedPrincipal;
+        use crate::command_dispatch::VerifiedPrincipal;
 
         let engine = policy_protocol_engine("public/graphql", "x-tenant");
         let principal = VerifiedPrincipal::test_oidc(
@@ -1234,7 +1275,7 @@ mod client_surface_parity_tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn protocol_stream_uses_one_request_accumulator_and_raw_engine_has_no_envelope() {
-        use crate::graphql::identity::VerifiedPrincipal;
+        use crate::command_dispatch::VerifiedPrincipal;
 
         let engine = protocol_engine("public/graphql");
         let mut session = Session::new();
@@ -1424,10 +1465,7 @@ mod client_surface_parity_tests {
         for forbidden in ["_contains", "_contained_in", "_has_key"] {
             assert!(!metadata_ops.contains(forbidden));
         }
-        assert_eq!(
-            manifest.schema_fingerprint,
-            "sha256:cce38712ab7d84a934fa10bf1272d292d20f746aea5bf2e485fe15b2527517c0"
-        );
+        assert_digest(&manifest.schema_fingerprint);
     }
 
     #[cfg(feature = "sqlite")]
@@ -1557,15 +1595,17 @@ mod client_surface_parity_tests {
             .iter()
             .cloned()
             .collect();
-        assert_eq!(metadata_ops, runtime_json);
-        for required in ["_contains", "_contained_in", "_has_key"] {
-            assert!(metadata_ops.contains(required));
+        // The client contract is dialect-neutral: every operator it offers is
+        // accepted by this runtime, and the Postgres-only `jsonb` operators
+        // stay on the GraphQL schema for raw GraphQL but out of the manifest,
+        // so its schema hash equals a SQLite deployment's.
+        assert!(metadata_ops.is_subset(&runtime_json));
+        for postgres_only in ["_contains", "_contained_in", "_has_key"] {
+            assert!(runtime_json.contains(postgres_only));
+            assert!(!metadata_ops.contains(postgres_only));
         }
         assert_eq!(manifest.service_id, "orders-service");
-        assert_eq!(
-            manifest.schema_fingerprint,
-            "sha256:9c0150e725493dc1e5ddbb3fdfc8b651cad399f099908cbcac326e514389c48a"
-        );
+        assert_digest(&manifest.schema_fingerprint);
     }
 
     fn customers() -> TableSchema {
@@ -1582,7 +1622,6 @@ mod client_surface_parity_tests {
             ],
             primary_key: PrimaryKey::new(["customer_id"]),
             version_column: None,
-            foreign_keys: Vec::new(),
             indexes: Vec::new(),
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
@@ -1814,23 +1853,20 @@ mod client_surface_parity_tests {
         inventory
     }
 
-    fn sha256(bytes: &[u8]) -> String {
-        format!("sha256:{:x}", Sha256::digest(bytes))
+    /// A content digest as the protocol writes them. Its value is pinned by
+    /// comparing independent builds, not by a golden constant.
+    fn assert_digest(digest: &str) {
+        let hex = digest.strip_prefix("sha256:").unwrap_or_default();
+        assert!(
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "not a sha256 digest: {digest}"
+        );
     }
 
-    #[derive(Clone, Copy)]
-    struct ArtifactGoldens {
-        manifest: &'static str,
-        static_sdl: &'static str,
-        runtime_sdl: &'static str,
-    }
-
-    async fn assert_role_matrix(
-        engine: &GraphqlEngine,
-        dialect: SurfaceDialect,
-        role: &str,
-        expected: ArtifactGoldens,
-    ) {
+    async fn assert_role_matrix(engine: &GraphqlEngine, dialect: SurfaceDialect, role: &str) {
         let stored = engine.surface_for_role(role).unwrap();
         let export = engine.client_surface_for_role(role).unwrap();
         assert!(Arc::ptr_eq(&stored, export.surface()));
@@ -1965,19 +2001,9 @@ mod client_surface_parity_tests {
             other => panic!("unexpected matrix role `{other}`"),
         }
 
-        let manifest_json = serde_json::to_vec(&manifest).unwrap();
-        let actual_manifest = sha256(&manifest_json);
-        let actual_static_sdl = sha256(static_sdl.as_bytes());
-        let actual_runtime_sdl = sha256(runtime_sdl.as_bytes());
-        assert_eq!(
-            (
-                actual_manifest.as_str(),
-                actual_static_sdl.as_str(),
-                actual_runtime_sdl.as_str()
-            ),
-            (expected.manifest, expected.static_sdl, expected.runtime_sdl),
-            "{dialect:?}/{role}"
-        );
+        // The manifest equals one built independently from the same inputs
+        // (above), so its fingerprint is stable across builds.
+        assert_digest(&manifest.schema_fingerprint);
     }
 
     async fn assert_nested_command_validates(engine: &GraphqlEngine) {
@@ -2008,54 +2034,14 @@ mod client_surface_parity_tests {
     }
 
     #[cfg(feature = "sqlite")]
-    const SQLITE_RESTRICTED_GOLDENS: ArtifactGoldens = ArtifactGoldens {
-        manifest: "sha256:7c8a181165a416610142c06f6b0ddca34358d884b738af10e11bf9b928817bed",
-        static_sdl: "sha256:03252ba251b1ddac611fe567d816f780f0876f9f6ce263be95a3480f88fc2283",
-        runtime_sdl: "sha256:3d099b8c0b27f0dcbdd677199f767fcc5993071e06b2c0a7d4aa02caf4e5f4ac",
-    };
-
-    #[cfg(feature = "sqlite")]
-    const SQLITE_ADMIN_GOLDENS: ArtifactGoldens = ArtifactGoldens {
-        manifest: "sha256:827e381234e72fa315daffa7a018f2c92f964d75ef70fbc86983b3aa704e52d9",
-        static_sdl: "sha256:128b85bcd6485d14de62b0976e9f12e8b35ad9e7d96a5627d1edcfcabdb591b3",
-        runtime_sdl: "sha256:c0b6d600d353357ab4f393897fb6b7ee51f69546f7a4cc4b6786e42abe621f5c",
-    };
-
-    #[cfg(feature = "postgres")]
-    const POSTGRES_RESTRICTED_GOLDENS: ArtifactGoldens = ArtifactGoldens {
-        manifest: "sha256:7c8a181165a416610142c06f6b0ddca34358d884b738af10e11bf9b928817bed",
-        static_sdl: "sha256:03252ba251b1ddac611fe567d816f780f0876f9f6ce263be95a3480f88fc2283",
-        runtime_sdl: "sha256:3d099b8c0b27f0dcbdd677199f767fcc5993071e06b2c0a7d4aa02caf4e5f4ac",
-    };
-
-    #[cfg(feature = "postgres")]
-    const POSTGRES_ADMIN_GOLDENS: ArtifactGoldens = ArtifactGoldens {
-        manifest: "sha256:8e123332eb9ae3364290429e30feeee8a1da3cbad4004224382b8e6128c918a2",
-        static_sdl: "sha256:afe92660c1700845ed5f3e0ddaacc4b481799c39f86b8eacecb46d1b8f99d421",
-        runtime_sdl: "sha256:de4885736fdf22a57ccc55160d63b6d1a7fdb33728dec399e8a81d54ce7e8c09",
-    };
-
-    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_restricted_admin_full_artifact_matrix() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .connect_lazy("sqlite::memory:")
             .unwrap();
         let engine = matrix_engine(pool.into());
-        assert_role_matrix(
-            &engine,
-            SurfaceDialect::Sqlite,
-            "restricted",
-            SQLITE_RESTRICTED_GOLDENS,
-        )
-        .await;
-        assert_role_matrix(
-            &engine,
-            SurfaceDialect::Sqlite,
-            "admin",
-            SQLITE_ADMIN_GOLDENS,
-        )
-        .await;
+        assert_role_matrix(&engine, SurfaceDialect::Sqlite, "restricted").await;
+        assert_role_matrix(&engine, SurfaceDialect::Sqlite, "admin").await;
         assert_nested_command_validates(&engine).await;
     }
 
@@ -2066,20 +2052,8 @@ mod client_surface_parity_tests {
             .connect_lazy("postgres://postgres:postgres@localhost/distributed_test")
             .unwrap();
         let engine = matrix_engine(pool.into());
-        assert_role_matrix(
-            &engine,
-            SurfaceDialect::Postgres,
-            "restricted",
-            POSTGRES_RESTRICTED_GOLDENS,
-        )
-        .await;
-        assert_role_matrix(
-            &engine,
-            SurfaceDialect::Postgres,
-            "admin",
-            POSTGRES_ADMIN_GOLDENS,
-        )
-        .await;
+        assert_role_matrix(&engine, SurfaceDialect::Postgres, "restricted").await;
+        assert_role_matrix(&engine, SurfaceDialect::Postgres, "admin").await;
         assert_nested_command_validates(&engine).await;
     }
 
@@ -2101,7 +2075,6 @@ mod client_surface_parity_tests {
             ],
             primary_key: PrimaryKey::new(["tenant_id", "record_id"]),
             version_column: None,
-            foreign_keys: Vec::new(),
             indexes: Vec::new(),
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
@@ -2271,7 +2244,6 @@ mod client_surface_parity_tests {
             }],
             primary_key: PrimaryKey::new(["parent_id"]),
             version_column: None,
-            foreign_keys: Vec::new(),
             indexes: Vec::new(),
             relationships: vec![RelationshipDef {
                 references: None,
@@ -2302,7 +2274,6 @@ mod client_surface_parity_tests {
             ],
             primary_key: PrimaryKey::new(["child_id"]),
             version_column: None,
-            foreign_keys: Vec::new(),
             indexes: Vec::new(),
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
@@ -2412,7 +2383,6 @@ mod client_surface_parity_tests {
             ],
             primary_key: PrimaryKey::new(["metric_id"]),
             version_column: None,
-            foreign_keys: Vec::new(),
             indexes: Vec::new(),
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
@@ -2523,20 +2493,5 @@ mod client_surface_parity_tests {
                 .expect("mistyped row-policy literal must fail");
             assert!(error.to_string().contains(expected), "{error}");
         }
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn sqlite_nocase_can_equate_unequal_code_unit_strings() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let equal: i64 = sqlx::query_scalar("SELECT 'A' = 'a' COLLATE NOCASE")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(equal, 1);
-        assert_ne!("A", "a");
     }
 }

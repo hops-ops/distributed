@@ -776,10 +776,9 @@ ctx.emit_keyed(killer, RecordKillInput { mob, tier }, &[&format_args!("m{id}"), 
   `command_sink::CommandFactSink<H: CommandHost>` dispatches each one as a
   command through a command host — `celld::CelldFactSink` to its celld cell
   (that player's cell, a match cell, ...) over the internal path, or a
-  `LocalCommandHost` to a service over any repository — with a command id
+  an in-process `Service` over any repository — with a command id
   derived from the fact key. A retry or a duplicate is
-  therefore a harmless replay, never a double reward. (`cell::CellFactSink`
-  does the same into an in-process reference cell, for unit tests.)
+  therefore a harmless replay, never a double reward.
 - `on_fact_settled` reports the outcome on a later tick.
 - Keys must be unique across restarts; `ctx.fact_key` includes the
   activation's boot epoch for you (see [Durable facts](#durable-facts)).
@@ -937,8 +936,11 @@ which game code cannot make: it came from a verified ticket in the sending
 zone, and facts on behalf of it go through `emit_fact_as`. Drivers move
 envelopes with `ZoneHost::take_zone_messages` and `deliver_zone`; on celld
 the object posts them to `POST /{zone}/__zone` on its own class with the
-internal secret (never a public route). A message for a sleeping zone is
-refused (409): messages never wake zones. Delivery is best effort, so a
+internal secret (never a public route); the native `net` server queues
+them for a zone on the same server or posts them to the owning peer's
+`POST /admin/zone-envelope` (internal secret). A message for a sleeping
+zone is refused (409 on celld, 404 native): messages never wake zones.
+Delivery is best effort and unordered (dropped, never retried), so a
 transfer that must not lose or duplicate state needs a protocol on top.
 
 **Lending an entity** ([`lease`](src/lease.rs)). To move an entity into
@@ -1078,8 +1080,9 @@ stopped at a wall on the room's edge) as leaving.
 
 - **Deterministic tests**: drive `ZoneHost` with `ManualClock`; the RNG
   is seeded.
-- **Record and replay**: `Recorder` captures a session; `replay` re-runs
-  it and pinpoints the first tick that differs.
+- **Record and replay**: `HostConfig::record` keeps every stimulus a host
+  is applied, on any driver; `replay` re-runs it and pinpoints the first
+  tick that differs.
 - **Metrics**: `GET /metrics` (Prometheus): tick time, players, entities,
   inputs by outcome, bytes per Delta, facts pending and settled.
 - **Load bots**: `game-bots` connects N WebSocket clients and reports
@@ -1097,7 +1100,7 @@ stopped at a wall on the room's edge) as leaving.
 - Players are admitted only with a signed, single-use, expiring ticket.
   Your web backend mints it (in SvelteKit, `createGameTicketHandler` binds
   it to the verified session — see [SvelteKit apps](#sveltekit-apps)); plug
-  in your own verifier with `with_ticket_verifier`.
+  in your own verifier with `AdmissionConfig::with_ticket_verifier`.
 - The ticket's principal is the only identity the zone sees, and the only
   one attached to facts. Inputs are game data, never identity, owner or
   reward amounts.
@@ -1134,10 +1137,9 @@ stopped at a wall on the room's edge) as leaving.
   every float bit and costs about a microsecond per step.
 - **Binary protocol with the schema sent on connect.** Small,
   diff-friendly frames, and any client can decode them without generated
-  code. The version is negotiated in the handshake (`PROTOCOL.md` §6.0):
-  servers answer v1 and v2 clients, the JS SDK falls back to v1 against
-  an old server and sends feature-gated messages (`Focus`) only to
-  servers that announce them, so servers and clients deploy in any order.
+  code. One protocol version, checked in the handshake (`PROTOCOL.md`
+  §6.0): a server refuses any other, so servers and clients deploy
+  together (pre-release; no negotiation to maintain).
 - **Reliable, ordered WebSockets.** Deltas are computed against what each
   client last received, which only works because nothing is lost or
   reordered. Loss shows up as delay, which the adaptive interpolation
@@ -1196,13 +1198,13 @@ trait and its ABI (`run_abi`, `call_bytes`).
 |---|---|---|
 | *(default)* | Zone/host runtime, facts queue, protocol, schema, replication, authoring derives, game surface, predicted steps (compiles to `wasm32-unknown-unknown`, where `#[predict]` exports its steps) | `serde`, `serde_json`, `distributed_game_macros` |
 | `runtime` | `spawn_fact_worker` on Tokio | `tokio` (rt, time, sync) |
-| `cell` | `cell::CellFactSink` → in-process `AggregateCell::dispatch_idempotent` (native, unit tests); `cell::fact_session_from_headers` / `session_stamp` for cells (also wasm32); `stamp_event_record`; the `world::zone_lease` and `world::zone_state` cell aggregates | `distributed`, `sha2`, `base64` |
+| `cell` | `cell::command_id_for` / `trusted_session` / `run_fact_batch`; `cell::fact_session_from_headers` / `session_stamp` for cells (also wasm32); `stamp_event_record`; the `world::zone_lease` and `world::zone_state` cell aggregates | `distributed`, `sha2`, `base64` |
 | `cell` (also) | `command_sink::CommandFactSink<H: FactHost>`: facts → commands through any fact host, routed by command (`FactRoute`); `world::zone_activity` | |
-| `command-host` | `FactHost` for `CelldCommandHost` / `LocalCommandHost` (`CelldFactSink`) | `cell` + `distributed/graphql` |
-| `celld-zone` | `celld_zone`: any `Zone` as a celld Durable Object (`ZoneObject`, `celld_zone_object!`, `forward_to_zone`), facts object to object (`CelldObjectHost`), `serve_cell` / `ZoneActivityCell` for the worker's cells (wasm32) | `cell`, `ticket`, `workers-rs` + `js-sys`, `wasm-bindgen(-futures)` |
+| `command-host` | `FactHost` for `CelldCommandHost` / `Service` (`CelldFactSink`) | `cell` + `distributed/http` |
+| `celld-zone` | `celld_zone`: any `Zone` as a celld Durable Object (`ZoneObject`, `celld_zone_object!`, `forward_to_zone`), facts object to object (`CelldObjectHost`), `serve_cell` / `ZoneActivityCell` for the worker's cells (wasm32) | `cell`, `ticket`, `cloudflare-workers` + `js-sys`, `wasm-bindgen(-futures)` |
 | `ticket` | `ticket`: HS256 admission and transfer tickets without the axum server | `hmac`, `sha2`, `base64` |
 | `celld` | `celld::CelldFactSink` (the command sink over a remote-only `CelldCommandHost`): facts → celld cells over the internal HTTP path; `celld::CellZoneOwnership`: zone leases in celld `ZoneLease` cells; `celld::CellZoneStateStore`: hibernation snapshots in celld `ZoneState` cells | `command-host` + `reqwest`, `uuid` |
-| `workers-rs` | `world::zone_state::celld_worker`: the `zone-state/{zone}` route of a celld worker (cell + R2 bucket binding for large snapshots) | `cell` + `worker` |
+| `cloudflare-workers` | `world::zone_state::celld_worker`: the `zone-state/{zone}` route of a celld worker (cell + R2 bucket binding for large snapshots) | `cell` + `worker` |
 | `metrics` | `metrics::GameMetrics` per-zone Prometheus text | – |
 | `net` | `net::GameServer` (axum WebSocket), HMAC tickets, `GET /metrics` (implies `metrics`), handoff, admin peer routes, `WorldCoordinator` | `axum`, `hmac`, `sha2`, `base64`, `tokio` |
 | `bots` | `bots` load-test client library + `game-bots` binary | `net` + `tokio-tungstenite` |
@@ -1224,6 +1226,23 @@ ctx.emit_fact_for(player, Fact::new(key, "hero.slay", json!({"enemy": enemy_id})
 Settlements: `settlement.is::<SlayInput>()`, and
 `receipt.payload_as::<SlayReceipt>()` for the command's typed output.
 
+`ctx.emit*` answers `EmitError::Backpressure` when the zone's fact queue
+is full. `ctx.emit_queued(player, input)` (and `queue_fact_for` /
+`queue_fact_as` for a fact built by hand) never does: the fact is stamped
+now and waits in the host's backlog — the one the lifecycle facts use —
+in order, and goes out as settlements free capacity. It counts as in
+flight, so the zone does not go Dormant with it waiting.
+
+**Durability differs by driver, and is named here on purpose:**
+
+| Driver | Guarantee | Why |
+|---|---|---|
+| native (`GameServer`, `ZoneHost` + `spawn_fact_worker`) | **at most once** across a crash; exactly once (idempotent key) while the process lives | the queue and the backlog are process memory: a crash, a kill, a disposal that outlives `settle_timeout`, or lost ownership (`abandon_facts`) drops what is unsettled |
+| celld zone object | **at least once** to the cell, exactly once in effect | each call's emitted facts are spooled to the object's storage (its outbox) and deleted on settlement; the next activation (or the outbox alarm) resends what is left, and the cell's command ledger turns a resend into a replay |
+
+A native game that cannot lose a fact keeps its own durable record (or
+emits from a cell, not a zone).
+
 > **Warning — restart-safe keys.** Ticks, entity ids and generations all
 > restart from zero when a process restarts (or a zone is re-activated from
 > a snapshot). A key derived only from them — `format!("kill:{zone}:{tick}")`
@@ -1238,9 +1257,9 @@ Settlements: `settlement.is::<SlayInput>()`, and
 The host binds the principal from the player's **verified ticket** and
 stamps zone, activation, tick, wall time, content and config version and emission sequence. A `FactSink` commits facts on a worker
 with bounded retries/backoff; `Zone::on_fact_settled` receives the outcome
-on a later tick. `cell::CellFactSink` dispatches into an `AggregateCell`
-with a deterministic command id per fact key, so retries replay instead of
-double-crediting. A custom sink needs only crate-root imports:
+on a later tick. `command_sink::CommandFactSink` dispatches each fact as a
+command with a deterministic command id per fact key, so retries replay
+instead of double-crediting. A custom sink needs only crate-root imports:
 `impl FactSink for MySink { fn commit<'a>(&'a self, fact: &'a Fact) -> BoxFuture<'a, Result<FactReceipt, FactError>> { Box::pin(async move { … }) } }`
 (`BoxFuture` is also re-exported from `world` and `net` for
 `ZoneOwnership` / `BarrierParticipant` impls).
@@ -1251,8 +1270,8 @@ aggregates as commands through a `CommandHost`, with one
 by its command to an aggregate kind and shard (`FactRoute`: by principal,
 by input field, by zone, or a function of the input and trusted session).
 The same routes serve every host: `celld::CelldFactSink` (feature `celld`)
-addresses celld cells by kind and shard; over a `LocalCommandHost` a
-service routes by command and its handler picks the stream
+addresses celld cells by kind and shard; over an in-process `Service` it
+routes by command and its handler picks the stream
 (`tests/command_facts` runs the celld test's routes against an in-memory
 repository):
 
@@ -1261,7 +1280,7 @@ let sink = CelldFactSink::celld(celld_url, InternalHttpSecret::new(secret)?, "zo
     .route(FactRoute::by_principal::<RecordKillInput>("crawler"))            // Crawler:{principal}
     .route(FactRoute::by_input_field::<MatchResultInput>("match", "match_id"))
     .lifecycle_route("presence");                                            // zone.* → Presence:{account}
-// or: CommandFactSink::new(LocalCommandHost::new(service), "zone-server", "zone:pit-1")?.route(..)
+// or: CommandFactSink::new(service, "zone-server", "zone:pit-1")?.route(..)
 let (queue, feed) = fact_channel(capacity, RetryPolicy::until_settled(base, max));
 spawn_fact_worker(feed.with_max_concurrent_commits(n), sink);
 ```
@@ -1270,7 +1289,7 @@ Over celld each fact is `POST {CELLD_URL}/{kind}/{shard}/{command}` with
 `{commandId, input}` (the remote-only `CelldCommandHost`); the command id is
 `cell::command_id_for(service, key)`, so a retry after a timeout replays the
 cell's ledger receipt (`replayed`) instead of committing twice. Cells answer
-the standard wait-path body (`CellDispatchResult::wait_path_wire`). The
+the standard wait-path body (`CausalDispatchResult::wait_path_wire`). The
 principal travels as `x-user-id` and the command-ledger principal partition,
 the stamp as `x-game-*` headers (`CelldCommandHost::forward_session_prefix`),
 and every request carries
@@ -1321,21 +1340,25 @@ ledger reservation and commit.
 ## Netcode and operations
 
 - **Admission tickets** (`net`): by default join tickets are HS256 JWTs
-  signed with `ServerConfig::ticket_key` (PROTOCOL.md §8). To admit tickets
-  your web backend already mints, plug in a verifier —
-  `ServerConfig::new(key).with_ticket_verifier(|token: &str, zone: &str, now: u64| { … })`
+  signed with the admission key (`ServerConfig::admission.key`, PROTOCOL.md
+  §8). Both drivers (the `net` server and celld zone objects) admit through
+  the same `admission::admit`. To admit tickets your web backend already
+  mints, plug in a verifier —
+  `config.admission = config.admission.with_ticket_verifier(|token: &str, zone: &str, now: u64| { … })`
+  (celld: the `CelldZone::admission` hook)
   (or implement `net::TicketVerifier`) — that checks your issuer, audience
   and lifetime (`net::decode_hs256` verifies an HS256 signature and
   returns the claims) and returns `TicketClaims` with `zone` = the route
   zone and `nonce` = your replay key (e.g. `jti`). The server still
   enforces route zone, expiry and single use; `TicketClaims::name` becomes
   `PlayerInfo::name` / `ObserverInfo::name` and travels with handoffs.
-  Transfer tickets always use `ticket_key`.
+  Transfer tickets always use the admission key.
 - **Extension claims**: game-declared claims the issuer vouches for (match
   id, team, party) travel in the ticket's `ext` object. Declare them once —
   `#[derive(Serialize, Deserialize, TicketExtension)] struct MatchClaims {
   match_id: String, team: u8 }` — and admit them with
-  `ServerConfig::with_ticket_extensions::<MatchClaims>()`. The derive
+  `AdmissionConfig::with_ticket_extensions::<MatchClaims>()` (`net`:
+  `config.admission`; celld: the `CelldZone::admission` hook). The derive
   refuses identity-, reward- and economy-looking names (the `FactCommand`
   deny list, shared with the JS handler through
   `tests/fixtures/trusted_field_denylist.json`); the server refuses tickets
@@ -1371,17 +1394,21 @@ ledger reservation and commit.
   among the recorded rewind entities and the colliders. A `Ray` has
   `max_dist`, a layer `mask` and an `ignoring(id)`; it is not a
   client-side query, and the predicted movement in `sim` does not use it.
-- **Record/replay** (`replay`): drive a host through `Recorder` (same
-  methods as `ZoneHost`), save the compact `Recording` (`DGR3`), and
-  `replay::<Z>(&recording, config)` re-runs it on a `ManualClock`,
-  checking a per-tick state hash (`Zone::state_hash`, or the replicated
-  `WorldView`). A mismatch returns a `Divergence` naming the tick and the
-  stimuli applied since the last matching tick. Fact settlements are
-  replayed on the tick they were delivered. World entry points (`join_transfer`,
-  `reconnect_with_version`, `set_content_version`, `request_freeze` /
-  `cancel_freeze`, `reload_stale_players`, `deliver_child_event`,
-  `restore`) are recorded too; zone-issued handoffs replay against a stub
-  issuer that always signs.
+- **Record/replay** (`replay`): everything outside a zone reaches it as
+  one `Stimulus` through `ZoneHost::apply` (the typed methods `join`,
+  `push_input`, `advance`, … are shorthand for it), with the clock read
+  once per stimulus. A host created with `HostConfig::record` keeps each
+  stimulus with that clock reading and what it observed — on the native
+  server, a celld zone object or a test alike (`ZoneHost::recording`;
+  `GameServer::inspect` reads it from a live zone). Save the compact
+  `Recording` (`DGR4`), and `replay::<Z>(&recording, config)` re-runs it
+  on the recorded clock readings, checking join and input outcomes and a
+  per-tick state hash (`Zone::state_hash`, or the replicated `WorldView`).
+  A mismatch returns a `Divergence` naming the tick and the stimuli
+  applied since the last matching tick. Fact settlements are replayed on
+  the tick they were delivered, and `ReplaySummary::facts` returns the
+  facts the replay emitted (same keys and stamps as the live run's).
+  Zone-issued handoffs replay against a stub issuer that always signs.
 - **Metrics** (`metrics`, served by `GameServer` at `GET /metrics`):
   tick duration histogram, ticks/dropped ticks, tier, players, observers,
   entities, inputs by outcome (incl. `rate_limited` and `frozen` barrier drops),
@@ -1459,7 +1486,7 @@ wrong_owner` answers. The built-in `ZoneInbound::Kick { principal, reason
 refused (`404 inactive` / `InboxError::Inactive`) and never activates it.
 Messages appear in the game surface under `messages`; the generated
 TypeScript has `MESSAGE`, `MESSAGES` and `encodeMessage` for TS services.
-Recorded and replayed like the other entry points (`Recorder::deliver`).
+Recorded and replayed like every other stimulus.
 
 **Zone factory and allocation.** `ZoneFactory::new(|activation| async move
 { … })` may await storage: it runs on the activation task after the
@@ -1491,12 +1518,14 @@ calls `Zone::on_restore`.
 facts, so hibernation never strands a settlement. Facts emitted during
 disposal (e.g. in `on_dispose`) are still committed: the fact worker
 drains its queue after the zone drops it, and the zone task waits up to
-`settle_timeout` for it. We chose "settle, then dispose" over a durable
-fact outbox because the zone-side queue is already bounded and
-idempotent; a crash-durable outbox belongs to the sink (e.g. the cell
-adapter commits the fact atomically with its own outbox row).
+`settle_timeout` for it; what is still unsettled after that is dropped.
+Native facts are at most once across a crash (see
+[Durable facts](#durable-facts)): "settle, then dispose" keeps them in
+memory only; the celld zone object spools them instead.
 
-**Handoff.** In a hook: `ctx.handoff(player, "realm.west", carried_bytes)?`.
+**Handoff.** In a hook: `ctx.handoff(player, "realm.west", &carried)?`,
+`carried` any `Wire` value (a `#[derive(GameRecord)]` struct); the target
+decodes it in `on_handoff_join` with `codec::from_bytes`.
 The host signs a transfer ticket (principal, source, target, issuer host,
 ownership generation, carried state, nonce, 30 s expiry), removes the
 player (`LeaveReason::Handoff`) and sends `Handoff(target, ticket)`. The
@@ -1504,7 +1533,11 @@ target reserves the ticket with the issuing host (locally or via
 `/admin/transfer`), admits it with `Zone::on_handoff_join(player, from,
 carried)` and confirms; a refused transfer is released and the client may
 present the same ticket back to the source (PROTOCOL.md §8.1). The
-realtime path never waits on storage. When the player's **durable**
+realtime path never waits on storage. **Custody:** the carried state then
+lives only in the ticket the client holds, so it is delivered at most
+once: a dropped or discarded ticket, an expired one, or an issuer restart
+before the target reserves it loses it (the player is in neither zone
+until it joins again; it is never in both). When the player's **durable**
 record must move too (home zone, inventory cell), emit a fact from the
 handoff hook and let a `distributed::saga` drive it, off the tick:
 
@@ -1543,8 +1576,9 @@ token after reloading — stale clients already inside a gate when the
 rolling commit lands are reloaded there at once; `BarrierMode::Hard`
 reloads every stale client at once.
 
-Admin routes (enabled by `ServerConfig::admin_secret`, header
-`x-game-admin-secret`): `POST /admin/transfer`, `/admin/child-event`,
+Admin routes (enabled by `ServerConfig::admin_secret`, an
+`InternalHttpSecret`; header `x-distributed-internal-secret`, the internal
+secret convention): `POST /admin/transfer`, `/admin/child-event`,
 `/admin/barrier/{prepare,commit,abort}` — see `net::world`.
 
 ## Protocol

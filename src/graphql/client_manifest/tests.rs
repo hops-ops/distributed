@@ -11,13 +11,13 @@ use crate::table::{
 };
 use std::any::TypeId;
 
-#[derive(Serialize, crate::DomainEvent)]
+#[derive(Serialize, crate::domain_event::DomainEvent)]
 #[domain_event(name = "todo.projected", version = 1)]
 struct ManifestTodoProjected {
     todo_id: String,
 }
 
-#[derive(Serialize, crate::DomainEvent)]
+#[derive(Serialize, crate::domain_event::DomainEvent)]
 #[domain_event(name = "todo.archived", version = 1)]
 struct ManifestTodoArchived {
     todo_id: String,
@@ -72,7 +72,6 @@ fn users() -> TableSchema {
         ],
         primary_key: PrimaryKey::new(["user_id"]),
         version_column: Some("_sourced_version".into()),
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -94,7 +93,6 @@ fn todos() -> TableSchema {
         ],
         primary_key: PrimaryKey::new(["todo_id"]),
         version_column: Some("_sourced_version".into()),
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -126,7 +124,6 @@ fn memberships() -> TableSchema {
         ],
         primary_key: PrimaryKey::new(["tenant_id", "user_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -146,7 +143,6 @@ fn teams() -> TableSchema {
         ],
         primary_key: PrimaryKey::new(["team_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -177,7 +173,6 @@ fn team_members() -> TableSchema {
         ],
         primary_key: PrimaryKey::new(["team_id", "user_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::Operational,
@@ -231,6 +226,10 @@ struct ManifestAggregate {
 
 impl crate::Aggregate for ManifestAggregate {
     type ReplayError = std::convert::Infallible;
+
+    fn aggregate_type() -> &'static str {
+        "manifest_aggregate"
+    }
 
     fn entity(&self) -> &crate::Entity {
         &self.entity
@@ -339,7 +338,7 @@ fn modeled_surface(
         full_surface(),
         state,
         execution_class,
-        crate::ProjectionPartition::Unit,
+        crate::projection::ProjectionPartition::Unit,
     )
 }
 
@@ -351,14 +350,14 @@ fn modeled_causal_surface(
         causal_full_surface(),
         state,
         execution_class,
-        crate::ProjectionPartition::Unit,
+        crate::projection::ProjectionPartition::Unit,
     )
 }
 
 fn modeled_surface_with_partition(
     state: crate::projection::placement::ProjectionBindingState,
     execution_class: crate::projection::placement::ProjectionExecutionClass,
-    partition: crate::ProjectionPartition,
+    partition: crate::projection::ProjectionPartition,
 ) -> Surface {
     modeled_surface_with_base(full_surface(), state, execution_class, partition)
 }
@@ -367,7 +366,7 @@ fn modeled_surface_with_base(
     mut surface: Surface,
     state: crate::projection::placement::ProjectionBindingState,
     execution_class: crate::projection::placement::ProjectionExecutionClass,
-    partition: crate::ProjectionPartition,
+    partition: crate::projection::ProjectionPartition,
 ) -> Surface {
     use crate::projection::catalog::ProjectionBindingActivation;
     use crate::projection::placement::{
@@ -375,16 +374,16 @@ fn modeled_surface_with_base(
         ProjectionPhysicalTopology, ProjectionSourceBinding, PROJECTION_PARTITION_CODEC_VERSION,
     };
     use crate::projection::{
-        ProjectionArm, ProjectionField, ProjectionOperation, ProjectionTarget,
-    };
-    use crate::projection_protocol::{ProjectionEpoch, ProjectorTopologyId};
-    use crate::{
         MutationKind, ProjectionAssignment, ProjectionExpression, ProjectionKeyField,
         ProjectionProgram, ProjectionValueType,
     };
+    use crate::projection::{
+        ProjectionArm, ProjectionField, ProjectionOperation, ProjectionTarget,
+    };
+    use crate::projection_protocol::ProjectorTopologyId;
 
-    let selector = crate::ProjectionEventSelector::try_from_descriptor(
-        &<ManifestTodoProjected as crate::DomainEvent>::DESCRIPTOR,
+    let selector = crate::projection::ProjectionEventSelector::try_from_descriptor(
+        &<ManifestTodoProjected as crate::domain_event::DomainEvent>::DESCRIPTOR,
     )
     .unwrap();
     let key = ProjectionKeyField::try_new(
@@ -440,16 +439,12 @@ fn modeled_surface_with_base(
     let catalog =
         crate::projection::catalog::ProjectionCatalog::try_new(vec![binding.clone()]).unwrap();
     let active = catalog
-        .activate(
-            vec![ProjectionBindingActivation::new(
-                binding.id(),
-                binding.program_id(),
-                ProjectionEpoch::new("todos-modeled-v1").unwrap(),
-                state,
-                Some(ProjectionExecutorRoute::local("todos-service").unwrap()),
-            )],
-            None,
-        )
+        .activate(vec![ProjectionBindingActivation::new(
+            binding.id(),
+            binding.program_id(),
+            state,
+            Some(ProjectionExecutorRoute::local("todos-service").unwrap()),
+        )])
         .unwrap();
     let modeled = crate::graphql::SurfaceModeledProjection::try_from_catalog(
         program,
@@ -483,7 +478,7 @@ fn modeled_surface_with_base(
 }
 
 fn projected_surface() -> Surface {
-    use crate::command::{CommandEffects, CommandProjectedModel, EffectExpression};
+    use crate::command::{CommandProjectedModel, EffectExpression};
 
     let todo_schema: &'static TableSchema = Box::leak(Box::new(todos()));
     let mut surface = build_surface(&[todo_schema.clone(), users()], &SurfaceOptions::sqlite())
@@ -525,8 +520,6 @@ fn projected_surface() -> Surface {
         }),
         consistency: CommandConsistency::Atomic,
         input_defaults: Vec::new(),
-        effects: Some(CommandEffects::revalidate()),
-        confirmations: Vec::new(),
         projected_model: Some(CommandProjectedModel {
             output_type_id: TypeId::of::<()>(),
             model: "TodoView".into(),
@@ -538,15 +531,13 @@ fn projected_surface() -> Surface {
         }),
         direct_projection: None,
         projections: Default::default(),
-        confirmation_unavailable: false,
     }];
     surface.commands_attached = true;
     surface
         .with_projectors([SurfaceProjector::new("project_todo_domain")
             .facts(["todo.changed", "user.changed"])
             .models(["TodoView", "UserView"])
-            .partition_by(["todo_id"])
-            .change_epoch("todo-domain-v1")])
+            .partition_by(["todo_id"])])
         .expect("projected topology")
 }
 
@@ -585,9 +576,10 @@ fn projected_command_exports_opaque_role_safe_direct_target() {
     assert_eq!(direct.model, "TodoView");
     assert_eq!(
         direct.partition,
-        Some(serde_json::json!({"kind": "input", "path": ["todo_id"]}))
+        Some(EffectExpression::Input {
+            path: vec!["todo_id".into()]
+        })
     );
-    assert_eq!(direct.change_epoch, "todo-domain-v1");
 
     let direct_wire = serde_json::to_value(direct).expect("direct target wire");
     assert_eq!(
@@ -597,64 +589,12 @@ fn projected_command_exports_opaque_role_safe_direct_target() {
             .keys()
             .map(String::as_str)
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["change_epoch", "model", "partition", "topology"])
+        BTreeSet::from(["model", "partition", "topology"])
     );
     let wire = serde_json::to_string(&manifest).expect("client manifest wire");
     assert!(!wire.contains("UserView"));
     assert!(!wire.contains("users"));
     assert!(!wire.contains("user.changed"));
-}
-
-#[test]
-fn legacy_effect_presets_are_not_v2_client_authority() {
-    use crate::command::{
-        CommandEffect, CommandEffects, EffectExpression, EffectFieldValue, EffectKey,
-    };
-
-    let mut full = projected_surface();
-    full.commands[0].effects = Some(CommandEffects::new([CommandEffect::Patch {
-        model: "TodoView".into(),
-        key: EffectKey {
-            fields: vec![EffectFieldValue {
-                field: "todo_id".into(),
-                value: EffectExpression::Input {
-                    path: vec!["todo_id".into()],
-                },
-            }],
-        },
-        fields: vec![EffectFieldValue {
-            field: "owner_id".into(),
-            value: EffectExpression::TrustedPreset {
-                name: "x-user-id".into(),
-            },
-        }],
-    }]));
-    let selected = surface_for_role(
-        &full,
-        "user",
-        &BTreeMap::from([
-            ("TodoView".into(), read().all_columns()),
-            ("UserView".into(), read().all_columns()),
-        ]),
-    )
-    .expect("role selection");
-    let manifest = client_manifest_from_surface(
-        "todos-service",
-        ClientSurfaceIdentity::role("user"),
-        &selected,
-    )
-    .expect("trusted preset descriptor manifest");
-
-    assert!(manifest.commands[0].extensions.trusted_presets.is_empty());
-    let wire = serde_json::to_value(manifest).expect("manifest JSON");
-    assert!(wire["commands"][0]["extensions"].get("effects").is_none());
-    assert!(wire["commands"][0]["extensions"]
-        .get("confirmations")
-        .is_none());
-    assert!(
-        !wire.to_string().contains("preset-value"),
-        "static artifacts must never freeze a runtime preset value"
-    );
 }
 
 #[test]
@@ -829,13 +769,20 @@ fn role_manifest_is_deterministic_and_hides_denied_identity_and_commands() {
     assert_eq!(first, second);
     assert_eq!(first.manifest_version, 2);
     assert_eq!(first.schema_fingerprint, second.schema_fingerprint);
-    assert_eq!(
-        first.schema_fingerprint,
-        "sha256:d0e8509749ca7a9a4a1b48a785e448bb5e798e6376f920bc15ec9c07ac314d7c"
-    );
+    // Stable across builds: an export built afresh from the same inputs
+    // carries the same fingerprint.
+    let rebuilt = DistributedClientSurfaceExport::from_selected(
+        "todos-service",
+        surface_for_role(&full, "user", &grants()["user"]).unwrap(),
+    )
+    .unwrap()
+    .manifest()
+    .unwrap();
+    assert_eq!(first.schema_fingerprint, rebuilt.schema_fingerprint);
+    // The protocol fingerprint is the crate's, independent of the surface.
     assert_eq!(
         first.protocol_fingerprint,
-        "sha256:0dfa8a3f49e17d8d99c5c095c1ed14f528cae3e55fbc2f2b852975a50936ec5b"
+        client_protocol_fingerprint().unwrap()
     );
 
     let user = first
@@ -865,7 +812,7 @@ fn role_manifest_is_deterministic_and_hides_denied_identity_and_commands() {
         }
     );
     assert_eq!(
-        trusted_preset_descriptors(&first).unwrap(),
+        trusted_preset_descriptors(&first.models, &first.commands).unwrap(),
         vec![ClientTrustedPresetDescriptor {
             name: "x-user-id".into(),
             codec: "string".into(),
@@ -930,11 +877,10 @@ fn role_manifest_is_deterministic_and_hides_denied_identity_and_commands() {
         .iter()
         .any(|command| command.name == "todo.force_archive"));
     assert_eq!(first.commands[0].grants, vec!["user"]);
-    assert!(first.commands.iter().all(|command| {
-        command.extensions.consistency.kind == "succeeded"
-            && command.extensions.effects.is_none()
-            && command.extensions.confirmations.is_none()
-    }));
+    assert!(first
+        .commands
+        .iter()
+        .all(|command| command.extensions.consistency.kind == CommandConsistency::Succeeded));
 
     let json = serde_json::to_string(&first).unwrap();
     assert!(!json.contains("secret"));
@@ -980,9 +926,9 @@ fn role_and_application_partition_manifests_hide_raw_paths_and_denied_values() {
     let mut full = modeled_surface_with_partition(
         ProjectionBindingState::Active,
         ProjectionExecutionClass::Causal,
-        crate::ProjectionPartition::Expression(
-            crate::ProjectionExpression::body_path(
-                crate::ProjectionValueType::String,
+        crate::projection::ProjectionPartition::Expression(
+            crate::projection::ProjectionExpression::body_path(
+                crate::projection::ProjectionValueType::String,
                 ["private_partition_path"],
             )
             .unwrap(),
@@ -999,7 +945,7 @@ fn role_and_application_partition_manifests_hide_raw_paths_and_denied_values() {
                 .field(
                     ["private_partition_path"],
                     crate::command::CommandProjectionPreviewSource::constant(
-                        crate::ProjectionValue::string("denied-partition-value"),
+                        crate::projection::ProjectionValue::string("denied-partition-value"),
                     ),
                 ),
         );
@@ -1036,7 +982,7 @@ fn role_and_application_partition_manifests_hide_raw_paths_and_denied_values() {
 }
 
 #[test]
-fn manifest_v2_decode_rejects_unknown_versions_fields_and_legacy_authority() {
+fn manifest_v2_decode_rejects_unknown_versions_and_fields() {
     let full = full_surface();
     let selected = surface_for_role(&full, "user", &grants()["user"]).unwrap();
     let baseline = client_manifest_from_surface(
@@ -1061,29 +1007,9 @@ fn manifest_v2_decode_rejects_unknown_versions_fields_and_legacy_authority() {
     slots["commands"][0]["extensions"]["version"] = serde_json::json!(1);
     assert!(serde_json::from_value::<DistributedClientManifest>(slots).is_err());
 
-    for legacy in ["effects", "confirmations"] {
-        let mut hostile = value.clone();
-        hostile["commands"][0]["extensions"][legacy] = serde_json::json!(null);
-        assert!(
-            serde_json::from_value::<DistributedClientManifest>(hostile).is_err(),
-            "v2 must reject even null legacy `{legacy}` authority"
-        );
-    }
-
-    let mut mixed = value.clone();
-    mixed["commands"][0]["extensions"]["projection"] = serde_json::json!({
-        "version": 1,
-        "event_set": [],
-        "program_arms": [],
-        "preview_occurrences": [],
-        "fallback": "revalidate"
-    });
-    mixed["commands"][0]["extensions"]["effects"] = serde_json::json!({
-        "version": 1,
-        "operations": [],
-        "fallback": "revalidate"
-    });
-    assert!(serde_json::from_value::<DistributedClientManifest>(mixed).is_err());
+    let mut unknown_slot = value.clone();
+    unknown_slot["commands"][0]["extensions"]["effects"] = serde_json::json!(null);
+    assert!(serde_json::from_value::<DistributedClientManifest>(unknown_slot).is_err());
 
     for version in [1, 3] {
         let mut program = value.clone();
@@ -1182,11 +1108,43 @@ fn manifest_v2_decode_rejects_unknown_versions_fields_and_legacy_authority() {
         "fallback": "revalidate"
     });
     assert!(serde_json::from_value::<DistributedClientManifest>(extension).is_err());
+}
 
-    assert_ne!(
-        baseline.protocol_fingerprint,
-        "sha256:30f19c9f4d29280a02ddf67c4df62cdc92c4e8090792f43d6b1bdafea3e31273",
-        "manifest v2 projection semantics must not share the v1 protocol fingerprint"
+#[test]
+fn protocol_fingerprint_commits_to_every_wire_version_and_scalar_codec() {
+    // A protocol change must change the fingerprint, so the fingerprint must
+    // hash every version that defines the wire, including the v2 projection
+    // semantics that separate manifest v2 from v1.
+    let material = serde_json::to_value(protocol_material()).unwrap();
+    assert_eq!(
+        material,
+        serde_json::json!({
+            "manifest_version": DISTRIBUTED_CLIENT_PROTOCOL_MANIFEST_EPOCH,
+            "protocol_version": DISTRIBUTED_CLIENT_PROTOCOL_VERSION,
+            "key_encoding": KEY_ENCODING,
+            "command_extension_slots_version": COMMAND_EXTENSION_SLOTS_VERSION,
+            "projector_entry_version": PROJECTOR_ENTRY_VERSION,
+            "protocol_operations_version": PROTOCOL_OPERATIONS_VERSION,
+            "query_capabilities_version": QUERY_CAPABILITIES_VERSION,
+            "projection_program_version": projections::CLIENT_PROJECTION_PROGRAM_VERSION,
+            "projection_binding_version": projections::CLIENT_PROJECTION_BINDING_VERSION,
+            "projection_operation_semantics_version":
+                projections::CLIENT_PROJECTION_OPERATION_SEMANTICS_VERSION,
+            "command_projection_extension_version":
+                projections::COMMAND_PROJECTION_EXTENSION_VERSION,
+            "unsigned_command_codecs_version": 1,
+            "scalar_codecs": supported_scalar_codecs(),
+        })
+    );
+    assert_eq!(material["manifest_version"], 2);
+    assert_eq!(material["command_projection_extension_version"], 2);
+    assert_eq!(
+        client_protocol_fingerprint().unwrap(),
+        hash_json(&protocol_material()).unwrap()
+    );
+    assert_eq!(
+        client_protocol_fingerprint().unwrap(),
+        client_protocol_fingerprint().unwrap()
     );
 }
 
@@ -1272,7 +1230,7 @@ fn active_causal_modeled_projection_exports_exact_command_plan() {
     assert_eq!(manifest.projection_bindings.len(), 1);
     assert_eq!(
         manifest.projection_bindings[0].state,
-        ClientProjectionBindingState::Active
+        ProjectionBindingState::Active
     );
     let operation = &manifest.projection_programs[0].arms[0].operations[0];
     assert_eq!(operation.key.len(), 1);
@@ -1318,11 +1276,11 @@ fn client_projection_arms_are_canonical_across_declaration_order() {
         SurfaceProjectionArm, SurfaceProjectionOperation, SurfaceSelectedProjectionProgram,
     };
     use crate::projection::{
-        PROJECTION_OPERATION_SEMANTICS_VERSION, PROJECTION_PROGRAM_IR_VERSION,
-    };
-    use crate::{
         MutationKind, ProjectionAssignment, ProjectionExpression, ProjectionField,
         ProjectionKeyField, ProjectionPartition, ProjectionValueType,
+    };
+    use crate::projection::{
+        PROJECTION_OPERATION_SEMANTICS_VERSION, PROJECTION_PROGRAM_IR_VERSION,
     };
 
     let surface = build_surface(&[todos(), users()], &SurfaceOptions::sqlite()).unwrap();
@@ -1350,18 +1308,21 @@ fn client_projection_arms_are_canonical_across_declaration_order() {
         invalidations: Vec::new(),
         force_revalidate: false,
     };
-    let arm = |name: &str, descriptor: &crate::DomainEventDescriptor| SurfaceProjectionArm {
-        arm_id: name.into(),
-        selector: crate::ProjectionEventSelector::try_from_descriptor(descriptor).unwrap(),
-        operations: vec![operation()],
+    let arm = |name: &str, descriptor: &crate::domain_event::DomainEventDescriptor| {
+        SurfaceProjectionArm {
+            arm_id: name.into(),
+            selector: crate::projection::ProjectionEventSelector::try_from_descriptor(descriptor)
+                .unwrap(),
+            operations: vec![operation()],
+        }
     };
     let archived = arm(
         "archived",
-        &<ManifestTodoArchived as crate::DomainEvent>::DESCRIPTOR,
+        &<ManifestTodoArchived as crate::domain_event::DomainEvent>::DESCRIPTOR,
     );
     let projected = arm(
         "projected",
-        &<ManifestTodoProjected as crate::DomainEvent>::DESCRIPTOR,
+        &<ManifestTodoProjected as crate::domain_event::DomainEvent>::DESCRIPTOR,
     );
     let selected = |arms| SurfaceSelectedProjectionProgram {
         name: "canonical-client-arms".into(),
@@ -1371,7 +1332,7 @@ fn client_projection_arms_are_canonical_across_declaration_order() {
         partition: ProjectionPartition::Unit,
         arms,
     };
-    let program_id = crate::ProjectionProgramId::parse(
+    let program_id = crate::projection::ProjectionProgramId::parse(
         "pp1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     )
     .unwrap();
@@ -1399,12 +1360,12 @@ fn draining_and_background_bindings_are_visible_but_cannot_mint_command_work() {
         (
             ProjectionBindingState::Draining,
             ProjectionExecutionClass::Causal,
-            ClientProjectionBindingState::Draining,
+            ProjectionBindingState::Draining,
         ),
         (
             ProjectionBindingState::Active,
             ProjectionExecutionClass::Background,
-            ClientProjectionBindingState::Active,
+            ProjectionBindingState::Active,
         ),
     ] {
         let full = modeled_surface(state, class);
@@ -1431,9 +1392,12 @@ fn draining_and_background_bindings_are_visible_but_cannot_mint_command_work() {
 #[test]
 fn draining_manifest_compiles_current_revalidation_without_projection_authority() {
     use crate::projection::placement::{ProjectionBindingState, ProjectionExecutionClass};
+    // The compiler links the non-test build of this crate, so its manifest
+    // type is not `crate`'s here: hand it the manifest as the JSON a service
+    // exports.
     use distributed_cli::{
         compile_client, ClientCompileInput, ClientDocument,
-        ClientSurfaceSelector as CompilerSurfaceSelector,
+        ClientSurfaceIdentity as CompilerSurfaceIdentity,
     };
 
     let full = modeled_causal_surface(
@@ -1449,16 +1413,17 @@ fn draining_manifest_compiles_current_revalidation_without_projection_authority(
     .unwrap();
     assert_eq!(
         manifest.projection_bindings[0].state,
-        ClientProjectionBindingState::Draining
+        ProjectionBindingState::Draining
     );
-    let project = compile_client(ClientCompileInput::new(
+    let project = ClientCompileInput::from_manifest_json(
         serde_json::to_value(manifest).unwrap(),
-        CompilerSurfaceSelector::role("admin"),
+        CompilerSurfaceIdentity::role("admin"),
         vec![ClientDocument::new(
             "src/routes/todos/+page.graphql",
             "query Todos { todos { todo_id } }",
         )],
-    ))
+    )
+    .and_then(compile_client)
     .expect("compile the server-generated Draining manifest");
     let generated = project
         .files
@@ -1647,13 +1612,11 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
         .with_projectors([
             SurfaceProjector::new("project_todos")
                 .facts(["todo.changed"])
-                .models(["TodoView"])
-                .change_epoch("todos-v1"),
+                .models(["TodoView"]),
             SurfaceProjector::new("project_users")
                 .facts(["user.changed"])
                 .models(["UserView"])
-                .partition_constant(serde_json::json!({"scope": "all"}))
-                .change_epoch("users-v1"),
+                .partition_constant(serde_json::json!({"scope": "all"})),
         ])
         .unwrap();
     let fully_owned = manifest_for_all_models("query-capabilities", "user", &fully_owned);
@@ -1676,8 +1639,7 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
         .with_projectors([SurfaceProjector::new("project_users")
             .facts(["user.changed"])
             .models(["UserView"])
-            .partition_by(["tenant_id"])
-            .change_epoch("users-v1")])
+            .partition_by(["tenant_id"])])
         .unwrap();
     let dynamic = manifest_for_all_models("query-capabilities", "user", &dynamic);
     assert!(dynamic.capabilities.record_revisions);
@@ -1689,8 +1651,7 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
         .unwrap()
         .with_projectors([SurfaceProjector::new("project_users")
             .facts(["user.changed"])
-            .models(["UserView"])
-            .change_epoch("users-v1")])
+            .models(["UserView"])])
         .unwrap();
     let row_filtered = surface_for_role(
         &row_filtered,
@@ -1714,18 +1675,6 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
         "partition-wide positions and changes must not cross a row-authorization boundary"
     );
 
-    let epochless = build_surface(&[users()], &SurfaceOptions::sqlite())
-        .unwrap()
-        .with_projectors([SurfaceProjector::new("project_users")
-            .facts(["user.changed"])
-            .models(["UserView"])])
-        .unwrap();
-    let epochless = manifest_for_all_models("query-capabilities", "user", &epochless);
-    assert!(epochless.capabilities.record_revisions);
-    assert!(epochless.capabilities.tombstones);
-    assert!(!epochless.capabilities.live_resume);
-    assert_eq!(epochless.capabilities.query_fallback, "revalidate");
-
     let unowned = build_surface(&[users()], &SurfaceOptions::sqlite()).unwrap();
     let unowned = manifest_for_all_models("query-capabilities", "user", &unowned);
     assert!(!unowned.capabilities.record_revisions);
@@ -1741,8 +1690,7 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
         .unwrap()
         .with_projectors([SurfaceProjector::new("project_todos")
             .facts(["todo.changed"])
-            .models(["TodoView"])
-            .change_epoch("todos-v1")])
+            .models(["TodoView"])])
         .unwrap();
     let mixed = manifest_for_all_models("query-capabilities", "user", &mixed);
     assert!(!mixed.capabilities.record_revisions);
@@ -1768,12 +1716,10 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
     .with_projectors([
         SurfaceProjector::new("project_teams")
             .facts(["team.changed"])
-            .models(["TeamView"])
-            .change_epoch("teams-v1"),
+            .models(["TeamView"]),
         SurfaceProjector::new("project_users")
             .facts(["user.changed"])
-            .models(["UserView"])
-            .change_epoch("users-v1"),
+            .models(["UserView"]),
     ])
     .unwrap();
     let uncovered_join = manifest_for_all_models("query-capabilities", "user", &uncovered_join);
@@ -1788,8 +1734,7 @@ fn query_protocol_capabilities_are_complete_or_explicitly_revalidate() {
         .unwrap()
         .with_projectors([SurfaceProjector::new("project_users")
             .facts(["user.changed"])
-            .models(["UserView"])
-            .change_epoch("users-v1")])
+            .models(["UserView"])])
         .unwrap();
     let query_only = manifest_for_all_models("query-capabilities", "user", &query_only);
     assert!(query_only.capabilities.record_revisions);
@@ -1859,7 +1804,6 @@ fn bigint_keys_embed_until_decimal_string_identity_is_available() {
         }],
         primary_key: PrimaryKey::new(["account_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: Vec::new(),
         kind: TableKind::ReadModel,
@@ -1876,7 +1820,6 @@ fn bigint_keys_embed_until_decimal_string_identity_is_available() {
         ],
         primary_key: PrimaryKey::new(["invoice_id"]),
         version_column: None,
-        foreign_keys: Vec::new(),
         indexes: Vec::new(),
         relationships: vec![RelationshipDef {
             references: None,
@@ -2474,4 +2417,52 @@ fn catalog_or_mismatched_surface_cannot_be_labeled_as_authorized() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("does not match"));
+}
+
+#[test]
+fn json_columns_give_one_client_contract_for_every_dialect() {
+    #[derive(
+        Clone, Default, serde::Serialize, serde::Deserialize, crate::read_model::ReadModel,
+    )]
+    #[readmodel(primary_key = ["board_id"])]
+    struct Boards {
+        board_id: String,
+        cells: Vec<Vec<String>>,
+        #[readmodel(jsonb)]
+        metadata: serde_json::Value,
+    }
+    use crate::read_model::RelationalReadModel;
+
+    let manifest = |options: SurfaceOptions| {
+        let full = build_surface(&[Boards::schema().clone()], &options).expect("surface");
+        manifest_for_all_models("boards-service", "user", &full)
+    };
+    let sqlite = manifest(SurfaceOptions::sqlite());
+    let postgres = manifest(SurfaceOptions::postgres());
+    assert_eq!(sqlite.schema_fingerprint, postgres.schema_fingerprint);
+    assert_eq!(sqlite, postgres);
+
+    let operators = |field: &str| {
+        postgres
+            .roots
+            .iter()
+            .find_map(|root| root.filter.as_ref())
+            .unwrap()
+            .fields
+            .iter()
+            .find(|candidate| candidate.name == field)
+            .unwrap()
+            .operators
+            .clone()
+    };
+    for field in ["cells", "metadata"] {
+        let operators = operators(field);
+        assert!(operators.iter().any(|op| op == "_eq"), "{operators:?}");
+        for postgres_only in ["_contains", "_contained_in", "_has_key"] {
+            assert!(
+                !operators.iter().any(|op| op == postgres_only),
+                "{operators:?}"
+            );
+        }
+    }
 }

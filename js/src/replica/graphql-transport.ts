@@ -1,7 +1,10 @@
-import { requestGraphql, type FetchLike } from '../request.js';
-import type { GqlAuth, GraphqlVariables } from '../types.js';
+import { sameAuthCredential } from '../identity.js';
+import { requestGraphql, type FetchLike, type RequestGraphqlOptions } from '../request.js';
+import type { GqlAuth, GqlResult, GraphqlVariables } from '../types.js';
+import type { Scheduler } from '../lib/backoff.js';
 import {
-	subscribe as subscribeGraphqlWs,
+	createGraphqlWsConnection,
+	type GraphqlWsConnection,
 	type WebSocketConstructor
 } from '../websocket.js';
 import type {
@@ -9,7 +12,7 @@ import type {
 	ReplicaCommandTransport,
 	ReplicaCommandTransportRequest,
 	ReplicaCommandTransportResult
-} from './command-runtime.js';
+} from './command-runtime/types.js';
 import type {
 	ReplicaLiveObserver,
 	ReplicaResultEnvelope,
@@ -22,10 +25,21 @@ export type ReplicaGraphqlTransportOptions = Readonly<{
 	getUrl: () => string;
 	/** One injected credential source shared by HTTP, command, and WebSocket work. */
 	getAuth: () => GqlAuth | Promise<GqlAuth>;
+	/**
+	 * The server refused `refused` (HTTP 401, WebSocket 4401): renew it.
+	 * Resolves `true` when a different credential is now current. A refused
+	 * request is sent again once with it; a refused socket's subscriptions
+	 * end retryable. Default: whether `getAuth` now returns a different one.
+	 */
+	renewAuth?: (refused: GqlAuth) => Promise<boolean>;
 	/** Request-scoped SvelteKit fetch on the server, or a test/browser override. */
 	fetch?: FetchLike;
 	/** Browser/test WebSocket constructor override. */
 	webSocket?: WebSocketConstructor;
+	/** Clock and timers of the WebSocket redial delay (tests). */
+	scheduler?: Scheduler;
+	/** Jitter source of the WebSocket redial delay (tests). */
+	random?: () => number;
 }>;
 
 /**
@@ -75,24 +89,59 @@ export function createReplicaGraphqlTransport(
 		throw new TypeError('replica GraphQL transport requires getAuth');
 	}
 
+	const renewAuth =
+		options.renewAuth ??
+		(async (refused: GqlAuth): Promise<boolean> =>
+			!sameAuthCredential(refused, await options.getAuth()));
+
+	// Every live operation and live document of this transport shares it.
+	const connection = createGraphqlWsConnection({
+		getUrl: options.getUrl,
+		getAuth: options.getAuth,
+		renewAuth,
+		...(options.webSocket === undefined ? {} : { webSocket: options.webSocket }),
+		...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
+		...(options.random === undefined ? {} : { random: options.random })
+	});
+
+	/**
+	 * POST one document with the current credential. A 401 refused it before
+	 * anything ran, so it is sent once more if the credential was renewed.
+	 */
+	const post = async <TData, TVariables extends GraphqlVariables>(
+		document: string,
+		variables: TVariables,
+		requestOptions: RequestGraphqlOptions
+	): Promise<GqlResult<TData>> => {
+		const send = async (auth: GqlAuth) =>
+			requestGraphql<TData, TVariables>(
+				options.getUrl(),
+				document,
+				auth,
+				variables,
+				{
+					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+					...requestOptions
+				}
+			);
+		const auth = await options.getAuth();
+		const result = await send(auth);
+		if (result.status !== 401 || !(await renewAuth(auth).catch(() => false))) {
+			return result;
+		}
+		return send(await options.getAuth());
+	};
+
 	const execute = async (
 		document: string,
 		variables: Readonly<Record<string, unknown>>,
 		extensions: Readonly<Record<string, unknown>>,
 		signal?: AbortSignal
 	): Promise<ReplicaCommandTransportResult> => {
-		const auth = await options.getAuth();
-		const result = await requestGraphql(
-			options.getUrl(),
-			document,
-			auth,
-			variables,
-			{
-				...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-				extensions,
-				...(signal === undefined ? {} : { signal })
-			}
-		);
+		const result = await post<Record<string, unknown>, GraphqlVariables>(document, variables, {
+			extensions,
+			...(signal === undefined ? {} : { signal })
+		});
 		return Object.freeze({
 			...(result.data === undefined ? {} : { data: result.data }),
 			...(result.errors === undefined ? {} : { errors: result.errors }),
@@ -110,14 +159,10 @@ export function createReplicaGraphqlTransport(
 		>(
 			request: ReplicaTransportRequest<TData, TVariables>
 		): Promise<ReplicaResultEnvelope<TData>> {
-			const auth = await options.getAuth();
-			const result = await requestGraphql<TData, TVariables>(
-				options.getUrl(),
+			const result = await post<TData, TVariables>(
 				request.document,
-				auth,
 				request.variables,
 				{
-					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 					...(request.extensions === undefined
 						? {}
 						: { extensions: request.extensions }),
@@ -142,7 +187,7 @@ export function createReplicaGraphqlTransport(
 			request: ReplicaTransportRequest<TData, TVariables>,
 			observer: ReplicaLiveObserver<TData>
 		): () => void {
-			return subscribeReplicaOperation(options, request, observer);
+			return subscribeReplicaOperation(connection, request, observer);
 		},
 
 		async query<
@@ -153,16 +198,10 @@ export function createReplicaGraphqlTransport(
 			variables: TVariables,
 			signal?: AbortSignal
 		): Promise<ReplicaResultEnvelope<TData>> {
-			const auth = await options.getAuth();
-			const result = await requestGraphql<TData, TVariables>(
-				options.getUrl(),
+			const result = await post<TData, TVariables>(
 				document,
-				auth,
 				variables,
-				{
-					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-					...(signal === undefined ? {} : { signal })
-				}
+				signal === undefined ? {} : { signal }
 			);
 			return Object.freeze({
 				...(result.data === undefined ? {} : { data: result.data }),
@@ -182,7 +221,7 @@ export function createReplicaGraphqlTransport(
 			observer: ReplicaLiveObserver<TData>
 		): () => void {
 			return subscribeReplicaOperation<TData, TVariables>(
-				options,
+				connection,
 				{ document, variables },
 				observer
 			);
@@ -224,71 +263,42 @@ function subscribeReplicaOperation<
 	TData,
 	TVariables extends GraphqlVariables
 >(
-	options: ReplicaGraphqlTransportOptions,
+	connection: GraphqlWsConnection,
 	request: LiveRequest<TVariables>,
 	observer: ReplicaLiveObserver<TData>
 ): () => void {
-	let unsubscribe = (): void => undefined;
+	if (request.signal?.aborted) return () => undefined;
 	let closed = false;
-	const close = (): void => {
-		if (closed) return;
+	const end = (): boolean => {
+		if (closed) return false;
 		closed = true;
 		request.signal?.removeEventListener('abort', close);
-		unsubscribe();
+		return true;
 	};
-	const fail = (error: unknown): void => {
-		if (closed) return;
-		try {
-			observer.error(error);
-		} finally {
-			close();
+	const unsubscribe = connection.subscribe<TData, TVariables>(
+		request.document,
+		{
+			onNext: (result) => {
+				if (!closed) observer.next(result);
+			},
+			onError: (error) => {
+				if (end()) observer.error(error);
+			},
+			onComplete: () => {
+				if (end()) observer.complete();
+			}
+		},
+		{
+			variables: request.variables,
+			...(request.extensions === undefined
+				? {}
+				: { extensions: request.extensions }),
+			...(request.resume === undefined ? {} : { resume: request.resume })
 		}
-	};
-	if (request.signal?.aborted) {
-		return close;
+	);
+	function close(): void {
+		if (end()) unsubscribe();
 	}
 	request.signal?.addEventListener('abort', close, { once: true });
-
-	void Promise.resolve()
-		.then(() => options.getAuth())
-		.then((auth) => {
-			if (closed || request.signal?.aborted) return;
-			unsubscribe = subscribeGraphqlWs<TData, TVariables>(
-				request.document,
-				auth,
-				{
-					onNext: (result) => {
-						if (!closed) observer.next(result);
-					},
-					onError: fail,
-					onComplete: () => {
-						if (closed) return;
-						try {
-							observer.complete();
-						} finally {
-							close();
-						}
-					}
-				},
-				{
-					httpUrl: options.getUrl(),
-					variables: request.variables,
-					...(request.extensions === undefined
-						? {}
-						: { extensions: request.extensions }),
-					...(request.resume === undefined
-						? {}
-						: { resume: request.resume }),
-					...(options.webSocket === undefined
-						? {}
-						: { webSocket: options.webSocket })
-				}
-			);
-			if (closed || request.signal?.aborted) unsubscribe();
-		})
-		.catch((error: unknown) => {
-			fail(error);
-		});
-
 	return close;
 }

@@ -2,7 +2,7 @@ use super::*;
 
 async fn preflight_command_completion_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
-    completion: &CommandCompletion,
+    completion: &CommandCompletion<'_>,
 ) -> Result<(), CommandLedgerError>
 where
     DB: SqlxRepoBackend,
@@ -25,7 +25,7 @@ where
 async fn commit_sqlx_batch<'a, DB>(
     repository: &'a SqlxRepository<DB>,
     batch: CommitBatch<'a>,
-    mut completion: Option<CommandCompletion>,
+    mut completion: Option<&mut CommandCompletion<'_>>,
     direct_projection: Option<SameTransactionProjectionBatch>,
 ) -> Result<(), CommandLedgerError>
 where
@@ -45,10 +45,7 @@ where
 {
     let mut batch = batch;
     let schedule_owner = crate::schedule::schedule_owner(&batch)?;
-    let prepared = validate_commit_batch(&batch)?;
-    for plan in &batch.read_model_plans {
-        validate_sql_write_plan(plan).map_err(RepositoryError::from)?;
-    }
+    let prepared = validate_commit_batch(&batch, direct_projection.as_ref())?;
     if let Some(direct_projection) = &direct_projection {
         direct_projection.validate().map_err(|error| {
             CommandLedgerError::Storage(RepositoryError::Model(error.to_string()))
@@ -65,24 +62,15 @@ where
         }
     }
 
+    // A plain stream append reads the stream versions before it inserts.
     let mut tx = repository
         .pool
-        .begin()
+        .begin_with(DB::BEGIN_READ_THEN_WRITE)
         .await
         .map_err(|err| repository_storage_error::<DB>("begin commit transaction", err))?;
     if let Some(completion) = completion.as_ref() {
         preflight_command_completion_in_tx(&mut tx, completion).await?;
     }
-
-    let requested_tables = batch
-        .read_model_plans
-        .iter()
-        .flat_map(|plan| plan.mutations.iter())
-        .map(|mutation| mutation.table_name().to_string())
-        .collect::<std::collections::BTreeSet<_>>();
-    reject_causal_table_writes_in_tx(&mut tx, &requested_tables)
-        .await
-        .map_err(RepositoryError::from)?;
 
     let versions = stream_versions_in_tx(&mut tx, &prepared).await?;
     for append in &prepared {
@@ -125,18 +113,11 @@ where
     }
 
     let mut changed_tables = std::collections::BTreeSet::new();
-    for plan in batch.read_model_plans {
-        for mutation in &plan.mutations {
-            changed_tables.insert(mutation.table_name().to_string());
-        }
-        apply_read_model_write_plan_in_tx(&mut tx, plan)
-            .await
-            .map_err(RepositoryError::from)?;
-    }
 
     if let Some(direct_projection) = &direct_projection {
         let evidence = apply_same_transaction_projection_in_tx(
             &mut tx,
+            repository.verified_registrations(),
             direct_projection,
             repository.projection_change_retention,
         )
@@ -181,7 +162,7 @@ where
         .map_err(|err| repository_storage_error::<DB>("commit transaction", err))?;
 
     if !changed_tables.is_empty() {
-        repository.publish_read_model_change(crate::ReadModelChange {
+        repository.publish_read_model_change(crate::read_model::ReadModelChange {
             tables: changed_tables,
         });
     }
@@ -242,19 +223,24 @@ where
     fn commit_causal_batch<'a>(
         &'a self,
         batch: CausalCommitBatch<'a>,
-    ) -> impl Future<Output = Result<(), CommandLedgerError>> + Send + 'a {
-        commit_sqlx_batch(
-            self,
-            batch.domain,
-            Some(batch.completion),
-            batch.direct_projection,
-        )
+    ) -> impl Future<Output = Result<CommandCompletion<'a>, CommandLedgerError>> + Send + 'a {
+        async move {
+            let mut completion = batch.completion;
+            commit_sqlx_batch(
+                self,
+                batch.domain,
+                Some(&mut completion),
+                batch.direct_projection,
+            )
+            .await?;
+            Ok(completion)
+        }
     }
 }
 
 async fn complete_command_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
-    completion: &CommandCompletion,
+    completion: &CommandCompletion<'_>,
 ) -> Result<(), CommandLedgerError>
 where
     DB: SqlxRepoBackend,
@@ -617,8 +603,8 @@ where
 }
 
 /// SQL stores schedules; it dispatches them once a schedule worker is
-/// attached (`with_schedule_worker`). Its clock is the database clock.
-impl<DB> crate::microsvc::BackendHost for SqlxRepository<DB>
+/// attached (`ScheduleWorker::attach`). Its clock is the database clock.
+impl<DB> crate::schedule::BackendHost for SqlxRepository<DB>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -684,9 +670,10 @@ where
     }
 }
 
-#[cfg(feature = "graphql")]
+/// Several processes may each attach a worker over one database; claims keep
+/// them off each other's rows.
 #[async_trait::async_trait]
-impl<DB> crate::schedule::worker::ScheduleSource for SqlxRepository<DB>
+impl<DB> crate::schedule::ScheduleStore for SqlxRepository<DB>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -698,8 +685,13 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
+    fn with_schedule_dispatch(mut self) -> Self {
+        self.schedule_dispatch = true;
+        self
+    }
+
     async fn schedule_now(&self) -> Result<SystemTime, RepositoryError> {
-        crate::microsvc::BackendHost::host_now(self).await
+        crate::schedule::BackendHost::host_now(self).await
     }
 
     async fn claim_due_schedules(
@@ -740,34 +732,5 @@ where
             settlement,
         )
         .await
-    }
-}
-
-#[cfg(feature = "graphql")]
-impl<DB> SqlxRepository<DB>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
-    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    /// Attach a schedule worker: the returned repository declares
-    /// [`Capability::Scheduling`](crate::schedule::Capability::Scheduling),
-    /// and the returned [`ScheduleWorker`](crate::schedule::worker::ScheduleWorker)
-    /// fires its due `aggregate_schedules` rows once started with the
-    /// service's command host. Several processes may each run one; claims
-    /// keep them off each other's rows.
-    pub fn with_schedule_worker(
-        mut self,
-        config: crate::schedule::worker::ScheduleWorkerConfig,
-    ) -> (Self, crate::schedule::worker::ScheduleWorker) {
-        self.schedule_dispatch = true;
-        let worker = crate::schedule::worker::ScheduleWorker::new(self.clone(), config);
-        (self, worker)
     }
 }

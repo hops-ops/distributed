@@ -1,16 +1,17 @@
 //! Cell-local execution of the ordinary SQL event/snapshot/receipt repository.
 //! No in-memory working copy and no whole-cell export are used here.
 //!
-//! Runs over Durable Object `storage.sql` (celld, `workers-rs`/wasm32): the
+//! Runs over Durable Object `storage.sql` (celld, `cloudflare-workers`/wasm32): the
 //! executor supplies only `read` and a synchronous all-or-nothing
 //! `transaction`; schema bootstrap, the command commit, ledger fencing and
 //! outbox leases are below.
 
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-#[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+#[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
 use worker::State;
 
 use super::sql_executor::CellSqlConnection;
@@ -56,6 +57,17 @@ pub(super) fn finish_sql<T, E: From<RepositoryError>>(
     }
 }
 
+/// The repository migrations a cell runs. Cells host commands, not read-model
+/// projectors: these are the event, snapshot, delivery and command-ledger
+/// migrations of the SQLite inventory. Projection-owned tables are
+/// initialized by their separate query host.
+fn cell_migrations(
+) -> impl Iterator<Item = &'static crate::repository::migrations::EmbeddedMigration> {
+    crate::repository::migrations::SQLITE_MIGRATIONS
+        .iter()
+        .filter(|migration| matches!(migration.version, 1 | 2 | 4 | 8 | 11 | 15 | 16))
+}
+
 #[derive(Clone)]
 pub(super) struct CellSqlRepository {
     connection: CellSqlConnection,
@@ -63,7 +75,7 @@ pub(super) struct CellSqlRepository {
 }
 
 impl CellSqlRepository {
-    #[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
     pub fn from_state(state: State) -> Result<Self, RepositoryError> {
         let connection = CellSqlConnection::from_state(state)?;
         Self::initialize(&connection)?;
@@ -86,7 +98,7 @@ impl CellSqlRepository {
             }
             executor.execute(Statement::new("CREATE TABLE IF NOT EXISTS __distributed_cell_migrations (version INTEGER PRIMARY KEY, checksum TEXT NOT NULL)")).await?;
             let applied = executor.query(Statement::new("SELECT version, checksum FROM __distributed_cell_migrations ORDER BY version")).await?;
-            let migrations = crate::repository::migrations::cell_migrations().collect::<Vec<_>>();
+            let migrations = cell_migrations().collect::<Vec<_>>();
             if applied.len() > migrations.len() {
                 return Err(RepositoryError::Model("cell SQL schema is newer than this runtime".into()));
             }
@@ -111,15 +123,14 @@ impl CellSqlRepository {
     fn commit(
         &self,
         batch: CommitBatch<'_>,
-        completion: Option<CommandCompletion>,
+        completion: Option<&CommandCompletion<'_>>,
     ) -> Result<(), CommandLedgerError> {
-        if !batch.read_model_plans.is_empty() || !batch.inbox_receipts.is_empty() {
+        if !batch.inbox_receipts.is_empty() {
             return Err(CommandLedgerError::Invalid(
-                "aggregate cells accept command effects, not projection or consumer-inbox writes"
-                    .into(),
+                "aggregate cells accept command effects, not consumer-inbox writes".into(),
             ));
         }
-        let prepared = validate_commit_batch(&batch)?;
+        let prepared = validate_commit_batch(&batch, None)?;
         super::alarm::validate_schedule_writes(&batch.schedules)?;
         self.connection.transaction(|executor| {
             finish_sql(async {
@@ -153,7 +164,7 @@ impl CellSqlRepository {
                         )
                         .await?;
                     if !existing.is_empty() {
-                        return Err(RepositoryError::DuplicateOutboxMessageInBatch {
+                        return Err(RepositoryError::DuplicateOutboxMessage {
                             id: message.id().into(),
                         }
                         .into());
@@ -328,16 +339,17 @@ impl TransactionalCommit for CellSqlRepository {
     }
 }
 impl CausalTransactionalCommit for CellSqlRepository {
-    async fn commit_causal_batch(
-        &self,
-        batch: CausalCommitBatch<'_>,
-    ) -> Result<(), CommandLedgerError> {
+    async fn commit_causal_batch<'a>(
+        &'a self,
+        batch: CausalCommitBatch<'a>,
+    ) -> Result<CommandCompletion<'a>, CommandLedgerError> {
         if batch.direct_projection.is_some() {
             return Err(CommandLedgerError::Invalid(
                 "aggregate cells do not execute read-model projections".into(),
             ));
         }
-        self.commit(batch.domain, Some(batch.completion))
+        self.commit(batch.domain, Some(&batch.completion))?;
+        Ok(batch.completion)
     }
 }
 
@@ -364,30 +376,12 @@ impl OutboxStore for CellSqlOutboxStore {
         // Match the native no-practical-bound convention within JS's exact
         // integer range; never round a bound crossing the runtime binding.
         let limit = (limit as u64).min(9_007_199_254_740_991) as i64;
-        let rows = self.connection.read(|executor| {
-            finish_sql(
-                executor.query(
-                    Statement::new("SELECT ")
-                        .sql(crate::repository::sqlite_codec::OUTBOX_SELECT)
-                        .sql(" FROM outbox_messages WHERE status = ")
-                        .bind(status.as_str().into())
-                        .sql(" ORDER BY CAST(created_at AS REAL), message_id LIMIT ")
-                        .bind(limit.into()),
-                ),
-            )
-        })?;
-        rows.into_iter().map(outbox::from_row).collect()
+        self.connection
+            .read(|executor| finish_sql(outbox::by_status(executor, status, limit)))
     }
     async fn backlog_stats(&self) -> Result<OutboxBacklogStats, RepositoryError> {
-        let rows = self.connection.read(|executor| finish_sql(executor.query(Statement::new("SELECT COUNT(*) AS pending, MIN(CAST(created_at AS REAL)) AS oldest FROM outbox_messages WHERE status = 'pending'"))))?;
-        let row = rows
-            .first()
-            .ok_or_else(|| RepositoryError::Model("outbox count returned no row".into()))?;
-        Ok(OutboxBacklogStats {
-            pending: usize::try_from(row.integer("pending")?)
-                .map_err(|_| RepositoryError::Model("outbox count is not representable".into()))?,
-            oldest_created_at: row.optional_timestamp("oldest")?,
-        })
+        self.connection
+            .read(|executor| finish_sql(outbox::backlog(executor)))
     }
     async fn claim(
         &self,
@@ -400,8 +394,22 @@ impl OutboxStore for CellSqlOutboxStore {
     async fn complete(&self, claim: &OutboxClaimRef) -> Result<(), RepositoryError> {
         self.settle(claim, outbox::Transition::Complete)
     }
-    async fn release(&self, claim: &OutboxClaimRef, error: &str) -> Result<(), RepositoryError> {
-        self.settle(claim, outbox::Transition::Release(error))
+    async fn release(
+        &self,
+        claim: &OutboxClaimRef,
+        error: &str,
+        retry_after: Duration,
+    ) -> Result<(), RepositoryError> {
+        self.settle(claim, outbox::Transition::Release(error, retry_after))
+    }
+    async fn requeue_failed(&self, message_id: &str) -> Result<(), RepositoryError> {
+        self.connection.transaction(|executor| {
+            finish_sql(outbox::requeue_failed(
+                executor,
+                message_id,
+                crate::time::now(),
+            ))
+        })
     }
     async fn fail(&self, claim: &OutboxClaimRef, error: &str) -> Result<(), RepositoryError> {
         self.settle(claim, outbox::Transition::Fail(error))
@@ -429,9 +437,10 @@ impl CellSqlOutboxStore {
 mod alarms {
     use super::*;
     use crate::microsvc::cell_host::alarm::{ScheduleError, ScheduleWrite, MAX_ARMED_SCHEDULES};
+    use crate::repository::sql::{micros_as_millis, millis_as_micros};
 
     const SELECT: &str =
-        "SELECT name, command, input, due_at_ms, generation, attempts FROM cell_alarms WHERE armed = 1";
+        "SELECT name, command, input, due_at, generation, attempts FROM cell_alarms WHERE armed = 1";
 
     pub(super) async fn apply(
         executor: &mut impl SqlExecutor,
@@ -443,15 +452,15 @@ mod alarms {
                     let input = alarm.input_json()?;
                     executor
                         .execute(
-                            Statement::new("INSERT INTO cell_alarms (name, command, input, due_at_ms, generation, attempts, armed) VALUES (")
+                            Statement::new("INSERT INTO cell_alarms (name, command, input, due_at, generation, attempts, armed) VALUES (")
                                 .bind(alarm.name().into())
                                 .sql(", ")
                                 .bind(alarm.command().into())
                                 .sql(", ")
                                 .bind(input.as_str().into())
                                 .sql(", ")
-                                .bind(alarm.due_at_ms()?.into())
-                                .sql(", 1, 0, 1) ON CONFLICT (name) DO UPDATE SET command = excluded.command, input = excluded.input, due_at_ms = excluded.due_at_ms, generation = cell_alarms.generation + 1, attempts = 0, armed = 1"),
+                                .bind(millis_as_micros(alarm.due_at_ms()?)?.into())
+                                .sql(", 1, 0, 1) ON CONFLICT (name) DO UPDATE SET command = excluded.command, input = excluded.input, due_at = excluded.due_at, generation = cell_alarms.generation + 1, attempts = 0, armed = 1"),
                         )
                         .await?;
                 }
@@ -491,12 +500,14 @@ mod alarms {
         let limit = (limit as u64).min(9_007_199_254_740_991) as i64;
         let mut statement = Statement::new(SELECT);
         if let Some(due_by_ms) = due_by_ms {
-            statement = statement.sql(" AND due_at_ms <= ").bind(due_by_ms.into());
+            statement = statement
+                .sql(" AND due_at <= ")
+                .bind(millis_as_micros(due_by_ms)?.into());
         }
         let rows = executor
             .query(
                 statement
-                    .sql(" ORDER BY due_at_ms, name LIMIT ")
+                    .sql(" ORDER BY due_at, name LIMIT ")
                     .bind(limit.into()),
             )
             .await?;
@@ -509,7 +520,7 @@ mod alarms {
                     input: serde_json::from_str(&input).map_err(|error| {
                         RepositoryError::Model(format!("cell alarm input is invalid JSON: {error}"))
                     })?,
-                    due_at_ms: row.integer("due_at_ms")?,
+                    due_at_ms: micros_as_millis(row.integer("due_at")?),
                     generation: u64::try_from(row.integer("generation")?).map_err(|_| {
                         RepositoryError::Model("cell alarm generation is negative".into())
                     })?,
@@ -524,14 +535,15 @@ mod alarms {
     ) -> Result<Option<i64>, RepositoryError> {
         let rows = executor
             .query(Statement::new(
-                "SELECT MIN(due_at_ms) AS due FROM cell_alarms WHERE armed = 1",
+                "SELECT MIN(due_at) AS due FROM cell_alarms WHERE armed = 1",
             ))
             .await?;
         Ok(rows
             .first()
             .map(|row| row.optional_integer("due"))
             .transpose()?
-            .flatten())
+            .flatten()
+            .map(micros_as_millis))
     }
 
     pub(super) async fn settle(
@@ -547,8 +559,8 @@ mod alarms {
                 Statement::new("UPDATE cell_alarms SET armed = 0, attempts = 0 WHERE name = ")
             }
             ScheduleSettlement::Retry { due_at_ms } => {
-                Statement::new("UPDATE cell_alarms SET attempts = attempts + 1, due_at_ms = ")
-                    .bind((*due_at_ms).into())
+                Statement::new("UPDATE cell_alarms SET attempts = attempts + 1, due_at = ")
+                    .bind(millis_as_micros(*due_at_ms)?.into())
                     .sql(" WHERE name = ")
             }
         };

@@ -7,29 +7,52 @@ client, optimistic replica update, and causal confirmation.
 Rust · TypeScript · CQRS / ES · SvelteKit · GraphQL `@live` · Postgres ·
 SQLite · celld + NATS (optional profile) · OIDC via Zitadel
 
-Default is **one command** (`make run`). The same UI can wait-dispatch Todo
-create/complete and `chat.post` to celld from [`../e2e-celld`](../e2e-celld).
-Todo commands are `portable_command!` declarations in `todo-domain`; hosts
+Default is **one command** (`make run`). [`../e2e-celld`](../e2e-celld) runs
+this same service crate on another command host: every Todo command and
+`chat.post` wait-dispatch to celld cells.
+Todo commands are `command!` declarations in `todo-domain`; hosts
 only `.mount` them. Chat is a small cell so `@live` still coming from GraphQL
 is the demo.
 
 ## Option A — local cluster + environment GitOps
 
-Start the kind control plane, then run the cluster and environment watchers in
-separate terminals. Hops uses Dory's socket automatically when it is available
-on macOS; CI uses the host Docker daemon:
+This fixture declares its own disposable kind Cluster `e2e-ui` (kube context
+`kind-e2e-ui`), separate from the machine Cluster that `hops local up` manages.
+CI pins hops-cli v0.57.1. It runs on whichever Docker engine `DOCKER_HOST`
+(or the current docker context) names; CI uses the runner's daemon. Start
+the Cluster, then the Environment, in separate terminals:
 
 ```bash
 cd tests/e2e-ui
-hops local gitops cluster ./.gitops/local/cluster.yaml \
-  --cluster-provider kind --docker-provider docker \
-  --cluster-name e2e-ui --context kind-e2e-ui
+hops local gitops cluster ./.gitops/local/cluster.yaml
 
 hops local gitops environment ./.gitops/local/environment.yaml \
-  --context kind-e2e-ui
+  --name local --context kind-e2e-ui
 ```
 
-Both commands watch by default; use `--once` for CI or a single diagnostic
+`--context` keeps hops from falling back to the kubeconfig's current context
+when `kind-e2e-ui` does not exist yet. `--name local` gives the Environment the runtime name CI uses: namespace
+`local` and OIDC workspace `e2e-ui-local`. Without it the name is the
+checkout directory, `e2e-ui`. Do not enable it from the catalog:
+`hops local env enable` serves only the machine Cluster (next section), so
+the Cluster watcher does not reconcile it; its own watcher does.
+
+A fresh Cluster also needs live Secrets that no GitOps tree holds:
+`auth/zitadel-masterkey` and `default/aws-creds` before AuthStack reconciles,
+the Zitadel provider credentials, and `local/e2e-ui-oidc`, all before the
+Environment. The credentials come from AuthStack's PAT:
+
+```bash
+hops local zitadel --cluster-provider kind --docker-provider docker \
+  --cluster-name e2e-ui --context kind-e2e-ui --source-context kind-e2e-ui \
+  --source-namespace auth --domain zitadel-zitadel.auth.svc.cluster.local \
+  --port 8080 --insecure --refresh
+```
+
+The `local-gitops` job in `.github/workflows/integration-e2e-ui.yaml` is the
+exact sequence.
+
+The Cluster and Environment commands watch by default; use `--once` for CI or a single diagnostic
 reconcile. The cluster tree owns Crossplane, providers, AuthStack, and the
 serving PSQLCluster; the environment tree owns one coherent API+UI application
 deploy and the explicit test-user deploy. Change those GitOps trees rather
@@ -37,6 +60,48 @@ than applying over the watchers with `kubectl`.
 
 Charts: `api/.gitops/local` (API + UI lifecycle) and
 `ui/.gitops/test-users`. Control plane: `.gitops/local/cluster/`.
+
+## Hops local (machine cluster)
+
+`.gitops/local/machine.yaml` runs the same application on the machine's one
+Hops Cluster (`hops local configure`: `hops`, OrbStack) and reuses what that
+Cluster already runs: its AuthStack (Zitadel at `https://auth.hops.localhost`),
+the Zitadel provider, and the shared Gateway. It installs no Cluster
+packages. Its setup script (`scripts/hops-machine-setup.sh`) builds the
+generated assets on the host and creates the Environment's `hops-local-ca`
+ConfigMap and `e2e-ui-oidc` Secret from the hops CA and AuthStack's
+login-client PAT. The Zitadel Project, roles, demo users and Grants live in the
+Environment's namespace; instance Features stay with the Cluster's owner.
+
+```bash
+cd tests/e2e-ui
+hops local env discover .
+hops local env enable e2e-ui-machine   # first enable compiles in the pod: ~10 min
+```
+
+Both documents here get the same runtime name (the checkout: `e2e-ui`, or
+`<worktree>-tests-e2e-ui` under `.worktrees/`), so enable by the template name
+`e2e-ui-machine`, or by the file's absolute path once several checkouts are
+catalogued. The namespace is the runtime name; the UI is at
+`http://ui.<namespace>.gitkb.localhost` (`ui.<namespace>.<localDomain>`),
+e.g. `http://ui.e2e-ui.gitkb.localhost`: plain http, as in CI, because the
+SvelteKit dev server takes its origin from its own socket. Sign-in goes
+through `https://auth.hops.localhost`, so the browser must trust the hops CA
+(`~/.hops/local/tls/ca.crt`). Demo logins: `e2e-alice`, `e2e-bob`, `admin`,
+password `Password1!` (the machine's Zitadel already has an `alice` and a
+`bob`; login names are instance-unique, so run one machine Environment at a
+time). The users live in the Environment's own Zitadel organization `e2e-ui`.
+
+Browser suite (wait for `lifecycle dev: ready` in
+`kubectl --context orbstack -n <namespace> logs deploy/e2e-ui-api`):
+
+```bash
+npm ci && npx playwright install chromium
+E2E_UI_ORIGIN=http://ui.<namespace>.gitkb.localhost E2E_HUMAN_ALICE=e2e-alice \
+  npm run test:browser
+```
+
+Stop it with `hops local env disable e2e-ui-machine`.
 
 ## Option B — lifecycle dev on the host
 
@@ -76,7 +141,11 @@ dependencies, compiles stale source, verifies every declared package export,
 and then installs the UI dependencies. Ordinary applications resolve the same
 package from npm. When an application declares a Rust/WASM pure,
 `distributed build` and `distributed dev` compile it from its declaring Cargo
-package before Vite starts.
+package before Vite starts, with `wasm-pack`. This fixture's blob pure needs
+the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`,
+once). `wasm-pack` needs nothing from you: the CLI uses the one on `PATH`, or
+installs its pinned version from crates.io the first time it is needed (a
+minute or two) and reuses it after that.
 
 CI runs `npm run test:lifecycle-reload` against the real `distributed dev`
 process. It proves a source-only application edit, a linked framework edit, and
@@ -103,7 +172,7 @@ cd ../e2e-celld && make run
 
 `make up-celld-nats` starts celld (version pinned in `/.celld-version`) with its persistent local store, the Queue
 relay, and NATS (`celld-nats-profile/`). `make test-celld-nats` only validates
-an already-running profile. Neither command is `make run`. GraphQL wait-dispatches
+an already-running profile (it runs the ignored live smoke with `--ignored`). Neither command is `make run`. GraphQL wait-dispatches
 Todo create/complete and `chat.post` to cells (one SQLite shard per todo or
 message). GraphQL `@live`, Eventual projectors, Blob, and identity stay in
 the GraphQL process.
@@ -118,10 +187,11 @@ is not limited to `+page.graphql`:
 - [`routes/todos/+page.graphql`](ui/src/routes/todos/+page.graphql) is
   page-owned SSR data.
 - [`routes/chat/+layout.graphql`](ui/src/routes/chat/+layout.graphql) owns the
-  finite `@load @live` lobby window across `/chat` and `/chat/about`; navigation
-  retains one normalized replica and live subscription. Its `limit` and
-  `offset` live as GraphQL defaults, so SSR and `ChatMessages.use()` share the
-  same canonical variables without application-level boundary constants.
+  `@load @live @window` lobby across `/chat` and `/chat/about`; navigation
+  retains one normalized replica and live subscription. Its `limit` lives as a
+  GraphQL default, so SSR and `ChatMessages.useWindow()`'s live head share the
+  same canonical variables without application-level boundary constants;
+  `fetchMore()` adds older keyset pages to the same ordered `rows`.
 - [`routes/chat/+layout.public.graphql`](ui/src/routes/chat/+layout.public.graphql)
   is the authorization-specific anonymous copy. Surface-qualified route
   documents are still discovered as layout-owned islands.
@@ -169,7 +239,6 @@ projection! {
     pub const TODOS: ProjectionDescriptor<EventualOnly> = {
         name: "project_todos",
         version: 1,
-        epoch: "e2e-ui-todos-v2",
         model: Todos,
         on {
             events: [
@@ -202,13 +271,13 @@ recovery or revalidation. Actual emitted occurrences—not the declaration—min
 exact obligations for the active projector binding. A no-op command therefore
 emits zero occurrences, mints zero obligations, and completes as `Succeeded`.
 
-Todo commands are `portable_command!` declarations
+Todo commands are `command!` declarations
 (`crates/todo-domain/src/commands/complete.rs`). The macro loads the
 aggregate, calls the domain method with the session principal, commits, and
 returns the payload; the projector applies the mutation later (`Eventual`):
 
 ```rust
-portable_command! {
+command! {
     name: "todo.complete",
     transition: domain_commands::Complete,
     aggregate: Todo,
@@ -219,12 +288,12 @@ portable_command! {
     roles: ["user", "admin"],
     field: "todos_complete",
     invoke: |todo, _input, principal| todo.complete(principal),
-    payload: |todo| TodoStatusPayload::from_todo(&**todo),
+    payload: |todo, _principal| TodoStatusPayload::from_todo(&**todo),
 }
 ```
 
 Blob uses a **handler-owned Atomic** commit
-(`crates/blob-domain/src/commands/move_dir.rs`): the handler materializes the
+(`crates/service/src/modules/blob.rs`): the handler materializes the
 row from the same mutation the event bindings use, stages it, and seals
 `Atomic`:
 
@@ -320,9 +389,10 @@ the single relationship declaration; `AuthUsers` does not need reverse
 collections for every model that references it.
 
 Read RBAC is attached to those same query models through
-`Todos::permissions()`, `BlobGames::permissions()`, and their peers. The
-runtime GraphQL engine and generated application surfaces reuse those
-declarations; the service crate does not recreate the grants.
+`impl AuthorizedReadModel for Todos`, `BlobGames`, and their peers.
+`e2e_readmodels::read_models()` lists each model once; schema bootstrap, the
+runtime GraphQL engine and generated application surfaces all read that list,
+so the service crate neither recreates the grants nor repeats the models.
 
 ## Outcomes
 
@@ -342,35 +412,36 @@ the normal GraphQL command result.
 | `crates/*-domain/` | Aggregates, replay events, and outward domain-state contracts. |
 | `crates/readmodels/` | Query shapes, relationships, and model-owned read RBAC. |
 | `crates/projections/` | Todo, Chat, and Blob event-to-read-model programs. |
-| `crates/service/src/handlers/events/` | Explicit projector handlers that apply modeled programs. |
-| `crates/*-domain/src/commands/` | `portable_command!` handlers: repository → get/create → domain operation → fluent commit. |
-| `crates/service/src/application.rs` | Composition root: client surfaces and the module inventory. |
-| `crates/service/src/modules/` | One module per bounded context (`todo`, `chat`, `blob`) mounting its typed commands and projectors; `compose.rs` lists them. |
-| `crates/service/src/host.rs` | Infrastructure: SQL dialect, outbox, OIDC, serving. |
+| `crates/*-domain/src/commands/` | `command!` handlers: repository → get/create → domain operation → fluent commit. Blob's Atomic commands seal `BlobGames` rows, so they live in `crates/service/src/modules/blob.rs` and `blob-domain` does not depend on the read models. |
+| `crates/service/src/application.rs` | Composition root: application name and client surfaces (declared once). |
+| `crates/service/src/modules/` | One module per bounded context (`todo`, `chat`, `blob`, `identity`) mounting its typed commands and projections; `compose.rs` lists them, and the application manifest is derived from that Service. |
+| `crates/service/src/host.rs` | Infrastructure: one host for SQLite and Postgres (`SqlStores`), OIDC, serving. |
 | `ui/src/routes/*/+page.graphql` | Co-located SSR/live reads. |
 | `ui/src/routes/*/+page.svelte` | `*.use()` and ordinary typed command calls. |
 | `.distributed/lifecycle/generations/<id>/ui/src/lib/generated/` | Immutable lifecycle-owned user/admin/public clients. |
 
-Todo and Chat mount catalog-pinned local causal executors through explicit
-`modeled_projector(...).handle(...)` event handlers. Those handlers apply the
+Todo and Chat mount catalog-pinned local causal executors with
+`consume_projection(projections.projector(TODOS))`: the runtime applies the
 shared plan without repeating its mapping — that is why the waiting client only
 has `.applies` previews until obligations complete. Blob has a catalog-pinned
 direct owner and no asynchronous event route or second writer: the command
 handler applies the same mutation IR and returns the row. The Zitadel provider
 ingestor remains an integration adapter, while its provider-event-to-`AuthUsers`
-mapping also lives in `e2e-projections` and runs from an explicit event handler.
+mapping also lives in `e2e-projections` and is consumed the same way.
 
-## Application composition (framework direction)
+## Application composition
 
-e2e-ui is the Full-process reference. Long-term wiring should follow
+e2e-ui is the reference for
 [docs/application-composition.md](../../docs/application-composition.md):
 
-- **Logical:** command defs + projection mounts + surfaces (product graph)
-- **Process role:** Full | CommandWriter | EventualProjector | QueryApi
-- **Runtime:** store + locks + bus + workers + GraphQL (dialect / host)
+- **Logical:** command mounts and projection mounts per module
+  (`modules/`), one `Service` (`modules/compose.rs`), client surfaces
+  (`application.rs`)
+- **Runtime:** stores, locks, bus, consumer and GraphQL from one database,
+  written once against `SqlStores` (`host.rs`)
 
 Atomic commands stay collocated with their write path; Eventual projectors
-may run in another process on the same packages.
+may run in another process on the same crates.
 
 ## Generation and tests
 
@@ -428,6 +499,5 @@ GraphQL row grants enforce `owner_id = claim("x-user-id")`; the admin mutation
 tree is a separate generated application surface. Disable GraphiQL outside
 local development.
 
-See [PROJECTION_ROLLOUT.md](PROJECTION_ROLLOUT.md) for compatibility probes,
-remote activation, drain, rebuild/import, rollback, and obligation-minting
-controls.
+See [PROJECTION_ROLLOUT.md](PROJECTION_ROLLOUT.md) for how to change a
+projection: additive columns, breaking changes and a stopped projector.

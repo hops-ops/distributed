@@ -17,18 +17,18 @@ runtime = ["dep:tokio"]
 # Adapter that commits facts into a `distributed` AggregateCell.
 cell = ["dep:distributed", "dep:sha2", "dep:base64"]
 # `command_sink::CommandFactSink` over `CelldCommandHost` /
-# `LocalCommandHost` (a local service over any repository, or celld cells
+# `Service` (a local service over any repository, or celld cells
 # over HTTP). The sink itself is portable (`cell`).
-command-host = ["cell", "distributed/graphql"]
+command-host = ["cell", "distributed/http"]
 # celld clients: `CelldFactSink` (the command sink over a remote-only
 # `CelldCommandHost`), `CellZoneOwnership`, `CellZoneStateStore`.
 celld = ["cell", "command-host", "dep:reqwest", "dep:uuid"]
 # celld worker glue (wasm32 Durable Objects): `world::zone_state::celld_worker`,
 # the zone-state HTTP surface over a cell and an R2 bucket binding.
-workers-rs = ["cell", "dep:worker", "distributed/workers-rs"]
+cloudflare-workers = ["cell", "dep:worker", "distributed/cloudflare-workers"]
 # Zones as celld Durable Objects (wasm32): `celld_zone::ZoneObject`,
 # `CelldObjectHost` (facts object to object), `celld_zone_object!`.
-celld-zone = ["cell", "ticket", "workers-rs", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:futures-util"]
+celld-zone = ["cell", "ticket", "cloudflare-workers", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:futures-util"]
 # Per-zone Prometheus metrics (dependency-free text exposition).
 metrics = []
 # Load-test bots (library + `game-bots` binary).
@@ -37,7 +37,7 @@ bots = ["net", "dep:tokio-tungstenite", "dep:futures-util", "tokio/rt-multi-thre
 # HMAC-signed admission tickets (`ticket`) without the axum server (the
 # celld zone host admits players with it).
 ticket = ["dep:hmac", "dep:sha2", "dep:base64"]
-net = ["runtime", "metrics", "ticket", "dep:axum", "dep:hmac", "dep:sha2", "dep:base64", "tokio/net", "tokio/macros", "tokio/io-util"]
+net = ["runtime", "metrics", "ticket", "dep:distributed", "dep:reqwest", "dep:axum", "dep:hmac", "dep:sha2", "dep:base64", "tokio/net", "tokio/macros", "tokio/io-util"]
 # `world::FencedLeaseOwnership`: zone ownership over `distributed::lease`.
 lease = ["dep:distributed"]
 
@@ -45,6 +45,7 @@ lease = ["dep:distributed"]
 distributed_game_macros = { version = "0.1.0", path = "../distributed_game_macros" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tracing = "0.1"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
 distributed = { path = "..", default-features = false, optional = true }
 axum = { version = "0.8", default-features = false, features = ["ws", "tokio", "http1"], optional = true }
@@ -152,8 +153,8 @@ path = "tests/lifecycle/main.rs"
 required-features = ["runtime"]
 
 [[test]]
-name = "cell_sink"
-path = "tests/cell_sink/main.rs"
+name = "cell_facts"
+path = "tests/cell_facts/main.rs"
 required-features = ["cell", "runtime"]
 
 [[test]]

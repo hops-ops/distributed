@@ -1,6 +1,6 @@
 # Shared live GraphQL
 
-Enable `gateway-graphql-native,gateway-delivery`, select `live_sharing` on the
+Enable `gateway-graphql-native`, select `live_sharing` on the
 GraphQL declaration, and bind `NativeDelivery::live(LiveLimits::default())`.
 Snapshot caching, concurrent queries and live sharing can be selected separately
 with `NativeDeliveryOptions`. The origin needs the authenticated delivery control
@@ -25,9 +25,12 @@ frames. Unknown cursors keep independent streams. Equal data alone never proves
 cursor equality. Duplicate suppression hashes the whole data and protocol envelope,
 so new confirmation evidence is delivered even when values are unchanged.
 
-Cursorless `live.mode = "snapshot"` responses cannot prove shared replay handoff;
-they retain independent authorized subscriptions and reconnect with fresh queries.
-See [live query delivery](../live-query-delivery.md) for the wire contract.
+Cursorless `live.mode = "snapshot"` frames carry no cursor vector, so they never
+prove a handoff. Consumers whose initial request matches a group with complete
+retained history still join it; a consumer that starts an independent replay
+of a snapshot-mode operation keeps its own upstream subscription and recovers
+with a fresh query. See [live query delivery](../live-query-delivery.md) for the
+wire contract.
 
 Defaults bound a coordinator to 256 groups, 1,024 consumers per group, 16 pending
 frames per consumer, 1 MiB per full frame, eight retained history frames and a
@@ -48,12 +51,18 @@ credential and the last proven resume cursor. Normal GraphQL completion drains
 queued frames; unexpected transport loss requires reset. Reconnect authenticates
 again. Shared outbound sockets do not hibernate for free.
 
+These rules live once, in the sans-IO `delivery::LiveCoordinator` (and
+`FlightTable` for query coalescing). Native and Worker adapters supply only
+channels, tasks, timers and locks; both speak GraphQL-WS through one codec,
+`graphql::ws`.
+
 `NativeDelivery::live_counts()` reports active groups, consumers, cumulative source
 attempts, resets, upstream frames, exact duplicate frames and safe handoffs. Source
 attempts include credential reconnects; they are not a count of active producers.
-`GraphqlEngine::live_subscriber_count()` separately reports actual origin producer
-subscriptions. No credentials or subject identifiers appear in these counters.
+`GraphqlEngine::live_subscriber_count()` reports live subscriptions reaching the
+origin and `live_producer_count()` its producers
+(one per distinct origin live read; see [live query delivery](../live-query-delivery.md#shared-execution-at-the-origin)). No credentials or subject identifiers appear in these counters.
 
-Disable `live_sharing` and remove the live delivery resource to restore independent
-subscriptions. Existing client resume/reset and response-sealing behavior remains
-in force. No migration or new credential is required by live coordination itself.
+Disable `live_sharing` and remove the live delivery resource to keep independent
+subscriptions. Client resume/reset and response sealing are the same either way;
+live coordination needs no migration or credential of its own.

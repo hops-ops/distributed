@@ -97,8 +97,11 @@ pub struct TableColumn {
     pub primary_key: bool,
     pub foreign_key: Option<ForeignKey>,
     pub delegated_from: Option<String>,
-    pub jsonb: bool,
     pub skipped: bool,
+    /// The serialized shape of a JSON column's values, from the field's Rust
+    /// type ([`JsonType`](super::JsonType)); `None` for every other column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_type: Option<super::JsonShape>,
 }
 
 impl TableColumn {
@@ -117,8 +120,8 @@ impl TableColumn {
             primary_key: false,
             foreign_key: None,
             delegated_from: None,
-            jsonb: false,
             skipped: false,
+            json_type: None,
         }
     }
 }
@@ -194,7 +197,6 @@ pub struct TableSchema {
     pub columns: Vec<TableColumn>,
     pub primary_key: PrimaryKey,
     pub version_column: Option<String>,
-    pub foreign_keys: Vec<ForeignKey>,
     pub indexes: Vec<TableIndex>,
     pub relationships: Vec<RelationshipDef>,
     /// Defaults to [`TableKind::ReadModel`]; skipped when serializing the default
@@ -294,10 +296,6 @@ impl TableSchema {
                     self.model_name, column
                 )));
             }
-        }
-
-        for foreign_key in &self.foreign_keys {
-            validate_foreign_key(&self.model_name, foreign_key)?;
         }
 
         let mut index_names = BTreeSet::new();
@@ -549,7 +547,6 @@ mod tests {
             ],
             primary_key: PrimaryKey::new(["player_id", "weapon_id"]),
             version_column: Some(DEFAULT_TABLE_VERSION_COLUMN.into()),
-            foreign_keys: vec![ForeignKey::new("players", "player_id")],
             indexes: vec![TableIndex::new(["player_id"])],
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
@@ -564,7 +561,6 @@ mod tests {
             "columns": [],
             "primary_key": { "columns": [] },
             "version_column": null,
-            "foreign_keys": [],
             "indexes": [],
             "relationships": []
         }"#;

@@ -1,21 +1,16 @@
 use std::any::TypeId;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
-use super::effect_wire::{EffectWireCompatible, EffectWireString, TypedEffectExpression};
 use super::effects::EffectExpression;
-use super::projection_obligations::ProjectorTopologyIdentity;
 use super::projection_proof::canonical_json;
 use crate::microsvc::Session;
 use crate::projection::executor::resolved_partition_json;
+use crate::projection::{ProjectionProgramId, ResolvedProjectionPlan};
 use crate::projection_protocol::{
-    PartitionId, ProjectionEpoch, ProjectionModelOwnership, ProjectionPartitionSpec,
-    ProjectionProtocolError, ProjectionScopeCodec, ProjectorTopologyId,
-    SameTransactionProjectionBatch,
+    PartitionId, ProjectionModelOwnership, ProjectionPartitionSpec, ProjectionProtocolError,
+    ProjectionScopeCodec, ProjectorTopologyId, SameTransactionProjectionBatch,
 };
-use crate::read_model::RelationalReadModel;
 use crate::table::{TableMutation, TableSchema};
-use crate::{ProjectionProgramId, ResolvedProjectionPlan};
 
 /// Compiler-retained relational identity for one ordinary `Atomic<M>`
 /// declaration before the GraphQL Surface resolves its unique physical owner.
@@ -72,7 +67,6 @@ impl CommandProjectedModel {
         facts: &[String],
         models: &[String],
         projector_partition: &ProjectionPartitionSpec,
-        change_epoch: Option<&str>,
         mut ownership: Vec<ProjectionModelOwnership>,
         protocol_topology: Option<ProjectorTopologyId>,
         modeled_program_id: Option<ProjectionProgramId>,
@@ -94,7 +88,6 @@ impl CommandProjectedModel {
             ),
             protocol_topology,
             partition: self.partition.clone(),
-            change_epoch: change_epoch.map(str::to_string),
             schema: self.schema,
             ownership,
             modeled_program_id,
@@ -105,8 +98,7 @@ impl CommandProjectedModel {
 /// Compiler-owned direct target for one `Atomic<M>` command.
 ///
 /// This metadata is deliberately hidden from ordinary handler code. Generated
-/// declarations bind it once; application handlers select the narrow
-/// `direct_read_model::<M>()` proof on their fluent causal commit.
+/// declarations bind it once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandDirectProjectionTarget {
     pub(crate) projector: String,
@@ -120,7 +112,6 @@ pub(crate) struct CommandDirectProjectionTarget {
     /// resolve into a direct projection participant.
     protocol_topology: Option<ProjectorTopologyId>,
     pub(crate) partition: Option<EffectExpression>,
-    pub(crate) change_epoch: Option<String>,
     pub(crate) schema: &'static TableSchema,
     /// Complete frozen model → physical-table inventory owned by the
     /// projector topology. Bootstrap claims this entire set atomically even
@@ -147,7 +138,6 @@ impl CommandDirectProjectionTarget {
             "model": self.model,
             "table": self.table,
             "partition": self.partition,
-            "change_epoch": self.change_epoch,
             "ownership": self.ownership.iter().map(|owner| serde_json::json!({
                 "model": owner.model,
                 "table": owner.table,
@@ -162,11 +152,9 @@ impl CommandDirectProjectionTarget {
         facts: &[String],
         models: &[String],
         projector_partition: &ProjectionPartitionSpec,
-        change_epoch: Option<&str>,
     ) -> bool {
         self.projector_topology
             == ProjectorTopologyIdentity::new(name, facts, models, projector_partition)
-            && self.change_epoch.as_deref() == change_epoch
     }
 
     pub(crate) fn protocol_topology_matches(&self, topology: &ProjectorTopologyId) -> bool {
@@ -187,20 +175,6 @@ impl CommandDirectProjectionTarget {
         canonical_wire_input: &serde_json::Value,
         session: Option<&Session>,
     ) -> Result<ResolvedDirectProjectionTarget, DirectProjectionTargetResolutionError> {
-        let change_epoch = self.change_epoch.as_ref().ok_or_else(|| {
-            DirectProjectionTargetResolutionError::InvalidTarget {
-                projector: self.projector.clone(),
-                model: self.model.clone(),
-                reason: "registered projector has no change-log epoch".into(),
-            }
-        })?;
-        let change_epoch = ProjectionEpoch::new(change_epoch.clone()).map_err(|error| {
-            DirectProjectionTargetResolutionError::InvalidTarget {
-                projector: self.projector.clone(),
-                model: self.model.clone(),
-                reason: error.to_string(),
-            }
-        })?;
         let topology = self.protocol_topology.clone().ok_or_else(|| {
             DirectProjectionTargetResolutionError::InvalidTarget {
                 projector: self.projector.clone(),
@@ -247,7 +221,6 @@ impl CommandDirectProjectionTarget {
             codec: Arc::new(codec),
             partition_value,
             partition,
-            change_epoch,
             model: self.model.clone(),
             table: self.table.clone(),
             schema: self.schema,
@@ -257,66 +230,10 @@ impl CommandDirectProjectionTarget {
     }
 }
 
-/// Opaque compiler product attached to a typed projected command.
-#[doc(hidden)]
-pub struct CompiledDirectProjectionTarget<I, M>(
-    pub(super) CommandDirectProjectionTarget,
-    PhantomData<fn(I) -> M>,
-);
-
-impl<I, M> CompiledDirectProjectionTarget<I, M> {
-    /// Generated declarations may resolve the registered projection partition
-    /// from one typed canonical input expression.
-    #[doc(hidden)]
-    pub fn partition<Wire>(mut self, partition: TypedEffectExpression<String, Wire>) -> Self
-    where
-        Wire: EffectWireCompatible<EffectWireString>,
-    {
-        self.0.partition = Some(partition.__into_ir());
-        self
-    }
-}
-
-pub(crate) fn compiled_direct_projection_target<I, M>(
-    projector: &str,
-    facts: &[String],
-    models: &[String],
-    projector_partition: &ProjectionPartitionSpec,
-    change_epoch: Option<&str>,
-) -> CompiledDirectProjectionTarget<I, M>
-where
-    M: RelationalReadModel + 'static,
-{
-    let schema = M::schema();
-    let mut projected = CommandProjectedModel::new(TypeId::of::<M>(), schema);
-    if let ProjectionPartitionSpec::Constant { value } = projector_partition {
-        projected.partition = Some(EffectExpression::Constant {
-            value: value.clone(),
-        });
-    }
-    CompiledDirectProjectionTarget(
-        projected.bind(
-            projector,
-            facts,
-            models,
-            projector_partition,
-            change_epoch,
-            vec![
-                ProjectionModelOwnership::new(&schema.model_name, &schema.table_name)
-                    .expect("validated relational schema has bounded model/table names"),
-            ],
-            None,
-            None,
-        ),
-        PhantomData,
-    )
-}
-
 pub(crate) struct ResolvedDirectProjectionTarget {
     codec: Arc<ProjectionScopeCodec>,
     partition_value: Option<serde_json::Value>,
     partition: PartitionId,
-    change_epoch: ProjectionEpoch,
     model: String,
     table: String,
     schema: &'static TableSchema,
@@ -332,19 +249,12 @@ impl ResolvedDirectProjectionTarget {
     pub(crate) fn validate_modeled_owner(
         &self,
         projection_name: &str,
-        projection_epoch: &str,
         program_id: ProjectionProgramId,
     ) -> Result<(), ProjectionProtocolError> {
         if self.codec.topology().name() != projection_name {
             return Err(ProjectionProtocolError::InvalidBatch(format!(
                 "modeled direct projection `{projection_name}` does not match compiled owner `{}`",
                 self.codec.topology().name()
-            )));
-        }
-        if self.change_epoch.as_str() != projection_epoch {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "modeled direct projection epoch `{projection_epoch}` does not match compiled owner epoch `{}`",
-                self.change_epoch.as_str()
             )));
         }
         match self.modeled_program_id {
@@ -399,7 +309,6 @@ impl ResolvedDirectProjectionTarget {
         SameTransactionProjectionBatch::single_upsert(
             self.codec.topology().clone(),
             self.partition,
-            self.change_epoch,
             ownership,
             scope,
             mutation,
@@ -462,7 +371,7 @@ impl ResolvedDirectProjectionTarget {
         if plan
             .occurrence()
             .metadata()
-            .get(crate::CAUSATION_ID)
+            .get(crate::trace_context::CAUSATION_ID)
             .map(String::as_str)
             != Some(causation_id)
         {
@@ -487,12 +396,6 @@ pub(crate) enum DirectProjectionTargetResolutionError {
         model: String,
         target: String,
         preset: String,
-    },
-    InvalidConstant {
-        projector: String,
-        model: String,
-        target: String,
-        error: String,
     },
     InvalidTarget {
         projector: String,
@@ -522,15 +425,6 @@ impl std::fmt::Display for DirectProjectionTargetResolutionError {
             } => write!(
                 formatter,
                 "direct projection `{projector}`/`{model}` {target} uses unavailable trusted preset `{preset}`",
-            ),
-            Self::InvalidConstant {
-                projector,
-                model,
-                target,
-                error,
-            } => write!(
-                formatter,
-                "direct projection `{projector}`/`{model}` {target} contains an invalid constant: {error}",
             ),
             Self::InvalidTarget {
                 projector,
@@ -632,13 +526,552 @@ fn resolve_direct_projection_expression(
                 },
             )
         }
-        EffectExpression::InvalidConstant { error } => {
-            Err(DirectProjectionTargetResolutionError::InvalidConstant {
-                projector: target.projector.clone(),
-                model: target.model.clone(),
-                target: field.to_string(),
-                error: error.clone(),
-            })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectorTopologyIdentity {
+    name: String,
+    facts: Vec<String>,
+    models: Vec<String>,
+    partition: ProjectionPartitionSpec,
+}
+
+impl ProjectorTopologyIdentity {
+    fn new(
+        name: &str,
+        facts: &[String],
+        models: &[String],
+        partition: &ProjectionPartitionSpec,
+    ) -> Self {
+        let mut facts = facts.to_vec();
+        facts.sort();
+        facts.dedup();
+        let mut models = models.to_vec();
+        models.sort();
+        models.dedup();
+        Self {
+            name: name.to_string(),
+            facts,
+            models,
+            partition: partition.clone(),
+        }
+    }
+
+    fn canonical_value(&self) -> serde_json::Value {
+        canonical_json(&serde_json::json!({
+            "name": self.name,
+            "facts": self.facts,
+            "models": self.models,
+            "partition": self.partition,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read_model::RelationalReadModel;
+    use crate::table::{DeleteTableRowMutation, ExpectedVersion, RowWriteMode, TableRowMutation};
+    use serde::{Deserialize, Serialize};
+    use serde_json::{json, Value};
+
+    #[derive(Clone, Serialize, Deserialize, crate::read_model::ReadModel)]
+    #[readmodel(table = "direct_boards", primary_key = ["id"])]
+    struct DirectBoard {
+        #[readmodel(id)]
+        id: String,
+        title: String,
+    }
+
+    #[derive(Clone, Serialize, Deserialize, crate::read_model::ReadModel)]
+    #[readmodel(table = "direct_cards", primary_key = ["id"])]
+    struct DirectCard {
+        #[readmodel(id)]
+        id: String,
+    }
+
+    const PROGRAM_A: &str =
+        "pp1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PROGRAM_B: &str =
+        "pp1:sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn program(id: &str) -> ProjectionProgramId {
+        ProjectionProgramId::parse(id).unwrap()
+    }
+
+    fn topology() -> ProjectorTopologyId {
+        ProjectorTopologyId::new(1, "boards", [0x21; 32]).unwrap()
+    }
+
+    fn board_model(partition: Option<EffectExpression>) -> CommandProjectedModel {
+        let mut model =
+            CommandProjectedModel::new(TypeId::of::<DirectBoard>(), DirectBoard::schema());
+        model.partition = partition;
+        model
+    }
+
+    fn target(
+        partition: Option<EffectExpression>,
+        protocol_topology: Option<ProjectorTopologyId>,
+        program_id: Option<ProjectionProgramId>,
+    ) -> CommandDirectProjectionTarget {
+        board_model(partition).bind(
+            "boards",
+            &["board.created".to_string()],
+            &["DirectBoard".to_string()],
+            &ProjectionPartitionSpec::Unit,
+            vec![ProjectionModelOwnership::new("DirectBoard", "direct_boards").unwrap()],
+            protocol_topology,
+            program_id,
+        )
+    }
+
+    fn input(path: &[&str]) -> EffectExpression {
+        EffectExpression::Input {
+            path: path.iter().map(|segment| segment.to_string()).collect(),
+        }
+    }
+
+    fn session(entries: &[(&str, &str)]) -> Session {
+        let mut session = Session::new();
+        for (key, value) in entries {
+            session.set(*key, *value);
+        }
+        session
+    }
+
+    fn upsert<M: RelationalReadModel>(model: &M) -> TableMutation {
+        TableMutation::UpsertRow(TableRowMutation {
+            schema: M::schema(),
+            key: model.primary_key().unwrap(),
+            values: model.to_row().unwrap(),
+            expected_version: ExpectedVersion::Any,
+            mode: RowWriteMode::Upsert,
+        })
+    }
+
+    fn board() -> DirectBoard {
+        DirectBoard {
+            id: "b1".into(),
+            title: "Roadmap".into(),
+        }
+    }
+
+    #[test]
+    fn trusted_presets_resolve_only_canonical_values_of_the_expected_scalar() {
+        struct Case {
+            name: &'static str,
+            scalar: &'static str,
+            raw: &'static str,
+            expected: Option<Value>,
+        }
+        let cases = [
+            Case {
+                name: "id",
+                scalar: "ID",
+                raw: "u-1",
+                expected: Some(json!("u-1")),
+            },
+            Case {
+                name: "string",
+                scalar: "String",
+                raw: "x",
+                expected: Some(json!("x")),
+            },
+            Case {
+                name: "timestamp is carried verbatim",
+                scalar: "Timestamptz",
+                raw: "2026-01-01T00:00:00Z",
+                expected: Some(json!("2026-01-01T00:00:00Z")),
+            },
+            Case {
+                name: "canonical base64",
+                scalar: "Bytea",
+                raw: "aGk=",
+                expected: Some(json!("aGk=")),
+            },
+            Case {
+                name: "unpadded base64",
+                scalar: "Bytea",
+                raw: "aGk",
+                expected: None,
+            },
+            Case {
+                name: "not base64",
+                scalar: "Bytea",
+                raw: "!!",
+                expected: None,
+            },
+            Case {
+                name: "true",
+                scalar: "Boolean",
+                raw: "true",
+                expected: Some(json!(true)),
+            },
+            Case {
+                name: "false",
+                scalar: "Boolean",
+                raw: "false",
+                expected: Some(json!(false)),
+            },
+            Case {
+                name: "boolean spelling",
+                scalar: "Boolean",
+                raw: "TRUE",
+                expected: None,
+            },
+            Case {
+                name: "int",
+                scalar: "Int",
+                raw: "-42",
+                expected: Some(json!(-42)),
+            },
+            Case {
+                name: "int leading zero",
+                scalar: "Int",
+                raw: "042",
+                expected: None,
+            },
+            Case {
+                name: "int overflow",
+                scalar: "Int",
+                raw: "2147483648",
+                expected: None,
+            },
+            Case {
+                name: "bigint at the safe limit",
+                scalar: "BigInt",
+                raw: "9007199254740991",
+                expected: Some(json!(9_007_199_254_740_991_i64)),
+            },
+            Case {
+                name: "bigint past the safe limit",
+                scalar: "BigInt",
+                raw: "9007199254740992",
+                expected: None,
+            },
+            Case {
+                name: "bigint plus sign",
+                scalar: "BigInt",
+                raw: "+1",
+                expected: None,
+            },
+            Case {
+                name: "float",
+                scalar: "Float",
+                raw: "1.5",
+                expected: Some(json!(1.5)),
+            },
+            Case {
+                name: "float nan",
+                scalar: "Float",
+                raw: "NaN",
+                expected: None,
+            },
+            Case {
+                name: "float infinity",
+                scalar: "Float",
+                raw: "inf",
+                expected: None,
+            },
+            Case {
+                name: "json",
+                scalar: "JSON",
+                raw: r#"{"a":[1]}"#,
+                expected: Some(json!({"a": [1]})),
+            },
+            Case {
+                name: "malformed json",
+                scalar: "JSON",
+                raw: "{",
+                expected: None,
+            },
+            Case {
+                name: "unknown scalar",
+                scalar: "Vector",
+                raw: "1",
+                expected: None,
+            },
+        ];
+        for case in cases {
+            let session = session(&[("claim", case.raw)]);
+            assert_eq!(
+                resolve_trusted_preset(Some(&session), "claim", case.scalar),
+                case.expected,
+                "{}",
+                case.name
+            );
+        }
+        assert_eq!(
+            resolve_trusted_preset(Some(&session(&[])), "claim", "String"),
+            None,
+            "absent claim"
+        );
+        assert_eq!(
+            resolve_trusted_preset(None, "claim", "String"),
+            None,
+            "no session"
+        );
+    }
+
+    #[test]
+    fn partition_matches_only_the_projector_partition_kind_it_can_supply() {
+        let constant = |value: Value| Some(EffectExpression::Constant { value });
+        let cases = [
+            ("unit, none", None, ProjectionPartitionSpec::Unit, true),
+            (
+                "unit, mapped",
+                Some(input(&["board"])),
+                ProjectionPartitionSpec::Unit,
+                false,
+            ),
+            (
+                "same constant",
+                constant(json!("eu")),
+                ProjectionPartitionSpec::Constant { value: json!("eu") },
+                true,
+            ),
+            (
+                "other constant",
+                constant(json!("us")),
+                ProjectionPartitionSpec::Constant { value: json!("eu") },
+                false,
+            ),
+            (
+                "constant, none",
+                None,
+                ProjectionPartitionSpec::Constant { value: json!("eu") },
+                false,
+            ),
+            (
+                "input path, mapped",
+                Some(input(&["board"])),
+                ProjectionPartitionSpec::InputPath {
+                    path: vec!["board".into()],
+                },
+                true,
+            ),
+            (
+                "input path, none",
+                None,
+                ProjectionPartitionSpec::InputPath {
+                    path: vec!["board".into()],
+                },
+                false,
+            ),
+            (
+                "modeled inactive",
+                Some(input(&["board"])),
+                ProjectionPartitionSpec::ModeledInactive,
+                false,
+            ),
+        ];
+        for (name, partition, spec, expected) in cases {
+            assert_eq!(
+                board_model(partition).partition_matches(&spec),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn topology_identity_ignores_fact_and_model_order_and_duplicates() {
+        let target = target(None, Some(topology()), None);
+        let facts = ["board.created".to_string(), "board.created".to_string()];
+        let models = ["DirectBoard".to_string()];
+        assert!(target.topology_matches("boards", &facts, &models, &ProjectionPartitionSpec::Unit));
+        assert!(!target.topology_matches("cards", &facts, &models, &ProjectionPartitionSpec::Unit));
+        assert!(!target.topology_matches(
+            "boards",
+            &["board.renamed".to_string()],
+            &models,
+            &ProjectionPartitionSpec::Unit
+        ));
+        assert!(!target.topology_matches(
+            "boards",
+            &facts,
+            &models,
+            &ProjectionPartitionSpec::Constant { value: json!("eu") }
+        ));
+        assert!(target.protocol_topology_matches(&topology()));
+        assert!(!target.protocol_topology_matches(
+            &ProjectorTopologyId::new(1, "boards", [0x22; 32]).unwrap()
+        ));
+    }
+
+    #[test]
+    fn resolution_rejects_unbound_targets_and_unresolvable_partitions() {
+        let preset = Some(EffectExpression::TrustedPreset {
+            name: "tenant".into(),
+        });
+        let missing = |path: &[&str]| DirectProjectionTargetResolutionError::MissingInputPath {
+            projector: "boards".into(),
+            model: "DirectBoard".into(),
+            target: "partition".into(),
+            path: path.iter().map(|segment| segment.to_string()).collect(),
+        };
+        let cases = [
+            (
+                "empty input path",
+                Some(input(&[])),
+                json!({}),
+                missing(&[]),
+            ),
+            (
+                "absent input field",
+                Some(input(&["board"])),
+                json!({}),
+                missing(&["board"]),
+            ),
+            (
+                "path through a scalar",
+                Some(input(&["board", "id"])),
+                json!({"board": "b1"}),
+                missing(&["board", "id"]),
+            ),
+            (
+                "trusted preset without a session claim",
+                preset,
+                json!({}),
+                DirectProjectionTargetResolutionError::TrustedPresetUnavailable {
+                    projector: "boards".into(),
+                    model: "DirectBoard".into(),
+                    target: "partition".into(),
+                    preset: "tenant".into(),
+                },
+            ),
+        ];
+        for (name, partition, wire, expected) in cases {
+            let error = target(partition, Some(topology()), None)
+                .resolve(&wire, None)
+                .err()
+                .unwrap_or_else(|| panic!("{name}: resolved"));
+            assert_eq!(error, expected, "{name}");
+        }
+
+        let unbound = target(None, None, None).resolve(&json!({}), None).err();
+        assert!(
+            matches!(
+                unbound,
+                Some(DirectProjectionTargetResolutionError::InvalidTarget { .. })
+            ),
+            "a target without its compiled topology does not resolve: {unbound:?}"
+        );
+    }
+
+    #[test]
+    fn resolution_encodes_the_partition_each_expression_names() {
+        let codec =
+            ProjectionScopeCodec::with_models(topology(), [("DirectBoard", DirectBoard::schema())])
+                .unwrap();
+        let tenant = session(&[("tenant", "acme")]);
+        let cases = [
+            ("unit", None, None),
+            (
+                "input path",
+                Some(input(&["board", "tenant"])),
+                Some(json!("north")),
+            ),
+            (
+                "constant",
+                Some(EffectExpression::Constant { value: json!("eu") }),
+                Some(json!("eu")),
+            ),
+            ("null", Some(EffectExpression::Null), Some(Value::Null)),
+            (
+                "trusted preset",
+                Some(EffectExpression::TrustedPreset {
+                    name: "tenant".into(),
+                }),
+                Some(json!("acme")),
+            ),
+        ];
+        for (name, partition, expected) in cases {
+            let resolved = target(partition, Some(topology()), None)
+                .resolve(&json!({"board": {"tenant": "north"}}), Some(&tenant))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(resolved.partition_value, expected, "{name}");
+            assert_eq!(
+                resolved.partition,
+                codec.encode_partition(expected.as_ref()).unwrap(),
+                "{name}"
+            );
+            assert_eq!(resolved.registration().0, &topology(), "{name}");
+        }
+    }
+
+    #[test]
+    fn modeled_owner_requires_the_compiled_projection_and_exact_program() {
+        let resolve = |program_id| {
+            target(None, Some(topology()), program_id)
+                .resolve(&json!({}), None)
+                .unwrap()
+        };
+        let bound = resolve(Some(program(PROGRAM_A)));
+        assert!(bound
+            .validate_modeled_owner("boards", program(PROGRAM_A))
+            .is_ok());
+        for (name, resolved, projection, program_id) in [
+            (
+                "other projection",
+                resolve(Some(program(PROGRAM_A))),
+                "cards",
+                PROGRAM_A,
+            ),
+            (
+                "other program",
+                resolve(Some(program(PROGRAM_A))),
+                "boards",
+                PROGRAM_B,
+            ),
+            (
+                "legacy owner without a program",
+                resolve(None),
+                "boards",
+                PROGRAM_A,
+            ),
+        ] {
+            assert!(
+                matches!(
+                    resolved.validate_modeled_owner(projection, program(program_id)),
+                    Err(ProjectionProtocolError::InvalidBatch(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn seal_accepts_only_a_full_row_upsert_of_the_target_model() {
+        let resolve = || {
+            target(None, Some(topology()), Some(program(PROGRAM_A)))
+                .resolve(&json!({}), None)
+                .unwrap()
+        };
+        let batch = resolve().seal(upsert(&board()), "command-1").unwrap();
+        assert_eq!(batch.topology, topology());
+        assert_eq!(batch.causation_id, "command-1");
+        assert_eq!(batch.ownership.len(), 1);
+        assert_eq!(batch.ownership[0].program_id, Some(program(PROGRAM_A)));
+        assert_eq!(batch.mutations.len(), 1);
+        assert_eq!(batch.mutations[0].mutation, upsert(&board()));
+
+        let delete = TableMutation::DeleteRow(DeleteTableRowMutation {
+            schema: DirectBoard::schema(),
+            key: board().primary_key().unwrap(),
+            expected_version: ExpectedVersion::Any,
+        });
+        let other_model = upsert(&DirectCard { id: "c1".into() });
+        for (name, mutation) in [("delete", delete), ("other model", other_model)] {
+            assert!(
+                matches!(
+                    resolve().seal(mutation, "command-1"),
+                    Err(ProjectionProtocolError::InvalidBatch(_))
+                ),
+                "{name}"
+            );
         }
     }
 }

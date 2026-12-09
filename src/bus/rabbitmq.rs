@@ -8,8 +8,10 @@
 //! exchange when one is configured on the queue).
 //!
 //! Requires the `rabbitmq` feature. Integration-tested in
-//! `tests/rabbitmq_transport` against a broker (see `compose.yaml`).
+//! `tests/transports/rabbitmq_transport` against a broker (see `compose.yaml`).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lapin::message::Delivery;
@@ -21,10 +23,8 @@ use lapin::types::{AMQPValue, FieldTable, ShortString};
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties};
 
 use super::source::{MessageSource, ReceivedMessage};
-use super::{message_from_wire, strip_address_prefix, Message};
 use super::{retryable, MessagePublisher, TransportError};
-
-const MESSAGE_KIND_HEADER: &str = "x-sourced-kind";
+use super::{strip_address_prefix, Message, WireEnvelope};
 
 fn settle_result(context: &str, settled: bool) -> Result<(), TransportError> {
     if settled {
@@ -68,47 +68,44 @@ impl RabbitPublisher {
     }
 }
 
-pub(super) fn message_properties(message: &Message) -> BasicProperties {
+/// Publish `message` to `exchange` with `routing_key` and wait for the
+/// publisher confirm. The message travels as a [`WireEnvelope`]: its headers
+/// are the AMQP header table, its payload the body.
+pub(super) async fn publish_confirmed(
+    channel: &Channel,
+    exchange: &str,
+    routing_key: &str,
+    message: Message,
+) -> Result<(), TransportError> {
+    let envelope = WireEnvelope::encode(message)?;
     let mut headers = FieldTable::default();
-    headers.insert(
-        ShortString::from(MESSAGE_KIND_HEADER),
-        AMQPValue::LongString(message.kind.as_str().into()),
-    );
-    for (key, value) in &message.metadata {
-        headers.insert(
-            ShortString::from(key.as_str()),
-            AMQPValue::LongString(value.as_str().into()),
-        );
+    for (key, value) in envelope.headers {
+        headers.insert(ShortString::from(key), AMQPValue::LongString(value.into()));
     }
-    let mut properties = BasicProperties::default()
-        .with_headers(headers)
-        .with_content_type(ShortString::from(message.content_type.as_str()));
-    if let Some(id) = message.id() {
-        properties = properties.with_message_id(ShortString::from(id));
+    let confirm = channel
+        .basic_publish(
+            ShortString::from(exchange),
+            ShortString::from(routing_key),
+            BasicPublishOptions::default(),
+            &envelope.payload,
+            BasicProperties::default().with_headers(headers),
+        )
+        .await
+        .map_err(|err| retryable("amqp publish", err))?;
+    let confirmation = confirm
+        .await
+        .map_err(|err| retryable("amqp publisher confirm", err))?;
+    if confirmation.is_nack() {
+        return Err(TransportError::retryable("amqp publisher confirm: nack"));
     }
-    properties
+    Ok(())
 }
 
 impl MessagePublisher for RabbitPublisher {
     async fn publish(&self, message: Message) -> Result<(), TransportError> {
-        let confirm = self
-            .channel
-            .basic_publish(
-                ShortString::from(""), // default exchange: routes to the queue named by the routing key
-                ShortString::from(message.name()),
-                BasicPublishOptions::default(),
-                &message.payload,
-                message_properties(&message),
-            )
-            .await
-            .map_err(|err| retryable("amqp publish", err))?;
-        let confirmation = confirm
-            .await
-            .map_err(|err| retryable("amqp publisher confirm", err))?;
-        if confirmation.is_nack() {
-            return Err(TransportError::retryable("amqp publisher confirm: nack"));
-        }
-        Ok(())
+        // The default exchange routes to the queue named by the routing key.
+        let routing_key = message.name.clone();
+        publish_confirmed(&self.channel, "", &routing_key, message).await
     }
 }
 
@@ -130,6 +127,12 @@ pub struct RabbitSource {
     strip_prefix: Option<String>,
     /// Index of the queue that most recently yielded a message.
     current: usize,
+    /// Deliveries of each message this source has handed back, by queue and
+    /// message id. AMQP only flags a redelivery, so the count lives here: it
+    /// is per process, and a message another consumer requeued counts from
+    /// its `redelivered` flag (2). An entry goes when its message is
+    /// acknowledged (handled or dead-lettered).
+    attempts: Arc<Mutex<HashMap<(String, String), u32>>>,
 }
 
 impl RabbitSource {
@@ -152,6 +155,7 @@ impl RabbitSource {
             queues,
             strip_prefix,
             current: 0,
+            attempts: Arc::default(),
         }
     }
 
@@ -197,10 +201,9 @@ impl MessageSource for RabbitSource {
                 self.current = index;
                 let routing_key = get.delivery.routing_key.to_string();
                 let name = strip_address_prefix(routing_key, self.strip_prefix.as_deref());
-                return Ok(Some(RabbitReceived::from_delivery_with_name(
-                    get.delivery,
-                    name,
-                )));
+                let mut received = RabbitReceived::from_delivery_with_name(get.delivery, name);
+                received.count_attempt(&self.queues[index], &self.attempts);
+                return Ok(Some(received));
             }
         }
         Ok(None)
@@ -215,7 +218,13 @@ impl MessageSource for RabbitSource {
 pub struct RabbitReceived {
     delivery: Delivery,
     message: Message,
+    decode_error: Option<TransportError>,
+    attempts: u32,
+    /// Where this delivery is counted, to forget it once acknowledged.
+    counted: Option<Counted>,
 }
+
+type Counted = (Arc<Mutex<HashMap<(String, String), u32>>>, (String, String));
 
 impl RabbitReceived {
     /// Build from a delivery with an explicitly resolved message name. Used by
@@ -231,19 +240,40 @@ impl RabbitReceived {
             .flat_map(|headers| headers.inner())
             .map(|(key, value)| (key.to_string(), amqp_value_to_string(value)))
             .collect();
-        // The id rides in the AMQP `message_id` property, not a header.
-        let mut message = message_from_wire(name, payload, None, MESSAGE_KIND_HEADER, headers);
-        message.id = delivery
-            .properties
-            .message_id()
-            .as_ref()
-            .map(|s| s.to_string());
-        // Preserve the publisher's content type instead of the Message::new
-        // default, so non-JSON payloads survive the round-trip.
-        if let Some(content_type) = delivery.properties.content_type().as_ref() {
-            message.content_type = content_type.to_string();
+        let (message, decode_error) = WireEnvelope {
+            name,
+            headers,
+            payload,
         }
-        Self { delivery, message }
+        .decode();
+        let attempts = if delivery.redelivered { 2 } else { 1 };
+        Self {
+            delivery,
+            message,
+            decode_error,
+            attempts,
+            counted: None,
+        }
+    }
+
+    /// Count this delivery of its message from `queue`. A message without an
+    /// id cannot be told apart from another, so it keeps the flag's count.
+    fn count_attempt(
+        &mut self,
+        queue: &str,
+        attempts: &Arc<Mutex<HashMap<(String, String), u32>>>,
+    ) {
+        let Some(id) = self.message.id() else {
+            return;
+        };
+        let key = (queue.to_string(), id.to_string());
+        let mut counts = attempts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = counts.entry(key.clone()).or_insert(0);
+        *count = count.saturating_add(1).max(self.attempts);
+        self.attempts = *count;
+        self.counted = Some((attempts.clone(), key));
     }
 }
 
@@ -252,17 +282,23 @@ impl ReceivedMessage for RabbitReceived {
         &self.message
     }
 
-    /// AMQP reports only whether a delivery is a redelivery, so this is 1 or
-    /// 2: a retry limit above 2 never triggers on RabbitMQ.
+    /// Counted by the source in this process (see [`RabbitSource`]); at
+    /// least 2 for a delivery the broker flags as redelivered.
     fn attempts(&self) -> u32 {
-        if self.delivery.redelivered {
-            2
-        } else {
-            1
-        }
+        self.attempts
+    }
+
+    fn decode_error(&self) -> Option<&TransportError> {
+        self.decode_error.as_ref()
     }
 
     async fn ack(self) -> Result<(), TransportError> {
+        if let Some((attempts, key)) = &self.counted {
+            attempts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(key);
+        }
         let settled = self
             .delivery
             .ack(BasicAckOptions::default())

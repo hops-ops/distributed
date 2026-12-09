@@ -1,5 +1,5 @@
 [workspace]
-members = ["distributed_macros", "distributed_cli", "distributed_game", "distributed_game_macros"]
+members = ["tests/common", "examples/quickstart", "distributed_macros", "distributed_cli", "distributed_game", "distributed_leaderboard", "distributed_game_macros", "tests/fixtures/renamed-dependency"]
 exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "tests/celld/alarm-worker", "tests/celld/fact-worker", "tests/celld/zone-worker", "tests/fixtures/wasm32-native-domain", "examples/game/server"]
 resolver = "2"
 
@@ -34,36 +34,38 @@ required-features = ["graphql", "sqlite"]
 
 [features]
 default = []
-application-runtime = []
-# Portable gateway declarations and dispatch only; runtime adapters are separate.
-gateway = ["dep:url"]
+# Internal: a Tokio runtime is linked. Every Tokio-using feature implies it and
+# the crate gates its Tokio-only code (outbox and consumer workers) on this one
+# name. Not a public switch: enable the transport or store you need instead.
+runtime-tokio = ["dep:tokio"]
+# Portable gateway declarations, dispatch, whole-operation GraphQL selection
+# and the delivery identity/freshness contracts; runtime adapters are separate.
+gateway = ["dep:url", "dep:async-graphql-parser"]
 # Native HTTP adapter remains independent of GraphQL and SQL.
 gateway-native = ["gateway", "http", "reqwest/stream", "dep:hyper", "dep:hyper-util", "dep:tower", "tokio/io-util"]
-# Whole-operation selection is portable; execution adapters are separately gated.
-gateway-graphql = ["gateway", "dep:async-graphql-parser"]
-# Shared portable identity, freshness and delivery contracts.
-gateway-delivery = ["gateway-graphql"]
 # workers-rs ingress and delivery contracts, without native executors.
-gateway-worker = ["gateway-delivery", "dep:worker", "dep:futures-channel"]
-gateway-graphql-native = ["gateway-native", "gateway-graphql", "graphql", "dep:tokio-tungstenite"]
-runtime = ["application-runtime"]
-emitter = ["dep:event-emitter-rs"]
+gateway-worker = ["gateway", "dep:worker", "dep:futures-channel"]
+# Native GraphQL execution behind the gateway, including native delivery
+# (snapshots, coalescing, live sharing; each still opt-in at runtime).
+gateway-graphql-native = ["gateway-native", "graphql", "dep:tokio-tungstenite"]
 metrics = []
-http = ["dep:axum", "dep:reqwest", "dep:tokio"]
-grpc = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:tokio"]
-postgres = ["dep:sqlx", "dep:tokio", "sqlx/postgres", "sqlx/migrate", "sqlx/runtime-tokio", "sqlx/json"]
-sqlite = ["dep:sqlx", "dep:tokio", "sqlx/migrate", "sqlx/runtime-tokio", "sqlx/sqlite", "sqlx/json"]
-nats = ["dep:async-nats", "dep:futures", "dep:tokio"]
-rabbitmq = ["dep:lapin", "dep:futures", "dep:tokio"]
-kafka = ["dep:rdkafka", "dep:tokio"]
-# Redis sorted-set leaderboards and the Redis Streams `MessagePublisher`.
-redis = ["dep:redis", "dep:tokio", "leaderboard-background"]
-# `leaderboard::BackgroundLeaderboard` (fire-and-forget updates on a Tokio
-# task) without Redis, e.g. over `InMemoryLeaderboard`.
-leaderboard-background = ["dep:tokio"]
-workers-rs = ["dep:worker"]
+http = ["dep:axum", "dep:reqwest", "runtime-tokio"]
+# Knative: `bus::KnativeBus`, `bus::knative_triggers` and the CloudEvents
+# ingress `microsvc::cloud_events_router`.
+knative = ["http"]
+grpc = ["dep:tonic", "dep:tonic-prost", "dep:prost", "runtime-tokio"]
+postgres = ["dep:sqlx", "runtime-tokio", "sqlx/postgres", "sqlx/migrate", "sqlx/runtime-tokio", "sqlx/json", "common/postgres"]
+sqlite = ["dep:sqlx", "runtime-tokio", "sqlx/migrate", "sqlx/runtime-tokio", "sqlx/sqlite", "sqlx/json", "common/sqlite"]
+nats = ["dep:async-nats", "dep:futures", "runtime-tokio"]
+rabbitmq = ["dep:lapin", "dep:futures", "runtime-tokio"]
+kafka = ["dep:rdkafka", "runtime-tokio", "common/kafka"]
+# `bus::RedisStreamPublisher`: the Redis Streams `MessagePublisher`.
+redis-streams = ["dep:redis", "runtime-tokio"]
+# Code that runs inside a celld Worker (wasm32 Durable Objects): the cell
+# host's Durable Object storage and outbox, and the celld Queue publisher.
+cloudflare-workers = ["dep:worker"]
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
-graphql = ["dep:async-graphql", "dep:async-graphql-axum", "dep:futures-channel", "dep:hmac", "dep:jsonwebtoken", "dep:subtle", "futures-util/sink", "http", "axum?/ws"]
+graphql = ["common/graphql", "dep:async-graphql", "dep:async-graphql-axum", "dep:futures-channel", "dep:hmac", "dep:jsonwebtoken", "dep:subtle", "futures-util/sink", "http", "axum?/ws"]
 
 [dependencies]
 async-nats = { version = "0.50", optional = true }
@@ -84,7 +86,6 @@ redis = { version = "1.7.1", default-features = false, features = ["script", "st
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
 jsonwebtoken = { version = "9", optional = true }
 bitcode = { version = "0.6.9", features = ["serde"] }
-event-emitter-rs = { version = "0.1.4", optional = true }
 futures-channel = { version = "0.3", features = ["sink"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hmac = { version = "0.12", optional = true }
@@ -117,11 +118,16 @@ sha2 = "0.10"
 tonic-build = { version = "0.14", default-features = false, features = ["transport"] }
 
 [dev-dependencies]
+# Shared integration-test fixtures and conformance suites; `sqlite`,
+# `postgres` and `graphql` forward to it.
+common = { path = "tests/common" }
 axum = { version = "0.8", features = ["ws"] }
 distributed_cli = { path = "distributed_cli" }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-# OTLP export e2e (tests/otel_export): a real SDK pipeline pointed at a
+# Names the level SQLx logs statements at (src/sqlx_repo/statement_count_tests.rs).
+log = "0.4"
+# OTLP export e2e (tests/observability/otel_export): a real SDK pipeline pointed at a
 # collector container, exercising the `otel` feature the way a service binary
 # would. Keep versions in lockstep with the optional `otel` feature deps.
 opentelemetry-otlp = { version = "0.32", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }

@@ -10,21 +10,18 @@
 //! spot; the read model is the list.
 
 use distributed::graphql::SurfaceProjector;
+use distributed::mutation::Mutation;
+use distributed::mutation_file;
 use distributed::projection::lower::{EventualOnly, ProjectionDescriptor};
-use distributed::{
-    mutation_file, LocalProjectionMountsBuilder, Mutation, ReadModel, ReadModelCatalog,
-    RelationalReadModel,
-};
+use distributed::projection::LocalProjectionMounts;
+use distributed::read_model::{ReadModel, RelationalReadModel};
+use distributed::table::ReadModelCatalog;
 use serde::{Deserialize, Serialize};
 
 use crate::CrawlerMobKilledDomainEvent;
 
 /// Application of the read model (catalog and projector owner).
 pub const APPLICATION: &str = "mobpit";
-/// Projection name.
-pub const PROJECTOR: &str = "project_player_stats";
-/// Projection epoch: bump to rebuild the table from the bus log.
-pub const EPOCH: &str = "mobpit-player-stats-v1";
 
 /// One player's settled progress (a projection of their Crawler cell).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
@@ -52,9 +49,12 @@ pub fn SavePlayerStats() -> Mutation<()> {
 distributed::projection! {
     pub const PLAYER_STATS: ProjectionDescriptor<EventualOnly> = {
         name: "project_player_stats",
-        version: 1,
-        epoch: "mobpit-player-stats-v1",
+        version: 2,
         model: PlayerStats,
+        // Every event carries the Crawler's whole post-kill state, and the
+        // outbox Queue retries a refused relay after later kills went
+        // through: a late, older state must not overwrite a newer row.
+        source: aggregate_snapshot,
         on {
             events: [CrawlerMobKilledDomainEvent],
             mutation: SavePlayerStats,
@@ -70,12 +70,9 @@ pub fn read_model_catalog() -> ReadModelCatalog {
 
 /// The modeled projector mount for [`PLAYER_STATS`].
 pub fn projector() -> SurfaceProjector {
-    LocalProjectionMountsBuilder::new(APPLICATION, "ordered-domain-events")
-        .expect("projection source")
-        .eventual_model::<PlayerStats, _>(PROJECTOR, PLAYER_STATS, EPOCH)
-        .expect("player stats mount")
+    LocalProjectionMounts::builder(APPLICATION, "ordered-domain-events")
+        .eventual(PLAYER_STATS)
         .build()
-        .expect("projection catalog")
-        .projector(PROJECTOR)
-        .expect("player stats projector")
+        .expect("player stats projection")
+        .projector(PLAYER_STATS)
 }

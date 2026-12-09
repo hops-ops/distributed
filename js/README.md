@@ -25,12 +25,14 @@ application-authored cache policies.
 ## Install
 
 ```bash
-npm install @hops-ops/distributed graphql
+npm install @hops-ops/distributed
 ```
 
 The package is ESM-only and requires Node 20 or newer for server-side use. It
-also runs in modern browsers. Svelte 5 and React are optional peers used only
-by the `/sveltekit` and `/react` entry points, respectively.
+also runs in modern browsers. It has no runtime dependencies; Svelte 5 is an
+optional peer used only by the `/sveltekit` entry points. GraphQL documents are
+plain strings (generated artifacts carry them), so no GraphQL library is
+needed.
 
 ## Generate the client surface
 
@@ -148,16 +150,57 @@ Put stable values in GraphQL itself:
 ```graphql
 query ChatMessages(
   $limit: Int! = 25
-  $offset: Int! = 0
+  $room: String! = "lobby"
 ) @load @live {
-  chat_messages(limit: $limit, offset: $offset) { message_id body }
+  chat_messages(where: { room_id: { _eq: $room } }, limit: $limit) { message_id body }
 }
 ```
 
 The generated variable properties are optional, while the compiler-owned codec
 canonicalizes the defaults before cache identity, SSR, live continuation, or
-transport. An explicit `ChatMessages.use({ limit: 50, offset: 0 })` overrides
-them; `ChatMessages.use()` uses the exact defaults.
+transport. An explicit `ChatMessages.use({ limit: 50 })` overrides them;
+`ChatMessages.use()` uses the exact defaults.
+
+### Windows: a live head plus older pages
+
+A list operation marked `@window` pages by keyset instead of offset:
+
+```graphql
+query ChatMessages($limit: Int! = 25) @load @live @window {
+  chat_messages(
+    where: { room_id: { _eq: "lobby" } }
+    limit: $limit
+    order_by: [{ created_at: desc }, { message_id: desc }]
+  ) { message_id body created_at }
+}
+```
+
+```ts
+const lobby = ChatMessages.useWindow(); // or useWindow(variables, { pageSize })
+$lobby.rows; // newest first: the live head, then every loaded page, once each
+$lobby.hasMore; // rows exist after the last one
+await lobby.fetchMore(); // never rejects; see $lobby.fetchMoreError
+```
+
+The compiler requires `limit: $variable`, no `offset`, and a literal
+`order_by` of `asc`/`desc` columns that are non-null strings or numbers. The
+keyset is those columns followed by any primary-key column not listed
+(ascending, as the server breaks ties), so every row has a unique position.
+For each it adds a nullable `$cursor_<column>` variable and ANDs the rows after
+the cursor into `where`; row policies and the caller's filter still apply. An
+omitted cursor adds no predicate (a `null` comparison operand never does), so
+the document with no cursor is the head page SSR loads.
+
+The head keeps the caller's variables, so a window over SSR data mounts with
+no request, and it alone is `@live`. Retained pages are ordinary non-live
+operations; because each starts after a row's values, head arrivals never move
+or stale them. The first `fetchMore()` starts after the head's newest server
+row and asks for the rest of the head plus one page, so the head can take
+`pageSize - 1` arrivals before the rows it dropped are in no page; at that
+point the window drops its pages rather than show a gap, and `fetchMore()`
+starts again. A page shorter than its limit is the end. Rows compare like the
+server orders them (strings by UTF-8 bytes on both SQLite and Postgres), and
+`pending.has(row)` covers every page.
 
 Same-name route parameters are inferred. For external values, add one bounded
 sidecar beside the document rather than putting screen behavior in
@@ -376,13 +419,36 @@ import { Todos, useCommands } from '$distributed';
 const todos = Todos.use(); // generated @live attaches automatically
 const commands = useCommands();
 
-await commands.todo.create({ title: 'Ship it' });
-// $todos.data, $todos.status, $todos.pending
+const call = commands.todo.create({ title: 'Ship it' });
+call.input.todo_id; // generated now, before the server answers
+await call;
+// $todos.data, $todos.status, $todos.pending.has(row)
 ```
 
-When the Rust command declaration supplies a UUIDv7, ULID, or literal input
-default, generation makes that field optional and the runtime fills it exactly
-once. Components do not generate IDs or maintain optimistic/cache recipes.
+When the Rust command declaration supplies a `uuid_v7()`, `ulid()` or `now()`
+input default, generation makes that field optional and the runtime fills it
+exactly once. A call returns a promise of its receipt that also carries its
+`commandId` and the `input` it sends, defaults included, synchronously. The lazy
+command catalog carries the defaults too, so this holds before the command
+module loads. Components do not generate IDs or maintain optimistic/cache
+recipes.
+
+`now()` is unix milliseconds as a decimal string. The client value previews
+the optimistic row; the server always replaces it with its own host clock
+before decoding the input, so a client clock never becomes a stored ordering
+key. Retries of one command id keep their idempotency: the ledger hashes the
+submitted input, not the stamp.
+
+`$query.pending` is the set of provisional rows in the current snapshot: rows
+that exist only as an unsettled command's preview, because the server has not
+returned them yet (a create in flight). Commands on such a row would fail, so a
+page marks and disables it. A command that edits a row the server already
+returned shows its preview but never makes the row pending.
+`pending.has(row)` takes an object from the same snapshot's `data`;
+`pending.size` counts them. A row leaves the set as soon as the server row
+reaches the replica (by a live frame or a refetch), or when the command fails
+and its preview is rolled back. A typed result never contains a partially shaped object: an object
+missing a selected field is absent and the snapshot is incomplete.
 
 `@load` results are normalized on the server, dehydrated, and restored in the
 browser without a duplicate first request. Hydration cannot authorize itself:
@@ -403,7 +469,7 @@ route before invalidating SvelteKit page data. Follow-up data loads and ordinary
 SPA navigation execute their bounded server selections too: those requests can
 rotate credentials independently and need their own fresh authority. Routes
 without selections still do no GraphQL work. See
-[session refresh continuity](../docs/session-refresh-continuity.md).
+[session refresh continuity](../docs/design/session-refresh-continuity.md).
 
 Confirmed records and indexes under an active scope stay until auth/scope
 change, stale+revalidate, or a newer authoritative write. Same-scope soft
@@ -515,7 +581,7 @@ Extension claims (match id, team, party) come from the server-side
 `claims({ principal, zone, role, session, event })` callback — never from the
 body — and are signed under the ticket's `ext`; the zone server admits them
 only against its declared `TicketExtension` schema
-(`ServerConfig::with_ticket_extensions`). Names that look like identity,
+(`AdmissionConfig::with_ticket_extensions`). Names that look like identity,
 rewards or economy values (`TRUSTED_FIELD_DENYLIST`, the same list as the
 Rust derives) and objects over 2 KiB are refused with 400 `invalid_claims`.
 
@@ -617,8 +683,21 @@ const unsubscribe = todos.subscribe((snapshot) => {
 
 `watch()` reads synchronously, fetches only missing or stale projections,
 deduplicates work, and optionally maintains the generated live operation.
-`read()` is side-effect-free. `dehydrate()` and `hydrate()` transfer confirmed
-state without exposing a public storage schema. Cold `hydrate` seeds an empty
+`read()` is side-effect-free: it registers and retains nothing.
+`dehydrate()` serializes the confirmed state of the operations that are
+watched or held with `retainOperation(artifact, variables)` (which returns
+the release function), so a server render keeps its watches, or holds what it
+read, until it has taken the transfer. `hydrate()` restores it without
+exposing a public storage schema.
+
+When the last watch or hold of an operation goes, its cached result and
+protocol state stay for `retentionGraceMs` (30 seconds by default), so a
+remount renders from the cache. After that they are collected, together with
+the records no other operation or pending command still reaches. A live
+stream that fails or loses its connection is reopened by the replica with a
+jittered backoff, resuming from its cursors. A lost connection keeps the data
+and adds no error: the query's `live` is `reconnecting`, and
+`useDistributedLiveConnection()` is one store for an app-wide notice. Cold `hydrate` seeds an empty
 client; warm same-scope `hydrate` merges so soft navigation cannot discard
 confirmed session data the next boundary did not re-dehydrate. Layout
 retention survives child navigation, page retention is replaced on page exit,
@@ -635,10 +714,12 @@ frame, or optimistic command can update every affected view in one transaction.
 Generated `createCommands` binds the service-owned command artifacts to the
 same replica and GraphQL transport. A command call:
 
-1. validates and freezes its typed input;
-2. fills generated UUIDv7, ULID, or literal defaults exactly once;
-3. applies the generated optimistic effect transaction (from `.applies` /
-   portable mutation IR — works for **Eventual and Direct** when fields are known);
+1. fixes its command id and fills generated `uuid_v7()`, `ulid()` and
+   `now()` defaults exactly once, returning both synchronously on the call;
+2. validates and freezes its typed input;
+3. applies the generated optimistic effect transaction (the command's known
+   event values through the projection's mutation program — works for
+   **Eventual and Direct** when fields are known);
 4. dispatches the exact compiler-owned mutation;
 5. keeps ambiguous commits recoverable by command ID;
 6. confirms or rejects only its own optimistic layer;
@@ -676,63 +757,11 @@ Before acceptance the signal cancels dispatch. After finite acceptance it
 rejects only that caller's `receipt.projected` wait; the optimistic layer and
 internal causal tracking remain active, and `receipt.status()` stays available.
 
-## React
+## Diagnostics
 
-Install React and use the optional adapter over an application-owned replica:
+The replica is memory-only: nothing is written to browser storage.
 
-```tsx
-import {
-  DistributedProvider,
-  useDistributedQuery
-} from '@hops-ops/distributed/react';
-import { Operation_Todos } from './generated/distributed/index.js';
-
-function TodosView() {
-  const todos = useDistributedQuery(Operation_Todos, {}, { live: true });
-  return todos.complete
-    ? todos.data.todos.map((todo) => <div key={todo.todo_id}>{todo.title}</div>)
-    : null;
-}
-
-root.render(
-  <DistributedProvider replica={replica}>
-    <TodosView />
-  </DistributedProvider>
-);
-```
-
-The adapter is only a `useSyncExternalStore` bridge. It does not add another
-cache, transport, auth lifecycle, or command path. For SSR, create one replica
-per request and hydrate only under the same authoritative scope.
-
-## Persistence and diagnostics
-
-The default replica is memory-only. Optional IndexedDB persistence is explicit,
-confirmed-state-only, and governed by generated/application model policy.
-Optimistic layers, command inputs, credentials, cache authority, and live
-connections are never persisted as replica data.
-
-The same persistence object offers an opt-in durable command outbox for
-offline use. It decorates the command transport: commands whose policy is
-explicitly `{ durable: true, sensitive: false }` are written to IndexedDB
-before they are sent and drained in order with their original command ids
-(the server's receipts deduplicate resends). Rejections surface to the live
-caller as `REPLICA_COMMAND_REJECTED` and, for commands replayed after a
-reload, through `onSettled`. Only the prepared request is stored — never
-optimistic state — and entries replay only under the same cache scope.
-
-```ts
-const outbox = persistence.commandOutbox({
-  transport,                       // the network command transport
-  scope: () => currentAuthoritativeScope,
-  policy: { commands: { 'todo.create': { durable: true, sensitive: false } } },
-  onSettled: ({ commandId, outcome }) => console.info(commandId, outcome)
-});
-const commands = createCommands(replica, outbox.transport);
-addEventListener('online', () => void outbox.drain());
-```
-
-Diagnostics are also opt-in:
+Diagnostics are opt-in:
 
 ```ts
 import {
@@ -817,8 +846,9 @@ back to the source zone, then a fresh ticket. Meanwhile the controlled
 entity is held at its last predicted state; with `prediction.handoffFrame`
 (its predicted fields re-expressed in the target zone's frame, e.g. a cell
 offset for zone-local positions) it is predicted on instead, the inputs of
-the transfer go to the target once it welcomes the player, and the switch
-to the target's state is eased, so a border crossing shows no hold or jump.
+the transfer go to the target once it welcomes the player (first those the
+source never applied: after the Handoff's `ack_seq`), and the switch to the
+target's state is eased, so a border crossing shows no hold or jump.
 Inputs recorded before the controlled entity is known are replayed when it
 binds. `Kick(RELOAD)` and handshake
 `VERSION_MISMATCH` emit `reloadRequired`; supply `reloadContent` (or call
@@ -919,7 +949,7 @@ duplicated as decision documents in this package.
 - `@hops-ops/distributed` — GraphQL HTTP/WebSocket, auth, and protocol
   primitives.
 - `@hops-ops/distributed/replica` — replica, GraphQL transport, generated
-  command runtime, query-plan helpers, and optional persistence.
+  command runtime, and query-plan helpers.
 - `@hops-ops/distributed/replica/lazy` — `createLazyReplicaCommandRuntime`
   only, so a client that loads commands on demand (the generated lazy
   `commands.ts`) keeps eager command exports out of its first import graph.
@@ -935,7 +965,6 @@ duplicated as decision documents in this package.
   game zone (`useGame`, `createGameState`) and `gameTicketSource`.
 - `@hops-ops/distributed/sveltekit/game/server` — server-only
   `createGameTicketHandler` and `mintGameTicket` (session-bound zone tickets).
-- `@hops-ops/distributed/react` — provider and query hook over the same replica.
 - `@hops-ops/distributed/game` — binary `distributed_game` zone protocol
   client: codec, `GameConnection` (handshake, reconnect, clock sync),
   interpolating `EntityReplica`, `Predictor` reconciliation (with
@@ -948,7 +977,7 @@ All other subpaths are private and blocked by the package export map.
 
 ## Pre-release clean break
 
-The earlier pilot API and persistence format are intentionally unsupported.
+The earlier pilot API and its browser cache format are intentionally unsupported.
 There is no `QueryCache`, `CacheTarget`, `ListMergeSpec`, `target/at/by`
 addressing, manual cache-policy map, resource wrapper, document store, legacy
 command pipeline, or package-owned codegen executable.

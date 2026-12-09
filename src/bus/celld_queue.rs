@@ -13,7 +13,7 @@
 //! possible if Queue accepts a message and the outbox settlement is interrupted;
 //! the stable message id is therefore required end to end.
 
-use crate::bus::{validate_stable_message_id, Message, MessagePublisher, TransportError};
+use crate::bus::{Message, MessagePublisher, TransportError, WireEnvelope};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,15 +38,14 @@ pub struct CelldQueueEnvelope {
 impl CelldQueueEnvelope {
     /// Validate and wrap a canonical message for celld Queue.
     pub fn new(message: Message) -> Result<Self, TransportError> {
-        message.validate_name().map_err(|error| {
-            TransportError::permanent(format!("invalid celld Queue message name: {error}"))
+        WireEnvelope::validate(&message).map_err(|error| {
+            TransportError::permanent(format!("invalid celld Queue message: {error}"))
         })?;
-        let id = message.id().ok_or_else(|| {
-            TransportError::permanent("celld Queue messages require a stable message id")
-        })?;
-        validate_stable_message_id(Some(id)).map_err(|error| {
-            TransportError::permanent(format!("invalid celld Queue message id: {error}"))
-        })?;
+        if message.id().is_none() {
+            return Err(TransportError::permanent(
+                "celld Queue messages require a stable message id",
+            ));
+        }
 
         let envelope = Self {
             version: CELLD_QUEUE_ENVELOPE_VERSION,
@@ -84,7 +83,7 @@ impl CelldQueueEnvelope {
 
 /// Relays Queue bodies through any Distributed publisher.
 ///
-/// Wrap a [`crate::BusPublisher`] to recover the bus topology split: commands
+/// Wrap a [`crate::outbox_worker::BusPublisher`] to recover the bus topology split: commands
 /// go to `send_message`, while events go to `publish_message` for fanout.
 #[derive(Clone)]
 pub struct CelldQueueRelay<P> {
@@ -136,7 +135,7 @@ where
 }
 
 /// workers-rs adapter that durably accepts messages into a celld Queue.
-#[cfg(feature = "workers-rs")]
+#[cfg(feature = "cloudflare-workers")]
 #[derive(Clone)]
 pub struct CelldQueuePublisher {
     queue: worker::Queue,
@@ -148,14 +147,14 @@ pub struct CelldQueuePublisher {
 /// NATS, Kafka, or RabbitMQ clients). A successful 2xx response is the publish
 /// threshold; Queue acknowledges only after the native bus has accepted the
 /// canonical message.
-#[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+#[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct CelldQueueHttpPublisher {
     endpoint: String,
     headers: Vec<(String, String)>,
 }
 
-#[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
 #[derive(Clone, Copy)]
 enum CelldQueueHttpEndpointPolicy {
     HttpsOnly,
@@ -163,7 +162,7 @@ enum CelldQueueHttpEndpointPolicy {
     MeshHttp,
 }
 
-#[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
 fn validate_celld_queue_http_endpoint(
     endpoint: &str,
     policy: CelldQueueHttpEndpointPolicy,
@@ -212,14 +211,14 @@ fn validate_celld_queue_http_endpoint(
     }
 }
 
-#[cfg(all(feature = "workers-rs", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
 fn celld_queue_http_redirect_policy() -> worker::RequestRedirect {
     // Credential-bearing relay requests never follow redirects. A redirect is
     // a transport failure; operators must configure the final HTTPS endpoint.
     worker::RequestRedirect::Error
 }
 
-#[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+#[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
 impl CelldQueueHttpPublisher {
     /// Build a relay publisher that sends credentials only over HTTPS.
     pub fn new(endpoint: impl Into<String>) -> Result<Self, TransportError> {
@@ -281,7 +280,7 @@ impl CelldQueueHttpPublisher {
     }
 }
 
-#[cfg(all(feature = "workers-rs", target_arch = "wasm32"))]
+#[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
 impl MessagePublisher for CelldQueueHttpPublisher {
     fn publish(
         &self,
@@ -334,7 +333,7 @@ impl MessagePublisher for CelldQueueHttpPublisher {
     }
 }
 
-#[cfg(feature = "workers-rs")]
+#[cfg(feature = "cloudflare-workers")]
 impl CelldQueuePublisher {
     pub fn new(queue: worker::Queue) -> Self {
         Self { queue }
@@ -374,7 +373,7 @@ impl CelldQueuePublisher {
     }
 }
 
-#[cfg(feature = "workers-rs")]
+#[cfg(feature = "cloudflare-workers")]
 impl MessagePublisher for CelldQueuePublisher {
     fn publish(
         &self,
@@ -395,10 +394,10 @@ mod tests {
     use super::*;
     use crate::bus::{Bus, MessageKind};
     use crate::outbox_worker::testing::block_on;
-    use crate::BusPublisher;
+    use crate::outbox_worker::BusPublisher;
     use std::sync::{Arc, Mutex};
 
-    #[cfg(feature = "workers-rs")]
+    #[cfg(feature = "cloudflare-workers")]
     #[test]
     fn relay_http_endpoint_requires_https_or_explicit_local_test_mode() {
         assert!(validate_celld_queue_http_endpoint(
@@ -433,7 +432,7 @@ mod tests {
         .is_err());
     }
 
-    #[cfg(feature = "workers-rs")]
+    #[cfg(feature = "cloudflare-workers")]
     #[test]
     fn mesh_relay_allows_http_only_to_cluster_services() {
         let mesh = |endpoint| {
@@ -560,7 +559,7 @@ mod tests {
         assert!(block_on(relay.relay(envelope)).is_err());
     }
 
-    #[cfg(feature = "workers-rs")]
+    #[cfg(feature = "cloudflare-workers")]
     #[test]
     fn relay_http_requests_never_follow_redirects() {
         assert!(matches!(

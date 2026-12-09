@@ -1,17 +1,21 @@
 //! Todo and Chat Durable Object classes backed by `AggregateCell`.
 //!
-//! HTTP is command-named wait-path (`POST /{command}` with
-//! `{ commandId, input }`) plus GET of the aggregate state. GraphQL and
+//! HTTP is command-named wait-path (`POST /{kind}/{id}/{command}` with
+//! `{ commandId, input }`) plus GET of the aggregate state. `kind` is the
+//! aggregate's `aggregate_type()`, the address `CelldCommandHost::route_aggregate`
+//! derives; the response payload is the command's typed payload as-is. GraphQL and
 //! projectors are not methods on this class (`PCH-REQ-005`). Chat `@live`
 //! stays on the GraphQL host.
 
 use chat_domain::{post, ChatMessage, ChatMessageState};
-use distributed::cell_host::{
-    AggregateCell, CellCommandIdentity, CellDispatchError, CellDispatchResult, CellWaitPathRequest,
-    CelldOutbox, InternalHttpSecret, CELL_CAUSATION_ID_HEADER, CELL_INTERNAL_SECRET_ENV,
-    CELL_INTERNAL_SECRET_HEADER, CELL_PRINCIPAL_PARTITION_HEADER, CELL_SERVICE_ID_HEADER,
+use distributed::microsvc::cell_host::{
+    AggregateCell, CellCommandIdentity, CellWaitPathRequest, CelldOutbox, InternalHttpSecret,
+    CELL_CAUSATION_ID_HEADER, CELL_INTERNAL_SECRET_ENV, CELL_INTERNAL_SECRET_HEADER,
+    CELL_PRINCIPAL_PARTITION_HEADER, CELL_SERVICE_ID_HEADER,
 };
+use distributed::microsvc::{CausalDispatchError, CausalDispatchResult};
 use distributed::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
+use distributed::Aggregate;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use todo_domain::{
@@ -141,7 +145,9 @@ impl DurableObject for TodoCell {
             .map(str::to_string)
             .collect();
         let id = match parts.get(1) {
-            Some(id) if parts.first().map(String::as_str) == Some("todo") => id.clone(),
+            Some(id) if parts.first().map(String::as_str) == Some(Todo::aggregate_type()) => {
+                id.clone()
+            }
             _ => return json_status(json!({ "error": "missing todo id" }), 400),
         };
 
@@ -159,13 +165,11 @@ impl DurableObject for TodoCell {
             (Method::Post, Some("todo.test_batch")) => {
                 transition_todo(&self.env, &self.cell, &id, "todo.test_batch", &mut req).await
             }
-            (Method::Post, Some("todo.create")) => {
-                create_todo(&self.env, &self.cell, &id, &mut req).await
-            }
             (Method::Post, Some(command))
                 if matches!(
                     command,
-                    "todo.rename"
+                    "todo.create"
+                        | "todo.rename"
                         | "todo.complete"
                         | "todo.reopen"
                         | "todo.archive"
@@ -214,7 +218,11 @@ impl DurableObject for ChatCell {
             .map(str::to_string)
             .collect();
         let id = match parts.get(1) {
-            Some(id) if parts.first().map(String::as_str) == Some("chat") => id.clone(),
+            Some(id)
+                if parts.first().map(String::as_str) == Some(ChatMessage::aggregate_type()) =>
+            {
+                id.clone()
+            }
             _ => return json_status(json!({ "error": "missing chat id" }), 400),
         };
 
@@ -246,8 +254,8 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     }
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let (binding, id) = match (parts.first().copied(), parts.get(1).copied()) {
-        (Some("todo"), Some(id)) => ("TODO", id),
-        (Some("chat"), Some(id)) => ("CHAT", id),
+        (Some(kind), Some(id)) if kind == Todo::aggregate_type() => ("TODO", id),
+        (Some(kind), Some(id)) if kind == ChatMessage::aggregate_type() => ("CHAT", id),
         _ => {
             return Response::error("cells: authenticated internal command/read routes\n", 404);
         }
@@ -260,7 +268,7 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 fn authenticate_internal_request(
     req: &Request,
     env: &Env,
-) -> std::result::Result<(), CellDispatchError> {
+) -> std::result::Result<(), CausalDispatchError> {
     let configured = env
         .secret(CELL_INTERNAL_SECRET_ENV)
         .map(|value| value.to_string())
@@ -269,23 +277,23 @@ fn authenticate_internal_request(
                 .map(|value| value.to_string())
         })
         .map_err(|_| {
-            CellDispatchError::Internal(format!("{CELL_INTERNAL_SECRET_ENV} is required"))
+            CausalDispatchError::Internal(format!("{CELL_INTERNAL_SECRET_ENV} is required"))
         })?;
-    let secret = InternalHttpSecret::new(configured).map_err(CellDispatchError::Internal)?;
+    let secret = InternalHttpSecret::new(configured).map_err(CausalDispatchError::Internal)?;
     let candidate = req
         .headers()
         .get(CELL_INTERNAL_SECRET_HEADER)
-        .map_err(|_| CellDispatchError::Unauthorized)?
-        .ok_or(CellDispatchError::Unauthorized)?;
+        .map_err(|_| CausalDispatchError::Unauthorized)?
+        .ok_or(CausalDispatchError::Unauthorized)?;
     if !secret.matches(&candidate) {
-        return Err(CellDispatchError::Unauthorized);
+        return Err(CausalDispatchError::Unauthorized);
     }
     Ok(())
 }
 
-fn internal_auth_error(error: CellDispatchError) -> Result<Response> {
+fn internal_auth_error(error: CausalDispatchError) -> Result<Response> {
     match error {
-        CellDispatchError::Unauthorized => json_status(
+        CausalDispatchError::Unauthorized => json_status(
             json!({ "code": "UNAUTHORIZED", "error": "unauthorized" }),
             401,
         ),
@@ -340,7 +348,7 @@ async fn post_chat(
     let session = request_session(req);
     let body = match bounded_json::<Value>(req).await {
         Ok(body) => body,
-        Err(error) => return map_cell_error(CellDispatchError::BadRequest(error.into()), cell),
+        Err(error) => return map_cell_error(CausalDispatchError::BadRequest(error.into()), cell),
     };
     let (command_id, mut input) = match wait_path_parts(&body) {
         Ok(parts) => parts,
@@ -389,16 +397,16 @@ async fn get_todo(cell: &AggregateCell<Todo>, id: &str) -> Result<Response> {
     }
 }
 
-fn wait_path_parts(body: &Value) -> std::result::Result<(String, Value), CellDispatchError> {
+fn wait_path_parts(body: &Value) -> std::result::Result<(String, Value), CausalDispatchError> {
     let request =
-        CellWaitPathRequest::parse(body.clone()).map_err(CellDispatchError::BadRequest)?;
+        CellWaitPathRequest::parse(body.clone()).map_err(CausalDispatchError::BadRequest)?;
     Ok((request.command_id, request.input))
 }
 
 fn request_cell_identity(
     req: &Request,
     command_id: &str,
-) -> std::result::Result<CellCommandIdentity, CellDispatchError> {
+) -> std::result::Result<CellCommandIdentity, CausalDispatchError> {
     let service_id = required_internal_header(req, CELL_SERVICE_ID_HEADER)?;
     let principal_partition = required_internal_header(req, CELL_PRINCIPAL_PARTITION_HEADER)?;
     let identity = CellCommandIdentity::new(service_id, principal_partition, command_id)?;
@@ -411,25 +419,25 @@ fn request_cell_identity(
 fn required_internal_header(
     req: &Request,
     name: &str,
-) -> std::result::Result<String, CellDispatchError> {
+) -> std::result::Result<String, CausalDispatchError> {
     req.headers()
         .get(name)
         .map_err(|error| {
-            CellDispatchError::Internal(format!("could not read internal cell header: {error}"))
+            CausalDispatchError::Internal(format!("could not read internal cell header: {error}"))
         })?
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .ok_or(CellDispatchError::Unauthorized)
+        .ok_or(CausalDispatchError::Unauthorized)
 }
 
 fn optional_internal_header(
     req: &Request,
     name: &str,
-) -> std::result::Result<Option<String>, CellDispatchError> {
+) -> std::result::Result<Option<String>, CausalDispatchError> {
     req.headers()
         .get(name)
         .map_err(|error| {
-            CellDispatchError::Internal(format!("could not read internal cell header: {error}"))
+            CausalDispatchError::Internal(format!("could not read internal cell header: {error}"))
         })
         .map(|value| {
             value
@@ -440,7 +448,7 @@ fn optional_internal_header(
 
 fn wait_path_ok(
     payload: Value,
-    dispatch: &CellDispatchResult,
+    dispatch: &CausalDispatchResult,
     status: u16,
     events: Value,
 ) -> Result<Response> {
@@ -459,55 +467,6 @@ fn wait_path_ok(
     )
 }
 
-async fn create_todo(
-    env: &Env,
-    cell: &AggregateCell<Todo>,
-    id: &str,
-    req: &mut Request,
-) -> Result<Response> {
-    let body = match bounded_json::<Value>(req).await {
-        Ok(body) => body,
-        Err(error) => return map_cell_error(CellDispatchError::BadRequest(error.into()), cell),
-    };
-    let (command_id, input) = match wait_path_parts(&body) {
-        Ok(parts) => parts,
-        Err(error) => return map_cell_error(error, cell),
-    };
-    let identity = match request_cell_identity(req, &command_id) {
-        Ok(identity) => identity,
-        Err(error) => return map_cell_error(error, cell),
-    };
-    let title = input
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    match cell
-        .dispatch_idempotent(
-            "todo.create",
-            &identity,
-            json!({ "todo_id": id, "title": title }),
-            request_session(req),
-        )
-        .await
-    {
-        Ok(dispatch) => {
-            drain_after_command(env, cell, req).await;
-            let events = serde_json::to_value(dispatch.projection_events())?;
-            wait_path_ok(
-                http_from_command(id, dispatch.payload(), &title),
-                &dispatch,
-                201,
-                events,
-            )
-        }
-        Err(error) => {
-            drain_after_command(env, cell, req).await;
-            map_cell_error(error, cell)
-        }
-    }
-}
-
 async fn transition_todo(
     env: &Env,
     cell: &AggregateCell<Todo>,
@@ -517,7 +476,7 @@ async fn transition_todo(
 ) -> Result<Response> {
     let body = match bounded_json::<Value>(req).await {
         Ok(body) => body,
-        Err(error) => return map_cell_error(CellDispatchError::BadRequest(error.into()), cell),
+        Err(error) => return map_cell_error(CausalDispatchError::BadRequest(error.into()), cell),
     };
     let (command_id, mut input) = match wait_path_parts(&body) {
         Ok(parts) => parts,
@@ -529,7 +488,7 @@ async fn transition_todo(
     };
     let Some(input_object) = input.as_object_mut() else {
         return map_cell_error(
-            CellDispatchError::BadRequest("input must be an object".into()),
+            CausalDispatchError::BadRequest("input must be an object".into()),
             cell,
         );
     };
@@ -543,19 +502,8 @@ async fn transition_todo(
         Ok(dispatch) => {
             drain_after_command(env, cell, req).await;
             let events = serde_json::to_value(dispatch.projection_events())?;
-            let title = cell
-                .load()
-                .await
-                .ok()
-                .flatten()
-                .map(|todo| TodoState::from(&todo).title)
-                .unwrap_or_default();
-            wait_path_ok(
-                http_from_command(id, dispatch.payload(), &title),
-                &dispatch,
-                200,
-                events,
-            )
+            let status = if command == "todo.create" { 201 } else { 200 };
+            wait_path_ok(dispatch.payload().clone(), &dispatch, status, events)
         }
         Err(error) => {
             drain_after_command(env, cell, req).await;
@@ -572,21 +520,7 @@ fn http_todo(state: &TodoState) -> Value {
     })
 }
 
-fn http_from_command(id: &str, payload: &Value, fallback_title: &str) -> Value {
-    let mut body = payload.as_object().cloned().unwrap_or_default();
-    body.entry("id".to_string()).or_insert_with(|| json!(id));
-    body.entry("todo_id".to_string())
-        .or_insert_with(|| json!(id));
-    body.entry("owner_id".to_string())
-        .or_insert_with(|| json!(""));
-    body.entry("title".to_string())
-        .or_insert_with(|| json!(fallback_title));
-    body.entry("status".to_string())
-        .or_insert_with(|| json!("open"));
-    Value::Object(body)
-}
-
-fn map_cell_error<A>(error: CellDispatchError, _cell: &AggregateCell<A>) -> Result<Response>
+fn map_cell_error<A>(error: CausalDispatchError, _cell: &AggregateCell<A>) -> Result<Response>
 where
     A: distributed::Aggregate + Send + Sync + 'static,
 {
