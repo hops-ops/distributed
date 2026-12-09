@@ -38,5 +38,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt"] }
 
 [dev-dependencies]
+# A throwaway Postgres schema per test (`common::postgres`).
+common = { path = "../tests/common", features = ["postgres"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 uuid = { version = "1", features = ["v4"] }
