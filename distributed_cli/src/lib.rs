@@ -18,6 +18,7 @@ mod golden;
 mod js_framework;
 pub mod lifecycle;
 mod manifest_harness;
+pub mod operations;
 mod process;
 mod skills;
 mod wasm_pack;

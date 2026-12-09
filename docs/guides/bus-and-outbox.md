@@ -375,6 +375,31 @@ concurrently with the others, and a delivery is settled only after every lane
 finished it. See [consumer delivery lanes](../consumer-delivery-lanes.md) for
 the contract and when a route may leave the default lane.
 
+### Operating dead letters, stopped projections and the outbox
+
+The `distributed` CLI reads and changes a service's rows in its database
+(`--database-url`, or `DATABASE_URL`; SQLite or Postgres, migrated by the
+service). It never dispatches or publishes: the running service does.
+
+```sh
+distributed dead-letters list [--status redrive_requested] [--limit 100]
+distributed dead-letters show <id>        # reason, message, metadata, payload
+distributed dead-letters redrive <id>     # dead -> redrive_requested
+distributed dead-letters discard <id>     # dead | redrive_requested -> discarded
+distributed projections stopped           # projector, failure code, repair handle
+distributed outbox failed [--limit 100]
+distributed outbox requeue <message-id>   # failed -> pending, attempts reset
+```
+
+Each takes `--json`. `list` ages a redrive that has not finished
+(`REQUESTED`, `redrive_waiting_seconds`): one that keeps growing is a request
+no running service picks up, because its service is down, is a Knative
+service, or no longer has that consumer. `redrive` explains a refusal: a
+projector's dead letter (repair the projection), a discarded or redriven one,
+or a command the ledger already answered. `projections stopped` lists every
+stopped partition in the database, whichever service owns it; repairing still
+takes `Service::repair_projection` in that service.
+
 ### Transport boundaries (producer vs consumer)
 
 `microsvc` owns registration, guards, typed decoding, and dispatch. **Transport
