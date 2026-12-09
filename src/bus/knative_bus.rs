@@ -28,6 +28,19 @@ use super::{Message, SubscriptionPlan, WireEnvelope};
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The path of [`cloud_events_router`](crate::microsvc::cloud_events_router)'s
+/// dead-letter route, which every generated Trigger's `deadLetterSink`
+/// targets: the service records the dead letter Knative gives up on.
+pub const KNATIVE_DEAD_LETTER_PATH: &str = "/dead-letter";
+
+/// Redeliveries each generated Trigger allows after the first delivery.
+/// With [`KNATIVE_DELIVERY_BACKOFF`], exponential, the last one comes about
+/// six seconds after the first failure.
+pub const KNATIVE_DELIVERY_RETRIES: u32 = 5;
+
+/// The first redelivery's delay (ISO 8601), doubled for each later one.
+pub const KNATIVE_DELIVERY_BACKOFF: &str = "PT0.2S";
+
 /// CloudEvents extension attribute carrying [`WireEnvelope::KIND`].
 /// CloudEvents attribute names are lowercase letters and digits only, so the
 /// envelope's reserved headers map onto attributes instead of travelling as
@@ -173,6 +186,14 @@ impl KnativeBus {
     /// subscribed event name to the producing service's events broker. Subscriber
     /// URIs are `/cloudevent/<type>` (matching [`cloud_events_router`]).
     ///
+    /// Each Trigger's `delivery` retries [`KNATIVE_DELIVERY_RETRIES`] times,
+    /// backing off exponentially from [`KNATIVE_DELIVERY_BACKOFF`], then sends
+    /// the event to this service's [`KNATIVE_DEAD_LETTER_PATH`], which records
+    /// it. There is one Trigger per message name, so the service's handlers of
+    /// one name (in every lane) share a delivery: one that fails retries the
+    /// delivery for all of them, and the dead letter names the service, not
+    /// the handler.
+    ///
     /// [`cloud_events_router`]: crate::microsvc::cloud_events_router
     pub fn manifests(&self, plan: &SubscriptionPlan, subscriptions: &[(&str, &str)]) -> String {
         let mut out = String::new();
@@ -216,23 +237,27 @@ impl KnativeBus {
         )
     }
 
-    fn trigger_yaml(&self, broker: &str, event: &str, used: &mut HashSet<String>) -> String {
-        let trigger_name = unique_k8s_name(&format!("{}-{}", self.source, event), used);
-        let subscriber = match &self.local {
-            Some(addr) => format!(
-                "\x20 subscriber:\n\
-                 \x20   uri: http://{addr}/cloudevent/{event}\n"
-            ),
+    /// A destination on this service: its route `path`, by service `ref` in
+    /// the cluster or by URI in the local flow, indented under `key`.
+    fn destination(&self, key: &str, indent: &str, path: &str) -> String {
+        match &self.local {
+            Some(addr) => format!("{indent}{key}:\n{indent}  uri: http://{addr}{path}\n"),
             None => format!(
-                "\x20 subscriber:\n\
-                 \x20   ref:\n\
-                 \x20     apiVersion: serving.knative.dev/v1\n\
-                 \x20     kind: Service\n\
-                 \x20     name: {source}\n\
-                 \x20   uri: /cloudevent/{event}\n",
+                "{indent}{key}:\n\
+                 {indent}  ref:\n\
+                 {indent}    apiVersion: serving.knative.dev/v1\n\
+                 {indent}    kind: Service\n\
+                 {indent}    name: {source}\n\
+                 {indent}  uri: {path}\n",
                 source = self.source,
             ),
-        };
+        }
+    }
+
+    fn trigger_yaml(&self, broker: &str, event: &str, used: &mut HashSet<String>) -> String {
+        let trigger_name = unique_k8s_name(&format!("{}-{}", self.source, event), used);
+        let subscriber = self.destination("subscriber", "  ", &format!("/cloudevent/{event}"));
+        let dead_letter_sink = self.destination("deadLetterSink", "    ", KNATIVE_DEAD_LETTER_PATH);
         format!(
             "apiVersion: eventing.knative.dev/v1\n\
              kind: Trigger\n\
@@ -245,6 +270,11 @@ impl KnativeBus {
              \x20   attributes:\n\
              \x20     type: {event}\n\
              {subscriber}\
+             \x20 delivery:\n\
+             \x20   retry: {KNATIVE_DELIVERY_RETRIES}\n\
+             \x20   backoffPolicy: exponential\n\
+             \x20   backoffDelay: {KNATIVE_DELIVERY_BACKOFF}\n\
+             {dead_letter_sink}\
              ---\n",
             ns = self.namespace,
         )
@@ -264,6 +294,63 @@ impl Bus for KnativeBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn events(names: &[&str]) -> SubscriptionPlan {
+        SubscriptionPlan {
+            commands: vec![],
+            events: names.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    /// One Trigger per subscribed event: the raw CloudEvent type filters, the
+    /// resource name is sanitized, and names that normalize alike stay apart.
+    #[test]
+    fn a_trigger_keeps_the_raw_event_type_under_a_unique_sanitized_name() {
+        let bus = KnativeBus::new("http://ingress", "ns", "svc", "c", "svc-events")
+            .publishes_events(false);
+        let yaml = bus.manifests(
+            &events(&["Order.Created", "order-created"]),
+            &[
+                ("Order.Created", "orders-events"),
+                ("order-created", "orders-events"),
+            ],
+        );
+        assert!(yaml.contains("  name: svc-order-created\n"), "{yaml}");
+        assert!(yaml.contains("  name: svc-order-created-2\n"), "{yaml}");
+        assert!(yaml.contains("type: Order.Created\n"), "{yaml}");
+        assert!(yaml.contains("type: order-created\n"), "{yaml}");
+    }
+
+    /// Every Trigger retries, then hands the event to the service's
+    /// dead-letter route, in the cluster and in the local flow.
+    #[test]
+    fn every_trigger_dead_letters_to_its_service() {
+        let cluster = KnativeBus::new("http://ingress", "ns", "orders", "c", "orders-events")
+            .manifests(
+                &events(&["seat.reserved"]),
+                &[("seat.reserved", "lobby-events")],
+            );
+        let delivery = "  delivery:\n    retry: 5\n    backoffPolicy: exponential\n    \
+                        backoffDelay: PT0.2S\n    deadLetterSink:\n      ref:\n        \
+                        apiVersion: serving.knative.dev/v1\n        kind: Service\n        \
+                        name: orders\n      uri: /dead-letter\n";
+        assert!(cluster.contains(delivery), "{cluster}");
+        assert!(
+            cluster.contains("  subscriber:\n    ref:\n      apiVersion: serving.knative.dev/v1\n      kind: Service\n      name: orders\n    uri: /cloudevent/seat.reserved\n"),
+            "{cluster}"
+        );
+
+        let local = KnativeBus::new("http://ingress", "ns", "orders", "c", "orders-events")
+            .local("127.0.0.1:9000")
+            .manifests(
+                &events(&["seat.reserved"]),
+                &[("seat.reserved", "lobby-events")],
+            );
+        assert!(
+            local.contains("    deadLetterSink:\n      uri: http://127.0.0.1:9000/dead-letter\n"),
+            "{local}"
+        );
+    }
 
     #[test]
     fn envelope_headers_map_onto_cloud_event_attributes() {

@@ -1534,13 +1534,22 @@ impl Service {
         if self.dead_letters.is_some() {
             return;
         }
-        let Some(records) = self
-            .routes
-            .iter()
-            .find_map(|routes| routes.dead_letter_records())
-        else {
+        let Some(recorder) = self.dead_letter_recorder() else {
             return;
         };
+        self.dead_letters = Some(recorder.store());
+        self.add_routes(recorder.routes());
+    }
+
+    /// The recorder of this service's dead letters over the first route
+    /// bundle's dead-letter store, if any bundle has one.
+    pub(crate) fn dead_letter_recorder(
+        &self,
+    ) -> Option<crate::microsvc::dead_letters::DeadLetterRecorder> {
+        let records = self
+            .routes
+            .iter()
+            .find_map(|routes| routes.dead_letter_records())?;
         let consumed = self
             .handler_specs
             .iter()
@@ -1552,13 +1561,11 @@ impl Service {
                     .flat_map(|projector| projector.events.iter().cloned()),
             )
             .collect();
-        let recorder = crate::microsvc::dead_letters::DeadLetterRecorder::new(
-            records.clone(),
+        Some(crate::microsvc::dead_letters::DeadLetterRecorder::new(
+            records,
             self.name.clone(),
             consumed,
-        );
-        self.add_routes(recorder.routes());
-        self.dead_letters = Some(records);
+        ))
     }
 
     /// The redrive of this service's handler consumer, once

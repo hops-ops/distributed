@@ -243,6 +243,30 @@ role-based `Broker` + per-name `Trigger` YAML, and the service mounts
 Trigger delivers runs as the transport identity, so its declaration lists
 `TRANSPORT_ROLE`, and the CloudEvent id is the id its ledger deduplicates on.
 
+Knative owns retries and dead-lettering. Each generated Trigger has a
+`delivery` block: `KNATIVE_DELIVERY_RETRIES` (5) redeliveries, exponential
+from `KNATIVE_DELIVERY_BACKOFF` (`PT0.2S`), then a `deadLetterSink` on the
+same service at `KNATIVE_DEAD_LETTER_PATH` (`/dead-letter`). That route,
+part of `cloud_events_router`, records the event in the service's
+`dead_letters` table like `Service::run` does for a bus: consumer = the
+service, reason = the last attempt's status, destination and response body,
+`error_kind` permanent for a 4xx other than 408/429, `attempts` = the
+Trigger's 6. The row is keyed `dead-letter:{service}:{event id}:knative`,
+so Knative redelivering to the sink is one row (and an event id dies once
+per service). It answers `501` for a service whose routes carry no
+dead-letter store.
+
+- **One Trigger per message name, so a service's handlers of that name share
+  a delivery.** If two handlers (or two lanes) of one service consume
+  `order.placed` and one fails, Knative redelivers the event to both, and
+  the dead letter names the service, not the handler. Handlers of one
+  message must therefore be idempotent on redelivery (the command ledger and
+  inbox already make the framework's own paths so).
+- **No redrive on Knative.** `Service::run` never runs, so no loop claims a
+  requested redrive; the row stays `redrive_requested`, and
+  `distributed dead-letters list` shows how long it has waited. Republish the
+  event from its producer, or discard the row.
+
 ### Running, retries and dead letters
 
 `RunOptions` decides how a consumer run behaves. The same options mean the
@@ -399,6 +423,48 @@ projector's dead letter (repair the projection), a discarded or redriven one,
 or a command the ledger already answered. `projections stopped` lists every
 stopped partition in the database, whichever service owns it; repairing still
 takes `Service::repair_projection` in that service.
+
+### Alerting
+
+The framework generates no alert rules. These are examples to copy into a
+`PrometheusRule` (or `rules.yml`); each label they use is a bounded set
+(service, message name, failure class, outcome), never an id or error text.
+
+```yaml
+groups:
+  - name: distributed-delivery
+    rules:
+      # A consumer gave up on a message and the service recorded it.
+      - alert: DistributedDeadLetterRecorded
+        expr: increase(distributed_dead_letters_recorded_total[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }} dead-lettered {{ $labels.message }} ({{ $labels.failure_class }})"
+          runbook: "distributed dead-letters list --status dead; show <id>; fix the cause; redrive <id> or discard <id>"
+      # The outbox gave up publishing a row (a permanent publish failure).
+      - alert: DistributedOutboxRowFailed
+        expr: increase(distributed_outbox_messages_total{outcome="failed"}[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }} has failed outbox rows"
+          runbook: "distributed outbox failed; fix the cause; distributed outbox requeue <id>"
+      # Pending outbox rows are not being published (worker down, broker down).
+      - alert: DistributedOutboxBacklogStale
+        expr: distributed_outbox_oldest_pending_age_seconds > 300
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}'s oldest pending outbox row is {{ $value | humanizeDuration }} old"
+```
+
+A stopped projection has no metric: `GET /health` answers `200` with
+`"status": "degraded"` and lists it. Alert on the body, for example with the
+blackbox exporter's `fail_if_body_matches_regexp: ['"status":\s*"degraded"']`
+on an HTTP probe of `/health`, and act with `distributed projections stopped`
+and `Service::repair_projection`.
+
+A redrive request no service picks up does not alert by itself; `distributed
+dead-letters list --status redrive_requested` shows how long each has waited.
 
 ### Transport boundaries (producer vs consumer)
 
