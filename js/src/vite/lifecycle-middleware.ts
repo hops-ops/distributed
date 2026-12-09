@@ -96,6 +96,10 @@ export function configureLifecycleServer(server: ViteServerLike): void {
 	const configured = process.env.DISTRIBUTED_LIFECYCLE_DIR;
 	if (configured === undefined || !isAbsolute(configured)) return;
 	const lifecycleRoot = resolve(configured);
+	server.middlewares?.use('/', (request, _response, next) => {
+		restorePublicHost(request);
+		next();
+	});
 	server.middlewares?.use('/__distributed/lifecycle', (request, response) => {
 		void handleLifecycleRequest(lifecycleRoot, request, response).catch(() => {
 			if (response.statusCode < 400) response.statusCode = 500;
@@ -205,6 +209,21 @@ async function writeControlJson(
 	);
 	await writeFile(temporary, `${JSON.stringify(value)}\n`, { flag: 'wx', mode: 0o600 });
 	await rename(temporary, join(directory, name));
+}
+
+/**
+ * Under the lifecycle this server is the public gateway's private UI upstream.
+ * The gateway sends the backend's own Host, so host-routed backends are found,
+ * and the public authority in `x-forwarded-host` (client-sent values are
+ * stripped). SvelteKit's dev server builds `url.origin` from Host, as its CSRF
+ * check and this module's same-origin check do, so put the public authority
+ * back first: what adapter-node's `HOST_HEADER=x-forwarded-host` does for a
+ * build. A request without exactly one forwarded host keeps its own Host.
+ */
+function restorePublicHost(request: ViteMiddlewareRequest): void {
+	const forwarded = request.headers['x-forwarded-host'];
+	if (typeof forwarded !== 'string' || forwarded === '' || forwarded.includes(',')) return;
+	request.headers.host = forwarded;
 }
 
 function sameOriginLifecycleRequest(request: ViteMiddlewareRequest): boolean {

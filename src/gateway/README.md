@@ -36,8 +36,14 @@ receive `RequestContext` through Axum request extensions. UI proxy targets come
 from the portable declaration; callers cannot select upstream URLs.
 
 Use the real public origin in `NativeOptions::new`. Incoming identity and
-forwarded headers are stripped; forwarded host/protocol are rebuilt from this
-value and Host names the backend, while Origin is preserved for CSRF. Add deployment-specific
+forwarded headers are stripped; `x-forwarded-host`/`x-forwarded-proto` are
+rebuilt from this value, Origin is preserved for CSRF, and Host names the
+backend (as in the worker adapter), so a backend behind host-based routing such
+as a Knative cluster-local route is found. A backend that checks Origin against
+its own origin must take the public one from configuration or the forwarded
+headers, never Host: SvelteKit adapter-node needs `ORIGIN` (or
+`HOST_HEADER=x-forwarded-host`); under `distributed dev` the framework's Vite
+plugin restores Host from `x-forwarded-host`. Add deployment-specific
 identity/secret header names to `strip_headers`. Upstream redirects are returned
 to the browser, with private-origin locations mapped to public origin. The
 proxy disables retries, automatic redirects, environment proxies and automatic
