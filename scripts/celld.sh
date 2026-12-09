@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # The one celld version this repository is tested against lives in
 # `.celld-version` at the repository root. Every Makefile, run.sh and CI job
-# reads it through this script.
+# reads it through this script. `.celld-sha256` holds the SHA-256 of that
+# version's release files; update both together.
 #
 #   scripts/celld.sh version        print the pinned version (e.g. 0.6.2)
 #   scripts/celld.sh check [BIN]    verify BIN (default: $CELLD_BIN, else
 #                                   `celld` on PATH) is the pinned version or
 #                                   newer; print its absolute path
-#   scripts/celld.sh install        install exactly the pinned version into
-#                                   ~/.local/bin (CI; overwrites that binary)
+#   scripts/celld.sh install        download exactly the pinned version from
+#                                   its GitHub release, verify its checksum
+#                                   and put it in $CELLD_INSTALL_DIR (default
+#                                   ~/.local/bin; overwrites that binary)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PINNED="$(tr -d '[:space:]' < "$ROOT/.celld-version")"
-INSTALL_HINT="curl -fsSL https://celld.dev/install.sh | CELLD_VERSION=v$PINNED sh"
+INSTALL_HINT="scripts/celld.sh install"
 
 case "${1:-}" in
 version)
@@ -39,11 +42,43 @@ check)
 	echo "$bin"
 	;;
 install)
-	curl -fsSL https://celld.dev/install.sh | CELLD_VERSION="v$PINNED" sh
-	"$HOME/.local/bin/celld" --version
+	case "$(uname -s)-$(uname -m)" in
+	Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+	Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
+	Darwin-arm64) target=aarch64-apple-darwin ;;
+	*)
+		echo "celld $PINNED has no release for $(uname -s) $(uname -m)" >&2
+		exit 1
+		;;
+	esac
+	asset="celld-$target.gz"
+	expected="$(awk -v a="$asset" '$2 == a { print $1 }' "$ROOT/.celld-sha256")"
+	if [[ -z "$expected" ]]; then
+		echo ".celld-sha256 has no checksum for $asset" >&2
+		exit 1
+	fi
+	dir="${CELLD_INSTALL_DIR:-$HOME/.local/bin}"
+	tmp="$(mktemp -d)"
+	trap 'rm -rf "$tmp"' EXIT
+	curl -fsSL --retry 3 -o "$tmp/$asset" \
+		"https://github.com/denoland/celld/releases/download/v$PINNED/$asset"
+	if command -v sha256sum >/dev/null 2>&1; then
+		actual="$(sha256sum "$tmp/$asset" | cut -d' ' -f1)"
+	else
+		actual="$(shasum -a 256 "$tmp/$asset" | cut -d' ' -f1)"
+	fi
+	if [[ "$actual" != "$expected" ]]; then
+		echo "$asset: checksum $actual, expected $expected" >&2
+		exit 1
+	fi
+	gunzip "$tmp/$asset"
+	chmod +x "$tmp/celld-$target"
+	mkdir -p "$dir"
+	mv "$tmp/celld-$target" "$dir/celld"
+	"$dir/celld" --version
 	;;
 *)
-	sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+	sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 	;;
 esac
