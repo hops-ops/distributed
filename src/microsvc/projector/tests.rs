@@ -1419,6 +1419,7 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
 }
 
 /// `GET /health` of `service`, which answers `200` whatever it reports.
+#[cfg(feature = "http")]
 async fn health(service: Service) -> serde_json::Value {
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
@@ -1442,6 +1443,7 @@ async fn health(service: Service) -> serde_json::Value {
 
 /// `/health` names a stopped projection, with its failure code and repair
 /// handle but not its error text, and says `degraded` until it is repaired.
+#[cfg(feature = "http")]
 #[tokio::test]
 async fn health_reports_a_stopped_projection_until_it_is_repaired() {
     let repository = InMemoryRepository::new();
