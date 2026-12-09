@@ -2,8 +2,8 @@
 //! service wrote: the commands only read rows or change their state, and say
 //! why when they refuse.
 //!
-//! Runs on a SQLite file, and on Postgres when `DISTRIBUTED_TEST_POSTGRES_URL`
-//! is set (CI and `make test-local` set it).
+//! Runs on a SQLite file, and on a throwaway schema of the Postgres database
+//! at `DATABASE_URL` when it is set (CI and `make test-local` set it).
 
 use std::process::{Command, Output};
 
@@ -187,19 +187,25 @@ async fn sqlite() {
 
 #[tokio::test]
 async fn postgres() {
-    let Ok(url) = std::env::var("DISTRIBUTED_TEST_POSTGRES_URL") else {
-        assert!(
-            !std::env::var("DISTRIBUTED_REQUIRE_SERVICES")
-                .unwrap_or_default()
-                .contains("DISTRIBUTED_TEST_POSTGRES_URL"),
-            "DISTRIBUTED_TEST_POSTGRES_URL is required"
-        );
+    let Some(schema) =
+        common::postgres::PostgresTestSchema::create_from_env("cli_operations", "CLI operations")
+            .await
+    else {
         return;
     };
-    let repo = distributed::PostgresRepository::connect_and_migrate(&url)
-        .await
-        .unwrap();
+    let repo = schema.repository().await;
+    // The CLI reaches the schema the way an operator would: through the URL.
+    let base = std::env::var("DATABASE_URL").unwrap();
+    let separator = if base.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{base}{separator}options=-c%20search_path%3D{}",
+        schema.schema_name()
+    );
     exercise(&url, repo.dead_letter_store()).await;
+    assert_eq!(
+        ok(distributed(&url, &["projections", "stopped"])).trim(),
+        "no projection is stopped"
+    );
 }
 
 #[test]
