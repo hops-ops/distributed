@@ -1336,15 +1336,22 @@ where
     fn stopped_projection_failures<'a>(
         &'a self,
         topology: &'a ProjectorTopologyId,
-    ) -> impl Future<Output = Result<Vec<String>, ProjectionProtocolError>> + Send + 'a {
+    ) -> impl Future<Output = Result<Vec<StoppedProjectionFailure>, ProjectionProtocolError>> + Send + 'a
+    {
         async move {
             let topology_hash = topology.digest();
+            // `projection_partitions_stopped_idx` holds only stopped
+            // partitions, so this reads those and nothing else.
             let mut builder = QueryBuilder::<DB>::new(
-                "SELECT stopped_failure_id FROM projection_partitions \
-                 WHERE stopped_failure_id IS NOT NULL AND topology_hash = ",
+                "SELECT partition.stopped_failure_id, failure.failure_code \
+                 FROM projection_partitions partition \
+                 LEFT JOIN projection_failures failure \
+                 ON failure.failure_id = partition.stopped_failure_id \
+                 WHERE partition.stopped_failure_id IS NOT NULL \
+                 AND partition.topology_hash = ",
             );
             builder.push_bind(topology_hash.as_slice());
-            builder.push(" ORDER BY stopped_failure_id");
+            builder.push(" ORDER BY partition.stopped_failure_id");
             builder
                 .build()
                 .fetch_all(self.pool())
@@ -1354,8 +1361,20 @@ where
                 })?
                 .iter()
                 .map(|row| {
-                    row.try_get("stopped_failure_id").map_err(|error| {
+                    let decode = |error| {
                         protocol_storage_error::<DB>("decode stopped projection failure", error)
+                    };
+                    let failure_id: String = row.try_get("stopped_failure_id").map_err(decode)?;
+                    let failure_code: Option<String> =
+                        row.try_get("failure_code").map_err(decode)?;
+                    let failure_code = failure_code.ok_or_else(|| {
+                        ProjectionProtocolError::StorageCorruption(
+                            "a stopped partition names a failure that is not stored".into(),
+                        )
+                    })?;
+                    Ok(StoppedProjectionFailure {
+                        failure_id,
+                        failure_code,
                     })
                 })
                 .collect()

@@ -11,7 +11,8 @@
 //!   [`Service::with_http_command_routes`] is set (trusted-proxy ingress).
 //!   Body = `{ "commandId", "input" }`, request headers → Session. A body
 //!   without a `commandId` is a 400.
-//! - `GET /health` — health check returning `{ "ok": true, "commands": [...] }`.
+//! - `GET /health` — always `200` with `{ "ok": true, "status": "ok" | "degraded",
+//!   "commands": [...], "stoppedProjections": [...] }`; see [`health_body`].
 //! - `GET /metrics` — Prometheus text metrics (requires the `metrics` feature);
 //!   unauthenticated by design and intended for private scrape networks only.
 //!
@@ -190,22 +191,62 @@ pub async fn serve(service: Arc<Service>, addr: &str) -> Result<(), std::io::Err
     axum::serve(listener, app).await
 }
 
-/// `GET /health` — returns `{ "ok": true, "commands": [...] }`.
+/// `GET /health` — the service answers, and what it runs without.
+///
+/// Always `200`: liveness and readiness probes look at the status code, and
+/// a stopped projection must fail neither (see [`Service::health`]). The
+/// body says `"status": "degraded"` and lists the stopped projections.
 async fn health_handler(State(service): State<Arc<Service>>) -> impl IntoResponse {
-    let commands: Vec<&str> = service.command_names();
+    Json(health_body(&service, &service.health().await))
+}
+
+/// The `/health` body:
+///
+/// ```json
+/// {
+///   "ok": true,
+///   "status": "degraded",
+///   "commands": ["counter.initialize"],
+///   "graphql": true,
+///   "stoppedProjections": [
+///     { "projection": "counter_totals", "failure": "handler_error",
+///       "repair": "distributed-repair-v1:<failure id>" }
+///   ]
+/// }
+/// ```
+///
+/// `ok` says the process answers. `status` is `degraded` when a projection
+/// is stopped, or when the projection store did not answer in time, in
+/// which case `stoppedProjections` is `null`. `graphql` is present only when the
+/// service has a GraphQL engine. Each stopped partition is one entry:
+/// `failure` is the framework's code for the failing stage, never the
+/// error text, and `repair` is the handle
+/// [`Service::repair_projection`] takes, which names no partition.
+fn health_body(service: &Service, health: &super::ServiceHealth) -> Value {
+    let stopped = health.stopped_projections.as_ref().map(|stopped| {
+        stopped
+            .iter()
+            .map(|stopped| {
+                json!({
+                    "projection": stopped.projection,
+                    "failure": stopped.failure,
+                    "repair": stopped.repair.to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    #[cfg_attr(not(feature = "graphql"), allow(unused_mut))]
+    let mut body = json!({
+        "ok": true,
+        "status": health.status(),
+        "commands": service.command_names(),
+        "stoppedProjections": stopped,
+    });
     #[cfg(feature = "graphql")]
-    let body = {
-        let mut v = json!({ "ok": true, "commands": commands });
-        if service.graphql_engine().is_some() {
-            v.as_object_mut()
-                .unwrap()
-                .insert("graphql".into(), json!(true));
-        }
-        v
-    };
-    #[cfg(not(feature = "graphql"))]
-    let body = json!({ "ok": true, "commands": commands });
-    Json(body)
+    if service.graphql_engine().is_some() {
+        body["graphql"] = json!(true);
+    }
+    body
 }
 
 /// `GET /metrics` — returns Prometheus text metrics.

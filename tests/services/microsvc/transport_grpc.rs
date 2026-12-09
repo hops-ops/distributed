@@ -80,6 +80,9 @@ async fn health_check() {
     let resp = client.health(HealthRequest {}).await.unwrap().into_inner();
 
     assert!(resp.ok);
+    assert_eq!(resp.status, "ok");
+    assert!(resp.stopped_projections_known);
+    assert!(resp.stopped_projections.is_empty());
     assert!(resp.commands.iter().any(|c| c == "counter.initialize"));
     assert!(resp.commands.iter().any(|c| c == "counter.increment"));
 }

@@ -71,6 +71,8 @@ async fn health_check() {
 
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["ok"], true);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["stoppedProjections"], json!([]));
 
     let commands = body["commands"].as_array().unwrap();
     assert!(commands.iter().any(|c| c == "counter.initialize"));

@@ -1322,6 +1322,7 @@ async fn failing_projector_stops_alone_and_resumes_after_repair<B>(
         stopped_service.stopped_projections().await.unwrap(),
         [crate::microsvc::StoppedProjection {
             projection: "task15_a_primary".into(),
+            failure: "handler_error".into(),
             repair: handle.clone(),
         }]
     );
@@ -1415,6 +1416,89 @@ async fn a_long_running_host_can_ask_which_projectors_are_stopped() {
         .unwrap()
         .expect_err("the run reports the stop when it ends");
     assert_eq!(repair_handle(&error), stopped[0].repair);
+}
+
+/// `GET /health` of `service`, which answers `200` whatever it reports.
+async fn health(service: Service) -> serde_json::Value {
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    let response = crate::microsvc::router(Arc::new(service))
+        .oneshot(
+            axum::http::Request::get("/health")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "a stopped projection fails no probe"
+    );
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// `/health` names a stopped projection, with its failure code and repair
+/// handle but not its error text, and says `degraded` until it is repaired.
+#[tokio::test]
+async fn health_reports_a_stopped_projection_until_it_is_repaired() {
+    let repository = InMemoryRepository::new();
+    let bus = InMemoryBus::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let service =
+        |primary| two_projector_service(&repository, primary, &applied, Placement::Routes);
+
+    bus.publish_message(fact_message("a", "before the rollout"))
+        .await
+        .unwrap();
+    service(Primary::Projects)
+        .with_bus(bus.clone())
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+    let healthy = health(service(Primary::Projects)).await;
+    assert_eq!(healthy["ok"], true);
+    assert_eq!(healthy["status"], "ok");
+    assert_eq!(healthy["stoppedProjections"], serde_json::json!([]));
+    assert!(healthy["commands"].is_array());
+
+    bus.publish_message(fact_message("b", "after the rollout"))
+        .await
+        .unwrap();
+    let stopped = service(Primary::Rejects)
+        .with_bus(bus.clone())
+        .run(RunOptions::until_idle())
+        .await
+        .expect_err("the primary projector stops");
+    let handle = repair_handle(&stopped);
+    let degraded = health(service(Primary::Rejects)).await;
+    assert_eq!(degraded["ok"], true);
+    assert_eq!(degraded["status"], "degraded");
+    assert_eq!(
+        degraded["stoppedProjections"],
+        serde_json::json!([{
+            "projection": "task15_a_primary",
+            "failure": "handler_error",
+            "repair": handle.to_string(),
+        }])
+    );
+    // The store records the error's text (`handle_projector_error`); the
+    // body must not repeat it.
+    assert!(HandlerError::rejected("the primary view cannot hold this")
+        .to_string()
+        .contains("cannot hold this"));
+    assert!(
+        !degraded.to_string().contains("cannot hold this"),
+        "the recorded error text stays in the store: {degraded}"
+    );
+
+    let repaired = service(Primary::Projects);
+    repaired.repair_projection(&handle).await.unwrap();
+    let after = health(repaired).await;
+    assert_eq!(after["status"], "ok");
+    assert_eq!(after["stoppedProjections"], serde_json::json!([]));
 }
 
 /// An event handler that retries until a projector has projected the same

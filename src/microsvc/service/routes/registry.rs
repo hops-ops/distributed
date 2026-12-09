@@ -739,9 +739,10 @@ where
         Box::pin(async move {
             let mut stopped = Vec::new();
             for projector in &self.projectors {
-                for repair in projector.handler.stopped(&self.dependencies).await? {
+                for (repair, failure) in projector.handler.stopped(&self.dependencies).await? {
                     stopped.push(crate::microsvc::StoppedProjection {
                         projection: projector.name().to_owned(),
+                        failure,
                         repair,
                     });
                 }

@@ -3275,7 +3275,10 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
             .stopped_projection_failures(&scenario.topology())
             .await
             .unwrap(),
-        [failure_id.clone()]
+        [StoppedProjectionFailure {
+            failure_id: failure_id.clone(),
+            failure_code: failure.failure_code.clone(),
+        }]
     );
     assert!(repository
         .stopped_projection_failures(&scenario.other_topology())

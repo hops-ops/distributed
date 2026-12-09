@@ -242,11 +242,24 @@ when they finish. The error names the projection and carries a
 
 A long-running service does not finish, so do not wait for that error. Ask
 instead: `Service::stopped_projections()` reads the stops from the projection
-store and returns each stopped projection's name and repair handle. Any
-service built over the same stores answers, in any process, before and after
-a restart; an empty list means none is stopped. Fix the cause, call
-`Service::repair_projection(&handle)`, and restart consumption: the projector
-resumes from its failed input, so no later event passes it.
+store and returns each stopped projection's name, failure code and repair
+handle. Any service built over the same stores answers, in any process,
+before and after a restart; an empty list means none is stopped. Fix the
+cause, call `Service::repair_projection(&handle)`, and restart consumption:
+the projector resumes from its failed input, so no later event passes it.
+
+`GET /health` (and the gRPC `Health` RPC) report the same list, and say
+`"status": "degraded"` while it is not empty. They still answer `200`: a
+restart does not repair a stopped projection, so failing liveness would
+crash-loop the pod, and the service still serves commands and its other read
+models, so failing readiness would take working capacity away. Alert on the
+body's `status`, not on the probe. The report gives the failure code (the
+stage that failed, such as `handler_error` or `json_decode`), never the
+recorded error text, which can carry event payload or tenant data and
+stays in the projection store (`projection_failures.failure_bytes`). Each
+poll costs one indexed query per projector that
+reads only stopped partitions, bounded by a 500 ms timeout after which the
+report is `degraded` with the list unknown (`null`).
 
 A delivery the transport cannot decode at all (a corrupt row, an envelope
 with a malformed header) is not an input the projector can record: there may
