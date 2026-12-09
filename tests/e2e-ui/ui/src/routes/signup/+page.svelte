@@ -4,10 +4,13 @@
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	const error = $derived(form?.error);
-	const username = $derived(form?.username ?? '');
-	const email = $derived(form?.email ?? '');
-	const givenName = $derived(form?.givenName ?? '');
-	const familyName = $derived(form?.familyName ?? '');
+	// Fields are bound, not `value={…}`: hydration rewrites a one-way value to
+	// the server's, erasing what was typed before the page hydrated, and the
+	// browser then blocks the submit on the emptied required field.
+	let username = $derived(form?.username ?? '');
+	let email = $derived(form?.email ?? '');
+	let givenName = $derived(form?.givenName ?? '');
+	let familyName = $derived(form?.familyName ?? '');
 	const loginHref = $derived(
 		`/login?authRequest=${encodeURIComponent(data.authRequest ?? '')}`
 	);
@@ -44,7 +47,7 @@
 				autocomplete="username"
 				required
 				class="auth-input"
-				value={username}
+				bind:value={username}
 				placeholder="carol"
 			/>
 
@@ -56,7 +59,7 @@
 				autocomplete="email"
 				required
 				class="auth-input"
-				value={email}
+				bind:value={email}
 				placeholder="carol@example.com"
 			/>
 
@@ -69,7 +72,7 @@
 						type="text"
 						autocomplete="given-name"
 						class="auth-input"
-						value={givenName}
+						bind:value={givenName}
 					/>
 				</div>
 				<div class="auth-col">
@@ -80,7 +83,7 @@
 						type="text"
 						autocomplete="family-name"
 						class="auth-input"
-						value={familyName}
+						bind:value={familyName}
 					/>
 				</div>
 			</div>
