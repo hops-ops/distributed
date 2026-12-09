@@ -218,8 +218,8 @@ pub(crate) mod dead_letters {
     use std::time::{Duration, SystemTime};
 
     use crate::dead_letters::{
-        discard_refusal, redrive_refusal, DeadLetter, DeadLetterRecord, DeadLetterStatus,
-        DeadLetterStore, RedriveOutcome, RedriveRequest,
+        discard_refusal, ledger_command, ledger_refusal, redrive_refusal, DeadLetter,
+        DeadLetterRecord, DeadLetterStatus, DeadLetterStore, RedriveOutcome, RedriveRequest,
     };
     use crate::in_memory_repo::InMemoryOutboxStore;
     use crate::repository::RepositoryError;
@@ -264,16 +264,16 @@ pub(crate) mod dead_letters {
     impl DeadLetterStore for InMemoryOutboxStore {
         fn record_dead_letter<'a>(
             &'a self,
+            id: &'a str,
             dead: &'a DeadLetter,
         ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a {
             async move {
                 let mut rows = self.rows()?;
-                let id = dead.id();
-                if rows.contains_key(&id) {
+                if rows.contains_key(id) {
                     return Ok(false);
                 }
                 let record = DeadLetterRecord {
-                    id: id.clone(),
+                    id: id.to_owned(),
                     dead_letter: dead.clone(),
                     status: DeadLetterStatus::Dead,
                     recorded_at: crate::time::now(),
@@ -283,7 +283,7 @@ pub(crate) mod dead_letters {
                     discarded_at: None,
                 };
                 rows.insert(
-                    id,
+                    id.to_owned(),
                     StoredDeadLetter {
                         record,
                         claim: None,
@@ -335,6 +335,20 @@ pub(crate) mod dead_letters {
                 }
                 if record.status != DeadLetterStatus::Dead {
                     return Ok(RedriveRequest::AlreadyRequested);
+                }
+                if let Some((service, command)) = ledger_command(record) {
+                    let ledger = self
+                        .command_ledger
+                        .read()
+                        .map_err(|_| RepositoryError::LockPoisoned("command ledger read"))?;
+                    let answered = ledger.values().find(|row| {
+                        row.key.service_id() == service
+                            && row.key.command_id() == command
+                            && row.state.is_replayable()
+                    });
+                    if let Some(row) = answered {
+                        return Err(ledger_refusal(record, row.state.as_str()));
+                    }
                 }
                 record.status = DeadLetterStatus::RedriveRequested;
                 record.redrive_requested_at = Some(crate::time::now());

@@ -68,6 +68,20 @@ pub(crate) fn deterministic_command_id(key: Sha256) -> String {
     Uuid::from_bytes(bytes).hyphenated().to_string()
 }
 
+/// The ledger command ID of one transport message delivered to one command
+/// of one service. A redelivery derives the same ID, so the ledger replays
+/// it; the service and command are part of the key, so one message ID used
+/// for two commands (or by two services sharing a store) is two commands.
+pub(crate) fn transport_command_id(service_id: &str, command: &str, message_id: &str) -> String {
+    let mut key = Sha256::new();
+    key.update(b"distributed.transport-command");
+    for part in [service_id, command, message_id] {
+        key.update((part.len() as u64).to_be_bytes());
+        key.update(part.as_bytes());
+    }
+    deterministic_command_id(key)
+}
+
 impl fmt::Debug for CommandId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_tuple("CommandId").field(&self.0).finish()

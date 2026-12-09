@@ -45,15 +45,18 @@ impl CommandLedgerState {
         }
     }
 
-    pub(super) fn is_replayable(self) -> bool {
-        matches!(
-            self,
-            Self::Succeeded
-                | Self::SucceededPendingProjection
-                | Self::Atomic
-                | Self::Rejected
-                | Self::ProjectionFailed
-        )
+    /// The states whose stored answer every later dispatch of the command
+    /// replays instead of running it.
+    pub(crate) const REPLAYABLE: [Self; 5] = [
+        Self::Succeeded,
+        Self::SucceededPendingProjection,
+        Self::Atomic,
+        Self::Rejected,
+        Self::ProjectionFailed,
+    ];
+
+    pub(crate) fn is_replayable(self) -> bool {
+        Self::REPLAYABLE.contains(&self)
     }
 }
 

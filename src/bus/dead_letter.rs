@@ -43,7 +43,8 @@ impl DeadLetter {
     ///
     /// A message without an id is identified by the consumer and the time
     /// alone, so two such messages that die in the same millisecond in the
-    /// same consumer share an id.
+    /// same consumer share an id; [`PublishDeadLetters`] does not give such a
+    /// dead letter this id.
     pub fn id(&self) -> String {
         format!(
             "dead-letter:{}:{}:{}",
@@ -66,9 +67,11 @@ pub trait DeadLetterSink: Send + Sync {
 
 /// Publishes each dead letter as a [`DEAD_LETTER_EVENT`] event.
 ///
-/// The event payload is the JSON [`DeadLetter`] and its id is
-/// [`DeadLetter::id`], so a message that dies twice (redriven, failing again)
-/// is stored twice, also on a broker that deduplicates by id.
+/// The event payload is the JSON [`DeadLetter`]. When the message has an id,
+/// the event's id is [`DeadLetter::id`], so a message that dies twice
+/// (redriven, failing again) is stored twice, also on a broker that
+/// deduplicates by id. A message without an id has no stable identity, so
+/// its dead letter gets whatever id the bus assigns.
 pub struct PublishDeadLetters<B>(pub B);
 
 impl<B: Bus> DeadLetterSink for PublishDeadLetters<B> {
@@ -80,8 +83,10 @@ impl<B: Bus> DeadLetterSink for PublishDeadLetters<B> {
             let payload = serde_json::to_vec(&dead).map_err(|error| {
                 TransportError::permanent(format!("encode dead letter: {error}"))
             })?;
-            let event =
-                Message::new(DEAD_LETTER_EVENT, MessageKind::Event, payload).with_id(dead.id());
+            let mut event = Message::new(DEAD_LETTER_EVENT, MessageKind::Event, payload);
+            if dead.message.id().is_some() {
+                event = event.with_id(dead.id());
+            }
             self.0.publish_message(event).await
         })
     }

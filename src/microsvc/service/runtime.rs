@@ -16,7 +16,7 @@ use super::causal::{CausalDispatchError, CausalDispatchResult, SealModeledProjec
 use super::causal::{ExternalCausalAttempt, ExternalCausalReservation};
 use super::helpers::{
     is_json_content_type, message_to_json_input, message_to_session, names_by_kind,
-    transport_command_error, transport_command_id, transport_session,
+    transport_command_error, transport_session,
 };
 #[cfg(feature = "otel")]
 use super::helpers::{microsvc_dispatch_span, microsvc_handler_span};
@@ -1315,7 +1315,7 @@ impl Service {
         let result = CommandHost::invoke(
             self,
             &message.name,
-            &transport_command_id(service_id, &message.name, message_id),
+            &crate::command_ledger::transport_command_id(service_id, &message.name, message_id),
             input,
             transport_session(message, message_id),
             VerifiedPrincipal::trusted_transport(TRANSPORT_USER_ID),

@@ -20,12 +20,14 @@ where
 {
     fn record_dead_letter<'a>(
         &'a self,
+        id: &'a str,
         dead: &'a DeadLetter,
     ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a {
         async move {
             let mut connection = self.acquire().await?;
             sql::record(
                 &mut ConnectionExecutor::<DB>(&mut connection),
+                id,
                 dead,
                 crate::time::now(),
             )

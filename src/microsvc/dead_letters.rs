@@ -27,7 +27,7 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, RepositoryError>
 /// What the framework needs from a [`DeadLetterStore`], erased so a route
 /// bundle of any dependency type can carry it.
 pub(crate) trait ErasedDeadLetterStore: Send + Sync {
-    fn record<'a>(&'a self, dead: &'a DeadLetter) -> StoreFuture<'a, bool>;
+    fn record<'a>(&'a self, id: &'a str, dead: &'a DeadLetter) -> StoreFuture<'a, bool>;
     fn claim<'a>(
         &'a self,
         consumer: &'a str,
@@ -44,8 +44,8 @@ pub(crate) trait ErasedDeadLetterStore: Send + Sync {
 }
 
 impl<S: DeadLetterStore> ErasedDeadLetterStore for S {
-    fn record<'a>(&'a self, dead: &'a DeadLetter) -> StoreFuture<'a, bool> {
-        Box::pin(self.record_dead_letter(dead))
+    fn record<'a>(&'a self, id: &'a str, dead: &'a DeadLetter) -> StoreFuture<'a, bool> {
+        Box::pin(self.record_dead_letter(id, dead))
     }
 
     fn claim<'a>(
@@ -128,7 +128,10 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
     if !recorder.owns(&dead) {
         return Ok(Value::Null);
     }
-    match recorder.records.record(&dead).await {
+    // The event's id is `DeadLetter::id` when the message has an id; an
+    // id-less message's dead letter has only the id the bus gave the event.
+    let id = ctx.message().id().map_or_else(|| dead.id(), str::to_owned);
+    match recorder.records.record(&id, &dead).await {
         Ok(true) => {}
         Ok(false) => return Ok(Value::Null),
         // The dead letter of a dead letter this handler could not record:
@@ -136,7 +139,7 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
         // Stop at the first link and say so.
         Err(error) if dead.message.name() == DEAD_LETTER_EVENT => {
             tracing::error!(
-                dead_letter_id = %dead.id(),
+                dead_letter_id = %id,
                 consumer = %dead.consumer,
                 %error,
                 "a dead letter of the dead-letter recorder could not be recorded; it is dropped"
@@ -149,7 +152,7 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
     // The runner logged the failure's text when it gave up; this line says
     // where the record is.
     tracing::error!(
-        dead_letter_id = %dead.id(),
+        dead_letter_id = %id,
         consumer = %dead.consumer,
         subscriber = dead.subscriber.as_deref(),
         message_name = message.name(),

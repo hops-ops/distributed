@@ -406,6 +406,47 @@ macro_rules! scenarios {
             assert_eq!(runs(concat!($backend, "-loop-rejected")), 1);
         }
 
+        /// A command's dead letter is not redriven once the ledger holds an
+        /// answer for its message (a later delivery of the same message
+        /// answered it): the redrive would replay that answer, not run the
+        /// command. One the ledger has not answered is redriven.
+        #[tokio::test]
+        async fn a_redrive_is_refused_once_the_ledger_answered_the_command() {
+            use distributed::bus::{DeadLetter, TransportErrorKind};
+            use distributed::dead_letters::{DeadLetterStore, HasDeadLetterStore, RedriveRequest};
+
+            let db = $fresh.await;
+            let repo: $repo_ty = db.repo().await;
+            let store = repo.dead_letter_store();
+            let dead = |message_id: &str, counter: &str| DeadLetter {
+                message: command(BUMP, message_id, counter, "ok"),
+                reason: "transient dependency outage".into(),
+                consumer: "counters".into(),
+                subscriber: None,
+                error_kind: TransportErrorKind::Retryable,
+                attempts: 3,
+                failed_at_ms: 1_000,
+            };
+            let answered = dead("m-answered", concat!($backend, "-answered"));
+            let unanswered = dead("m-unanswered", concat!($backend, "-unanswered"));
+            for dead in [&answered, &unanswered] {
+                assert!(store.record_dead_letter(&dead.id(), dead).await.unwrap());
+            }
+            // A later delivery of the same message succeeds and is recorded.
+            deliver(&service(repo.clone()), &answered.message).await.unwrap();
+
+            let refused = store.request_redrive(&answered.id()).await.unwrap_err();
+            let text = refused.to_string();
+            assert!(
+                text.contains("command ledger") && text.contains("`succeeded`"),
+                "{text}"
+            );
+            assert_eq!(
+                store.request_redrive(&unanswered.id()).await.unwrap(),
+                RedriveRequest::Requested
+            );
+        }
+
         /// The Knative ingress: a CloudEvent marked as a command.
         #[cfg(feature = "knative")]
         #[tokio::test]

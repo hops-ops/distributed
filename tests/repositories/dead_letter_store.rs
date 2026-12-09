@@ -37,11 +37,14 @@ async fn exercise<S: DeadLetterStore>(store: S) {
     let first = dead_letter(message.clone(), 1_000);
 
     // A dead letter delivered twice is one row.
-    assert!(store.record_dead_letter(&first).await.unwrap());
-    assert!(!store.record_dead_letter(&first).await.unwrap());
+    assert!(store.record_dead_letter(&first.id(), &first).await.unwrap());
+    assert!(!store.record_dead_letter(&first.id(), &first).await.unwrap());
     // The same message dying again later is a second row.
     let second = dead_letter(message.clone(), 2_000);
-    assert!(store.record_dead_letter(&second).await.unwrap());
+    assert!(store
+        .record_dead_letter(&second.id(), &second)
+        .await
+        .unwrap());
 
     let all = store.dead_letters(None, 10).await.unwrap();
     assert_eq!(
@@ -94,7 +97,10 @@ async fn exercise<S: DeadLetterStore>(store: S) {
     let mut projector = dead_letter(published("evt-2"), 3_000);
     projector.subscriber = Some("order_summary".into());
     projector.consumer = "orders-order_summary".into();
-    assert!(store.record_dead_letter(&projector).await.unwrap());
+    assert!(store
+        .record_dead_letter(&projector.id(), &projector)
+        .await
+        .unwrap());
     let record = store.dead_letter(&projector.id()).await.unwrap().unwrap();
     assert_eq!(
         record.dead_letter.subscriber.as_deref(),
@@ -122,12 +128,12 @@ async fn exercise<S: DeadLetterStore>(store: S) {
 /// redrive_requested -> redriving (claim expired, taken over) -> redriven.
 async fn redrive<S: DeadLetterStore>(store: S) {
     let first = dead_letter(published("evt-1"), 1_000);
-    store.record_dead_letter(&first).await.unwrap();
+    store.record_dead_letter(&first.id(), &first).await.unwrap();
     let other = DeadLetter {
         consumer: "billing".into(),
         ..dead_letter(published("evt-9"), 1_500)
     };
-    store.record_dead_letter(&other).await.unwrap();
+    store.record_dead_letter(&other.id(), &other).await.unwrap();
     let id = first.id();
     let lease = Duration::from_secs(60);
 

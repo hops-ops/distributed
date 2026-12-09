@@ -7,9 +7,10 @@
 //! ordinary event handler that writes one row per death to the
 //! `dead_letters` table of its event store, through [`DeadLetterStore`].
 //!
-//! Recording is idempotent: the row's key is [`DeadLetter::id`], so a dead
-//! letter delivered twice is one row, and a message that dies twice on the
-//! bus (at two times) is two.
+//! Recording is idempotent: the row's key is the dead-letter event's id,
+//! [`DeadLetter::id`] for a message with an id, so a dead letter delivered
+//! twice is one row, and a message that dies twice on the bus (at two times)
+//! is two.
 //!
 //! # Redrive
 //!
@@ -156,10 +157,13 @@ pub enum RedriveOutcome {
 /// Implemented by the in-memory, SQLite and Postgres outbox stores, the
 /// stores a service's event handlers commit through.
 pub trait DeadLetterStore: Send + Sync {
-    /// Record `dead` unless a row with its [`id`](DeadLetter::id) exists.
-    /// Returns whether a row was written.
+    /// Record `dead` as `id` unless a row with that id exists. Returns
+    /// whether a row was written. The service's recorder passes the id of
+    /// the dead-letter event, which is [`DeadLetter::id`] when the message
+    /// has one.
     fn record_dead_letter<'a>(
         &'a self,
+        id: &'a str,
         dead: &'a DeadLetter,
     ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a;
 
@@ -183,7 +187,9 @@ pub trait DeadLetterStore: Send + Sync {
     /// # Errors
     /// [`RepositoryError::NotFound`] for an unknown id;
     /// [`RepositoryError::InvalidState`] for a projector's dead letter, a
-    /// discarded one, and one a redrive already handled.
+    /// discarded one, one a redrive already handled, and a command the
+    /// service's command ledger already answered (a redrive would replay
+    /// that answer, not run the command).
     fn request_redrive<'a>(
         &'a self,
         id: &'a str,
@@ -260,6 +266,46 @@ pub(crate) fn redrive_refusal(record: &DeadLetterRecord) -> Option<RepositoryErr
         DeadLetterStatus::Dead
         | DeadLetterStatus::RedriveRequested
         | DeadLetterStatus::Redriving => None,
+    }
+}
+
+/// The command ledger row a redrive of `record` would meet: the consumer's
+/// service and the ledger command id a bus delivery of its message derives
+/// (see `dispatch_transport_command`). Only a handler consumer's command
+/// with an id has one.
+pub(crate) fn ledger_command(record: &DeadLetterRecord) -> Option<(&str, String)> {
+    let dead = &record.dead_letter;
+    let message = &dead.message;
+    let id = message.id().filter(|id| !id.is_empty())?;
+    (message.kind == crate::bus::MessageKind::Command
+        && dead.subscriber.is_none()
+        && !dead.consumer.is_empty())
+    .then(|| {
+        (
+            dead.consumer.as_str(),
+            crate::command_ledger::transport_command_id(&dead.consumer, message.name(), id),
+        )
+    })
+}
+
+/// The ledger states whose stored answer a redrive would replay instead of
+/// running the command.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) fn replayed_ledger_states() -> impl Iterator<Item = &'static str> {
+    crate::command_ledger::CommandLedgerState::REPLAYABLE
+        .into_iter()
+        .map(|state| state.as_str())
+}
+
+/// The refusal of a redrive whose command the ledger already answered.
+pub(crate) fn ledger_refusal(record: &DeadLetterRecord, state: &str) -> RepositoryError {
+    RepositoryError::InvalidState {
+        id: record.id.clone(),
+        expected: "a command the command ledger has not answered",
+        actual: format!(
+            "the command ledger already holds a `{state}` answer for this message, which \
+             a redrive would replay instead of running the command; discard it"
+        ),
     }
 }
 

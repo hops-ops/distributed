@@ -84,6 +84,9 @@ pub struct InMemoryOutboxStore {
             HashMap<String, crate::outbox_worker::store::in_memory::dead_letters::StoredDeadLetter>,
         >,
     >,
+    /// The repository's command ledger: a redrive is refused for a command
+    /// it already answered.
+    pub(crate) command_ledger: Arc<RwLock<HashMap<CommandLedgerKey, CommandLedgerRecord>>>,
 }
 
 impl Default for InMemoryRepository {
@@ -175,6 +178,7 @@ impl InMemoryRepository {
         InMemoryOutboxStore {
             storage: Arc::clone(&self.outbox_store),
             dead_letters: Arc::clone(&self.dead_letters),
+            command_ledger: Arc::clone(&self.command_ledger),
         }
     }
 

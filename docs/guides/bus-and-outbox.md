@@ -299,9 +299,12 @@ bus.listen(
 - **A service records its own dead letters.** `Service::run` consumes
   `distributed.dead_letter` with an ordinary event handler and writes each
   dead letter of its own consumers (its group, or `{group}-{projector}`) to
-  the `dead_letters` table of its event store (migration 19), keyed by
-  `DeadLetter::id` (consumer, message id, failure time): a dead letter
-  delivered twice is one row, a message that dies twice on the bus is two.
+  the `dead_letters` table of its event store (migration 19), keyed by the
+  dead-letter event's id, which is `DeadLetter::id` (consumer, message id,
+  failure time) when the message has an id: a dead letter delivered twice is
+  one row, a message that dies twice on the bus is two. A message without an
+  id has no stable identity; its dead letter is keyed by the id the bus gave
+  the event.
   Routes built with `Routes::for_aggregate` or `Routes::for_stores` carry the
   store; a hand-wired bundle opts in with
   `.with_dead_letter_store(repo.dead_letter_store())`. A new row logs one
@@ -341,7 +344,9 @@ bus.listen(
   `Service::repair_projection` restarts. A typed command is dead-lettered
   only for a server error or a refusal before the ledger; the ledger records
   neither (it records, and replays, answers below 500, which are
-  acknowledged instead), so a redrive runs the command again. Knative
+  acknowledged instead), so a redrive runs the command again. If a later
+  delivery of the same message did get an answer recorded, the request is
+  refused: a redrive would replay that answer, not run the command. Knative
   services have no `Service::run` and no redrive loop (see the Knative
   section).
 - **Every failed delivery is logged**, once per attempt, by the runner, so

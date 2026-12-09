@@ -10,8 +10,8 @@ use super::{
 };
 use crate::bus::{DeadLetter, Message, MessageKind, TransportErrorKind};
 use crate::dead_letters::{
-    discard_refusal, redrive_refusal, DeadLetterRecord, DeadLetterStatus, RedriveOutcome,
-    RedriveRequest,
+    discard_refusal, ledger_command, ledger_refusal, redrive_refusal, DeadLetterRecord,
+    DeadLetterStatus, RedriveOutcome, RedriveRequest,
 };
 use crate::repository::RepositoryError;
 
@@ -24,9 +24,11 @@ fn status(status: DeadLetterStatus) -> SqlBind<'static> {
     SqlBind::from(status.as_str())
 }
 
-/// Insert `dead` unless its id is recorded. Returns whether a row was written.
+/// Insert `dead` as `id` unless `id` is recorded. Returns whether a row was
+/// written.
 pub(crate) async fn record<E: SqlExecutor>(
     executor: &mut E,
+    id: &str,
     dead: &DeadLetter,
     now: SystemTime,
 ) -> Result<bool, RepositoryError> {
@@ -41,7 +43,7 @@ pub(crate) async fn record<E: SqlExecutor>(
     );
     let optional = |value: Option<&str>| value.map(SqlBind::from);
     let values = [
-        Some(SqlBind::Text(dead.id())),
+        Some(SqlBind::from(id)),
         Some(SqlBind::from(dead.consumer.as_str())),
         optional(dead.subscriber.as_deref()),
         optional(message.id()),
@@ -109,13 +111,54 @@ async fn found<E: SqlExecutor>(
         .ok_or_else(|| RepositoryError::NotFound { id: id.into() })
 }
 
-/// `dead` -> `redrive_requested`, for a handler consumer's row.
+/// The state of a replayable command ledger answer for `ledger`, if any.
+async fn ledger_answer<E: SqlExecutor>(
+    executor: &mut E,
+    (service, command): (&str, &str),
+) -> Result<Option<String>, RepositoryError> {
+    let statement = replayed(
+        Statement::new("SELECT state FROM command_ledger WHERE service_id = ")
+            .bind(SqlBind::from(service))
+            .sql(" AND command_id = ")
+            .bind(SqlBind::from(command)),
+    )
+    .sql(" LIMIT 1");
+    executor
+        .query(statement)
+        .await?
+        .first()
+        .map(|row| row.text("state"))
+        .transpose()
+}
+
+/// ` AND state IN (<every replayable ledger state>)`.
+fn replayed(mut statement: Statement<'_>) -> Statement<'_> {
+    statement.push(" AND state IN (");
+    for (index, state) in crate::dead_letters::replayed_ledger_states().enumerate() {
+        if index != 0 {
+            statement.push(", ");
+        }
+        statement.push_bind(SqlBind::from(state));
+    }
+    statement.push(")");
+    statement
+}
+
+/// `dead` -> `redrive_requested`, for a handler consumer's row whose command
+/// (if it is one) the command ledger has not answered. The ledger check is
+/// part of the conditional update, so a delivery that records an answer
+/// meanwhile is not raced past.
 pub(crate) async fn request_redrive<E: SqlExecutor>(
     executor: &mut E,
     id: &str,
     now: SystemTime,
 ) -> Result<RedriveRequest, RepositoryError> {
-    let statement = Statement::new("UPDATE dead_letters SET status = ")
+    let record = found(executor, id).await?;
+    if let Some(refusal) = redrive_refusal(&record) {
+        return Err(refusal);
+    }
+    let ledger = ledger_command(&record);
+    let mut statement = Statement::new("UPDATE dead_letters SET status = ")
         .bind(status(DeadLetterStatus::RedriveRequested))
         .sql(", redrive_requested_at = ")
         .bind(SqlBind::timestamp(now)?)
@@ -123,14 +166,37 @@ pub(crate) async fn request_redrive<E: SqlExecutor>(
         .bind(SqlBind::from(id))
         .sql(" AND subscriber IS NULL AND status = ")
         .bind(status(DeadLetterStatus::Dead));
+    if let Some((service, command)) = &ledger {
+        statement = replayed(
+            statement
+                .sql(" AND NOT EXISTS (SELECT 1 FROM command_ledger WHERE service_id = ")
+                .bind(SqlBind::from(*service))
+                .sql(" AND command_id = ")
+                .bind(SqlBind::from(command.as_str())),
+        )
+        .sql(")");
+    }
     if executor.execute(statement).await? == 1 {
         return Ok(RedriveRequest::Requested);
     }
+    // Nothing changed: the row moved on, or the ledger holds an answer.
     let record = found(executor, id).await?;
-    match redrive_refusal(&record) {
-        Some(refusal) => Err(refusal),
-        None => Ok(RedriveRequest::AlreadyRequested),
+    if let Some(refusal) = redrive_refusal(&record) {
+        return Err(refusal);
     }
+    if record.status == DeadLetterStatus::Dead {
+        if let Some((service, command)) = &ledger {
+            if let Some(state) = ledger_answer(executor, (service, command)).await? {
+                return Err(ledger_refusal(&record, &state));
+            }
+        }
+        return Err(RepositoryError::InvalidState {
+            id: id.into(),
+            expected: "a dead letter that stays dead while its redrive is requested",
+            actual: "it changed meanwhile; request the redrive again".into(),
+        });
+    }
+    Ok(RedriveRequest::AlreadyRequested)
 }
 
 /// `dead` | `redrive_requested` -> `discarded`.

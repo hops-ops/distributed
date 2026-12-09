@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::causal::CausalDispatchError;
 use super::routes::HandlerSpec;
@@ -88,20 +87,6 @@ pub(super) fn transport_session(message: &Message, message_id: &str) -> Session 
     session
 }
 
-/// The ledger command ID of one transport message delivered to one command
-/// of one service. A redelivery derives the same ID, so the ledger replays
-/// it; the service and command are part of the key, so one message ID used
-/// for two commands (or by two services sharing a store) is two commands.
-pub(super) fn transport_command_id(service_id: &str, command: &str, message_id: &str) -> String {
-    let mut key = Sha256::new();
-    key.update(b"distributed.transport-command");
-    for part in [service_id, command, message_id] {
-        key.update((part.len() as u64).to_be_bytes());
-        key.update(part.as_bytes());
-    }
-    crate::command_ledger::deterministic_command_id(key)
-}
-
 /// What the transport does with a typed command that did not commit, in the
 /// handler-error vocabulary every consumer already classifies: retry what a
 /// later delivery can change, refuse permanently what it cannot.
@@ -133,7 +118,7 @@ pub(in crate::microsvc) fn transport_command_error(error: CausalDispatchError) -
 mod tests {
     use super::*;
     use crate::bus::TransportError;
-    use crate::command_ledger::CommandId;
+    use crate::command_ledger::{transport_command_id, CommandId};
 
     #[test]
     fn transport_command_ids_are_stable_ledger_ids_scoped_to_service_and_command() {
