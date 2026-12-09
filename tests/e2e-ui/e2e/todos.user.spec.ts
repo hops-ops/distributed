@@ -481,7 +481,19 @@ test.describe('todos (alice)', () => {
 			expect(todoId).not.toBeNull();
 			todoIds.push(todoId!);
 		}
-		await page.waitForLoadState('networkidle');
+		// Setup is over only when every created row is the server's. `Todos` is
+		// `@load` without `@live`, so a create whose projection is still pending
+		// ends with the replica fetching `query Todos` once status proves the
+		// projection: that fetch is the only way its row reaches the replica.
+		// `networkidle` cannot wait for it: status polls back off to 800ms,
+		// longer than its 500ms idle window. A row stops being pending exactly
+		// when the server row arrives, after which no create needs a fetch.
+		for (const title of titles) {
+			await expect(page.locator('.item', { hasText: title })).toHaveAttribute(
+				'aria-busy',
+				'false'
+			);
+		}
 
 		let transitionQueries = 0;
 		let transitionResponses = 0;
