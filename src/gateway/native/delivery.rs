@@ -159,38 +159,46 @@ impl NativeDelivery {
             },
             None => None,
         };
+        // Sharing is an optimization: a request it cannot serve runs alone,
+        // under this caller's own credential, exactly as with delivery off.
+        let alone = |permit| {
+            binding.execute_http(
+                inner,
+                executor,
+                context.clone(),
+                json_request(&parts, &value),
+                Some(permit),
+            )
+        };
         let admission = match validate(binding, inner, executor, &context, &parts, &value).await {
             AdmissionResult::Eligible(admission) => admission,
             AdmissionResult::Bypass => {
                 self.bypasses
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return binding
-                    .execute_http(
-                        inner,
-                        executor,
-                        context,
-                        json_request(&parts, &value),
-                        Some(permit),
-                    )
-                    .await;
+                return alone(permit).await;
             }
             AdmissionResult::Error(error) => return error,
         };
-        let ticket = if let Some(cache) = &self.snapshots {
-            let Ok(mut cache) = cache.lock() else {
-                return response(StatusCode::SERVICE_UNAVAILABLE);
-            };
-            match cache.lookup(&admission, freshness.as_ref(), super::now()) {
-                Ok(Some(hit)) => return cached_response(hit),
-                Err(_) => return response(StatusCode::SERVICE_UNAVAILABLE),
-                Ok(None) => {}
+        let ticket = match &self.snapshots {
+            Some(cache) => {
+                let reserved = {
+                    let Ok(mut cache) = cache.lock() else {
+                        return response(StatusCode::SERVICE_UNAVAILABLE);
+                    };
+                    match cache.lookup(&admission, freshness.as_ref(), super::now()) {
+                        Ok(Some(hit)) => return cached_response(hit),
+                        Ok(None) => cache.begin_fill(&admission, super::now()).ok(),
+                        // A client context that does not bind this admission
+                        // neither reads nor fills a shared entry.
+                        Err(_) => None,
+                    }
+                };
+                match reserved {
+                    Some(ticket) => Some(ticket),
+                    None => return alone(permit).await,
+                }
             }
-            match cache.begin_fill(&admission, super::now()) {
-                Ok(ticket) => Some(ticket),
-                Err(_) => return response(StatusCode::SERVICE_UNAVAILABLE),
-            }
-        } else {
-            None
+            None => None,
         };
         let fill = Fill {
             binding: binding.clone(),
@@ -204,11 +212,10 @@ impl NativeDelivery {
             ticket,
         };
         let result = if let Some(flights) = &self.flights {
-            let key =
-                match FlightKey::admitted(&admission, &value, freshness.as_ref(), super::now()) {
-                    Ok(key) => key,
-                    Err(_) => return response(StatusCode::BAD_REQUEST),
-                };
+            let Ok(key) = FlightKey::admitted(&admission, &value, freshness.as_ref(), super::now())
+            else {
+                return alone(permit).await;
+            };
             let owner = self.clone();
             match flights
                 .execute(key, admission, freshness, move || async move {
@@ -217,17 +224,7 @@ impl NativeDelivery {
                 .await
             {
                 Some(result) => result,
-                None => {
-                    return binding
-                        .execute_http(
-                            inner,
-                            executor,
-                            context,
-                            json_request(&parts, &value),
-                            Some(permit),
-                        )
-                        .await
-                }
+                None => return alone(permit).await,
             }
         } else {
             self.fill(fill).await
