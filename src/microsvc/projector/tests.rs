@@ -196,14 +196,53 @@ fn secondary_projector() -> SurfaceProjector {
         .models(["SecondaryView"])
 }
 
+/// The delivery of one `TodoChanged` occurrence of aggregate `todo/{id}`, as
+/// the outbox publishes it.
 fn fact_message(id: &str, title: &str) -> Message {
-    Message::new(
+    versioned_fact_message(id, title, 1)
+}
+
+fn versioned_fact_message(id: &str, title: &str, event_version: u64) -> Message {
+    occurrence_message(
         FACT_NAME,
-        MessageKind::Event,
-        serde_json::to_vec(&serde_json::json!({ "id": id, "title": title })).unwrap(),
+        event_version,
+        id,
+        &TodoChanged {
+            id: id.into(),
+            title: title.into(),
+        },
     )
-    .with_id(format!("fact-{id}"))
-    .with_metadata(crate::trace_context::CAUSATION_ID, format!("command-{id}"))
+}
+
+/// The delivery of one occurrence named `name` with `body`, as the outbox
+/// publishes it: the message id is the occurrence id and the causation is
+/// the occurrence's.
+fn occurrence_message(
+    name: &str,
+    event_version: u64,
+    id: &str,
+    body: &impl serde::Serialize,
+) -> Message {
+    let mut occurrence = crate::domain_event::DomainEventOccurrence::capture(
+        crate::domain_event::DomainEventDescriptor::state::<TodoChanged>(
+            name.to_owned(),
+            event_version,
+        ),
+        crate::domain_event::DomainEventEnvelope {
+            aggregate_type: "todo".into(),
+            aggregate_id: id.into(),
+            aggregate_sequence: 1,
+            publication_ordinal: 0,
+            occurred_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1),
+            metadata: std::collections::BTreeMap::new(),
+        },
+        body,
+    )
+    .unwrap();
+    occurrence.overwrite_causation_id(&format!("command-{id}"));
+    crate::outbox::OutboxMessage::from_domain_event_occurrence(&occurrence)
+        .unwrap()
+        .into()
 }
 
 fn row_key(id: &str) -> RowKey {
@@ -316,9 +355,13 @@ async fn explicit_modeled_projector_handler_applies_the_compiled_projection() {
         .named("task11-explicit")
         .routes(routes)
         .with_bus(bus.clone());
-    bus.publish_message(modeled_fact_message("todo-explicit", "visible handler", 1))
-        .await
-        .unwrap();
+    bus.publish_message(versioned_fact_message(
+        "todo-explicit",
+        "visible handler",
+        1,
+    ))
+    .await
+    .unwrap();
 
     service.run(RunOptions::until_idle()).await.unwrap();
 
@@ -342,36 +385,6 @@ async fn explicit_modeled_projector_handler_applies_the_compiled_projection() {
             .as_deref(),
         Some("visible handler")
     );
-}
-
-#[cfg(feature = "graphql")]
-fn modeled_fact_message(id: &str, title: &str, event_version: u64) -> Message {
-    let mut occurrence = crate::domain_event::DomainEventOccurrence::capture(
-        crate::domain_event::DomainEventDescriptor::state::<TodoChanged>(FACT_NAME, event_version),
-        crate::domain_event::DomainEventEnvelope {
-            aggregate_type: "todo".into(),
-            aggregate_id: id.into(),
-            aggregate_sequence: 1,
-            publication_ordinal: 0,
-            occurred_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1),
-            metadata: std::collections::BTreeMap::new(),
-        },
-        &TodoChanged {
-            id: id.into(),
-            title: title.into(),
-        },
-    )
-    .unwrap();
-    let causation_id = format!("command-{id}");
-    occurrence.overwrite_causation_id(&causation_id);
-    let occurrence_id = occurrence.id().to_owned();
-    Message::new(
-        FACT_NAME,
-        MessageKind::Event,
-        occurrence.canonical_bytes().unwrap(),
-    )
-    .with_id(occurrence_id)
-    .with_metadata(crate::trace_context::CAUSATION_ID, format!("command-{id}"))
 }
 
 #[cfg(feature = "graphql")]
@@ -477,7 +490,7 @@ async fn the_same_catalog_program_executes_in_a_separate_projector_service() {
         vec![FACT_NAME]
     );
 
-    bus.publish_message(modeled_fact_message("todo-remote", "remote catalog", 1))
+    bus.publish_message(versioned_fact_message("todo-remote", "remote catalog", 1))
         .await
         .unwrap();
     projector_service
@@ -575,7 +588,7 @@ async fn generated_mount_applies_both_modeled_rows_through_one_causal_commit() {
                 .consume_projection(projector),
         )
         .with_bus(bus.clone());
-    bus.publish_message(modeled_fact_message("todo-modeled", "catalog runtime", 1))
+    bus.publish_message(versioned_fact_message("todo-modeled", "catalog runtime", 1))
         .await
         .unwrap();
 
@@ -705,7 +718,7 @@ async fn a_partition_created_with_a_declared_epoch_keeps_it_when_the_service_sta
                 .consume_projection(projector),
         )
         .with_bus(bus.clone());
-    bus.publish_message(modeled_fact_message("todo-kept", "delivered", 1))
+    bus.publish_message(versioned_fact_message("todo-kept", "delivered", 1))
         .await
         .unwrap();
 
@@ -753,17 +766,17 @@ async fn nodes_on_different_projection_programs_write_the_same_partition() {
         CHANGED_MODELED_PROJECTOR.program_id().unwrap()
     );
 
-    bus.publish_message(modeled_fact_message("todo-1", "first", 1))
+    bus.publish_message(versioned_fact_message("todo-1", "first", 1))
         .await
         .unwrap();
     previous.run(RunOptions::until_idle()).await.unwrap();
     let epoch = stored_change_epoch(&repository, &topology).await;
 
-    bus.publish_message(modeled_fact_message("todo-2", "second", 1))
+    bus.publish_message(versioned_fact_message("todo-2", "second", 1))
         .await
         .unwrap();
     next.run(RunOptions::until_idle()).await.unwrap();
-    bus.publish_message(modeled_fact_message("todo-3", "third", 1))
+    bus.publish_message(versioned_fact_message("todo-3", "third", 1))
         .await
         .unwrap();
     let (previous, _) = node(GENERATED_MODELED_PROJECTOR);
@@ -793,7 +806,7 @@ async fn same_name_different_version_is_an_empty_unit_checkpoint_not_a_failure()
                 .consume_projection(projector),
         )
         .with_bus(bus.clone());
-    bus.publish_message(modeled_fact_message("todo-v2", "not selected", 2))
+    bus.publish_message(versioned_fact_message("todo-v2", "not selected", 2))
         .await
         .unwrap();
 
@@ -1934,96 +1947,221 @@ async fn unrecorded_permanent_projector_failure_retains_and_stops_under_drop_pol
     }
 }
 
-/// Input the projector cannot read is a deterministic failure: it is
-/// recorded at its exact position and stops the projector before its
-/// handler runs, without echoing the payload.
+/// An occurrence the closure projector cannot use is a deterministic
+/// failure: it is recorded at its exact position and stops the projector
+/// before its handler runs, without echoing the payload.
 #[tokio::test]
 async fn an_unreadable_input_stops_its_projector_with_a_recorded_failure_before_the_handler() {
-    struct Case {
-        name: &'static str,
-        partition_by_tenant: bool,
-        payload: &'static [u8],
-    }
     let cases = [
-        Case {
-            name: "bytes that are not JSON",
-            partition_by_tenant: false,
-            payload: b"{secret-tenant",
-        },
-        Case {
-            name: "JSON that is not the projector's input type",
-            partition_by_tenant: false,
-            payload: br#"{"id":7,"title":"secret-tenant"}"#,
-        },
-        Case {
-            name: "JSON without its partition key",
-            partition_by_tenant: true,
-            payload: br#"{"id":"todo-1","title":"secret-tenant"}"#,
-        },
+        (
+            "a body that is not the projector's input type",
+            false,
+            occurrence_message(
+                FACT_NAME,
+                1,
+                "todo-1",
+                &serde_json::json!({ "id": 7, "title": "secret-tenant" }),
+            ),
+        ),
+        (
+            "a body without its partition key",
+            true,
+            fact_message("todo-1", "secret-tenant"),
+        ),
     ];
-    for case in cases {
+    for (name, partition_by_tenant, message) in cases {
         let invoked = Arc::new(AtomicUsize::new(0));
-        let handler_invoked = Arc::clone(&invoked);
-        let projector = if case.partition_by_tenant {
+        let projector = if partition_by_tenant {
             primary_projector().partition_by(["tenant"])
         } else {
             primary_projector()
         };
-        let bus = InMemoryBus::new();
-        let service = Service::new()
-            .routes(
-                Routes::new()
-                    .with_read_model_store(InMemoryRepository::new())
-                    .causal_projector::<TodoChanged>(projector)
-                    .model::<PrimaryView>()
-                    .handle(move |_context, _fact| {
-                        let invoked = Arc::clone(&handler_invoked);
-                        async move {
-                            invoked.fetch_add(1, Ordering::SeqCst);
-                            Ok(())
-                        }
-                    }),
-            )
-            .with_bus(bus.clone());
-        bus.publish_message(
-            Message::new(FACT_NAME, MessageKind::Event, case.payload.to_vec())
-                .with_id("unreadable-1")
-                .with_metadata(crate::trace_context::CAUSATION_ID, "command-unreadable"),
-        )
-        .await
-        .unwrap();
-
-        let stopped = service
-            .run(RunOptions::until_idle())
+        let stopped = run_closure_projector(projector, message, &invoked)
             .await
-            .expect_err(case.name);
-        assert!(
-            stopped.is_permanent() && stopped.should_retain_and_stop(),
-            "{}",
-            case.name
-        );
-        assert!(
-            matches!(
-                stopped
-                    .source()
-                    .and_then(|source| source.downcast_ref::<HandlerError>()),
-                Some(HandlerError::ProjectionTerminalRecorded { projection, .. })
-                    if projection == "task15_a_primary"
-            ),
-            "{}: {stopped}",
-            case.name
-        );
-        let _ = repair_handle(&stopped);
-        assert!(
-            !stopped.to_string().contains("secret-tenant"),
-            "{}",
-            case.name
-        );
-        assert_eq!(invoked.load(Ordering::SeqCst), 0, "{}", case.name);
+            .expect_err(name);
+        assert_recorded_without_payload(name, &stopped);
+        assert_eq!(invoked.load(Ordering::SeqCst), 0, "{name}");
     }
 }
 
-#[cfg(feature = "graphql")]
+/// A closure projector service over `projector` with one `PrimaryView`
+/// model, run until idle after `message` is published, counting handler
+/// invocations.
+async fn run_closure_projector(
+    projector: SurfaceProjector,
+    message: Message,
+    invoked: &Arc<AtomicUsize>,
+) -> Result<(), crate::bus::TransportError> {
+    let invoked = Arc::clone(invoked);
+    let bus = InMemoryBus::new();
+    bus.publish_message(message).await.unwrap();
+    Service::new()
+        .routes(
+            Routes::new()
+                .with_read_model_store(InMemoryRepository::new())
+                .causal_projector::<TodoChanged>(projector)
+                .model::<PrimaryView>()
+                .handle(move |_context, _fact| {
+                    let invoked = Arc::clone(&invoked);
+                    async move {
+                        invoked.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    }
+                }),
+        )
+        .with_bus(bus)
+        .run(RunOptions::until_idle())
+        .await
+}
+
+/// `stopped` is a recorded, repairable projector failure whose text does not
+/// carry the input's payload (`secret-tenant`).
+fn assert_recorded_without_payload(case: &str, stopped: &crate::bus::TransportError) {
+    assert!(
+        stopped.is_permanent() && stopped.should_retain_and_stop(),
+        "{case}: {stopped}"
+    );
+    assert!(
+        matches!(
+            stopped
+                .source()
+                .and_then(|source| source.downcast_ref::<HandlerError>()),
+            Some(HandlerError::ProjectionTerminalRecorded { .. })
+        ),
+        "{case}: {stopped}"
+    );
+    let _ = repair_handle(stopped);
+    assert!(!stopped.to_string().contains("secret-tenant"), "{case}");
+}
+
+/// `halted` stopped the consumer with nothing recorded: the delivery could
+/// not be identified well enough to record a failure against it.
+fn assert_halted_unrecorded(case: &str, halted: &crate::bus::TransportError) {
+    assert!(halted.should_retain_and_stop(), "{case}: {halted}");
+    let halted = halted
+        .source()
+        .and_then(|source| source.downcast_ref::<HandlerError>());
+    assert!(
+        matches!(
+            halted
+                .and_then(|halted| halted.source())
+                .and_then(|source| source.downcast_ref::<HandlerError>()),
+            Some(HandlerError::UnqualifiedProjectionDelivery(_))
+        ),
+        "{case}: {halted:?}"
+    );
+}
+
+/// Deliveries that carry no canonical occurrence agreeing with their
+/// envelope. Every projector input is one, so each of these is a recorded
+/// ingress failure for a modeled and a closure projector alike.
+fn untrusted_occurrences() -> Vec<(&'static str, Message)> {
+    let renamed = occurrence_message(
+        "task15.other_event",
+        1,
+        "todo-1",
+        &TodoChanged {
+            id: "todo-1".into(),
+            title: "secret-tenant".into(),
+        },
+    );
+    // The occurrence id covers the event name, so this one keeps its own id
+    // and only the transport name differs.
+    let mut wrong_name = renamed;
+    wrong_name.name = FACT_NAME.into();
+    let mut unrelated_payload = fact_message("todo-1", "secret-tenant");
+    unrelated_payload.payload = br#"{"id":"todo-1","title":"secret-tenant"}"#.to_vec();
+    let mut undecodable = fact_message("todo-1", "secret-tenant");
+    undecodable.payload = b"{secret-tenant".to_vec();
+    vec![
+        ("bytes that are not JSON", undecodable),
+        ("JSON that is not a domain occurrence", unrelated_payload),
+        (
+            "an occurrence whose id is not the message id",
+            fact_message("todo-1", "secret-tenant").with_id("another-message"),
+        ),
+        (
+            "an occurrence whose event name is not the message name",
+            wrong_name,
+        ),
+        (
+            "an occurrence whose causation is not the message's",
+            without_causation(fact_message("todo-1", "secret-tenant"))
+                .with_metadata(crate::trace_context::CAUSATION_ID, "command-other"),
+        ),
+    ]
+}
+
+/// Deliveries without the message id or causation id a failure record
+/// needs: every projector halts its consumer instead of acknowledging them.
+fn unidentified_deliveries() -> Vec<(&'static str, Message)> {
+    let message = fact_message("todo-1", "unidentified");
+    let mut without_id = message.clone();
+    without_id.id = None;
+    vec![
+        ("no message ID", without_id),
+        ("no causation ID", without_causation(message)),
+    ]
+}
+
+/// Each untrusted delivery is refused for its own reason, not an earlier one.
+#[test]
+fn an_untrusted_occurrence_is_refused_for_its_own_reason() {
+    let expected = [
+        "domain occurrence could not be decoded",
+        "domain occurrence could not be decoded",
+        "its id is not the message id",
+        "its event name is not the message name",
+        "its causation id is not the message's",
+    ];
+    let cases = untrusted_occurrences();
+    assert_eq!(cases.len(), expected.len());
+    for ((name, message), expected) in cases.into_iter().zip(expected) {
+        let refused = super::input::occurrence_of(
+            &message,
+            message.id().unwrap(),
+            message.causation_id().unwrap(),
+        )
+        .expect_err(name);
+        assert!(
+            matches!(&refused, HandlerError::DecodeFailed(reason) if reason.contains(expected)),
+            "{name}: {refused}"
+        );
+    }
+    let trusted = fact_message("todo-1", "trusted");
+    let occurrence = super::input::occurrence_of(
+        &trusted,
+        trusted.id().unwrap(),
+        trusted.causation_id().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(Some(occurrence.id()), trusted.id());
+}
+
+#[tokio::test]
+async fn a_closure_projector_records_an_event_whose_occurrence_it_cannot_trust() {
+    for (name, message) in untrusted_occurrences() {
+        let invoked = Arc::new(AtomicUsize::new(0));
+        let stopped = run_closure_projector(primary_projector(), message, &invoked)
+            .await
+            .expect_err(name);
+        assert_recorded_without_payload(name, &stopped);
+        assert_eq!(invoked.load(Ordering::SeqCst), 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_closure_projector_halts_on_a_delivery_it_cannot_identify() {
+    for (name, message) in unidentified_deliveries() {
+        let invoked = Arc::new(AtomicUsize::new(0));
+        let halted = run_closure_projector(primary_projector(), message, &invoked)
+            .await
+            .expect_err(name);
+        assert_halted_unrecorded(name, &halted);
+        assert_eq!(invoked.load(Ordering::SeqCst), 0, "{name}");
+    }
+}
+
 fn without_causation(mut message: Message) -> Message {
     message
         .metadata
@@ -2076,7 +2214,7 @@ async fn a_modeled_handler_that_skips_its_projection_stops_and_resumes_after_rep
     let repository = InMemoryRepository::new();
     let bus = InMemoryBus::new();
     let invoked = Arc::new(AtomicUsize::new(0));
-    bus.publish_message(modeled_fact_message(
+    bus.publish_message(versioned_fact_message(
         "todo-skipped",
         "applied after repair",
         1,
@@ -2134,36 +2272,10 @@ async fn a_modeled_handler_that_skips_its_projection_stops_and_resumes_after_rep
     );
 }
 
-/// The modeled projector reads its event from the domain occurrence in the
-/// payload. An occurrence that is not one, or that disagrees with its
-/// transport envelope, is recorded and stops the projector before its
-/// handler runs.
 #[cfg(feature = "graphql")]
 #[tokio::test]
 async fn a_modeled_projector_records_an_event_whose_occurrence_it_cannot_trust() {
-    let not_an_occurrence = Message::new(
-        FACT_NAME,
-        MessageKind::Event,
-        br#"{"id":"todo-1","title":"secret-tenant"}"#.to_vec(),
-    )
-    .with_id("modeled-garbage")
-    .with_metadata(crate::trace_context::CAUSATION_ID, "command-garbage");
-    let cases = [
-        (
-            "a payload that is not a domain occurrence",
-            not_an_occurrence,
-        ),
-        (
-            "an occurrence whose ID differs from the message ID",
-            modeled_fact_message("todo-1", "secret-tenant", 1).with_id("another-message"),
-        ),
-        (
-            "an occurrence whose causation differs from the message's",
-            without_causation(modeled_fact_message("todo-1", "secret-tenant", 1))
-                .with_metadata(crate::trace_context::CAUSATION_ID, "command-other"),
-        ),
-    ];
-    for (name, message) in cases {
+    for (name, message) in untrusted_occurrences() {
         let invoked = Arc::new(AtomicUsize::new(0));
         let bus = InMemoryBus::new();
         bus.publish_message(message).await.unwrap();
@@ -2173,33 +2285,15 @@ async fn a_modeled_projector_records_an_event_whose_occurrence_it_cannot_trust()
             .run(RunOptions::until_idle())
             .await
             .expect_err(name);
-        assert!(
-            matches!(
-                stopped
-                    .source()
-                    .and_then(|source| source.downcast_ref::<HandlerError>()),
-                Some(HandlerError::ProjectionTerminalRecorded { .. })
-            ),
-            "{name}: {stopped}"
-        );
-        let _ = repair_handle(&stopped);
-        assert!(!stopped.to_string().contains("secret-tenant"), "{name}");
+        assert_recorded_without_payload(name, &stopped);
         assert_eq!(invoked.load(Ordering::SeqCst), 0, "{name}");
     }
 }
 
-/// Without a message ID or causation ID a delivery cannot be recorded at
-/// all: the modeled projector halts the runner instead of acknowledging it.
 #[cfg(feature = "graphql")]
 #[tokio::test]
 async fn a_modeled_projector_halts_on_a_delivery_it_cannot_identify() {
-    let message = modeled_fact_message("todo-1", "unidentified", 1);
-    let mut without_id = message.clone();
-    without_id.id = None;
-    for (name, message) in [
-        ("no message ID", without_id),
-        ("no causation ID", without_causation(message)),
-    ] {
+    for (name, message) in unidentified_deliveries() {
         let invoked = Arc::new(AtomicUsize::new(0));
         let bus = InMemoryBus::new();
         bus.publish_message(message).await.unwrap();
@@ -2209,19 +2303,7 @@ async fn a_modeled_projector_halts_on_a_delivery_it_cannot_identify() {
             .run(RunOptions::until_idle())
             .await
             .expect_err(name);
-        assert!(halted.should_retain_and_stop(), "{name}");
-        let halted = halted
-            .source()
-            .and_then(|source| source.downcast_ref::<HandlerError>());
-        assert!(
-            matches!(
-                halted
-                    .and_then(|halted| halted.source())
-                    .and_then(|source| source.downcast_ref::<HandlerError>()),
-                Some(HandlerError::UnqualifiedProjectionDelivery(_))
-            ),
-            "{name}: {halted:?}"
-        );
+        assert_halted_unrecorded(name, &halted);
         assert_eq!(invoked.load(Ordering::SeqCst), 0, "{name}");
     }
 }

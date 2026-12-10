@@ -268,6 +268,11 @@ impl<D: Send + Sync + 'static> Routes<D> {
 
     /// Register one typed, ordered causal projector using the exact
     /// [`SurfaceProjector`] declaration also supplied to the GraphQL engine.
+    ///
+    /// Its inputs are canonical domain event occurrences; the handler receives
+    /// each occurrence's body decoded as `I`. A delivery that is not an
+    /// occurrence agreeing with its transport envelope is a recorded ingress
+    /// failure.
     pub fn causal_projector<I>(
         self,
         projector: SurfaceProjector,

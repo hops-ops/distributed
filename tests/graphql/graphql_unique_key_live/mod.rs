@@ -1,4 +1,5 @@
-use distributed::bus::{Bus, InMemoryBus, Message, MessageKind, RunOptions};
+use distributed::bus::{Bus, InMemoryBus, RunOptions};
+use distributed::domain_event::{DomainEvent, DomainEventOccurrence, ExternalEventSource};
 use distributed::graphql::IdentityConfig;
 use distributed::graphql::{read, GraphqlEngine, ModelPermissions, SurfaceProjector};
 use distributed::microsvc::{CausalProjectorContext, HandlerError, Routes, Service};
@@ -33,7 +34,8 @@ struct ReferenceView {
     target: Option<RevisionView>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, DomainEvent)]
+#[domain_event(name = "revision.published", version = 1)]
 struct RevisionPublished {
     id: String,
     namespace: String,
@@ -74,23 +76,31 @@ async fn publish(repository: &SqliteRepository, bus: &InMemoryBus, revision: &st
                 Ok::<(), HandlerError>(())
             },
         );
-    bus.publish_message(
-        Message::new(
-            "revision.published",
-            MessageKind::Event,
-            serde_json::to_vec(&RevisionPublished {
-                id: format!("opaque-{revision}"),
-                namespace: "team-a".into(),
-                revision: revision.into(),
-                body: format!("Content {revision}"),
-            })
-            .unwrap(),
-        )
-        .with_id(format!("published-{revision}"))
-        .with_metadata(
-            distributed::trace_context::CAUSATION_ID,
+    let occurrence = DomainEventOccurrence::capture_external(
+        ExternalEventSource {
+            producer: "unique-key-live".into(),
+            stream: "revisions".into(),
+            position: 1,
+            key: revision.into(),
+        },
+        std::time::UNIX_EPOCH,
+        [(
+            distributed::trace_context::CAUSATION_ID.to_string(),
             format!("publish-command-{revision}"),
-        ),
+        )]
+        .into(),
+        &RevisionPublished {
+            id: format!("opaque-{revision}"),
+            namespace: "team-a".into(),
+            revision: revision.into(),
+            body: format!("Content {revision}"),
+        },
+    )
+    .unwrap();
+    bus.publish_message(
+        distributed::outbox::OutboxMessage::from_domain_event_occurrence(&occurrence)
+            .unwrap()
+            .into(),
     )
     .await
     .unwrap();

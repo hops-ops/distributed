@@ -524,7 +524,7 @@ pub struct ProjectionFailure {
 pub(crate) struct StoppedProjectionFailure {
     pub(crate) failure_id: String,
     /// The framework's closed code for the stage that failed
-    /// (`handler_error`, `json_decode`, ...). Never the error text, which
+    /// (`handler_error`, `typed_decode`, ...). Never the error text, which
     /// can carry payload or tenant data.
     pub(crate) failure_code: String,
 }

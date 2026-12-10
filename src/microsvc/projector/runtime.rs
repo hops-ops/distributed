@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::bus::{Message, MessageKind, OrderedDelivery};
+use crate::bus::{Message, OrderedDelivery};
 use crate::projection_protocol::{
     CompiledProjectionTopology, ProjectionGeneration, ProjectionInputCursor,
     ProjectionInputDisposition, ProjectionModelOwnership, ProjectionProtocolError,
@@ -16,10 +16,10 @@ use super::super::HandlerError;
 use super::context::{unavailable_workspace, CausalProjectorContext};
 use super::errors::{
     canonical_message_fingerprint, handle_projector_error, preflight_runtime_state,
-    projection_error_is_retryable, record_ingress_failure, record_terminal_protocol_failure,
-    terminal_recorded,
+    projection_error_is_retryable, record_terminal_protocol_failure, terminal_recorded,
 };
 use super::handle::ProjectionRepairHandle;
+use super::input::ProjectorInput;
 use super::registration::ProjectorHandlerFn;
 #[cfg(feature = "graphql")]
 use super::registration::{ModeledProjection, ModeledProjectorHandlerFn};
@@ -182,87 +182,28 @@ where
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
-            let ordered = ordered.ok_or_else(|| {
-                HandlerError::UnqualifiedProjectionDelivery(format!(
-                    "modeled causal projector `{}` requires adapter-authenticated ordered delivery",
-                    self.compiled.topology().name()
-                ))
-            })?;
-            if message.kind != MessageKind::Event {
-                return Err(HandlerError::UnqualifiedProjectionDelivery(
-                    "modeled causal projector routes accept only event deliveries".into(),
-                ));
-            }
-            let message_id = message.id().ok_or_else(|| {
-                HandlerError::UnqualifiedProjectionDelivery(
-                    "modeled causal projector delivery is missing a stable message ID".into(),
-                )
-            })?;
-            let causation_id = message.causation_id().ok_or_else(|| {
-                HandlerError::UnqualifiedProjectionDelivery(
-                    "modeled causal projector delivery is missing a causation ID".into(),
-                )
-            })?;
             let store = dependencies.__causal_projection_store();
-            let occurrence = match crate::domain_event::DomainEventOccurrence::from_canonical_bytes(
-                &message.payload,
-            ) {
-                Ok(occurrence)
-                    if occurrence.id() == message_id
-                        && occurrence.descriptor().name == message.name
-                        && occurrence.causation_id() == Some(causation_id) =>
-                {
-                    occurrence
-                }
-                Ok(_) => {
-                    return record_ingress_failure(
-                        store,
-                        &self.compiled,
-                        message,
-                        ordered,
-                        message_id,
-                        causation_id,
-                        HandlerError::DecodeFailed(
-                            "domain occurrence differs from its transport envelope".into(),
-                        ),
-                        final_attempt,
-                    )
-                    .await
-                }
-                // The same bytes never decode: a deterministic failure,
-                // recorded like any other undecodable input rather than
-                // retried.
-                Err(error) => {
-                    return record_ingress_failure(
-                        store,
-                        &self.compiled,
-                        message,
-                        ordered,
-                        message_id,
-                        causation_id,
-                        HandlerError::DecodeFailed(format!(
-                            "domain occurrence could not be decoded: {error}"
-                        )),
-                        final_attempt,
-                    )
-                    .await
-                }
-            };
-            let lowered = if self.executor.matches(&occurrence) {
-                match self.executor.plan(&occurrence) {
+            let input =
+                ProjectorInput::admit(store, &self.compiled, message, ordered, final_attempt)
+                    .await?;
+            let (ordered, message_id, causation_id, occurrence) = (
+                input.ordered,
+                input.message_id,
+                input.causation_id,
+                &input.occurrence,
+            );
+            let lowered = if self.executor.matches(occurrence) {
+                match self.executor.plan(occurrence) {
                     Ok(lowered) => Some(lowered),
                     Err(error) => {
-                        return record_ingress_failure(
-                            store,
-                            &self.compiled,
-                            message,
-                            ordered,
-                            message_id,
-                            causation_id,
-                            HandlerError::Other(Box::new(error)),
-                            final_attempt,
-                        )
-                        .await
+                        return Err(input
+                            .refuse(
+                                store,
+                                &self.compiled,
+                                HandlerError::Other(Box::new(error)),
+                                final_attempt,
+                            )
+                            .await)
                     }
                 }
             } else if self.executor.has_unit_partition() {
@@ -361,17 +302,17 @@ where
                 let (projection, applied) =
                     ModeledProjection::new(self.executor.program_id, lowered);
                 if let Err(error) = handle(context, projection).await {
-                    return handle_projector_error(
+                    return Err(handle_projector_error(
                         store,
                         failure_input,
                         "modeled_handler",
                         error,
                         final_attempt,
                     )
-                    .await;
+                    .await);
                 }
                 if !applied.load(std::sync::atomic::Ordering::Acquire) {
-                    return handle_projector_error(
+                    return Err(handle_projector_error(
                         store,
                         failure_input,
                         "modeled_handler",
@@ -381,18 +322,18 @@ where
                         ),
                         final_attempt,
                     )
-                    .await;
+                    .await);
                 }
             } else if let Some(lowered) = lowered {
                 if let Err(error) = context.apply_portable(lowered).await {
-                    return handle_projector_error(
+                    return Err(handle_projector_error(
                         store,
                         failure_input,
                         "modeled_apply",
                         error,
                         final_attempt,
                     )
-                    .await;
+                    .await);
                 }
             }
             let workspace = workspace
@@ -403,14 +344,14 @@ where
             let batch = match workspace.into_batch() {
                 Ok(batch) => batch,
                 Err(error) => {
-                    return record_terminal_protocol_failure(
+                    return Err(record_terminal_protocol_failure(
                         store,
                         failure_input,
                         "modeled_workspace_seal",
                         error,
                         final_attempt,
                     )
-                    .await
+                    .await)
                 }
             };
             match store.commit_projection(batch).await {
@@ -419,16 +360,14 @@ where
                     Err(terminal_recorded(self.compiled.topology(), failure_id))
                 }
                 Err(error) if projection_error_is_retryable(&error) => Err(error.into()),
-                Err(error) => {
-                    record_terminal_protocol_failure(
-                        store,
-                        failure_input,
-                        "modeled_commit_projection",
-                        error,
-                        final_attempt,
-                    )
-                    .await
-                }
+                Err(error) => Err(record_terminal_protocol_failure(
+                    store,
+                    failure_input,
+                    "modeled_commit_projection",
+                    error,
+                    final_attempt,
+                )
+                .await),
             }
         })
     }
@@ -510,66 +449,34 @@ where
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
-            let ordered = ordered.ok_or_else(|| {
-                HandlerError::UnqualifiedProjectionDelivery(format!(
-                    "causal projector `{}` requires adapter-authenticated ordered delivery",
-                    self.compiled.topology().name()
-                ))
-            })?;
-            if message.kind != MessageKind::Event {
-                return Err(HandlerError::UnqualifiedProjectionDelivery(
-                    "causal projector routes accept only event deliveries".into(),
-                ));
-            }
-            let message_id = message.id().ok_or_else(|| {
-                HandlerError::UnqualifiedProjectionDelivery(
-                    "causal projector delivery is missing a stable message ID".into(),
-                )
-            })?;
-            let causation_id = message.causation_id().ok_or_else(|| {
-                HandlerError::UnqualifiedProjectionDelivery(
-                    "causal projector delivery is missing a causation ID".into(),
-                )
-            })?;
-
-            let mut canonical_input = None;
-            let partition_value = if self.compiled.partition().requires_input() {
-                match message.payload_json::<Value>() {
-                    Ok(input) => match self.compiled.partition().resolve(&input) {
-                        Ok(partition) => {
-                            canonical_input = Some(input);
-                            partition
-                        }
-                        Err(error) => {
-                            return record_ingress_failure(
-                                dependencies.__causal_projection_store(),
-                                &self.compiled,
-                                message,
-                                ordered,
-                                message_id,
-                                causation_id,
-                                error.into(),
-                                final_attempt,
-                            )
-                            .await
-                        }
-                    },
-                    Err(error) => {
-                        return record_ingress_failure(
-                            dependencies.__causal_projection_store(),
+            let store = dependencies.__causal_projection_store();
+            let input =
+                ProjectorInput::admit(store, &self.compiled, message, ordered, final_attempt)
+                    .await?;
+            let (ordered, message_id, causation_id) =
+                (input.ordered, input.message_id, input.causation_id);
+            // The handler's input is the occurrence's body; a partition path
+            // reads the body too.
+            let body = match input.occurrence.decode_body::<Value>() {
+                Ok(body) => body,
+                Err(error) => {
+                    return Err(input
+                        .refuse(
+                            store,
                             &self.compiled,
-                            message,
-                            ordered,
-                            message_id,
-                            causation_id,
-                            HandlerError::from(error),
+                            HandlerError::DecodeFailed(error.to_string()),
                             final_attempt,
                         )
-                        .await
-                    }
+                        .await)
                 }
-            } else {
-                self.compiled.partition().resolve(&Value::Null)?
+            };
+            let partition_value = match self.compiled.partition().resolve(&body) {
+                Ok(partition) => partition,
+                Err(error) => {
+                    return Err(input
+                        .refuse(store, &self.compiled, error.into(), final_attempt)
+                        .await)
+                }
             };
             let projection_partition = self
                 .compiled
@@ -595,7 +502,6 @@ where
             // derived projection partition.
             let gap_free =
                 ordered.is_gap_free() && self.compiled.partition().preserves_source_sequence();
-            let store = dependencies.__causal_projection_store();
 
             // Idempotent global ownership bootstrap deliberately precedes every
             // partition read/handler invocation. Adapters make repeated exact
@@ -640,48 +546,32 @@ where
                 }
             }
             let failure_input = trusted.clone();
-            let canonical_input = match canonical_input {
-                Some(input) => input,
-                None => match message.payload_json::<Value>() {
-                    Ok(input) => input,
-                    Err(error) => {
-                        return handle_projector_error(
-                            store,
-                            failure_input,
-                            "json_decode",
-                            HandlerError::from(error),
-                            final_attempt,
-                        )
-                        .await
-                    }
-                },
-            };
-            let input = match serde_json::from_value::<I>(canonical_input) {
-                Ok(input) => input,
+            let typed = match serde_json::from_value::<I>(body) {
+                Ok(typed) => typed,
                 Err(error) => {
-                    return handle_projector_error(
+                    return Err(handle_projector_error(
                         store,
                         failure_input,
                         "typed_decode",
                         HandlerError::from(error),
                         final_attempt,
                     )
-                    .await
+                    .await)
                 }
             };
             let workspace =
                 ProjectionWorkspace::new(self.compiled.codec(), partition_value, trusted)?;
             let (context, workspace) =
                 CausalProjectorContext::new(message, D::Store::clone(store), workspace);
-            if let Err(error) = (self.handle)(context, input).await {
-                return handle_projector_error(
+            if let Err(error) = (self.handle)(context, typed).await {
+                return Err(handle_projector_error(
                     store,
                     failure_input,
                     "handler_error",
                     error,
                     final_attempt,
                 )
-                .await;
+                .await);
             }
             let workspace = workspace
                 .lock()
@@ -691,14 +581,14 @@ where
             let batch = match workspace.into_batch() {
                 Ok(batch) => batch,
                 Err(error) => {
-                    return record_terminal_protocol_failure(
+                    return Err(record_terminal_protocol_failure(
                         store,
                         failure_input,
                         "workspace_seal",
                         error,
                         final_attempt,
                     )
-                    .await
+                    .await)
                 }
             };
             match store.commit_projection(batch).await {
@@ -707,16 +597,14 @@ where
                     Err(terminal_recorded(self.compiled.topology(), failure_id))
                 }
                 Err(error) if projection_error_is_retryable(&error) => Err(error.into()),
-                Err(error) => {
-                    record_terminal_protocol_failure(
-                        store,
-                        failure_input,
-                        "commit_projection",
-                        error,
-                        final_attempt,
-                    )
-                    .await
-                }
+                Err(error) => Err(record_terminal_protocol_failure(
+                    store,
+                    failure_input,
+                    "commit_projection",
+                    error,
+                    final_attempt,
+                )
+                .await),
             }
         })
     }

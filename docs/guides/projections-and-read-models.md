@@ -250,6 +250,17 @@ held input comes back first, after the consumer's ack wait (30 s by
 default). Running several replicas of a service therefore gives a projector
 failover, not parallelism. The SQL log gets the same from its group lease.
 
+Every projector input is a canonical domain event occurrence, as the outbox
+publishes it: an aggregate's event, or an external fact published with
+`publish_external`. Its id is the message id, its event name is the message
+name, and its causation is the message's. A closure projector
+(`Routes::causal_projector::<I>`) receives the occurrence's body decoded as
+`I`, and a partition path reads that body. A delivery that is not such an
+occurrence (any other payload, or one that disagrees with its envelope) is
+recorded as an ingress failure and stops the projector before its handler
+runs. A delivery without a message id or causation id cannot be recorded at
+all; its consumer retains it and stops.
+
 A projector that cannot accept an input records a durable failure for that
 partition and its consumer stops, retaining the failed delivery. The other
 projectors keep consuming, and `run` returns the stopped projector's error
@@ -270,7 +281,7 @@ restart does not repair a stopped projection, so failing liveness would
 crash-loop the pod, and the service still serves commands and its other read
 models, so failing readiness would take working capacity away. Alert on the
 body's `status`, not on the probe. The report gives the failure code (the
-stage that failed, such as `handler_error` or `json_decode`), never the
+stage that failed, such as `handler_error` or `ingress_partition`), never the
 recorded error text, which can carry event payload or tenant data and
 stays in the projection store (`projection_failures.failure_bytes`). Each
 poll costs one indexed query per projector that
