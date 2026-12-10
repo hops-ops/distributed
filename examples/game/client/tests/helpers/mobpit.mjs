@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { BUTTON, CORRECTIONS, isMob, isPlayer, mobFields, PIT_WORLD, playerFields } from '../../src/generated/mobpit/index.ts';
 import { freePort, startCelld } from './celld.mjs';
 import { sleep, startDemo } from './demo-server.mjs';
+import { writeDiag } from './diag.mjs';
 import { startFleet } from './fleet.mjs';
 
 /** The services' admin secret in the tests (live content rollouts). */
@@ -180,28 +181,130 @@ export async function walkThroughDoor(pit, [dx, dy], timeoutMs = 30_000, along =
 		const me = pit.me();
 		return room !== from && client.predictor?.active === true && me?.predicted === true && me.zoneId === room;
 	};
-	for (let after = 0; after < 10; after += settled() ? 1 : 0) {
-		if (Date.now() > deadline) throw new Error(`walk through door ${dx},${dy} timed out`);
-		const me = pit.me();
-		const at = pit.position();
-		if (at !== undefined) trace.push({ t: Date.now(), room: me.zoneId, predicted: me.predicted, dead: playerFields(me).dead, bound: client.predictor?.active === true, ...at });
-		let input = { mx: 0, my: 0, buttons: 0 };
-		if (at !== undefined) {
-			// Beside the pillar on the door's axis, through the gap, and on
-			// into the next room (world coordinates: the rooms are one world).
-			const [rx, ry] = from.split('.').slice(1).map(Number);
-			const size = 2 * 20;
-			const tx = rx * size + (dx !== 0 ? dx * 24 : along);
-			const ty = ry * size + (dy !== 0 ? dy * 24 : along);
-			const ddx = tx - at.x;
-			const ddy = ty - at.y;
-			const len = Math.max(Math.hypot(ddx, ddy), 1e-3);
-			input = { mx: Math.round((ddx / len) * 127), my: Math.round((ddy / len) * 127), buttons: 0 };
+	const seen = handoffEvents(client);
+	try {
+		for (let after = 0; after < 10; after += settled() ? 1 : 0) {
+			if (Date.now() > deadline) throw await doorTimeout(pit, from, [dx, dy], seen.events, trace);
+			seen.sample();
+			const me = pit.me();
+			const at = pit.position();
+			if (at !== undefined) trace.push({ t: Date.now(), room: me.zoneId, predicted: me.predicted, dead: playerFields(me).dead, bound: client.predictor?.active === true, ...at });
+			let input = { mx: 0, my: 0, buttons: 0 };
+			if (at !== undefined) {
+				// Beside the pillar on the door's axis, through the gap, and on
+				// into the next room (world coordinates: the rooms are one world).
+				const [rx, ry] = from.split('.').slice(1).map(Number);
+				const size = 2 * 20;
+				const tx = rx * size + (dx !== 0 ? dx * 24 : along);
+				const ty = ry * size + (dy !== 0 ? dy * 24 : along);
+				const ddx = tx - at.x;
+				const ddy = ty - at.y;
+				const len = Math.max(Math.hypot(ddx, ddy), 1e-3);
+				input = { mx: Math.round((ddx / len) * 127), my: Math.round((ddy / len) * 127), buttons: 0 };
+			}
+			client.sendInput(input);
+			await sleep(1000 / 30);
 		}
-		client.sendInput(input);
-		await sleep(1000 / 30);
+		return { room: pit.room(), trace };
+	} finally {
+		seen.stop();
 	}
-	return { room: pit.room(), trace };
+}
+
+/**
+ * What the client saw of its handoffs while `stop()` is not called: the
+ * SDK's handoff, membership and content events, and each change of the
+ * authority or its connection state (`sample()`, once per frame).
+ */
+function handoffEvents(client) {
+	const events = [];
+	const log = (type, value) => {
+		events.push({ t: Date.now(), type, ...value });
+		if (events.length > 200) events.shift();
+	};
+	const welcome = (zone, w) => ({ zone, sessionId: w.sessionId, contentVersion: w.contentVersion, role: w.role });
+	const offs = [
+		client.on('handoff', ({ from, to, message }) => log('handoff', { from, to, ackSeq: message.ackSeq })),
+		client.on('handoffComplete', (e) => log('handoffComplete', e)),
+		client.on('handoffFailed', (e) => log('handoffFailed', e)),
+		client.on('authority', (zone, w) => log('authority', welcome(zone, w))),
+		client.on('welcome', (zone, w) => log('welcome', welcome(zone, w))),
+		client.on('kick', (zone, m) => log('kick', { zone, code: m.code, message: m.message })),
+		client.on('error', (zone, m) => log('error', { zone, code: m.code, message: m.message })),
+		client.on('reloadRequired', (zone, r) => log('reloadRequired', { zone, ...r })),
+		client.on('freeze', (zone) => log('freeze', { zone })),
+		client.on('resume', (zone, m) => log('resume', { zone, version: m.version })),
+		client.on('zoneClosed', (zone, info) => log('zoneClosed', { zone, ...info }))
+	];
+	let last = '';
+	return {
+		events,
+		sample() {
+			const a = client.authority;
+			const now = `${a?.zoneId} ${a?.connection.state}`;
+			if (now !== last) log('state', { authority: a?.zoneId, connection: a?.connection.state });
+			last = now;
+		},
+		stop: () => offs.forEach((off) => off())
+	};
+}
+
+/**
+ * The error for a door walk that timed out, with the client's view of the
+ * handoff and both rooms' `/info` (the cell side: awake, ticking, players,
+ * content); also written to GAME_DIAG_DIR when set (diag.mjs).
+ */
+async function doorTimeout(pit, from, [dx, dy], events, trace) {
+	const { client } = pit;
+	const [rx, ry] = from.split('.').slice(1).map(Number);
+	const to = `pit.${rx + dx}.${ry + dy}`;
+	const conn = (c) => ({
+		url: c.url,
+		state: c.state,
+		contentVersion: c.contentVersion,
+		sessionId: c.sessionId,
+		welcomed: c.welcome !== undefined,
+		lastSeq: c.lastSeq,
+		frozen: c.frozen
+	});
+	const base = client.authority?.connection.url ?? client.zones()[0]?.connection.url;
+	const info = async (zone) => {
+		if (base === undefined) return { error: 'no connection url' };
+		const url = `${base.replace(/^ws/, 'http').replace(/\/zones\/[^/]*$/, '')}/zones/${encodeURIComponent(zone)}/info`;
+		try {
+			const response = await fetch(url, { signal: AbortSignal.timeout(3_000) });
+			return response.ok ? await response.json() : { error: `HTTP ${response.status}` };
+		} catch (error) {
+			return { error: String(error) };
+		}
+	};
+	const predictor = client.predictor;
+	const pending = predictor?.pending ?? [];
+	const dump = {
+		door: [dx, dy],
+		from,
+		to,
+		at: new Date().toISOString(),
+		room: pit.room(),
+		contentVersion: client.contentVersion,
+		authority: client.authority && { zone: client.authority.zoneId, ...conn(client.authority.connection) },
+		zones: client.zones().map((z) => ({ zone: z.zoneId, role: z.role, ...conn(z.connection) })),
+		predictor: predictor && {
+			active: predictor.active,
+			entityId: predictor.entityId,
+			lastAck: predictor.lastAck,
+			pending: pending.length,
+			pendingSeqs: pending.length === 0 ? [] : [pending[0].seq, pending[pending.length - 1].seq]
+		},
+		events,
+		trace: trace.slice(-40),
+		rooms: { [from]: await info(from), [to]: await info(to) }
+	};
+	const path = writeDiag(`door-${from}-${dx},${dy}`, dump);
+	const text = JSON.stringify(dump);
+	return new Error(
+		`walk through door ${dx},${dy} timed out${path ? ` (dump: ${path})` : ''}\n${text.length > 16_000 ? `${text.slice(0, 16_000)}…` : text}`
+	);
 }
 
 /** How long the SDK eases a position correction (the player's `x`/`y` policy). */

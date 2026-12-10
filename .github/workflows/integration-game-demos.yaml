@@ -75,15 +75,33 @@ jobs:
           # The SvelteKit leaderboard is the Redis board (GraphQL board roots).
           REDIS_URL: redis://127.0.0.1:6379
           MOBPIT_FLEET_REQUIRED: "1"
+          # Every process the tests start (each celld node, `celld dev`, the
+          # game and services servers, the SvelteKit app) streams its output
+          # here, one time-stamped file each; so do both test runs, and a door
+          # walk that times out writes its handoff dump here
+          # (examples/game/client/tests/helpers/diag.mjs). Uploaded only on
+          # failure, so a green run costs a few local writes.
+          GAME_DIAG_DIR: ${{ runner.temp }}/game-diag
         run: examples/game/run.sh smoke
-      # The smoke keeps each celld's state and logs under /tmp; upload them
-      # so a failed run can be diagnosed instead of re-run.
-      - name: Upload celld artifacts on failure
+      # Keep each file's end (where a run stalled), at most 2 MiB of it.
+      - name: Cap failure diagnostics
+        if: failure()
+        run: |
+          find "$RUNNER_TEMP/game-diag" -type f -size +2M -print0 2>/dev/null |
+            while IFS= read -r -d '' f; do tail -c 2M "$f" > "$f.tail" && mv "$f.tail" "$f"; done
+          du -sh "$RUNNER_TEMP/game-diag" 2>/dev/null || true
+      # Those logs, and each `celld dev`'s project (its state and config,
+      # without the copy of the worker build) from /tmp, so a failed run can
+      # be diagnosed instead of re-run.
+      - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: game-demo-celld
-          path: /tmp/game-demo-celld-*
+          name: game-demos-diagnostics
+          path: |
+            ${{ runner.temp }}/game-diag
+            /tmp/game-demo-celld-*
+            !/tmp/game-demo-celld-*/build
           if-no-files-found: ignore
           retention-days: 7
       - name: Leaderboard conformance and GraphQL boards against real Redis

@@ -511,6 +511,21 @@ run_sveltekit() {
 		"$CLI" dev "$SERVER"
 }
 
+# Run "$@" (a test step). With GAME_DIAG_DIR set (CI), its output is also
+# appended to $GAME_DIAG_DIR/<name>.log, which the workflow uploads only
+# when the job fails; unset, the output is left alone (a TTY keeps its
+# reporter).
+keep_output() {
+	local name="$1"
+	shift
+	if [[ -z "${GAME_DIAG_DIR:-}" ]]; then
+		"$@"
+		return
+	fi
+	mkdir -p "$GAME_DIAG_DIR"
+	"$@" 2>&1 | tee -a "$GAME_DIAG_DIR/$name.log"
+}
+
 smoke() {
 	ensure_sdk
 	ensure_client
@@ -533,7 +548,9 @@ smoke() {
 	cargo test --quiet --manifest-path "$SERVER/Cargo.toml" --workspace
 	cargo build --quiet --manifest-path "$SERVER/Cargo.toml" --workspace --bins
 	log "client: type-check, build, tests (WASM steps + pure functions exact match, headless SDK)"
-	(cd "$CLIENT" && npm run --silent check && npx vite build --logLevel warn && GAME_DEMOS_BIN="$BIN" npm test --silent)
+	(cd "$CLIENT" && npm run --silent check && npx vite build --logLevel warn)
+	client_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm test --silent)
+	keep_output client-tests client_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
 	ensure_sveltekit
 	ensure_cli
@@ -542,8 +559,9 @@ smoke() {
 	build_log="$(mktemp -t game-demos-build.XXXXXX)"
 	"$CLI" build "$SERVER" >"$build_log" 2>&1 || { cat "$build_log"; rm -f "$build_log"; exit 1; }
 	rm -f "$build_log"
-	(cd "$SVELTEKIT" && npx playwright install chromium >/dev/null &&
-		REDIS_URL="$sveltekit_redis" GAME_DEMOS_BIN="$BIN" MOBPIT_SERVICE_BIN="$SERVICE_BIN" npm test --silent)
+	(cd "$SVELTEKIT" && npx playwright install chromium >/dev/null)
+	sveltekit_tests() (cd "$SVELTEKIT" && REDIS_URL="$sveltekit_redis" GAME_DEMOS_BIN="$BIN" MOBPIT_SERVICE_BIN="$SERVICE_BIN" npm test --silent)
+	keep_output sveltekit-tests sveltekit_tests
 	log "smoke OK"
 }
 

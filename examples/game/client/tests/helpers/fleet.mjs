@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { freePort } from './celld.mjs';
+import { DIAG, teeChild } from './diag.mjs';
 
 const CELLS = fileURLToPath(new URL('../../../cells/', import.meta.url));
 const RELAY_PATH = '/internal/celld-queue/relay';
@@ -115,9 +116,11 @@ export async function startFleet({ relayPort, nodes = 3, vars = {} } = {}) {
 				['--bucket', 's3://mobpit-fleet/fleet', '--listen', `127.0.0.1:${p.pub}`, '--internal-listen', `127.0.0.1:${p.op}`, '--advertise', `127.0.0.1:${p.op}`],
 				{
 					env: { ...aws, CELLD_NODE: p.name, CELLD_WATCH: join(ndir, 'watch'), CELLD_READY_FLEET_GATE_MS: '0', RUST_LOG: 'warn' },
-					stdio: 'ignore'
+					// Kept only for a failed CI run (diag.mjs).
+					stdio: DIAG ? ['ignore', 'pipe', 'pipe'] : 'ignore'
 				}
 			);
+			teeChild(child, `${project}-${p.name}`);
 			children.push(child);
 		}
 		await Promise.all(ports.map((p) => waitFor(`http://127.0.0.1:${p.pub}/health`, 90_000)));

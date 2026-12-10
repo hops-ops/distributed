@@ -16,6 +16,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { teeChild } from './diag.mjs';
+
 const CELLS = fileURLToPath(new URL('../../../cells/', import.meta.url));
 const RELAY_PATH = '/internal/celld-queue/relay';
 
@@ -78,6 +80,7 @@ export async function startCelld({ relayPort, vars: extra = {} } = {}) {
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
 		const started = child;
+		teeChild(started, `celld-dev-${port}`);
 		started.stdout.on('data', (chunk) => (output += chunk));
 		started.stderr.on('data', (chunk) => (output += chunk));
 		const deadline = Date.now() + 90_000;

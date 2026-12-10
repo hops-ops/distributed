@@ -7,18 +7,20 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { DIAG, teeChild } from './diag.mjs';
+
 const SERVER_DIR = fileURLToPath(new URL('../../../server/', import.meta.url));
 
 export async function startDemo(demo, { env = {}, port = 0 } = {}) {
 	const bin = process.env.GAME_DEMOS_BIN;
 	const args = [demo, '--port', String(port), '--dev'];
+	// stderr goes to the test's own; also to a file when diagnostics are kept.
+	const stdio = ['ignore', 'pipe', DIAG ? 'pipe' : 'inherit'];
 	const child = bin
-		? spawn(bin, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
-		: spawn('cargo', ['run', '-q', '--', ...args], {
-				cwd: SERVER_DIR,
-				env: { ...process.env, ...env },
-				stdio: ['ignore', 'pipe', 'inherit']
-			});
+		? spawn(bin, args, { env: { ...process.env, ...env }, stdio })
+		: spawn('cargo', ['run', '-q', '--', ...args], { cwd: SERVER_DIR, env: { ...process.env, ...env }, stdio });
+	child.stderr?.pipe(process.stderr, { end: false });
+	teeChild(child, `game-demos-${demo}`);
 	const httpUrl = await new Promise((resolve, reject) => {
 		let buffered = '';
 		child.stdout.on('data', (chunk) => {
