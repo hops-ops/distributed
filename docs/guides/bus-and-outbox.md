@@ -251,10 +251,34 @@ part of `cloud_events_router`, records the event in the service's
 `dead_letters` table like `Service::run` does for a bus: consumer = the
 service, reason = the last attempt's status, destination and response body,
 `error_kind` permanent for a 4xx other than 408/429, `attempts` = the
-Trigger's 6. The row is keyed `dead-letter:{service}:{event id}:knative`,
-so Knative redelivering to the sink is one row (and an event id dies once
-per service). It answers `501` for a service whose routes carry no
+Trigger's 6. It answers `501` for a service whose routes carry no
 dead-letter store.
+
+Each POST to the sink is a new row, keyed
+`dead-letter:{service}:knative:{source}:{event id}:{fresh id}`. Knative
+gives a dead-lettered event no attempt identity, so an event republished
+with the same id that dies again cannot be told from Knative retrying the
+sink after a lost answer. The sink records both: a real second death is
+never dropped, at the cost of a possible duplicate row (same `source` and
+id, recorded moments apart), which an operator discards. Events from two
+sources with one id are two rows.
+
+**Expose these routes only inside the cluster.** `cloud_events_router`
+(`POST /`, `/cloudevent/{type}` and `/dead-letter`) authenticates nothing:
+a command it receives runs as the transport identity, and every POST to
+`/dead-letter` writes a row, an `error` log line and a
+`distributed_dead_letters_recorded_total` increment, so a caller outside
+the cluster could fill the table and fire the dead-letter alert. Make the
+Knative Service cluster-local (label
+`networking.knative.dev/visibility: cluster-local`) or restrict ingress to
+the broker with a NetworkPolicy. `KnativeBus::manifests` renders the Broker
+and Triggers only, not the Service, so this is the deployment's job.
+
+**Not yet run on a cluster.** The Trigger `delivery` block and the handling
+of the `knativeerrorcode`, `knativeerrordest` and `knativeerrordata`
+attributes follow the Knative Eventing documentation; the tests exercise
+them against a local HTTP server, not a Knative installation. Verify them
+on your Knative version before relying on the dead-letter alert.
 
 - **One Trigger per message name, so a service's handlers of that name share
   a delivery.** If two handlers (or two lanes) of one service consume

@@ -294,14 +294,14 @@ fn knative_bus_manifests_pure_consumer_local_variant() {
 /// Knative sends an event it gave up on to the Trigger's dead-letter sink,
 /// the service's `/dead-letter` route, with the last attempt's status,
 /// destination and response body. The service records it as its own dead
-/// letter: the message as it was (without those attributes), once however
-/// often Knative delivers it to the sink. A requested redrive stays requested:
-/// nothing runs `Service::run` on Knative.
+/// letter: the message as it was (without those attributes). Each delivery
+/// to the sink is a row: an event republished with its id that dies again is
+/// recorded again (Knative retrying the sink is indistinguishable, so it may
+/// be a duplicate), and the same id from another source is another event. A
+/// requested redrive stays requested: nothing runs `Service::run` on Knative.
 #[tokio::test]
 async fn the_dead_letter_sink_records_the_service_s_own_dead_letter() {
-    use distributed::dead_letters::{
-        DeadLetterStatus, DeadLetterStore, HasDeadLetterStore, RedriveRequest,
-    };
+    use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore, RedriveRequest};
     use distributed::InMemoryRepository;
 
     let repo = InMemoryRepository::new();
@@ -318,13 +318,13 @@ async fn the_dead_letter_sink_records_the_service_s_own_dead_letter() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let client = reqwest::Client::new();
-    let sink = || {
+    let sink = |source: &'static str| {
         client
             .post(&url)
             .header("ce-specversion", "1.0")
             .header("ce-id", "evt-7")
             .header("ce-type", "order.placed")
-            .header("ce-source", "/orders")
+            .header("ce-source", source)
             .header("ce-x-tenant", "t-9")
             .header("ce-knativeerrorcode", "422")
             .header(
@@ -339,15 +339,28 @@ async fn the_dead_letter_sink_records_the_service_s_own_dead_letter() {
             .body(r#"{"order":"o-1"}"#)
             .send()
     };
-    for _ in 0..2 {
-        assert_eq!(sink().await.unwrap().status(), 200);
+    for source in ["/orders", "/orders", "/billing"] {
+        assert_eq!(sink(source).await.unwrap().status(), 200);
     }
 
-    let store = repo.dead_letter_store();
+    let store = repo.outbox_store();
     let rows = store.dead_letters(None, 10).await.unwrap();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let record = &rows[0];
-    assert_eq!(record.id, "dead-letter:orders:evt-7:knative");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let keyed = |prefix: &str| {
+        rows.iter()
+            .filter(|row| row.id.starts_with(prefix))
+            .collect::<Vec<_>>()
+    };
+    let orders = keyed("dead-letter:orders:knative:/orders:evt-7:");
+    assert_eq!(orders.len(), 2, "both deaths of the event: {rows:?}");
+    assert_ne!(orders[0].id, orders[1].id);
+    let billing = keyed("dead-letter:orders:knative:/billing:evt-7:");
+    assert_eq!(billing.len(), 1, "another source's evt-7: {rows:?}");
+    assert_eq!(
+        billing[0].dead_letter.message.metadata("source"),
+        Some("/billing")
+    );
+    let record = orders[0];
     let dead = &record.dead_letter;
     assert_eq!(dead.consumer, "orders");
     assert_eq!(dead.subscriber, None);

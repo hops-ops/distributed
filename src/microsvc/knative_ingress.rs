@@ -31,6 +31,9 @@
 //! [`KNATIVE_DEAD_LETTER_PATH`], where the service records it in its
 //! `dead_letters` table as `Service::run` does for a bus.
 //!
+//! The router authenticates nothing: expose it only inside the cluster (a
+//! cluster-local Knative Service, or a NetworkPolicy admitting the broker).
+//!
 //! A redrive is not available here: `Service::run` never runs, so nothing
 //! claims a requested redrive, and the row stays `redrive_requested`
 //! (`distributed dead-letters list` shows how long it has waited). Requires
@@ -127,9 +130,16 @@ const KNATIVE_ERROR_DEST: &str = "knativeerrordest";
 const KNATIVE_ERROR_DATA: &str = "knativeerrordata";
 
 /// The dead-letter sink: Knative gave up on delivering this event to the
-/// service. Record it as the service's own dead letter, keyed by the
-/// consumer and the event id, so Knative redelivering it to the sink is one
-/// row. `200` once recorded (or already recorded).
+/// service. Record it as the service's own dead letter; `200` once recorded.
+///
+/// Every POST is a new row, keyed by the consumer, the event's `source` and
+/// `id`, and a fresh id for this delivery to the sink. Knative gives a
+/// dead-lettered event no attempt identity: an event republished with its
+/// id that dies again looks the same as Knative retrying the sink after a
+/// lost answer. Keying on the event alone would drop the first case, a real
+/// death; a fresh id per POST records it, and in the second case records a
+/// possible duplicate (same `source` and id, minutes apart at most), which an
+/// operator discards.
 async fn dead_letter_handler(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
@@ -177,8 +187,10 @@ async fn dead_letter_handler(
         data.map(|data| format!(": {data}")).unwrap_or_default(),
     );
     let id = format!(
-        "dead-letter:{consumer}:{}:knative",
-        message.id().unwrap_or_default()
+        "dead-letter:{consumer}:knative:{}:{}:{}",
+        message.metadata("source").unwrap_or_default(),
+        message.id().unwrap_or_default(),
+        uuid::Uuid::now_v7().simple(),
     );
     let dead = DeadLetter {
         message,
