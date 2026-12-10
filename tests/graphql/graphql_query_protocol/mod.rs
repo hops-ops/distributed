@@ -6,7 +6,8 @@ use async_graphql::Request;
 use base64::Engine as _;
 use common::graphql::Db;
 use common::{on_each_dialect, with_repository};
-use distributed::bus::{Bus, InMemoryBus, Message, MessageKind, RunOptions};
+use distributed::bus::{Bus, InMemoryBus, Message, RunOptions};
+use distributed::domain_event::{DomainEvent, DomainEventOccurrence, ExternalEventSource};
 use distributed::graphql::{
     col, read, GraphqlEngine, ModelNormalization, ModelPermissions, SurfaceProjector,
 };
@@ -40,7 +41,8 @@ const EMBEDDED_SERVICE_ID: &str = "embedded-query-protocol-fixture";
 const EMBEDDED_FACT_NAME: &str = "query_protocol.embedded_item_changed";
 const EMBEDDED_PROJECTOR_NAME: &str = "project_embedded_query_protocol_items";
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, DomainEvent)]
+#[domain_event(name = "query_protocol.item_changed", version = 1)]
 struct ItemChanged {
     id: String,
     title: String,
@@ -64,7 +66,8 @@ struct LegacyQueryView {
     title: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, DomainEvent)]
+#[domain_event(name = "query_protocol.embedded_item_changed", version = 1)]
 struct EmbeddedItemChanged {
     key: i64,
     title: String,
@@ -76,6 +79,35 @@ struct EmbeddedQueryView {
     id: String,
     key: i64,
     title: String,
+}
+
+/// The delivery of `body` as the outbox publishes an external fact at
+/// `position` of `stream`, caused by `causation_id`.
+fn fact_message<E: DomainEvent + Serialize>(
+    stream: &str,
+    position: u64,
+    causation_id: String,
+    body: &E,
+) -> Message {
+    let occurrence = DomainEventOccurrence::capture_external(
+        ExternalEventSource {
+            producer: "query-protocol-fixture".into(),
+            stream: stream.into(),
+            position,
+            key: "item".into(),
+        },
+        std::time::UNIX_EPOCH,
+        [(
+            distributed::trace_context::CAUSATION_ID.to_string(),
+            causation_id,
+        )]
+        .into(),
+        body,
+    )
+    .expect("fixture occurrence");
+    distributed::outbox::OutboxMessage::from_domain_event_occurrence(&occurrence)
+        .expect("fixture outbox message")
+        .into()
 }
 
 fn projector() -> SurfaceProjector {
@@ -178,22 +210,16 @@ async fn project_item_with_id(
     id: &str,
     title: &str,
 ) {
-    bus.publish_message(
-        Message::new(
-            FACT_NAME,
-            MessageKind::Event,
-            serde_json::to_vec(&json!({
-                "id": id,
-                "title": title
-            }))
-            .expect("fixture fact"),
-        )
-        .with_id(format!("query-protocol-fact-{sequence}"))
-        .with_metadata(
-            distributed::trace_context::CAUSATION_ID,
-            format!("query-protocol-command-{sequence}"),
-        ),
-    )
+    bus.publish_message(fact_message(
+        "query-protocol",
+        sequence,
+        format!("query-protocol-command-{sequence}"),
+        &ItemChanged {
+            id: id.into(),
+            title: title.into(),
+            ..ItemChanged::default()
+        },
+    ))
     .await
     .expect("publish query protocol fact");
     projection_service(repository, bus)
@@ -207,23 +233,17 @@ async fn delete_item(repository: &Db, bus: &InMemoryBus, sequence: u64) {
 }
 
 async fn delete_item_with_id(repository: &Db, bus: &InMemoryBus, sequence: u64, id: &str) {
-    bus.publish_message(
-        Message::new(
-            FACT_NAME,
-            MessageKind::Event,
-            serde_json::to_vec(&json!({
-                "id": id,
-                "title": "deleted row",
-                "delete": true
-            }))
-            .expect("fixture delete fact"),
-        )
-        .with_id(format!("query-protocol-fact-{sequence}"))
-        .with_metadata(
-            distributed::trace_context::CAUSATION_ID,
-            format!("query-protocol-command-{sequence}"),
-        ),
-    )
+    bus.publish_message(fact_message(
+        "query-protocol",
+        sequence,
+        format!("query-protocol-command-{sequence}"),
+        &ItemChanged {
+            id: id.into(),
+            title: "deleted row".into(),
+            delete: true,
+            ..ItemChanged::default()
+        },
+    ))
     .await
     .expect("publish query protocol delete fact");
     projection_service(repository, bus)
@@ -233,23 +253,17 @@ async fn delete_item_with_id(repository: &Db, bus: &InMemoryBus, sequence: u64, 
 }
 
 async fn recreate_item(repository: &Db, bus: &InMemoryBus, sequence: u64, title: &str) {
-    bus.publish_message(
-        Message::new(
-            FACT_NAME,
-            MessageKind::Event,
-            serde_json::to_vec(&json!({
-                "id": ROW_ID,
-                "title": title,
-                "recreate": true
-            }))
-            .expect("fixture recreate fact"),
-        )
-        .with_id(format!("query-protocol-fact-{sequence}"))
-        .with_metadata(
-            distributed::trace_context::CAUSATION_ID,
-            format!("query-protocol-command-{sequence}"),
-        ),
-    )
+    bus.publish_message(fact_message(
+        "query-protocol",
+        sequence,
+        format!("query-protocol-command-{sequence}"),
+        &ItemChanged {
+            id: ROW_ID.into(),
+            title: title.into(),
+            recreate: true,
+            ..ItemChanged::default()
+        },
+    ))
     .await
     .expect("publish query protocol recreate fact");
     projection_service(repository, bus)
@@ -593,22 +607,15 @@ pub async fn embedded_models_emit_index_evidence_without_record_evidence(db: Db)
     repository.seed::<EmbeddedQueryView>([]).await;
 
     let bus = InMemoryBus::new();
-    bus.publish_message(
-        Message::new(
-            EMBEDDED_FACT_NAME,
-            MessageKind::Event,
-            serde_json::to_vec(&json!({
-                "key": 42,
-                "title": "embedded row"
-            }))
-            .expect("embedded fixture fact"),
-        )
-        .with_id("embedded-query-protocol-fact-1")
-        .with_metadata(
-            distributed::trace_context::CAUSATION_ID,
-            "embedded-query-protocol-command-1",
-        ),
-    )
+    bus.publish_message(fact_message(
+        "embedded-query-protocol",
+        1,
+        "embedded-query-protocol-command-1".into(),
+        &EmbeddedItemChanged {
+            key: 42,
+            title: "embedded row".into(),
+        },
+    ))
     .await
     .expect("publish embedded query protocol fact");
     embedded_projection_service(&repository, &bus)
@@ -670,22 +677,16 @@ pub async fn query_evidence_chunks_129_unique_rows_inside_one_snapshot(db: Db) {
     for sequence in 2_u64..=129 {
         fixture
             .bus
-            .publish_message(
-                Message::new(
-                    FACT_NAME,
-                    MessageKind::Event,
-                    serde_json::to_vec(&json!({
-                        "id": format!("bulk-row-{sequence:03}"),
-                        "title": format!("bulk title {sequence}")
-                    }))
-                    .expect("bulk fixture fact"),
-                )
-                .with_id(format!("query-protocol-bulk-fact-{sequence}"))
-                .with_metadata(
-                    distributed::trace_context::CAUSATION_ID,
-                    format!("query-protocol-bulk-command-{sequence}"),
-                ),
-            )
+            .publish_message(fact_message(
+                "query-protocol-bulk",
+                sequence,
+                format!("query-protocol-bulk-command-{sequence}"),
+                &ItemChanged {
+                    id: format!("bulk-row-{sequence:03}"),
+                    title: format!("bulk title {sequence}"),
+                    ..ItemChanged::default()
+                },
+            ))
             .await
             .expect("publish bulk query protocol fact");
     }

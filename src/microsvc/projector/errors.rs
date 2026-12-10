@@ -10,6 +10,8 @@ use crate::projection_protocol::{
 use super::super::HandlerError;
 use super::handle::ProjectionRepairHandle;
 
+/// Record `error` as the ingress failure of a delivery the projector could
+/// not place in a partition. Always an error: the input was not applied.
 #[expect(
     clippy::too_many_arguments,
     reason = "failure persistence requires the full trusted ingress identity and ordering tuple"
@@ -23,7 +25,28 @@ pub(super) async fn record_ingress_failure<S>(
     causation_id: &str,
     error: HandlerError,
     final_attempt: bool,
-) -> Result<(), HandlerError>
+) -> HandlerError
+where
+    S: ProjectionProtocolStore,
+{
+    match ingress_input(store, compiled, message, ordered, message_id, causation_id).await {
+        Ok(input) => {
+            handle_projector_error(store, input, "ingress_partition", error, final_attempt).await
+        }
+        Err(error) => error,
+    }
+}
+
+/// The trusted input an ingress failure is recorded against, in the
+/// projector's dedicated ingress-failure partition.
+async fn ingress_input<S>(
+    store: &S,
+    compiled: &CompiledProjectionTopology,
+    message: &Message,
+    ordered: &OrderedDelivery,
+    message_id: &str,
+    causation_id: &str,
+) -> Result<TrustedProjectionInput, HandlerError>
 where
     S: ProjectionProtocolStore,
 {
@@ -53,15 +76,14 @@ where
         causation_id,
         false,
     )?;
-    let input = TrustedProjectionInput::mint(
+    Ok(TrustedProjectionInput::mint(
         cursor,
         fingerprint,
         message_id,
         causation_id,
         generation,
         false,
-    )?;
-    handle_projector_error(store, input, "ingress_partition", error, final_attempt).await
+    )?)
 }
 
 pub(super) fn preflight_runtime_state(
@@ -96,7 +118,7 @@ pub(super) fn preflight_runtime_state(
 
 /// Record `error` as the terminal failure of `input`, unless it is retryable
 /// and this is not the delivery's `final_attempt`: then it is returned for
-/// the consumer to redeliver. A retryable failure on the final attempt is
+/// the consumer to redeliver. Always an error: the input was not applied. A retryable failure on the final attempt is
 /// recorded like a permanent one, so the projector stops on its input
 /// instead of the input being given up on and passed.
 pub(super) async fn handle_projector_error<S>(
@@ -105,17 +127,19 @@ pub(super) async fn handle_projector_error<S>(
     code: &'static str,
     error: HandlerError,
     final_attempt: bool,
-) -> Result<(), HandlerError>
+) -> HandlerError
 where
     S: ProjectionProtocolStore,
 {
     if error.is_projection_retryable() && !final_attempt {
-        return Err(error);
+        return error;
     }
     let detail = error.to_string();
     let topology = input.cursor.topology().clone();
-    let failure_id = record_terminal_failure(store, input, code, detail.as_bytes()).await?;
-    Err(terminal_recorded(&topology, failure_id))
+    match record_terminal_failure(store, input, code, detail.as_bytes()).await {
+        Ok(failure_id) => terminal_recorded(&topology, failure_id),
+        Err(error) => error,
+    }
 }
 
 pub(super) async fn record_terminal_protocol_failure<S>(
@@ -124,20 +148,22 @@ pub(super) async fn record_terminal_protocol_failure<S>(
     code: &'static str,
     error: ProjectionProtocolError,
     final_attempt: bool,
-) -> Result<(), HandlerError>
+) -> HandlerError
 where
     S: ProjectionProtocolStore,
 {
     if let ProjectionProtocolError::PartitionStopped { failure_id } = error {
-        return Err(terminal_recorded(input.cursor.topology(), failure_id));
+        return terminal_recorded(input.cursor.topology(), failure_id);
     }
     if projection_error_is_retryable(&error) && !final_attempt {
-        return Err(error.into());
+        return error.into();
     }
     let detail = error.to_string();
     let topology = input.cursor.topology().clone();
-    let failure_id = record_terminal_failure(store, input, code, detail.as_bytes()).await?;
-    Err(terminal_recorded(&topology, failure_id))
+    match record_terminal_failure(store, input, code, detail.as_bytes()).await {
+        Ok(failure_id) => terminal_recorded(&topology, failure_id),
+        Err(error) => error,
+    }
 }
 
 async fn record_terminal_failure<S>(

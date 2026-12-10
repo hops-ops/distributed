@@ -80,13 +80,6 @@ impl ProjectionPartitionSpec {
         matches!(self, Self::Unit | Self::Constant { .. })
     }
 
-    pub(crate) fn requires_input(&self) -> bool {
-        matches!(
-            self,
-            Self::InputPath { .. } | Self::ModeledExpression { .. } | Self::ModeledInactive
-        )
-    }
-
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
         match self {
             Self::InputPath { path } => {
