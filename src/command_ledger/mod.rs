@@ -26,8 +26,9 @@ pub(crate) use error::CommandLedgerError;
     allow(unused_imports)
 )]
 pub(crate) use ids::{
-    deterministic_command_id, AttemptToken, CanonicalInputHash, CausalStorageIdentity, CausationId,
-    CommandContractFingerprint, CommandId, CommandLedgerKey, PrincipalPartitionId, SHA256_BYTES,
+    deterministic_command_id, transport_command_id, AttemptToken, CanonicalInputHash,
+    CausalStorageIdentity, CausationId, CommandContractFingerprint, CommandId, CommandLedgerKey,
+    PrincipalPartitionId, SHA256_BYTES,
 };
 pub(crate) use record::{CommandLedgerRecord, ReservationDecision};
 pub(crate) use reservation::{

@@ -50,7 +50,7 @@ gateway-worker = ["gateway", "dep:worker", "dep:futures-channel"]
 gateway-graphql-native = ["gateway-native", "graphql", "dep:tokio-tungstenite"]
 metrics = []
 http = ["dep:axum", "dep:reqwest", "runtime-tokio"]
-# Knative: `bus::KnativeBus`, `bus::knative_triggers` and the CloudEvents
+# Knative: `bus::KnativeBus` (and its manifests) and the CloudEvents
 # ingress `microsvc::cloud_events_router`.
 knative = ["http"]
 grpc = ["dep:tonic", "dep:tonic-prost", "dep:prost", "runtime-tokio"]

@@ -81,6 +81,12 @@ impl Service {
     /// the run: the other consumers keep going, and the run returns that
     /// projector's error when they have stopped.
     ///
+    /// The service consumes its own dead letters: when a route bundle carries
+    /// a dead-letter store (routes built from service stores do), the run adds
+    /// the framework's [`DEAD_LETTER_EVENT`](crate::bus::DEAD_LETTER_EVENT)
+    /// handler, which records each dead letter of this service's consumers
+    /// in that store ([`crate::dead_letters`]).
+    ///
     /// Producing is handled on the commit path — `repo.outbox(msg).commit(agg)`
     /// publishes immediately once a bus is attached.
     ///
@@ -93,6 +99,7 @@ impl Service {
                 "Service::run requires a bus; call `with_bus` first",
             ));
         };
+        self.handle_dead_letters();
         self.bootstrap_projectors()
             .await
             .map_err(TransportError::from)?;
@@ -137,6 +144,26 @@ async fn run_consumers<'b, B>(
 where
     B: Bus + BusConsumer,
 {
+    // Requested redrives of the handler consumer's dead letters run in the
+    // run, so they stop with it. A drain redrives what is requested first,
+    // so whatever a redriven handler publishes is drained with the rest.
+    #[cfg_attr(not(feature = "runtime-tokio"), allow(unused_mut))]
+    let mut redrive = service.redriver();
+    #[cfg(feature = "runtime-tokio")]
+    let redrive_loop = match (redrive.take(), &options.until) {
+        (Some(redriver), RunUntil::Shutdown(shutdown)) => {
+            Some(redriver.run(Arc::clone(&service), shutdown.clone()))
+        }
+        (other, _) => {
+            redrive = other;
+            None
+        }
+    };
+    // Without a timer a run cannot look again later: it redrives once.
+    if let Some(redriver) = redrive {
+        // A storage failure is logged; the rows stay requested.
+        let _ = redriver.redrive_requested(&service, None).await;
+    }
     // A drain ends when all the consumers are idle together: what one
     // handles may publish to another that already found nothing to do.
     let drain = matches!(options.until, RunUntil::Idle).then(IdleGroup::new);
@@ -150,6 +177,10 @@ where
     let plan = MessageRouter::subscription_plan(service.as_ref());
     // Each consumer, and whether it is a projector's.
     let mut consumers: Vec<(bool, ConsumerFuture<'b>)> = Vec::new();
+    #[cfg(feature = "runtime-tokio")]
+    if let Some(redrive) = redrive_loop {
+        consumers.push((false, Box::pin(redrive)));
+    }
     if !plan.commands.is_empty() {
         consumers.push((false, Box::pin(bus.listen(Arc::clone(&service), options()))));
     }

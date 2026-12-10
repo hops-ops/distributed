@@ -43,6 +43,12 @@ use crate::table::{TableStoreError, TableWritePlan};
 pub struct InMemoryRepository {
     pub(crate) event_store: Arc<RwLock<HashMap<String, Vec<EventRecord>>>>,
     pub(crate) outbox_store: Arc<RwLock<HashMap<String, OutboxMessage>>>,
+    /// Recorded dead letters, by [`DeadLetter::id`](crate::bus::DeadLetter::id).
+    dead_letters: Arc<
+        RwLock<
+            HashMap<String, crate::outbox_worker::store::in_memory::dead_letters::StoredDeadLetter>,
+        >,
+    >,
     pub(super) model_store: InMemoryReadModelStore,
     snapshot_store: InMemorySnapshotStore,
     /// Consumer inbox: the set of recorded `(consumer, message_id)` receipts.
@@ -73,6 +79,14 @@ pub struct InMemoryRepository {
 #[derive(Clone)]
 pub struct InMemoryOutboxStore {
     pub(crate) storage: Arc<RwLock<HashMap<String, OutboxMessage>>>,
+    pub(crate) dead_letters: Arc<
+        RwLock<
+            HashMap<String, crate::outbox_worker::store::in_memory::dead_letters::StoredDeadLetter>,
+        >,
+    >,
+    /// The repository's command ledger: a redrive is refused for a command
+    /// it already answered.
+    pub(crate) command_ledger: Arc<RwLock<HashMap<CommandLedgerKey, CommandLedgerRecord>>>,
 }
 
 impl Default for InMemoryRepository {
@@ -88,6 +102,7 @@ impl InMemoryRepository {
         InMemoryRepository {
             event_store: Arc::new(RwLock::new(HashMap::new())),
             outbox_store: Arc::new(RwLock::new(HashMap::new())),
+            dead_letters: Arc::new(RwLock::new(HashMap::new())),
             model_store: InMemoryReadModelStore::with_causal_table_marker(Arc::clone(
                 &causal_tables,
             )),
@@ -162,6 +177,8 @@ impl InMemoryRepository {
     pub fn outbox_store(&self) -> InMemoryOutboxStore {
         InMemoryOutboxStore {
             storage: Arc::clone(&self.outbox_store),
+            dead_letters: Arc::clone(&self.dead_letters),
+            command_ledger: Arc::clone(&self.command_ledger),
         }
     }
 

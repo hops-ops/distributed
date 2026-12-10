@@ -62,6 +62,12 @@ pub enum DistributedCommands {
     Schema(SchemaArgs),
     /// Extract the embedded Distributed agent skills into a project
     Skills(SkillsArgs),
+    /// Inspect, redrive and discard a service's dead letters
+    DeadLetters(crate::operations::DeadLettersArgs),
+    /// List a service's stopped projections and their repair handles
+    Projections(crate::operations::ProjectionsArgs),
+    /// List and requeue a service's failed outbox rows
+    Outbox(crate::operations::OutboxArgs),
     /// Internal bounded readiness probe used by `dev`.
     #[command(name = "__probe", hide = true)]
     Probe(ProbeArgs),
@@ -426,9 +432,17 @@ pub fn run(args: &DistributedArgs) -> Result<(), Box<dyn Error>> {
             SkillsCommands::Init(init) => run_skills_init(init),
             SkillsCommands::List => run_skills_list(),
         },
+        DistributedCommands::DeadLetters(args) => print(crate::operations::run_dead_letters(args)),
+        DistributedCommands::Projections(args) => print(crate::operations::run_projections(args)),
+        DistributedCommands::Outbox(args) => print(crate::operations::run_outbox(args)),
         DistributedCommands::Probe(probe) => run_probe(probe),
         DistributedCommands::JavascriptWatch(watch) => run_javascript_watch(watch),
     }
+}
+
+fn print(output: Result<String, Box<dyn Error>>) -> Result<(), Box<dyn Error>> {
+    println!("{}", output?);
+    Ok(())
 }
 
 fn run_javascript_watch(args: &JavascriptWatchArgs) -> Result<(), Box<dyn Error>> {

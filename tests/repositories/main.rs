@@ -6,6 +6,7 @@
 #[cfg(feature = "sqlite")]
 mod aggregate_schedules;
 mod coordination_lease;
+mod dead_letter_store;
 #[cfg(feature = "sqlite")]
 mod durable_enqueue_sqlite;
 mod in_memory_repository_conformance;

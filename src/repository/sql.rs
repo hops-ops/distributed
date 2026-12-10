@@ -10,6 +10,8 @@ use std::borrow::Cow;
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) mod dead_letters;
 pub(crate) mod ledger;
 pub(crate) mod outbox;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

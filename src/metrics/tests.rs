@@ -98,6 +98,7 @@ fn snapshot_exposes_bounded_family_shape() {
             metric_names::MICROSVC_DISPATCH_DURATION_SECONDS,
             metric_names::TRANSPORT_MESSAGES_TOTAL,
             metric_names::TRANSPORT_FAILURES_TOTAL,
+            metric_names::DEAD_LETTERS_RECORDED_TOTAL,
             metric_names::OUTBOX_MESSAGES_TOTAL,
             metric_names::OUTBOX_PENDING_MESSAGES,
             metric_names::OUTBOX_OLDEST_PENDING_AGE_SECONDS,

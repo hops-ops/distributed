@@ -26,7 +26,18 @@
 //!
 //! Retry, backoff, and dead-lettering are **platform-managed** by Knative
 //! Eventing here — unlike direct transports, where the bus `FailurePolicy` owns
-//! them. Requires the `http` feature.
+//! them. The Triggers [`KnativeBus::manifests`](crate::bus::KnativeBus::manifests)
+//! renders send an event Knative gave up on to
+//! [`KNATIVE_DEAD_LETTER_PATH`], where the service records it in its
+//! `dead_letters` table as `Service::run` does for a bus.
+//!
+//! The router authenticates nothing: expose it only inside the cluster (a
+//! cluster-local Knative Service, or a NetworkPolicy admitting the broker).
+//!
+//! A redrive is not available here: `Service::run` never runs, so nothing
+//! claims a requested redrive, and the row stays `redrive_requested`
+//! (`distributed dead-letters list` shows how long it has waited). Requires
+//! the `http` feature.
 
 use std::sync::Arc;
 
@@ -38,7 +49,10 @@ use axum::{Json, Router};
 use base64::Engine;
 use serde_json::{json, Value};
 
-use crate::bus::{Message, WireEnvelope, KNATIVE_KIND_ATTRIBUTE};
+use crate::bus::{
+    DeadLetter, Message, TransportErrorKind, WireEnvelope, KNATIVE_DEAD_LETTER_PATH,
+    KNATIVE_DELIVERY_RETRIES, KNATIVE_KIND_ATTRIBUTE,
+};
 use crate::microsvc::{Service, MAX_HTTP_BODY_BYTES};
 use crate::trace_context::{TraceContext, TRACEPARENT, TRACESTATE};
 
@@ -53,7 +67,11 @@ const STRUCTURED_CONTENT_TYPE: &str = "application/cloudevents+json";
 pub fn cloud_events_router(service: Arc<Service>) -> Router {
     let router = Router::new()
         .route("/", axum::routing::post(ingress_handler))
-        .route("/cloudevent/{type}", axum::routing::post(ingress_handler));
+        .route("/cloudevent/{type}", axum::routing::post(ingress_handler))
+        .route(
+            KNATIVE_DEAD_LETTER_PATH,
+            axum::routing::post(dead_letter_handler),
+        );
     #[cfg(feature = "metrics")]
     let router = router.route("/metrics", axum::routing::get(metrics_handler));
 
@@ -98,6 +116,100 @@ async fn ingress_handler(
             (
                 status,
                 Json(json!({ "error": err.client_facing_message() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// The extension attributes Knative adds to an event it sends to a
+/// dead-letter sink: the HTTP status of the last attempt, the destination,
+/// and the response body (base64).
+const KNATIVE_ERROR_CODE: &str = "knativeerrorcode";
+const KNATIVE_ERROR_DEST: &str = "knativeerrordest";
+const KNATIVE_ERROR_DATA: &str = "knativeerrordata";
+
+/// The dead-letter sink: Knative gave up on delivering this event to the
+/// service. Record it as the service's own dead letter; `200` once recorded.
+///
+/// Every POST is a new row, keyed by the consumer, the event's `source` and
+/// `id`, and a fresh id for this delivery to the sink. Knative gives a
+/// dead-lettered event no attempt identity: an event republished with its
+/// id that dies again looks the same as Knative retrying the sink after a
+/// lost answer. Keying on the event alone would drop the first case, a real
+/// death; a fresh id per POST records it, and in the second case records a
+/// possible duplicate (same `source` and id, minutes apart at most), which an
+/// operator discards.
+async fn dead_letter_handler(
+    State(service): State<Arc<Service>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(recorder) = service.dead_letter_recorder() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            "this service keeps no dead letters (its routes carry no dead-letter store)",
+        )
+            .into_response();
+    };
+    let mut message = match decode_cloud_event(&headers, &body) {
+        Ok(message) => message,
+        Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
+    };
+    let mut attribute = |name: &str| {
+        let index = message.metadata.iter().position(|(key, _)| key == name)?;
+        Some(message.metadata.remove(index).1)
+    };
+    let code = attribute(KNATIVE_ERROR_CODE);
+    let destination = attribute(KNATIVE_ERROR_DEST);
+    let data = attribute(KNATIVE_ERROR_DATA).map(|data| {
+        base64::engine::general_purpose::STANDARD
+            .decode(&data)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or(data)
+    });
+    let status = code.as_deref().and_then(|code| code.parse::<u16>().ok());
+    let consumer = recorder.consumer().to_owned();
+    // Our ingress answers 422 for a permanent failure and 503 for a
+    // retryable one; any other client error but a timeout or a throttle
+    // will not change either.
+    let error_kind = match status {
+        Some(status) if (400..500).contains(&status) && status != 408 && status != 429 => {
+            TransportErrorKind::Permanent
+        }
+        _ => TransportErrorKind::Retryable,
+    };
+    let reason = format!(
+        "knative gave up delivering to {}: HTTP {}{}",
+        destination.as_deref().unwrap_or("the service"),
+        code.as_deref().unwrap_or("status unknown"),
+        data.map(|data| format!(": {data}")).unwrap_or_default(),
+    );
+    let id = format!(
+        "dead-letter:{consumer}:knative:{}:{}:{}",
+        message.metadata("source").unwrap_or_default(),
+        message.id().unwrap_or_default(),
+        uuid::Uuid::now_v7().simple(),
+    );
+    let dead = DeadLetter {
+        message,
+        reason,
+        consumer,
+        subscriber: None,
+        error_kind,
+        attempts: KNATIVE_DELIVERY_RETRIES + 1,
+        failed_at_ms: crate::time::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64),
+    };
+    match recorder.record(&id, &dead).await {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(error) => {
+            tracing::error!(dead_letter_id = %id, %error, "a knative dead letter could not be recorded");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the dead letter could not be recorded",
             )
                 .into_response()
         }

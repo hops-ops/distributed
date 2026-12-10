@@ -1,15 +1,13 @@
-//! Knative manifest helpers: render `Trigger` YAML and sanitize Kubernetes names.
+//! Knative manifest helpers: sanitize Kubernetes names for the `Trigger`s
+//! [`KnativeBus::manifests`](super::KnativeBus::manifests) renders.
 //!
 //! The CloudEvents HTTP *ingress* (the consume side) is `Service`-coupled and
 //! lives on the microsvc side (`microsvc::cloud_events_router`); this module keeps
-//! only the produce/manifest helpers, which need just the bus vocabulary
-//! ([`SubscriptionPlan`]). Used by [`KnativeBus`](super::KnativeBus).
+//! only the manifest helpers [`KnativeBus`](super::KnativeBus) uses.
 //!
 //! Requires the `http` feature.
 
 use std::collections::HashSet;
-
-use super::SubscriptionPlan;
 
 /// Sanitize a string into an RFC 1123 DNS label usable as a Kubernetes resource
 /// name: lowercase, ASCII-alphanumeric or `-`, no leading/trailing `-`, ≤63
@@ -62,75 +60,9 @@ pub(super) fn unique_k8s_name(raw: &str, used: &mut HashSet<String>) -> String {
     }
 }
 
-/// Render Knative `Trigger` YAML for each event a service subscribes to, derived
-/// from its [`SubscriptionPlan`]. Each Trigger filters on the CloudEvent `type`
-/// and routes to `subscriber_service` on `broker`.
-pub fn knative_triggers(plan: &SubscriptionPlan, broker: &str, subscriber_service: &str) -> String {
-    let mut out = String::new();
-    let mut used = HashSet::new();
-    for event in &plan.events {
-        let trigger_name = unique_k8s_name(&format!("{subscriber_service}-{event}"), &mut used);
-        out.push_str(&format!(
-            "apiVersion: eventing.knative.dev/v1\n\
-             kind: Trigger\n\
-             metadata:\n\
-             \x20 name: {trigger_name}\n\
-             spec:\n\
-             \x20 broker: {broker}\n\
-             \x20 filter:\n\
-             \x20   attributes:\n\
-             \x20     type: {event}\n\
-             \x20 subscriber:\n\
-             \x20   ref:\n\
-             \x20     apiVersion: serving.knative.dev/v1\n\
-             \x20     kind: Service\n\
-             \x20     name: {subscriber_service}\n\
-             ---\n"
-        ));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// One Trigger per subscribed event on the given broker. The CloudEvent
-    /// type filter keeps the raw type; the resource name is sanitized.
-    #[test]
-    fn a_trigger_keeps_the_raw_event_type_under_a_sanitized_name() {
-        struct Case {
-            name: &'static str,
-            event: &'static str,
-            type_filter: &'static str,
-            trigger_name: &'static str,
-        }
-        const CASES: &[Case] = &[
-            Case {
-                name: "a lowercase dotted type",
-                event: "seat.reserved",
-                type_filter: "type: seat.reserved",
-                trigger_name: "name: checkout-projection-seat-reserved",
-            },
-            Case {
-                name: "a messy type is sanitized in the name only",
-                event: "Order.Created",
-                type_filter: "type: Order.Created",
-                trigger_name: "name: checkout-projection-order-created",
-            },
-        ];
-        for case in CASES {
-            let plan = SubscriptionPlan {
-                commands: vec![],
-                events: vec![case.event.to_string()],
-            };
-            let yaml = knative_triggers(&plan, "default", "checkout-projection");
-            assert!(yaml.contains("kind: Trigger"), "{}: {yaml}", case.name);
-            assert!(yaml.contains(case.type_filter), "{}: {yaml}", case.name);
-            assert!(yaml.contains(case.trigger_name), "{}: {yaml}", case.name);
-            assert!(yaml.contains("broker: default"), "{}: {yaml}", case.name);
-        }
-    }
 
     #[test]
     fn sanitize_k8s_name_enforces_rfc1123() {
@@ -148,22 +80,6 @@ mod tests {
         assert!(!out.starts_with('-') && !out.ends_with('-'));
         // All-invalid degrades to a safe placeholder.
         assert_eq!(sanitize_k8s_name("..."), "x");
-    }
-
-    #[test]
-    fn trigger_names_are_deduped_when_event_types_normalize_alike() {
-        // `order.created` and `order-created` both sanitize to the same label;
-        // the second Trigger must get a distinct name so neither clobbers the
-        // other on apply, while both keep their raw `type:` filters.
-        let plan = SubscriptionPlan {
-            commands: vec![],
-            events: vec!["order.created".to_string(), "order-created".to_string()],
-        };
-        let yaml = knative_triggers(&plan, "default", "svc");
-        assert!(yaml.contains("name: svc-order-created\n"));
-        assert!(yaml.contains("name: svc-order-created-2\n"));
-        assert!(yaml.contains("type: order.created"));
-        assert!(yaml.contains("type: order-created"));
     }
 
     #[test]

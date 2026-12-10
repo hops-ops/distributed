@@ -243,6 +243,54 @@ role-based `Broker` + per-name `Trigger` YAML, and the service mounts
 Trigger delivers runs as the transport identity, so its declaration lists
 `TRANSPORT_ROLE`, and the CloudEvent id is the id its ledger deduplicates on.
 
+Knative owns retries and dead-lettering. Each generated Trigger has a
+`delivery` block: `KNATIVE_DELIVERY_RETRIES` (5) redeliveries, exponential
+from `KNATIVE_DELIVERY_BACKOFF` (`PT0.2S`), then a `deadLetterSink` on the
+same service at `KNATIVE_DEAD_LETTER_PATH` (`/dead-letter`). That route,
+part of `cloud_events_router`, records the event in the service's
+`dead_letters` table like `Service::run` does for a bus: consumer = the
+service, reason = the last attempt's status, destination and response body,
+`error_kind` permanent for a 4xx other than 408/429, `attempts` = the
+Trigger's 6. It answers `501` for a service whose routes carry no
+dead-letter store.
+
+Each POST to the sink is a new row, keyed
+`dead-letter:{service}:knative:{source}:{event id}:{fresh id}`. Knative
+gives a dead-lettered event no attempt identity, so an event republished
+with the same id that dies again cannot be told from Knative retrying the
+sink after a lost answer. The sink records both: a real second death is
+never dropped, at the cost of a possible duplicate row (same `source` and
+id, recorded moments apart), which an operator discards. Events from two
+sources with one id are two rows.
+
+**Expose these routes only inside the cluster.** `cloud_events_router`
+(`POST /`, `/cloudevent/{type}` and `/dead-letter`) authenticates nothing:
+a command it receives runs as the transport identity, and every POST to
+`/dead-letter` writes a row, an `error` log line and a
+`distributed_dead_letters_recorded_total` increment, so a caller outside
+the cluster could fill the table and fire the dead-letter alert. Make the
+Knative Service cluster-local (label
+`networking.knative.dev/visibility: cluster-local`) or restrict ingress to
+the broker with a NetworkPolicy. `KnativeBus::manifests` renders the Broker
+and Triggers only, not the Service, so this is the deployment's job.
+
+**Not yet run on a cluster.** The Trigger `delivery` block and the handling
+of the `knativeerrorcode`, `knativeerrordest` and `knativeerrordata`
+attributes follow the Knative Eventing documentation; the tests exercise
+them against a local HTTP server, not a Knative installation. Verify them
+on your Knative version before relying on the dead-letter alert.
+
+- **One Trigger per message name, so a service's handlers of that name share
+  a delivery.** If two handlers (or two lanes) of one service consume
+  `order.placed` and one fails, Knative redelivers the event to both, and
+  the dead letter names the service, not the handler. Handlers of one
+  message must therefore be idempotent on redelivery (the command ledger and
+  inbox already make the framework's own paths so).
+- **No redrive on Knative.** `Service::run` never runs, so no loop claims a
+  requested redrive; the row stays `redrive_requested`, and
+  `distributed dead-letters list` shows how long it has waited. Republish the
+  event from its producer, or discard the row.
+
 ### Running, retries and dead letters
 
 `RunOptions` decides how a consumer run behaves. The same options mean the
@@ -296,6 +344,89 @@ bus.listen(
   publishing a `distributed.dead_letter` event to itself; `with_dead_letters`
   names another `DeadLetterSink`. If the dead letter cannot be stored the
   delivery is handed back and the run ends with an error.
+- **A service records its own dead letters.** `Service::run` consumes
+  `distributed.dead_letter` with an ordinary event handler and writes each
+  dead letter of its own consumers (its group, or `{group}-{projector}`) to
+  the `dead_letters` table of its event store (migration 19), keyed by the
+  dead-letter event's id, which is `DeadLetter::id` (consumer, message id,
+  failure time) when the message has an id: a dead letter delivered twice is
+  one row, a message that dies twice on the bus is two. A message without an
+  id has no stable identity; its dead letter is keyed by the id the bus gave
+  the event.
+  Routes built with `Routes::for_aggregate` or `Routes::for_stores` carry the
+  store; a hand-wired bundle opts in with
+  `.with_dead_letter_store(repo.outbox_store())`, before or after
+  `with_repo`. A new row logs one
+  `error` line ("a dead letter was recorded") with `dead_letter_id`,
+  `consumer`, `subscriber`, `message_name`, `message_id`, `attempts` and
+  `error_kind`, and counts
+  `distributed_dead_letters_recorded_total{service, message, failure_class}`
+  (`message` is a name the service consumes, else `unknown`). The failure's
+  text is in the row's `reason` and in the runner's log line; it is never a
+  metric label. A service whose bus was configured with a consumer group
+  other than the service's name does not recognise its dead letters.
+- **Redrive is the consumer trying the message again**, not a republish: the
+  bus would drop the repeated id, and every other subscriber would be handed
+  the message again. `DeadLetterStore::request_redrive` only changes the row;
+  the running service that owns the consumer claims it, dispatches the stored
+  message, unchanged and with its original id, to its handler consumer
+  in-process (all of that consumer's handlers for the message, as a
+  redelivery would), and settles it:
+
+  | from | to | by |
+  |---|---|---|
+  | `dead` | `redrive_requested` | an operator (`request_redrive`); again is a no-op |
+  | `redrive_requested` | `redriving` | the consumer's service: one row at a time, a claim for twice `Service::redrive_timeout` |
+  | `redriving` (claim expired) | `redriving` | another replica takes the claim over |
+  | `redriving` | `redriven` | the dispatch returned success (terminal) |
+  | `redriving` | `dead` | it failed again, or ran past the timeout: new `reason`, `error_kind`, failure time, `attempts + 1` |
+  | `dead`, `redrive_requested`, `redriving` (claim expired) | `discarded` | an operator (terminal; the row stays until pruned) |
+  | `redriven`, `discarded` | deleted | an operator (`prune_dead_letters`, `distributed dead-letters prune`) |
+
+  Each transition is one conditional update, so a repeated request or two
+  replicas claiming give one dispatch at a time. A replica claims one row,
+  dispatches it, settles it, then claims the next. The dispatch is cut off
+  at `Service::redrive_timeout` (30 s by default) and the row is `dead`
+  again with "did not finish within ..." as its failure; the claim lasts
+  twice that, so a replica has stopped before another can take its row
+  over. A handler that legitimately runs longer needs a longer timeout.
+  Cutting a dispatch off cancels it at its next await: effects it already
+  committed stay (the ledger and inbox make a later redrive of them a
+  replay), and nothing after the cut runs. A late outcome from a replica
+  whose claim expired is not recorded.
+
+  The redrive runs inside `Service::run`: a drain (`until_idle`) redrives
+  what is requested before it consumes, a long run (`until_shutdown`) looks
+  every second (backing off to 30 s while the store fails), and it stops
+  with the run. Shutdown is checked before every claim; a dispatch in
+  flight finishes or times out, as a consumer finishes the delivery in hand,
+  and the rows not yet claimed stay `redrive_requested` for the next run. A
+  run that ends abruptly (a crash, or another consumer's error ending the
+  run) leaves its row `redriving` until the claim expires; another replica
+  then redrives it, or an operator discards it. A request for a service that
+  is not running, or whose consumer is gone from the build, stays
+  `redrive_requested`; `distributed dead-letters list` shows how long. A
+  projector's dead letter is refused: its consumer is an ordered route,
+  which `Service::repair_projection` restarts.
+
+  A typed command is dead-lettered only for a server error or a refusal
+  before the ledger; the ledger records neither (it records, and replays,
+  answers below 500, which are acknowledged instead), so a redrive runs the
+  command again. If a later delivery of the same message did get an answer
+  recorded, the request is refused: a redrive would replay that answer, not
+  run the command. `redriven` means the consumer accepted the message, as a
+  bus delivery it acknowledges: for a typed command that includes a
+  business rejection the ledger records (a redrive the handler rejects
+  below 500 is `redriven`, and the ledger holds the rejection). Read the
+  command ledger for what the command answered. Knative services have no
+  `Service::run` and no redrive loop (see the Knative section).
+- **What a row keeps, and for how long.** A row holds the message as it was
+  (payload, metadata, id), the consumer, and the last failure's `reason`,
+  which is the failure's own text and can carry payload or tenant data. Rows
+  are never deleted by the framework. Pruning is the operator's job:
+  `distributed dead-letters prune --older-than 30d` deletes the `redriven`
+  and `discarded` rows settled before then, and never a row still to act on
+  (`dead`, `redrive_requested`, `redriving`).
 - **Every failed delivery is logged**, once per attempt, by the runner, so
   the line is the same on every bus. A delivery that will be retried logs at
   `warn` ("a delivery failed; it will be redelivered after the backoff"); one
@@ -321,6 +452,75 @@ A service can place independent route bundles in named delivery lanes
 concurrently with the others, and a delivery is settled only after every lane
 finished it. See [consumer delivery lanes](../consumer-delivery-lanes.md) for
 the contract and when a route may leave the default lane.
+
+### Operating dead letters, stopped projections and the outbox
+
+The `distributed` CLI reads and changes a service's rows in its database
+(`--database-url`, or `DATABASE_URL`; SQLite or Postgres, migrated by the
+service). It never dispatches or publishes: the running service does.
+
+```sh
+distributed dead-letters list [--status redrive_requested] [--limit 100]
+distributed dead-letters show <id>        # reason, message, metadata, payload
+distributed dead-letters redrive <id>     # dead -> redrive_requested
+distributed dead-letters discard <id>     # dead | redrive_requested | expired redriving -> discarded
+distributed dead-letters prune --older-than 30d   # delete redriven and discarded rows settled before then
+distributed projections stopped           # projector, failure code, repair handle
+distributed outbox failed [--limit 100]
+distributed outbox requeue <message-id>   # failed -> pending, attempts reset
+```
+
+Each takes `--json`. `list` ages a redrive that has not finished
+(`REQUESTED`, `redrive_waiting_seconds`): one that keeps growing is a request
+no running service picks up, because its service is down, is a Knative
+service, or no longer has that consumer. `redrive` explains a refusal: a
+projector's dead letter (repair the projection), a discarded or redriven one,
+or a command the ledger already answered. `prune` takes an age in
+`s`, `m`, `h` or `d` and never deletes a row still to act on. `projections stopped` lists every
+stopped partition in the database, whichever service owns it; repairing still
+takes `Service::repair_projection` in that service.
+
+### Alerting
+
+The framework generates no alert rules. These are examples to copy into a
+`PrometheusRule` (or `rules.yml`); each label they use is a bounded set
+(service, message name, failure class, outcome), never an id or error text.
+
+```yaml
+groups:
+  - name: distributed-delivery
+    rules:
+      # A consumer gave up on a message and the service recorded it.
+      - alert: DistributedDeadLetterRecorded
+        expr: increase(distributed_dead_letters_recorded_total[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }} dead-lettered {{ $labels.message }} ({{ $labels.failure_class }})"
+          runbook: "distributed dead-letters list --status dead; show <id>; fix the cause; redrive <id> or discard <id>"
+      # The outbox gave up publishing a row (a permanent publish failure).
+      - alert: DistributedOutboxRowFailed
+        expr: increase(distributed_outbox_messages_total{outcome="failed"}[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }} has failed outbox rows"
+          runbook: "distributed outbox failed; fix the cause; distributed outbox requeue <id>"
+      # Pending outbox rows are not being published (worker down, broker down).
+      - alert: DistributedOutboxBacklogStale
+        expr: distributed_outbox_oldest_pending_age_seconds > 300
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}'s oldest pending outbox row is {{ $value | humanizeDuration }} old"
+```
+
+A stopped projection has no metric: `GET /health` answers `200` with
+`"status": "degraded"` and lists it. Alert on the body, for example with the
+blackbox exporter's `fail_if_body_matches_regexp: ['"status":\s*"degraded"']`
+on an HTTP probe of `/health`, and act with `distributed projections stopped`
+and `Service::repair_projection`.
+
+A redrive request no service picks up does not alert by itself; `distributed
+dead-letters list --status redrive_requested` shows how long each has waited.
 
 ### Transport boundaries (producer vs consumer)
 

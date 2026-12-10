@@ -513,12 +513,15 @@ macro_rules! schedule_conformance_tests {
                 .await;
                 let latency = started.elapsed().saturating_sub(Duration::from_millis(200));
                 eprintln!("schedule latency past due (poll 20 ms): {latency:?}");
+                // Settling (disarming) follows the committed dispatch: wait
+                // for it rather than for a fixed time, which a loaded host
+                // outlasts.
+                until("the fired arm to be disarmed", Duration::from_secs(10), || async {
+                    <$backend>::armed(&repo, &owner("once")).await.is_empty()
+                })
+                .await;
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 assert_eq!(ticks(&repo, "once").await, 1, "an arm fires once");
-                assert!(
-                    <$backend>::armed(&repo, &owner("once")).await.is_empty(),
-                    "a fired arm is disarmed"
-                );
 
                 // Periodic: each tick re-arms the next generation until the limit.
                 start(&service, "periodic", 3, 50, TICK).await;
@@ -526,9 +529,12 @@ macro_rules! schedule_conformance_tests {
                     ticks(&repo, "periodic").await == 3
                 })
                 .await;
+                until("the last arm to be disarmed", Duration::from_secs(10), || async {
+                    <$backend>::armed(&repo, &owner("periodic")).await.is_empty()
+                })
+                .await;
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 assert_eq!(ticks(&repo, "periodic").await, 3);
-                assert!(<$backend>::armed(&repo, &owner("periodic")).await.is_empty());
                 running.stop().await;
             };
             #[tokio::test]
@@ -543,19 +549,19 @@ macro_rules! schedule_conformance_tests {
                 let (other_repo, second) = ScheduleWorker::attach(b.repository().await, fast());
                 let a = first.spawn(service_a);
                 let b = second.spawn(service(other_repo));
-                until("every ticker to tick", Duration::from_secs(20), || async {
+                until("every ticker to tick and be disarmed", Duration::from_secs(20), || async {
                     let mut all = true;
                     for index in 0..12 {
-                        all &= ticks(&repo, &format!("many-{index}")).await == 1;
+                        let id = format!("many-{index}");
+                        all &= ticks(&repo, &id).await == 1
+                            && <$backend>::armed(&repo, &owner(&id)).await.is_empty();
                     }
                     all
                 })
                 .await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 for index in 0..12 {
-                    let id = format!("many-{index}");
-                    assert_eq!(ticks(&repo, &id).await, 1);
-                    assert!(<$backend>::armed(&repo, &owner(&id)).await.is_empty());
+                    assert_eq!(ticks(&repo, &format!("many-{index}")).await, 1);
                 }
                 a.stop().await;
                 b.stop().await;

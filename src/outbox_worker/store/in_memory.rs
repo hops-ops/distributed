@@ -211,3 +211,255 @@ impl OutboxStore for InMemoryOutboxStore {
         }
     }
 }
+
+pub(crate) mod dead_letters {
+    use std::future::Future;
+    use std::sync::RwLockWriteGuard;
+    use std::time::{Duration, SystemTime};
+
+    use crate::dead_letters::{
+        discard_refusal, ledger_command, ledger_refusal, redrive_refusal, DeadLetter,
+        DeadLetterRecord, DeadLetterStatus, DeadLetterStore, RedriveOutcome, RedriveRequest,
+    };
+    use crate::in_memory_repo::InMemoryOutboxStore;
+    use crate::repository::RepositoryError;
+
+    /// A row of the in-memory `dead_letters` table: the record and, while it
+    /// is being redriven, who holds the claim and until when.
+    #[derive(Clone, Debug)]
+    pub(crate) struct StoredDeadLetter {
+        record: DeadLetterRecord,
+        claim: Option<(String, SystemTime)>,
+    }
+
+    type Rows<'a> = RwLockWriteGuard<'a, std::collections::HashMap<String, StoredDeadLetter>>;
+
+    impl InMemoryOutboxStore {
+        fn rows(&self) -> Result<Rows<'_>, RepositoryError> {
+            self.dead_letters
+                .write()
+                .map_err(|_| RepositoryError::LockPoisoned("dead letters"))
+        }
+    }
+
+    fn found<'a>(
+        rows: &'a mut Rows<'_>,
+        id: &str,
+    ) -> Result<&'a mut StoredDeadLetter, RepositoryError> {
+        rows.get_mut(id)
+            .ok_or_else(|| RepositoryError::NotFound { id: id.into() })
+    }
+
+    fn claimable(row: &StoredDeadLetter, consumer: &str, now: SystemTime) -> bool {
+        row.record.dead_letter.consumer == consumer
+            && match row.record.status {
+                DeadLetterStatus::RedriveRequested => true,
+                DeadLetterStatus::Redriving => {
+                    row.claim.as_ref().is_some_and(|(_, until)| *until < now)
+                }
+                _ => false,
+            }
+    }
+
+    impl DeadLetterStore for InMemoryOutboxStore {
+        fn record_dead_letter<'a>(
+            &'a self,
+            id: &'a str,
+            dead: &'a DeadLetter,
+        ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a {
+            async move {
+                let mut rows = self.rows()?;
+                if rows.contains_key(id) {
+                    return Ok(false);
+                }
+                let record = DeadLetterRecord {
+                    id: id.to_owned(),
+                    dead_letter: dead.clone(),
+                    status: DeadLetterStatus::Dead,
+                    recorded_at: crate::time::now(),
+                    redrive_requested_at: None,
+                    redrives: 0,
+                    redriven_at: None,
+                    discarded_at: None,
+                };
+                rows.insert(
+                    id.to_owned(),
+                    StoredDeadLetter {
+                        record,
+                        claim: None,
+                    },
+                );
+                Ok(true)
+            }
+        }
+
+        fn dead_letters(
+            &self,
+            status: Option<DeadLetterStatus>,
+            limit: usize,
+        ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + '_
+        {
+            async move {
+                let mut records = self
+                    .rows()?
+                    .values()
+                    .map(|row| &row.record)
+                    .filter(|record| status.is_none_or(|status| record.status == status))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                records.sort_by(|a, b| {
+                    (a.dead_letter.failed_at_ms, &a.id).cmp(&(b.dead_letter.failed_at_ms, &b.id))
+                });
+                records.truncate(limit);
+                Ok(records)
+            }
+        }
+
+        fn dead_letter<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a
+        {
+            async move { Ok(self.rows()?.get(id).map(|row| row.record.clone())) }
+        }
+
+        fn request_redrive<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> impl Future<Output = Result<RedriveRequest, RepositoryError>> + Send + 'a {
+            async move {
+                let mut rows = self.rows()?;
+                let record = &mut found(&mut rows, id)?.record;
+                if let Some(refusal) = redrive_refusal(record) {
+                    return Err(refusal);
+                }
+                if record.status != DeadLetterStatus::Dead {
+                    return Ok(RedriveRequest::AlreadyRequested);
+                }
+                if let Some((service, command)) = ledger_command(record) {
+                    let ledger = self
+                        .command_ledger
+                        .read()
+                        .map_err(|_| RepositoryError::LockPoisoned("command ledger read"))?;
+                    let answered = ledger.values().find(|row| {
+                        row.key.service_id() == service
+                            && row.key.command_id() == command
+                            && row.state.is_replayable()
+                    });
+                    if let Some(row) = answered {
+                        return Err(ledger_refusal(record, row.state.as_str()));
+                    }
+                }
+                record.status = DeadLetterStatus::RedriveRequested;
+                record.redrive_requested_at = Some(crate::time::now());
+                Ok(RedriveRequest::Requested)
+            }
+        }
+
+        fn discard_dead_letter<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+            async move {
+                let now = crate::time::now();
+                let mut rows = self.rows()?;
+                let row = found(&mut rows, id)?;
+                let expired = row.claim.as_ref().is_some_and(|(_, until)| *until < now);
+                if let Some(refusal) = discard_refusal(&row.record, expired) {
+                    return Err(refusal);
+                }
+                if row.record.status != DeadLetterStatus::Discarded {
+                    row.claim = None;
+                    row.record.status = DeadLetterStatus::Discarded;
+                    row.record.discarded_at = Some(now);
+                }
+                Ok(())
+            }
+        }
+
+        fn prune_dead_letters(
+            &self,
+            settled_before: SystemTime,
+        ) -> impl Future<Output = Result<u64, RepositoryError>> + Send + '_ {
+            async move {
+                let mut rows = self.rows()?;
+                let before = rows.len();
+                rows.retain(|_, row| {
+                    let settled = match row.record.status {
+                        DeadLetterStatus::Redriven => row.record.redriven_at,
+                        DeadLetterStatus::Discarded => row.record.discarded_at,
+                        _ => None,
+                    };
+                    !settled.is_some_and(|at| at < settled_before)
+                });
+                Ok((before - rows.len()) as u64)
+            }
+        }
+
+        fn claim_redrive<'a>(
+            &'a self,
+            consumer: &'a str,
+            worker: &'a str,
+            lease: Duration,
+        ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a
+        {
+            async move {
+                let now = crate::time::now();
+                let mut rows = self.rows()?;
+                let Some(id) = rows
+                    .values()
+                    .filter(|row| claimable(row, consumer, now))
+                    .map(|row| (row.record.redrive_requested_at, &row.record.id))
+                    .min()
+                    .map(|(_, id)| id.clone())
+                else {
+                    return Ok(None);
+                };
+                let row = found(&mut rows, &id)?;
+                row.record.status = DeadLetterStatus::Redriving;
+                row.claim = Some((worker.to_owned(), now + lease));
+                Ok(Some(row.record.clone()))
+            }
+        }
+
+        fn settle_redrive<'a>(
+            &'a self,
+            id: &'a str,
+            worker: &'a str,
+            outcome: &'a RedriveOutcome,
+        ) -> impl Future<Output = Result<bool, RepositoryError>> + Send + 'a {
+            async move {
+                let mut rows = self.rows()?;
+                let row = found(&mut rows, id)?;
+                let holds = row.record.status == DeadLetterStatus::Redriving
+                    && row
+                        .claim
+                        .as_ref()
+                        .is_some_and(|(holder, _)| holder == worker);
+                if !holds {
+                    return Ok(false);
+                }
+                let now = crate::time::now();
+                row.claim = None;
+                row.record.redrives += 1;
+                match outcome {
+                    RedriveOutcome::Handled => {
+                        row.record.status = DeadLetterStatus::Redriven;
+                        row.record.redriven_at = Some(now);
+                    }
+                    RedriveOutcome::Failed { reason, error_kind } => {
+                        let dead = &mut row.record.dead_letter;
+                        row.record.status = DeadLetterStatus::Dead;
+                        dead.reason = reason.clone();
+                        dead.error_kind = *error_kind;
+                        dead.failed_at_ms = now
+                            .duration_since(SystemTime::UNIX_EPOCH)
+                            .map_or(0, |since| since.as_millis() as u64);
+                        dead.attempts += 1;
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+}

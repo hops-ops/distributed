@@ -36,6 +36,7 @@ impl Routes<()> {
     {
         use crate::AggregateBuilder;
         Routes::new()
+            .with_dead_letter_store(stores.events().outbox_store())
             .with_repo(stores.queued().aggregate::<A>())
             .with_read_model_store(stores.read_models().clone())
     }
@@ -53,11 +54,13 @@ impl Routes<()> {
         read_models: S,
     ) -> Routes<RepoReadModelDependencies<crate::AggregateRepository<R, ()>, S>>
     where
+        R: HasOutboxStore<OutboxStore: crate::dead_letters::DeadLetterStore + 'static>,
         S: HasReadModelStore + Send + Sync + 'static,
         crate::AggregateRepository<R, ()>:
             HasRepo + HasOutboxStore + ConfigurableOutboxPublisher + Send + Sync + 'static,
     {
         Routes::new()
+            .with_dead_letter_store(repo.outbox_store())
             .with_repo(crate::AggregateRepository::new(repo))
             .with_read_model_store(read_models)
     }
@@ -68,7 +71,9 @@ impl Routes<()> {
         D: Send + Sync + 'static,
     {
         self.assert_no_registrations("with_dependencies");
-        Routes::from_dependencies(dependencies)
+        let mut routes = Routes::from_dependencies(dependencies);
+        routes.dead_letters = self.dead_letters;
+        routes
     }
 
     /// Use an aggregate repository as the route bundle's dependency.
@@ -77,7 +82,10 @@ impl Routes<()> {
         R: HasRepo + HasOutboxStore + ConfigurableOutboxPublisher + Send + Sync + 'static,
     {
         self.assert_no_registrations("with_repo");
-        Routes::from_dependencies(repo).with_outbox_configurator(configure_outbox_for::<R>)
+        let mut routes =
+            Routes::from_dependencies(repo).with_outbox_configurator(configure_outbox_for::<R>);
+        routes.dead_letters = self.dead_letters;
+        routes
     }
 
     /// Use a read-model store as the route bundle's dependency.
@@ -86,7 +94,9 @@ impl Routes<()> {
         S: HasReadModelStore + Send + Sync + 'static,
     {
         self.assert_no_registrations("with_read_model_store");
-        Routes::from_dependencies(read_model_store)
+        let mut routes = Routes::from_dependencies(read_model_store);
+        routes.dead_letters = self.dead_letters;
+        routes
     }
 }
 
@@ -105,10 +115,12 @@ where
         S: HasReadModelStore + Send + Sync + 'static,
     {
         self.assert_no_registrations("with_read_model_store");
-        Routes::from_dependencies(RepoReadModelDependencies::new(
+        let mut routes = Routes::from_dependencies(RepoReadModelDependencies::new(
             self.dependencies,
             read_model_store,
         ))
-        .with_outbox_configurator(configure_outbox_for::<RepoReadModelDependencies<R, S>>)
+        .with_outbox_configurator(configure_outbox_for::<RepoReadModelDependencies<R, S>>);
+        routes.dead_letters = self.dead_letters;
+        routes
     }
 }
