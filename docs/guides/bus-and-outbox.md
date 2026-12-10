@@ -415,7 +415,8 @@ service). It never dispatches or publishes: the running service does.
 distributed dead-letters list [--status redrive_requested] [--limit 100]
 distributed dead-letters show <id>        # reason, message, metadata, payload
 distributed dead-letters redrive <id>     # dead -> redrive_requested
-distributed dead-letters discard <id>     # dead | redrive_requested -> discarded
+distributed dead-letters discard <id>     # dead | redrive_requested | expired redriving -> discarded
+distributed dead-letters prune --older-than 30d   # delete redriven and discarded rows settled before then
 distributed projections stopped           # projector, failure code, repair handle
 distributed outbox failed [--limit 100]
 distributed outbox requeue <message-id>   # failed -> pending, attempts reset
@@ -426,7 +427,8 @@ Each takes `--json`. `list` ages a redrive that has not finished
 no running service picks up, because its service is down, is a Knative
 service, or no longer has that consumer. `redrive` explains a refusal: a
 projector's dead letter (repair the projection), a discarded or redriven one,
-or a command the ledger already answered. `projections stopped` lists every
+or a command the ledger already answered. `prune` takes an age in
+`s`, `m`, `h` or `d` and never deletes a row still to act on. `projections stopped` lists every
 stopped partition in the database, whichever service owns it; repairing still
 takes `Service::repair_projection` in that service.
 

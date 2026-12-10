@@ -14,7 +14,7 @@ use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
 use distributed::dead_letters::{
-    DeadLetterRecord, DeadLetterStatus, DeadLetterStore, HasDeadLetterStore, RedriveRequest,
+    DeadLetterRecord, DeadLetterStatus, DeadLetterStore, RedriveRequest,
 };
 use distributed::outbox::{OutboxMessage, OutboxMessageStatus};
 use distributed::outbox_worker::OutboxStore;
@@ -53,8 +53,37 @@ pub enum DeadLetterCommands {
     Show { id: String },
     /// Ask the service that owns the consumer to try the message again
     Redrive { id: String },
-    /// Mark a dead letter as needing nothing more (it stays recorded)
+    /// Mark a dead letter as needing nothing more (it stays recorded until pruned)
     Discard { id: String },
+    /// Delete redriven and discarded dead letters settled longer ago than
+    /// `--older-than`; never one still to act on
+    Prune {
+        /// An age: a whole number and a unit, s, m, h or d (`30d`)
+        #[arg(long, value_parser = parse_age)]
+        older_than: Duration,
+    },
+}
+
+/// `<n><unit>`, unit one of s, m, h, d.
+fn parse_age(text: &str) -> Result<Duration, String> {
+    let invalid = || format!("`{text}` is not an age like 90s, 15m, 12h or 30d");
+    let unit = text.chars().last().ok_or_else(invalid)?;
+    let seconds: u64 = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 60 * 60,
+        'd' => 24 * 60 * 60,
+        _ => return Err(invalid()),
+    };
+    let digits = &text[..text.len() - 1];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let count: u64 = digits.parse().map_err(|_| invalid())?;
+    count
+        .checked_mul(seconds)
+        .map(Duration::from_secs)
+        .ok_or_else(invalid)
 }
 
 #[derive(Args, Debug)]
@@ -119,11 +148,9 @@ pub fn run_dead_letters(args: &DeadLettersArgs) -> Outcome {
     block_on(async {
         let json = args.database.json;
         match connect(&args.database.database_url).await? {
-            Database::Sqlite(repo) => {
-                dead_letters(&repo.dead_letter_store(), &args.command, json).await
-            }
+            Database::Sqlite(repo) => dead_letters(&repo.outbox_store(), &args.command, json).await,
             Database::Postgres(repo) => {
-                dead_letters(&repo.dead_letter_store(), &args.command, json).await
+                dead_letters(&repo.outbox_store(), &args.command, json).await
             }
         }
     })
@@ -275,6 +302,35 @@ async fn dead_letters<S: DeadLetterStore>(
                 .map_err(|error| refused("discard", id, error))?;
             Ok(format!("{id} is discarded"))
         }
+        DeadLetterCommands::Prune { older_than } => {
+            let settled_before = now
+                .checked_sub(*older_than)
+                .ok_or("--older-than reaches before 1970")?;
+            let pruned = store.prune_dead_letters(settled_before).await?;
+            let since_ms = settled_before
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            if json {
+                return Ok(serde_json::to_string_pretty(
+                    &json!({ "pruned": pruned, "settled_before_ms": since_ms }),
+                )?);
+            }
+            Ok(format!(
+                "pruned {pruned} redriven or discarded dead letter(s) settled more than {} ago",
+                humanize(*older_than)
+            ))
+        }
+    }
+}
+
+fn humanize(age: Duration) -> String {
+    let secs = age.as_secs();
+    match secs {
+        s if s % 86_400 == 0 && s > 0 => format!("{}d", s / 86_400),
+        s if s % 3_600 == 0 && s > 0 => format!("{}h", s / 3_600),
+        s if s % 60 == 0 && s > 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
     }
 }
 
@@ -455,4 +511,31 @@ fn render<const N: usize>(rows: &[[String; N]]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_age_is_a_whole_number_and_a_unit() {
+        assert_eq!(parse_age("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_age("15m"), Ok(Duration::from_secs(900)));
+        assert_eq!(parse_age("12h"), Ok(Duration::from_secs(43_200)));
+        assert_eq!(parse_age("30d"), Ok(Duration::from_secs(2_592_000)));
+        assert_eq!(parse_age("0s"), Ok(Duration::ZERO));
+        for bad in [
+            "",
+            "d",
+            "30",
+            "30w",
+            "-1d",
+            "+1d",
+            "1.5h",
+            " 1d",
+            "18446744073709551615d",
+        ] {
+            assert!(parse_age(bad).is_err(), "{bad:?}");
+        }
+    }
 }
