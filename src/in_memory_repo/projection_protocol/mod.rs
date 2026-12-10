@@ -9,22 +9,21 @@ use std::ops::ControlFlow;
 
 use super::InMemoryRepository;
 use crate::projection_protocol::{
-    change_kind_for_mutation, classify_input, commit_step, corrupt_storage, ensure_active_input,
-    failure_matches_batch, next_record, plan_repair, program_id_for_model, resolve_observation,
-    sort_causation_evidence, table_model_name, validate_input_identity, validate_pending_retry,
-    validate_physical_row, CommitStep, PartitionId, ProjectionCausationEvidenceBatch,
-    ProjectionCausationEvidenceRequest, ProjectionChange, ProjectionChangeCursor,
-    ProjectionChangeKind, ProjectionChangeRetention, ProjectionCheckpoint, ProjectionCommitBatch,
-    ProjectionCommitResult, ProjectionEpoch, ProjectionExecutionSnapshotBatch,
-    ProjectionExecutionSnapshotBatchRequest, ProjectionFailure, ProjectionFailureBatch,
-    ProjectionFailureLocation, ProjectionGeneration, ProjectionInputCursor,
+    advanced_head, change_kind_for_mutation, classify_input, commit_step, corrupt_storage,
+    ensure_active_input, failure_matches_batch, next_record, plan_repair, program_id_for_model,
+    resolve_observation, sort_causation_evidence, table_model_name, validate_physical_row,
+    PartitionId, ProjectionCausationEvidenceBatch, ProjectionCausationEvidenceRequest,
+    ProjectionChange, ProjectionChangeCursor, ProjectionChangeKind, ProjectionChangeRetention,
+    ProjectionCommitBatch, ProjectionCommitOutcome, ProjectionCommitResult, ProjectionEpoch,
+    ProjectionExecutionSnapshotBatch, ProjectionExecutionSnapshotBatchRequest, ProjectionFailure,
+    ProjectionFailureBatch, ProjectionFailureLocation, ProjectionGeneration,
     ProjectionInputDisposition, ProjectionObligationEvidenceRequest, ProjectionObservation,
     ProjectionObservationKind, ProjectionPartitionRuntimeState, ProjectionPendingRetry,
     ProjectionProtocolError, ProjectionProtocolStore, ProjectionQuerySnapshot,
     ProjectionQuerySnapshotRequest, ProjectionRecordExpectation, ProjectionRecordMetadata,
-    ProjectionRecordScope, ProjectionScopedRowSnapshot, ProjectionSource, ProjectorTopologyId,
-    RecordRevision, RecordTransition, SameTransactionProjectionBatch,
-    SameTransactionProjectionEvidence, StoppedProjectionFailure, TrustedProjectionInput,
+    ProjectionRecordScope, ProjectionScopedRowSnapshot, ProjectorTopologyId, RecordRevision,
+    RecordTransition, SameTransactionProjectionBatch, SameTransactionProjectionEvidence,
+    StoppedProjectionFailure, StoredReceipt, StreamPosition, TrustedProjectionInput,
     MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
 };
 use crate::read_model::in_memory::{

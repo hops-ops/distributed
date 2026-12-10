@@ -1,0 +1,138 @@
+-- Projectors take order from the event, not the bus.
+--
+-- An input is identified by (topology, partition, message id) and ordered by
+-- its stream version: an aggregate's sequence and publication ordinal, or an
+-- external producer's position for one entity. Broker cursors, delivery
+-- aliases, source capabilities and source epochs are gone.
+--
+-- Upgrading drops the old input evidence. Records, observations, ownership,
+-- generations and the change log are kept. Receipts start empty, so an input
+-- applied before the upgrade and delivered again after it applies again: a
+-- snapshot program's rows are fenced by their stored versions and ignore it,
+-- a stream-ordered program applies it a second time. Rebuild stream-ordered
+-- read models that cannot tolerate that. Stopped partitions are released,
+-- since their failure rows are dropped. The input that stopped one is
+-- delivered again and fails again if its cause remains.
+
+DROP TABLE IF EXISTS projection_input_delivery_aliases;
+DROP TABLE IF EXISTS projection_input_identities;
+DROP TABLE IF EXISTS projection_input_cursors;
+DROP TABLE IF EXISTS projection_source_capabilities;
+DROP TABLE IF EXISTS projection_input_receipts;
+DROP TABLE IF EXISTS projection_failures;
+
+-- A stopped partition names its failure in `stop_failure_id`, and the failure
+-- row holds the input. The name matches SQLite, which cannot drop the old
+-- columns. Dropping them drops the checks and the index that named them.
+ALTER TABLE projection_partitions
+  DROP COLUMN stopped_failure_id,
+  DROP COLUMN stopped_source_bytes,
+  DROP COLUMN stopped_source_hash,
+  DROP COLUMN stopped_source_partition_bytes,
+  DROP COLUMN stopped_source_partition_hash,
+  DROP COLUMN stopped_source_epoch,
+  DROP COLUMN stopped_source_position,
+  DROP COLUMN stopped_generation,
+  DROP COLUMN stopped_input_hash,
+  DROP COLUMN stopped_message_id,
+  DROP COLUMN stopped_causation_id,
+  DROP COLUMN stopped_gap_free,
+  ADD COLUMN stop_failure_id text;
+UPDATE projection_partitions SET pending_retry_failure_id = NULL;
+ALTER TABLE projection_partitions
+  ADD CHECK (stop_failure_id IS NULL
+    OR (char_length(stop_failure_id) BETWEEN 1 AND 255
+      AND pending_retry_failure_id IS NULL));
+
+CREATE INDEX projection_partitions_stopped_idx
+  ON projection_partitions (topology_hash, stop_failure_id)
+  WHERE stop_failure_id IS NOT NULL;
+
+-- One receipt per applied message id in a partition, whatever generation
+-- applied it. A repeated delivery of the same input is a duplicate, and the same
+-- id with another fingerprint or causation is message-id reuse. The change
+-- cursor survives change-log compaction, so it has no foreign key.
+CREATE TABLE projection_input_receipts (
+  topology_hash bytea NOT NULL,
+  partition_hash bytea NOT NULL,
+  message_id text NOT NULL,
+  input_hash bytea NOT NULL,
+  causation_id text NOT NULL,
+  change_epoch text NOT NULL,
+  change_position bigint NOT NULL,
+  PRIMARY KEY (topology_hash, partition_hash, message_id),
+  FOREIGN KEY (topology_hash, partition_hash)
+    REFERENCES projection_partitions (topology_hash, partition_hash),
+  CHECK (octet_length(topology_hash) = 32),
+  CHECK (octet_length(partition_hash) = 32),
+  CHECK (char_length(message_id) BETWEEN 1 AND 255),
+  CHECK (octet_length(input_hash) = 32),
+  CHECK (char_length(causation_id) BETWEEN 1 AND 128),
+  CHECK (char_length(change_epoch) BETWEEN 1 AND 128),
+  CHECK (change_position > 0)
+);
+
+-- The newest position a partition applied from each stream it has seen.
+CREATE TABLE projection_stream_heads (
+  topology_hash bytea NOT NULL,
+  partition_hash bytea NOT NULL,
+  stream_hash bytea NOT NULL,
+  stream_bytes bytea NOT NULL,
+  sequence bigint NOT NULL,
+  publication_ordinal bigint NOT NULL,
+  PRIMARY KEY (topology_hash, partition_hash, stream_hash),
+  FOREIGN KEY (topology_hash, partition_hash)
+    REFERENCES projection_partitions (topology_hash, partition_hash),
+  CHECK (octet_length(topology_hash) = 32),
+  CHECK (octet_length(partition_hash) = 32),
+  CHECK (octet_length(stream_hash) = 32),
+  CHECK (octet_length(stream_bytes) BETWEEN 1 AND 4096),
+  CHECK (sequence >= 0),
+  CHECK (publication_ordinal >= 0)
+);
+
+-- An input's terminal failure in one generation. Repair creates a later
+-- generation and never rewrites this row. `stream_version` is the input's
+-- version as JSON, absent for an input that never decoded.
+CREATE TABLE projection_failures (
+  topology_hash bytea NOT NULL,
+  partition_hash bytea NOT NULL,
+  failure_id text NOT NULL,
+  message_id text NOT NULL,
+  input_hash bytea NOT NULL,
+  causation_id text NOT NULL,
+  generation bigint NOT NULL,
+  stream_version text,
+  failure_code text NOT NULL,
+  failure_bytes bytea NOT NULL,
+  failure_hash bytea NOT NULL,
+  change_epoch text NOT NULL,
+  change_position bigint NOT NULL,
+  PRIMARY KEY (failure_id),
+  UNIQUE (topology_hash, partition_hash, generation, message_id),
+  FOREIGN KEY (topology_hash, partition_hash)
+    REFERENCES projection_partitions (topology_hash, partition_hash),
+  FOREIGN KEY (topology_hash, partition_hash, generation)
+    REFERENCES projection_generations (
+      topology_hash,
+      partition_hash,
+      generation
+    ),
+  CHECK (octet_length(topology_hash) = 32),
+  CHECK (octet_length(partition_hash) = 32),
+  CHECK (char_length(failure_id) BETWEEN 1 AND 255),
+  CHECK (char_length(message_id) BETWEEN 1 AND 255),
+  CHECK (octet_length(input_hash) = 32),
+  CHECK (char_length(causation_id) BETWEEN 1 AND 128),
+  CHECK (generation > 0),
+  CHECK (stream_version IS NULL
+    OR char_length(stream_version) BETWEEN 1 AND 16384),
+  CHECK (char_length(failure_code) BETWEEN 1 AND 255),
+  CHECK (octet_length(failure_bytes) BETWEEN 1 AND 1048576),
+  CHECK (octet_length(failure_hash) = 32),
+  CHECK (char_length(change_epoch) BETWEEN 1 AND 128),
+  CHECK (change_position > 0)
+);
+
+CREATE INDEX projection_failures_topology_causation_idx
+  ON projection_failures (topology_hash, causation_id);

@@ -29,16 +29,35 @@ Malformed or ambiguous identity headers fail permanently before dispatch and
 remain unacknowledged. The supervisor sees the error; the adapter does not
 silently terminate the message or advance progress past it.
 
-An identical logical input redelivered at a new broker cursor advances only the
-delivery checkpoint within its execution generation. It does not repeat row
-changes, observations or business effects. A new execution generation applies
-its first delivery normally. Original and alias cursor bindings remain immutable,
-and one canonical topology-wide message identity arbitrates concurrent partition
-claims. Delivery aliases (migration 0009) sit beside canonical identity and
-failure records and never delete them. SQL mutation uses the partition lock.
+### What a producer owes a projector
 
-Permanent input identities and their aliases must be retained for the replay
-and source-conflict horizon. A bounded broker dedup window is not such a fence.
+A projector orders an external fact by its source identity, not by the bus.
+Each `(producer, stream, member key)` is one stream, and its position orders
+the facts of that stream. So the producer must:
+
+- give every fact about one entity the same producer, stream and member key;
+- give later states of that entity strictly greater positions, and never
+  reuse a position for different content (a retry reproduces the same
+  canonical bytes, and so the same message id);
+- publish a full snapshot of the entity when the projection is
+  `external_snapshot`. A late fact then proves itself superseded by the row's
+  stored version and changes nothing.
+
+A source with no monotonic position per entity (a log without sequence
+numbers, a webhook that only carries a timestamp) cannot be a projector input
+as it is. Give it one at ingress, for example a durable per-entity counter the
+adapter commits before publishing, or keep it out of projections.
+
+A projector that is not `external_snapshot` treats an older fact of a stream
+it has passed as `out_of_order_input` and stops its partition (see
+[projections and read models](guides/projections-and-read-models.md#input-identity-and-order)).
+
+A fact delivered again under the same message id is a duplicate: it repeats no
+row change, observation or business effect, in any generation. The same id
+with other bytes or another causation is refused as message-id reuse. Its
+receipt (`projection_input_receipts`) is the only replay fence, so it must be
+kept for as long as the source may replay. A bounded broker dedup window is
+not such a fence.
 An ingress that acknowledges an external cursor must first establish its own
 required durable qualification (for example, a history projection atomically
 committed with the protocol fingerprint), and retain source replay until then.

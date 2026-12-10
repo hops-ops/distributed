@@ -4,6 +4,8 @@ use super::*;
 #[derive(Debug)]
 pub(crate) struct ProjectionCommitBatch {
     pub(crate) input: TrustedProjectionInput,
+    /// Whether a late input may apply; see [`InputOrder`].
+    pub(crate) order: InputOrder,
     pub(crate) ownership: Vec<ProjectionModelOwnership>,
     pub(crate) mutations: Vec<ProjectionRecordMutation>,
     pub(crate) observations: Vec<ProjectionObservationRequest>,
@@ -11,9 +13,8 @@ pub(crate) struct ProjectionCommitBatch {
 
 impl ProjectionCommitBatch {
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
-        let topology = self.input.cursor.topology();
-        let partition = self.input.cursor.projection_partition();
-        self.input.inbox_receipt().validate()?;
+        let topology = &self.input.topology;
+        let partition = &self.input.partition;
 
         let mut owned_models = std::collections::HashMap::new();
         let mut owned_tables = std::collections::HashSet::new();
@@ -133,8 +134,8 @@ pub(crate) struct SameTransactionProjectionMutation {
 /// A sealed direct projection participant in one ledger-fenced domain commit.
 ///
 /// This is intentionally a different type from [`ProjectionCommitBatch`].
-/// Same-transaction projection has no source cursor, input fingerprint,
-/// consumer inbox receipt, repair generation, or async checkpoint.
+/// Same-transaction projection has no input fingerprint, stream version,
+/// input receipt or repair generation.
 #[derive(Debug)]
 pub(crate) struct SameTransactionProjectionBatch {
     pub(crate) topology: ProjectorTopologyId,
@@ -301,7 +302,6 @@ impl ProjectionFailureBatch {
             self.input.causation_id.clone(),
             MAX_CAUSATION_ID_BYTES,
         )?;
-        self.input.inbox_receipt().validate()?;
         Ok(())
     }
 }

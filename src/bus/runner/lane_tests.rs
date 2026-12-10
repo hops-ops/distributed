@@ -184,7 +184,7 @@ impl MessageRouter for LaneRouter {
     }
     async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
         for lane in self.lanes_for(message.kind, message.name()).iter() {
-            self.dispatch_lane(message, None, lane).await?;
+            self.dispatch_lane(message, lane).await?;
         }
         Ok(())
     }
@@ -198,12 +198,7 @@ impl MessageRouter for LaneRouter {
             _ => LaneSet::EMPTY,
         }
     }
-    async fn dispatch_lane(
-        &self,
-        message: &Message,
-        _ordered: Option<&crate::bus::OrderedDelivery>,
-        lane: usize,
-    ) -> Result<(), TransportError> {
+    async fn dispatch_lane(&self, message: &Message, lane: usize) -> Result<(), TransportError> {
         let gate = self.gate.clone();
         let message_for_gate = message.clone();
         wait_until(move || gate(lane, &message_for_gate)).await;

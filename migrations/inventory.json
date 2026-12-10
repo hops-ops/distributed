@@ -228,6 +228,18 @@
         "path": "migrations/postgres/0019_dead_letters.sql",
         "sha256": "07a7c7b81d28462a3fc0cb6c3cd723d96fe2cb4f8e8050b0eb1f78e307034311"
       }
+    },
+    {
+      "version": 20,
+      "description": "projection stream order",
+      "sqlite": {
+        "path": "migrations/sqlite/0020_projection_stream_order.sql",
+        "sha256": "a8aa067bfdfd4cde53bde4607f0aa4ff3870f2c3a96f0652e55ac2bc20bca6ff"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0020_projection_stream_order.sql",
+        "sha256": "255e6bb7b112fe7d2f5e5274331036977e37397d5dc97b3fe96b2baceb5a6b4f"
+      }
     }
   ]
 }

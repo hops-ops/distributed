@@ -24,12 +24,12 @@ where
         &self,
     ) -> Result<Vec<StoppedProjection>, ProjectionProtocolError> {
         let rows = QueryBuilder::<DB>::new(
-            "SELECT partition.topology_bytes, partition.stopped_failure_id, failure.failure_code \
+            "SELECT partition.topology_bytes, partition.stop_failure_id, failure.failure_code \
              FROM projection_partitions partition \
              LEFT JOIN projection_failures failure \
-             ON failure.failure_id = partition.stopped_failure_id \
-             WHERE partition.stopped_failure_id IS NOT NULL \
-             ORDER BY partition.stopped_failure_id",
+             ON failure.failure_id = partition.stop_failure_id \
+             WHERE partition.stop_failure_id IS NOT NULL \
+             ORDER BY partition.stop_failure_id",
         )
         .build()
         .fetch_all(self.pool())
@@ -40,7 +40,7 @@ where
                 let decode =
                     |error| protocol_storage_error::<DB>("decode stopped projection", error);
                 let topology: Vec<u8> = row.try_get("topology_bytes").map_err(decode)?;
-                let failure_id: String = row.try_get("stopped_failure_id").map_err(decode)?;
+                let failure_id: String = row.try_get("stop_failure_id").map_err(decode)?;
                 let failure: Option<String> = row.try_get("failure_code").map_err(decode)?;
                 let failure = failure.ok_or_else(|| {
                     ProjectionProtocolError::StorageCorruption(

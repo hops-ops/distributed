@@ -113,49 +113,9 @@ pub(super) fn read_projection_query_snapshot_from_state(
         None => (None, 0),
     };
 
-    let mut checkpoints = Vec::with_capacity(request.checkpoint_probes.len());
-    for probe in &request.checkpoint_probes {
-        let stored = protocol.inputs.get(&InputKey {
-            partition: partition_key.clone(),
-            source: probe.source.clone(),
-            generation: probe.generation,
-        });
-        let checkpoint = match stored {
-            Some(stored) => {
-                let Some(partition) = partition else {
-                    return Err(corrupt_storage(
-                        "projection checkpoint exists without partition state",
-                    ));
-                };
-                let (input, change) = stored;
-                if input.cursor.epoch() != &probe.epoch {
-                    return Err(ProjectionProtocolError::IncomparableInput);
-                }
-                if change.epoch() != &partition.change_epoch
-                    || change.position() > partition.change_head
-                {
-                    return Err(corrupt_storage(
-                        "projection query checkpoint lies outside its partition head",
-                    ));
-                }
-                Some(ProjectionCheckpoint::new(
-                    input.cursor.clone(),
-                    change.clone(),
-                    input.gap_free,
-                )?)
-            }
-            None => None,
-        };
-        checkpoints.push(crate::projection_protocol::ProjectionCheckpointSnapshot {
-            probe: probe.clone(),
-            checkpoint,
-        });
-    }
-
     Ok(ProjectionQuerySnapshot {
         row,
         record,
-        checkpoints,
         change_head,
         compacted_through,
     })

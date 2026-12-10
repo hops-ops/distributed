@@ -49,9 +49,8 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
         input: &'a TrustedProjectionInput,
     ) -> impl Future<Output = Result<ProjectionInputDisposition, ProjectionProtocolError>> + Send + 'a;
 
-    /// Read one physical row, its record metadata, requested source
-    /// checkpoints, and the partition live-resume boundary from one atomic
-    /// adapter snapshot.
+    /// Read one physical row, its record metadata and the partition
+    /// live-resume boundary from one atomic adapter snapshot.
     fn projection_query_snapshot<'a>(
         &'a self,
         request: &'a ProjectionQuerySnapshotRequest,
@@ -87,9 +86,10 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
            + 'a;
 
     /// Start an explicitly linked repair generation for the immutable failure
-    /// currently stopping this exact partition. Implementations copy every
-    /// last-good source checkpoint, atomically switch the active generation,
-    /// and only then clear the stop fence.
+    /// currently stopping this exact partition. Implementations atomically
+    /// switch the active generation, clear the stop fence and mark the failed
+    /// input as the one to retry first. Receipts and stream heads belong to
+    /// the partition, not a generation, and carry over unchanged.
     fn repair_projection<'a>(
         &'a self,
         topology: &'a ProjectorTopologyId,
@@ -125,11 +125,13 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
 /// through them on each backend, so they exist only in tests.
 #[cfg(test)]
 pub(crate) trait ProjectionProtocolInspect: ProjectionProtocolStore {
-    fn projection_checkpoint<'a>(
+    /// The newest position the partition applied from `stream`'s stream.
+    fn projection_stream_head<'a>(
         &'a self,
-        cursor_scope: &'a ProjectionInputCursor,
-        generation: ProjectionGeneration,
-    ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a;
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        stream: &'a StreamVersion,
+    ) -> impl Future<Output = Result<Option<StreamPosition>, ProjectionProtocolError>> + Send + 'a;
 
     fn projection_record<'a>(
         &'a self,

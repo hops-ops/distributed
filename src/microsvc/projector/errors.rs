@@ -1,10 +1,10 @@
 use sha2::{Digest, Sha256};
 
-use crate::bus::{Message, OrderedDelivery};
+use crate::bus::Message;
 use crate::projection_protocol::{
     CompiledProjectionTopology, PartitionId, ProjectionFailureBatch, ProjectionGeneration,
-    ProjectionInputCursor, ProjectionInputFingerprint, ProjectionPartitionRuntimeState,
-    ProjectionProtocolError, ProjectionProtocolStore, ProjectorTopologyId, TrustedProjectionInput,
+    ProjectionInputFingerprint, ProjectionPartitionRuntimeState, ProjectionProtocolError,
+    ProjectionProtocolStore, ProjectorTopologyId, TrustedProjectionInput,
 };
 
 use super::super::HandlerError;
@@ -12,15 +12,10 @@ use super::handle::ProjectionRepairHandle;
 
 /// Record `error` as the ingress failure of a delivery the projector could
 /// not place in a partition. Always an error: the input was not applied.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "failure persistence requires the full trusted ingress identity and ordering tuple"
-)]
 pub(super) async fn record_ingress_failure<S>(
     store: &S,
     compiled: &CompiledProjectionTopology,
     message: &Message,
-    ordered: &OrderedDelivery,
     message_id: &str,
     causation_id: &str,
     error: HandlerError,
@@ -29,7 +24,7 @@ pub(super) async fn record_ingress_failure<S>(
 where
     S: ProjectionProtocolStore,
 {
-    match ingress_input(store, compiled, message, ordered, message_id, causation_id).await {
+    match ingress_input(store, compiled, message, message_id, causation_id).await {
         Ok(input) => {
             handle_projector_error(store, input, "ingress_partition", error, final_attempt).await
         }
@@ -38,12 +33,12 @@ where
 }
 
 /// The trusted input an ingress failure is recorded against, in the
-/// projector's dedicated ingress-failure partition.
+/// projector's dedicated ingress-failure partition. It has no stream
+/// version: its occurrence is what could not be read.
 async fn ingress_input<S>(
     store: &S,
     compiled: &CompiledProjectionTopology,
     message: &Message,
-    ordered: &OrderedDelivery,
     message_id: &str,
     causation_id: &str,
 ) -> Result<TrustedProjectionInput, HandlerError>
@@ -53,15 +48,7 @@ where
     let partition =
         PartitionId::new(b"distributed.projection.ingress-failure-partition.v1\0".to_vec())
             .map_err(ProjectionProtocolError::from)?;
-    let cursor = ProjectionInputCursor::new(
-        compiled.topology().clone(),
-        partition.clone(),
-        ordered.source().clone(),
-        ordered.epoch().clone(),
-        ordered.position(),
-    )
-    .map_err(ProjectionProtocolError::from)?;
-    let fingerprint = canonical_message_fingerprint(message);
+    let fingerprint = ProjectionInputFingerprint::of_input(&message.payload, causation_id);
     store
         .register_projection_models(compiled.topology(), compiled.ownership())
         .await?;
@@ -70,45 +57,42 @@ where
         .await?;
     let generation = preflight_runtime_state(
         runtime_state.as_ref(),
-        &cursor,
+        compiled.topology(),
         fingerprint,
         message_id,
         causation_id,
-        false,
     )?;
     Ok(TrustedProjectionInput::mint(
-        cursor,
+        compiled.topology().clone(),
+        partition,
+        None,
         fingerprint,
         message_id,
         causation_id,
         generation,
-        false,
     )?)
 }
 
+/// The generation an input of a partition in `state` runs under, or the
+/// recorded failure it waits behind: the one stopping the partition, or the
+/// one a repair retries first, matched by message id.
 pub(super) fn preflight_runtime_state(
     state: Option<&ProjectionPartitionRuntimeState>,
-    cursor: &ProjectionInputCursor,
+    topology: &ProjectorTopologyId,
     fingerprint: ProjectionInputFingerprint,
     message_id: &str,
     causation_id: &str,
-    gap_free: bool,
 ) -> Result<ProjectionGeneration, HandlerError> {
     let Some(state) = state else {
         return Ok(ProjectionGeneration::initial());
     };
-    let topology = cursor.topology();
     if let Some(failure_id) = &state.stopped_failure_id {
         return Err(terminal_recorded(topology, failure_id.clone()));
     }
     if let Some(pending) = &state.pending_retry {
-        if &pending.input != cursor {
-            return Err(terminal_recorded(topology, pending.failure_id.clone()));
-        }
-        if pending.input_fingerprint != fingerprint
-            || pending.message_id != message_id
+        if pending.message_id != message_id
+            || pending.input_fingerprint != fingerprint
             || pending.causation_id != causation_id
-            || pending.gap_free != gap_free
         {
             return Err(terminal_recorded(topology, pending.failure_id.clone()));
         }
@@ -135,7 +119,7 @@ where
         return error;
     }
     let detail = error.to_string();
-    let topology = input.cursor.topology().clone();
+    let topology = input.topology.clone();
     match record_terminal_failure(store, input, code, detail.as_bytes()).await {
         Ok(failure_id) => terminal_recorded(&topology, failure_id),
         Err(error) => error,
@@ -153,13 +137,13 @@ where
     S: ProjectionProtocolStore,
 {
     if let ProjectionProtocolError::PartitionStopped { failure_id } = error {
-        return terminal_recorded(input.cursor.topology(), failure_id);
+        return terminal_recorded(&input.topology, failure_id);
     }
     if projection_error_is_retryable(&error) && !final_attempt {
         return error.into();
     }
     let detail = error.to_string();
-    let topology = input.cursor.topology().clone();
+    let topology = input.topology.clone();
     match record_terminal_failure(store, input, code, detail.as_bytes()).await {
         Ok(failure_id) => terminal_recorded(&topology, failure_id),
         Err(error) => error,
@@ -178,7 +162,7 @@ where
     const MAX_FAILURE_DETAIL_BYTES: usize = 1024 * 1024;
 
     let failure_id = deterministic_failure_id(&input);
-    let topology = input.cursor.topology().clone();
+    let topology = input.topology.clone();
     let detail = if detail.len() > MAX_FAILURE_DETAIL_BYTES {
         &detail[..MAX_FAILURE_DETAIL_BYTES]
     } else {
@@ -188,8 +172,8 @@ where
     match store.record_projection_failure(batch).await {
         Ok(_) => Ok(failure_id),
         // Another worker can durably stop this partition between our preflight
-        // and failure write. Retaining the current exact source position and
-        // stopping is the same required outcome as observing it in preflight.
+        // and failure write. Stopping behind that failure is the same required
+        // outcome as observing it in preflight.
         Err(ProjectionProtocolError::PartitionStopped { failure_id }) => {
             Err(terminal_recorded(&topology, failure_id))
         }
@@ -207,33 +191,21 @@ pub(super) fn terminal_recorded(
     }
 }
 
+/// The failure id of `input` in its generation: its partition and message
+/// id, so every delivery of one input fails under one id.
 fn deterministic_failure_id(input: &TrustedProjectionInput) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"distributed.causal-projector.failure-id.v1\0");
-    digest.update(input.cursor.topology().canonical_bytes());
-    digest.update(input.cursor.projection_partition().canonical_bytes());
-    digest.update(input.cursor.source().name().as_bytes());
-    digest.update(input.cursor.source().canonical_partition_bytes());
-    digest.update(input.cursor.epoch().as_str().as_bytes());
-    digest.update(input.cursor.position().to_be_bytes());
+    digest.update(b"distributed.causal-projector.failure-id.v2\0");
+    for part in [
+        input.topology.canonical_bytes().as_slice(),
+        input.partition.canonical_bytes(),
+        input.message_id.as_bytes(),
+    ] {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part);
+    }
     digest.update(input.generation.get().to_be_bytes());
     format!("{:x}", digest.finalize())
-}
-
-pub(super) fn canonical_message_fingerprint(message: &Message) -> ProjectionInputFingerprint {
-    let canonical = serde_json::json!({
-        "version": 1,
-        "id": message.id(),
-        "name": message.name(),
-        "kind": message.kind.as_str(),
-        "content_type": message.content_type,
-        "payload": message.payload,
-        "causation_id": message.causation_id(),
-    });
-    ProjectionInputFingerprint::from_canonical_bytes(
-        &serde_json::to_vec(&canonical)
-            .expect("a canonical transport message contains only serializable primitives"),
-    )
 }
 
 pub(in crate::microsvc) fn projection_error_is_retryable(error: &ProjectionProtocolError) -> bool {
@@ -245,7 +217,9 @@ pub(in crate::microsvc) fn projection_error_is_retryable(error: &ProjectionProto
         ProjectionProtocolError::Table(TableStoreError::ConcurrencyConflict { .. })
         | ProjectionProtocolError::Table(TableStoreError::NotFound { .. })
         | ProjectionProtocolError::RecordRevisionConflict { .. }
-        | ProjectionProtocolError::GenerationFenced { .. } => true,
+        | ProjectionProtocolError::GenerationFenced { .. }
+        // The retried input may simply not have been redelivered yet.
+        | ProjectionProtocolError::PendingRetry { .. } => true,
         ProjectionProtocolError::Table(TableStoreError::BackendStorage { retryable, .. }) => {
             *retryable
         }
@@ -258,8 +232,7 @@ pub(in crate::microsvc) fn projection_error_is_retryable(error: &ProjectionProto
         // Redelivery reads the same damaged storage; a repair has to change it.
         | ProjectionProtocolError::StorageCorruption(_)
         | ProjectionProtocolError::ScopeMismatch { .. }
-        | ProjectionProtocolError::IncomparableInput
-        | ProjectionProtocolError::InputCorruption
+        | ProjectionProtocolError::OutOfOrderInput { .. }
         | ProjectionProtocolError::MessageIdReuse { .. }
         | ProjectionProtocolError::PartitionStopped { .. }
         | ProjectionProtocolError::RecordMissing { .. }

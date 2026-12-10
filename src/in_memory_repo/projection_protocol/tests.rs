@@ -8,9 +8,9 @@ use crate::command_ledger::{
     PrincipalPartitionId, ReservationOutcome, TerminalCommandState,
 };
 use crate::projection_protocol::{
-    ProjectionCommitOutcome, ProjectionInputFingerprint, ProjectionModelOwnership,
-    ProjectionObservationRequest, ProjectionProtocolInspect, ProjectionQuerySnapshotRequest,
-    ProjectionRecordMutation, ProjectionScopeCodec, TrustedProjectionInput,
+    InputOrder, ProjectionCommitOutcome, ProjectionInputFingerprint, ProjectionModelOwnership,
+    ProjectionObservationRequest, ProjectionProtocolInspect, ProjectionRecordMutation,
+    ProjectionScopeCodec, StreamVersion, TrustedProjectionInput,
 };
 use crate::repository::{CommitBatch, ReadModelWritePlanStore};
 use crate::table::{
@@ -33,21 +33,6 @@ fn partition() -> PartitionId {
         .unwrap()
 }
 
-fn source() -> ProjectionSource {
-    ProjectionSource::new("todo_stream", b"todo-1".to_vec()).unwrap()
-}
-
-fn input_cursor(position: u64, source_epoch: &str) -> ProjectionInputCursor {
-    ProjectionInputCursor::new(
-        topology(),
-        partition(),
-        source(),
-        ProjectionEpoch::new(source_epoch).unwrap(),
-        position,
-    )
-    .unwrap()
-}
-
 fn input(
     position: u64,
     fingerprint: &[u8],
@@ -56,12 +41,18 @@ fn input(
     generation: ProjectionGeneration,
 ) -> TrustedProjectionInput {
     TrustedProjectionInput::mint(
-        input_cursor(position, "source-v1"),
-        ProjectionInputFingerprint::from_canonical_bytes(fingerprint),
+        topology(),
+        partition(),
+        Some(StreamVersion::for_test(
+            false,
+            ("todo", "todo-1"),
+            (position, 0),
+            message_id,
+        )),
+        ProjectionInputFingerprint::of_input(fingerprint, causation_id),
         message_id,
         causation_id,
         generation,
-        true,
     )
     .unwrap()
 }
@@ -298,6 +289,7 @@ fn batch(
 ) -> ProjectionCommitBatch {
     ProjectionCommitBatch {
         input: trusted,
+        order: InputOrder::Stream,
         ownership: vec![ownership()],
         mutations,
         observations,
@@ -343,52 +335,6 @@ fn remove_physical_row(repository: &InMemoryRepository) {
         .remove(&upsert_table_mutation(true).lock_key());
 }
 
-#[test]
-fn query_snapshot_probe_bounds_are_explicit() {
-    let probes = (0..crate::projection_protocol::MAX_PROJECTION_QUERY_CHECKPOINT_PROBES)
-        .map(|index| {
-            crate::projection_protocol::ProjectionCheckpointProbe::new(
-                topology(),
-                partition(),
-                ProjectionSource::new(
-                    format!("source-{index}"),
-                    format!("partition-{index}").into_bytes(),
-                )
-                .unwrap(),
-                ProjectionEpoch::new("source-v1").unwrap(),
-                ProjectionGeneration::initial(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert!(ProjectionQuerySnapshotRequest::new(
-        &scope_codec(),
-        Some(&serde_json::json!("tenant-a")),
-        "TodoView",
-        record_key(),
-        probes.clone(),
-    )
-    .is_ok());
-    let mut over_limit = probes;
-    over_limit.push(crate::projection_protocol::ProjectionCheckpointProbe::new(
-        topology(),
-        partition(),
-        ProjectionSource::new("source-over-limit", b"over-limit".to_vec()).unwrap(),
-        ProjectionEpoch::new("source-v1").unwrap(),
-        ProjectionGeneration::initial(),
-    ));
-    assert!(matches!(
-        ProjectionQuerySnapshotRequest::new(
-            &scope_codec(),
-            Some(&serde_json::json!("tenant-a")),
-            "TodoView",
-            record_key(),
-            over_limit,
-        ),
-        Err(ProjectionProtocolError::InvalidBatch(message))
-            if message.contains("maximum")
-    ));
-}
-
 #[tokio::test]
 async fn direct_projection_is_fenced_while_exact_failure_repair_is_pending() {
     let repository = repository().await;
@@ -403,7 +349,7 @@ async fn direct_projection_is_fenced_while_exact_failure_repair_is_pending() {
         .record_projection_failure(
             ProjectionFailureBatch::new(
                 input(
-                    0,
+                    1,
                     b"failed",
                     "failed-message",
                     "failed-cause",
@@ -417,7 +363,6 @@ async fn direct_projection_is_fenced_while_exact_failure_repair_is_pending() {
         )
         .await
         .unwrap();
-    assert!(failure.gap_free);
     let stopped = repository
         .projection_partition_runtime_state(&topology(), &partition())
         .await
@@ -439,12 +384,10 @@ async fn direct_projection_is_fenced_while_exact_failure_repair_is_pending() {
     assert_eq!(repaired.stopped_failure_id, None);
     let retry = repaired.pending_retry.unwrap();
     assert_eq!(retry.failure_id, "failure-1");
-    assert_eq!(retry.input, failure.input);
     assert_eq!(retry.input_fingerprint, failure.input_fingerprint);
     assert_eq!(retry.message_id, failure.message_id);
     assert_eq!(retry.causation_id, failure.causation_id);
     assert_eq!(retry.failed_generation, failure.generation);
-    assert_eq!(retry.gap_free, failure.gap_free);
 
     let mut staged_protocol = repository.projection_protocol.read().unwrap().clone();
     let mut staged_rows = repository
@@ -460,7 +403,7 @@ async fn direct_projection_is_fenced_while_exact_failure_repair_is_pending() {
             &direct_batch("direct-during-repair"),
             repository.projection_change_retention,
         ),
-        Err(ProjectionProtocolError::IncomparableInput)
+        Err(ProjectionProtocolError::PendingRetry { failure_id }) if failure_id == "failure-1"
     ));
 
     let partition_key = PartitionKey::new(&topology(), &partition());
@@ -684,8 +627,9 @@ async fn direct_projection_retention_preserves_durable_evidence() {
 async fn topology_bootstrap_is_required_for_noop_success_and_failure() {
     let repository = InMemoryRepository::new();
     let noop = ProjectionCommitBatch {
+        order: InputOrder::Stream,
         input: input(
-            0,
+            1,
             b"noop",
             "message-noop",
             "cause-noop",
@@ -827,7 +771,8 @@ async fn registration_is_global_and_rejects_unowned_rows_atomically() {
 
 /// What the shared repair scenario cannot see through the store's API: the
 /// stored lineage of the repair generation, and that a duplicate inherited
-/// from the failed generation writes no receipt of its own.
+/// from the failed generation writes no receipt of its own: one receipt per
+/// message, one head per stream.
 #[tokio::test]
 async fn repair_stores_generation_lineage_and_an_inherited_duplicate_writes_no_receipt() {
     let repository = repository().await;
@@ -895,12 +840,17 @@ async fn repair_stores_generation_lineage_and_an_inherited_duplicate_writes_no_r
         .await
         .unwrap();
     let protocol = repository.projection_protocol.read().unwrap();
-    assert!(!protocol
-        .applied_receipts
-        .contains_key(&CursorReceiptKey::new(
-            &input_cursor(1, "source-v1"),
-            generation,
-        )));
+    let mut messages = protocol
+        .receipts
+        .keys()
+        .map(|key| key.message_id.as_str())
+        .collect::<Vec<_>>();
+    messages.sort_unstable();
+    assert_eq!(messages, ["message-1", "message-2"]);
+    assert_eq!(
+        protocol.heads.values().copied().collect::<Vec<_>>(),
+        [StreamPosition::new(2, 0)]
+    );
     assert!(protocol.partitions[&partition_key]
         .pending_retry_failure_id
         .is_none());

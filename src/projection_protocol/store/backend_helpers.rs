@@ -36,11 +36,12 @@ pub(crate) fn failure_matches_batch(
     batch: &ProjectionFailureBatch,
 ) -> bool {
     failure.failure_id == batch.failure_id
-        && failure.input == batch.input.cursor
+        && failure.topology == batch.input.topology
+        && failure.partition == batch.input.partition
+        && failure.version == batch.input.version
         && failure.input_fingerprint == batch.input.fingerprint
         && failure.message_id == batch.input.message_id
         && failure.causation_id == batch.input.causation_id
-        && failure.gap_free == batch.input.gap_free
         && failure.generation == batch.input.generation
         && failure.failure_code == batch.failure_code
         && failure.failure_bytes == batch.failure_bytes
@@ -52,8 +53,7 @@ mod tests {
     use super::*;
     use crate::projection_protocol::{
         PartitionId, ProjectionChangeCursor, ProjectionEpoch, ProjectionGeneration,
-        ProjectionInputCursor, ProjectionInputFingerprint, ProjectionSource, ProjectorTopologyId,
-        TrustedProjectionInput,
+        ProjectionInputFingerprint, ProjectorTopologyId, TrustedProjectionInput,
     };
 
     fn topology() -> ProjectorTopologyId {
@@ -66,19 +66,13 @@ mod tests {
 
     fn failure_batch() -> ProjectionFailureBatch {
         let input = TrustedProjectionInput::mint(
-            ProjectionInputCursor::new(
-                topology(),
-                partition(),
-                ProjectionSource::new("todo_stream", b"todo-1".to_vec()).unwrap(),
-                ProjectionEpoch::new("source-v1").unwrap(),
-                1,
-            )
-            .unwrap(),
-            ProjectionInputFingerprint::from_canonical_bytes(b"input-1"),
+            topology(),
+            partition(),
+            None,
+            ProjectionInputFingerprint::of_input(b"input-1", "cause-1"),
             "message-1",
             "cause-1",
             ProjectionGeneration::initial(),
-            true,
         )
         .unwrap();
         ProjectionFailureBatch::new(input, "failure-1", "decode_error", b"bad payload".to_vec())
@@ -86,16 +80,17 @@ mod tests {
     }
 
     #[test]
-    fn failure_matches_batch_rejects_mismatched_gap_free_identity() {
+    fn failure_matches_batch_compares_the_whole_input_identity() {
         let batch = failure_batch();
         let mut failure = ProjectionFailure {
             failure_id: batch.failure_id.clone(),
-            input: batch.input.cursor.clone(),
-            input_fingerprint: batch.input.fingerprint,
+            topology: topology(),
+            partition: partition(),
+            version: None,
+            input_fingerprint: ProjectionInputFingerprint::of_input(b"input-2", "cause-1"),
             message_id: batch.input.message_id.clone(),
             causation_id: batch.input.causation_id.clone(),
             generation: batch.input.generation,
-            gap_free: !batch.input.gap_free,
             failure_code: batch.failure_code.clone(),
             failure_bytes: batch.failure_bytes.clone(),
             failure_digest: batch.failure_digest,
@@ -110,7 +105,7 @@ mod tests {
 
         assert!(!failure_matches_batch(&failure, &batch));
 
-        failure.gap_free = batch.input.gap_free;
+        failure.input_fingerprint = batch.input.fingerprint;
         assert!(failure_matches_batch(&failure, &batch));
     }
 }

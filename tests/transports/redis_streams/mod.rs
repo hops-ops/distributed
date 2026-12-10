@@ -6,6 +6,9 @@
 //!
 //!   REDIS_URL=redis://127.0.0.1:6379 cargo test --test transports --features redis-streams redis_streams::
 
+#[cfg(all(feature = "graphql", feature = "sqlite"))]
+mod modeled_projector;
+
 use distributed::bus::{
     Message, MessageKind, MessagePublisher, RedisStreamBus, RedisStreamPublisher,
 };

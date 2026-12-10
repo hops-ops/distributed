@@ -34,7 +34,7 @@ struct ExecutionMutation {
     scope: ProjectionRecordScope,
     kind: MutationKind,
     record: LoweredRecord,
-    source_snapshot: Option<crate::projection_protocol::SourceSnapshotVersion>,
+    source_snapshot: Option<crate::projection_protocol::StreamVersion>,
 }
 
 #[cfg(any(feature = "graphql", test))]
@@ -184,11 +184,7 @@ pub(crate) fn prepare_portable_projection(
     validate_execution_bounds(records.len(), client_visible)?;
     let source_snapshot = resolved
         .source_snapshots()
-        .then(|| {
-            crate::projection_protocol::SourceSnapshotVersion::from_occurrence(
-                resolved.occurrence(),
-            )
-        })
+        .then(|| crate::projection_protocol::StreamVersion::from_occurrence(resolved.occurrence()))
         .transpose()?;
 
     let mut mutations = Vec::with_capacity(records.len());
@@ -630,8 +626,8 @@ mod tests {
 
     use crate::projection_protocol::{
         PartitionId, ProjectionChangeCursor, ProjectionEpoch, ProjectionGeneration,
-        ProjectionInputCursor, ProjectionInputFingerprint, ProjectionRecordMetadata,
-        ProjectionScopeCodec, ProjectionSource, ProjectorTopologyId, TrustedProjectionInput,
+        ProjectionInputFingerprint, ProjectionRecordMetadata, ProjectionScopeCodec,
+        ProjectorTopologyId, TrustedProjectionInput,
     };
     use crate::read_model::{ReadModelWritePlanBuilder, RelationalReadModel};
     use crate::table::{
@@ -802,21 +798,14 @@ mod tests {
             .register_model("AuditView", AuditView::schema())
             .unwrap();
         let encoded_partition = codec.encode_partition(partition_value.as_ref()).unwrap();
-        let cursor = ProjectionInputCursor::new(
+        let input = TrustedProjectionInput::mint(
             topology,
             encoded_partition,
-            ProjectionSource::new("executor-source", b"scope".to_vec()).unwrap(),
-            ProjectionEpoch::new("source-v1").unwrap(),
-            1,
-        )
-        .unwrap();
-        let input = TrustedProjectionInput::mint(
-            cursor,
-            ProjectionInputFingerprint::from_canonical_bytes(b"executor-input"),
+            None,
+            ProjectionInputFingerprint::of_input(b"executor-input", "cause-1"),
             "message-1",
             "cause-1",
             ProjectionGeneration::initial(),
-            true,
         )
         .unwrap();
         ProjectionWorkspace::new(Arc::new(codec), partition_value, input).unwrap()

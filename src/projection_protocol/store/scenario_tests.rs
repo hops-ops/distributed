@@ -146,61 +146,48 @@ pub(crate) trait ProjectionProtocolScenario: Sized + Send + Sync {
             .unwrap()
     }
 
-    fn source(&self, name: &str, key: &[u8]) -> ProjectionSource {
-        ProjectionSource::new(name, key.to_vec()).unwrap()
+    /// Version `sequence` of the scenario's one stream, `todo/todo-1`, as
+    /// occurrence `message_id`.
+    fn version(&self, sequence: u64, message_id: &str) -> StreamVersion {
+        StreamVersion::for_test(false, ("todo", "todo-1"), (sequence, 0), message_id)
     }
 
-    fn input_cursor(&self, position: u64) -> ProjectionInputCursor {
-        ProjectionInputCursor::new(
-            self.topology(),
-            self.partition(),
-            self.source("todo_stream", b"todo-1"),
-            ProjectionEpoch::new("source-v1").unwrap(),
-            position,
-        )
-        .unwrap()
-    }
-
+    /// Message `message_id`, version `sequence` of the scenario's stream.
     fn input(
         &self,
-        position: u64,
+        sequence: u64,
         fingerprint: &[u8],
         message_id: &str,
         causation_id: &str,
         generation: ProjectionGeneration,
     ) -> TrustedProjectionInput {
         mint(
-            self.input_cursor(position),
+            self.topology(),
+            self.partition(),
+            Some(self.version(sequence, message_id)),
             fingerprint,
             message_id,
             causation_id,
             generation,
-            true,
         )
     }
 
     fn input_for_partition(
         &self,
         partition: PartitionId,
-        position: u64,
+        sequence: u64,
         fingerprint: &[u8],
         message_id: &str,
         causation_id: &str,
     ) -> TrustedProjectionInput {
         mint(
-            ProjectionInputCursor::new(
-                self.topology(),
-                partition,
-                self.source("todo_stream", b"todo-1"),
-                ProjectionEpoch::new("source-v1").unwrap(),
-                position,
-            )
-            .unwrap(),
+            self.topology(),
+            partition,
+            Some(self.version(sequence, message_id)),
             fingerprint,
             message_id,
             causation_id,
             ProjectionGeneration::initial(),
-            true,
         )
     }
 
@@ -248,6 +235,7 @@ pub(crate) trait ProjectionProtocolScenario: Sized + Send + Sync {
     ) -> ProjectionCommitBatch {
         ProjectionCommitBatch {
             input,
+            order: InputOrder::Stream,
             ownership: vec![self.ownership()],
             mutations,
             observations,
@@ -261,20 +249,22 @@ pub(crate) trait ProjectionProtocolScenario: Sized + Send + Sync {
 }
 
 fn mint(
-    cursor: ProjectionInputCursor,
+    topology: ProjectorTopologyId,
+    partition: PartitionId,
+    version: Option<StreamVersion>,
     fingerprint: &[u8],
     message_id: &str,
     causation_id: &str,
     generation: ProjectionGeneration,
-    gap_free: bool,
 ) -> TrustedProjectionInput {
     TrustedProjectionInput::mint(
-        cursor,
-        ProjectionInputFingerprint::from_canonical_bytes(fingerprint),
+        topology,
+        partition,
+        version,
+        ProjectionInputFingerprint::of_input(fingerprint, causation_id),
         message_id,
         causation_id,
         generation,
-        gap_free,
     )
     .unwrap()
 }
@@ -378,42 +368,19 @@ fn create<S: ProjectionProtocolScenario>(scenario: &S, id: &str) -> ProjectionRe
     )
 }
 
-fn checkpoint_probe<S: ProjectionProtocolScenario>(scenario: &S) -> ProjectionCheckpointProbe {
-    ProjectionCheckpointProbe::new(
-        scenario.topology(),
-        scenario.partition(),
-        scenario.source("todo_stream", b"todo-1"),
-        ProjectionEpoch::new("source-v1").unwrap(),
-        ProjectionGeneration::initial(),
-    )
-}
-
 fn snapshot_request<S: ProjectionProtocolScenario>(
     scenario: &S,
     schemas: &[&'static TableSchema],
     schema: &TableSchema,
     id: &str,
-    probes: Vec<ProjectionCheckpointProbe>,
 ) -> ProjectionQuerySnapshotRequest {
     ProjectionQuerySnapshotRequest::new(
         &codec(scenario, schemas),
         Some(&serde_json::json!(TENANT)),
         &schema.model_name,
         key(id),
-        probes,
     )
     .unwrap()
-}
-
-async fn inbox_has<S: ProjectionProtocolStore + InboxStore>(
-    store: &S,
-    input: &TrustedProjectionInput,
-) -> bool {
-    let receipt = input.inbox_receipt();
-    store
-        .inbox_contains(&receipt.consumer, &receipt.message_id)
-        .await
-        .unwrap()
 }
 
 async fn all_changes<S: ProjectionProtocolScenario>(
@@ -426,24 +393,45 @@ async fn all_changes<S: ProjectionProtocolScenario>(
         .unwrap()
 }
 
-/// A commit of `input` left nothing behind.
-async fn assert_input_left_no_trace<S: ProjectionProtocolInspect + InboxStore>(
+/// A commit of `input` left nothing behind: no receipt, so it is still to
+/// apply.
+async fn assert_input_left_no_trace<S: ProjectionProtocolInspect>(
     store: &S,
     input: &TrustedProjectionInput,
 ) {
-    assert!(!inbox_has(store, input).await);
-    assert_eq!(
-        store.projection_input_disposition(input).await.unwrap(),
-        ProjectionInputDisposition::Pending
+    let disposition = store.projection_input_disposition(input).await.unwrap();
+    assert!(
+        !matches!(disposition, ProjectionInputDisposition::Duplicate(_)),
+        "{disposition:?}"
     );
-    assert_eq!(
-        store
-            .projection_checkpoint(&input.cursor, input.generation)
-            .await
-            .unwrap()
-            .filter(|checkpoint| checkpoint.input() == &input.cursor),
-        None
-    );
+}
+
+/// The head of the scenario's stream in its partition.
+async fn head<S: ProjectionProtocolScenario>(scenario: &S, store: &S::Store) -> Option<u64> {
+    store
+        .projection_stream_head(
+            &scenario.topology(),
+            &scenario.partition(),
+            &scenario.version(1, "any"),
+        )
+        .await
+        .unwrap()
+        .map(|position| position.sequence())
+}
+
+fn empty_input<S: ProjectionProtocolScenario>(
+    scenario: &S,
+    sequence: u64,
+    name: &str,
+    generation: ProjectionGeneration,
+) -> TrustedProjectionInput {
+    scenario.input(
+        sequence,
+        name.as_bytes(),
+        &format!("{name}-message"),
+        &format!("{name}-cause"),
+        generation,
+    )
 }
 
 pub(crate) async fn input_disposition_is_read_only_exact_and_repair_fenced(
@@ -451,7 +439,7 @@ pub(crate) async fn input_disposition_is_read_only_exact_and_repair_fenced(
 ) {
     let repository = scenario.repository().await;
     let first_input = scenario.input(
-        1,
+        2,
         b"preflight-one",
         "preflight-message-1",
         "preflight-cause-1",
@@ -482,51 +470,44 @@ pub(crate) async fn input_disposition_is_read_only_exact_and_repair_fenced(
             .projection_input_disposition(&first_input)
             .await
             .unwrap(),
-        ProjectionInputDisposition::Duplicate(applied.checkpoint.unwrap())
+        ProjectionInputDisposition::Duplicate(applied.change.unwrap())
     );
 
-    let stale = scenario.input(
-        0,
-        b"preflight-stale",
+    let late = scenario.input(
+        1,
+        b"preflight-late",
         "preflight-message-0",
         "preflight-cause-0",
         ProjectionGeneration::initial(),
     );
     assert!(matches!(
         repository
-            .projection_input_disposition(&stale)
+            .projection_input_disposition(&late)
             .await
             .unwrap(),
-        ProjectionInputDisposition::Stale(checkpoint) if checkpoint.input().position() == 1
+        ProjectionInputDisposition::Late { head } if head.sequence() == 2
     ));
 
-    let corrupted = scenario.input(
-        1,
-        b"preflight-corrupt",
-        "preflight-message-1",
-        "preflight-cause-1",
-        ProjectionGeneration::initial(),
-    );
-    assert!(matches!(
-        repository.projection_input_disposition(&corrupted).await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-
-    let reused_message = scenario.input(
-        2,
-        b"preflight-two",
-        "preflight-message-1",
-        "preflight-cause-2",
-        ProjectionGeneration::initial(),
-    );
-    assert!(matches!(
-        repository.projection_input_disposition(&reused_message).await,
-        Err(ProjectionProtocolError::MessageIdReuse { message_id })
-            if message_id == "preflight-message-1"
-    ));
+    for (fingerprint, causation) in [
+        (&b"preflight-other-bytes"[..], "preflight-cause-1"),
+        (&b"preflight-one"[..], "preflight-other-cause"),
+    ] {
+        let reused = scenario.input(
+            3,
+            fingerprint,
+            "preflight-message-1",
+            causation,
+            ProjectionGeneration::initial(),
+        );
+        assert!(matches!(
+            repository.projection_input_disposition(&reused).await,
+            Err(ProjectionProtocolError::MessageIdReuse { message_id })
+                if message_id == "preflight-message-1"
+        ));
+    }
 
     let failed_input = scenario.input(
-        2,
+        3,
         b"preflight-two",
         "preflight-message-2",
         "preflight-cause-2",
@@ -554,7 +535,7 @@ pub(crate) async fn input_disposition_is_read_only_exact_and_repair_fenced(
         .await
         .unwrap();
     let retry = scenario.input(
-        2,
+        3,
         b"preflight-two",
         "preflight-message-2",
         "preflight-cause-2",
@@ -577,14 +558,14 @@ pub(crate) async fn input_disposition_is_read_only_exact_and_repair_fenced(
     assert!(matches!(
         repository
             .projection_input_disposition(&scenario.input(
-                3,
+                4,
                 b"preflight-later",
                 "preflight-message-3",
                 "preflight-cause-3",
                 generation,
             ))
             .await,
-        Err(ProjectionProtocolError::IncomparableInput)
+        Err(ProjectionProtocolError::PendingRetry { failure_id }) if failure_id == preflight_failure
     ));
 
     let repaired = repository
@@ -596,13 +577,14 @@ pub(crate) async fn input_disposition_is_read_only_exact_and_repair_fenced(
             .projection_input_disposition(&retry)
             .await
             .unwrap(),
-        ProjectionInputDisposition::Duplicate(repaired.checkpoint.unwrap())
+        ProjectionInputDisposition::Duplicate(repaired.change.unwrap())
     );
 }
 
-pub(crate) async fn identical_redelivery_advances_only_broker_checkpoint(
-    scenario: impl ProjectionProtocolScenario,
-) {
+/// A message applies once per partition. Its receipt outlives the generation
+/// that applied it: after a repair, the same message is still a duplicate,
+/// and a caller that supplies its effects again cannot repeat them.
+pub(crate) async fn a_receipt_outlives_its_generation(scenario: impl ProjectionProtocolScenario) {
     let store = scenario.repository().await;
     let first = scenario.input(
         1,
@@ -616,26 +598,15 @@ pub(crate) async fn identical_redelivery_advances_only_broker_checkpoint(
         RecordTransition::Upsert,
     );
     let scope = mutation.scope.clone();
-    store
+    let applied = store
         .commit_projection(scenario.batch(first.clone(), vec![mutation], Vec::new()))
         .await
         .unwrap();
+    let receipt = applied.change.clone().unwrap();
     let original = store.projection_record(&scope).await.unwrap().unwrap();
-    let repeat = scenario.input(
-        2,
-        b"immutable-input",
-        "message-repeat",
-        "cause-repeat",
-        ProjectionGeneration::initial(),
-    );
-    assert_eq!(
-        store.projection_input_disposition(&repeat).await.unwrap(),
-        ProjectionInputDisposition::Redelivery
-    );
-    // Even a caller that supplies effects again cannot repeat them.
     let repeated = store
         .commit_projection(scenario.batch(
-            repeat.clone(),
+            first.clone(),
             vec![scenario.mutation(
                 ProjectionRecordExpectation::Missing,
                 RecordTransition::Upsert,
@@ -645,111 +616,34 @@ pub(crate) async fn identical_redelivery_advances_only_broker_checkpoint(
         .await
         .unwrap();
     assert_eq!(repeated.outcome, ProjectionCommitOutcome::Duplicate);
-    assert_eq!(repeated.checkpoint.unwrap().input().position(), 2);
-    assert_eq!(repeated.changes.len(), 1);
-    assert_eq!(repeated.changes[0].kind, ProjectionChangeKind::Checkpoint);
+    assert_eq!(repeated.change, Some(receipt.clone()));
+    assert!(repeated.changes.is_empty());
     assert_eq!(
         store.projection_record(&scope).await.unwrap().unwrap(),
         original
     );
-    assert!(matches!(
-        store.projection_input_disposition(&repeat).await.unwrap(),
-        ProjectionInputDisposition::Duplicate(_)
-    ));
-    let next = scenario.input(
-        3,
-        b"next-input",
-        "message-next",
-        "cause-next",
-        ProjectionGeneration::initial(),
-    );
-    let next = store
-        .commit_projection(scenario.batch(next, Vec::new(), Vec::new()))
-        .await
-        .unwrap();
-    // Behind the head, the alias position is still proven applied: the
-    // message's receipt, not a receipt of the alias, is the proof.
-    let head = next.checkpoint.unwrap();
-    assert_eq!(
-        store.projection_input_disposition(&repeat).await.unwrap(),
-        ProjectionInputDisposition::Duplicate(head.clone())
-    );
-    let presented_again = store
-        .commit_projection(scenario.batch(repeat.clone(), Vec::new(), Vec::new()))
-        .await
-        .unwrap();
-    assert_eq!(presented_again.outcome, ProjectionCommitOutcome::Duplicate);
-    assert_eq!(presented_again.checkpoint, Some(head));
-    // Every alias position permanently retains the original bytes and identity.
-    let substitution = scenario.input(
-        2,
-        b"immutable-input",
-        "substituted-message",
-        "cause-repeat",
-        ProjectionGeneration::initial(),
-    );
-    assert!(matches!(
-        store.projection_input_disposition(&substitution).await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-    let altered = scenario.input(
-        4,
-        b"changed-input",
-        "message-repeat",
-        "cause-repeat",
-        ProjectionGeneration::initial(),
-    );
-    assert!(store.projection_input_disposition(&altered).await.is_err());
-    let other_partition = scenario.input_for_partition(
-        PartitionId::new(b"other-partition".to_vec()).unwrap(),
-        1,
-        b"immutable-input",
-        "message-repeat",
-        "cause-repeat",
-    );
-    assert!(matches!(
-        store.projection_input_disposition(&other_partition).await,
-        Err(ProjectionProtocolError::MessageIdReuse { .. })
-    ));
 
-    // A repaired generation owns a fresh execution history. An old-generation
-    // receipt must not suppress that generation's first actual delivery.
-    let failed = scenario.input(
-        4,
-        b"repair-input",
-        "repair-message",
-        "repair-cause",
-        ProjectionGeneration::initial(),
-    );
-    let repair_redelivery = scenario.failure_id("repair-redelivery");
+    let failed = empty_input(&scenario, 2, "repair", ProjectionGeneration::initial());
+    let failure_id = scenario.failure_id("receipt-repair");
     store
-        .record_projection_failure(scenario.failure(failed, &repair_redelivery))
+        .record_projection_failure(scenario.failure(failed, &failure_id))
         .await
         .unwrap();
     let generation = store
-        .repair_projection(
-            &scenario.topology(),
-            &scenario.partition(),
-            &repair_redelivery,
-        )
+        .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
         .await
         .unwrap();
     store
         .commit_projection(scenario.batch(
-            scenario.input(
-                4,
-                b"repair-input",
-                "repair-message",
-                "repair-cause",
-                generation,
-            ),
+            empty_input(&scenario, 2, "repair", generation),
             Vec::new(),
             Vec::new(),
         ))
         .await
         .unwrap();
+
     let replay = scenario.input(
-        5,
+        1,
         b"immutable-input",
         "message-repeat",
         "cause-repeat",
@@ -757,70 +651,298 @@ pub(crate) async fn identical_redelivery_advances_only_broker_checkpoint(
     );
     assert_eq!(
         store.projection_input_disposition(&replay).await.unwrap(),
-        ProjectionInputDisposition::Pending
+        ProjectionInputDisposition::Duplicate(receipt.clone()),
+        "the receipt survived the repair"
     );
-    let applied = store
+    let replayed = store
         .commit_projection(scenario.batch(
             replay,
             vec![scenario.mutation(
-                ProjectionRecordExpectation::Exact(original.revision),
+                ProjectionRecordExpectation::Exact(original.revision.clone()),
                 RecordTransition::Upsert,
             )],
             Vec::new(),
         ))
         .await
         .unwrap();
-    assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
-    let repeated = scenario.input(
-        6,
-        b"immutable-input",
-        "message-repeat",
-        "cause-repeat",
-        generation,
-    );
+    assert_eq!(replayed.outcome, ProjectionCommitOutcome::Duplicate);
+    assert_eq!(replayed.change, Some(receipt));
     assert_eq!(
-        store.projection_input_disposition(&repeated).await.unwrap(),
-        ProjectionInputDisposition::Redelivery
+        store.projection_record(&scope).await.unwrap().unwrap(),
+        original
     );
 }
 
-pub(crate) async fn message_identity_is_topology_wide_across_projection_partitions(
-    scenario: impl ProjectionProtocolScenario,
-) {
+/// A message id is one input within its partition. Another partition of the
+/// topology applies the same message on its own.
+pub(crate) async fn message_identity_is_per_partition(scenario: impl ProjectionProtocolScenario) {
     let repository = scenario.repository().await;
+    let input = scenario.input(
+        1,
+        b"partitioned-message",
+        "partitioned-message",
+        "partitioned-cause",
+        ProjectionGeneration::initial(),
+    );
     repository
-        .commit_projection(scenario.batch(
-            scenario.input(
-                1,
-                b"topology-wide-message",
-                "topology-wide-message",
-                "topology-wide-cause",
-                ProjectionGeneration::initial(),
-            ),
-            Vec::new(),
-            Vec::new(),
-        ))
+        .commit_projection(scenario.batch(input, Vec::new(), Vec::new()))
         .await
         .unwrap();
 
     let other_partition = ProjectionScopeCodec::new(scenario.topology())
         .encode_partition(Some(&serde_json::json!("tenant-b")))
         .unwrap();
-    let remapped = scenario.input_for_partition(
+    let elsewhere = scenario.input_for_partition(
         other_partition,
         1,
-        b"topology-wide-message",
-        "topology-wide-message",
-        "topology-wide-cause",
+        b"partitioned-message",
+        "partitioned-message",
+        "partitioned-cause",
     );
-
-    assert!(matches!(
+    assert_eq!(
         repository
-            .commit_projection(scenario.batch(remapped, Vec::new(), Vec::new()))
-            .await,
-        Err(ProjectionProtocolError::MessageIdReuse { message_id })
-            if message_id == "topology-wide-message"
+            .projection_input_disposition(&elsewhere)
+            .await
+            .unwrap(),
+        ProjectionInputDisposition::Pending
+    );
+    let applied = repository
+        .commit_projection(scenario.batch(elsewhere, Vec::new(), Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
+}
+
+/// A derived occurrence carries its parent's version under its own id, so an
+/// equal version under another id is a new input, not a late one. The head
+/// stays where it was.
+pub(crate) async fn an_equal_version_under_another_id_is_pending(
+    scenario: impl ProjectionProtocolScenario,
+) {
+    let store = scenario.repository().await;
+    store
+        .commit_projection(scenario.batch(
+            empty_input(&scenario, 2, "parent", ProjectionGeneration::initial()),
+            Vec::new(),
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    let sibling = empty_input(&scenario, 2, "derived", ProjectionGeneration::initial());
+    assert_eq!(
+        store.projection_input_disposition(&sibling).await.unwrap(),
+        ProjectionInputDisposition::Pending
+    );
+    let applied = store
+        .commit_projection(scenario.batch(sibling.clone(), Vec::new(), Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
+    assert_eq!(head(&scenario, &store).await, Some(2));
+    assert!(matches!(
+        store.projection_input_disposition(&sibling).await.unwrap(),
+        ProjectionInputDisposition::Duplicate(_)
     ));
+}
+
+/// In a snapshot program a late input runs: the row's stored version proves
+/// it superseded, so it writes nothing, its receipt is recorded and the head
+/// stays. A write of its older snapshot is refused.
+pub(crate) async fn a_late_input_in_a_snapshot_program_is_superseded(
+    scenario: impl ProjectionProtocolScenario,
+) {
+    let store = scenario.repository().await;
+    let mut mutation = scenario.mutation(
+        ProjectionRecordExpectation::Missing,
+        RecordTransition::Upsert,
+    );
+    mutation.source_snapshot = Some(scenario.version(2, "snapshot-2-message"));
+    let scope = mutation.scope.clone();
+    let mut newer = scenario.batch(
+        empty_input(&scenario, 2, "snapshot-2", ProjectionGeneration::initial()),
+        vec![mutation],
+        Vec::new(),
+    );
+    newer.order = InputOrder::Snapshot;
+    store.commit_projection(newer).await.unwrap();
+    let row = store.projection_record(&scope).await.unwrap().unwrap();
+    let physical = scenario.physical_row(&store, RECORD_ID).await;
+
+    let late = empty_input(&scenario, 1, "snapshot-1", ProjectionGeneration::initial());
+    assert!(matches!(
+        store.projection_input_disposition(&late).await.unwrap(),
+        ProjectionInputDisposition::Late { head } if head.sequence() == 2
+    ));
+    let mut stale_write = scenario.mutation(
+        ProjectionRecordExpectation::Exact(row.revision.clone()),
+        RecordTransition::Upsert,
+    );
+    stale_write.source_snapshot = Some(scenario.version(1, "snapshot-1-message"));
+    let mut refused = scenario.batch(late.clone(), vec![stale_write], Vec::new());
+    refused.order = InputOrder::Snapshot;
+    assert!(matches!(
+        store.commit_projection(refused).await,
+        Err(ProjectionProtocolError::InvalidBatch(_))
+    ));
+    assert_input_left_no_trace(&store, &late).await;
+
+    let mut superseded = scenario.batch(late.clone(), Vec::new(), Vec::new());
+    superseded.order = InputOrder::Snapshot;
+    let applied = store.commit_projection(superseded).await.unwrap();
+    assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
+    assert_eq!(store.projection_record(&scope).await.unwrap().unwrap(), row);
+    assert_eq!(scenario.physical_row(&store, RECORD_ID).await, physical);
+    assert_eq!(head(&scenario, &store).await, Some(2));
+    assert!(matches!(
+        store.projection_input_disposition(&late).await.unwrap(),
+        ProjectionInputDisposition::Duplicate(_)
+    ));
+}
+
+/// In a stream-ordered program a late input is `out_of_order_input`, naming
+/// both versions, and leaves no trace. Recorded as a failure it stops the
+/// partition; a repair retries it, matched by message id, and it applies
+/// without moving the head back.
+pub(crate) async fn a_late_input_in_a_stream_program_stops_the_partition(
+    scenario: impl ProjectionProtocolScenario,
+) {
+    let store = scenario.repository().await;
+    store
+        .commit_projection(scenario.batch(
+            empty_input(&scenario, 2, "stream-2", ProjectionGeneration::initial()),
+            Vec::new(),
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    let late = empty_input(&scenario, 1, "stream-1", ProjectionGeneration::initial());
+    match store
+        .commit_projection(scenario.batch(late.clone(), Vec::new(), Vec::new()))
+        .await
+    {
+        Err(ProjectionProtocolError::OutOfOrderInput { input, head }) => {
+            assert_eq!(head.sequence(), 2);
+            assert!(input.contains("todo/todo-1 at 1.0"), "{input}");
+            assert!(input.contains("stream-1-message"), "{input}");
+        }
+        other => panic!("a late input of a stream program: {other:?}"),
+    }
+    assert_input_left_no_trace(&store, &late).await;
+
+    let failure_id = scenario.failure_id("out-of-order");
+    let failure = store
+        .record_projection_failure(
+            ProjectionFailureBatch::new(
+                late.clone(),
+                &failure_id,
+                "out_of_order_input",
+                b"stream-1 after stream-2".to_vec(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failure.version, late.version);
+    assert!(matches!(
+        store
+            .commit_projection(scenario.batch(
+                empty_input(&scenario, 3, "stream-3", ProjectionGeneration::initial()),
+                Vec::new(),
+                Vec::new(),
+            ))
+            .await,
+        Err(ProjectionProtocolError::PartitionStopped { failure_id: stopped })
+            if stopped == failure_id
+    ));
+
+    let generation = store
+        .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
+        .await
+        .unwrap();
+    let retry = empty_input(&scenario, 1, "stream-1", generation);
+    assert_eq!(
+        store.projection_input_disposition(&retry).await.unwrap(),
+        ProjectionInputDisposition::Pending,
+        "the retried input is matched by message id, whatever its version"
+    );
+    let applied = store
+        .commit_projection(scenario.batch(retry.clone(), Vec::new(), Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
+    assert_eq!(head(&scenario, &store).await, Some(2));
+    let next = store
+        .commit_projection(scenario.batch(
+            empty_input(&scenario, 3, "stream-3", generation),
+            Vec::new(),
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next.outcome, ProjectionCommitOutcome::Applied);
+    assert_eq!(head(&scenario, &store).await, Some(3));
+}
+
+/// An external producer's facts about one entity are one stream, ordered by
+/// the producer's position. Another entity, and an aggregate stream of the
+/// same names, are other streams.
+pub(crate) async fn an_external_fact_stream_is_ordered_by_its_position(
+    scenario: impl ProjectionProtocolScenario,
+) {
+    let store = scenario.repository().await;
+    let fact = |entity: &str, position: u64, external: bool| {
+        let message_id = format!("fact-{entity}-{position}-{external}");
+        mint(
+            scenario.topology(),
+            scenario.partition(),
+            Some(StreamVersion::for_test(
+                external,
+                ("identity-provider", entity),
+                (position, 0),
+                &message_id,
+            )),
+            message_id.as_bytes(),
+            &message_id,
+            "fact-cause",
+            ProjectionGeneration::initial(),
+        )
+    };
+    store
+        .commit_projection(scenario.batch(fact("user-a", 10, true), Vec::new(), Vec::new()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .projection_input_disposition(&fact("user-a", 9, true))
+            .await
+            .unwrap(),
+        ProjectionInputDisposition::Late { head } if head.sequence() == 10
+    ));
+    for other_stream in [fact("user-b", 9, true), fact("user-a", 9, false)] {
+        assert_eq!(
+            store
+                .projection_input_disposition(&other_stream)
+                .await
+                .unwrap(),
+            ProjectionInputDisposition::Pending
+        );
+    }
+    store
+        .commit_projection(scenario.batch(fact("user-a", 11, true), Vec::new(), Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .projection_stream_head(
+                &scenario.topology(),
+                &scenario.partition(),
+                &StreamVersion::for_test(true, ("identity-provider", "user-a"), (1, 0), "any"),
+            )
+            .await
+            .unwrap()
+            .map(|position| position.sequence()),
+        Some(11)
+    );
 }
 
 /// Recording the same failure twice yields the one failure, which stops its
@@ -1045,7 +1167,7 @@ pub(crate) async fn tombstone_requires_explicit_exact_recreation(
     assert!(scenario.row_exists(&repository).await);
 }
 
-fn source_snapshot(sequence: u64) -> crate::projection_protocol::SourceSnapshotVersion {
+fn source_snapshot(sequence: u64) -> crate::projection_protocol::StreamVersion {
     serde_json::from_value(serde_json::json!({
         "aggregate_type": "todo",
         "aggregate_id": "todo-1",
@@ -1291,50 +1413,6 @@ pub(crate) async fn another_partition_cannot_create_an_owned_row(
     assert!(scenario.row_exists(&repository).await);
 }
 
-/// An input that contradicts its source's registered capability is corrupt,
-/// whatever else is wrong with it: corruption outranks message-ID reuse.
-pub(crate) async fn source_capability_mismatch_outranks_message_id_reuse(
-    scenario: impl ProjectionProtocolScenario,
-) {
-    let repository = scenario.repository().await;
-    repository
-        .commit_projection(scenario.batch(
-            scenario.input(
-                1,
-                b"capability-one",
-                "capability-message",
-                "capability-cause",
-                ProjectionGeneration::initial(),
-            ),
-            Vec::new(),
-            Vec::new(),
-        ))
-        .await
-        .unwrap();
-    let contradicting = TrustedProjectionInput::mint(
-        scenario.input_cursor(2),
-        ProjectionInputFingerprint::from_canonical_bytes(b"capability-two"),
-        "capability-message",
-        "capability-cause",
-        ProjectionGeneration::initial(),
-        false,
-    )
-    .unwrap();
-
-    assert!(matches!(
-        repository
-            .projection_input_disposition(&contradicting)
-            .await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-    assert!(matches!(
-        repository
-            .commit_projection(scenario.batch(contradicting, Vec::new(), Vec::new()))
-            .await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-}
-
 /// Nobody declares a change epoch. The store mints one when a write creates
 /// the partition, and every later write of that partition continues it.
 pub(crate) async fn a_new_partition_mints_its_change_epoch_once(
@@ -1351,15 +1429,14 @@ pub(crate) async fn a_new_partition_mints_its_change_epoch_once(
         .stored_change_epoch(&repository)
         .await
         .expect("the first write created the partition");
-    let change_epoch =
-        |checkpoint: Option<&ProjectionCheckpoint>| checkpoint.unwrap().change().epoch().clone();
-    assert_eq!(change_epoch(first.checkpoint.as_ref()), minted);
+    let change_epoch = |change: Option<&ProjectionChangeCursor>| change.unwrap().epoch().clone();
+    assert_eq!(change_epoch(first.change.as_ref()), minted);
 
     let second = repository
         .commit_projection(noop(&scenario, 2, ProjectionGeneration::initial()))
         .await
         .unwrap();
-    assert_eq!(change_epoch(second.checkpoint.as_ref()), minted);
+    assert_eq!(change_epoch(second.change.as_ref()), minted);
     let failure = repository
         .record_projection_failure(scenario.failure(
             scenario.input(
@@ -1394,7 +1471,7 @@ pub(crate) async fn an_existing_partition_keeps_the_change_epoch_it_has(
         .await
         .unwrap();
     assert_eq!(committed.outcome, ProjectionCommitOutcome::Applied);
-    assert_eq!(committed.checkpoint.unwrap().change().epoch(), &declared);
+    assert_eq!(committed.change.unwrap().epoch(), &declared);
     let failure = repository
         .record_projection_failure(scenario.failure(
             scenario.input(
@@ -1418,28 +1495,22 @@ pub(crate) async fn an_existing_partition_keeps_the_change_epoch_it_has(
 fn assert_query_snapshot_is_coherent(snapshot: &ProjectionQuerySnapshot) {
     let row = snapshot.row.as_ref().expect("physical row");
     let record = snapshot.record.as_ref().expect("record metadata");
-    let checkpoint = snapshot.checkpoints[0]
-        .checkpoint
-        .as_ref()
-        .expect("source checkpoint");
     let value = match row.get("value") {
         Some(RowValue::String(value)) => value.parse::<u64>().unwrap(),
         other => panic!("unexpected query snapshot value {other:?}"),
     };
     assert_eq!(value, record.revision.revision());
-    assert_eq!(value, checkpoint.input().position());
-    assert_eq!(record.change, *checkpoint.change());
     assert_eq!(
         snapshot.change_head.as_ref(),
-        Some(checkpoint.change()),
+        Some(&record.change),
         "live resume head must come from the same snapshot"
     );
     assert_eq!(snapshot.compacted_through, 0);
 }
 
 /// A query snapshot read while a writer advances the row never pairs one
-/// commit's row with another commit's revision, checkpoint or change head.
-pub(crate) async fn query_snapshot_never_mixes_row_revision_checkpoint_or_resume_head(
+/// commit's row with another commit's revision or change head.
+pub(crate) async fn query_snapshot_never_mixes_row_revision_or_resume_head(
     scenario: impl ProjectionProtocolScenario,
 ) {
     let repository = scenario.repository().await;
@@ -1449,7 +1520,6 @@ pub(crate) async fn query_snapshot_never_mixes_row_revision_checkpoint_or_resume
             &[scenario.schema()],
             scenario.schema(),
             RECORD_ID,
-            vec![checkpoint_probe(&scenario)],
         )
     };
     let write = |position: u64, expectation| {
@@ -1541,6 +1611,7 @@ pub(crate) async fn execution_snapshot_echoes_every_requested_scope_across_table
     };
     repository
         .commit_projection(ProjectionCommitBatch {
+            order: InputOrder::Stream,
             input: scenario.input(
                 1,
                 b"execution-snapshot",
@@ -1558,7 +1629,7 @@ pub(crate) async fn execution_snapshot_echoes_every_requested_scope_across_table
         .await
         .unwrap();
 
-    let root = |schema, id| snapshot_request(&scenario, &schemas, schema, id, Vec::new());
+    let root = |schema, id| snapshot_request(&scenario, &schemas, schema, id);
     let execution_request = ProjectionExecutionSnapshotBatchRequest::new(vec![
         root(parent, "parent-1"),
         root(child, "child-1"),
@@ -1612,6 +1683,7 @@ pub(crate) async fn one_four_table_occurrence_commits_rows_and_every_causal_arti
     );
     let result = repository
         .commit_projection(ProjectionCommitBatch {
+            order: InputOrder::Stream,
             input: trusted.clone(),
             ownership: schemas.iter().map(|schema| ownership(schema)).collect(),
             mutations: schemas
@@ -1652,13 +1724,16 @@ pub(crate) async fn one_four_table_occurrence_commits_rows_and_every_causal_arti
         .iter()
         .all(|change| change.kind == ProjectionChangeKind::RecordUpsert));
     assert_eq!(
-        result
-            .checkpoint
-            .as_ref()
-            .map(|checkpoint| checkpoint.input()),
-        Some(&trusted.cursor)
+        result.change.as_ref(),
+        result.changes.last().map(|change| &change.cursor)
     );
-    assert!(inbox_has(&repository, &trusted).await);
+    assert!(matches!(
+        repository
+            .projection_input_disposition(&trusted)
+            .await
+            .unwrap(),
+        ProjectionInputDisposition::Duplicate(_)
+    ));
     assert_eq!(
         repository
             .projection_causation_evidence(
@@ -1677,13 +1752,7 @@ pub(crate) async fn one_four_table_occurrence_commits_rows_and_every_causal_arti
 
     for (index, schema) in schemas.iter().enumerate() {
         let snapshot = repository
-            .projection_query_snapshot(&snapshot_request(
-                &scenario,
-                &schemas,
-                schema,
-                &id(index),
-                vec![checkpoint_probe(&scenario)],
-            ))
+            .projection_query_snapshot(&snapshot_request(&scenario, &schemas, schema, &id(index)))
             .await
             .unwrap();
         assert!(snapshot.row.is_some());
@@ -1693,13 +1762,6 @@ pub(crate) async fn one_four_table_occurrence_commits_rows_and_every_causal_arti
                 .as_ref()
                 .map(|record| record.revision.revision()),
             Some(1)
-        );
-        assert_eq!(
-            snapshot.checkpoints[0]
-                .checkpoint
-                .as_ref()
-                .map(|checkpoint| checkpoint.input()),
-            Some(&trusted.cursor)
         );
     }
 }
@@ -1730,7 +1792,6 @@ pub(crate) async fn commit_failure_at_each_position_rolls_back_every_side_effect
                 &[scenario.schema()],
                 scenario.schema(),
                 &id(index),
-                Vec::new(),
             )
         };
         let first_position = 2 * fail_at as u64 + 1;
@@ -1776,10 +1837,7 @@ pub(crate) async fn commit_failure_at_each_position_rolls_back_every_side_effect
             &format!("matrix-cause-2-{fail_at}"),
             ProjectionGeneration::initial(),
         );
-        let checkpoint_before = repository
-            .projection_checkpoint(&retry_input.cursor, ProjectionGeneration::initial())
-            .await
-            .unwrap();
+        let head_before = head(&scenario, &repository).await;
 
         let failed_batch = || {
             scenario.batch(
@@ -1831,11 +1889,8 @@ pub(crate) async fn commit_failure_at_each_position_rolls_back_every_side_effect
             "failure position {fail_at}"
         );
         assert_eq!(
-            repository
-                .projection_checkpoint(&retry_input.cursor, ProjectionGeneration::initial())
-                .await
-                .unwrap(),
-            checkpoint_before,
+            head(&scenario, &repository).await,
+            head_before,
             "failure position {fail_at}"
         );
         assert_input_left_no_trace(&repository, &retry_input).await;
@@ -1905,13 +1960,7 @@ pub(crate) async fn table_failure_rolls_back_rows_protocol_and_inbox(
             .unwrap(),
         None
     );
-    assert_eq!(
-        repository
-            .projection_checkpoint(&input.cursor, ProjectionGeneration::initial())
-            .await
-            .unwrap(),
-        None
-    );
+    assert_eq!(head(&scenario, &repository).await, None);
     assert_eq!(
         repository
             .projection_partition_runtime_state(&scenario.topology(), &scenario.partition())
@@ -2056,7 +2105,6 @@ pub(crate) async fn physical_row_drift_is_rejected_without_side_effects(
                         &[scenario.schema()],
                         scenario.schema(),
                         operation,
-                        Vec::new(),
                     ))
                     .await,
                 Err(ProjectionProtocolError::RecordMissing { .. })
@@ -2485,29 +2533,32 @@ pub(crate) async fn change_page_with_a_hole_is_rejected(scenario: impl Projectio
     assert!(held(read(Some(3), 100).await).is_empty());
 }
 
+/// Message `message_id` of another stream of the scenario's partition.
 fn other_source_input<S: ProjectionProtocolScenario>(
     scenario: &S,
     message_id: &str,
     generation: ProjectionGeneration,
 ) -> TrustedProjectionInput {
     mint(
-        ProjectionInputCursor::new(
-            scenario.topology(),
-            scenario.partition(),
-            scenario.source("other_stream", b"other-1"),
-            ProjectionEpoch::new("source-v1").unwrap(),
-            0,
-        )
-        .unwrap(),
+        scenario.topology(),
+        scenario.partition(),
+        Some(StreamVersion::for_test(
+            false,
+            ("other", "other-1"),
+            (1, 0),
+            message_id,
+        )),
         b"other-input",
         message_id,
         "other-cause",
         generation,
-        true,
     )
 }
 
-pub(crate) async fn cursor_fences_are_exact_and_non_mutating(
+/// A delivered-again input is a duplicate that changes nothing; its message
+/// id with other bytes or another causation is refused; a late input of a
+/// stream program is refused. None of them writes anything.
+pub(crate) async fn receipts_are_exact_and_refusals_are_non_mutating(
     scenario: impl ProjectionProtocolScenario,
 ) {
     let repository = scenario.repository().await;
@@ -2519,7 +2570,7 @@ pub(crate) async fn cursor_fences_are_exact_and_non_mutating(
     };
     let applied = repository
         .commit_projection(scenario.batch(
-            scenario.input(1, b"input-1", "message-1", "cause-1", initial),
+            scenario.input(2, b"input-2", "message-2", "cause-2", initial),
             vec![create(&scenario, RECORD_ID)],
             Vec::new(),
         ))
@@ -2530,7 +2581,7 @@ pub(crate) async fn cursor_fences_are_exact_and_non_mutating(
 
     let duplicate = repository
         .commit_projection(scenario.batch(
-            scenario.input(1, b"input-1", "message-1", "cause-1", initial),
+            scenario.input(2, b"input-2", "message-2", "cause-2", initial),
             vec![create(&scenario, RECORD_ID)],
             Vec::new(),
         ))
@@ -2538,223 +2589,38 @@ pub(crate) async fn cursor_fences_are_exact_and_non_mutating(
         .unwrap();
     assert_eq!(duplicate.outcome, ProjectionCommitOutcome::Duplicate);
     assert!(duplicate.changes.is_empty());
-    assert_eq!(
-        duplicate.checkpoint.as_ref().unwrap().change(),
-        applied.checkpoint.as_ref().unwrap().change()
-    );
+    assert_eq!(duplicate.change, applied.change);
 
-    for corrupted in [
-        scenario.input(1, b"input-1", "different-message", "cause-1", initial),
-        scenario.input(1, b"input-1", "message-1", "different-cause", initial),
-        scenario.input(1, b"corrupt", "message-corrupt", "cause-1", initial),
+    for reused in [
+        scenario.input(2, b"input-2", "message-2", "different-cause", initial),
+        scenario.input(3, b"different-bytes", "message-2", "cause-2", initial),
     ] {
         assert!(matches!(
-            commit(corrupted).await,
-            Err(ProjectionProtocolError::InputCorruption)
+            commit(reused).await,
+            Err(ProjectionProtocolError::MessageIdReuse { message_id })
+                if message_id == "message-2"
         ));
     }
-
-    let stale = commit(scenario.input(0, b"older", "message-0", "cause-0", initial))
-        .await
-        .unwrap();
-    assert_eq!(stale.outcome, ProjectionCommitOutcome::StaleInput);
     assert!(matches!(
-        commit(scenario.input(0, b"older", "message-1", "cause-0", initial)).await,
-        Err(ProjectionProtocolError::MessageIdReuse { .. })
-    ));
-    let incomparable = mint(
-        ProjectionInputCursor::new(
-            scenario.topology(),
-            scenario.partition(),
-            scenario.source("todo_stream", b"todo-1"),
-            ProjectionEpoch::new("source-v2").unwrap(),
-            2,
-        )
-        .unwrap(),
-        b"new-epoch",
-        "message-new-epoch",
-        "cause-new-epoch",
-        initial,
-        true,
-    );
-    assert!(matches!(
-        commit(incomparable).await,
-        Err(ProjectionProtocolError::IncomparableInput)
+        commit(scenario.input(1, b"older", "message-1", "cause-1", initial)).await,
+        Err(ProjectionProtocolError::OutOfOrderInput { .. })
     ));
 
     assert_eq!(
         all_changes(&scenario, &repository).await,
         ProjectionChangeRead::Changes {
-            head: applied
-                .checkpoint
-                .map(|checkpoint| checkpoint.change().clone()),
+            head: applied.change.clone(),
             compacted_through: 0,
             changes: applied.changes,
         }
     );
+    assert_eq!(head(&scenario, &repository).await, Some(2));
 }
 
-pub(crate) async fn message_receipts_and_gap_capability_are_immutable(
-    scenario: impl ProjectionProtocolScenario,
-) {
-    let repository = scenario.repository().await;
-    let initial = ProjectionGeneration::initial();
-    let commit = |input| {
-        let repository = &repository;
-        let batch = scenario.batch(input, Vec::new(), Vec::new());
-        async move { repository.commit_projection(batch).await }
-    };
-    for (position, fingerprint, message, cause) in [
-        (1, b"one".as_slice(), "message-1", "cause-1"),
-        (2, b"two".as_slice(), "message-2", "cause-2"),
-    ] {
-        commit(scenario.input(position, fingerprint, message, cause, initial))
-            .await
-            .unwrap();
-    }
-
-    let old_duplicate = commit(scenario.input(1, b"one", "message-1", "cause-1", initial))
-        .await
-        .unwrap();
-    assert_eq!(old_duplicate.outcome, ProjectionCommitOutcome::Duplicate);
-
-    for changed_old_cursor in [
-        scenario.input(1, b"one", "new-message-at-old-cursor", "cause-1", initial),
-        scenario.input(
-            1,
-            b"changed-after-advance",
-            "new-message-after-advance",
-            "cause-1",
-            initial,
-        ),
-        scenario.input(1, b"one", "message-1", "changed-cause", initial),
-    ] {
-        assert!(matches!(
-            commit(changed_old_cursor).await,
-            Err(ProjectionProtocolError::InputCorruption)
-        ));
-    }
-
-    assert!(matches!(
-        commit(scenario.input(3, b"three", "message-1", "cause-3", initial)).await,
-        Err(ProjectionProtocolError::MessageIdReuse { .. })
-    ));
-    assert!(matches!(
-        commit(scenario.input(4, b"gap", "gap-message", "gap-cause", initial)).await,
-        Err(ProjectionProtocolError::IncomparableInput)
-    ));
-
-    for (position, fingerprint, message, cause) in [
-        (1, b"one".as_slice(), "old-capability", "cause-1"),
-        (2, b"two".as_slice(), "equal-capability", "cause-2"),
-        (3, b"three".as_slice(), "new-capability", "cause-3"),
-    ] {
-        let changed_capability = mint(
-            scenario.input_cursor(position),
-            fingerprint,
-            message,
-            cause,
-            initial,
-            false,
-        );
-        assert!(matches!(
-            commit(changed_capability).await,
-            Err(ProjectionProtocolError::InputCorruption)
-        ));
-    }
-
-    // Another source of the same partition starts its own cursor, wherever
-    // its first input happens to be.
-    let other_source = |position| {
-        ProjectionInputCursor::new(
-            scenario.topology(),
-            scenario.partition(),
-            scenario.source("audit_stream", b"audit-1"),
-            ProjectionEpoch::new("source-v1").unwrap(),
-            position,
-        )
-        .unwrap()
-    };
-    commit(mint(
-        other_source(41),
-        b"audit",
-        "audit-message",
-        "audit-cause",
-        initial,
-        true,
-    ))
-    .await
-    .unwrap();
-    assert_eq!(
-        repository
-            .projection_checkpoint(&other_source(0), initial)
-            .await
-            .unwrap()
-            .unwrap()
-            .input()
-            .position(),
-        41
-    );
-}
-
-/// A first-ever terminal failure also registers the source capability and
-/// position; a repair generation cannot redefine either merely because there
-/// was no last-good checkpoint to copy.
-pub(crate) async fn first_failure_registers_the_source_for_its_repair(
-    scenario: impl ProjectionProtocolScenario,
-) {
-    let repository = scenario.repository().await;
-    let failure_id = scenario.failure_id("failed-first-id");
-    repository
-        .record_projection_failure(scenario.failure(
-            scenario.input(
-                0,
-                b"failed-first",
-                "failed-first-message",
-                "failed-first-cause",
-                ProjectionGeneration::initial(),
-            ),
-            &failure_id,
-        ))
-        .await
-        .unwrap();
-    let repaired_generation = repository
-        .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
-        .await
-        .unwrap();
-    assert!(matches!(
-        repository
-            .commit_projection(scenario.batch(
-                scenario.input(
-                    1,
-                    b"later-first",
-                    "later-first-message",
-                    "later-first-cause",
-                    repaired_generation,
-                ),
-                Vec::new(),
-                Vec::new(),
-            ))
-            .await,
-        Err(ProjectionProtocolError::IncomparableInput)
-    ));
-    let changed_after_repair = mint(
-        scenario.input_cursor(0),
-        b"retry",
-        "retry-message",
-        "retry-cause",
-        repaired_generation,
-        false,
-    );
-    assert!(matches!(
-        repository
-            .commit_projection(scenario.batch(changed_after_repair, Vec::new(), Vec::new()))
-            .await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-}
-
-pub(crate) async fn repair_generation_retries_only_the_exact_failed_input(
+/// After a repair the new generation applies first only the input whose
+/// failure it retries, matched by message id; inputs already applied are
+/// still duplicates.
+pub(crate) async fn repair_generation_retries_only_the_failed_message(
     scenario: impl ProjectionProtocolScenario,
 ) {
     let repository = scenario.repository().await;
@@ -2775,10 +2641,9 @@ pub(crate) async fn repair_generation_retries_only_the_exact_failed_input(
         ))
         .await
         .unwrap();
-
     assert!(matches!(
-        commit(scenario.input(2, b"changed", "message-2", "cause-2", initial)).await,
-        Err(ProjectionProtocolError::InputCorruption)
+        commit(scenario.input(3, b"three", "message-3", "cause-3", initial)).await,
+        Err(ProjectionProtocolError::PartitionStopped { .. })
     ));
 
     let generation = repository
@@ -2800,63 +2665,28 @@ pub(crate) async fn repair_generation_retries_only_the_exact_failed_input(
     let retry = pending_retry().await.unwrap();
     assert_eq!(retry.failure_id, failure_id);
     assert_eq!(retry.failed_generation, initial);
-    assert_eq!(retry.input, failure.input);
+    assert_eq!(retry.message_id, failure.message_id);
+    assert_eq!(retry.input_fingerprint, failure.input_fingerprint);
 
     assert!(matches!(
-        commit(scenario.input(1, b"changed-known-cursor", "message-1", "cause-1", initial)).await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-    let changed_source_capability = mint(
-        scenario.input_cursor(3),
-        b"changed-source-capability",
-        "changed-source-capability-message",
-        "changed-source-capability-cause",
-        initial,
-        false,
-    );
-    assert!(matches!(
-        commit(changed_source_capability).await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-    assert!(matches!(
-        commit(other_source_input(
-            &scenario,
-            "unknown-old-generation",
-            initial
-        ))
-        .await,
+        commit(other_source_input(&scenario, "old-generation", initial)).await,
         Err(ProjectionProtocolError::GenerationFenced {
             expected: 2,
             actual: 1,
         })
     ));
-    assert!(matches!(
-        commit(other_source_input(&scenario, "message-1", initial)).await,
-        Err(ProjectionProtocolError::MessageIdReuse { message_id })
-            if message_id == "message-1"
-    ));
-
     let inherited = commit(scenario.input(1, b"one", "message-1", "cause-1", generation))
         .await
         .unwrap();
     assert_eq!(inherited.outcome, ProjectionCommitOutcome::Duplicate);
-    let inherited_older = commit(scenario.input(0, b"zero", "message-0", "cause-0", generation))
-        .await
-        .unwrap();
-    assert_eq!(inherited_older.outcome, ProjectionCommitOutcome::StaleInput);
-
     assert!(matches!(
         commit(other_source_input(&scenario, "other-message", generation)).await,
-        Err(ProjectionProtocolError::IncomparableInput)
-    ));
-    assert!(matches!(
-        commit(other_source_input(&scenario, "message-1", generation)).await,
-        Err(ProjectionProtocolError::MessageIdReuse { message_id })
-            if message_id == "message-1"
+        Err(ProjectionProtocolError::PendingRetry { failure_id: pending })
+            if pending == failure_id
     ));
     assert!(matches!(
         commit(scenario.input(2, b"changed", "message-2", "cause-2", generation)).await,
-        Err(ProjectionProtocolError::InputCorruption)
+        Err(ProjectionProtocolError::MessageIdReuse { message_id }) if message_id == "message-2"
     ));
 
     let repaired = commit(scenario.input(2, b"two", "message-2", "cause-2", generation))
@@ -2880,7 +2710,7 @@ pub(crate) async fn a_retry_that_fails_again_stops_the_partition(
     let repository = scenario.repository().await;
     let failed = |generation| {
         scenario.input(
-            0,
+            1,
             b"first-failure",
             "first-failure-message",
             "first-failure-cause",
@@ -2915,67 +2745,6 @@ pub(crate) async fn a_retry_that_fails_again_stops_the_partition(
         Err(ProjectionProtocolError::PartitionStopped { failure_id })
             if failure_id == second_failure
     ));
-}
-
-/// A source that is not gap-free may fail far past its checkpoint. Its repair
-/// still admits the failed cursor before anything later.
-pub(crate) async fn non_gap_repair_requires_failed_cursor_before_later_input(
-    scenario: impl ProjectionProtocolScenario,
-) {
-    let repository = scenario.repository().await;
-    let input = |position: u64, name: &str, generation| {
-        mint(
-            scenario.input_cursor(position),
-            format!("{name}-{position}").as_bytes(),
-            &format!("non-gap-message-{position}"),
-            &format!("non-gap-cause-{position}"),
-            generation,
-            false,
-        )
-    };
-    let commit = |input| {
-        let repository = &repository;
-        let batch = scenario.batch(input, Vec::new(), Vec::new());
-        async move { repository.commit_projection(batch).await }
-    };
-    let initial = ProjectionGeneration::initial();
-    commit(input(5, "checkpoint", initial)).await.unwrap();
-    let failure_id = scenario.failure_id("non-gap-failure-9");
-    let failure = repository
-        .record_projection_failure(scenario.failure(input(9, "failure", initial), &failure_id))
-        .await
-        .unwrap();
-    assert!(!failure.gap_free);
-    let generation = repository
-        .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        commit(input(5, "checkpoint", generation))
-            .await
-            .unwrap()
-            .outcome,
-        ProjectionCommitOutcome::Duplicate
-    );
-    assert!(matches!(
-        commit(input(10, "later", generation)).await,
-        Err(ProjectionProtocolError::IncomparableInput)
-    ));
-    assert_eq!(
-        commit(input(9, "failure", generation))
-            .await
-            .unwrap()
-            .outcome,
-        ProjectionCommitOutcome::Applied
-    );
-    assert_eq!(
-        commit(input(10, "later", generation))
-            .await
-            .unwrap()
-            .outcome,
-        ProjectionCommitOutcome::Applied
-    );
 }
 
 /// The first observation of a causation at a scope is the one kept, a staged
@@ -3254,24 +3023,8 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
             .unwrap(),
         failure
     );
-    assert!(failure.gap_free);
-    let changed_capability = scenario.failure(
-        mint(
-            scenario.input_cursor(2),
-            b"failure",
-            "message-2",
-            "cause-2",
-            initial,
-            false,
-        ),
-        &failure_id,
-    );
-    assert!(matches!(
-        repository
-            .record_projection_failure(changed_capability)
-            .await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
+    assert_eq!(failure.version, failure_batch.input.version);
+    assert_eq!(failure.message_id, "message-2");
     assert_eq!(
         repository
             .projection_failure(&scenario.topology(), &scenario.partition(), &failure_id)
@@ -3299,38 +3052,18 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
         .unwrap()
         .is_empty());
 
-    // While stopped, identity violations are still reported as what they
-    // are; everything else is told the partition is stopped.
-    assert!(matches!(
-        commit(scenario.input(3, b"blocked", "message-3", "cause-3", initial)).await,
-        Err(ProjectionProtocolError::PartitionStopped { .. })
-    ));
-    assert!(matches!(
-        commit(scenario.input(
-            2,
-            b"changed-while-stopped",
-            "changed-message-2",
-            "cause-2",
-            initial
-        ))
-        .await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
-    assert!(matches!(
-        commit(scenario.input(
-            3,
-            b"reused-message-while-stopped",
-            "message-2",
-            "cause-3",
-            initial
-        ))
-        .await,
-        Err(ProjectionProtocolError::MessageIdReuse { .. })
-    ));
-    assert!(matches!(
-        commit(scenario.input(2, b"failure", "message-2", "cause-2", initial)).await,
-        Err(ProjectionProtocolError::PartitionStopped { .. })
-    ));
+    // While stopped, every input of the generation is told so, the failed
+    // one included: a failure records no receipt.
+    for input in [
+        scenario.input(3, b"blocked", "message-3", "cause-3", initial),
+        scenario.input(1, b"dependency", "message-1", "cause-1", initial),
+        scenario.input(2, b"failure", "message-2", "cause-2", initial),
+    ] {
+        assert!(matches!(
+            commit(input).await,
+            Err(ProjectionProtocolError::PartitionStopped { .. })
+        ));
+    }
 
     let generation = repository
         .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
@@ -3347,12 +3080,10 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
         .is_empty());
     let retry = repaired.pending_retry.unwrap();
     assert_eq!(retry.failure_id, failure_id);
-    assert_eq!(retry.input, failure.input);
     assert_eq!(retry.input_fingerprint, failure.input_fingerprint);
     assert_eq!(retry.message_id, failure.message_id);
     assert_eq!(retry.causation_id, failure.causation_id);
     assert_eq!(retry.failed_generation, failure.generation);
-    assert_eq!(retry.gap_free, failure.gap_free);
 
     // The old generation is fenced.
     assert!(matches!(
@@ -3361,17 +3092,6 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
             expected: 2,
             actual: 1
         })
-    ));
-    assert!(matches!(
-        commit(scenario.input(
-            2,
-            b"changed-old-generation",
-            "changed-old-message-2",
-            "cause-2",
-            initial
-        ))
-        .await,
-        Err(ProjectionProtocolError::InputCorruption)
     ));
     assert!(matches!(
         commit(scenario.input(
@@ -3387,18 +3107,6 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
             actual: 1
         })
     ));
-    assert!(matches!(
-        commit(mint(
-            scenario.input_cursor(4),
-            b"changed-old-capability",
-            "changed-old-capability-message",
-            "changed-old-capability-cause",
-            initial,
-            false,
-        ))
-        .await,
-        Err(ProjectionProtocolError::InputCorruption)
-    ));
 
     // The new generation inherits the history and admits the retry first.
     assert_eq!(
@@ -3408,20 +3116,13 @@ pub(crate) async fn failure_stops_the_partition_until_its_exact_repair(
             .outcome,
         ProjectionCommitOutcome::Duplicate
     );
-    assert_eq!(
-        commit(scenario.input(0, b"older", "message-0", "cause-0", generation))
-            .await
-            .unwrap()
-            .outcome,
-        ProjectionCommitOutcome::StaleInput
-    );
     assert!(matches!(
         commit(scenario.input(3, b"later", "message-3", "cause-3", generation)).await,
-        Err(ProjectionProtocolError::IncomparableInput)
+        Err(ProjectionProtocolError::PendingRetry { .. })
     ));
     assert!(matches!(
-        commit(scenario.input(2, b"retry", "message-2b", "cause-2", generation)).await,
-        Err(ProjectionProtocolError::InputCorruption)
+        commit(scenario.input(2, b"retry", "message-2", "cause-2", generation)).await,
+        Err(ProjectionProtocolError::MessageIdReuse { .. })
     ));
     let repaired = commit(scenario.input(2, b"failure", "message-2", "cause-2", generation))
         .await
@@ -3621,8 +3322,12 @@ macro_rules! projection_protocol_scenario_tests {
         $crate::projection_protocol::scenario_tests::projection_protocol_scenario_tests!(
             $scenario;
             input_disposition_is_read_only_exact_and_repair_fenced,
-            identical_redelivery_advances_only_broker_checkpoint,
-            message_identity_is_topology_wide_across_projection_partitions,
+            a_receipt_outlives_its_generation,
+            message_identity_is_per_partition,
+            an_equal_version_under_another_id_is_pending,
+            a_late_input_in_a_snapshot_program_is_superseded,
+            a_late_input_in_a_stream_program_stops_the_partition,
+            an_external_fact_stream_is_ordered_by_its_position,
             failure_recording_is_idempotent_for_exact_batch,
             registered_table_ownership_rejects_other_topology,
             re_registration_is_idempotent_and_never_moves_a_model,
@@ -3632,10 +3337,9 @@ macro_rules! projection_protocol_scenario_tests {
             existing_record_observation_confirms_a_source_fenced_tombstone,
             causation_evidence_is_ordered_by_canonical_scope_bytes,
             another_partition_cannot_create_an_owned_row,
-            source_capability_mismatch_outranks_message_id_reuse,
             a_new_partition_mints_its_change_epoch_once,
             an_existing_partition_keeps_the_change_epoch_it_has,
-            query_snapshot_never_mixes_row_revision_checkpoint_or_resume_head,
+            query_snapshot_never_mixes_row_revision_or_resume_head,
             execution_snapshot_echoes_every_requested_scope_across_tables,
             one_four_table_occurrence_commits_rows_and_every_causal_artifact,
             commit_failure_at_each_position_rolls_back_every_side_effect,
@@ -3645,12 +3349,9 @@ macro_rules! projection_protocol_scenario_tests {
             lengthening_retention_never_restores_a_compacted_prefix,
             retention_failure_rolls_back_rows_protocol_and_inbox,
             change_page_with_a_hole_is_rejected,
-            cursor_fences_are_exact_and_non_mutating,
-            message_receipts_and_gap_capability_are_immutable,
-            first_failure_registers_the_source_for_its_repair,
-            repair_generation_retries_only_the_exact_failed_input,
+            receipts_are_exact_and_refusals_are_non_mutating,
+            repair_generation_retries_only_the_failed_message,
             a_retry_that_fails_again_stops_the_partition,
-            non_gap_repair_requires_failed_cursor_before_later_input,
             observations_are_immutable_and_staged_records_reuse_row_changes,
             causation_evidence_is_topology_allowlisted_and_repair_clears_terminal_failure,
             failure_stops_the_partition_until_its_exact_repair,

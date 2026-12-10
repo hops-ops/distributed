@@ -112,16 +112,16 @@ impl ProjectionProtocolStore for InMemoryRepository {
 
     fn commit_projection(
         &self,
-        mut batch: ProjectionCommitBatch,
+        batch: ProjectionCommitBatch,
     ) -> impl Future<Output = Result<ProjectionCommitResult, ProjectionProtocolError>> + Send + '_
     {
         async move {
             batch.validate()?;
-            let partition_key = PartitionKey::from_input(&batch.input.cursor);
+            let partition_key = PartitionKey::from_input(&batch.input);
 
-            // All projection commits use one lock order: rows, protocol, inbox.
-            // Protocol/inbox guards therefore drop before the row guard, so a
-            // reader can never observe a row before its revision metadata.
+            // All projection commits use one lock order: rows, then protocol.
+            // The protocol guard drops before the row guard, so a reader can
+            // never observe a row before its revision metadata.
             let mut rows = self
                 .model_store
                 .relational_rows
@@ -131,25 +131,12 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 .projection_protocol
                 .write()
                 .map_err(|_| RepositoryError::LockPoisoned("projection protocol write"))?;
-            let mut inbox = self
-                .inbox_store
-                .write()
-                .map_err(|_| RepositoryError::LockPoisoned("projection inbox write"))?;
 
             let change_epoch = protocol.change_epoch(&partition_key);
-            let step = match commit_step(protocol.input_disposition(&batch.input)?, &mut batch) {
-                ControlFlow::Break(result) => return Ok(result),
-                ControlFlow::Continue(step) => step,
-            };
-
-            let receipt = batch.input.inbox_receipt();
-            receipt.validate()?;
-            if step == CommitStep::Apply
-                && inbox.contains(&(receipt.consumer.clone(), receipt.message_id.clone()))
+            if let ControlFlow::Break(result) =
+                commit_step(protocol.input_disposition(&batch.input)?, &batch)?
             {
-                return Err(ProjectionProtocolError::MessageIdReuse {
-                    message_id: batch.input.message_id.clone(),
-                });
+                return Ok(result);
             }
 
             // Everything fallible runs against the stored state and stages
@@ -323,15 +310,12 @@ impl ProjectionProtocolStore for InMemoryRepository {
                     },
                 )?);
             }
-            let checkpoint = ProjectionCheckpoint::new(
-                batch.input.cursor.clone(),
-                changes
-                    .last()
-                    .expect("every successful projection input emits a change")
-                    .cursor
-                    .clone(),
-                batch.input.gap_free,
-            )?;
+            let last_change = changes
+                .last()
+                .expect("every successful projection input emits a change")
+                .cursor
+                .clone();
+            let new_head = advanced_head(&batch.input, protocol.stream_head(&batch.input));
             let through = retained_through(partition, head, self.projection_change_retention)?;
 
             // Nothing below can fail. The row write guard is declared first
@@ -352,10 +336,6 @@ impl ProjectionProtocolStore for InMemoryRepository {
             partition.compact(through);
             partition.pending_retry_failure_id = None;
             protocol
-                .gap_free_capabilities
-                .entry(SourceCapabilityKey::new(&batch.input.cursor))
-                .or_insert(batch.input.gap_free);
-            protocol
                 .ownership
                 .extend(batch.ownership.iter().map(|declaration| {
                     (
@@ -368,23 +348,21 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 }));
             protocol.records.extend(staged_records);
             protocol.observations.extend(staged_observations);
-            let applied = (batch.input.clone(), checkpoint.change().clone());
-            protocol.inputs.insert(
-                InputKey::new(&batch.input.cursor, batch.input.generation),
-                applied.clone(),
+            protocol.receipts.insert(
+                ReceiptKey::new(&batch.input),
+                StoredReceipt {
+                    fingerprint: batch.input.fingerprint,
+                    causation_id: batch.input.causation_id.clone(),
+                    change: last_change.clone(),
+                },
             );
-            protocol.persist_input_identity(&batch.input);
-            if step == CommitStep::Apply {
-                protocol.applied_receipts.insert(
-                    CursorReceiptKey::new(&batch.input.cursor, batch.input.generation),
-                    applied,
-                );
-                inbox.insert((receipt.consumer, receipt.message_id));
+            if let (Some(head), Some(key)) = (new_head, HeadKey::new(&batch.input)) {
+                protocol.heads.insert(key, head);
             }
 
             Ok(ProjectionCommitResult {
-                outcome: step.outcome(),
-                checkpoint: Some(checkpoint),
+                outcome: ProjectionCommitOutcome::Applied,
+                change: Some(last_change),
                 records,
                 changes,
             })
@@ -397,7 +375,7 @@ impl ProjectionProtocolStore for InMemoryRepository {
     ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + '_ {
         async move {
             batch.validate()?;
-            let partition_key = PartitionKey::from_input(&batch.input.cursor);
+            let partition_key = PartitionKey::from_input(&batch.input);
 
             // Keep the same global lock order as successful commits even though
             // failures intentionally do not touch rows.
@@ -410,14 +388,9 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 .projection_protocol
                 .write()
                 .map_err(|_| RepositoryError::LockPoisoned("projection failure write"))?;
-            let mut inbox = self
-                .inbox_store
-                .write()
-                .map_err(|_| RepositoryError::LockPoisoned("projection failure inbox write"))?;
 
-            protocol.require_registered_topology(batch.input.cursor.topology())?;
+            protocol.require_registered_topology(&batch.input.topology)?;
             let partition = protocol.partitions.get(&partition_key);
-            protocol.validate_input_identity(&batch.input)?;
             ensure_active_input(
                 &batch.input,
                 protocol.active_generation(&partition_key),
@@ -444,18 +417,12 @@ impl ProjectionProtocolStore for InMemoryRepository {
                     batch.failure_id
                 )));
             }
-            if protocol.classify_input(&batch.input)? != ProjectionInputDisposition::Pending {
+            if let ProjectionInputDisposition::Duplicate(_) =
+                protocol.input_disposition(&batch.input)?
+            {
                 return Err(ProjectionProtocolError::InvalidBatch(
                     "cannot record terminal failure for an already processed input".into(),
                 ));
-            }
-
-            let receipt = batch.input.inbox_receipt();
-            receipt.validate()?;
-            if inbox.contains(&(receipt.consumer.clone(), receipt.message_id.clone())) {
-                return Err(ProjectionProtocolError::MessageIdReuse {
-                    message_id: batch.input.message_id.clone(),
-                });
             }
 
             // As in a commit: compute against stored state, then apply.
@@ -477,12 +444,13 @@ impl ProjectionProtocolStore for InMemoryRepository {
             )?;
             let failure = ProjectionFailure {
                 failure_id: batch.failure_id.clone(),
-                input: batch.input.cursor.clone(),
+                topology: batch.input.topology.clone(),
+                partition: batch.input.partition.clone(),
+                version: batch.input.version.clone(),
                 input_fingerprint: batch.input.fingerprint,
                 message_id: batch.input.message_id.clone(),
                 causation_id: batch.input.causation_id.clone(),
                 generation: batch.input.generation,
-                gap_free: batch.input.gap_free,
                 failure_code: batch.failure_code,
                 failure_bytes: batch.failure_bytes,
                 failure_digest: batch.failure_digest,
@@ -497,13 +465,7 @@ impl ProjectionProtocolStore for InMemoryRepository {
             partition.compact(through);
             partition.stopped_failure_id = Some(batch.failure_id.clone());
             partition.pending_retry_failure_id = None;
-            protocol
-                .gap_free_capabilities
-                .entry(SourceCapabilityKey::new(&batch.input.cursor))
-                .or_insert(batch.input.gap_free);
-            protocol.persist_input_identity(&batch.input);
             protocol.failures.insert(batch.failure_id, failure.clone());
-            inbox.insert((receipt.consumer, receipt.message_id));
             Ok(failure)
         }
     }
@@ -610,20 +572,17 @@ impl ProjectionProtocolStore for InMemoryRepository {
                     && request
                         .topologies
                         .iter()
-                        .any(|topology| topology == failure.input.topology())
+                        .any(|topology| topology == &failure.topology)
             }) {
-                let key = PartitionKey::new(
-                    failure.input.topology(),
-                    failure.input.projection_partition(),
-                );
+                let key = PartitionKey::new(&failure.topology, &failure.partition);
                 let partition = protocol.partitions.get(&key).ok_or_else(|| {
                     corrupt_storage("stored projection failure has no partition state")
                 })?;
                 if partition.stopped_failure_id.as_deref() != Some(&failure.failure_id) {
                     continue;
                 }
-                if failure.change.topology() != failure.input.topology()
-                    || failure.change.projection_partition() != failure.input.projection_partition()
+                if failure.change.topology() != &failure.topology
+                    || failure.change.projection_partition() != &failure.partition
                     || failure.change.epoch() != &partition.change_epoch
                     || failure.change.position() > partition.change_head
                 {
@@ -633,9 +592,9 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 }
                 if !terminal_failure_topologies
                     .iter()
-                    .any(|topology| topology == failure.input.topology())
+                    .any(|topology| topology == &failure.topology)
                 {
-                    terminal_failure_topologies.push(failure.input.topology().clone());
+                    terminal_failure_topologies.push(failure.topology.clone());
                 }
             }
             if terminal_failure_topologies.len() > MAX_PROJECTION_EVIDENCE_BATCH_ITEMS {
@@ -680,8 +639,8 @@ impl ProjectionProtocolStore for InMemoryRepository {
                     })?;
                     if state.stopped_failure_id.is_some()
                         || failure.failure_id != *failure_id
-                        || failure.input.topology() != topology
-                        || failure.input.projection_partition() != partition
+                        || &failure.topology != topology
+                        || &failure.partition != partition
                         || failure.generation.checked_next()? != state.active_generation
                     {
                         return Err(corrupt_storage(format!(
@@ -690,12 +649,10 @@ impl ProjectionProtocolStore for InMemoryRepository {
                     }
                     Some(ProjectionPendingRetry {
                         failure_id: failure_id.clone(),
-                        input: failure.input.clone(),
                         input_fingerprint: failure.input_fingerprint,
                         message_id: failure.message_id.clone(),
                         causation_id: failure.causation_id.clone(),
                         failed_generation: failure.generation,
-                        gap_free: failure.gap_free,
                     })
                 }
                 None => None,
@@ -756,24 +713,6 @@ impl ProjectionProtocolStore for InMemoryRepository {
                     "stopped failure `{failure_id}` already has a repair generation"
                 )));
             }
-            let copied_inputs = protocol
-                .inputs
-                .iter()
-                .filter(|(input_key, _)| {
-                    input_key.partition == key && input_key.generation == current_generation
-                })
-                .map(|(input_key, applied)| {
-                    (
-                        InputKey {
-                            partition: input_key.partition.clone(),
-                            source: input_key.source.clone(),
-                            generation: next_generation,
-                        },
-                        applied.clone(),
-                    )
-                })
-                .collect::<Vec<_>>();
-
             // Nothing below can fail.
             let protocol = &mut *protocol;
             let state = protocol
@@ -783,7 +722,6 @@ impl ProjectionProtocolStore for InMemoryRepository {
             state.active_generation = next_generation;
             state.stopped_failure_id = None;
             state.pending_retry_failure_id = Some(failure_id.to_string());
-            protocol.inputs.extend(copied_inputs);
             protocol.generations.insert(
                 GenerationKey {
                     partition: key.clone(),
@@ -810,8 +748,8 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 .failures
                 .get(failure_id)
                 .map(|failure| ProjectionFailureLocation {
-                    topology: failure.input.topology().clone(),
-                    partition: failure.input.projection_partition().clone(),
+                    topology: failure.topology.clone(),
+                    partition: failure.partition.clone(),
                 }))
         }
     }

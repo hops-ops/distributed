@@ -12,7 +12,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::{Message, OrderedDelivery, TransportError};
+use super::{Message, TransportError};
 
 /// A transport a runner pulls deliveries from, one at a time.
 pub trait MessageSource: Send {
@@ -85,17 +85,6 @@ pub trait ReceivedMessage: Send {
     /// growth then have no effect for it.
     fn attempts(&self) -> u32 {
         1
-    }
-
-    /// Adapter-authenticated ordered source position for causal projection.
-    ///
-    /// The default is deliberately unqualified. A source must override this
-    /// only when it has a durable numeric source position and an explicit epoch;
-    /// delivery tags, attempts, timestamps, UUIDs, and arrival order do not
-    /// qualify. The runner forwards this sealed value separately from message
-    /// metadata.
-    fn ordered_delivery(&self) -> Option<&OrderedDelivery> {
-        None
     }
 
     /// Why this delivery could not be decoded into a message, if it could not.

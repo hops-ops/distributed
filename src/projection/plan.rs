@@ -389,7 +389,7 @@ impl ResolvedProjectionPlan {
     ) -> Result<Self, ProjectionProgramError> {
         let external = occurrence.external_source().is_some();
         let origin_matches = match program.source_ordering() {
-            SourceOrdering::Position => true,
+            SourceOrdering::Stream => true,
             SourceOrdering::AggregateSnapshot => !external,
             SourceOrdering::ExternalSnapshot => external,
         };

@@ -47,13 +47,13 @@ use sqlx::{
     Transaction, Type,
 };
 
-use crate::projection_protocol::{ProjectionEpoch, ProjectionSource};
+use crate::projection_protocol::ProjectionEpoch;
 use crate::sqlx_repo::is_sqlx_transient;
 
 use super::source::{MessageSource, ReceivedMessage};
 use super::{
-    run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, OrderedDelivery,
-    PublishDeadLetters, RetryBackoff, RunOptions, TransportError, TransportErrorKind,
+    run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, PublishDeadLetters,
+    RetryBackoff, RunOptions, TransportError, TransportErrorKind,
 };
 use super::{Message, MessageKind, WireEnvelope};
 
@@ -1591,19 +1591,6 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
         let Some(row) = self.buffer.pop_front() else {
             return Ok(None);
         };
-        let position = u64::try_from(row.seq).map_err(|_| {
-            corrupt_row(
-                DB::BACKEND,
-                format!(
-                    "bus_log seq {} is outside the projection cursor domain",
-                    row.seq
-                ),
-            )
-        })?;
-        let source = ProjectionSource::new(format!("{}.bus_log", DB::BACKEND), b"global".to_vec())
-            .map_err(|error| corrupt_row(DB::BACKEND, error.to_string()))?;
-        let ordered = OrderedDelivery::new(source, self.source_epoch.clone(), position, false)
-            .map_err(|error| corrupt_row(DB::BACKEND, error.to_string()))?;
         self.last_attempts = match self.last_delivered {
             Some(last) if last == row.seq => self.last_attempts.saturating_add(1),
             _ => 1,
@@ -1612,7 +1599,6 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
         Ok(Some(SqlLogReceived {
             settled_seq: self.settled_seq.clone(),
             row,
-            ordered,
             attempts: self.last_attempts,
         }))
     }
@@ -1664,7 +1650,6 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
 pub struct SqlLogReceived {
     settled_seq: Arc<AtomicI64>,
     row: ReceivedRow,
-    ordered: OrderedDelivery,
     attempts: u32,
 }
 
@@ -1676,10 +1661,6 @@ impl ReceivedMessage for SqlLogReceived {
     /// Counted by the source in this process; see `SqlLogSource`.
     fn attempts(&self) -> u32 {
         self.attempts
-    }
-
-    fn ordered_delivery(&self) -> Option<&OrderedDelivery> {
-        Some(&self.ordered)
     }
 
     fn decode_error(&self) -> Option<&TransportError> {

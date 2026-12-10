@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::bus::{LaneSet, MessageRouter, OrderedDelivery, TransportError};
+use crate::bus::{LaneSet, MessageRouter, TransportError};
 use crate::bus::{Message, MessageKind, SubscriptionPlan};
 use crate::microsvc::{HandlerError, Service};
 
@@ -52,12 +52,7 @@ impl MessageRouter for Service {
         self.lanes_for_message(kind, name)
     }
 
-    async fn dispatch_lane(
-        &self,
-        message: &Message,
-        _ordered: Option<&OrderedDelivery>,
-        lane: usize,
-    ) -> Result<(), TransportError> {
+    async fn dispatch_lane(&self, message: &Message, lane: usize) -> Result<(), TransportError> {
         self.dispatch_lane_message(message, Some(lane))
             .await
             .map(|_| ())
@@ -119,23 +114,16 @@ impl MessageRouter for ProjectorConsumer {
     }
 
     async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
-        self.dispatch_ordered(message, None).await
-    }
-
-    async fn dispatch_ordered(
-        &self,
-        message: &Message,
-        ordered: Option<&OrderedDelivery>,
-    ) -> Result<(), TransportError> {
         self.service
-            .dispatch_projector(self.projector, message, ordered, false)
+            .dispatch_projector(self.projector, message, false)
             .await
             .map_err(TransportError::from)
     }
 
-    /// A projector's inputs stay in order: an input retried after a later
-    /// one was projected would be taken as already covered and never be
-    /// projected.
+    /// A projector's consumer keeps the bus's order where the bus has one:
+    /// it retries a failed input itself rather than letting a later input of
+    /// the same stream pass it, which a stream-ordered projector would have
+    /// to refuse as `out_of_order_input`.
     fn ordered(&self) -> bool {
         true
     }
@@ -158,13 +146,9 @@ impl MessageRouter for ProjectorConsumer {
     /// The input's failure is recorded as this projector's terminal failure
     /// and the consumer stops on it: a projector input is never dead-lettered
     /// and passed.
-    async fn dispatch_final(
-        &self,
-        message: &Message,
-        ordered: Option<&OrderedDelivery>,
-    ) -> Result<(), TransportError> {
+    async fn dispatch_final(&self, message: &Message) -> Result<(), TransportError> {
         self.service
-            .dispatch_projector(self.projector, message, ordered, true)
+            .dispatch_projector(self.projector, message, true)
             .await
             .map_err(TransportError::from)
     }

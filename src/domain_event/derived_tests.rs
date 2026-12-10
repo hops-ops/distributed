@@ -81,7 +81,7 @@ fn external_occurrence_has_no_aggregate_and_stable_content_independent_identity(
 
 #[test]
 fn external_source_snapshots_fence_positions_conflicts_and_origin() {
-    use crate::projection_protocol::SourceSnapshotVersion as Version;
+    use crate::projection_protocol::StreamVersion as Version;
     let first = external(7, 10);
     let fence = Version::from_occurrence(&first).unwrap();
     assert!(!Version::from_occurrence(&external(6, 9))
@@ -264,8 +264,12 @@ fn derived_facts_are_not_aggregate_snapshots() {
     let derived = source
         .derive("indexer", "one", &Indexed { bytes: 10 })
         .unwrap();
-    assert!(crate::projection_protocol::SourceSnapshotVersion::from_occurrence(&source).is_ok());
-    assert!(crate::projection_protocol::SourceSnapshotVersion::from_occurrence(&derived).is_err());
+    // A derived fact orders at its parent's version under its own id; only
+    // a snapshot program refuses it.
+    let parent = crate::projection_protocol::StreamVersion::from_occurrence(&source).unwrap();
+    let child = crate::projection_protocol::StreamVersion::from_occurrence(&derived).unwrap();
+    assert_eq!(child.position(), parent.position());
+    assert_eq!(child.stream_bytes(), parent.stream_bytes());
     assert_eq!(
         DERIVED_ROWS
             .server_executor()

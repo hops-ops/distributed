@@ -173,28 +173,25 @@ impl Harness {
         &self,
         store: &impl ProjectionProtocolStore,
         occurrence: &DomainEventOccurrence,
-        delivery: u64,
     ) -> Result<ProjectionCommitBatch, ProjectionProtocolError> {
         let partition = self.codec.encode_partition(None).unwrap();
+        let causation_id = occurrence.causation_id().unwrap();
         let input = TrustedProjectionInput::mint(
-            ProjectionInputCursor::new(
-                self.codec.topology().clone(),
-                partition,
-                ProjectionSource::new("test-broker", b"stream".to_vec()).unwrap(),
-                ProjectionEpoch::new("broker-v1").unwrap(),
-                delivery,
-            )
-            .unwrap(),
-            ProjectionInputFingerprint::from_canonical_bytes(
+            self.codec.topology().clone(),
+            partition,
+            Some(StreamVersion::from_occurrence(occurrence).unwrap()),
+            ProjectionInputFingerprint::of_input(
                 &occurrence.canonical_bytes().unwrap(),
+                causation_id,
             ),
             occurrence.id(),
-            occurrence.causation_id().unwrap(),
+            causation_id,
             ProjectionGeneration::initial(),
-            false,
         )
         .unwrap();
-        let mut workspace = ProjectionWorkspace::new(self.codec.clone(), None, input).unwrap();
+        let mut workspace = ProjectionWorkspace::new(self.codec.clone(), None, input)
+            .unwrap()
+            .with_order(InputOrder::Snapshot);
         let lowered = SNAPSHOTS
             .server_executor()
             .unwrap()
@@ -212,10 +209,9 @@ impl Harness {
         &self,
         store: &impl ProjectionProtocolStore,
         occurrence: &DomainEventOccurrence,
-        delivery: u64,
     ) -> Result<ProjectionCommitResult, ProjectionProtocolError> {
         store
-            .commit_projection(self.prepare(store, occurrence, delivery).await?)
+            .commit_projection(self.prepare(store, occurrence).await?)
             .await
     }
 
@@ -231,7 +227,6 @@ impl Harness {
                     None,
                     "SnapshotRow",
                     RowKey::new([("id", RowValue::String(id.into()))]),
-                    Vec::new(),
                 )
                 .unwrap(),
             )
@@ -242,14 +237,11 @@ impl Harness {
 
 async fn matrix(store: &impl ProjectionProtocolStore) {
     let h = Harness::new(store).await;
-    let first = h
-        .apply(store, &event("a", 3, "new", false), 1)
-        .await
-        .unwrap();
+    let first = h.apply(store, &event("a", 3, "new", false)).await.unwrap();
     assert_eq!(first.records.len(), 1);
-    for (delivery, sequence) in [(2, 2), (3, 1)] {
+    for sequence in [2, 1] {
         let stale = h
-            .apply(store, &event("a", sequence, "old", false), delivery)
+            .apply(store, &event("a", sequence, "old", false))
             .await
             .unwrap();
         assert!(
@@ -279,18 +271,18 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
     assert_eq!(snapshot.record.unwrap().revision, first.records[0].revision);
 
     // Deletion before every earlier write must still establish a durable fence.
-    h.apply(store, &event("b", 5, "", true), 4).await.unwrap();
-    h.apply(store, &event("b", 1, "late create", false), 5)
+    h.apply(store, &event("b", 5, "", true)).await.unwrap();
+    h.apply(store, &event("b", 1, "late create", false))
         .await
         .unwrap();
     let deleted = h.read(store, "b").await;
     assert!(deleted.row.is_none());
     assert!(deleted.record.unwrap().tombstone);
     // A newer snapshot explicitly recreates the row; stale deletion cannot undo it.
-    h.apply(store, &event("b", 6, "recreated", false), 6)
+    h.apply(store, &event("b", 6, "recreated", false))
         .await
         .unwrap();
-    h.apply(store, &event("b", 4, "", true), 7).await.unwrap();
+    h.apply(store, &event("b", 4, "", true)).await.unwrap();
     let recreated = h.read(store, "b").await;
     assert_eq!(
         recreated.row.unwrap().get_serde::<String>("title").unwrap(),
@@ -298,49 +290,48 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
     );
     assert_eq!(recreated.record.unwrap().revision.incarnation(), 2);
     // Repeated newer deletions advance the fence even while the row is absent.
-    h.apply(store, &event("b", 7, "", true), 8).await.unwrap();
-    h.apply(store, &event("b", 9, "", true), 9).await.unwrap();
-    h.apply(store, &event("b", 8, "delayed recreate", false), 10)
+    h.apply(store, &event("b", 7, "", true)).await.unwrap();
+    h.apply(store, &event("b", 9, "", true)).await.unwrap();
+    h.apply(store, &event("b", 8, "delayed recreate", false))
         .await
         .unwrap();
     assert!(h.read(store, "b").await.row.is_none());
 
     // Occurrence IDs alone do not authenticate the body at an equal version.
     assert!(h
-        .prepare(store, &event("a", 3, "conflict", false), 11)
+        .prepare(store, &event("a", 3, "conflict", false))
         .await
         .is_err());
     // A different stream cannot overwrite another aggregate's row.
     assert!(h
         .prepare(
             store,
-            &occurrence("intruder", 99, 0, "a", "takeover", false),
-            11
+            &occurrence("intruder", 99, 0, "a", "takeover", false)
         )
         .await
         .is_err());
     // Different aggregates with equal sequence have independent clocks.
-    h.apply(store, &event("c", 1, "independent", false), 11)
+    h.apply(store, &event("c", 1, "independent", false))
         .await
         .unwrap();
     assert!(h.read(store, "c").await.row.is_some());
 
     // Exact occurrence replay is a transport duplicate, not a second mutation.
     let e = event("a", 4, "latest", false);
-    h.apply(store, &e, 12).await.unwrap();
-    let replay = h.apply(store, &e, 12).await.unwrap();
+    h.apply(store, &e).await.unwrap();
+    let replay = h.apply(store, &e).await.unwrap();
     assert_eq!(replay.outcome, ProjectionCommitOutcome::Duplicate);
     assert!(replay.records.is_empty());
 
     // A stale-read observer cannot falsely confirm a row changed by a concurrent commit.
-    h.apply(store, &event("race", 3, "initial", false), 13)
+    h.apply(store, &event("race", 3, "initial", false))
         .await
         .unwrap();
     let stale = h
-        .prepare(store, &event("race", 2, "old", false), 15)
+        .prepare(store, &event("race", 2, "old", false))
         .await
         .unwrap();
-    h.apply(store, &event("race", 5, "racing", false), 14)
+    h.apply(store, &event("race", 5, "racing", false))
         .await
         .unwrap();
     assert!(matches!(
@@ -353,14 +344,12 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
     h.apply(
         store,
         &occurrence("ordinal", 1, 1, "ordinal", "second", false),
-        16,
     )
     .await
     .unwrap();
     h.apply(
         store,
         &occurrence("ordinal", 1, 0, "ordinal", "first", false),
-        17,
     )
     .await
     .unwrap();
@@ -376,7 +365,7 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
 
     // Even a lower-level writer cannot clear an existing source fence.
     let mut unfenced = h
-        .prepare(store, &event("a", 6, "unsafe", false), 19)
+        .prepare(store, &event("a", 6, "unsafe", false))
         .await
         .unwrap();
     unfenced.mutations[0].source_snapshot = None;
@@ -396,13 +385,13 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
 
     // Migration does not invent a source version for old read-model rows.
     let mut unversioned = h
-        .prepare(store, &event("unversioned", 1, "old schema", false), 19)
+        .prepare(store, &event("unversioned", 1, "old schema", false))
         .await
         .unwrap();
     unversioned.mutations[0].source_snapshot = None;
     store.commit_projection(unversioned).await.unwrap();
     assert!(h
-        .prepare(store, &event("unversioned", 2, "new schema", false), 20)
+        .prepare(store, &event("unversioned", 2, "new schema", false))
         .await
         .is_err());
 }
@@ -438,7 +427,7 @@ async fn source_snapshots_sqlite_reordering_and_restart() {
         .await
         .unwrap();
     let h = Harness::new(&restarted).await;
-    h.apply(&restarted, &event("b", 2, "after restart", false), 21)
+    h.apply(&restarted, &event("b", 2, "after restart", false))
         .await
         .unwrap();
     assert!(h.read(&restarted, "b").await.row.is_none());
@@ -475,7 +464,7 @@ async fn source_snapshots_postgres_reordering_and_restart() {
         .await
         .unwrap();
     let h = Harness::new(&restarted).await;
-    h.apply(&restarted, &event("b", 2, "after restart", false), 21)
+    h.apply(&restarted, &event("b", 2, "after restart", false))
         .await
         .unwrap();
     assert!(h.read(&restarted, "b").await.row.is_none());
@@ -589,10 +578,10 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolInspect) {
     let first = event("a", 1, "old", false);
     let second = event("a", 2, "new", false);
     let removed = event("a", 3, "deleted", true);
-    let mut old = h.prepare(store, &first, 1).await.unwrap();
+    let mut old = h.prepare(store, &first).await.unwrap();
     old.mutations[0].source_snapshot = None;
     let applied = store.commit_projection(old).await.unwrap();
-    let checkpoint = applied.checkpoint.unwrap();
+    let receipt = applied.change.unwrap();
     let original = h.read(store, "a").await;
 
     // Neither a missing record nor a suffix masquerading as full history passes.
@@ -631,24 +620,12 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolInspect) {
         Some(&RowValue::String("new".into()))
     );
     assert!(row.record.unwrap().source_snapshot.is_some());
-    assert_eq!(
-        store
-            .projection_checkpoint(checkpoint.input(), ProjectionGeneration::initial())
-            .await
-            .unwrap(),
-        Some(checkpoint.clone())
-    );
-    // Inbox/checkpoint identity remains intact; no domain event was republished.
-    assert_eq!(
-        h.apply(store, &first, 1).await.unwrap().outcome,
-        ProjectionCommitOutcome::Duplicate
-    );
-    let replayed = h.apply(store, &first, 2).await.unwrap();
+    // The receipt survives the rebuild; no domain event was republished.
+    let replayed = h.apply(store, &first).await.unwrap();
     assert_eq!(replayed.outcome, ProjectionCommitOutcome::Duplicate);
-    assert_eq!(replayed.checkpoint.unwrap().input().position(), 2);
-    assert_eq!(replayed.changes.len(), 1);
-    assert_eq!(replayed.changes[0].kind, ProjectionChangeKind::Checkpoint);
-    h.apply(store, &removed, 3).await.unwrap();
+    assert_eq!(replayed.change, Some(receipt));
+    assert!(replayed.changes.is_empty());
+    h.apply(store, &removed).await.unwrap();
 
     // Exact inventory CAS rejects modifications made after begin, including inserts.
     let pending = projector
@@ -658,7 +635,7 @@ async fn rebuild_matrix(store: &impl ProjectionProtocolInspect) {
         .from_complete_history(&[first.clone(), second.clone(), removed.clone()])
         .unwrap();
     let other = event("b", 1, "other", false);
-    h.apply(store, &other, 4).await.unwrap();
+    h.apply(store, &other).await.unwrap();
     assert!(pending.apply(store).await.is_err());
     assert!(h.read(store, "a").await.row.is_none());
     // Missing the stored tombstone occurrence cannot resurrect it.

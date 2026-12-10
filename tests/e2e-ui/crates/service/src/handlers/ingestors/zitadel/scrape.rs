@@ -12,7 +12,10 @@ use distributed::microsvc::Service;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::map::{user_profile, MappedDelivery, HUMAN_DEACTIVATED, HUMAN_UPDATED, MACHINE_CREATED};
+use super::map::{
+    listed_position, user_profile, MappedDelivery, HUMAN_DEACTIVATED, HUMAN_UPDATED,
+    MACHINE_CREATED,
+};
 
 /// Env: Management API base (no trailing slash). Falls back to `OIDC_ISSUER`.
 pub const API_URL_ENV: &str = "ZITADEL_API_URL";
@@ -84,7 +87,7 @@ impl ZitadelScrapeConfig {
 }
 
 /// List users from the Zitadel Management API as provider deliveries:
-/// how many were listed, and the ones with a usable id.
+/// how many were listed, and the ones with a usable id and sequence.
 pub async fn list_mapped_users(
     cfg: &ZitadelScrapeConfig,
 ) -> Result<(usize, Vec<MappedDelivery>), String> {
@@ -118,10 +121,26 @@ struct MgmtUser {
     details: Option<MgmtDetails>,
 }
 
+/// `zitadel.v1.ObjectDetails`. On read, `sequence` is the sequence of the
+/// last event the user projection reduced: the user aggregate's own
+/// sequence, rendered by the gRPC gateway as a decimal string.
 #[derive(Debug, Clone, Deserialize)]
 struct MgmtDetails {
+    #[serde(default)]
+    sequence: Option<Value>,
     #[serde(default, rename = "changeDate")]
     change_date: Option<String>,
+}
+
+impl MgmtDetails {
+    fn sequence(&self) -> Option<u64> {
+        match self.sequence.as_ref()? {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+        .filter(|sequence| *sequence > 0)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -202,7 +221,8 @@ async fn list_all_users(cfg: &ZitadelScrapeConfig) -> Result<Vec<MgmtUser>, Stri
     Ok(all)
 }
 
-/// Map one Management API user row → provider bus delivery (or None if unusable).
+/// Map one Management API user row → provider bus delivery, or `None` when
+/// it has no id or no `details.sequence` (no place in the user's stream).
 pub fn map_management_user(raw: &Value) -> Option<MappedDelivery> {
     let user: MgmtUser = serde_json::from_value(raw.clone()).ok()?;
     map_mgmt_user(&user)
@@ -213,6 +233,13 @@ fn map_mgmt_user(user: &MgmtUser) -> Option<MappedDelivery> {
     if id.is_empty() {
         return None;
     }
+    // The listed state follows the event at its sequence. A user listed
+    // without one is not given an invented position.
+    let position = user
+        .details
+        .as_ref()
+        .and_then(MgmtDetails::sequence)
+        .and_then(listed_position)?;
     let state = user.state.as_deref().unwrap_or("USER_STATE_ACTIVE");
     let is_machine = user.machine.is_some() && user.human.is_none();
     let deactivated = state.contains("INACTIVE")
@@ -277,6 +304,7 @@ fn map_mgmt_user(user: &MgmtUser) -> Option<MappedDelivery> {
     let profile = user_profile(
         message_name,
         id,
+        position,
         user_kind,
         email,
         Some(display_name),
@@ -374,9 +402,10 @@ mod tests {
                 "profile": { "displayName": "Alice" },
                 "email": { "email": "alice@e2e.local", "isEmailVerified": true }
             },
-            "changeDate": "2026-01-01T00:00:00Z"
+            "details": { "sequence": "4", "changeDate": "2026-01-01T00:00:00Z" }
         });
         let m = map_management_user(&raw).expect("mapped");
+        assert_eq!(m.profile.source_position, 9, "the state after event 4");
         assert_eq!(m.message_name, HUMAN_UPDATED);
         assert_eq!(m.profile.user_id, "user-1");
         assert_eq!(m.profile.display_name, "Alice");
@@ -389,6 +418,7 @@ mod tests {
     fn maps_inactive_as_deactivated() {
         let raw = json!({
             "id": "user-2",
+            "details": { "sequence": 2 },
             "state": "USER_STATE_INACTIVE",
             "human": {
                 "profile": { "displayName": "Bob" },
@@ -404,6 +434,7 @@ mod tests {
     fn maps_machine() {
         let raw = json!({
             "id": "svc-1",
+            "details": { "sequence": "1" },
             "state": "USER_STATE_ACTIVE",
             "machine": { "name": "bot" }
         });
@@ -421,10 +452,23 @@ mod tests {
                 "profile": { "displayName": "Alice" },
                 "email": { "email": "a@x.com" }
             },
-            "changeDate": "t1"
+            "details": { "sequence": "3", "changeDate": "t1" }
         });
         let a = map_management_user(&raw).unwrap();
         let b = map_management_user(&raw).unwrap();
         assert_eq!(a.delivery_id, b.delivery_id);
+    }
+
+    #[test]
+    fn a_user_listed_without_a_sequence_is_not_mapped() {
+        let raw = json!({
+            "id": "user-3",
+            "state": "USER_STATE_ACTIVE",
+            "human": { "profile": { "displayName": "Cy" } },
+            "details": { "changeDate": "2026-01-01T00:00:00Z" }
+        });
+        assert!(map_management_user(&raw).is_none());
+        let zero = json!({ "id": "user-3", "details": { "sequence": "0" } });
+        assert!(map_management_user(&zero).is_none());
     }
 }

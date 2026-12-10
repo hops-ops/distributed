@@ -49,36 +49,60 @@ mod tests {
         let bus = InMemoryBus::new();
         let service = || build_service(&stores).with_bus(bus.clone());
 
-        let input = normalize_ingress_body(&json!({
-            "event_id": "evt-1",
+        let ingest = |body: serde_json::Value| {
+            let service = service();
+            async move {
+                let input = normalize_ingress_body(&body);
+                service
+                    .dispatch_causal(
+                        COMMAND,
+                        &ingress_command_id(&input),
+                        serde_json::to_value(&input).unwrap(),
+                        ingestor_session(),
+                        ingestor_principal(),
+                    )
+                    .await
+                    .unwrap();
+                service.run(RunOptions::until_idle()).await.unwrap();
+            }
+        };
+        let row = || async {
+            stores
+                .read_models
+                .workspace()
+                .load::<AuthUsers>(RowKey::new([("user_id", RowValue::String("sub-1".into()))]))
+                .one()
+                .await
+                .unwrap()
+                .expect("the projection wrote the profile")
+                .data
+        };
+
+        ingest(json!({
+            "event_id": "evt-2",
             "event_type": "user.human.deactivated",
+            "sequence": 2,
             "user_id": "sub-1",
             "email": "ada@example.com",
-        }));
-        service()
-            .dispatch_causal(
-                COMMAND,
-                &ingress_command_id(&input),
-                serde_json::to_value(&input).unwrap(),
-                ingestor_session(),
-                ingestor_principal(),
-            )
-            .await
-            .unwrap();
-        service().run(RunOptions::until_idle()).await.unwrap();
+        }))
+        .await;
+        let deactivated = row().await;
+        assert_eq!(deactivated.email, "ada@example.com");
+        assert_eq!(deactivated.display_name, "ada@example.com");
+        assert_eq!(deactivated.status, "deactivated");
+        assert_eq!(deactivated.approval_status, "pending");
+        assert_eq!(deactivated.source_position, 4);
 
-        let row = stores
-            .read_models
-            .workspace()
-            .load::<AuthUsers>(RowKey::new([("user_id", RowValue::String("sub-1".into()))]))
-            .one()
-            .await
-            .unwrap()
-            .expect("the projection wrote the profile")
-            .data;
-        assert_eq!(row.email, "ada@example.com");
-        assert_eq!(row.display_name, "ada@example.com");
-        assert_eq!(row.status, "deactivated");
-        assert_eq!(row.approval_status, "pending");
+        // The user's earlier event arrives late: the newer row stands.
+        ingest(json!({
+            "event_id": "evt-1",
+            "event_type": "user.human.created",
+            "sequence": 1,
+            "user_id": "sub-1",
+            "email": "ada@example.com",
+            "display_name": "Ada",
+        }))
+        .await;
+        assert_eq!(row().await, deactivated);
     }
 }

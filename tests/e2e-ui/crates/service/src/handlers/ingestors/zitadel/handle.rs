@@ -5,7 +5,6 @@
 use axum::http::HeaderMap;
 use distributed::command::{typed_command, PreparedCommand, Succeeded, TypedCommand};
 use distributed::command_dispatch::deterministic_command_id;
-use distributed::domain_event::ExternalEventSource;
 use distributed::microsvc::{
     CausalCommandContext, CausalDispatchError, HandlerError, HttpCommandDispatch,
 };
@@ -14,7 +13,8 @@ use serde_json::Value;
 
 use super::auth::{ingestor_principal, ingestor_session, verify_authenticity, INGESTOR_ROLE};
 use super::map::{
-    looks_like_action_event, map_action_delivery, normalize_ingress_body, ZitadelIngressInput,
+    looks_like_action_event, map_action_delivery, normalize_ingress_body, profile_source,
+    ZitadelIngressInput,
 };
 
 /// Command name, and the path of its HTTP edge (POST `/{COMMAND}`).
@@ -55,14 +55,15 @@ pub async fn handle(
         .map_err(|error| HandlerError::Other(Box::new(error)));
     };
 
-    // The profile is identified by this command: a redelivery is this
-    // command again, and another command never publishes the same fact.
-    let source = ExternalEventSource {
-        producer: COMMAND.into(),
-        stream: ctx.message_id().unwrap_or_default().into(),
-        position: 1,
-        key: mapped.profile.user_id.clone(),
-    };
+    // The user's stream, at the event's place in it. A delivery with no
+    // sequence on the user's own aggregate has no place in it, and is
+    // refused rather than given an invented one. A redelivery is this
+    // command again and replays its receipt.
+    let source = profile_source(&mapped.profile).map_err(|reason| {
+        HandlerError::Rejected(format!(
+            "{reason}: a Zitadel delivery needs the `sequence` of an event on the user's own aggregate"
+        ))
+    })?;
     let payload = ZitadelIngressPayload {
         published: Some(mapped.message_name),
         skipped: None,
@@ -177,6 +178,7 @@ mod tests {
         let delivery = json!({
             "event_id": "evt-1",
             "event_type": "user.human.created",
+            "sequence": 1,
             "user_id": "sub-1",
             "email": "ada@example.com",
             "display_name": "Ada",
@@ -206,10 +208,78 @@ mod tests {
         let other = json!({
             "event_id": "evt-1",
             "event_type": "user.human.created",
+            "sequence": 1,
             "user_id": "sub-2",
         });
         let (status, reused) = post(&base, "s3cret", &other).await;
         assert_eq!(status, 409, "{reused}");
         assert_eq!(published_profiles(&repo).await.len(), 1);
+
+        // A delivery with no place in the user's stream is refused.
+        let unordered = json!({
+            "event_id": "evt-2",
+            "event_type": "user.human.updated",
+            "user_id": "sub-1",
+        });
+        let (status, refused) = post(&base, "s3cret", &unordered).await;
+        assert!((400..500).contains(&status), "{status} {refused}");
+        assert_eq!(published_profiles(&repo).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_users_events_share_one_stream_ordered_by_sequence() {
+        let _env = IngestorEnv::set(Some("s3cret"), false);
+        let repo = InMemoryRepository::new();
+        let service = Service::new().named("identity").routes(
+            Routes::for_stores(repo.clone(), repo.clone())
+                .typed_command(command())
+                .handle(handle),
+        );
+        for (event_id, event_type, sequence) in [
+            ("evt-1", "user.human.created", 1),
+            ("evt-3", "user.human.updated", 3),
+        ] {
+            let input = normalize_ingress_body(&json!({
+                "event_id": event_id,
+                "event_type": event_type,
+                "sequence": sequence,
+                "user_id": "sub-1",
+            }));
+            service
+                .dispatch_causal(
+                    COMMAND,
+                    &ingress_command_id(&input),
+                    serde_json::to_value(&input).unwrap(),
+                    ingestor_session(),
+                    ingestor_principal(),
+                )
+                .await
+                .unwrap();
+        }
+        let sources = repo
+            .outbox_store()
+            .pending(usize::MAX)
+            .await
+            .unwrap()
+            .iter()
+            .map(|message| {
+                let source = message
+                    .domain_event_occurrence()
+                    .unwrap()
+                    .external_source()
+                    .cloned()
+                    .unwrap();
+                (source.producer, source.stream, source.position, source.key)
+            })
+            .collect::<Vec<_>>();
+        let on_stream = |position| {
+            (
+                super::super::map::PRODUCER.to_string(),
+                "sub-1".to_string(),
+                position,
+                super::super::map::PROFILE_KEY.to_string(),
+            )
+        };
+        assert_eq!(sources, [on_stream(2), on_stream(6)]);
     }
 }

@@ -14,87 +14,42 @@ impl PartitionKey {
         }
     }
 
-    pub(super) fn from_input(input: &ProjectionInputCursor) -> Self {
-        Self::new(input.topology(), input.projection_partition())
+    pub(super) fn from_input(input: &TrustedProjectionInput) -> Self {
+        Self::new(&input.topology, &input.partition)
     }
 }
 
+/// A partition's receipt for one message id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct InputKey {
+pub(super) struct ReceiptKey {
     pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-    pub(super) generation: ProjectionGeneration,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct SourceCapabilityKey {
-    pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct CursorReceiptKey {
-    pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-    pub(super) source_epoch: ProjectionEpoch,
-    pub(super) source_position: u64,
-    pub(super) generation: ProjectionGeneration,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct CursorIdentityKey {
-    pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-    pub(super) source_epoch: ProjectionEpoch,
-    pub(super) source_position: u64,
-}
-
-impl CursorReceiptKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor, generation: ProjectionGeneration) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-            source_epoch: cursor.epoch().clone(),
-            source_position: cursor.position(),
-            generation,
-        }
-    }
-}
-
-impl CursorIdentityKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-            source_epoch: cursor.epoch().clone(),
-            source_position: cursor.position(),
-        }
-    }
-}
-
-impl SourceCapabilityKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-        }
-    }
-}
-
-impl InputKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor, generation: ProjectionGeneration) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-            generation,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct MessageKey {
-    pub(super) topology: ProjectorTopologyId,
     pub(super) message_id: String,
+}
+
+impl ReceiptKey {
+    pub(super) fn new(input: &TrustedProjectionInput) -> Self {
+        Self {
+            partition: PartitionKey::from_input(input),
+            message_id: input.message_id.clone(),
+        }
+    }
+}
+
+/// A partition's head of one stream, by the stream's canonical bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct HeadKey {
+    pub(super) partition: PartitionKey,
+    pub(super) stream: Vec<u8>,
+}
+
+impl HeadKey {
+    /// The head key of `input`'s stream; `None` for an unversioned input.
+    pub(super) fn new(input: &TrustedProjectionInput) -> Option<Self> {
+        Some(Self {
+            partition: PartitionKey::from_input(input),
+            stream: input.version.as_ref()?.stream_bytes(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -121,9 +76,6 @@ pub(super) struct ObservationKey {
     pub(super) scope: ProjectionRecordScope,
     pub(super) kind: ProjectionObservationKind,
 }
-
-/// An input a generation applied, with the change that applying it produced.
-pub(super) type AppliedInput = (TrustedProjectionInput, ProjectionChangeCursor);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GenerationLineage {
@@ -192,18 +144,14 @@ impl PartitionState {
 pub(in crate::in_memory_repo) struct InMemoryProjectionProtocolState {
     pub(super) partitions: HashMap<PartitionKey, PartitionState>,
     pub(super) generations: HashMap<GenerationKey, GenerationLineage>,
-    /// Newest applied input per source and generation.
-    pub(super) inputs: HashMap<InputKey, AppliedInput>,
-    /// The input first recorded at each cursor, in any generation.
-    pub(super) input_identities: HashMap<CursorIdentityKey, TrustedProjectionInput>,
-    /// The input first recorded under each message ID, in any generation.
-    pub(super) messages: HashMap<MessageKey, TrustedProjectionInput>,
-    pub(super) applied_receipts: HashMap<CursorReceiptKey, AppliedInput>,
+    /// The receipt of every applied input, in any generation.
+    pub(super) receipts: HashMap<ReceiptKey, StoredReceipt>,
+    /// The newest position applied from each stream.
+    pub(super) heads: HashMap<HeadKey, StreamPosition>,
     pub(super) registered_topologies: HashSet<ProjectorTopologyId>,
     pub(super) registered_models: HashMap<RegisteredModelKey, String>,
     pub(super) authoritative_table_owners: HashMap<String, RegisteredModelKey>,
     pub(super) ownership: HashMap<OwnershipKey, String>,
-    pub(super) gap_free_capabilities: HashMap<SourceCapabilityKey, bool>,
     pub(super) records: HashMap<ProjectionRecordScope, ProjectionRecordMetadata>,
     pub(super) observations: HashMap<ObservationKey, ProjectionObservation>,
     pub(super) failures: HashMap<String, ProjectionFailure>,

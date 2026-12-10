@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 
 /// One Zitadel user's profile as the identity ingestor last saw it.
 ///
-/// An external fact: the ingestor publishes it with
-/// `publish_external`, identified by the provider delivery it came from, and
-/// [`AUTH_USERS`] writes it to `auth_users` as it is (the row is the profile).
+/// An external fact: the ingestor publishes it with `publish_external` on the
+/// user's own stream (producer `zitadel`, stream the user id, key
+/// `user_profile`) at `source_position`, and [`AUTH_USERS`] writes it to
+/// `auth_users` as it is (the row is the profile). The row keeps the newest
+/// position: a fact older than the row is superseded, not applied.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, distributed::domain_event::DomainEvent,
 )]
@@ -26,13 +28,18 @@ pub struct ZitadelUserProfile {
     pub approval_status: String,
     /// `active` | `deactivated`
     pub status: String,
+    /// The fact's position in the user's stream: `2 × sequence` for a
+    /// Zitadel event at that user-aggregate sequence, `2 × sequence + 1` for
+    /// the state a listing showed after it. Only grows for one user.
+    pub source_position: i64,
     /// When the ingestor saw it (ms since the epoch); not part of the profile.
     pub updated_at: String,
 }
 
 impl ZitadelUserProfile {
     /// Whether this profile differs from the `stored` row (or there is none).
-    /// `updated_at` is when a profile was seen, not part of it.
+    /// `updated_at` is when a profile was seen and `source_position` where,
+    /// neither part of it.
     pub fn differs_from(&self, stored: Option<&AuthUsers>) -> bool {
         stored.is_none_or(|stored| {
             (
@@ -67,6 +74,9 @@ distributed::projection! {
         name: "project_auth_users",
         version: 1,
         model: AuthUsers,
+        // Each fact is the whole row, ordered by its stream position: a late
+        // one is superseded by the newer row, never applied over it.
+        source: external_snapshot,
         on {
             events: [ZitadelUserProfile],
             mutation: SaveAuthUser,
@@ -91,6 +101,7 @@ mod tests {
             user_kind: "human".into(),
             approval_status: "pending".into(),
             status: "deactivated".into(),
+            source_position: 14,
             updated_at: "1".into(),
         }
     }
@@ -99,10 +110,10 @@ mod tests {
     fn a_profile_upserts_its_row() {
         let occurrence = DomainEventOccurrence::capture_external(
             ExternalEventSource {
-                producer: "zitadel.ingress.v1".into(),
-                stream: "delivery-1".into(),
-                position: 1,
-                key: "user-99".into(),
+                producer: "zitadel".into(),
+                stream: "user-99".into(),
+                position: 14,
+                key: "user_profile".into(),
             },
             std::time::SystemTime::UNIX_EPOCH,
             Default::default(),
@@ -142,10 +153,14 @@ mod tests {
             user_kind: profile.user_kind.clone(),
             approval_status: profile.approval_status.clone(),
             status: profile.status.clone(),
+            source_position: 3,
             updated_at: "0".into(),
         };
         assert!(profile.differs_from(None));
-        assert!(!profile.differs_from(Some(&row)), "only updated_at differs");
+        assert!(
+            !profile.differs_from(Some(&row)),
+            "only updated_at and source_position differ"
+        );
         let renamed = AuthUsers {
             display_name: "Ada L.".into(),
             ..row.clone()

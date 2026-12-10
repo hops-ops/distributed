@@ -20,11 +20,9 @@ use async_nats::jetstream::stream::Config as StreamConfig;
 use async_nats::jetstream::{self, AckKind};
 use futures::StreamExt;
 
-use crate::projection_protocol::{ProjectionEpoch, ProjectionSource};
-
 use super::source::{MessageSource, ReceivedMessage};
 use super::{retryable, MessagePublisher, TransportError};
-use super::{strip_address_prefix, Message, MessageKind, OrderedDelivery, WireEnvelope};
+use super::{strip_address_prefix, Message, MessageKind, WireEnvelope};
 
 /// JetStream's dedup header. Set by the publisher, never by metadata.
 const DEDUP_HEADER: &str = "Nats-Msg-Id";
@@ -344,7 +342,6 @@ pub struct NatsReceived {
     raw: jetstream::Message,
     message: Message,
     decode_error: Option<TransportError>,
-    ordered: Option<OrderedDelivery>,
 }
 
 impl NatsReceived {
@@ -371,12 +368,10 @@ impl NatsReceived {
                     (message, Some(error))
                 }
             };
-        let ordered = jetstream_ordered(&raw);
         Self {
             raw,
             message,
             decode_error,
-            ordered,
         }
     }
 
@@ -404,13 +399,6 @@ impl NatsReceived {
     }
 }
 
-fn jetstream_ordered(raw: &jetstream::Message) -> Option<OrderedDelivery> {
-    let info = raw.info().ok()?;
-    let source = ProjectionSource::new("nats.jetstream", info.stream.as_bytes()).ok()?;
-    let epoch = ProjectionEpoch::new(format!("nats.{}", info.stream)).ok()?;
-    OrderedDelivery::new(source, epoch, info.stream_sequence, false).ok()
-}
-
 impl ReceivedMessage for NatsReceived {
     fn message(&self) -> &Message {
         &self.message
@@ -422,10 +410,6 @@ impl ReceivedMessage for NatsReceived {
 
     fn decode_error(&self) -> Option<&TransportError> {
         self.decode_error.as_ref()
-    }
-
-    fn ordered_delivery(&self) -> Option<&OrderedDelivery> {
-        self.ordered.as_ref()
     }
 
     async fn ack(self) -> Result<(), TransportError> {

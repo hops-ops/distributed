@@ -2760,19 +2760,8 @@ async fn graphql_succeeded_status_evaluates_retained_projection_evidence() {
         .await
         .expect("the committed domain event should be pending");
     assert_eq!(pending.len(), 1);
-    let ordered = crate::bus::OrderedDelivery::new(
-        crate::projection_protocol::ProjectionSource::new(
-            "test-ordered-events",
-            b"causal-succeeded-status".to_vec(),
-        )
-        .unwrap(),
-        crate::projection_protocol::ProjectionEpoch::new("test-ordered-events-v1").unwrap(),
-        1,
-        true,
-    )
-    .unwrap();
     service
-        .dispatch_projector(0, &Message::from(pending[0].clone()), Some(&ordered), false)
+        .dispatch_projector(0, &Message::from(pending[0].clone()), false)
         .await
         .expect("the real modeled projector should commit its evidence");
 
@@ -3178,16 +3167,15 @@ async fn projected_command_auto_binds_bootstraps_and_replays_exact_direct_eviden
     assert_eq!(evidence["observations"].as_array().unwrap().len(), 1);
     let async_input_rows: i64 = sqlx::query_scalar(
         "SELECT \
-             (SELECT COUNT(*) FROM projection_input_identities) + \
-             (SELECT COUNT(*) FROM projection_input_cursors) + \
-             (SELECT COUNT(*) FROM projection_input_receipts)",
+             (SELECT COUNT(*) FROM projection_input_receipts) + \
+             (SELECT COUNT(*) FROM projection_stream_heads)",
     )
     .fetch_one(repository.pool())
     .await
     .unwrap();
     assert_eq!(
         async_input_rows, 0,
-        "a direct-only projection must not create async input identities, cursors, or receipts"
+        "a direct-only projection must not create async input receipts or stream heads"
     );
     let outbox_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM outbox_messages")
         .fetch_one(repository.pool())
@@ -4284,12 +4272,12 @@ async fn named_lanes_partition_routes_and_default_dispatch_runs_all_in_order() {
     assert!(MessageRouter::lanes_for(&service, MessageKind::Event, "fact.unknown").is_empty());
 
     let message = Message::new("fact.recorded", MessageKind::Event, b"{}".to_vec()).with_id("e1");
-    MessageRouter::dispatch_lane(&service, &message, None, 1)
+    MessageRouter::dispatch_lane(&service, &message, 1)
         .await
         .unwrap();
     assert_eq!(*log.lock().unwrap(), ["policy:fact.recorded"]);
     log.lock().unwrap().clear();
-    MessageRouter::dispatch_lane(&service, &message, None, 0)
+    MessageRouter::dispatch_lane(&service, &message, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -4311,7 +4299,7 @@ async fn named_lanes_partition_routes_and_default_dispatch_runs_all_in_order() {
     // A lane with no route for the message is an unknown-route error, never a
     // silent success.
     let only = Message::new("fact.process_only", MessageKind::Event, b"{}".to_vec());
-    assert!(MessageRouter::dispatch_lane(&service, &only, None, 0)
+    assert!(MessageRouter::dispatch_lane(&service, &only, 0)
         .await
         .is_err());
 }

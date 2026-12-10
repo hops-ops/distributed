@@ -55,7 +55,7 @@ BASE=http://127.0.0.1:8791
 curl -sS -o /dev/null -w "%{http_code}\n" \
   -X POST "$BASE/zitadel.ingress.v1" \
   -H 'content-type: application/json' \
-  -d '{"event_type":"user.human.created","provider_subject":"u1","delivery_id":"d0"}'
+  -d '{"event_type":"user.human.created","provider_subject":"u1","delivery_id":"d0","sequence":1}'
 ```
 
 The unauthenticated request must return `401`.
@@ -75,6 +75,7 @@ curl -sS -X POST "$BASE/zitadel.ingress.v1" \
   -d "{
     \"delivery_id\": \"local-create-alice\",
     \"event_type\": \"user.human.created\",
+    \"sequence\": 1,
     \"provider_subject\": \"$E2E_HUMAN_ALICE_UID\",
     \"email\": \"alice@e2e.local\",
     \"display_name\": \"Alice\",
@@ -90,6 +91,45 @@ publishes the user's profile as a `zitadel.user_profile` external fact
 `auth_users` row that supplies chat-author and Blob Game owner display data.
 A redelivery of the same `delivery_id` replays the receipt and publishes
 nothing more.
+
+## Stream and position
+
+Every profile fact, from either path, goes on the user's own stream:
+producer `zitadel`, stream the Zitadel user id, key `user_profile`. Its
+position comes from Zitadel, never from a delivery, a command or a listing
+index:
+
+- A Zitadel user is one event-store aggregate. Each event on it takes the
+  aggregate's next `sequence` (Zitadel keys events by `(instance_id,
+  aggregate_type, aggregate_id, sequence)`), and an Actions v2 event body
+  carries it (`aggregateID`, `aggregateType`, `sequence`, `event_type`,
+  `created_at`, `event_payload`). The event at sequence `s` is position `2s`.
+- A Management API user carries `details.sequence`, the sequence of the last
+  event the user projection reduced. The listed state after sequence `s` is
+  position `2s + 1`: after event `s`, before event `s + 1`. The two paths
+  never put two different facts at one position.
+
+A body without a sequence on the user's own aggregate is refused, not given
+a position: a fixture body must send `sequence`, and an event on another
+aggregate (a user grant, an org) carries that aggregate's sequence, which
+says nothing about the user's order. A listed user without
+`details.sequence` is skipped. The scrape publishes a profile only when it
+differs from the `auth_users` row and sits later in the stream than the row
+(`auth_users.source_position`); a listing that lags events already
+delivered says nothing newer.
+
+`AUTH_USERS` is declared `source: external_snapshot`: each fact is the whole
+row, and one older than the row is superseded instead of applied, so an
+event Zitadel delivers late never overwrites a newer profile.
+
+### What an external producer owes
+
+A projection takes order from the facts, not from the bus. A producer of
+external facts owes two things: one stream per entity (every fact about one
+user on that user's stream), and a position on it that only grows, taken
+from the system of record. A delivery id, a command id or a list index is
+none of these: each new delivery would start a new stream, and nothing would
+order two facts about one user.
 
 ## Verify GraphQL joins
 

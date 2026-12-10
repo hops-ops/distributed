@@ -10,7 +10,7 @@
 use std::future::Future;
 
 use super::TransportError;
-use super::{Message, MessageKind, OrderedDelivery, SubscriptionPlan};
+use super::{Message, MessageKind, SubscriptionPlan};
 
 /// What the receive loop and the consumer adapters need from a message consumer.
 ///
@@ -59,19 +59,6 @@ pub trait MessageRouter: Send + Sync {
         message: &Message,
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
-    /// Route one message together with adapter-authenticated ordering evidence.
-    ///
-    /// Ordinary routers and legacy event handlers keep the default behavior.
-    /// A causal projector-aware router overrides this method and fails closed
-    /// for its projector routes when `ordered` is absent.
-    fn dispatch_ordered(
-        &self,
-        message: &Message,
-        _ordered: Option<&OrderedDelivery>,
-    ) -> impl Future<Output = Result<(), TransportError>> + Send {
-        self.dispatch(message)
-    }
-
     /// Route a delivery on its last attempt
     /// ([`RunOptions::max_attempts`](super::RunOptions::max_attempts)): a
     /// failure now is given up on, so even a retryable one is dead-lettered.
@@ -79,7 +66,7 @@ pub trait MessageRouter: Send + Sync {
     /// A router whose inputs must never be skipped (a projector) overrides
     /// this to record the failure itself and return a retain-and-stop error,
     /// which the runner never dead-letters. The default is
-    /// [`dispatch_ordered`](Self::dispatch_ordered).
+    /// [`dispatch`](Self::dispatch).
     ///
     /// Only the single-lane runner calls this. A router that overrides it
     /// keeps one delivery lane, as a projector's consumer does: a laned
@@ -87,9 +74,8 @@ pub trait MessageRouter: Send + Sync {
     fn dispatch_final(
         &self,
         message: &Message,
-        ordered: Option<&OrderedDelivery>,
     ) -> impl Future<Output = Result<(), TransportError>> + Send {
-        self.dispatch_ordered(message, ordered)
+        self.dispatch(message)
     }
 
     /// Whether this router's deliveries must be handled in the order they
@@ -146,10 +132,9 @@ pub trait MessageRouter: Send + Sync {
     fn dispatch_lane(
         &self,
         message: &Message,
-        ordered: Option<&OrderedDelivery>,
         _lane: usize,
     ) -> impl Future<Output = Result<(), TransportError>> + Send {
-        self.dispatch_ordered(message, ordered)
+        self.dispatch(message)
     }
 }
 

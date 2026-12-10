@@ -1224,11 +1224,11 @@ mod tests {
 
         use crate::graphql::protocol::{ProtocolTokenCodec, ProtocolTokenPurpose};
         use crate::projection_protocol::{
-            ProjectionChangeRead, ProjectionCommitBatch, ProjectionEpoch, ProjectionInputCursor,
-            ProjectionInputFingerprint, ProjectionModelOwnership, ProjectionObservationKind,
-            ProjectionObservationRequest, ProjectionObservationTarget, ProjectionProtocolInspect,
-            ProjectionProtocolStore, ProjectionRecordExpectation, ProjectionRecordMutation,
-            ProjectionSource, RecordTransition, TrustedProjectionInput,
+            InputOrder, ProjectionChangeRead, ProjectionCommitBatch, ProjectionInputFingerprint,
+            ProjectionModelOwnership, ProjectionObservationKind, ProjectionObservationRequest,
+            ProjectionObservationTarget, ProjectionProtocolInspect, ProjectionProtocolStore,
+            ProjectionRecordExpectation, ProjectionRecordMutation, RecordTransition,
+            TrustedProjectionInput,
         };
         use crate::sqlite_repo::SqliteRepository;
         use crate::table::{
@@ -1297,24 +1297,19 @@ mod tests {
             mode: RowWriteMode::Upsert,
         });
         let input = TrustedProjectionInput::mint(
-            ProjectionInputCursor::new(
-                topology.clone(),
-                partition.clone(),
-                ProjectionSource::new("wire-source", b"wire-partition".to_vec()).unwrap(),
-                ProjectionEpoch::new("wire-source-v1").unwrap(),
-                1,
-            )
-            .unwrap(),
-            ProjectionInputFingerprint::from_canonical_bytes(b"wire-input"),
+            topology.clone(),
+            partition.clone(),
+            None,
+            ProjectionInputFingerprint::of_input(b"wire-input", "wire-cause-1"),
             "wire-message-1",
             "wire-cause-1",
             crate::projection_protocol::ProjectionGeneration::initial(),
-            true,
         )
         .unwrap();
         let commit = repository
             .commit_projection(ProjectionCommitBatch {
                 input,
+                order: InputOrder::Stream,
                 ownership: vec![ownership],
                 mutations: vec![ProjectionRecordMutation::new(
                     scope.clone(),

@@ -239,7 +239,7 @@ pub struct SnapshotProjectionRebuildPlan {
 pub(crate) struct RebuildRow {
     pub(crate) scope: ProjectionRecordScope,
     pub(crate) mutation: TableMutation,
-    pub(crate) source: SourceSnapshotVersion,
+    pub(crate) source: StreamVersion,
 }
 
 impl RebuildRow {
@@ -347,8 +347,7 @@ impl SnapshotProjectionRebuild {
         let mut sequences: BTreeMap<(String, String), BTreeSet<u64>> = BTreeMap::new();
         let mut rows: HashMap<ProjectionRecordScope, RebuildRow> = HashMap::new();
         let mut relevant = BTreeSet::new();
-        let mut versions: HashMap<ProjectionRecordScope, Vec<SourceSnapshotVersion>> =
-            HashMap::new();
+        let mut versions: HashMap<ProjectionRecordScope, Vec<StreamVersion>> = HashMap::new();
         let mut covered = BTreeMap::new();
         for witness in coverage {
             if covered.insert(witness.stream.clone(), witness).is_some() {
@@ -399,7 +398,7 @@ impl SnapshotProjectionRebuild {
             if !lowered.resolved.source_snapshots() {
                 return Err(invalid("snapshot rebuild resolved a non-snapshot program"));
             }
-            let source = SourceSnapshotVersion::from_occurrence(event)?;
+            let source = StreamVersion::from_occurrence(event)?;
             for (index, record) in lowered.records {
                 // Protocol inventory CAS, not a domain version column, fences
                 // maintenance: every snapshot row is written unfenced.

@@ -1,7 +1,8 @@
 //! Command: `zitadel.scrape.v1` — reconcile from the Management API.
 //!
-//! Lists every user and publishes the profiles that differ from their
-//! `auth_users` row, in one commit with the command's receipt; the
+//! Lists every user and publishes the profiles that are newer than, and
+//! differ from, their `auth_users` row, in one commit with the command's
+//! receipt; the
 //! `auth_users` projection writes them. No aggregate. Requires
 //! `ZITADEL_SERVICE_USER_TOKEN` + `ZITADEL_API_URL` / `OIDC_ISSUER` in env.
 
@@ -10,7 +11,6 @@ use std::pin::Pin;
 
 use axum::http::HeaderMap;
 use distributed::command::{typed_command, PreparedCommand, Succeeded, TypedCommand};
-use distributed::domain_event::ExternalEventSource;
 use distributed::microsvc::{
     CausalCommandContext, CausalDispatchError, HandlerError, HttpCommandDispatch,
     PreparedCommandHandler, Service,
@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::zitadel::scrape::{list_mapped_users, ZitadelScrapeConfig, API_URL_ENV, TOKEN_ENV};
-use super::zitadel::MappedDelivery;
 use super::zitadel::{ingestor_principal, ingestor_session, verify_authenticity, INGESTOR_ROLE};
+use super::zitadel::{profile_source, MappedDelivery};
 
 pub const COMMAND: &str = "zitadel.scrape.v1";
 
@@ -40,7 +40,8 @@ pub struct ZitadelScrapePayload {
     pub listed: u32,
     /// Profiles published: one per user whose profile changed.
     pub published: u32,
-    /// Listed users not published: unchanged, or with no usable id.
+    /// Listed users not published: unchanged, not newer than their row, or
+    /// with no usable id or sequence.
     pub skipped: u32,
 }
 
@@ -84,9 +85,16 @@ where
 }
 
 /// Publish the `users` (of `listed`) whose profile differs from their
-/// `auth_users` row. A row equal to the listed profile means it was already
-/// published and projected; a profile published but not yet projected is
-/// published again, and the projection writes the same row twice.
+/// `auth_users` row and sits later in the user's stream than it.
+///
+/// Each profile goes on the user's own stream at the position of the listed
+/// state (see [`profile_source`]). A row equal to the listed profile was
+/// already published and projected. A row at or past the listed position
+/// came from that state or a later one (the provider's listing can lag the
+/// events it delivered), so the listing has nothing newer to say. Two
+/// scrapes of one unchanged state before the first is projected would both
+/// publish at one position; the scrape loop runs one at a time, and the
+/// interval is far longer than the projection's lag.
 async fn reconcile<S>(
     ctx: &CausalCommandContext<'_, ()>,
     read_models: &S,
@@ -96,9 +104,6 @@ async fn reconcile<S>(
 where
     S: ReadModelWritePlanStore + RelationalReadModelQueryStore,
 {
-    // Each profile is identified by this command and its place in the
-    // listing, so a scrape never publishes a fact an earlier one did.
-    let command_id = ctx.message_id().unwrap_or_default();
     let mut changed = Vec::new();
     for user in users {
         let key = RowKey::new([("user_id", RowValue::String(user.profile.user_id.clone()))]);
@@ -108,11 +113,11 @@ where
             .one()
             .await
             .map_err(|error| HandlerError::Other(Box::new(error)))?;
-        if user
-            .profile
-            .differs_from(stored.as_ref().map(|stored| &stored.data))
-        {
-            changed.push(user.profile.clone());
+        let stored = stored.as_ref().map(|stored| &stored.data);
+        let newer = stored.is_none_or(|row| user.profile.source_position > row.source_position);
+        if newer && user.profile.differs_from(stored) {
+            let source = profile_source(&user.profile).map_err(HandlerError::Rejected)?;
+            changed.push((source, user.profile.clone()));
         }
     }
     let payload = ZitadelScrapePayload {
@@ -120,22 +125,15 @@ where
         published: changed.len() as u32,
         skipped: listed.saturating_sub(changed.len()) as u32,
     };
-    let source =
-        |position: usize, profile: &e2e_projections::ZitadelUserProfile| ExternalEventSource {
-            producer: COMMAND.into(),
-            stream: command_id.into(),
-            position: position as u64 + 1,
-            key: profile.user_id.clone(),
-        };
-    let mut changed = changed.into_iter().enumerate();
-    let Some((position, first)) = changed.next() else {
+    let mut changed = changed.into_iter();
+    let Some((source, first)) = changed.next() else {
         return PreparedCommand::prepare(payload)
             .map_err(|error| HandlerError::Other(Box::new(error)));
     };
     changed
         .fold(
-            ctx.publish_external(source(position, &first), first),
-            |unit, (position, profile)| unit.publish_external(source(position, &profile), profile),
+            ctx.publish_external(source, first),
+            |unit, (source, profile)| unit.publish_external(source, profile),
         )
         .commit()?
         .succeeded(payload)
@@ -173,7 +171,7 @@ pub fn http_edge(
 
 #[cfg(test)]
 mod tests {
-    use super::super::zitadel::{user_profile, HUMAN_UPDATED};
+    use super::super::zitadel::{user_profile, HUMAN_UPDATED, PRODUCER};
     use super::*;
     use distributed::microsvc::Routes;
     use distributed::outbox_worker::OutboxStore;
@@ -182,13 +180,15 @@ mod tests {
     use distributed::InMemoryRepository;
     use e2e_projections::{ZitadelUserProfile, AUTH_USERS};
 
-    fn listed_user(subject: &str, display_name: &str) -> MappedDelivery {
+    /// `subject` listed with the state after its event at `sequence`.
+    fn listed_user(subject: &str, sequence: i64, display_name: &str) -> MappedDelivery {
         MappedDelivery {
             message_name: HUMAN_UPDATED.into(),
             delivery_id: format!("zitadel-scrape:{subject}"),
             profile: user_profile(
                 HUMAN_UPDATED,
                 subject,
+                2 * sequence + 1,
                 "human".into(),
                 format!("{subject}@example.com"),
                 Some(display_name.into()),
@@ -234,9 +234,14 @@ mod tests {
                 .map(|message| {
                     let occurrence = message.domain_event_occurrence().unwrap();
                     assert_eq!(message.id(), occurrence.id());
-                    occurrence.decode_body::<ZitadelUserProfile>().unwrap()
+                    let source = occurrence.external_source().unwrap();
+                    let profile = occurrence.decode_body::<ZitadelUserProfile>().unwrap();
+                    // One stream per user, at the listed state's position.
+                    assert_eq!(source.producer, PRODUCER);
+                    assert_eq!(source.stream, profile.user_id);
+                    assert_eq!(source.position as i64, profile.source_position);
+                    (profile.user_id, profile.display_name)
                 })
-                .map(|profile| (profile.user_id, profile.display_name))
                 .collect::<Vec<_>>()
         };
         // Run the `auth_users` projection over everything published, writing
@@ -259,7 +264,10 @@ mod tests {
                     .unwrap();
             }
         };
-        let users = vec![listed_user("ada", "Ada"), listed_user("grace", "Grace")];
+        let users = vec![
+            listed_user("ada", 1, "Ada"),
+            listed_user("grace", 1, "Grace"),
+        ];
 
         // The listing also held one user with no usable id.
         let first = scrape(&service_listing(users.clone()), "start")
@@ -282,11 +290,23 @@ mod tests {
         );
         assert_eq!(published().await.len(), 2);
 
+        // A listing lagging the row says nothing newer, even if it differs.
+        let lagging = scrape(
+            &service_listing(vec![listed_user("grace", 0, "Grace (old)")]),
+            "interval",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            lagging,
+            json!({ "listed": 2, "published": 0, "skipped": 2 })
+        );
+
         // One profile changed: that one alone is published.
         let changed = scrape(
             &service_listing(vec![
-                listed_user("ada", "Ada"),
-                listed_user("grace", "Grace H."),
+                listed_user("ada", 1, "Ada"),
+                listed_user("grace", 2, "Grace H."),
             ]),
             "interval",
         )

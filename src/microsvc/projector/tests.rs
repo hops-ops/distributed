@@ -7,8 +7,7 @@ use crate::bus::{Message, MessageKind};
 use crate::graphql::SurfaceProjector;
 use crate::microsvc::{CausalProjectorContext, HandlerError, ProjectionRepairHandle, Routes};
 use crate::projection_protocol::{
-    CompiledProjectionTopology, ProjectionCheckpointProbe, ProjectionGeneration,
-    ProjectionInputCursor, ProjectionProtocolStore, ProjectionQuerySnapshotRequest,
+    CompiledProjectionTopology, ProjectionProtocolStore, ProjectionQuerySnapshotRequest,
 };
 #[cfg(feature = "graphql")]
 use crate::projection_protocol::{ProjectionScopeCodec, ProjectorTopologyId};
@@ -366,11 +365,9 @@ async fn explicit_modeled_projector_handler_applies_the_compiled_projection() {
     service.run(RunOptions::until_idle()).await.unwrap();
 
     assert!(invoked.load(Ordering::Acquire));
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
     let snapshot = repository
         .projection_query_snapshot(&modeled_snapshot_request(
             &topology,
-            &ordered,
             "PrimaryView",
             PrimaryView::schema(),
             "todo-explicit",
@@ -390,7 +387,6 @@ async fn explicit_modeled_projector_handler_applies_the_compiled_projection() {
 #[cfg(feature = "graphql")]
 fn modeled_snapshot_request(
     topology: &ProjectorTopologyId,
-    ordered: &crate::bus::OrderedDelivery,
     model: &str,
     schema: &'static crate::table::TableSchema,
     id: &str,
@@ -403,19 +399,11 @@ fn modeled_snapshot_request(
         ],
     )
     .unwrap();
-    let partition = codec.encode_partition(None).unwrap();
     ProjectionQuerySnapshotRequest::new(
         &codec,
         None,
         model,
         RowKey::new([("id", RowValue::String(id.into()))]),
-        vec![ProjectionCheckpointProbe::new(
-            topology.clone(),
-            partition,
-            ordered.source().clone(),
-            ordered.epoch().clone(),
-            ProjectionGeneration::initial(),
-        )],
     )
     .unwrap_or_else(|error| {
         panic!(
@@ -497,8 +485,6 @@ async fn the_same_catalog_program_executes_in_a_separate_projector_service() {
         .run(RunOptions::until_idle())
         .await
         .unwrap();
-
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
     for (model, schema) in [
         ("PrimaryView", PrimaryView::schema()),
         ("SecondaryView", SecondaryView::schema()),
@@ -506,7 +492,6 @@ async fn the_same_catalog_program_executes_in_a_separate_projector_service() {
         let snapshot = repository
             .projection_query_snapshot(&modeled_snapshot_request(
                 &topology,
-                &ordered,
                 model,
                 schema,
                 "todo-remote",
@@ -528,13 +513,9 @@ async fn the_same_catalog_program_executes_in_a_separate_projector_service() {
                 .map(|record| record.revision.revision()),
             Some(1)
         );
-        assert_eq!(
-            snapshot.checkpoints[0]
-                .checkpoint
-                .as_ref()
-                .map(|checkpoint| checkpoint.input().position()),
-            Some(ordered.position())
-        );
+        // The commit's last change is at or after the record's own.
+        let record_change = snapshot.record.as_ref().unwrap().change.position();
+        assert!(snapshot.change_head.unwrap().position() >= record_change);
     }
 }
 
@@ -593,12 +574,9 @@ async fn generated_mount_applies_both_modeled_rows_through_one_causal_commit() {
         .unwrap();
 
     service.run(RunOptions::until_idle()).await.unwrap();
-
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
     let primary = repository
         .projection_query_snapshot(&modeled_snapshot_request(
             &topology,
-            &ordered,
             "PrimaryView",
             PrimaryView::schema(),
             "todo-modeled",
@@ -608,7 +586,6 @@ async fn generated_mount_applies_both_modeled_rows_through_one_causal_commit() {
     let secondary = repository
         .projection_query_snapshot(&modeled_snapshot_request(
             &topology,
-            &ordered,
             "SecondaryView",
             SecondaryView::schema(),
             "todo-modeled",
@@ -631,13 +608,9 @@ async fn generated_mount_applies_both_modeled_rows_through_one_causal_commit() {
                 .map(|record| record.revision.revision()),
             Some(1)
         );
-        assert_eq!(
-            snapshot.checkpoints[0]
-                .checkpoint
-                .as_ref()
-                .map(|checkpoint| checkpoint.input().position()),
-            Some(ordered.position())
-        );
+        // The commit's last change is at or after the record's own.
+        let record_change = snapshot.record.as_ref().unwrap().change.position();
+        assert!(snapshot.change_head.unwrap().position() >= record_change);
     }
 }
 
@@ -669,14 +642,11 @@ async fn stored_change_epoch(
 async fn modeled_title(
     repository: &InMemoryRepository,
     topology: &ProjectorTopologyId,
-    bus: &InMemoryBus,
     id: &str,
 ) -> Option<String> {
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
     repository
         .projection_query_snapshot(&modeled_snapshot_request(
             topology,
-            &ordered,
             "PrimaryView",
             PrimaryView::schema(),
             id,
@@ -725,7 +695,7 @@ async fn a_partition_created_with_a_declared_epoch_keeps_it_when_the_service_sta
     service.run(RunOptions::until_idle()).await.unwrap();
 
     assert_eq!(
-        modeled_title(&repository, &topology, &bus, "todo-kept")
+        modeled_title(&repository, &topology, "todo-kept")
             .await
             .as_deref(),
         Some("delivered")
@@ -782,7 +752,7 @@ async fn nodes_on_different_projection_programs_write_the_same_partition() {
     let (previous, _) = node(GENERATED_MODELED_PROJECTOR);
     previous.run(RunOptions::until_idle()).await.unwrap();
 
-    let title = |id| modeled_title(&repository, &topology, &bus, id);
+    let title = |id| modeled_title(&repository, &topology, id);
     assert_eq!(title("todo-1").await.as_deref(), Some("first"));
     assert_eq!(title("todo-2").await.as_deref(), Some("todo-2"));
     assert_eq!(title("todo-3").await.as_deref(), Some("third"));
@@ -791,7 +761,10 @@ async fn nodes_on_different_projection_programs_write_the_same_partition() {
 
 #[cfg(feature = "graphql")]
 #[tokio::test]
-async fn same_name_different_version_is_an_empty_unit_checkpoint_not_a_failure() {
+/// A fact a name-based transport fans to this projector, of a version its
+/// selector does not take, is not its input: nothing is written and nothing
+/// fails.
+async fn same_name_different_version_is_not_this_projectors_input() {
     use crate::projection::placement::ProjectionExecutorRoute;
 
     let repository = InMemoryRepository::new();
@@ -811,12 +784,9 @@ async fn same_name_different_version_is_an_empty_unit_checkpoint_not_a_failure()
         .unwrap();
 
     service.run(RunOptions::until_idle()).await.unwrap();
-
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
     let snapshot = repository
         .projection_query_snapshot(&modeled_snapshot_request(
             &topology,
-            &ordered,
             "PrimaryView",
             PrimaryView::schema(),
             "todo-v2",
@@ -824,12 +794,10 @@ async fn same_name_different_version_is_an_empty_unit_checkpoint_not_a_failure()
         .await
         .unwrap();
     assert!(snapshot.row.is_none());
-    let checkpoint = snapshot.checkpoints[0]
-        .checkpoint
-        .as_ref()
-        .expect("unit projection records an empty checkpoint for a skipped selector");
-    assert!(checkpoint.is_gap_free());
-    assert_eq!(checkpoint.input().position(), ordered.position());
+    assert_eq!(
+        snapshot.change_head, None,
+        "a skipped selector writes nothing"
+    );
 }
 
 #[tokio::test]
@@ -911,32 +879,10 @@ async fn public_builder_fans_one_fact_out_and_replays_partial_success_exactly() 
     )
     .unwrap();
     let codec = compiled.codec();
-    let partition = codec.encode_partition(None).unwrap();
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
-    let cursor = ProjectionInputCursor::new(
-        compiled.topology().clone(),
-        partition.clone(),
-        ordered.source().clone(),
-        ordered.epoch().clone(),
-        ordered.position(),
-    )
-    .unwrap();
     let snapshot = repository
         .projection_query_snapshot(
-            &ProjectionQuerySnapshotRequest::new(
-                &codec,
-                None,
-                "PrimaryView",
-                row_key("todo-1"),
-                vec![ProjectionCheckpointProbe::new(
-                    compiled.topology().clone(),
-                    partition,
-                    ordered.source().clone(),
-                    ordered.epoch().clone(),
-                    ProjectionGeneration::initial(),
-                )],
-            )
-            .unwrap(),
+            &ProjectionQuerySnapshotRequest::new(&codec, None, "PrimaryView", row_key("todo-1"))
+                .unwrap(),
         )
         .await
         .unwrap();
@@ -945,12 +891,7 @@ async fn public_builder_fans_one_fact_out_and_replays_partial_success_exactly() 
     let record = snapshot.record.expect("projection record revision");
     assert_eq!(record.revision.incarnation(), 1);
     assert_eq!(record.revision.revision(), 1);
-    let checkpoint = snapshot.checkpoints[0]
-        .checkpoint
-        .as_ref()
-        .expect("source checkpoint");
-    assert_eq!(checkpoint.input(), &cursor);
-    assert!(checkpoint.is_gap_free());
+    assert!(snapshot.change_head.unwrap().position() >= record.change.position());
 }
 
 #[tokio::test]
@@ -2236,10 +2177,8 @@ async fn a_modeled_handler_that_skips_its_projection_stops_and_resumes_after_rep
         Some(HandlerError::ProjectionTerminalRecorded { .. })
     ));
     let handle = repair_handle(&stopped);
-    let ordered = bus.ordered_topic_evidence(FACT_NAME, 0);
     let request = modeled_snapshot_request(
         &topology,
-        &ordered,
         "PrimaryView",
         PrimaryView::schema(),
         "todo-skipped",

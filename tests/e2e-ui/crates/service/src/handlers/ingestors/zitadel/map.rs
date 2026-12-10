@@ -1,6 +1,7 @@
 //! Map Zitadel Action / fixture payloads → the provider event they name and
 //! the user profile they carry.
 
+use distributed::domain_event::ExternalEventSource;
 use e2e_projections::ZitadelUserProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +12,54 @@ pub const HUMAN_DEACTIVATED: &str = "zitadel.user.human.deactivated.v1";
 pub const HUMAN_REACTIVATED: &str = "zitadel.user.human.reactivated.v1";
 pub const MACHINE_CREATED: &str = "zitadel.user.machine.created.v1";
 
+/// Producer of every user-profile fact, from either path.
+pub const PRODUCER: &str = "zitadel";
+/// Key of the user-profile fact within a user's stream.
+pub const PROFILE_KEY: &str = "user_profile";
+
+/// The one stream a user's profile facts share, at `profile.source_position`.
+///
+/// A Zitadel user is one event-store aggregate, and every event on it takes
+/// the next `sequence` of that aggregate (`eventstore.events2` keys events by
+/// `(instance_id, aggregate_type, aggregate_id, sequence)`). Both paths read
+/// that sequence: an Action event carries it, and a listed user carries the
+/// sequence of the last event its projection reduced (`details.sequence`).
+/// They observe different things at one sequence (the event, and the state
+/// after it), so they take distinct positions on one scale: an event at
+/// sequence `s` is `2s`, the listed state after it `2s + 1`. The state after
+/// `s` then orders after event `s` and before event `s + 1`, and two paths
+/// never publish two different facts at one position.
+pub fn profile_source(profile: &ZitadelUserProfile) -> Result<ExternalEventSource, String> {
+    let position = u64::try_from(profile.source_position)
+        .ok()
+        .filter(|position| *position > 0)
+        .ok_or_else(|| {
+            format!(
+                "profile of `{}` has no provider position ({})",
+                profile.user_id, profile.source_position
+            )
+        })?;
+    Ok(ExternalEventSource {
+        producer: PRODUCER.into(),
+        stream: profile.user_id.clone(),
+        position,
+        key: PROFILE_KEY.into(),
+    })
+}
+
+/// Position of the Action event at user-aggregate `sequence`.
+pub fn event_position(sequence: u64) -> Option<i64> {
+    sequence.checked_mul(2).and_then(|p| i64::try_from(p).ok())
+}
+
+/// Position of the listed user state after user-aggregate `sequence`.
+pub fn listed_position(sequence: u64) -> Option<i64> {
+    sequence
+        .checked_mul(2)
+        .and_then(|p| p.checked_add(1))
+        .and_then(|p| i64::try_from(p).ok())
+}
+
 /// Input of `zitadel.ingress.v1`: one provider delivery, normalized by the
 /// HTTP edge from a Zitadel Action event or a local fixture body.
 ///
@@ -20,6 +69,10 @@ pub const MACHINE_CREATED: &str = "zitadel.user.machine.created.v1";
 pub struct ZitadelIngressInput {
     pub delivery_id: Option<String>,
     pub event_type: Option<String>,
+    /// The event's `sequence` on the user's own aggregate. `None` when the
+    /// body names none, or the event is on another aggregate (a user grant,
+    /// an org): that aggregate's sequence is not the user's.
+    pub sequence: Option<u64>,
     pub provider_subject: Option<String>,
     pub user_kind: Option<String>,
     pub email: Option<String>,
@@ -45,6 +98,8 @@ pub struct ZitadelIngressEmail {
 pub struct MappedDelivery {
     pub message_name: String,
     pub delivery_id: String,
+    /// The profile; its `source_position` is `0` when the delivery has no
+    /// position on the user's stream, and [`profile_source`] refuses it.
     pub profile: ZitadelUserProfile,
 }
 
@@ -54,6 +109,7 @@ pub struct MappedDelivery {
 pub fn user_profile(
     message_name: &str,
     user_id: &str,
+    source_position: i64,
     user_kind: String,
     email: String,
     display_name: Option<String>,
@@ -80,6 +136,7 @@ pub fn user_profile(
         user_kind,
         approval_status,
         status: status.into(),
+        source_position,
         updated_at: now_ms(),
     }
 }
@@ -106,6 +163,7 @@ pub fn normalize_ingress_body(raw: &Value) -> ZitadelIngressInput {
     ZitadelIngressInput {
         delivery_id: text(&["delivery_id", "event_id", "id"]),
         event_type: text(&["event_type", "action_event", "type"]),
+        sequence: sequence_of(raw),
         provider_subject: text(&["provider_subject", "user_id", "userId"]),
         user_kind: text(&["user_kind", "kind"]),
         email: text(&["email"]),
@@ -131,14 +189,11 @@ fn action_event_to_delivery(raw: &Value) -> ZitadelIngressInput {
         .or_else(|| raw.get("event_type"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let sequence = raw
-        .get("sequence")
-        .map(|v| match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            _ => String::new(),
-        })
-        .filter(|s| !s.is_empty());
+    let aggregate_type = raw
+        .get("aggregateType")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let sequence = sequence_of(raw).map(|s| s.to_string());
     let delivery_id = match (&aggregate_id, &event_type, &sequence) {
         (Some(a), Some(t), Some(s)) => Some(format!("zitadel-action:{t}:{a}:{s}")),
         (Some(a), Some(t), None) => Some(format!("zitadel-action:{t}:{a}")),
@@ -187,7 +242,13 @@ fn action_event_to_delivery(raw: &Value) -> ZitadelIngressInput {
         .or_else(|| event_payload.get("user_id"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .or(aggregate_id);
+        .or(aggregate_id.clone());
+    // The sequence orders the user's facts only on the user's own aggregate.
+    let user_sequence = sequence_of(raw).filter(|_| {
+        aggregate_type.as_deref() == Some("user")
+            && aggregate_id.is_some()
+            && subject == aggregate_id
+    });
 
     let kind = if event_type
         .as_deref()
@@ -203,6 +264,7 @@ fn action_event_to_delivery(raw: &Value) -> ZitadelIngressInput {
     ZitadelIngressInput {
         delivery_id,
         event_type,
+        sequence: user_sequence,
         provider_subject: subject,
         user_kind: kind,
         email: email.or(user_name),
@@ -212,6 +274,18 @@ fn action_event_to_delivery(raw: &Value) -> ZitadelIngressInput {
         grants,
         roles: None,
     }
+}
+
+/// A body's `sequence`: a JSON number, or a decimal string (gRPC-gateway
+/// renders `uint64` as a string). Zero is no sequence: Zitadel's first event
+/// on an aggregate is sequence one.
+fn sequence_of(raw: &Value) -> Option<u64> {
+    match raw.get("sequence")? {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+    .filter(|sequence| *sequence > 0)
 }
 
 pub fn map_action_delivery(input: &ZitadelIngressInput) -> Option<MappedDelivery> {
@@ -246,6 +320,7 @@ pub fn map_action_delivery(input: &ZitadelIngressInput) -> Option<MappedDelivery
     let profile = user_profile(
         message_name,
         subject,
+        input.sequence.and_then(event_position).unwrap_or(0),
         user_kind,
         primary_email(input),
         input.display_name.clone(),
@@ -372,6 +447,7 @@ mod tests {
         let input = ZitadelIngressInput {
             delivery_id: Some("d1".into()),
             event_type: Some("user.human.created".into()),
+            sequence: Some(1),
             provider_subject: Some("sub-1".into()),
             user_kind: Some("human".into()),
             email: Some("ada@example.com".into()),
@@ -396,6 +472,7 @@ mod tests {
         let input = ZitadelIngressInput {
             delivery_id: Some("d2".into()),
             event_type: Some("user.human.updated".into()),
+            sequence: Some(2),
             provider_subject: Some("sub-1".into()),
             user_kind: None,
             email: Some("ada@example.com".into()),
@@ -415,6 +492,7 @@ mod tests {
         let input = ZitadelIngressInput {
             delivery_id: Some("d3".into()),
             event_type: Some("org.metadata.set".into()),
+            sequence: None,
             provider_subject: Some("sub-1".into()),
             user_kind: None,
             email: None,
@@ -445,6 +523,52 @@ mod tests {
         let m = map_action_delivery(&d).expect("mapped");
         assert_eq!(m.message_name, HUMAN_CREATED);
         assert_eq!(m.profile.user_id, "user-99");
+        assert_eq!(m.profile.source_position, 14, "event at sequence 7");
+        let source = profile_source(&m.profile).unwrap();
+        assert_eq!(
+            (
+                source.producer.as_str(),
+                source.stream.as_str(),
+                source.position,
+                source.key.as_str()
+            ),
+            (PRODUCER, "user-99", 14, PROFILE_KEY)
+        );
+    }
+
+    #[test]
+    fn an_event_on_another_aggregate_has_no_position_on_the_users_stream() {
+        // A user grant is its own aggregate: its sequence is not the user's.
+        let raw = json!({
+            "aggregateID": "grant-1",
+            "aggregateType": "usergrant",
+            "sequence": 3,
+            "type": "user.grant.added",
+            "event_payload": { "userId": "user-99", "roleKeys": ["approved"] }
+        });
+        let m = map_action_delivery(&normalize_ingress_body(&raw)).expect("mapped");
+        assert_eq!(m.profile.user_id, "user-99");
+        assert_eq!(m.profile.source_position, 0);
+        assert!(profile_source(&m.profile).is_err());
+    }
+
+    #[test]
+    fn a_fixture_without_a_sequence_has_no_position() {
+        let raw = json!({ "event_type": "user.human.created", "user_id": "u1", "sequence": "0" });
+        let m = map_action_delivery(&normalize_ingress_body(&raw)).unwrap();
+        assert!(profile_source(&m.profile).is_err());
+        let raw = json!({ "event_type": "user.human.created", "user_id": "u1", "sequence": "5" });
+        let m = map_action_delivery(&normalize_ingress_body(&raw)).unwrap();
+        assert_eq!(profile_source(&m.profile).unwrap().position, 10);
+    }
+
+    #[test]
+    fn the_state_after_an_event_orders_between_it_and_the_next() {
+        assert_eq!(event_position(7), Some(14));
+        assert_eq!(listed_position(7), Some(15));
+        assert_eq!(event_position(8), Some(16));
+        assert_eq!(event_position(u64::MAX), None);
+        assert_eq!(listed_position(u64::MAX / 2), None, "past i64");
     }
 
     #[test]
@@ -452,6 +576,7 @@ mod tests {
         let input = ZitadelIngressInput {
             delivery_id: Some("d4".into()),
             event_type: Some("user.human.deactivated".into()),
+            sequence: Some(4),
             provider_subject: Some("sub-1".into()),
             user_kind: None,
             email: None,

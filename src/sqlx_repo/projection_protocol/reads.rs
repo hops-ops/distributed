@@ -181,8 +181,10 @@ where
             failure_id: failure_id.clone(),
         });
     }
-    if state.pending_retry_failure_id.is_some() {
-        return Err(ProjectionProtocolError::IncomparableInput);
+    if let Some(failure_id) = &state.pending_retry_failure_id {
+        return Err(ProjectionProtocolError::PendingRetry {
+            failure_id: failure_id.clone(),
+        });
     }
     ensure_partition_ownership_in_tx(
         tx,
@@ -307,8 +309,7 @@ where
 /// statement, so merely wrapping independent row and metadata selects in a
 /// transaction would still permit mixed evidence. This joined statement gives
 /// SQLite and PostgreSQL the same statement-level snapshot and repeats the
-/// physical/protocol columns only when multiple explicit checkpoint probes
-/// match.
+/// physical/protocol columns of one row.
 pub(crate) async fn read_projection_query_snapshot_in_executor<'e, DB, E>(
     executor: E,
     request: &ProjectionQuerySnapshotRequest,
@@ -335,9 +336,8 @@ where
 }
 
 /// Orders a statement of [`push_query_snapshot_select`] selects by request,
-/// then by checkpoint probe.
-const QUERY_SNAPSHOT_ORDER: &str = " ORDER BY ps_request, ps_cursor_source_hash, \
-     ps_cursor_partition_hash, ps_cursor_generation";
+/// one row each.
+const QUERY_SNAPSHOT_ORDER: &str = " ORDER BY ps_request";
 
 /// Push the select answering `request`; every row it returns carries `tag`
 /// as `ps_request`. Selects of one schema combine with `UNION ALL`.
@@ -396,17 +396,7 @@ where
          record.tombstone AS ps_record_tombstone, \
          record.change_epoch AS ps_record_change_epoch, \
          record.change_position AS ps_record_change_position, \
-         record.source_snapshot AS ps_source_snapshot, \
-         checkpoint.source_bytes AS ps_cursor_source_bytes, \
-         checkpoint.source_hash AS ps_cursor_source_hash, \
-         checkpoint.source_partition_bytes AS ps_cursor_partition_bytes, \
-         checkpoint.source_partition_hash AS ps_cursor_partition_hash, \
-         checkpoint.source_epoch AS ps_cursor_source_epoch, \
-         checkpoint.source_position AS ps_cursor_source_position, \
-         checkpoint.gap_free AS ps_cursor_gap_free, \
-         checkpoint.generation AS ps_cursor_generation, \
-         checkpoint.change_epoch AS ps_cursor_change_epoch, \
-         checkpoint.change_position AS ps_cursor_change_position \
+         record.source_snapshot AS ps_source_snapshot \
          FROM (SELECT 1 AS snapshot_anchor) AS snapshot_anchor \
          LEFT JOIN (SELECT ",
     );
@@ -451,34 +441,6 @@ where
     builder.push(" AND record.canonical_key_hash = ");
     builder.push_bind(key_hash.as_slice());
 
-    builder.push(
-        " LEFT JOIN projection_input_cursors AS checkpoint \
-         ON checkpoint.topology_hash = partition.topology_hash \
-         AND checkpoint.partition_hash = partition.partition_hash AND ",
-    );
-    if request.checkpoint_probes.is_empty() {
-        builder.push("1 = 0");
-    } else {
-        builder.push("(");
-        for (index, probe) in request.checkpoint_probes.iter().enumerate() {
-            if index > 0 {
-                builder.push(" OR ");
-            }
-            builder.push("(checkpoint.source_hash = ");
-            let source_hash = probe.source.digest();
-            builder.push_bind(source_hash.as_slice());
-            builder.push(" AND checkpoint.source_partition_hash = ");
-            let source_partition_hash = probe.source.partition_digest();
-            builder.push_bind(source_partition_hash.as_slice());
-            builder.push(" AND checkpoint.generation = ");
-            builder.push_bind(to_i64::<DB>(
-                probe.generation.get(),
-                "projection generation",
-            )?);
-            builder.push(")");
-        }
-        builder.push(")");
-    }
     Ok(())
 }
 
@@ -762,194 +724,6 @@ where
         _ => {}
     }
 
-    let mut checkpoint_values = vec![None; request.checkpoint_probes.len()];
-    for row in rows {
-        let stored_generation: Option<i64> =
-            row.try_get("ps_cursor_generation").map_err(|error| {
-                protocol_storage_error::<DB>("decode projection query checkpoint presence", error)
-            })?;
-        let Some(stored_generation) = stored_generation else {
-            continue;
-        };
-        let Some(partition) = partition.as_ref() else {
-            return Err(corrupt_storage(
-                "projection checkpoint exists without partition state",
-            ));
-        };
-        let generation = ProjectionGeneration::new(from_i64::<DB>(
-            stored_generation,
-            "projection checkpoint generation",
-        )?)?;
-        let source_bytes: Option<Vec<u8>> =
-            row.try_get("ps_cursor_source_bytes").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint source bytes",
-                    error,
-                )
-            })?;
-        let source_hash: Option<Vec<u8>> =
-            row.try_get("ps_cursor_source_hash").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint source hash",
-                    error,
-                )
-            })?;
-        let source_partition_bytes: Option<Vec<u8>> =
-            row.try_get("ps_cursor_partition_bytes").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint source partition bytes",
-                    error,
-                )
-            })?;
-        let source_partition_hash: Option<Vec<u8>> =
-            row.try_get("ps_cursor_partition_hash").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint source partition hash",
-                    error,
-                )
-            })?;
-        let source_hash = source_hash
-            .as_deref()
-            .ok_or_else(|| corrupt_storage("checkpoint source hash is missing"))?;
-        let source_partition_hash = source_partition_hash
-            .as_deref()
-            .ok_or_else(|| corrupt_storage("checkpoint source partition hash is missing"))?;
-        let Some(probe_index) = request.checkpoint_probes.iter().position(|probe| {
-            probe.generation == generation
-                && source_hash == probe.source.digest().as_slice()
-                && source_partition_hash == probe.source.partition_digest().as_slice()
-        }) else {
-            return Err(corrupt_storage(
-                "checkpoint row does not match an explicit query probe",
-            ));
-        };
-        let probe = &request.checkpoint_probes[probe_index];
-        verify_bytes(
-            source_bytes
-                .as_deref()
-                .ok_or_else(|| corrupt_storage("checkpoint source bytes are missing"))?,
-            &probe.source.canonical_name_bytes(),
-            "projection query checkpoint source",
-        )?;
-        verify_digest(
-            source_hash,
-            probe.source.digest(),
-            "projection query checkpoint source",
-        )?;
-        verify_bytes(
-            source_partition_bytes
-                .as_deref()
-                .ok_or_else(|| corrupt_storage("checkpoint source partition bytes are missing"))?,
-            probe.source.canonical_partition_bytes(),
-            "projection query checkpoint source partition",
-        )?;
-        verify_digest(
-            source_partition_hash,
-            probe.source.partition_digest(),
-            "projection query checkpoint source partition",
-        )?;
-        let source_epoch: Option<String> =
-            row.try_get("ps_cursor_source_epoch").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint source epoch",
-                    error,
-                )
-            })?;
-        let source_epoch = ProjectionEpoch::new(
-            source_epoch.ok_or_else(|| corrupt_storage("checkpoint source epoch is missing"))?,
-        )?;
-        if source_epoch != probe.epoch {
-            return Err(ProjectionProtocolError::IncomparableInput);
-        }
-        let source_position: Option<i64> =
-            row.try_get("ps_cursor_source_position").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint source position",
-                    error,
-                )
-            })?;
-        let gap_free: Option<i64> = row.try_get("ps_cursor_gap_free").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection query checkpoint gap-free flag", error)
-        })?;
-        let gap_free =
-            match gap_free.ok_or_else(|| corrupt_storage("checkpoint gap-free flag is missing"))? {
-                0 => false,
-                1 => true,
-                value => {
-                    return Err(corrupt_storage(format!(
-                        "cursor gap-free flag contains invalid value {value}"
-                    )));
-                }
-            };
-        let checkpoint_change_epoch: Option<String> =
-            row.try_get("ps_cursor_change_epoch").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint change epoch",
-                    error,
-                )
-            })?;
-        let checkpoint_change_epoch = ProjectionEpoch::new(
-            checkpoint_change_epoch
-                .ok_or_else(|| corrupt_storage("checkpoint change epoch is missing"))?,
-        )?;
-        let checkpoint_change_position: Option<i64> =
-            row.try_get("ps_cursor_change_position").map_err(|error| {
-                protocol_storage_error::<DB>(
-                    "decode projection query checkpoint change position",
-                    error,
-                )
-            })?;
-        let checkpoint_change_position = from_i64::<DB>(
-            checkpoint_change_position
-                .ok_or_else(|| corrupt_storage("checkpoint change position is missing"))?,
-            "projection checkpoint change position",
-        )?;
-        if checkpoint_change_epoch != partition.change_epoch
-            || checkpoint_change_position > partition.change_head
-        {
-            return Err(corrupt_storage(
-                "projection checkpoint change lies outside its partition head",
-            ));
-        }
-        let checkpoint = ProjectionCheckpoint::new(
-            ProjectionInputCursor::new(
-                probe.topology.clone(),
-                probe.partition.clone(),
-                probe.source.clone(),
-                source_epoch,
-                from_i64::<DB>(
-                    source_position
-                        .ok_or_else(|| corrupt_storage("checkpoint source position is missing"))?,
-                    "projection checkpoint source position",
-                )?,
-            )?,
-            ProjectionChangeCursor::new(
-                probe.topology.clone(),
-                probe.partition.clone(),
-                checkpoint_change_epoch,
-                checkpoint_change_position,
-            )?,
-            gap_free,
-        )?;
-        if checkpoint_values[probe_index].replace(checkpoint).is_some() {
-            return Err(corrupt_storage(
-                "projection query returned duplicate checkpoint rows",
-            ));
-        }
-    }
-
-    let checkpoints = request
-        .checkpoint_probes
-        .iter()
-        .cloned()
-        .zip(checkpoint_values)
-        .map(
-            |(probe, checkpoint)| crate::projection_protocol::ProjectionCheckpointSnapshot {
-                probe,
-                checkpoint,
-            },
-        )
-        .collect();
     let (change_head, compacted_through) = match partition {
         Some(partition) => {
             let head = if partition.change_head == 0 {
@@ -970,7 +744,6 @@ where
     Ok(ProjectionQuerySnapshot {
         row: physical_row,
         record,
-        checkpoints,
         change_head,
         compacted_through,
     })
@@ -1016,9 +789,7 @@ where
             let mut selects = 0;
             for index in pending {
                 let row_request = &request.requests[*index];
-                let needed = row_request.schema.primary_key.columns.len()
-                    + 6
-                    + 3 * row_request.checkpoint_probes.len();
+                let needed = row_request.schema.primary_key.columns.len() + 6;
                 if selects > 0
                     && (selects == SNAPSHOT_STATEMENT_SELECTS
                         || binds + needed > DB::MAX_BIND_PARAMS)
@@ -1229,7 +1000,7 @@ where
          INNER JOIN projection_partitions partition \
          ON partition.topology_hash = failure.topology_hash \
          AND partition.partition_hash = failure.partition_hash \
-         AND partition.stopped_failure_id = failure.failure_id \
+         AND partition.stop_failure_id = failure.failure_id \
          WHERE failure.causation_id = ",
     );
     failure_query.push_bind(request.causation_id.as_str());

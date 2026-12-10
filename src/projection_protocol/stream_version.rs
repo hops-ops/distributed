@@ -1,17 +1,26 @@
-//! Authoritative source versions, separate from broker and row revisions.
+//! The order of a stream's occurrences, separate from broker and row
+//! revisions.
+//!
+//! A stream is one aggregate's events, or one external producer's facts about
+//! one entity. Its occurrences are ordered by `(sequence, publication
+//! ordinal)`; occurrences of different streams have no order. A derived
+//! occurrence stays in its parent's stream at its parent's version, so it is
+//! unordered against its parent and its siblings.
 
 use super::ProjectionProtocolError;
 use crate::domain_event::DomainEventOccurrence;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Durable fence for a full-state projection of one aggregate stream.
+/// One occurrence's place in its stream.
 ///
 /// Constructed by the framework from a validated canonical occurrence, never
-/// from transport headers or application-supplied timestamps.
+/// from transport headers or application-supplied timestamps. A projector
+/// orders its inputs by it, and a full-state (snapshot) projection fences
+/// its rows with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourceSnapshotVersion {
+pub struct StreamVersion {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     external: bool,
     aggregate_type: String,
@@ -22,7 +31,40 @@ pub struct SourceSnapshotVersion {
     occurrence_fingerprint: [u8; 32],
 }
 
-impl SourceSnapshotVersion {
+/// A position within one stream, ordered by sequence and then publication
+/// ordinal. Positions of different streams are never compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreamPosition {
+    sequence: u64,
+    publication_ordinal: u32,
+}
+
+impl StreamPosition {
+    pub(crate) fn new(sequence: u64, publication_ordinal: u32) -> Self {
+        Self {
+            sequence,
+            publication_ordinal,
+        }
+    }
+
+    pub fn sequence(self) -> u64 {
+        self.sequence
+    }
+
+    pub fn publication_ordinal(self) -> u32 {
+        self.publication_ordinal
+    }
+}
+
+impl std::fmt::Display for StreamPosition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}.{}", self.sequence, self.publication_ordinal)
+    }
+}
+
+const STREAM_IDENTITY_DOMAIN: &[u8] = b"distributed.projection.stream.v1\0";
+
+impl StreamVersion {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub(crate) fn validate_stored(&self) -> Result<(), ProjectionProtocolError> {
         if self.sequence == 0
@@ -37,14 +79,11 @@ impl SourceSnapshotVersion {
         Ok(())
     }
 
+    /// The version of `event`. A derived occurrence carries its parent's
+    /// stream and position under its own id.
     pub(crate) fn from_occurrence(
         event: &DomainEventOccurrence,
     ) -> Result<Self, ProjectionProtocolError> {
-        if event.derivation().is_some() {
-            return Err(ProjectionProtocolError::InvalidBatch(
-                "derived facts cannot establish an aggregate source snapshot".into(),
-            ));
-        }
         let canonical = event
             .canonical_bytes()
             .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
@@ -76,6 +115,50 @@ impl SourceSnapshotVersion {
         })
     }
 
+    /// A version of an aggregate (or, `external`, a producer's entity)
+    /// stream, for tests that need one without an occurrence.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        external: bool,
+        stream: (&str, &str),
+        position: (u64, u32),
+        occurrence_id: &str,
+    ) -> Self {
+        Self {
+            external,
+            aggregate_type: stream.0.into(),
+            aggregate_id: stream.1.into(),
+            sequence: position.0,
+            publication_ordinal: position.1,
+            occurrence_id: occurrence_id.into(),
+            occurrence_fingerprint: Sha256::digest(occurrence_id.as_bytes()).into(),
+        }
+    }
+
+    pub fn position(&self) -> StreamPosition {
+        StreamPosition::new(self.sequence, self.publication_ordinal)
+    }
+
+    pub fn occurrence_id(&self) -> &str {
+        &self.occurrence_id
+    }
+
+    /// Canonical bytes naming this version's stream, without its position.
+    pub(crate) fn stream_bytes(&self) -> Vec<u8> {
+        let mut bytes = STREAM_IDENTITY_DOMAIN.to_vec();
+        bytes.push(u8::from(self.external));
+        for part in [&self.aggregate_type, &self.aggregate_id] {
+            bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(part.as_bytes());
+        }
+        bytes
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub(crate) fn stream_digest(&self) -> [u8; 32] {
+        Sha256::digest(self.stream_bytes()).into()
+    }
+
     /// True only when this occurrence advances the same authoritative stream.
     pub(crate) fn advances(&self, current: &Self) -> Result<bool, ProjectionProtocolError> {
         if self.external != current.external
@@ -103,7 +186,7 @@ impl SourceSnapshotVersion {
 /// Defense at the atomic commit boundary, including non-modeled writers.
 pub(crate) fn validate_snapshot_write(
     current: Option<&super::ProjectionRecordMetadata>,
-    incoming: Option<&SourceSnapshotVersion>,
+    incoming: Option<&StreamVersion>,
 ) -> Result<(), ProjectionProtocolError> {
     match (current, incoming) {
         (Some(record), Some(incoming)) => match &record.source_snapshot {
@@ -121,5 +204,23 @@ pub(crate) fn validate_snapshot_write(
             ))
         }
         _ => Ok(()),
+    }
+}
+
+impl std::fmt::Display for StreamVersion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} {}/{} at {} (occurrence `{}`)",
+            if self.external {
+                "external"
+            } else {
+                "aggregate"
+            },
+            self.aggregate_type,
+            self.aggregate_id,
+            self.position(),
+            self.occurrence_id
+        )
     }
 }

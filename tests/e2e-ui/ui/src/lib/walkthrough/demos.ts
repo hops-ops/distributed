@@ -1527,12 +1527,14 @@ pub struct AuthUsers {
   pub approval_status: String,
   /// active | deactivated
   pub status: String,
+  /// position in the user's stream; only grows
+  pub source_position: i64,
   pub updated_at: String,
 }`
 				},
 				{
 					file: 'projections/auth_users.rs · AUTH_USERS',
-					caption: 'The ingestor publishes a `ZitadelUserProfile` with `publish_external`, identified by the delivery it came from. The projection writes it to `AuthUsers` as it is.',
+					caption: 'The ingestor publishes a `ZitadelUserProfile` with `publish_external` on the user\'s own stream, at the Zitadel sequence it came from. The projection writes it to `AuthUsers` as it is. A late profile does not overwrite a newer row.',
 					code: `#[derive(Serialize, Deserialize, distributed::DomainEvent)]
 #[domain_event(name = "zitadel.user_profile", version = 1)]
 pub struct ZitadelUserProfile { /* the AuthUsers columns */ }
@@ -1542,6 +1544,7 @@ distributed::projection! {
     name: "project_auth_users",
     version: 1,
     model: AuthUsers,
+    source: external_snapshot,
     on {
       events: [ZitadelUserProfile],
       mutation: SaveAuthUser,

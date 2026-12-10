@@ -16,10 +16,10 @@ use crate::domain_event::{DomainEventOccurrence, DomainState};
 use crate::projection::{
     MutationKind, ProjectionAssignment, ProjectionEventSelector, ProjectionExpression,
     ProjectionField, ProjectionInvalidation, ProjectionKeyField, ProjectionOperation,
-    ProjectionPartition, ProjectionProgram, ProjectionProgramError, ProjectionProgramId,
-    ProjectionRelationship, ProjectionRelationshipEffect, ProjectionTarget, ProjectionValue,
-    ProjectionValueRef, ProjectionValueType, ResolvedProjectionKey, ResolvedProjectionMutation,
-    ResolvedProjectionPlan, ResolvedProjectionValue,
+    ProjectionProgram, ProjectionProgramError, ProjectionProgramId, ProjectionRelationship,
+    ProjectionRelationshipEffect, ProjectionTarget, ProjectionValue, ProjectionValueRef,
+    ProjectionValueType, ResolvedProjectionKey, ResolvedProjectionMutation, ResolvedProjectionPlan,
+    ResolvedProjectionValue,
 };
 use crate::read_model::{ReadModelWritePlanBuilder, RelationalReadModel};
 #[cfg(any(feature = "graphql", test))]
@@ -393,7 +393,6 @@ impl<D> ProjectionDescriptor<D> {
                 .iter()
                 .map(|arm| arm.selector().clone())
                 .collect(),
-            unit_partition: matches!(program.partition(), ProjectionPartition::Unit),
             program,
             lower: self.lower,
         })
@@ -412,8 +411,6 @@ pub struct ProjectionServerExecutorDescriptor {
     /// Canonical output inventory.
     pub outputs: ProjectionOutputInventory,
     selectors: Vec<ProjectionEventSelector>,
-    #[cfg_attr(not(feature = "graphql"), allow(dead_code))]
-    unit_partition: bool,
     program: &'static ProjectionProgram,
     lower: ProjectionLowerer,
 }
@@ -427,11 +424,6 @@ impl ProjectionServerExecutorDescriptor {
 
     pub(crate) fn source_snapshots(&self) -> bool {
         self.program.source_snapshots()
-    }
-
-    #[cfg(feature = "graphql")]
-    pub(crate) fn has_unit_partition(&self) -> bool {
-        self.unit_partition
     }
 
     /// Resolve and physically lower an exact occurrence without performing I/O.

@@ -10,6 +10,9 @@
 //!   kept.
 //! - Migration 0019 adds the `dead_letters` table to a populated 0018
 //!   database: the rows stay readable and the table is usable at once.
+//! - Migration 0020 drops the broker-cursor input evidence of a 0019
+//!   database. A stopped partition is released, its generation and change
+//!   epoch kept, and receipts and stream heads start empty.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -89,6 +92,64 @@ where
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, DeadLetterStatus::RedriveRequested);
 }
+
+/// Apply migrations up to and including 0019.
+async fn apply_through_0019<DB>(pool: &Pool<DB>, migrations: &[EmbeddedMigration])
+where
+    DB: Database,
+    DB::Connection: sqlx::migrate::Migrate,
+    for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
+{
+    let before: Vec<_> = migrations
+        .iter()
+        .copied()
+        .filter(|migration| migration.version <= 19)
+        .collect();
+    assert_eq!(before.last().map(|migration| migration.version), Some(19));
+    embedded_migrator(&before).run(pool).await.unwrap();
+}
+
+/// The partition a 0019 database holds stopped, by the old broker-cursor
+/// evidence.
+fn v19_stopped_partition() -> (
+    crate::projection_protocol::ProjectorTopologyId,
+    crate::projection_protocol::PartitionId,
+) {
+    (
+        crate::projection_protocol::ProjectorTopologyId::new(1, "upgraded", [9; 32]).unwrap(),
+        crate::projection_protocol::PartitionId::new(b"tenant-a".to_vec()).unwrap(),
+    )
+}
+
+/// After 0020 the stopped 0019 partition is released, keeps its generation
+/// and change epoch, and no input evidence is left.
+async fn assert_upgraded_from_0019(
+    store: &impl crate::projection_protocol::ProjectionProtocolStore,
+) {
+    let (topology, partition) = v19_stopped_partition();
+    let state = store
+        .projection_partition_runtime_state(&topology, &partition)
+        .await
+        .unwrap()
+        .expect("the partition is kept");
+    assert_eq!(
+        state.active_generation,
+        crate::projection_protocol::ProjectionGeneration::initial()
+    );
+    assert_eq!(state.stopped_failure_id, None);
+    assert_eq!(state.pending_retry, None);
+    assert!(store
+        .stopped_projection_failures(&topology)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// Every row of input evidence: receipts, stream heads and failures.
+const V20_EVIDENCE_ROWS: &str = "SELECT \
+    (SELECT COUNT(*) FROM projection_input_receipts) + \
+    (SELECT COUNT(*) FROM projection_stream_heads) + \
+    (SELECT COUNT(*) FROM projection_failures)";
 
 async fn assert_converted<DB>(pool: &Pool<DB>, expectations: Expectations)
 where
@@ -321,6 +382,84 @@ mod sqlite {
         );
     }
 
+    #[tokio::test]
+    async fn upgrade_from_0019_releases_stopped_partitions_and_drops_input_evidence() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_through_0019(&pool, SQLITE_MIGRATIONS).await;
+        let (topology, partition) = v19_stopped_partition();
+        let (topology_hash, partition_hash) = (topology.digest(), partition.digest());
+        sqlx::query(
+            "INSERT INTO projection_partitions (topology_bytes, topology_hash, \
+             partition_bytes, partition_hash, active_generation, change_epoch, change_head, \
+             stopped_failure_id, stopped_source_bytes, stopped_source_hash, \
+             stopped_source_partition_bytes, stopped_source_partition_hash, \
+             stopped_source_epoch, stopped_source_position, stopped_generation, \
+             stopped_input_hash, stopped_message_id, stopped_causation_id, stopped_gap_free) \
+             VALUES (?, ?, ?, ?, 1, 'v19-epoch', 1, 'v19-failure', x'01', ?, x'02', ?, \
+             'source-v1', 7, 1, ?, 'v19-message', 'v19-cause', 1)",
+        )
+        .bind(topology.canonical_bytes())
+        .bind(topology_hash.as_slice())
+        .bind(partition.canonical_bytes())
+        .bind(partition_hash.as_slice())
+        .bind([1_u8; 32].as_slice())
+        .bind([2_u8; 32].as_slice())
+        .bind([3_u8; 32].as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO projection_generations (topology_hash, partition_hash, generation) \
+             VALUES (?, ?, 1)",
+        )
+        .bind(topology_hash.as_slice())
+        .bind(partition_hash.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO projection_failures (topology_hash, partition_hash, failure_id, \
+             source_bytes, source_hash, source_partition_bytes, source_partition_hash, \
+             source_epoch, source_position, input_hash, message_id, causation_id, gap_free, \
+             generation, failure_code, failure_bytes, failure_hash, change_epoch, \
+             change_position) VALUES (?, ?, 'v19-failure', x'01', ?, x'02', ?, 'source-v1', \
+             7, ?, 'v19-message', 'v19-cause', 1, 1, 'decode_error', x'03', ?, 'v19-epoch', 1)",
+        )
+        .bind(topology_hash.as_slice())
+        .bind(partition_hash.as_slice())
+        .bind([1_u8; 32].as_slice())
+        .bind([2_u8; 32].as_slice())
+        .bind([3_u8; 32].as_slice())
+        .bind([4_u8; 32].as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        crate::SqliteRepository::migrate_pool(&pool).await.unwrap();
+
+        let violations: Vec<(String,)> =
+            sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(violations.is_empty(), "{violations:?}");
+        let (evidence,): (i64,) = sqlx::query_as(V20_EVIDENCE_ROWS)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(evidence, 0);
+        let (epoch,): (String,) = sqlx::query_as("SELECT change_epoch FROM projection_partitions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(epoch, "v19-epoch");
+        assert_upgraded_from_0019(&crate::SqliteRepository::new(pool)).await;
+    }
+
     /// The health check's read of stopped partitions reads the partial
     /// index of stopped ones, not every partition of the topology.
     #[tokio::test]
@@ -333,13 +472,13 @@ mod sqlite {
         crate::SqliteRepository::migrate_pool(&pool).await.unwrap();
         // The statement of `stopped_projection_failures`, with its bind inlined.
         let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
-            "EXPLAIN QUERY PLAN SELECT partition.stopped_failure_id, failure.failure_code \
+            "EXPLAIN QUERY PLAN SELECT partition.stop_failure_id, failure.failure_code \
              FROM projection_partitions partition \
              LEFT JOIN projection_failures failure \
-             ON failure.failure_id = partition.stopped_failure_id \
-             WHERE partition.stopped_failure_id IS NOT NULL \
+             ON failure.failure_id = partition.stop_failure_id \
+             WHERE partition.stop_failure_id IS NOT NULL \
              AND partition.topology_hash = x'00' \
-             ORDER BY partition.stopped_failure_id",
+             ORDER BY partition.stop_failure_id",
         )
         .fetch_all(&pool)
         .await
@@ -534,6 +673,91 @@ mod postgres {
 
         assert_upgraded_from_0018(crate::PostgresRepository::new(pool.clone()).outbox_store())
             .await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn upgrade_from_0019_releases_stopped_partitions_and_drops_input_evidence() {
+        let Some((_schema, url)) = crate::sqlx_repo::postgres_test_schema::postgres_test_schema(
+            "DATABASE_URL",
+            "Postgres 0020 upgrade test",
+            "stream_order_upgrade",
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        apply_through_0019(&pool, POSTGRES_MIGRATIONS).await;
+        let (topology, partition) = v19_stopped_partition();
+        let (topology_hash, partition_hash) = (topology.digest(), partition.digest());
+        sqlx::query(
+            "INSERT INTO projection_partitions (topology_bytes, topology_hash, \
+             partition_bytes, partition_hash, active_generation, change_epoch, change_head, \
+             stopped_failure_id, stopped_source_bytes, stopped_source_hash, \
+             stopped_source_partition_bytes, stopped_source_partition_hash, \
+             stopped_source_epoch, stopped_source_position, stopped_generation, \
+             stopped_input_hash, stopped_message_id, stopped_causation_id, stopped_gap_free) \
+             VALUES ($1, $2, $3, $4, 1, 'v19-epoch', 1, 'v19-failure', '\\x01', $5, '\\x02', \
+             $6, 'source-v1', 7, 1, $7, 'v19-message', 'v19-cause', 1)",
+        )
+        .bind(topology.canonical_bytes())
+        .bind(topology_hash.as_slice())
+        .bind(partition.canonical_bytes())
+        .bind(partition_hash.as_slice())
+        .bind([1_u8; 32].as_slice())
+        .bind([2_u8; 32].as_slice())
+        .bind([3_u8; 32].as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO projection_generations (topology_hash, partition_hash, generation) \
+             VALUES ($1, $2, 1)",
+        )
+        .bind(topology_hash.as_slice())
+        .bind(partition_hash.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO projection_failures (topology_hash, partition_hash, failure_id, \
+             source_bytes, source_hash, source_partition_bytes, source_partition_hash, \
+             source_epoch, source_position, input_hash, message_id, causation_id, gap_free, \
+             generation, failure_code, failure_bytes, failure_hash, change_epoch, \
+             change_position) VALUES ($1, $2, 'v19-failure', '\\x01', $3, '\\x02', $4, \
+             'source-v1', 7, $5, 'v19-message', 'v19-cause', 1, 1, 'decode_error', \
+             '\\x03', $6, 'v19-epoch', 1)",
+        )
+        .bind(topology_hash.as_slice())
+        .bind(partition_hash.as_slice())
+        .bind([1_u8; 32].as_slice())
+        .bind([2_u8; 32].as_slice())
+        .bind([3_u8; 32].as_slice())
+        .bind([4_u8; 32].as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        crate::PostgresRepository::migrate_pool(&pool)
+            .await
+            .unwrap();
+
+        let (evidence,): (i64,) = sqlx::query_as(V20_EVIDENCE_ROWS)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(evidence, 0);
+        let (epoch,): (String,) = sqlx::query_as("SELECT change_epoch FROM projection_partitions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(epoch, "v19-epoch");
+        assert_upgraded_from_0019(&crate::PostgresRepository::new(pool.clone())).await;
         pool.close().await;
     }
 

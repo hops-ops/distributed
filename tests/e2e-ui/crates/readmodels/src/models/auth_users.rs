@@ -20,6 +20,9 @@ pub struct AuthUsers {
     pub approval_status: String,
     /// `active` | `deactivated`
     pub status: String,
+    /// Position of the profile fact in the user's stream (see
+    /// `ZitadelUserProfile::source_position`); only grows.
+    pub source_position: i64,
     pub updated_at: String,
 }
 

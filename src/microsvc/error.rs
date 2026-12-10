@@ -33,8 +33,9 @@ pub enum HandlerError {
     GuardRejected(String),
     /// Causal projection protocol/storage failure.
     Projection(ProjectionProtocolError),
-    /// A causal projector route was reached without adapter-authenticated
-    /// ordered delivery or another required stable envelope identity.
+    /// A causal projector route was reached by a delivery it cannot admit:
+    /// not an event, without a message id, or outside the projector's own
+    /// consumer.
     UnqualifiedProjectionDelivery(String),
     /// An explicitly repaired partition is waiting for its exact failed input;
     /// unrelated delivery must remain retryable and cannot invoke the handler.
