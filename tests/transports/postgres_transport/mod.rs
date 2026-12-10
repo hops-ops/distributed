@@ -223,6 +223,14 @@ impl SqlBackend for Postgres {
          ON bus_log (message_id) WHERE message_id IS NOT NULL",
     ];
     const PAYLOAD: &'static str = "'\\x7b7d'::bytea";
+    const REFUSE_LEASE_RELEASE: &'static [&'static str] = &[
+        "CREATE FUNCTION refuse_lease_release() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'lease release refused'; END $$",
+        "CREATE TRIGGER refuse_lease_release BEFORE DELETE ON bus_consumer_lease \
+         FOR EACH ROW EXECUTE FUNCTION refuse_lease_release()",
+    ];
+    const ALLOW_LEASE_RELEASE: &'static [&'static str] =
+        &["DROP TRIGGER refuse_lease_release ON bus_consumer_lease"];
 
     async fn start_empty() -> Option<Self> {
         let schema = postgres::PostgresTestSchema::create_from_env("sql_bus", SKIP).await?;

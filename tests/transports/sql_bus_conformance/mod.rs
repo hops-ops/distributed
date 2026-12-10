@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use common::transport::bus::BusHarness;
 use distributed::bus::{
-    Bus, BusConsumer, DeadLetter, Handlers, Message, MessageKind, MessageRouter, OrderedDelivery,
-    RunOptions, SubscriptionPlan, TransportError, DEAD_LETTER_EVENT,
+    Bus, BusConsumer, DeadLetter, FailurePolicy, Handlers, Message, MessageKind, MessageRouter,
+    OrderedDelivery, RunOptions, SubscriptionPlan, TransportError, DEAD_LETTER_EVENT,
 };
 use distributed::projection_protocol::ProjectionEpoch;
 use distributed::trace_context::{CAUSATION_ID, TRACEPARENT};
@@ -34,6 +34,10 @@ pub trait SqlBackend: BusHarness<Bus: Clone + Send + Sync + 'static> + Send + Sy
     const PERMISSIVE_LOG: &'static [&'static str];
     /// A SQL literal of the payload `{}`.
     const PAYLOAD: &'static str;
+    /// Make giving a group lease up fail (a trigger refusing the delete).
+    const REFUSE_LEASE_RELEASE: &'static [&'static str];
+    /// Undo [`REFUSE_LEASE_RELEASE`](Self::REFUSE_LEASE_RELEASE).
+    const ALLOW_LEASE_RELEASE: &'static [&'static str];
 
     /// An isolated database without the bus tables.
     fn start_empty() -> impl Future<Output = Option<Self>>;
@@ -613,6 +617,68 @@ pub async fn one_subscriber_reads_for_a_group<B: SqlBackend>(backend: B) {
     );
 }
 
+/// A consumer whose run ended without giving its group up (here the release
+/// fails; a run dropped by a sibling's failure does not release at all) takes
+/// the group back on its next run at once, instead of waiting out the lease:
+/// it presents the same consumer id. Any other consumer, named or not, still
+/// waits for the lease.
+pub async fn a_restarted_consumer_takes_its_group_back<B: SqlBackend>(backend: B) {
+    // Long enough that waiting it out would fail the timeout below.
+    let bus = B::with_lease(backend.bus().await, Duration::from_secs(600));
+    for id in ["e0", "e1"] {
+        bus.publish_message(event(id)).await.unwrap();
+    }
+    let consumer = "orders-consumer-a";
+    let failing = Handlers::new()
+        .named(GROUP)
+        .on_event(EVENT, |_: &Message| async {
+            Err(TransportError::permanent("the run fails"))
+        });
+    for sql in B::REFUSE_LEASE_RELEASE {
+        inject(&backend, sql).await;
+    }
+    let failed = bus
+        .subscribe(
+            Arc::new(failing),
+            RunOptions::until_idle()
+                .with_failure_policy(FailurePolicy::Stop)
+                .with_consumer_id(consumer),
+        )
+        .await;
+    for sql in B::ALLOW_LEASE_RELEASE {
+        inject(&backend, sql).await;
+    }
+    failed.expect_err("the run failed");
+
+    let other = |id: Option<&str>| {
+        let seen = Seen::default();
+        let router = recording(MessageKind::Event, GROUP, &seen);
+        let options = match id {
+            Some(id) => RunOptions::until_idle().with_consumer_id(id),
+            None => RunOptions::until_idle(),
+        };
+        let bus = bus.clone();
+        async move {
+            bus.subscribe(router, options).await.expect("drains");
+            seen.ids()
+        }
+    };
+    assert_eq!(
+        other(None).await,
+        Vec::<String>::new(),
+        "another consumer waits"
+    );
+    assert_eq!(
+        other(Some("orders-consumer-b")).await,
+        Vec::<String>::new(),
+        "another named consumer waits"
+    );
+    let resumed = tokio::time::timeout(Duration::from_secs(10), other(Some(consumer)))
+        .await
+        .expect("the same consumer does not wait out the lease");
+    assert_eq!(resumed, vec!["e0", "e1"]);
+}
+
 /// A worker that lost its claim cannot settle the row another worker has
 /// since claimed.
 pub async fn a_lost_claim_cannot_settle_the_new_one<B: SqlBackend>(backend: B) {
@@ -796,6 +862,7 @@ macro_rules! sql_bus_conformance_tests {
             case!(a_rewound_log_needs_a_fenced_reset, start);
             case!(a_reset_stops_a_running_subscriber, start);
             case!(one_subscriber_reads_for_a_group, start);
+            case!(a_restarted_consumer_takes_its_group_back, start);
             case!(a_lost_claim_cannot_settle_the_new_one, start);
             case!(a_long_handler_keeps_its_claim, start);
         }

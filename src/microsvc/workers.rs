@@ -117,6 +117,17 @@ where
         RunUntil::Shutdown(shutdown) => shutdown.clone(),
         RunUntil::Idle | RunUntil::AllIdle(_) => Shutdown::new(),
     };
+    // One logical consumer across every restart: a run that ended without
+    // giving its group leases up (it failed, or a sibling consumer's failure
+    // dropped it) is recognised as this consumer by the next run, which
+    // takes them back at once instead of waiting out the lease. Runs never
+    // overlap: the next is built only after `run` returned, and a run spawns
+    // nothing that outlives it but lease renewals, which it aborts on drop
+    // and which only extend a lease this same id holds.
+    let options = match options.consumer_id {
+        Some(_) => options,
+        None => options.with_consumer_id(uuid::Uuid::now_v7().to_string()),
+    };
     tokio::spawn(async move {
         let backoff = RetryBackoff::default();
         let mut failures = 0u32;
