@@ -32,14 +32,12 @@ use crate::outbox::OutboxMessage;
 use crate::outbox_worker::OutboxStore;
 use crate::projection_protocol::{
     PartitionId, ProjectionCausationEvidenceBatch, ProjectionCausationEvidenceRequest,
-    ProjectionChangeCursor, ProjectionChangeRead, ProjectionCheckpoint, ProjectionCommitBatch,
-    ProjectionCommitResult, ProjectionExecutionSnapshotBatch,
+    ProjectionCommitBatch, ProjectionCommitResult, ProjectionExecutionSnapshotBatch,
     ProjectionExecutionSnapshotBatchRequest, ProjectionFailure, ProjectionFailureBatch,
-    ProjectionFailureLocation, ProjectionGeneration, ProjectionInputCursor,
-    ProjectionInputDisposition, ProjectionModelOwnership, ProjectionObservation,
-    ProjectionObservationKind, ProjectionPartitionRuntimeState, ProjectionProtocolError,
+    ProjectionFailureLocation, ProjectionGeneration, ProjectionInputDisposition,
+    ProjectionModelOwnership, ProjectionPartitionRuntimeState, ProjectionProtocolError,
     ProjectionProtocolStore, ProjectionQuerySnapshot, ProjectionQuerySnapshotRequest,
-    ProjectionRecordMetadata, ProjectionRecordScope, ProjectorTopologyId, TrustedProjectionInput,
+    ProjectionRecordMetadata, ProjectorTopologyId, TrustedProjectionInput,
 };
 use crate::GetStream;
 use crate::{
@@ -698,24 +696,6 @@ impl ProjectionProtocolStore for AmbiguousCommitRepository {
         self.inner.record_projection_failure(batch)
     }
 
-    fn projection_checkpoint<'a>(
-        &'a self,
-        cursor_scope: &'a ProjectionInputCursor,
-        generation: ProjectionGeneration,
-    ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a
-    {
-        self.inner.projection_checkpoint(cursor_scope, generation)
-    }
-
-    fn projection_record<'a>(
-        &'a self,
-        scope: &'a ProjectionRecordScope,
-    ) -> impl Future<Output = Result<Option<ProjectionRecordMetadata>, ProjectionProtocolError>>
-           + Send
-           + 'a {
-        self.inner.projection_record(scope)
-    }
-
     fn projection_input_disposition<'a>(
         &'a self,
         input: &'a TrustedProjectionInput,
@@ -761,28 +741,6 @@ impl ProjectionProtocolStore for AmbiguousCommitRepository {
             .projection_partition_runtime_state(topology, partition)
     }
 
-    fn projection_observation<'a>(
-        &'a self,
-        causation_id: &'a str,
-        scope: &'a ProjectionRecordScope,
-        kind: ProjectionObservationKind,
-    ) -> impl Future<Output = Result<Option<ProjectionObservation>, ProjectionProtocolError>> + Send + 'a
-    {
-        self.inner.projection_observation(causation_id, scope, kind)
-    }
-
-    fn projection_changes<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        after: Option<&'a ProjectionChangeCursor>,
-        limit: usize,
-    ) -> impl Future<Output = Result<ProjectionChangeRead, ProjectionProtocolError>> + Send + 'a
-    {
-        self.inner
-            .projection_changes(topology, partition, after, limit)
-    }
-
     fn repair_projection<'a>(
         &'a self,
         topology: &'a ProjectorTopologyId,
@@ -792,24 +750,6 @@ impl ProjectionProtocolStore for AmbiguousCommitRepository {
     {
         self.inner
             .repair_projection(topology, partition, failure_id)
-    }
-
-    fn compact_projection_changes<'a>(
-        &'a self,
-        through: &'a ProjectionChangeCursor,
-    ) -> impl Future<Output = Result<u64, ProjectionProtocolError>> + Send + 'a {
-        self.inner.compact_projection_changes(through)
-    }
-
-    fn projection_failure<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        failure_id: &'a str,
-    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a
-    {
-        self.inner
-            .projection_failure(topology, partition, failure_id)
     }
 
     fn projection_failure_location<'a>(

@@ -15,8 +15,8 @@ mod tests {
         PrincipalPartitionId, ReservationOutcome, TerminalCommandState,
     };
     use crate::projection_protocol::{
-        ProjectionLiveRecordRequest, ProjectionObservationRequest, ProjectionRecordMutation,
-        ProjectionScopeCodec,
+        ProjectionLiveRecordRequest, ProjectionObservationRequest, ProjectionProtocolInspect,
+        ProjectionRecordMutation, ProjectionScopeCodec,
     };
     use crate::repository::{CommitBatch, ReadModelWritePlanStore};
     use crate::table::{

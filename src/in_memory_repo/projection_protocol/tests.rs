@@ -8,9 +8,9 @@ use crate::command_ledger::{
     PrincipalPartitionId, ReservationOutcome, TerminalCommandState,
 };
 use crate::projection_protocol::{
-    ProjectionInputFingerprint, ProjectionModelOwnership, ProjectionObservationRequest,
-    ProjectionQuerySnapshotRequest, ProjectionRecordMutation, ProjectionScopeCodec,
-    TrustedProjectionInput,
+    ProjectionCommitOutcome, ProjectionInputFingerprint, ProjectionModelOwnership,
+    ProjectionObservationRequest, ProjectionProtocolInspect, ProjectionQuerySnapshotRequest,
+    ProjectionRecordMutation, ProjectionScopeCodec, TrustedProjectionInput,
 };
 use crate::repository::{CommitBatch, ReadModelWritePlanStore};
 use crate::table::{

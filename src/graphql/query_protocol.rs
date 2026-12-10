@@ -1226,9 +1226,9 @@ mod tests {
         use crate::projection_protocol::{
             ProjectionChangeRead, ProjectionCommitBatch, ProjectionEpoch, ProjectionInputCursor,
             ProjectionInputFingerprint, ProjectionModelOwnership, ProjectionObservationKind,
-            ProjectionObservationRequest, ProjectionObservationTarget, ProjectionProtocolStore,
-            ProjectionRecordExpectation, ProjectionRecordMutation, ProjectionSource,
-            RecordTransition, TrustedProjectionInput,
+            ProjectionObservationRequest, ProjectionObservationTarget, ProjectionProtocolInspect,
+            ProjectionProtocolStore, ProjectionRecordExpectation, ProjectionRecordMutation,
+            ProjectionSource, RecordTransition, TrustedProjectionInput,
         };
         use crate::sqlite_repo::SqliteRepository;
         use crate::table::{

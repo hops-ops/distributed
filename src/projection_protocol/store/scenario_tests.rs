@@ -45,7 +45,7 @@ pub(crate) fn scenario_schema(model_name: &str, table_name: String) -> &'static 
 }
 
 pub(crate) trait ProjectionProtocolScenario: Sized + Send + Sync {
-    type Store: ProjectionProtocolStore
+    type Store: ProjectionProtocolInspect
         + InboxStore
         + ReadModelWritePlanStore
         + TransactionalCommit
@@ -427,7 +427,7 @@ async fn all_changes<S: ProjectionProtocolScenario>(
 }
 
 /// A commit of `input` left nothing behind.
-async fn assert_input_left_no_trace<S: ProjectionProtocolStore + InboxStore>(
+async fn assert_input_left_no_trace<S: ProjectionProtocolInspect + InboxStore>(
     store: &S,
     input: &TrustedProjectionInput,
 ) {
@@ -663,10 +663,23 @@ pub(crate) async fn identical_redelivery_advances_only_broker_checkpoint(
         "cause-next",
         ProjectionGeneration::initial(),
     );
-    store
+    let next = store
         .commit_projection(scenario.batch(next, Vec::new(), Vec::new()))
         .await
         .unwrap();
+    // Behind the head, the alias position is still proven applied: the
+    // message's receipt, not a receipt of the alias, is the proof.
+    let head = next.checkpoint.unwrap();
+    assert_eq!(
+        store.projection_input_disposition(&repeat).await.unwrap(),
+        ProjectionInputDisposition::Duplicate(head.clone())
+    );
+    let presented_again = store
+        .commit_projection(scenario.batch(repeat.clone(), Vec::new(), Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(presented_again.outcome, ProjectionCommitOutcome::Duplicate);
+    assert_eq!(presented_again.checkpoint, Some(head));
     // Every alias position permanently retains the original bytes and identity.
     let substitution = scenario.input(
         2,

@@ -7,8 +7,9 @@ use std::ops::ControlFlow;
 
 use super::{
     checked_next, PartitionId, ProjectionCausationEvidenceBatch, ProjectionChange,
-    ProjectionChangeCursor, ProjectionChangeRead, ProjectionCheckpoint, ProjectionEpoch,
-    ProjectionFailure, ProjectionGeneration, ProjectionInputDisposition, ProjectionModelOwnership,
+    ProjectionChangeCursor, ProjectionChangeRead, ProjectionCheckpoint, ProjectionCommitBatch,
+    ProjectionCommitOutcome, ProjectionCommitResult, ProjectionEpoch, ProjectionFailure,
+    ProjectionGeneration, ProjectionInputDisposition, ProjectionModelOwnership,
     ProjectionObservationTarget, ProjectionProtocolError, ProjectionRecordExpectation,
     ProjectionRecordMetadata, ProjectionRecordScope, ProjectorTopologyId, RecordRevision,
     RecordTransition, TrustedProjectionInput,
@@ -100,6 +101,10 @@ pub(crate) fn ensure_active_input(
 /// with the change it produced, `repeated_effect` whether this generation
 /// already applied this message ID in this partition, and `previous` the
 /// newest input this generation holds for the source.
+///
+/// A receipt is written once per message, where its effect was applied (see
+/// [`commit_step`]). An alias position of that message behind the head is
+/// therefore `Duplicate`, proven by the message's receipt, never `Stale`.
 pub(crate) fn classify_input(
     input: &TrustedProjectionInput,
     receipt: Option<(&TrustedProjectionInput, &ProjectionChangeCursor)>,
@@ -129,6 +134,9 @@ pub(crate) fn classify_input(
     }
     match input.cursor.compare_position(&previous.0.cursor) {
         RevisionComparison::Incomparable => Err(ProjectionProtocolError::IncomparableInput),
+        RevisionComparison::Older if repeated_effect => {
+            Ok(ProjectionInputDisposition::Duplicate(checkpoint(previous)?))
+        }
         RevisionComparison::Older => Ok(ProjectionInputDisposition::Stale(checkpoint(previous)?)),
         RevisionComparison::Equal if !same_input(previous.0, input) => {
             Err(ProjectionProtocolError::InputCorruption)
@@ -144,6 +152,56 @@ pub(crate) fn classify_input(
             Err(ProjectionProtocolError::IncomparableInput)
         }
         RevisionComparison::Newer => Ok(unapplied),
+    }
+}
+
+/// How a commit proceeds with a classified input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitStep {
+    /// Apply the batch's effects and record the input's receipt and inbox
+    /// entry.
+    Apply,
+    /// A redelivery: advance the broker checkpoint only. Its effects were
+    /// applied, and its receipt recorded, where the message was first
+    /// delivered; the store writes neither again.
+    CheckpointOnly,
+}
+
+impl CommitStep {
+    pub(crate) fn outcome(self) -> ProjectionCommitOutcome {
+        match self {
+            Self::Apply => ProjectionCommitOutcome::Applied,
+            Self::CheckpointOnly => ProjectionCommitOutcome::Duplicate,
+        }
+    }
+}
+
+/// Decide how a commit proceeds with its classified input, or the result it
+/// stops with. A redelivery's batch loses its effects here, so even a caller
+/// that supplies them again cannot repeat them.
+pub(crate) fn commit_step(
+    disposition: ProjectionInputDisposition,
+    batch: &mut ProjectionCommitBatch,
+) -> ControlFlow<ProjectionCommitResult, CommitStep> {
+    match disposition {
+        ProjectionInputDisposition::Duplicate(checkpoint) => {
+            ControlFlow::Break(ProjectionCommitResult::not_applied(
+                ProjectionCommitOutcome::Duplicate,
+                Some(checkpoint),
+            ))
+        }
+        ProjectionInputDisposition::Stale(checkpoint) => {
+            ControlFlow::Break(ProjectionCommitResult::not_applied(
+                ProjectionCommitOutcome::StaleInput,
+                Some(checkpoint),
+            ))
+        }
+        ProjectionInputDisposition::Pending => ControlFlow::Continue(CommitStep::Apply),
+        ProjectionInputDisposition::Redelivery => {
+            batch.mutations.clear();
+            batch.observations.clear();
+            ControlFlow::Continue(CommitStep::CheckpointOnly)
+        }
     }
 }
 
@@ -357,6 +415,7 @@ pub(crate) fn resolve_observation(
 ///
 /// `Break` is the complete answer. `Continue(start)` asks the store for up to
 /// `limit` changes after `start`, to be returned through [`change_page`].
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 pub(crate) fn change_read_window(
     topology: &ProjectorTopologyId,
     partition: &PartitionId,
@@ -411,6 +470,7 @@ pub(crate) fn change_read_window(
 
 /// Seal the page a store read after `start`. The retained log has no holes,
 /// so the page is non-empty and contiguous from `start`.
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 pub(crate) fn change_page(
     topology: &ProjectorTopologyId,
     partition: &PartitionId,

@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 
 use sqlx::{Encode, Executor, IntoArguments, Pool, QueryBuilder, Row, Transaction, Type};
@@ -20,24 +21,24 @@ use sqlx::{Encode, Executor, IntoArguments, Pool, QueryBuilder, Row, Transaction
 use crate::projection::ProjectionProgramId;
 use crate::projection_protocol::{
     change_kind_for_mutation, change_page, change_read_window, checked_next, classify_input,
-    corrupt_storage, ensure_active_input, failure_matches_batch, next_record, plan_repair,
-    program_id_for_model, resolve_observation, same_input, sort_causation_evidence,
+    commit_step, corrupt_storage, ensure_active_input, failure_matches_batch, next_record,
+    plan_repair, program_id_for_model, resolve_observation, same_input, sort_causation_evidence,
     table_model_name, validate_input_identity, validate_pending_retry, validate_physical_row,
-    PartitionId, ProjectionCausationEvidenceBatch, ProjectionCausationEvidenceRequest,
+    CommitStep, PartitionId, ProjectionCausationEvidenceBatch, ProjectionCausationEvidenceRequest,
     ProjectionChange, ProjectionChangeCursor, ProjectionChangeKind, ProjectionChangeRead,
-    ProjectionChangeRetention, ProjectionCheckpoint, ProjectionCommitBatch,
-    ProjectionCommitOutcome, ProjectionCommitResult, ProjectionEpoch,
-    ProjectionExecutionSnapshotBatch, ProjectionExecutionSnapshotBatchRequest, ProjectionFailure,
-    ProjectionFailureBatch, ProjectionFailureLocation, ProjectionGeneration, ProjectionInputCursor,
-    ProjectionInputDisposition, ProjectionInputFingerprint, ProjectionLiveRecordBatch,
-    ProjectionLiveRecordBatchRequest, ProjectionModelOwnership, ProjectionObservation,
-    ProjectionObservationKind, ProjectionObservationTarget, ProjectionPartitionRuntimeState,
-    ProjectionPartitionSnapshot, ProjectionPendingRetry, ProjectionProtocolError,
-    ProjectionProtocolStore, ProjectionQuerySnapshot, ProjectionQuerySnapshotRequest,
-    ProjectionRecordExpectation, ProjectionRecordMetadata, ProjectionRecordScope,
-    ProjectionScopedRowSnapshot, ProjectionSource, ProjectorTopologyId, RecordRevision,
-    RecordTransition, SameTransactionProjectionBatch, SameTransactionProjectionEvidence,
-    StoppedProjectionFailure, TrustedProjectionInput, MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
+    ProjectionChangeRetention, ProjectionCheckpoint, ProjectionCommitBatch, ProjectionCommitResult,
+    ProjectionEpoch, ProjectionExecutionSnapshotBatch, ProjectionExecutionSnapshotBatchRequest,
+    ProjectionFailure, ProjectionFailureBatch, ProjectionFailureLocation, ProjectionGeneration,
+    ProjectionInputCursor, ProjectionInputDisposition, ProjectionInputFingerprint,
+    ProjectionLiveRecordBatch, ProjectionLiveRecordBatchRequest, ProjectionModelOwnership,
+    ProjectionObservation, ProjectionObservationKind, ProjectionObservationTarget,
+    ProjectionPartitionRuntimeState, ProjectionPartitionSnapshot, ProjectionPendingRetry,
+    ProjectionProtocolError, ProjectionProtocolStore, ProjectionQuerySnapshot,
+    ProjectionQuerySnapshotRequest, ProjectionRecordExpectation, ProjectionRecordMetadata,
+    ProjectionRecordScope, ProjectionScopedRowSnapshot, ProjectionSource, ProjectorTopologyId,
+    RecordRevision, RecordTransition, SameTransactionProjectionBatch,
+    SameTransactionProjectionEvidence, StoppedProjectionFailure, TrustedProjectionInput,
+    MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
 };
 use crate::repository::RepositoryError;
 use crate::sqlx_repo::read_model::{
@@ -51,6 +52,8 @@ use crate::table::{
 
 mod helpers;
 mod identity;
+#[cfg(test)]
+mod inspect_impl;
 mod locks;
 mod partitions;
 mod reads;

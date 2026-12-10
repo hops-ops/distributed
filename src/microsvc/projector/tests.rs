@@ -635,7 +635,7 @@ async fn stored_change_epoch(
     repository: &InMemoryRepository,
     topology: &ProjectorTopologyId,
 ) -> crate::projection_protocol::ProjectionEpoch {
-    use crate::projection_protocol::ProjectionChangeRead;
+    use crate::projection_protocol::{ProjectionChangeRead, ProjectionProtocolInspect};
 
     let partition = ProjectionScopeCodec::new(topology.clone())
         .encode_partition(None)
