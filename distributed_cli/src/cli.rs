@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use distributed::application::{ApplicationManifest, APPLICATION_MANIFEST_SCHEMA_VERSION};
+
 use crate::client_compiler::{
     check_client_project, compile_client, write_client_project, ClientCompileInput, ClientDocument,
     ClientSurfaceIdentity,
@@ -30,8 +32,6 @@ use crate::manifest_harness::{
 use crate::skills::{embedded_skills, generate_skills, SkillsInitSpec, AGENTS_MD_FILE};
 use crate::wasm_pures::build_declared_wasm_pures;
 use crate::{render_atlas_schema, AtlasDatabaseUrl, AtlasSchemaSpec, FileMode, GeneratedFile};
-
-const DISTRIBUTED_MANIFEST_SCHEMA_VERSION: u64 = 3;
 
 /// The `distributed` command tree.
 #[derive(Args, Debug)]
@@ -1574,65 +1574,23 @@ fn replace_with_symlink(path: &Path, _target: &Path) -> Result<(), Box<dyn Error
     .into())
 }
 
+/// The harness printed an application manifest that the runtime this CLI
+/// links accepts; the runtime also refuses one compiled by another framework
+/// release.
 fn validate_manifest_json(envelope: &serde_json::Value) -> Result<(), Box<dyn Error>> {
-    let schema_version = envelope
-        .get("schema_version")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or("manifest JSON is missing numeric schema_version")?;
-    if schema_version != DISTRIBUTED_MANIFEST_SCHEMA_VERSION {
-        return Err(format!("unsupported Distributed manifest schema version {schema_version}; expected {DISTRIBUTED_MANIFEST_SCHEMA_VERSION}").into());
-    }
-    if envelope
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .filter(|name| !name.is_empty())
-        .is_none()
-    {
-        return Err("application manifest JSON is missing non-empty string name".into());
-    }
-    for field in ["modules", "surfaces"] {
-        if envelope
-            .get(field)
-            .and_then(serde_json::Value::as_array)
-            .is_none()
-        {
-            return Err(format!("application manifest JSON is missing array {field}").into());
-        }
-    }
-    for field in ["commands", "events", "models", "projections"] {
-        if envelope.get(field).is_some() {
-            return Err(
-                format!("application manifest JSON contains redundant inventory {field}").into(),
-            );
-        }
-    }
-    let framework = envelope
-        .get("extensions")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|extensions| {
-            extensions.iter().find(|extension| {
-                extension.get("id").and_then(serde_json::Value::as_str)
-                    == Some("distributed.framework")
-            })
-        })
-        .ok_or("application manifest JSON is missing framework compatibility")?;
-    if framework.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
-        return Err("unsupported application framework compatibility record version".into());
-    }
-    let release = framework
-        .get("value")
-        .and_then(|value| value.get("release"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|release| !release.is_empty())
-        .ok_or("application framework compatibility record is missing release")?;
-    if release != env!("CARGO_PKG_VERSION") {
-        return Err(format!(
-            "application manifest framework release `{release}` does not match CLI release `{}`",
-            env!("CARGO_PKG_VERSION")
-        )
-        .into());
-    }
-    Ok(())
+    let manifest =
+        serde_json::from_value::<ApplicationManifest>(envelope.clone()).map_err(|error| {
+            let version = envelope
+                .get("schema_version")
+                .unwrap_or(&serde_json::Value::Null);
+            format!(
+                "invalid Distributed application manifest (schema_version {version}; \
+                 this CLI reads {APPLICATION_MANIFEST_SCHEMA_VERSION}): {error}"
+            )
+        })?;
+    manifest
+        .validate()
+        .map_err(|error| format!("invalid Distributed application manifest: {error}").into())
 }
 
 /// The harness printed exactly the client manifest this CLI was built with.
@@ -1880,7 +1838,7 @@ mod tests {
 
     fn application_envelope() -> serde_json::Value {
         serde_json::json!({
-            "schema_version": DISTRIBUTED_MANIFEST_SCHEMA_VERSION,
+            "schema_version": APPLICATION_MANIFEST_SCHEMA_VERSION,
             "name": "orders",
             "modules": [],
             "surfaces": [],
@@ -1895,24 +1853,38 @@ mod tests {
     type EnvelopeEdit = fn(&mut serde_json::Value);
 
     /// What `describe` accepts from the harness, and each reason it refuses
-    /// an envelope.
+    /// an envelope: the runtime's own decoding and validation, then the
+    /// framework release.
     #[test]
-    fn application_manifest_envelopes_are_checked_field_by_field() {
+    fn application_manifest_envelopes_are_checked_by_the_runtime() {
         validate_manifest_json(&application_envelope()).unwrap();
-        let rows: [(EnvelopeEdit, &str); 9] = [
+        let rows: [(EnvelopeEdit, &str); 10] = [
             (
                 |v| v["schema_version"] = "3".into(),
-                "missing numeric schema_version",
+                "(schema_version \"3\"; this CLI reads 3): invalid type: string \"3\", expected u32",
+            ),
+            (
+                |v| {
+                    v["schema_version"] = 2.into();
+                    v["retired"] = true.into();
+                },
+                "(schema_version 2; this CLI reads 3): unknown field `retired`",
             ),
             (
                 |v| v["schema_version"] = 2.into(),
-                "unsupported Distributed manifest schema version 2; expected 3",
+                "unsupported application manifest schema version 2; expected 3",
             ),
-            (|v| v["name"] = "".into(), "missing non-empty string name"),
-            (|v| v["surfaces"] = 1.into(), "missing array surfaces"),
+            (
+                |v| v["name"] = "".into(),
+                "invalid application identity ``",
+            ),
+            (
+                |v| v["surfaces"] = 1.into(),
+                "invalid type: integer `1`, expected a sequence",
+            ),
             (
                 |v| v["models"] = serde_json::json!([]),
-                "contains redundant inventory models",
+                "unknown field `models`",
             ),
             (
                 |v| v["extensions"] = serde_json::json!([]),
@@ -1920,15 +1892,15 @@ mod tests {
             ),
             (
                 |v| v["extensions"][0]["version"] = 2.into(),
-                "unsupported application framework compatibility record version",
+                "framework compatibility extension version must be 1",
             ),
             (
                 |v| v["extensions"][0]["value"]["release"] = "".into(),
-                "compatibility record is missing release",
+                "invalid framework release identity ``",
             ),
             (
                 |v| v["extensions"][0]["value"]["release"] = "0.0.0-other".into(),
-                "framework release `0.0.0-other` does not match CLI release",
+                "framework release `0.0.0-other` does not match compiling framework",
             ),
         ];
         for (edit, expected) in rows {
