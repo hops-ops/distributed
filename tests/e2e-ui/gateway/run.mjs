@@ -90,7 +90,7 @@ try{
     await todo.getByRole('button',{name:/^done$/i}).click();await expect(page.locator('.panel').filter({has:page.getByRole('heading',{name:/^done$/i})}).getByText(title)).toBeVisible();
     await page.goto(publicOrigin+'/blob');await expect(page.getByTestId('blob-start-game')).toBeEnabled();await page.getByTestId('blob-start-game').click();await expect(page.locator('.blob-board')).toBeVisible({timeout:20000});
     await verifyBlobRace(page);
-    await verifyLiveRace(page,publicOrigin);
+    await verifyLiveRace(page,publicOrigin,delivery);
     // Force the follow-up data loader across the fixture's five-second refresh
     // skew. The independent refresh proof has already been consumed, so a
     // second rotated credential must arrive with its own server authority.
@@ -155,12 +155,46 @@ async function verifyAuth(context,idp,origin){
   assert.ok(!(await context.cookies()).some(cookie=>cookie.name.startsWith('authjs.session-token')));
 }
 
-async function verifyLiveRace(page,origin){
+// A failed live race writes artifacts/live-race-<delivery>.json: every chat
+// WebSocket frame, command and status answer, session refresh and the
+// replica's diagnostics, so a miss shows which step did not happen.
+async function verifyLiveRace(page,origin,delivery){
+  const started=Date.now(),trace=[],note=entry=>trace.push({ms:Date.now()-started,...entry});
+  const observe=response=>{
+    const url=response.url();
+    if(url.includes('/api/auth/refresh')||url.includes('__data.json'))return note({http:url.replace(origin,''),status:response.status()});
+    const request=response.request().postData()||'';
+    if(!url.endsWith('/graphql')||!/chat_messages_post|CommandStatus/.test(request))return;
+    response.json().then(body=>{const command=body?.extensions?.distributed?.command;note({http:request.includes('CommandStatus')?'commandStatus':'chat_messages_post',status:response.status(),state:body?.data?.commandStatus?.state,command:command&&{commandId:command.commandId,expects:command.expects?.length,observations:command.observations}});},error=>note({http:url,error:String(error)}));
+  };
+  page.on('response',observe);
+  let socketCount=0;
+  const summary=text=>{
+    let frame;try{frame=JSON.parse(text);}catch{return {raw:text.slice(0,200)};}
+    const distributed=frame.payload?.extensions?.distributed;
+    return {type:frame.type,id:frame.id,bodies:frame.payload?.data?.chat_messages?.map(row=>row.body),cursors:distributed?.live?.cursors?.map(cursor=>cursor.projection+'@'+cursor.position),reset:distributed?.live?.reset,observations:distributed?.snapshot?.observations,errors:frame.payload?.errors??(frame.type==='error'?frame.payload:undefined)};
+  };
+  try{await liveRace(page,origin,summary,note,()=>++socketCount);}
+  catch(error){
+    let replica;try{replica=await page.evaluate(()=>globalThis.__replicaDiagnosticSnapshot?.());}catch(cause){replica=String(cause);}
+    // Late or never: keep watching, so the trace says which.
+    note({step:'failed; watching 20s more'});
+    await expect(page.locator('.ch-status-footer').last()).toHaveText('Delivered',{timeout:20000}).then(()=>note({step:'Delivered late'}),()=>note({step:'still not Delivered'}));
+    await writeFile(path.join(artifacts,`live-race-${delivery}.json`),JSON.stringify({error:String(error),trace,replica},null,1));
+    throw error;
+  }finally{page.off('response',observe);}
+}
+async function liveRace(page,origin,summary,note,nextSocket){
   let oldFrame,downstream,liveUpdates=0;
   await page.routeWebSocket('**/graphql/ws',socket=>{
-    const upstream=socket.connectToServer();
+    const upstream=socket.connectToServer(),number=nextSocket();
+    note({socket:number,open:true});
+    socket.onMessage(message=>{const {type,id}=summary(String(message));note({socket:number,up:{type,id}});upstream.send(message);});
+    socket.onClose((code,reason)=>note({socket:number,closedBy:'page',code,reason}));
+    upstream.onClose((code,reason)=>note({socket:number,closedBy:'server',code,reason}));
     upstream.onMessage(message=>{
       let frame;try{frame=JSON.parse(String(message));}catch{}
+      note({socket:number,down:summary(String(message))});
       if(frame?.type==='next'&&Array.isArray(frame.payload?.data?.chat_messages)){
         liveUpdates++;if(!oldFrame){oldFrame=message;downstream=socket;}
       }
@@ -177,7 +211,7 @@ async function verifyLiveRace(page,origin){
     globalThis.__gatewayLiveObserver=new MutationObserver(()=>globalThis.__gatewayLiveSamples.push(document.body.innerText.includes(text)));
     globalThis.__gatewayLiveObserver.observe(document.body,{childList:true,subtree:true,characterData:true});
   },body);
-  downstream.send(oldFrame);
+  note({step:'replay the first frame'});downstream.send(oldFrame);
   // Give the transport and Svelte render queue an observation window.
   await page.waitForTimeout(150);
   await expect(page.getByText(body,{exact:true})).toBeVisible();
