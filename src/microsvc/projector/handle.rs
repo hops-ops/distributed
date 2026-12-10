@@ -28,6 +28,12 @@ impl ProjectionRepairHandle {
         }
     }
 
+    /// The handle of a failure ID read from storage, if it has the shape the
+    /// framework mints.
+    pub(crate) fn for_stored_failure(failure_id: String) -> Option<Self> {
+        valid_deterministic_failure_id(&failure_id).then(|| Self::for_failure(failure_id))
+    }
+
     pub fn version(&self) -> u8 {
         self.version
     }

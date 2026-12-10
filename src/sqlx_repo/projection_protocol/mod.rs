@@ -55,6 +55,7 @@ mod locks;
 mod partitions;
 mod reads;
 mod rebuild;
+mod stopped;
 mod store_impl;
 mod types;
 mod writes;

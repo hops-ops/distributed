@@ -346,6 +346,43 @@ mod tests {
         ));
     }
 
+    /// The operator's view: every stopped partition in the database, named
+    /// by its projector and carrying its repair handle, without the service.
+    #[tokio::test]
+    async fn every_stopped_projection_is_listed_by_name() {
+        use crate::microsvc::{ProjectionRepairHandle, StoppedProjection};
+        use crate::projection_protocol::scenario_tests::ProjectionProtocolScenario as _;
+
+        let scenario = ProjectionScenario;
+        let repository = scenario.repository().await;
+        assert!(repository.stopped_projections().await.unwrap().is_empty());
+        // The shape the framework mints: 64 lowercase hex digits.
+        let failure_id = "ab".repeat(32);
+        let failure = scenario.failure(
+            scenario.input(
+                1,
+                b"listed",
+                "listed-message",
+                "listed-cause",
+                crate::projection_protocol::ProjectionGeneration::initial(),
+            ),
+            &failure_id,
+        );
+        let failure_code = failure.failure_code.clone();
+        repository.record_projection_failure(failure).await.unwrap();
+
+        assert_eq!(
+            repository.stopped_projections().await.unwrap(),
+            [StoppedProjection {
+                projection: scenario.topology().name().to_owned(),
+                failure: failure_code,
+                repair: format!("distributed-repair-v1:{failure_id}")
+                    .parse::<ProjectionRepairHandle>()
+                    .unwrap(),
+            }]
+        );
+    }
+
     async fn repository() -> SqlxRepository<sqlx::Sqlite> {
         let repository = unregistered_repository().await;
         repository
