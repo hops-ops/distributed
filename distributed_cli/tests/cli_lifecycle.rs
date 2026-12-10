@@ -991,8 +991,11 @@ fn dev_stop_cancels_a_running_readiness_probe() {
     let root = fixture.root.clone();
     configure_blocking_readiness_probe(&mut fixture, 2_000);
     let supervisor = DevSupervisor::start(&fixture);
+    // The redirect creates the file before `printf` writes the PID: wait
+    // for the whole line, or the stop may kill the probe in between.
     wait_until(Duration::from_secs(5), || {
-        root.join("readiness-probe-descendant.pid").exists()
+        fs::read_to_string(root.join("readiness-probe-descendant.pid"))
+            .is_ok_and(|pid| pid.ends_with('\n'))
     });
 
     let started = std::time::Instant::now();
