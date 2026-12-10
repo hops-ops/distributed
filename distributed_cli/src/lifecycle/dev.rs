@@ -291,6 +291,9 @@ pub fn run_lifecycle_project_dev(
         progress: options.progress,
         failure: None,
     };
+    // The inputs of the last rebuild that failed. They stay unbuilt until
+    // the next change, which rebuilds against the same baseline.
+    let mut failed_inputs = None;
     let result = (|| {
         while !options.stop.load(Ordering::SeqCst) {
             children.ensure_running()?;
@@ -298,6 +301,9 @@ pub fn run_lifecycle_project_dev(
             let Some(next) = watch.observe() else {
                 continue;
             };
+            if failed_inputs.as_ref() == Some(&next) {
+                continue;
+            }
             let mut changed = changed_paths(&snapshot, &next);
             if changed.is_empty() {
                 continue;
@@ -323,6 +329,7 @@ pub fn run_lifecycle_project_dev(
                 }
             }
 
+            failed_inputs = None;
             let invalidated = graph.invalidated_by_paths(&changed)?;
             let mut rebuild_options = options.build.clone();
             rebuild_options.nodes = Some(invalidated.clone());
@@ -367,7 +374,18 @@ pub fn run_lifecycle_project_dev(
                 // be read, while it ran. The baseline is unchanged, so the
                 // next poll builds what is there now.
                 Err(_) if superseded || watch.observe().as_ref() != Some(&latest) => continue,
-                Err(error) => return Err(error),
+                // The prior generation keeps serving; the next change
+                // rebuilds everything changed since it.
+                Err(error) => {
+                    if options.progress {
+                        eprintln!(
+                            "lifecycle dev: build failed; generation={} remains active; waiting for the next change: {error}",
+                            active.generation_id
+                        );
+                    }
+                    failed_inputs = Some(latest);
+                    continue;
+                }
             };
             rebuilds += 1;
             if options.stop.load(Ordering::SeqCst) {
