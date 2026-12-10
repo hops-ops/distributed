@@ -384,4 +384,404 @@ mod dead_letters {
             .unwrap();
         assert_eq!(fixture.seen("orders"), ["orders:evt-1"; 2]);
     }
+
+    /// Dead letters of `orders` recorded straight in `repo` and requested,
+    /// as an operator leaves them: `evt-0` .. `evt-{n-1}`, oldest first.
+    async fn requested(repo: &InMemoryRepository, n: usize) -> Vec<String> {
+        let store = repo.outbox_store();
+        let mut ids = Vec::new();
+        for i in 0..n {
+            let dead = distributed::bus::DeadLetter {
+                message: Message::from(
+                    OutboxMessage::create(format!("evt-{i}"), PLACED, b"{}".to_vec()).unwrap(),
+                ),
+                reason: "a dependency was down".into(),
+                consumer: "orders".into(),
+                subscriber: None,
+                error_kind: distributed::bus::TransportErrorKind::Retryable,
+                attempts: 3,
+                failed_at_ms: 1_000 + i as u64,
+            };
+            store.record_dead_letter(&dead.id(), &dead).await.unwrap();
+            store.request_redrive(&dead.id()).await.unwrap();
+            ids.push(dead.id());
+        }
+        ids
+    }
+
+    /// A replica of `orders` over `repo` whose handler takes `takes`,
+    /// recording each start in `started`, and whose redrives are cut off
+    /// after `timeout`.
+    fn replica(
+        repo: &InMemoryRepository,
+        timeout: Duration,
+        takes: Duration,
+        started: Arc<Mutex<Vec<String>>>,
+    ) -> Service {
+        Service::new()
+            .named("orders")
+            .redrive_timeout(timeout)
+            .routes(
+                Routes::for_stores(repo.clone(), repo.clone())
+                    .event(PLACED)
+                    .handle(move |ctx: &Context<_>| {
+                        let id = ctx.message().id().unwrap_or_default().to_owned();
+                        started.lock().unwrap().push(id);
+                        async move {
+                            tokio::time::sleep(takes).await;
+                            Ok(Value::Null)
+                        }
+                    }),
+            )
+            .with_bus(InMemoryBus::new())
+    }
+
+    fn start(service: Service, shutdown: &Shutdown) -> tokio::task::JoinHandle<()> {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            service
+                .run(RunOptions::until_shutdown(shutdown))
+                .await
+                .unwrap()
+        })
+    }
+
+    async fn statuses(repo: &InMemoryRepository, ids: &[String]) -> Vec<DeadLetterStatus> {
+        let store = repo.outbox_store();
+        let mut statuses = Vec::new();
+        for id in ids {
+            statuses.push(store.dead_letter(id).await.unwrap().unwrap().status);
+        }
+        statuses
+    }
+
+    async fn wait_for(repo: &InMemoryRepository, ids: &[String], status: DeadLetterStatus) {
+        // Hang guard only.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while statuses(repo, ids)
+                .await
+                .iter()
+                .any(|actual| *actual != status)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("every row {status}"));
+    }
+
+    /// Two replicas redriving one consumer's rows each dispatch a row at
+    /// most once, even when the rows together take far longer than a
+    /// claim's lease (here 2 s: ten rows of 300 ms). A replica claims one row
+    /// at a time, so it never acts on a claim that expired.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_replicas_redrive_each_dead_letter_once() {
+        let repo = InMemoryRepository::new();
+        let ids = requested(&repo, 10).await;
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Shutdown::new();
+        let replicas = [0, 1].map(|_| {
+            let replica = replica(
+                &repo,
+                Duration::from_secs(1),
+                Duration::from_millis(300),
+                started.clone(),
+            );
+            start(replica, &shutdown)
+        });
+        wait_for(&repo, &ids, DeadLetterStatus::Redriven).await;
+        shutdown.trigger();
+        for replica in replicas {
+            replica.await.unwrap();
+        }
+        let mut started = started.lock().unwrap().clone();
+        started.sort();
+        let mut expected: Vec<String> = (0..10).map(|i| format!("evt-{i}")).collect();
+        expected.sort();
+        assert_eq!(started, expected, "each row dispatched once");
+    }
+
+    /// A redrive still running at its timeout is cut off and the row is
+    /// dead again with that as its failure, before its claim could expire:
+    /// another replica never dispatches it meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_redrive_running_past_its_timeout_is_cut_off_and_dead_again() {
+        let repo = InMemoryRepository::new();
+        let ids = requested(&repo, 1).await;
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Shutdown::new();
+        let replicas = [0, 1].map(|_| {
+            let replica = replica(
+                &repo,
+                Duration::from_millis(300),
+                Duration::from_secs(3600),
+                started.clone(),
+            );
+            start(replica, &shutdown)
+        });
+        wait_for(&repo, &ids, DeadLetterStatus::Dead).await;
+        // Past a lease (600 ms): nobody took the row over.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        shutdown.trigger();
+        for replica in replicas {
+            replica.await.unwrap();
+        }
+        let record = repo
+            .outbox_store()
+            .dead_letter(&ids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.status, DeadLetterStatus::Dead);
+        assert!(
+            record
+                .dead_letter
+                .reason
+                .contains("did not finish within 300ms"),
+            "{}",
+            record.dead_letter.reason
+        );
+        assert_eq!(record.dead_letter.attempts, 4);
+        assert_eq!(*started.lock().unwrap(), ["evt-0"]);
+    }
+
+    /// Shutdown stops the redrives: the dispatch in flight finishes, as a
+    /// consumer finishes the delivery in hand, and nothing more is claimed.
+    /// The rest stay requested for the next run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn shutdown_finishes_the_redrive_in_flight_and_claims_no_more() {
+        let repo = InMemoryRepository::new();
+        let ids = requested(&repo, 4).await;
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Shutdown::new();
+        let run = start(
+            replica(
+                &repo,
+                Duration::from_secs(10),
+                Duration::from_secs(1),
+                started.clone(),
+            ),
+            &shutdown,
+        );
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while started.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let triggered = std::time::Instant::now();
+        shutdown.trigger();
+        run.await.unwrap();
+        let took = triggered.elapsed();
+        assert!(
+            took < Duration::from_millis(1_800),
+            "the run ended {took:?} after shutdown"
+        );
+        assert_eq!(*started.lock().unwrap(), ["evt-0"]);
+        assert_eq!(
+            statuses(&repo, &ids).await,
+            [
+                DeadLetterStatus::Redriven,
+                DeadLetterStatus::RedriveRequested,
+                DeadLetterStatus::RedriveRequested,
+                DeadLetterStatus::RedriveRequested
+            ]
+        );
+    }
+
+    /// A handler that never returns holds shutdown up no longer than the
+    /// redrive timeout; its row is dead with the timeout as its failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hung_redrive_holds_shutdown_no_longer_than_its_timeout() {
+        let repo = InMemoryRepository::new();
+        let ids = requested(&repo, 2).await;
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Shutdown::new();
+        let run = start(
+            replica(
+                &repo,
+                Duration::from_millis(500),
+                Duration::from_secs(3600),
+                started.clone(),
+            ),
+            &shutdown,
+        );
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while started.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        shutdown.trigger();
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("the run ends once the hung dispatch times out")
+            .unwrap();
+        assert_eq!(
+            statuses(&repo, &ids).await,
+            [DeadLetterStatus::Dead, DeadLetterStatus::RedriveRequested]
+        );
+    }
+
+    /// A dead-letter store whose writes all fail, counting them.
+    #[derive(Clone, Default)]
+    struct FailingStore(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl DeadLetterStore for FailingStore {
+        async fn record_dead_letter(
+            &self,
+            _id: &str,
+            _dead: &distributed::bus::DeadLetter,
+        ) -> Result<bool, distributed::RepositoryError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(distributed::RepositoryError::Model(
+                "the store is down".into(),
+            ))
+        }
+        async fn dead_letters(
+            &self,
+            _status: Option<DeadLetterStatus>,
+            _limit: usize,
+        ) -> Result<Vec<distributed::dead_letters::DeadLetterRecord>, distributed::RepositoryError>
+        {
+            Ok(Vec::new())
+        }
+        async fn dead_letter(
+            &self,
+            _id: &str,
+        ) -> Result<Option<distributed::dead_letters::DeadLetterRecord>, distributed::RepositoryError>
+        {
+            Ok(None)
+        }
+        async fn request_redrive(
+            &self,
+            id: &str,
+        ) -> Result<RedriveRequest, distributed::RepositoryError> {
+            Err(distributed::RepositoryError::NotFound { id: id.into() })
+        }
+        async fn discard_dead_letter(&self, id: &str) -> Result<(), distributed::RepositoryError> {
+            Err(distributed::RepositoryError::NotFound { id: id.into() })
+        }
+        async fn prune_dead_letters(
+            &self,
+            _settled_before: std::time::SystemTime,
+        ) -> Result<u64, distributed::RepositoryError> {
+            Ok(0)
+        }
+        async fn claim_redrive(
+            &self,
+            _consumer: &str,
+            _worker: &str,
+            _lease: Duration,
+        ) -> Result<Option<distributed::dead_letters::DeadLetterRecord>, distributed::RepositoryError>
+        {
+            Ok(None)
+        }
+        async fn settle_redrive(
+            &self,
+            _id: &str,
+            _worker: &str,
+            _outcome: &distributed::dead_letters::RedriveOutcome,
+        ) -> Result<bool, distributed::RepositoryError> {
+            Ok(false)
+        }
+    }
+
+    /// A recorder whose store fails: its failure dead-letters the dead
+    /// letter, and the recorder, failing on that one too, logs it and drops
+    /// it instead of starting an endless chain. The run ends.
+    #[tokio::test]
+    async fn a_failing_recorder_drops_the_second_level_dead_letter() {
+        let store = FailingStore::default();
+        let bus = InMemoryBus::new();
+        bus.publish_message(Message::from(
+            OutboxMessage::create("evt-1", PLACED, b"{}".to_vec()).unwrap(),
+        ))
+        .await
+        .unwrap();
+        let service = Service::new()
+            .named("orders")
+            .routes(
+                Routes::new()
+                    .with_dead_letter_store(store.clone())
+                    .with_dependencies(())
+                    .event(PLACED)
+                    .handle(|_: &Context<()>| async { Err(HandlerError::Rejected("no".into())) }),
+            )
+            .with_bus(bus);
+        let (ran, logs) = common::logs::capture(async {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                service.run(RunOptions::until_idle().with_max_attempts(1)),
+            )
+            .await
+        })
+        .await;
+        ran.expect("the chain ends")
+            .expect("the run settles every delivery");
+        assert_eq!(
+            store.0.load(Ordering::SeqCst),
+            2,
+            "the dead letter, then the dead letter of the dead letter"
+        );
+        let dropped =
+            logs.containing("a dead letter of the dead-letter recorder could not be recorded");
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].field("consumer"), Some("orders"));
+    }
+
+    /// The dead-letter store survives the dependency builders in any order.
+    #[tokio::test]
+    async fn a_dead_letter_store_set_before_the_dependencies_is_kept() {
+        type Build = fn(&InMemoryRepository) -> Service;
+        let builds: [(&str, Build); 2] = [
+            ("with_dependencies", |repo| {
+                Service::new().named("orders").routes(
+                    Routes::new()
+                        .with_dead_letter_store(repo.outbox_store())
+                        .with_dependencies(())
+                        .event(PLACED)
+                        .handle(|_: &Context<()>| async {
+                            Err(HandlerError::Rejected("no".into()))
+                        }),
+                )
+            }),
+            ("with_repo", |repo| {
+                Service::new().named("orders").routes(
+                    Routes::new()
+                        .with_dead_letter_store(repo.outbox_store())
+                        .with_repo(distributed::AggregateRepository::<_, ()>::new(repo.clone()))
+                        .event(PLACED)
+                        .handle(|_: &Context<_>| async {
+                            Err(HandlerError::Rejected("no".into()))
+                        }),
+                )
+            }),
+        ];
+        for (builder, build) in builds {
+            let repo = InMemoryRepository::new();
+            let bus = InMemoryBus::new();
+            bus.publish_message(Message::from(
+                OutboxMessage::create("evt-1", PLACED, b"{}".to_vec()).unwrap(),
+            ))
+            .await
+            .unwrap();
+            build(&repo)
+                .with_bus(bus)
+                .run(RunOptions::until_idle())
+                .await
+                .unwrap();
+            assert_eq!(
+                repo.outbox_store()
+                    .dead_letters(None, 10)
+                    .await
+                    .unwrap()
+                    .len(),
+                1,
+                "{builder}"
+            );
+        }
+    }
 }

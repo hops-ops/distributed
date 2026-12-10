@@ -307,7 +307,8 @@ bus.listen(
   the event.
   Routes built with `Routes::for_aggregate` or `Routes::for_stores` carry the
   store; a hand-wired bundle opts in with
-  `.with_dead_letter_store(repo.dead_letter_store())`. A new row logs one
+  `.with_dead_letter_store(repo.outbox_store())`, before or after
+  `with_repo`. A new row logs one
   `error` line ("a dead letter was recorded") with `dead_letter_id`,
   `consumer`, `subscriber`, `message_name`, `message_id`, `attempts` and
   `error_kind`, and counts
@@ -327,28 +328,57 @@ bus.listen(
   | from | to | by |
   |---|---|---|
   | `dead` | `redrive_requested` | an operator (`request_redrive`); again is a no-op |
-  | `redrive_requested` | `redriving` | the consumer's service, a claim with a 5 min lease |
-  | `redriving` (lease expired) | `redriving` | another replica takes the claim over |
-  | `redriving` | `redriven` | the handler succeeded (terminal) |
-  | `redriving` | `dead` | it failed again: new `reason`, `error_kind`, failure time, `attempts + 1` |
-  | `dead`, `redrive_requested` | `discarded` | an operator (terminal; the row stays) |
+  | `redrive_requested` | `redriving` | the consumer's service: one row at a time, a claim for twice `Service::redrive_timeout` |
+  | `redriving` (claim expired) | `redriving` | another replica takes the claim over |
+  | `redriving` | `redriven` | the dispatch returned success (terminal) |
+  | `redriving` | `dead` | it failed again, or ran past the timeout: new `reason`, `error_kind`, failure time, `attempts + 1` |
+  | `dead`, `redrive_requested`, `redriving` (claim expired) | `discarded` | an operator (terminal; the row stays until pruned) |
+  | `redriven`, `discarded` | deleted | an operator (`prune_dead_letters`, `distributed dead-letters prune`) |
 
   Each transition is one conditional update, so a repeated request or two
-  replicas claiming give one dispatch at a time; a late outcome from a
-  replica whose claim expired is not recorded. The redrive runs inside
-  `Service::run`: a drain (`until_idle`) redrives what is requested before it
-  consumes, a long run (`until_shutdown`) looks every second, and it stops
-  with the run. A request for a service that is not running, or whose
-  consumer is gone from the build, stays `redrive_requested`. A projector's
-  dead letter is refused: its consumer is an ordered route, which
-  `Service::repair_projection` restarts. A typed command is dead-lettered
-  only for a server error or a refusal before the ledger; the ledger records
-  neither (it records, and replays, answers below 500, which are
-  acknowledged instead), so a redrive runs the command again. If a later
-  delivery of the same message did get an answer recorded, the request is
-  refused: a redrive would replay that answer, not run the command. Knative
-  services have no `Service::run` and no redrive loop (see the Knative
-  section).
+  replicas claiming give one dispatch at a time. A replica claims one row,
+  dispatches it, settles it, then claims the next. The dispatch is cut off
+  at `Service::redrive_timeout` (30 s by default) and the row is `dead`
+  again with "did not finish within ..." as its failure; the claim lasts
+  twice that, so a replica has stopped before another can take its row
+  over. A handler that legitimately runs longer needs a longer timeout.
+  Cutting a dispatch off cancels it at its next await: effects it already
+  committed stay (the ledger and inbox make a later redrive of them a
+  replay), and nothing after the cut runs. A late outcome from a replica
+  whose claim expired is not recorded.
+
+  The redrive runs inside `Service::run`: a drain (`until_idle`) redrives
+  what is requested before it consumes, a long run (`until_shutdown`) looks
+  every second (backing off to 30 s while the store fails), and it stops
+  with the run. Shutdown is checked before every claim; a dispatch in
+  flight finishes or times out, as a consumer finishes the delivery in hand,
+  and the rows not yet claimed stay `redrive_requested` for the next run. A
+  run that ends abruptly (a crash, or another consumer's error ending the
+  run) leaves its row `redriving` until the claim expires; another replica
+  then redrives it, or an operator discards it. A request for a service that
+  is not running, or whose consumer is gone from the build, stays
+  `redrive_requested`; `distributed dead-letters list` shows how long. A
+  projector's dead letter is refused: its consumer is an ordered route,
+  which `Service::repair_projection` restarts.
+
+  A typed command is dead-lettered only for a server error or a refusal
+  before the ledger; the ledger records neither (it records, and replays,
+  answers below 500, which are acknowledged instead), so a redrive runs the
+  command again. If a later delivery of the same message did get an answer
+  recorded, the request is refused: a redrive would replay that answer, not
+  run the command. `redriven` means the consumer accepted the message, as a
+  bus delivery it acknowledges: for a typed command that includes a
+  business rejection the ledger records (a redrive the handler rejects
+  below 500 is `redriven`, and the ledger holds the rejection). Read the
+  command ledger for what the command answered. Knative services have no
+  `Service::run` and no redrive loop (see the Knative section).
+- **What a row keeps, and for how long.** A row holds the message as it was
+  (payload, metadata, id), the consumer, and the last failure's `reason`,
+  which is the failure's own text and can carry payload or tenant data. Rows
+  are never deleted by the framework. Pruning is the operator's job:
+  `distributed dead-letters prune --older-than 30d` deletes the `redriven`
+  and `discarded` rows settled before then, and never a row still to act on
+  (`dead`, `redrive_requested`, `redriving`).
 - **Every failed delivery is logged**, once per attempt, by the runner, so
   the line is the same on every bus. A delivery that will be retried logs at
   `warn` ("a delivery failed; it will be redelivered after the backoff"); one

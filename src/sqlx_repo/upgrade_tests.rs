@@ -8,6 +8,8 @@
 //! - The read-model bootstrap brings Postgres text columns an earlier release
 //!   created with the database's default collation to `COLLATE "C"`, rows
 //!   kept.
+//! - Migration 0019 adds the `dead_letters` table to a populated 0018
+//!   database: the rows stay readable and the table is usable at once.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -37,6 +39,57 @@ where
     embedded_migrator(&before).run(pool).await.unwrap();
 }
 
+/// Apply migrations up to and including 0018.
+async fn apply_through_0018<DB>(pool: &Pool<DB>, migrations: &[EmbeddedMigration])
+where
+    DB: Database,
+    DB::Connection: sqlx::migrate::Migrate,
+    for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
+{
+    let before: Vec<_> = migrations
+        .iter()
+        .copied()
+        .filter(|migration| migration.version <= 18)
+        .collect();
+    assert_eq!(before.last().map(|migration| migration.version), Some(18));
+    embedded_migrator(&before).run(pool).await.unwrap();
+}
+
+/// A pending outbox row as a 0018 database holds it (integer microseconds).
+const V18_OUTBOX_ROW: &str = "
+    INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, status, created_at, next_available_at, updated_at)
+    VALUES ('m-1', 'Placed', x'00', 'json', 1, 'pending', 1700000002000001, 1700000002000001, 1700000002000001);
+";
+
+/// After 0019: the 0018 rows read as before, and the new table records,
+/// lists and redrives a dead letter.
+async fn assert_upgraded_from_0018<S>(store: S)
+where
+    S: OutboxStore + crate::dead_letters::DeadLetterStore,
+{
+    use crate::bus::{DeadLetter, Message, MessageKind, TransportErrorKind};
+    use crate::dead_letters::{DeadLetterStatus, RedriveRequest};
+
+    assert_outbox_reads(&store).await;
+    let dead = DeadLetter {
+        message: Message::new("order.placed", MessageKind::Event, b"{}".to_vec()).with_id("m-1"),
+        reason: "boom".into(),
+        consumer: "orders".into(),
+        subscriber: None,
+        error_kind: TransportErrorKind::Permanent,
+        attempts: 3,
+        failed_at_ms: 1_700_000_002_000,
+    };
+    assert!(store.record_dead_letter(&dead.id(), &dead).await.unwrap());
+    assert_eq!(
+        store.request_redrive(&dead.id()).await.unwrap(),
+        RedriveRequest::Requested
+    );
+    let rows = store.dead_letters(None, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, DeadLetterStatus::RedriveRequested);
+}
+
 async fn assert_converted<DB>(pool: &Pool<DB>, expectations: Expectations)
 where
     DB: Database,
@@ -54,7 +107,7 @@ where
 }
 
 /// The upgraded outbox store reads the converted rows as the times they were.
-async fn assert_outbox_reads(store: impl OutboxStore) {
+async fn assert_outbox_reads(store: &impl OutboxStore) {
     let pending = store
         .messages_by_status(OutboxMessageStatus::Pending, 10)
         .await
@@ -219,7 +272,22 @@ mod sqlite {
         crate::SqliteRepository::migrate_pool(&pool).await.unwrap();
 
         assert_converted(&pool, EXPECTED).await;
-        assert_outbox_reads(crate::SqliteRepository::new(pool).outbox_store()).await;
+        assert_outbox_reads(&crate::SqliteRepository::new(pool).outbox_store()).await;
+    }
+
+    #[tokio::test]
+    async fn upgrade_from_0018_adds_dead_letters_and_keeps_rows() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_through_0018(&pool, SQLITE_MIGRATIONS).await;
+        sqlx::raw_sql(V18_OUTBOX_ROW).execute(&pool).await.unwrap();
+
+        crate::SqliteRepository::migrate_pool(&pool).await.unwrap();
+
+        assert_upgraded_from_0018(crate::SqliteRepository::new(pool).outbox_store()).await;
     }
 
     #[tokio::test]
@@ -422,7 +490,7 @@ mod postgres {
                 .unwrap();
 
             assert_converted(&pool, EXPECTED).await;
-            assert_outbox_reads(crate::PostgresRepository::new(pool.clone()).outbox_store()).await;
+            assert_outbox_reads(&crate::PostgresRepository::new(pool.clone()).outbox_store()).await;
             pool.close().await;
         })
         .await;
@@ -434,6 +502,39 @@ mod postgres {
         if let Err(error) = upgrade {
             std::panic::resume_unwind(error.into_panic());
         }
+    }
+
+    #[tokio::test]
+    async fn upgrade_from_0018_adds_dead_letters_and_keeps_rows() {
+        let Some((_schema, url)) = crate::sqlx_repo::postgres_test_schema::postgres_test_schema(
+            "DATABASE_URL",
+            "Postgres 0019 upgrade test",
+            "dead_letters_upgrade",
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        apply_through_0018(&pool, POSTGRES_MIGRATIONS).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(
+            V18_OUTBOX_ROW.replace("x'00'", "'\\x00'"),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        crate::PostgresRepository::migrate_pool(&pool)
+            .await
+            .unwrap();
+
+        assert_upgraded_from_0018(crate::PostgresRepository::new(pool.clone()).outbox_store())
+            .await;
+        pool.close().await;
     }
 
     /// A read-model table as an earlier release generated it: text columns

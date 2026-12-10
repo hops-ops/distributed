@@ -76,13 +76,26 @@ where
         }
     }
 
-    fn claim_redrives<'a>(
+    fn prune_dead_letters(
+        &self,
+        settled_before: std::time::SystemTime,
+    ) -> impl Future<Output = Result<u64, RepositoryError>> + Send + '_ {
+        async move {
+            let mut connection = self.acquire().await?;
+            sql::prune(
+                &mut ConnectionExecutor::<DB>(&mut connection),
+                settled_before,
+            )
+            .await
+        }
+    }
+
+    fn claim_redrive<'a>(
         &'a self,
         consumer: &'a str,
         worker: &'a str,
         lease: std::time::Duration,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + 'a {
+    ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a {
         async move {
             let mut connection = self.acquire().await?;
             sql::claim(
@@ -90,7 +103,6 @@ where
                 consumer,
                 worker,
                 lease,
-                limit,
                 crate::time::now(),
             )
             .await

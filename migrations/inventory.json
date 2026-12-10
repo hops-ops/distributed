@@ -222,11 +222,11 @@
       "description": "dead letters",
       "sqlite": {
         "path": "migrations/sqlite/0019_dead_letters.sql",
-        "sha256": "ad9c09457086130b157e4ffda11a4aba48277cde927764b97b772d22552d406a"
+        "sha256": "87491c13098a8d75ac185dff4a464cfb4632bceee11590d1428dbbacfe590af1"
       },
       "postgres": {
         "path": "migrations/postgres/0019_dead_letters.sql",
-        "sha256": "863363756874087d25e7be74b65f6dc3e3fe57778be8c8464b9fb9f2f1b61f67"
+        "sha256": "07a7c7b81d28462a3fc0cb6c3cd723d96fe2cb4f8e8050b0eb1f78e307034311"
       }
     }
   ]

@@ -128,10 +128,12 @@ does not cover internal changes.
 - `Service::run` consumes `distributed.dead_letter` and
   records its own dead letters in its event store and redrives those an
   operator requests (see the bus guide); a service run gains that event
-  consumer and a redrive loop. `ServiceStores::Events` and the
-  repository of `Routes::for_stores` must implement
-  `dead_letters::HasDeadLetterStore` (the in-memory, SQLite and Postgres
-  repositories do): generic code over them adds the bound.
+  consumer and a redrive loop. The dead letters live beside the outbox: the
+  outbox store of `ServiceStores::Events` and of the repository of
+  `Routes::for_stores` must implement `dead_letters::DeadLetterStore` (the
+  in-memory, SQLite and Postgres ones do). Generic code that calls
+  `Routes::for_stores` with its own `R` adds
+  `R: HasOutboxStore<OutboxStore: DeadLetterStore + 'static>`.
 - A typed command a bus or Knative delivers and the handler rejects (a
   4xx the command ledger records) is acknowledged, not dead-lettered;
   `Service::dispatch_message` returns `Ok(null)` for it. Read rejections
@@ -140,6 +142,18 @@ does not cover internal changes.
   header, a forged dedup id) is dead-lettered like on every other bus;
   `NatsJetStreamSource::recv` no longer fails with it, so it no longer ends
   the run.
+- A projector's consumer retries a failed input itself, holding the
+  delivery through the backoff, instead of handing it back to the bus. On
+  NATS a retried input used to be overtaken by the next one and then skipped
+  as already covered, so the read model silently missed it. A custom
+  `MessageRouter` whose deliveries must stay in order overrides
+  `MessageRouter::ordered`; it always runs on the sequential runner,
+  whatever delivery lanes it reports.
+- On NATS, a projector's durable consumer is created, or updated in place,
+  with `max_ack_pending` 1, so no replica or restarted process receives a
+  later input while one is held or unacknowledged. Before, another replica
+  (or the next process after a crash) projected it first and the held input
+  was later skipped as already covered.
 - A projector's consumer no longer dead-letters a delivery its transport
   cannot decode: it retains the delivery and stops, so no input passes the
   projector unrecorded. A custom `MessageRouter` can do the same by

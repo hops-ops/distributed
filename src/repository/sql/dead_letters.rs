@@ -199,7 +199,8 @@ pub(crate) async fn request_redrive<E: SqlExecutor>(
     Ok(RedriveRequest::AlreadyRequested)
 }
 
-/// `dead` | `redrive_requested` -> `discarded`.
+/// `dead` | `redrive_requested` | `redriving` with an expired claim ->
+/// `discarded`.
 pub(crate) async fn discard<E: SqlExecutor>(
     executor: &mut E,
     id: &str,
@@ -209,17 +210,40 @@ pub(crate) async fn discard<E: SqlExecutor>(
         .bind(status(DeadLetterStatus::Discarded))
         .sql(", discarded_at = ")
         .bind(SqlBind::timestamp(now)?)
-        .sql(" WHERE dead_letter_id = ")
+        .sql(", claimed_by = NULL, claim_expires_at = NULL WHERE dead_letter_id = ")
         .bind(SqlBind::from(id))
-        .sql(" AND status IN (")
+        .sql(" AND (status IN (")
         .bind(status(DeadLetterStatus::Dead))
         .sql(", ")
         .bind(status(DeadLetterStatus::RedriveRequested))
-        .sql(")");
+        .sql(") OR (status = ")
+        .bind(status(DeadLetterStatus::Redriving))
+        .sql(" AND claim_expires_at < ")
+        .bind(SqlBind::Integer(timestamp_micros(now)?))
+        .sql("))");
     if executor.execute(statement).await? == 1 {
         return Ok(());
     }
-    discard_refusal(&found(executor, id).await?).map_or(Ok(()), Err)
+    // Nothing changed: already discarded, or a live claim, or redriven.
+    discard_refusal(&found(executor, id).await?, false).map_or(Ok(()), Err)
+}
+
+/// Delete `redriven` and `discarded` rows settled before `settled_before`.
+pub(crate) async fn prune<E: SqlExecutor>(
+    executor: &mut E,
+    settled_before: SystemTime,
+) -> Result<u64, RepositoryError> {
+    let before = SqlBind::Integer(timestamp_micros(settled_before)?);
+    let statement = Statement::new("DELETE FROM dead_letters WHERE (status = ")
+        .bind(status(DeadLetterStatus::Redriven))
+        .sql(" AND redriven_at < ")
+        .bind(before.clone())
+        .sql(") OR (status = ")
+        .bind(status(DeadLetterStatus::Discarded))
+        .sql(" AND discarded_at < ")
+        .bind(before)
+        .sql(")");
+    executor.execute(statement).await
 }
 
 /// The condition under which a row of `consumer` may be claimed at `now`.
@@ -234,37 +258,36 @@ fn claimable<'a>(statement: Statement<'a>, now: i64) -> Statement<'a> {
         .sql("))")
 }
 
-/// Claim up to `limit` claimable rows of `consumer`, one conditional update
-/// each, oldest request first.
+/// Claim the oldest claimable row of `consumer` with one conditional update.
+/// A row another worker claimed between the read and the update is no
+/// longer claimable, so the next read finds another one.
 pub(crate) async fn claim<E: SqlExecutor>(
     executor: &mut E,
     consumer: &str,
     worker: &str,
     lease: Duration,
-    limit: usize,
     now: SystemTime,
-) -> Result<Vec<DeadLetterRecord>, RepositoryError> {
+) -> Result<Option<DeadLetterRecord>, RepositoryError> {
     let now = timestamp_micros(now)?;
     let expires = now
         .checked_add(duration_micros(lease)?)
         .ok_or_else(|| RepositoryError::Model("redrive lease is out of range".into()))?;
-    let candidates = claimable(
-        Statement::new("SELECT dead_letter_id FROM dead_letters WHERE consumer = ")
-            .bind(SqlBind::from(consumer)),
-        now,
-    )
-    .sql(" ORDER BY redrive_requested_at ASC, dead_letter_id ASC LIMIT ")
-    .bind(SqlBind::Integer(
-        signed(limit as u64, "redrive claim limit").unwrap_or(i64::MAX),
-    ));
-    let ids = executor
-        .query(candidates)
-        .await?
-        .iter()
-        .map(|row| row.text("dead_letter_id"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut claimed = Vec::with_capacity(ids.len());
-    for id in ids {
+    loop {
+        let candidate = claimable(
+            Statement::new("SELECT dead_letter_id FROM dead_letters WHERE consumer = ")
+                .bind(SqlBind::from(consumer)),
+            now,
+        )
+        .sql(" ORDER BY redrive_requested_at ASC, dead_letter_id ASC LIMIT 1");
+        let Some(id) = executor
+            .query(candidate)
+            .await?
+            .first()
+            .map(|row| row.text("dead_letter_id"))
+            .transpose()?
+        else {
+            return Ok(None);
+        };
         let update = claimable(
             Statement::new("UPDATE dead_letters SET status = ")
                 .bind(status(DeadLetterStatus::Redriving))
@@ -277,10 +300,9 @@ pub(crate) async fn claim<E: SqlExecutor>(
             now,
         );
         if executor.execute(update).await? == 1 {
-            claimed.extend(get(executor, &id).await?);
+            return get(executor, &id).await;
         }
     }
-    Ok(claimed)
 }
 
 /// `redriving` -> `redriven` | `dead`, if `worker` still holds the claim.

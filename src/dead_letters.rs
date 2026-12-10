@@ -29,11 +29,14 @@
 //!  │                      │                         │  └─ an expired claim is
 //!  └──────────── failed again (new reason, ◀────────┘     taken by another replica
 //!                attempts + 1)
-//! dead | redrive_requested ──discard──▶ discarded (terminal)
+//! dead | redrive_requested | redriving with an expired claim ──discard──▶ discarded
+//! redriven | discarded ──prune──▶ deleted
 //! ```
 //!
 //! Every transition is a conditional update, so requesting twice, or two
-//! replicas claiming, gives one dispatch at a time. A projector's dead letter
+//! replicas claiming, gives one dispatch at a time. A replica claims one row
+//! at a time for a lease longer than the time it gives the dispatch, so a
+//! claim it still acts on cannot have expired. A projector's dead letter
 //! is never redriven: its consumer is an ordered route, which a repair
 //! restarts ([`Service::repair_projection`](crate::microsvc::Service::repair_projection)).
 //!
@@ -155,7 +158,12 @@ pub enum RedriveOutcome {
 /// The `dead_letters` table of a service's event store.
 ///
 /// Implemented by the in-memory, SQLite and Postgres outbox stores, the
-/// stores a service's event handlers commit through.
+/// stores a service's event handlers commit through: a repository's
+/// [`outbox_store`](crate::microsvc::HasOutboxStore::outbox_store) is its
+/// dead-letter store. Routes built from service stores
+/// ([`Routes::for_aggregate`](crate::microsvc::Routes::for_aggregate),
+/// [`Routes::for_stores`](crate::microsvc::Routes::for_stores)) carry it to
+/// the service, which records and redrives its dead letters there.
 pub trait DeadLetterStore: Send + Sync {
     /// Record `dead` as `id` unless a row with that id exists. Returns
     /// whether a row was written. The service's recorder passes the id of
@@ -197,31 +205,41 @@ pub trait DeadLetterStore: Send + Sync {
 
     /// Mark a [`Dead`](DeadLetterStatus::Dead) or
     /// [`RedriveRequested`](DeadLetterStatus::RedriveRequested) row
-    /// discarded: it stays recorded. Discarding a discarded row changes
+    /// discarded: it stays recorded until pruned. So is a
+    /// [`Redriving`](DeadLetterStatus::Redriving) row whose claim expired (its
+    /// replica stopped mid-redrive). Discarding a discarded row changes
     /// nothing.
     ///
     /// # Errors
     /// [`RepositoryError::NotFound`] for an unknown id;
-    /// [`RepositoryError::InvalidState`] for a row being redriven or already
-    /// redriven.
+    /// [`RepositoryError::InvalidState`] for a row a replica is redriving
+    /// under a live claim, and one already redriven.
     fn discard_dead_letter<'a>(
         &'a self,
         id: &'a str,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
 
-    /// Claim up to `limit` rows of `consumer` to redrive, oldest request
-    /// first, for `lease`: rows [`RedriveRequested`](DeadLetterStatus::RedriveRequested),
-    /// and rows [`Redriving`](DeadLetterStatus::Redriving) whose claim has
-    /// expired. Each row is claimed by one conditional update, so a row is
-    /// claimed by one `worker` at a time. The service that owns `consumer`
-    /// calls this; an operator does not.
-    fn claim_redrives<'a>(
+    /// Delete the [`Redriven`](DeadLetterStatus::Redriven) and
+    /// [`Discarded`](DeadLetterStatus::Discarded) rows settled before
+    /// `settled_before`, with their payloads. Rows still to act on (dead,
+    /// requested, redriving) are never deleted. Returns how many were.
+    fn prune_dead_letters(
+        &self,
+        settled_before: SystemTime,
+    ) -> impl Future<Output = Result<u64, RepositoryError>> + Send + '_;
+
+    /// Claim the oldest requested row of `consumer` to redrive, for `lease`:
+    /// a [`RedriveRequested`](DeadLetterStatus::RedriveRequested) row, or a
+    /// [`Redriving`](DeadLetterStatus::Redriving) one whose claim has
+    /// expired. One conditional update claims it, so a row is claimed by one
+    /// `worker` at a time. The service that owns `consumer` calls this; an
+    /// operator does not.
+    fn claim_redrive<'a>(
         &'a self,
         consumer: &'a str,
         worker: &'a str,
         lease: Duration,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + 'a;
+    ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a;
 
     /// Settle a redrive `worker` claimed: [`Redriven`](DeadLetterStatus::Redriven)
     /// when handled, [`Dead`](DeadLetterStatus::Dead) with the new failure
@@ -309,51 +327,24 @@ pub(crate) fn ledger_refusal(record: &DeadLetterRecord, state: &str) -> Reposito
     }
 }
 
-/// Why `record` cannot be discarded, or `None` if it can.
-pub(crate) fn discard_refusal(record: &DeadLetterRecord) -> Option<RepositoryError> {
-    matches!(
-        record.status,
-        DeadLetterStatus::Redriving | DeadLetterStatus::Redriven
-    )
-    .then(|| RepositoryError::InvalidState {
-        id: record.id.clone(),
-        expected: "a dead letter not being or already redriven",
-        actual: record.status.as_str().into(),
-    })
-}
-
-/// A repository that keeps a `dead_letters` table: the leaf in-memory, SQLite
-/// and Postgres repositories. Routes built from service stores
-/// ([`Routes::for_aggregate`](crate::microsvc::Routes::for_aggregate),
-/// [`Routes::for_stores`](crate::microsvc::Routes::for_stores)) carry it to
-/// the service, which records and redrives its dead letters there.
-pub trait HasDeadLetterStore {
-    /// The store.
-    type DeadLetterStore: DeadLetterStore + Clone + 'static;
-
-    /// A handle to the store.
-    fn dead_letter_store(&self) -> Self::DeadLetterStore;
-}
-
-impl HasDeadLetterStore for crate::InMemoryRepository {
-    type DeadLetterStore = crate::InMemoryOutboxStore;
-    fn dead_letter_store(&self) -> Self::DeadLetterStore {
-        self.outbox_store()
-    }
-}
-
-#[cfg(feature = "sqlite")]
-impl HasDeadLetterStore for crate::SqliteRepository {
-    type DeadLetterStore = crate::SqliteOutboxStore;
-    fn dead_letter_store(&self) -> Self::DeadLetterStore {
-        self.outbox_store()
-    }
-}
-
-#[cfg(feature = "postgres")]
-impl HasDeadLetterStore for crate::PostgresRepository {
-    type DeadLetterStore = crate::PostgresOutboxStore;
-    fn dead_letter_store(&self) -> Self::DeadLetterStore {
-        self.outbox_store()
+/// Why `record` cannot be discarded, or `None` if it can. A row being
+/// redriven can be once its claim has expired.
+pub(crate) fn discard_refusal(
+    record: &DeadLetterRecord,
+    claim_expired: bool,
+) -> Option<RepositoryError> {
+    let refuse = |actual: &str| {
+        Some(RepositoryError::InvalidState {
+            id: record.id.clone(),
+            expected: "a dead letter not being or already redriven",
+            actual: actual.into(),
+        })
+    };
+    match record.status {
+        DeadLetterStatus::Redriving if !claim_expired => {
+            refuse("redriving: a replica holds a live claim on it")
+        }
+        DeadLetterStatus::Redriven => refuse("redriven"),
+        _ => None,
     }
 }

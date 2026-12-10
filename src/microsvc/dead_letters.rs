@@ -33,8 +33,7 @@ pub(crate) trait ErasedDeadLetterStore: Send + Sync {
         consumer: &'a str,
         worker: &'a str,
         lease: Duration,
-        limit: usize,
-    ) -> StoreFuture<'a, Vec<DeadLetterRecord>>;
+    ) -> StoreFuture<'a, Option<DeadLetterRecord>>;
     fn settle<'a>(
         &'a self,
         id: &'a str,
@@ -53,9 +52,8 @@ impl<S: DeadLetterStore> ErasedDeadLetterStore for S {
         consumer: &'a str,
         worker: &'a str,
         lease: Duration,
-        limit: usize,
-    ) -> StoreFuture<'a, Vec<DeadLetterRecord>> {
-        Box::pin(self.claim_redrives(consumer, worker, lease, limit))
+    ) -> StoreFuture<'a, Option<DeadLetterRecord>> {
+        Box::pin(self.claim_redrive(consumer, worker, lease))
     }
 
     fn settle<'a>(
@@ -174,27 +172,33 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
     Ok(Value::Null)
 }
 
-/// How long a replica holds a redrive it claimed before another may take it.
-/// Longer than any one dispatch should run, so two replicas do not dispatch
-/// the same dead letter at once.
-pub(crate) const REDRIVE_LEASE: Duration = Duration::from_secs(5 * 60);
-/// Dead letters claimed per round.
-const REDRIVE_BATCH: usize = 16;
+/// How long a redrive's dispatch may run by default before it is cut off and
+/// recorded as failed again ([`Service::redrive_timeout`] sets it).
+pub(crate) const REDRIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a long-running service looks for requested redrives.
 #[cfg(feature = "runtime-tokio")]
-pub(crate) const REDRIVE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const REDRIVE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest wait between looks while the store keeps failing.
+#[cfg(feature = "runtime-tokio")]
+const REDRIVE_MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// Redrives the dead letters of a service's handler consumer: claims each
-/// requested one, dispatches its message to the service as the consumer
-/// would, and settles the row.
+/// Redrives the dead letters of a service's handler consumer: claims one
+/// requested row at a time, dispatches its message to the service as the
+/// consumer would, and settles the row.
+///
+/// A claim's lease is twice the dispatch timeout, and the dispatch is cut off
+/// at the timeout (where a Tokio runtime gives a timer), so a replica that
+/// still acts on a claim holds it: another replica takes a row over only
+/// once its claimant stopped (crashed, or its settle failed).
 pub(crate) struct Redriver {
     store: DeadLetterRecords,
     consumer: String,
     worker: String,
+    timeout: Duration,
 }
 
 impl Redriver {
-    pub(crate) fn new(store: DeadLetterRecords, service: Option<&str>) -> Self {
+    pub(crate) fn new(store: DeadLetterRecords, service: Option<&str>, timeout: Duration) -> Self {
         Self {
             store,
             consumer: handler_consumer(service).to_owned(),
@@ -203,35 +207,74 @@ impl Redriver {
                 std::process::id(),
                 uuid::Uuid::now_v7().simple()
             ),
+            timeout,
         }
     }
 
-    /// Redrive every requested dead letter of the consumer, one at a time,
-    /// until none is left to claim. A storage failure is logged and ends the
-    /// round; the next round tries again.
-    pub(crate) async fn redrive_requested(&self, service: &Service) {
+    fn lease(&self) -> Duration {
+        self.timeout.saturating_mul(2)
+    }
+
+    /// Redrive the consumer's requested dead letters one at a time until
+    /// none is left to claim or `shutdown` is triggered, which is checked
+    /// before every claim. A dispatch in flight finishes (or times out), as a
+    /// consumer finishes the delivery in hand. A storage failure is logged
+    /// and returned; the rows stay requested.
+    pub(crate) async fn redrive_requested(
+        &self,
+        service: &Service,
+        shutdown: Option<&crate::bus::Shutdown>,
+    ) -> Result<(), RepositoryError> {
         loop {
-            let claimed = match self
+            if shutdown.is_some_and(crate::bus::Shutdown::is_triggered) {
+                return Ok(());
+            }
+            let claimed = self
                 .store
-                .claim(&self.consumer, &self.worker, REDRIVE_LEASE, REDRIVE_BATCH)
+                .claim(&self.consumer, &self.worker, self.lease())
                 .await
-            {
-                Ok(claimed) => claimed,
-                Err(error) => {
+                .inspect_err(|error| {
                     tracing::warn!(
                         consumer = %self.consumer,
                         %error,
                         "requested redrives could not be claimed; they stay requested"
-                    );
-                    return;
-                }
+                    )
+                })?;
+            let Some(record) = claimed else {
+                return Ok(());
             };
-            if claimed.is_empty() {
-                return;
+            self.redrive(service, &record).await;
+        }
+    }
+
+    /// Dispatch, cut off at the timeout where there is a Tokio timer.
+    async fn dispatch(&self, service: &Service, message: &crate::bus::Message) -> RedriveOutcome {
+        let dispatched = MessageRouter::dispatch(service, message);
+        #[cfg(feature = "runtime-tokio")]
+        let dispatched = if tokio::runtime::Handle::try_current().is_ok() {
+            match tokio::time::timeout(self.timeout, dispatched).await {
+                Ok(dispatched) => dispatched,
+                Err(_) => {
+                    return RedriveOutcome::Failed {
+                        reason: format!(
+                            "the redrive did not finish within {:?} and was cut off",
+                            self.timeout
+                        ),
+                        error_kind: crate::bus::TransportErrorKind::Retryable,
+                    }
+                }
             }
-            for record in claimed {
-                self.redrive(service, &record).await;
-            }
+        } else {
+            dispatched.await
+        };
+        #[cfg(not(feature = "runtime-tokio"))]
+        let dispatched = dispatched.await;
+        match dispatched {
+            Ok(()) => RedriveOutcome::Handled,
+            Err(error) => RedriveOutcome::Failed {
+                reason: error.to_string(),
+                error_kind: error.kind(),
+            },
         }
     }
 
@@ -239,13 +282,7 @@ impl Redriver {
         let message = &record.dead_letter.message;
         // Unchanged and with its original id, to this consumer only: the
         // same dispatch a redelivery from the bus would get.
-        let outcome = match MessageRouter::dispatch(service, message).await {
-            Ok(()) => RedriveOutcome::Handled,
-            Err(error) => RedriveOutcome::Failed {
-                reason: error.to_string(),
-                error_kind: error.kind(),
-            },
-        };
+        let outcome = self.dispatch(service, message).await;
         let settled = self.store.settle(&record.id, &self.worker, &outcome).await;
         let (consumer, message_name, message_id) = (
             &self.consumer,
@@ -284,7 +321,7 @@ impl Redriver {
     }
 
     /// Redrive requested dead letters until `shutdown`, looking every
-    /// [`REDRIVE_POLL_INTERVAL`].
+    /// second, and backing off up to 30 s while the store keeps failing.
     #[cfg(feature = "runtime-tokio")]
     pub(crate) async fn run(
         self,
@@ -292,14 +329,18 @@ impl Redriver {
         shutdown: crate::bus::Shutdown,
     ) -> Result<(), crate::bus::TransportError> {
         let mut triggered = std::pin::pin!(shutdown.triggered());
+        let mut wait = REDRIVE_POLL_INTERVAL;
         loop {
             if shutdown.is_triggered() {
                 return Ok(());
             }
-            self.redrive_requested(&service).await;
+            wait = match self.redrive_requested(&service, Some(&shutdown)).await {
+                Ok(()) => REDRIVE_POLL_INTERVAL,
+                Err(_) => wait.saturating_mul(2).min(REDRIVE_MAX_BACKOFF),
+            };
             tokio::select! {
                 () = &mut triggered => return Ok(()),
-                () = tokio::time::sleep(REDRIVE_POLL_INTERVAL) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }
