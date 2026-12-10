@@ -36,7 +36,7 @@ import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -44,6 +44,7 @@ import { chromium } from 'playwright';
 
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
+import { teeChild } from '../../client/tests/helpers/diag.mjs';
 
 const APP = fileURLToPath(new URL('..', import.meta.url));
 const SERVER_DIR = fileURLToPath(new URL('../../server/', import.meta.url));
@@ -64,6 +65,7 @@ function apiKeys() {
 
 function start(command, args, options, ready) {
 	const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+	teeChild(child, [command, ...args.slice(0, 1)].map((a) => basename(a)).join('-'));
 	let output = '';
 	const up = new Promise((resolve, reject) => {
 		const onData = (chunk) => {
