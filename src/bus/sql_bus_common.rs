@@ -53,11 +53,17 @@ use crate::sqlx_repo::is_sqlx_transient;
 use super::source::{MessageSource, ReceivedMessage};
 use super::{
     run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, OrderedDelivery,
-    PublishDeadLetters, RunOptions, TransportError, TransportErrorKind,
+    PublishDeadLetters, RetryBackoff, RunOptions, TransportError, TransportErrorKind,
 };
 use super::{Message, MessageKind, WireEnvelope};
 
 pub(crate) const DEFAULT_LEASE: Duration = Duration::from_secs(30);
+
+/// Attempts to give a group lease up when a run ends, and their spacing
+/// (50, 100, 200 ms): a few tries, not a wait for the database.
+const FINISH_ATTEMPTS: u32 = 4;
+const FINISH_BACKOFF: RetryBackoff =
+    RetryBackoff::new(Duration::from_millis(50), Duration::from_millis(200));
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// `bus_log` entries read per batch. The group's offset is written once per
@@ -1276,11 +1282,17 @@ impl<DB: SqlBusStore> BusConsumer for SqlBus<DB> {
             .topology
             .resolve_consumer_group(router.as_ref(), DB::BACKEND)?;
         let source_epoch = DB::prepare_log_epoch(&self.pool, self.source_epoch.as_ref()).await?;
+        // The holder is the logical consumer when the caller names one, so
+        // its next run takes back a lease this run could not give up.
+        let holder = options
+            .consumer_id
+            .as_deref()
+            .map_or_else(|| uuid::Uuid::now_v7().to_string(), str::to_owned);
         let source = SqlLogSource {
             pool: self.pool.clone(),
             names,
             consumer: group,
-            holder: uuid::Uuid::now_v7().to_string(),
+            holder,
             lease: self.lease,
             renewal: None,
             buffer: VecDeque::new(),
@@ -1608,14 +1620,37 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
     async fn finish(&mut self) -> Result<(), TransportError> {
         let flush = self.unflushed();
         self.drop_lease();
-        DB::finish_log(
-            &self.pool,
-            &self.consumer,
-            &self.holder,
-            flush,
-            &self.source_epoch,
-        )
-        .await?;
+        // Giving the group up is what lets another replica take over at once
+        // when this one is going away, so a transient failure (a locked
+        // database, a dropped connection) is retried a few times; writing the
+        // offset and releasing are both idempotent.
+        let mut attempt = 1;
+        loop {
+            let finished = DB::finish_log(
+                &self.pool,
+                &self.consumer,
+                &self.holder,
+                flush,
+                &self.source_epoch,
+            )
+            .await;
+            match finished {
+                Err(error) if error.is_retryable() && attempt < FINISH_ATTEMPTS => {
+                    let delay = FINISH_BACKOFF.delay(attempt);
+                    tracing::warn!(
+                        backend = DB::BACKEND,
+                        consumer = %self.consumer,
+                        attempt,
+                        %error,
+                        ?delay,
+                        "giving up a group lease failed; retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
+                }
+                finished => break finished?,
+            }
+        }
         if let Some(seq) = flush {
             self.flushed_seq = seq;
         }

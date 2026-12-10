@@ -92,6 +92,11 @@ impl SqlBackend for Sqlite {
          ON bus_log (message_id) WHERE message_id IS NOT NULL",
     ];
     const PAYLOAD: &'static str = "X'7b7d'";
+    const REFUSE_LEASE_RELEASE: &'static [&'static str] = &[
+        "CREATE TRIGGER refuse_lease_release BEFORE DELETE ON bus_consumer_lease \
+         BEGIN SELECT RAISE(ABORT, 'lease release refused'); END",
+    ];
+    const ALLOW_LEASE_RELEASE: &'static [&'static str] = &["DROP TRIGGER refuse_lease_release"];
 
     async fn start_empty() -> Option<Self> {
         let db = TempDb::new("distributed_sqlite_bus_test");
@@ -170,4 +175,160 @@ async fn busy_or_locked_writer_contention_is_retryable() {
         .execute(&mut *conn)
         .await
         .expect("rollback exclusive lock");
+}
+
+/// A run that ends while the database is locked still gives its group up:
+/// the release is retried, so another consumer takes the group over at once
+/// instead of waiting out the lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn giving_a_group_up_is_retried_while_the_database_is_locked() {
+    use std::sync::Arc;
+
+    use distributed::bus::{
+        BusConsumer, FailurePolicy, Handlers, Message, MessageKind, RunOptions,
+    };
+    use tokio::sync::Notify;
+
+    let db = TempDb::new("distributed_sqlite_bus_test");
+    let open = SqliteBus::new(db.pool().await);
+    open.ensure_tables().await.expect("ensure tables");
+    for id in ["e0", "e1"] {
+        open.publish_message(
+            Message::new("sql.shipped", MessageKind::Event, b"{}".to_vec()).with_id(id),
+        )
+        .await
+        .unwrap();
+    }
+    // Fails at once on a locked database, as a busy timeout running out does.
+    let bus = SqliteBus::new(db.pool_with_timeout(Duration::ZERO).await)
+        .with_lease(Duration::from_secs(600));
+    let (started, locked) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let failing = {
+        let (started, locked) = (started.clone(), locked.clone());
+        Handlers::new()
+            .named("sql")
+            .on_event("sql.shipped", move |_: &Message| {
+                let (started, locked) = (started.clone(), locked.clone());
+                async move {
+                    started.notify_one();
+                    locked.notified().await;
+                    Err(TransportError::permanent("the run fails"))
+                }
+            })
+    };
+    let run = tokio::spawn(async move {
+        bus.subscribe(
+            Arc::new(failing),
+            RunOptions::until_idle().with_failure_policy(FailurePolicy::Stop),
+        )
+        .await
+    });
+    started.notified().await;
+    let lock_pool = db.pool_with_timeout(Duration::ZERO).await;
+    let mut lock = lock_pool.acquire().await.expect("lock connection");
+    sqlx::query("BEGIN EXCLUSIVE")
+        .execute(&mut *lock)
+        .await
+        .expect("begin exclusive");
+    locked.notify_one();
+    // Shorter than the release retries (50 + 100 + 200 ms).
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sqlx::query("ROLLBACK")
+        .execute(&mut *lock)
+        .await
+        .expect("rollback exclusive lock");
+    run.await.unwrap().expect_err("the run failed");
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reader = {
+        let seen = seen.clone();
+        Handlers::new()
+            .named("sql")
+            .on_event("sql.shipped", move |message: &Message| {
+                seen.lock()
+                    .unwrap()
+                    .push(message.id().unwrap_or_default().to_string());
+                async { Ok(()) }
+            })
+    };
+    open.subscribe(Arc::new(reader), RunOptions::until_idle())
+        .await
+        .expect("drains");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["e0", "e1"],
+        "the failed run gave the group up"
+    );
+}
+
+/// The service consumer loop runs one logical consumer across restarts: a
+/// run that failed without giving its group up (the release is refused
+/// here) is followed by a run that takes the group back at once, instead of
+/// waiting out the lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_service_consumer_takes_its_group_back() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use distributed::bus::{FailurePolicy, Message, MessageKind, RunOptions, Shutdown};
+    use distributed::microsvc::{
+        spawn_service_consumer_loop_with, Context, HandlerError, Routes, Service,
+    };
+    use serde_json::Value;
+
+    let db = TempDb::new("distributed_sqlite_bus_test");
+    let pool = db.pool().await;
+    let bus = SqliteBus::new(pool.clone());
+    bus.ensure_tables().await.expect("ensure tables");
+    bus.publish_message(
+        Message::new("sql.restarted", MessageKind::Event, b"{}".to_vec()).with_id("e0"),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_lease_release BEFORE DELETE ON bus_consumer_lease \
+         BEGIN SELECT RAISE(ABORT, 'lease release refused'); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("refuse lease release");
+
+    let calls = std::sync::Arc::new(AtomicU32::new(0));
+    let build = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            Service::new()
+                .named("restarted")
+                .routes(
+                    Routes::new()
+                        .with_dependencies(())
+                        .event("sql.restarted")
+                        .handle(move |_ctx: &Context<()>| {
+                            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                            async move {
+                                if first {
+                                    Err(HandlerError::Rejected("the first run fails".into()))
+                                } else {
+                                    Ok(Value::Null)
+                                }
+                            }
+                        }),
+                )
+                .with_bus(SqliteBus::new(pool.clone()).with_lease(Duration::from_secs(600)))
+        }
+    };
+    let shutdown = Shutdown::new();
+    let consumer = spawn_service_consumer_loop_with(
+        build,
+        RunOptions::until_shutdown(shutdown.clone()).with_failure_policy(FailurePolicy::Stop),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the restarted run handled the event without waiting out the lease");
+    shutdown.trigger();
+    consumer.await.unwrap();
 }

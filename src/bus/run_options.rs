@@ -109,6 +109,19 @@ pub struct RunOptions {
     /// Maximum received-but-unsettled deliveries when a router runs several
     /// delivery lanes concurrently. Ignored for single-lane routers.
     pub lane_window: usize,
+    /// The logical consumer this run belongs to, when it outlives the run.
+    ///
+    /// A transport that leases a consumer group to one holder at a time
+    /// (the SQL buses) presents this id as the holder, so a run that ended
+    /// without giving the group back (it failed, or was dropped) is
+    /// recognised by the next run of the same consumer, which takes the group
+    /// back at once instead of waiting out the lease. Two logical consumers
+    /// must use different ids, or they would read the group together; runs of
+    /// one consumer must not overlap. [`spawn_service_consumer_loop`] sets one
+    /// for its consumer. `None`: every run is a holder of its own.
+    ///
+    /// [`spawn_service_consumer_loop`]: crate::microsvc::spawn_service_consumer_loop
+    pub consumer_id: Option<Arc<str>>,
 }
 
 impl Default for RunOptions {
@@ -123,6 +136,7 @@ impl Default for RunOptions {
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             dead_letters: None,
             lane_window: DEFAULT_LANE_WINDOW,
+            consumer_id: None,
         }
     }
 }
@@ -188,6 +202,12 @@ impl RunOptions {
     /// Values below 1 are raised to 1.
     pub fn with_lane_window(mut self, window: usize) -> Self {
         self.lane_window = window.max(1);
+        self
+    }
+
+    /// Run as the logical consumer `id`: see [`consumer_id`](Self::consumer_id).
+    pub fn with_consumer_id(mut self, id: impl Into<Arc<str>>) -> Self {
+        self.consumer_id = Some(id.into());
         self
     }
 }
