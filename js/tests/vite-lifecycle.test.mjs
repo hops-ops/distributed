@@ -63,16 +63,22 @@ test('Vite lifecycle side channel registers browsers and writes bounded acknowle
 	);
 	const previous = process.env.DISTRIBUTED_LIFECYCLE_DIR;
 	process.env.DISTRIBUTED_LIFECYCLE_DIR = root;
-	let handler;
+	// Every registered path prefixes the lifecycle path; run them in order as
+	// Connect does.
+	const stack = [];
 	const plugin = distributedLifecycle();
 	plugin.configureServer({
 		middlewares: {
 			use(path, candidate) {
-				assert.equal(path, '/__distributed/lifecycle');
-				handler = candidate;
+				stack.push([path, candidate]);
 			}
 		}
 	});
+	assert.deepEqual(stack.map(([path]) => path), ['/', '/__distributed/lifecycle']);
+	const handler = (request, response) => {
+		const run = (index) => stack[index][1](request, response, () => run(index + 1));
+		run(0);
+	};
 	try {
 		assert.deepEqual(plugin.transformIndexHtml(), [
 			{
@@ -139,6 +145,32 @@ test('Vite lifecycle side channel registers browsers and writes bounded acknowle
 			JSON.stringify({ transitionId, participantId, ok: false })
 		);
 		assert.equal(crossSite.status, 403);
+		// Through the public gateway Host names this backend and the public
+		// authority arrives as x-forwarded-host.
+		const proxied = await invoke(
+			handler,
+			'POST',
+			{
+				'content-type': 'application/json',
+				host: '127.0.0.1:5180',
+				'x-forwarded-host': 'localhost:8791',
+				origin: 'http://localhost:8791'
+			},
+			JSON.stringify({ transitionId, participantId, ok: true })
+		);
+		assert.equal(proxied.status, 204);
+		const listed = await invoke(
+			handler,
+			'POST',
+			{
+				'content-type': 'application/json',
+				host: '127.0.0.1:5180',
+				'x-forwarded-host': 'localhost:8791, attacker.example',
+				origin: 'http://localhost:8791'
+			},
+			JSON.stringify({ transitionId, participantId, ok: true })
+		);
+		assert.equal(listed.status, 403);
 	} finally {
 		if (previous === undefined) delete process.env.DISTRIBUTED_LIFECYCLE_DIR;
 		else process.env.DISTRIBUTED_LIFECYCLE_DIR = previous;

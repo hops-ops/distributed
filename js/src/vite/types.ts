@@ -27,7 +27,8 @@ export type ViteModuleGraphLike = Readonly<{
 
 export type ViteMiddlewareRequest = Readonly<{
 	method?: string;
-	headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+	/** Node's request headers, which an earlier middleware may rewrite. */
+	headers: Record<string, string | readonly string[] | undefined>;
 	on(event: 'data', listener: (chunk: Uint8Array) => void): void;
 	on(event: 'end' | 'error', listener: (value?: unknown) => void): void;
 }>;
@@ -45,7 +46,11 @@ export type ViteServerLike = Readonly<{
 	middlewares?: Readonly<{
 		use(
 			path: string,
-			handler: (request: ViteMiddlewareRequest, response: ViteMiddlewareResponse) => void
+			handler: (
+				request: ViteMiddlewareRequest,
+				response: ViteMiddlewareResponse,
+				next: () => void
+			) => void
 		): void;
 	}>;
 	httpServer?:
