@@ -82,8 +82,11 @@ impl GraphqlEngine {
             Ok(key) => key,
             Err(_) => return ineligible(),
         };
+        // A client freshness context this origin cannot bind is not shared:
+        // the gateway runs the request alone, and its execution answers this
+        // caller with the same freshness error it gets with delivery off.
         if self.prepare_read(session, &request).is_err() {
-            return unavailable();
+            return ineligible();
         }
         let authority = match resolve_execution_authority(&self.inner, session, &request) {
             Ok(authority) => authority,

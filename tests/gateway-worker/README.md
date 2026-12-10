@@ -29,7 +29,9 @@ launch Node clients against workerd. They count origin validations, actual
 projection SQL, and actual live producers. Query tests cover 100 consumers,
 current private hits, external SQL without an invalidation feed, restart, two
 separate ingress Wasm isolates using one selected DO, and explicit ingress
-AbortSignal cancellation. Live tests cover 100 real JWT-authenticated sockets,
+AbortSignal cancellation. `fallback-runtime.mjs` checks that a request that
+cannot share (a stale freshness context, a full registry) runs alone and gets
+what it gets with delivery off. Live tests cover 100 real JWT-authenticated sockets,
 subject isolation, projection commit fanout, proof-only updates, bounded slow
 consumers, old-cursor handoff, retention gaps, expiry/reconnect, last-leave
 teardown, two ingress isolates and coordinator restart.

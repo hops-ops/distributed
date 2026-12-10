@@ -439,25 +439,32 @@ impl WorkerCoordinator {
             }
             Admitted::Error(response) => return Ok(response),
         };
-        let ticket = if let Some(cache) = &self.cache {
-            let mut cache = cache.borrow_mut();
-            match cache
-                .lookup(&admission, freshness.as_ref(), super::now())
-                .map_err(delivery_error)?
-            {
-                Some(hit) => return render(hit),
-                None => Some(
-                    cache
-                        .begin_fill(&admission, super::now())
-                        .map_err(delivery_error)?,
-                ),
+        // Sharing is an optimization: a request it cannot serve runs alone,
+        // under this caller's own credential, exactly as with delivery off.
+        let ticket = match &self.cache {
+            Some(cache) => {
+                let reserved = {
+                    let mut cache = cache.borrow_mut();
+                    match cache.lookup(&admission, freshness.as_ref(), super::now()) {
+                        Ok(Some(hit)) => return render(hit),
+                        Ok(None) => cache.begin_fill(&admission, super::now()).ok(),
+                        // A client context that does not bind this admission
+                        // neither reads nor fills a shared entry.
+                        Err(_) => None,
+                    }
+                };
+                match reserved {
+                    Some(ticket) => Some(ticket),
+                    None => return origin.execute(value).await,
+                }
             }
-        } else {
-            None
+            None => None,
         };
         if let Some(flights) = &self.flights {
-            let key = FlightKey::admitted(&admission, &value, freshness.as_ref(), super::now())
-                .map_err(delivery_error)?;
+            let Ok(key) = FlightKey::admitted(&admission, &value, freshness.as_ref(), super::now())
+            else {
+                return origin.execute(value).await;
+            };
             let owner = self.clone();
             let input = origin.clone();
             let request = value.clone();

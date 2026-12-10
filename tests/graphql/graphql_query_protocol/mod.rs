@@ -2290,6 +2290,262 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
     assert_eq!(delivery.flight_counts(), (0, 0));
 }
 
+/// Sharing is invisible: a request the gateway cannot share runs alone and
+/// gets exactly what it gets with delivery off. A stale client freshness
+/// context is answered by the origin for this caller alone, whether the
+/// origin refuses it at validation or admits it without checking it; a full
+/// registry runs the request alone instead of failing it.
+#[cfg(feature = "gateway-graphql-native")]
+pub async fn native_delivery_runs_alone_whenever_it_cannot_share(db: Db) {
+    use axum::{routing::post, Router};
+    use distributed::gateway::{
+        delivery::{FlightLimits, SnapshotLimits},
+        native::*,
+        *,
+    };
+    use distributed::graphql::delivery::GatewayVersionStore;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tower::ServiceExt;
+    let fixture = protocol_fixture_with_retention(db, 10).await;
+    let store = GatewayVersionStore::install(
+        &fixture.repository.graphql_pool(),
+        "fallback-test",
+        ["causal_query_views".into()],
+    )
+    .await
+    .unwrap();
+    let engine = Arc::new(
+        GraphqlEngine::builder(fixture.repository.pool())
+            .identity(IdentityConfig::dev_headers())
+            .service_id(SERVICE_ID)
+            .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
+            .roles(&["user"])
+            .anonymous_role("user")
+            .subscriptions(false)
+            .model::<CausalQueryView>(ModelPermissions::new().grant("user", read().all_columns()))
+            .client_projectors([projector()])
+            .gateway_versions(store.clone())
+            .build()
+            .unwrap(),
+    );
+    let document = "query Alone { causal_query_views { title } }";
+    let identity = engine
+        .delivery_identity(&user_session(), &Request::new(document))
+        .unwrap();
+    // Result executions wait on this gate only while the test holds it.
+    let gate = Arc::new(tokio::sync::Semaphore::new(1000));
+    // An origin that admits a request without checking its client context:
+    // the gateway, not the origin, then sees the context does not bind.
+    let lenient = Arc::new(AtomicBool::new(false));
+    let origin = {
+        let gate = gate.clone();
+        let lenient = lenient.clone();
+        Router::new().route(
+            "/graphql",
+            post(move |axum::Json(mut value): axum::Json<Value>| {
+                let engine = engine.clone();
+                let gate = gate.clone();
+                let lenient = lenient.clone();
+                async move {
+                    let action = value["extensions"]["gatewayDelivery"]["action"].clone();
+                    if action == "snapshot" {
+                        gate.acquire().await.unwrap().forget();
+                    }
+                    if action == "validate" && lenient.load(Ordering::SeqCst) {
+                        value["extensions"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("gatewayFreshness");
+                    }
+                    let request = serde_json::from_value::<Request>(value).unwrap();
+                    axum::Json(
+                        serde_json::to_value(engine.execute(&user_session(), request).await)
+                            .unwrap(),
+                    )
+                }
+            }),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_url = format!("http://{}", listener.local_addr().unwrap());
+    struct Stop(tokio::task::JoinHandle<()>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _server = Stop(tokio::spawn(async move {
+        axum::serve(listener, origin).await.unwrap()
+    }));
+    let gateway = |delivery: Option<(Arc<NativeDelivery>, DeliveryCapabilities)>| {
+        let capabilities = delivery.as_ref().map(|d| d.1).unwrap_or_default();
+        let config = GatewayConfig {
+            bindings: vec![Binding::new(
+                "api",
+                BindingKind::Graphql {
+                    executor: GraphqlExecutor::Remote {
+                        origin: origin_url.clone(),
+                    },
+                    capabilities: GraphqlCapabilities {
+                        queries: true,
+                        ..Default::default()
+                    },
+                    delivery: capabilities,
+                    schema_extensions: vec![],
+                },
+            )],
+            routes: vec![Route::new("api", RoutePath::prefix("/graphql"), "api")],
+        }
+        .build()
+        .unwrap();
+        let binding = GraphqlBinding::Remote(RemoteGraphql {
+            live_path: None,
+            ..Default::default()
+        });
+        let binding = match delivery {
+            Some((delivery, _)) => NativeBinding::GraphqlWithDelivery(binding, delivery),
+            None => NativeBinding::Graphql(binding),
+        };
+        NativeGateway::new(
+            config,
+            NativeOptions::new("http://public.invalid"),
+            [("api".into(), binding)],
+            NativeAuth::anonymous(),
+        )
+        .unwrap()
+        .router()
+    };
+    let run = |router: Router, request: Value| async move {
+        let response = router
+            .oneshot(
+                axum::http::Request::post("/graphql")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice::<Value>(&bytes).unwrap_or_else(
+                |_| json!({"unparsed": String::from_utf8_lossy(&bytes).into_owned()}),
+            ),
+        )
+    };
+    let deliveries = || {
+        let snapshots = DeliveryCapabilities {
+            snapshots: true,
+            ..Default::default()
+        };
+        let coalescing = DeliveryCapabilities {
+            coalescing: true,
+            ..Default::default()
+        };
+        let both = DeliveryCapabilities {
+            snapshots: true,
+            coalescing: true,
+            ..Default::default()
+        };
+        [
+            (
+                Arc::new(NativeDelivery::snapshots(SnapshotLimits::default()).unwrap()),
+                snapshots,
+            ),
+            (
+                Arc::new(NativeDelivery::coalescing(FlightLimits::default()).unwrap()),
+                coalescing,
+            ),
+            (
+                Arc::new(
+                    NativeDelivery::new(NativeDeliveryOptions {
+                        snapshots: Some(SnapshotLimits::default()),
+                        coalescing: Some(FlightLimits::default()),
+                        live: None,
+                    })
+                    .unwrap(),
+                ),
+                both,
+            ),
+        ]
+    };
+    let plain = json!({"query": document});
+    let fresh = run(gateway(None), plain.clone()).await;
+    assert_eq!(fresh.0, axum::http::StatusCode::OK);
+    assert_eq!(
+        fresh.1["data"]["causal_query_views"][0]["title"],
+        "causal row"
+    );
+    for (field, value) in [
+        ("schemaHash", "stale-schema"),
+        ("authorizationGeneration", "stale-generation"),
+        ("cacheScope", "another-subject"),
+    ] {
+        let mut context = json!({
+            "version":1, "schemaHash":identity.schema_hash, "protocolHash":identity.protocol_hash,
+            "authorizationGeneration":identity.authorization_generation,
+            "cacheScope":identity.cache_scope, "pending":[], "minimum":[]
+        });
+        context[field] = json!(value);
+        let stale = json!({"query": document, "extensions": {"gatewayFreshness": context}});
+        let expected = run(gateway(None), stale.clone()).await;
+        assert_eq!(expected.0, axum::http::StatusCode::OK);
+        assert_eq!(
+            expected.1["errors"][0]["extensions"]["code"], "FRESHNESS_SCOPE_CHANGED",
+            "{field}: {}",
+            expected.1
+        );
+        for checks in [true, false] {
+            lenient.store(!checks, Ordering::SeqCst);
+            for (delivery, capabilities) in deliveries() {
+                assert_eq!(
+                    run(gateway(Some((delivery, capabilities))), stale.clone()).await,
+                    expected,
+                    "stale {field} with {capabilities:?}, origin checks context: {checks}"
+                );
+            }
+        }
+        lenient.store(false, Ordering::SeqCst);
+    }
+    // A full registry: the one admitted consumer holds the only seat, so the
+    // next identical read cannot join and must run alone, not fail.
+    let full = Arc::new(
+        NativeDelivery::coalescing(FlightLimits {
+            groups: 1,
+            consumers: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let router = gateway(Some((
+        full.clone(),
+        DeliveryCapabilities {
+            coalescing: true,
+            ..Default::default()
+        },
+    )));
+    gate.forget_permits(gate.available_permits());
+    let holder = tokio::spawn(run(router.clone(), plain.clone()));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while full.flight_counts() != (1, 1) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first consumer holds the registry's only seat");
+    let alone = tokio::time::timeout(Duration::from_secs(10), run(router, plain.clone()))
+        .await
+        .expect("a consumer that cannot join runs alone instead of waiting");
+    assert_eq!(alone, fresh);
+    assert_eq!(full.flight_counts(), (1, 1));
+    gate.add_permits(1);
+    assert_eq!(holder.await.unwrap().1["data"], fresh.1["data"]);
+    assert_eq!(full.flight_counts(), (0, 0));
+}
+
 /// A hundred origin subscribers to one query, with no gateway sharing in
 /// front: each opens with its own read, then every change costs the origin
 /// one execution, fanned out to all of them.
@@ -2669,6 +2925,43 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
         })
         .await
         .expect("last leave tears down gateway and origin live producers");
+        // A stale client freshness context cannot share: it runs alone and
+        // gets the origin's own answer, the one it gets with sharing off.
+        let stale = json!({"query":LIVE_SUBSCRIPTION,"extensions":{"gatewayFreshness":{
+            "version":1,"schemaHash":"stale","protocolHash":"stale",
+            "authorizationGeneration":"stale","cacheScope":"stale","pending":[],"minimum":[]}}});
+        let mut answers = Vec::new();
+        for origin in [&gateway.origin, &origin.origin] {
+            let mut socket = connect(origin, &alice, false).await;
+            socket
+                .send(WsMessage::Text(
+                    json!({"id":"stale","type":"subscribe","payload":stale})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        if value["id"] == "stale" {
+                            return value;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("an answer to the stale subscription");
+            let _ = socket.close(None).await;
+            answers.push(answer);
+        }
+        assert!(
+            answers[1].to_string().contains("FRESHNESS_SCOPE_CHANGED"),
+            "{}",
+            answers[1]
+        );
+        assert_eq!(answers[0], answers[1]);
     }
 }
 
@@ -2738,6 +3031,137 @@ async fn worker_coordinator_uses_actual_origin_projection_sql() {
     let result = tokio::process::Command::new("node")
         .arg("tests/gateway-worker/query-runtime.mjs")
         .env("GATEWAY_ORIGIN", origin_url)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&result.stdout));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+/// The Worker adapter counterpart of
+/// `native_delivery_runs_alone_whenever_it_cannot_share`.
+#[cfg(feature = "gateway-graphql-native")]
+#[tokio::test]
+#[ignore = "requires pinned tests/gateway-worker npm installation and worker-build; run explicitly in Worker CI"]
+async fn worker_delivery_runs_alone_whenever_it_cannot_share() {
+    use axum::{routing::post, Router};
+    use distributed::graphql::delivery::GatewayVersionStore;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fixture = protocol_fixture_with_retention(Db::sqlite().await, 10).await;
+    let store = GatewayVersionStore::install(
+        &fixture.repository.graphql_pool(),
+        "worker-fallback-test",
+        ["causal_query_views".into()],
+    )
+    .await
+    .unwrap();
+    let engine = Arc::new(
+        GraphqlEngine::builder(fixture.repository.pool())
+            .identity(IdentityConfig::dev_headers())
+            .service_id(SERVICE_ID)
+            .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
+            .roles(&["user"])
+            .anonymous_role("user")
+            .subscriptions(false)
+            .model::<CausalQueryView>(ModelPermissions::new().grant("user", read().all_columns()))
+            .client_projectors([projector()])
+            .gateway_versions(store)
+            .build()
+            .unwrap(),
+    );
+    let identity = engine
+        .delivery_identity(
+            &user_session(),
+            &Request::new("query WorkerAlone { causal_query_views { title } }"),
+        )
+        .unwrap();
+    let context = json!({
+        "version":1, "schemaHash":identity.schema_hash, "protocolHash":identity.protocol_hash,
+        "authorizationGeneration":identity.authorization_generation,
+        "cacheScope":identity.cache_scope, "pending":[], "minimum":[]
+    });
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let lenient = Arc::new(AtomicBool::new(false));
+    let (handler_gate, release_gate, block_gate) = (gate.clone(), gate.clone(), gate);
+    let handler_lenient = lenient.clone();
+    // Result executions wait while blocked; `/__lenient` makes validation
+    // ignore the client context, as an origin that does not check it would.
+    let origin = Router::new()
+        .route(
+            "/graphql",
+            post(move |axum::Json(mut value): axum::Json<Value>| {
+                let engine = engine.clone();
+                let gate = handler_gate.clone();
+                let lenient = handler_lenient.clone();
+                async move {
+                    let action = value["extensions"]["gatewayDelivery"]["action"].clone();
+                    if action == "snapshot" {
+                        gate.acquire().await.unwrap().forget();
+                    }
+                    if action == "validate" && lenient.load(Ordering::SeqCst) {
+                        value["extensions"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("gatewayFreshness");
+                    }
+                    let request = serde_json::from_value::<Request>(value).unwrap();
+                    axum::Json(
+                        serde_json::to_value(engine.execute(&user_session(), request).await)
+                            .unwrap(),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/__release",
+            post(move || {
+                let gate = release_gate.clone();
+                async move {
+                    gate.add_permits(1000);
+                    "released"
+                }
+            }),
+        )
+        .route(
+            "/__block",
+            post(move || {
+                let gate = block_gate.clone();
+                async move {
+                    gate.forget_permits(gate.available_permits());
+                    "blocked"
+                }
+            }),
+        )
+        .route(
+            "/__lenient",
+            post(move |body: String| {
+                let lenient = lenient.clone();
+                async move {
+                    lenient.store(body == "true", Ordering::SeqCst);
+                    "set"
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_url = format!("http://{}", listener.local_addr().unwrap());
+    struct Stop(tokio::task::JoinHandle<()>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _server = Stop(tokio::spawn(async move {
+        axum::serve(listener, origin).await.unwrap()
+    }));
+    let result = tokio::process::Command::new("node")
+        .arg("tests/gateway-worker/fallback-runtime.mjs")
+        .env("GATEWAY_ORIGIN", origin_url)
+        .env("FRESHNESS_CONTEXT", context.to_string())
         .kill_on_drop(true)
         .output()
         .await
@@ -2880,6 +3304,8 @@ on_each_dialect! { ;
     native_snapshot_cache_revalidates_each_consumer_without_result_sql,
     #[cfg(feature = "gateway-graphql-native")]
     hundred_reads_one_execution_with_cache_disabled,
+    #[cfg(feature = "gateway-graphql-native")]
+    native_delivery_runs_alone_whenever_it_cannot_share,
     #[cfg(feature = "gateway")]
     hundred_origin_subscribers_share_one_execution_per_change,
     #[cfg(feature = "gateway-graphql-native")]

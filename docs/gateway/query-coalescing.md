@@ -28,7 +28,11 @@ with the cache disabled, a later nonoverlapping query executes normally.
 Default limits are 256 active groups, 1,024 consumers per group, a 30-second
 operation deadline, and 1 MiB of complete response bytes per group. Native ingress
 capacity also bounds all active requests. A full registry rejects additional
-joins without evicting work needed by existing consumers. Expired generation
+joins without evicting work needed by existing consumers; a rejected consumer
+executes alone, as with coalescing off. So does a consumer whose client
+`gatewayFreshness` context does not bind the origin's current schema, protocol,
+authorization generation or cache scope: the origin answers it alone
+(`FRESHNESS_SCOPE_CHANGED`), never from a shared result. Expired generation
 identities cannot release a newer same-key group. Oversized streams, errors,
 cookie-setting and otherwise nonshareable responses go to one consumer; other
 consumers execute normally with their own admission and freshness. They are never
