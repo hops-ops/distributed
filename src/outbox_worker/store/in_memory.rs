@@ -361,45 +361,64 @@ pub(crate) mod dead_letters {
             id: &'a str,
         ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
             async move {
+                let now = crate::time::now();
                 let mut rows = self.rows()?;
-                let record = &mut found(&mut rows, id)?.record;
-                if let Some(refusal) = discard_refusal(record) {
+                let row = found(&mut rows, id)?;
+                let expired = row.claim.as_ref().is_some_and(|(_, until)| *until < now);
+                if let Some(refusal) = discard_refusal(&row.record, expired) {
                     return Err(refusal);
                 }
-                if record.status != DeadLetterStatus::Discarded {
-                    record.status = DeadLetterStatus::Discarded;
-                    record.discarded_at = Some(crate::time::now());
+                if row.record.status != DeadLetterStatus::Discarded {
+                    row.claim = None;
+                    row.record.status = DeadLetterStatus::Discarded;
+                    row.record.discarded_at = Some(now);
                 }
                 Ok(())
             }
         }
 
-        fn claim_redrives<'a>(
+        fn prune_dead_letters(
+            &self,
+            settled_before: SystemTime,
+        ) -> impl Future<Output = Result<u64, RepositoryError>> + Send + '_ {
+            async move {
+                let mut rows = self.rows()?;
+                let before = rows.len();
+                rows.retain(|_, row| {
+                    let settled = match row.record.status {
+                        DeadLetterStatus::Redriven => row.record.redriven_at,
+                        DeadLetterStatus::Discarded => row.record.discarded_at,
+                        _ => None,
+                    };
+                    !settled.is_some_and(|at| at < settled_before)
+                });
+                Ok((before - rows.len()) as u64)
+            }
+        }
+
+        fn claim_redrive<'a>(
             &'a self,
             consumer: &'a str,
             worker: &'a str,
             lease: Duration,
-            limit: usize,
-        ) -> impl Future<Output = Result<Vec<DeadLetterRecord>, RepositoryError>> + Send + 'a
+        ) -> impl Future<Output = Result<Option<DeadLetterRecord>, RepositoryError>> + Send + 'a
         {
             async move {
                 let now = crate::time::now();
                 let mut rows = self.rows()?;
-                let mut ids = rows
+                let Some(id) = rows
                     .values()
                     .filter(|row| claimable(row, consumer, now))
-                    .map(|row| (row.record.redrive_requested_at, row.record.id.clone()))
-                    .collect::<Vec<_>>();
-                ids.sort();
-                ids.truncate(limit);
-                let mut claimed = Vec::with_capacity(ids.len());
-                for (_, id) in ids {
-                    let row = found(&mut rows, &id)?;
-                    row.record.status = DeadLetterStatus::Redriving;
-                    row.claim = Some((worker.to_owned(), now + lease));
-                    claimed.push(row.record.clone());
-                }
-                Ok(claimed)
+                    .map(|row| (row.record.redrive_requested_at, &row.record.id))
+                    .min()
+                    .map(|(_, id)| id.clone())
+                else {
+                    return Ok(None);
+                };
+                let row = found(&mut rows, &id)?;
+                row.record.status = DeadLetterStatus::Redriving;
+                row.claim = Some((worker.to_owned(), now + lease));
+                Ok(Some(row.record.clone()))
             }
         }
 

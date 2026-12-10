@@ -8,7 +8,7 @@
 use std::process::{Command, Output};
 
 use distributed::bus::{DeadLetter, Message, MessageKind, TransportErrorKind};
-use distributed::dead_letters::{DeadLetterStore, HasDeadLetterStore};
+use distributed::dead_letters::DeadLetterStore;
 
 fn distributed(url: &str, args: &[&str]) -> Output {
     let (group, rest) = args.split_first().expect("a command group");
@@ -150,6 +150,29 @@ async fn exercise<S: DeadLetterStore>(url: &str, store: S) {
         "{missing}"
     );
 
+    // Pruning deletes only settled rows older than the cutoff: the discarded
+    // row once it is old enough, never the projector's row, still `dead`.
+    let kept = ok(distributed(
+        url,
+        &["dead-letters", "prune", "--older-than", "1d"],
+    ));
+    assert!(kept.starts_with("pruned 0 "), "{kept}");
+    assert!(ok(distributed(url, &["dead-letters", "show", &id])).contains("discarded"));
+    let pruned: serde_json::Value = serde_json::from_str(&ok(distributed(
+        url,
+        &["dead-letters", "--json", "prune", "--older-than", "0s"],
+    )))
+    .unwrap();
+    assert_eq!(pruned["pruned"], 1, "{pruned}");
+    let gone = refused(distributed(url, &["dead-letters", "show", &id]));
+    assert!(gone.contains("no dead letter"), "{gone}");
+    assert!(ok(distributed(url, &["dead-letters", "show", &projector_id])).contains("dead"));
+    let bad_age = refused(distributed(
+        url,
+        &["dead-letters", "prune", "--older-than", "30 days"],
+    ));
+    assert!(bad_age.contains("is not an age"), "{bad_age}");
+
     // The other operator views, on a database with nothing to show.
     let requeue = refused(distributed(
         url,
@@ -174,7 +197,7 @@ async fn sqlite() {
     let repo = distributed::SqliteRepository::connect_and_migrate(&url)
         .await
         .unwrap();
-    exercise(&url, repo.dead_letter_store()).await;
+    exercise(&url, repo.outbox_store()).await;
     assert_eq!(
         ok(distributed(&url, &["projections", "stopped"])).trim(),
         "no projection is stopped"
@@ -201,7 +224,7 @@ async fn postgres() {
         "{base}{separator}options=-c%20search_path%3D{}",
         schema.schema_name()
     );
-    exercise(&url, repo.dead_letter_store()).await;
+    exercise(&url, repo.outbox_store()).await;
     assert_eq!(
         ok(distributed(&url, &["projections", "stopped"])).trim(),
         "no projection is stopped"

@@ -126,8 +126,9 @@ impl<D: Send + Sync + 'static> Routes<D> {
     ///
     /// [`Routes::for_aggregate`] and [`Routes::for_stores`] call this with
     /// the event store; a bundle wired by hand opts in with its repository's
-    /// [`dead_letter_store`](crate::dead_letters::HasDeadLetterStore::dead_letter_store).
-    /// The service uses the first bundle's store that has one.
+    /// [`outbox_store`](crate::microsvc::HasOutboxStore::outbox_store), in
+    /// any order with the dependency builders (`with_repo`, ...), which keep
+    /// it. The service uses the first bundle's store that has one.
     ///
     /// [`Service::run`]: crate::microsvc::Service::run
     pub fn with_dead_letter_store<S>(mut self, store: S) -> Self

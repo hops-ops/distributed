@@ -92,6 +92,22 @@ pub trait MessageRouter: Send + Sync {
         self.dispatch_ordered(message, ordered)
     }
 
+    /// Whether this router's deliveries must be handled in the order they
+    /// arrive, so no delivery may be handled before one that came earlier
+    /// has succeeded or been given up on (a projector: an earlier input
+    /// arriving after a later one is taken as already covered).
+    ///
+    /// The runner then retries a failed delivery itself: it waits for the
+    /// backoff holding the delivery and dispatches it again, instead of
+    /// handing it back to a transport that may deliver later messages first.
+    /// The default is `false`: a handler's failed delivery is handed back.
+    ///
+    /// An ordered router always runs on the sequential runner, whatever
+    /// [`delivery_lanes`](Self::delivery_lanes) reports.
+    fn ordered(&self) -> bool {
+        false
+    }
+
     /// The error a delivery its transport could not decode
     /// ([`ReceivedMessage::decode_error`](super::ReceivedMessage::decode_error))
     /// is settled with. The message holds whatever the transport could read.
