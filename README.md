@@ -698,7 +698,7 @@ network servers.
 | Feature | Default | Adds |
 |---|---:|---|
 | `http` | No | Axum HTTP transport for `microsvc`. |
-| `knative` | No | Knative: `bus::KnativeBus`, `bus::knative_triggers` and the CloudEvents ingress `microsvc::cloud_events_router` (implies `http`). |
+| `knative` | No | Knative: `bus::KnativeBus` (with `manifests` for the Brokers and Triggers) and the CloudEvents ingress `microsvc::cloud_events_router`, which also serves the Triggers' dead-letter sink (implies `http`). |
 | `grpc` | No | Tonic gRPC transport for `microsvc`. |
 | `graphql` | No | GraphQL query service over read models (pulls in `http` + WebSocket). Pair with `sqlite` and/or `postgres` for a dialect. |
 | `postgres` | No | `PostgresRepository` and the Postgres outbox/transport (`PostgresBus`). |

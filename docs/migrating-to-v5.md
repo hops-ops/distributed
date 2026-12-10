@@ -98,6 +98,13 @@ does not cover internal changes.
 - Kafka topics are keyed by stream id and the topic layout changed;
   `with_strip_prefix` is removed. `MessageSource` has a `finish()` method.
 - The `redis` feature is `redis-streams` (`bus::RedisStreamBus`).
+- **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`
+  renders the Triggers. Each Trigger now has a `delivery` block (5
+  exponential retries, then a `deadLetterSink` at the service's
+  `/dead-letter`), and `cloud_events_router` serves that route, which records
+  the dead letter. Re-render and apply the manifests. The router
+  authenticates nothing: make the Knative Service cluster-local (or admit
+  only the broker with a NetworkPolicy).
 - Every projector consumes through a consumer group of its own,
   `<group>-<projector>`. These groups are new: on its first start each
   projector reads the event stream from the beginning once. Nothing carries
@@ -201,5 +208,8 @@ does not cover internal changes.
 
 ## CLI
 
+- New operator commands over `--database-url`: `distributed dead-letters
+  list|show|redrive|discard|prune`, `distributed projections stopped`,
+  `distributed outbox failed|requeue`.
 - `distributed contracts check` and `distributed contracts accept` are
   removed.

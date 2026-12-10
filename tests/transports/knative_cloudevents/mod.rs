@@ -291,6 +291,137 @@ fn knative_bus_manifests_pure_consumer_local_variant() {
     );
 }
 
+/// Knative sends an event it gave up on to the Trigger's dead-letter sink,
+/// the service's `/dead-letter` route, with the last attempt's status,
+/// destination and response body. The service records it as its own dead
+/// letter: the message as it was (without those attributes). Each delivery
+/// to the sink is a row: an event republished with its id that dies again is
+/// recorded again (Knative retrying the sink is indistinguishable, so it may
+/// be a duplicate), and the same id from another source is another event. A
+/// requested redrive stays requested: nothing runs `Service::run` on Knative.
+#[tokio::test]
+async fn the_dead_letter_sink_records_the_service_s_own_dead_letter() {
+    use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore, RedriveRequest};
+    use distributed::InMemoryRepository;
+
+    let repo = InMemoryRepository::new();
+    let service = Service::new().named("orders").routes(
+        Routes::for_stores(repo.clone(), repo.clone())
+            .event("order.placed")
+            .handle(|_ctx: &Context<_>| async move {
+                Err(HandlerError::Rejected("order.permanently_failed".into()))
+            }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/dead-letter", listener.local_addr().unwrap());
+    let app = cloud_events_router(Arc::new(service));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let client = reqwest::Client::new();
+    let sink = |source: &'static str| {
+        client
+            .post(&url)
+            .header("ce-specversion", "1.0")
+            .header("ce-id", "evt-7")
+            .header("ce-type", "order.placed")
+            .header("ce-source", source)
+            .header("ce-x-tenant", "t-9")
+            .header("ce-knativeerrorcode", "422")
+            .header(
+                "ce-knativeerrordest",
+                "http://orders.ns.svc/cloudevent/order.placed",
+            )
+            .header(
+                "ce-knativeerrordata",
+                "eyJlcnJvciI6Im9yZGVyLnBlcm1hbmVudGx5X2ZhaWxlZCJ9",
+            )
+            .header("content-type", "application/json")
+            .body(r#"{"order":"o-1"}"#)
+            .send()
+    };
+    for source in ["/orders", "/orders", "/billing"] {
+        assert_eq!(sink(source).await.unwrap().status(), 200);
+    }
+
+    let store = repo.outbox_store();
+    let rows = store.dead_letters(None, 10).await.unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let keyed = |prefix: &str| {
+        rows.iter()
+            .filter(|row| row.id.starts_with(prefix))
+            .collect::<Vec<_>>()
+    };
+    let orders = keyed("dead-letter:orders:knative:/orders:evt-7:");
+    assert_eq!(orders.len(), 2, "both deaths of the event: {rows:?}");
+    assert_ne!(orders[0].id, orders[1].id);
+    let billing = keyed("dead-letter:orders:knative:/billing:evt-7:");
+    assert_eq!(billing.len(), 1, "another source's evt-7: {rows:?}");
+    assert_eq!(
+        billing[0].dead_letter.message.metadata("source"),
+        Some("/billing")
+    );
+    let record = orders[0];
+    let dead = &record.dead_letter;
+    assert_eq!(dead.consumer, "orders");
+    assert_eq!(dead.subscriber, None);
+    assert_eq!(
+        dead.error_kind,
+        distributed::bus::TransportErrorKind::Permanent
+    );
+    assert_eq!(
+        dead.attempts,
+        distributed::bus::KNATIVE_DELIVERY_RETRIES + 1
+    );
+    assert_eq!(
+        dead.reason,
+        "knative gave up delivering to http://orders.ns.svc/cloudevent/order.placed: \
+         HTTP 422: {\"error\":\"order.permanently_failed\"}"
+    );
+    assert_eq!(dead.message.id(), Some("evt-7"));
+    assert_eq!(dead.message.payload, br#"{"order":"o-1"}"#);
+    assert!(
+        dead.message
+            .metadata
+            .iter()
+            .all(|(key, _)| !key.starts_with("knativeerror")),
+        "{:?}",
+        dead.message.metadata
+    );
+    assert!(dead
+        .message
+        .metadata
+        .iter()
+        .any(|(key, value)| key == "x-tenant" && value == "t-9"));
+
+    assert_eq!(
+        store.request_redrive(&record.id).await.unwrap(),
+        RedriveRequest::Requested
+    );
+    assert_eq!(
+        store.dead_letter(&record.id).await.unwrap().unwrap().status,
+        DeadLetterStatus::RedriveRequested
+    );
+}
+
+/// A service whose routes carry no dead-letter store says so instead of
+/// dropping what Knative hands it.
+#[tokio::test]
+async fn the_dead_letter_sink_of_a_service_without_a_store_refuses() {
+    let (url, _) = spawn_server().await;
+    let response = reqwest::Client::new()
+        .post(format!("{url}dead-letter"))
+        .header("ce-specversion", "1.0")
+        .header("ce-id", "evt-8")
+        .header("ce-type", "order.initialized")
+        .header("ce-source", "/orders")
+        .header("ce-knativeerrorcode", "503")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 501);
+}
+
 // ---- the bus contract over a broker emulator ----
 
 /// A stand-in for a Knative broker: `KnativeBus` POSTs real CloudEvents to

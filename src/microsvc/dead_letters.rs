@@ -111,11 +111,59 @@ impl DeadLetterRecorder {
         }
     }
 
+    /// The store it records in.
+    pub(crate) fn store(&self) -> DeadLetterRecords {
+        Arc::clone(&self.records)
+    }
+
     /// The route bundle with the handler.
     pub(crate) fn routes(self) -> Routes<Self> {
         Routes::from_dependencies(self)
             .event(DEAD_LETTER_EVENT)
             .handle(record)
+    }
+
+    /// Record `dead` as `id`. A new row logs one line and counts it; a row
+    /// already recorded changes nothing. Returns whether a row was written.
+    pub(crate) async fn record(
+        &self,
+        id: &str,
+        dead: &DeadLetter,
+    ) -> Result<bool, RepositoryError> {
+        if !self.records.record(id, dead).await? {
+            return Ok(false);
+        }
+        let message = &dead.message;
+        // The consumer logged the failure's text when it gave up; this line
+        // says where the record is.
+        tracing::error!(
+            dead_letter_id = %id,
+            consumer = %dead.consumer,
+            subscriber = dead.subscriber.as_deref(),
+            message_name = message.name(),
+            message_id = message.id().unwrap_or_default(),
+            attempts = dead.attempts,
+            error_kind = dead.error_kind.as_str(),
+            "a dead letter was recorded; inspect it with `distributed dead-letters show`"
+        );
+        #[cfg(feature = "metrics")]
+        crate::metrics::record_dead_letter(
+            self.service.as_deref(),
+            if self.consumed.contains(message.name()) {
+                message.name()
+            } else {
+                crate::telemetry::metric_values::UNKNOWN_MESSAGE
+            },
+            crate::telemetry::transport_failure_class(dead.error_kind),
+        );
+        Ok(true)
+    }
+
+    /// The service's handler consumer: what a dead letter the platform
+    /// delivers (Knative's dead-letter sink) names as its consumer.
+    #[cfg(feature = "knative")]
+    pub(crate) fn consumer(&self) -> &str {
+        handler_consumer(self.service.as_deref())
     }
 }
 
@@ -128,10 +176,12 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
     }
     // The event's id is `DeadLetter::id` when the message has an id; an
     // id-less message's dead letter has only the id the bus gave the event.
-    let id = ctx.message().id().map_or_else(|| dead.id(), str::to_owned);
-    match recorder.records.record(&id, &dead).await {
-        Ok(true) => {}
-        Ok(false) => return Ok(Value::Null),
+    let id = ctx
+        .message()
+        .id()
+        .map_or_else(|| dead.id(), str::to_owned);
+    match recorder.record(&id, &dead).await {
+        Ok(_) => Ok(Value::Null),
         // The dead letter of a dead letter this handler could not record:
         // failing again would dead-letter it again, a chain with no end.
         // Stop at the first link and say so.
@@ -142,34 +192,10 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
                 %error,
                 "a dead letter of the dead-letter recorder could not be recorded; it is dropped"
             );
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => Err(error.into()),
     }
-    let message = &dead.message;
-    // The runner logged the failure's text when it gave up; this line says
-    // where the record is.
-    tracing::error!(
-        dead_letter_id = %id,
-        consumer = %dead.consumer,
-        subscriber = dead.subscriber.as_deref(),
-        message_name = message.name(),
-        message_id = message.id().unwrap_or_default(),
-        attempts = dead.attempts,
-        error_kind = dead.error_kind.as_str(),
-        "a dead letter was recorded; inspect it with `distributed dead-letters show`"
-    );
-    #[cfg(feature = "metrics")]
-    crate::metrics::record_dead_letter(
-        recorder.service.as_deref(),
-        if recorder.consumed.contains(message.name()) {
-            message.name()
-        } else {
-            crate::telemetry::metric_values::UNKNOWN_MESSAGE
-        },
-        crate::telemetry::transport_failure_class(dead.error_kind),
-    );
-    Ok(Value::Null)
 }
 
 /// How long a redrive's dispatch may run by default before it is cut off and

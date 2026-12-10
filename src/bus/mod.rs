@@ -125,11 +125,11 @@ pub use kafka::{KafkaPublisher, KafkaReceived, KafkaSource};
 #[cfg(feature = "kafka")]
 pub use kafka_bus::{KafkaBus, KafkaBusConnect};
 #[cfg(feature = "knative")]
-pub use knative::knative_triggers;
-#[cfg(feature = "knative")]
-pub use knative_bus::KnativeBus;
-#[cfg(feature = "knative")]
 pub(crate) use knative_bus::KIND_ATTRIBUTE as KNATIVE_KIND_ATTRIBUTE;
+#[cfg(feature = "knative")]
+pub use knative_bus::{
+    KnativeBus, KNATIVE_DEAD_LETTER_PATH, KNATIVE_DELIVERY_BACKOFF, KNATIVE_DELIVERY_RETRIES,
+};
 #[cfg(feature = "nats")]
 pub use nats::{NatsJetStreamSource, NatsPublisher, NatsReceived};
 #[cfg(feature = "nats")]
