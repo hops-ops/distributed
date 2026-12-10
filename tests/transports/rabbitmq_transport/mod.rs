@@ -25,6 +25,7 @@ impl BusHarness for Rabbit {
             retry_holds_position: false,
             ordered_across_names: false,
             counts_attempts: true,
+            counts_attempts_across_consumers: true,
             honours_backoff: true,
         },
         // A group's events share one queue bound to every name it handles.
@@ -35,6 +36,7 @@ impl BusHarness for Rabbit {
             retry_holds_position: false,
             ordered_across_names: true,
             counts_attempts: true,
+            counts_attempts_across_consumers: true,
             honours_backoff: true,
         },
         rebalance_may_redeliver: false,
@@ -59,8 +61,9 @@ impl BusHarness for Rabbit {
 common::bus_conformance_tests!(Rabbit);
 
 /// A dead letter is kept in the namespace's durable `dead-letters` queue
-/// even when no group subscribes to dead letters. (A topic exchange drops an
-/// event no queue is bound for.)
+/// even when no group subscribes to dead letters (a topic exchange drops an
+/// event no queue is bound for), as a persistent message, so it outlives a
+/// broker restart.
 #[tokio::test]
 async fn a_dead_letter_is_kept_with_no_subscriber() {
     use distributed::bus::{
@@ -112,4 +115,93 @@ async fn a_dead_letter_is_kept_with_no_subscriber() {
     let dead: DeadLetter = serde_json::from_slice(&kept.delivery.data).expect("a dead letter");
     assert_eq!(dead.message.id(), Some("poison"));
     assert!(dead.reason.contains("never"), "{}", dead.reason);
+    assert_eq!(
+        *kept.delivery.properties.delivery_mode(),
+        Some(PERSISTENT),
+        "a transient message is dropped when the broker restarts"
+    );
+}
+
+/// `delivery_mode` of a message the broker writes to disk.
+const PERSISTENT: u8 = 2;
+
+/// A retried message is queued again as a persistent copy that carries how
+/// often it failed and the name of its message, so whichever consumer takes
+/// it next continues the count and reads the same message.
+#[tokio::test]
+async fn a_retried_message_is_queued_again_carrying_its_count() {
+    use distributed::bus::{
+        Bus as _, BusConsumer as _, Handlers, Message, MessageKind, RetryBackoff, RunOptions,
+        Shutdown, TransportError,
+    };
+    use lapin::options::BasicGetOptions;
+    use lapin::types::AMQPValue;
+    use std::sync::Arc;
+
+    let Some(harness) = <Rabbit as BusHarness>::start().await else {
+        return;
+    };
+    let bus = harness.bus().await;
+    bus.send_message(
+        Message::new("conformance.ship", MessageKind::Command, b"{}".to_vec()).with_id("slow"),
+    )
+    .await
+    .expect("send");
+    let shutdown = Shutdown::new();
+    let router = {
+        let shutdown = shutdown.clone();
+        Arc::new(Handlers::new().named("rabbit-retry").on_command(
+            "conformance.ship",
+            move |_: &Message| {
+                shutdown.trigger();
+                async { Err::<(), _>(TransportError::retryable("not yet")) }
+            },
+        ))
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        bus.listen(
+            router,
+            RunOptions::until_shutdown(shutdown).with_backoff(RetryBackoff::immediate()),
+        ),
+    )
+    .await
+    .expect("the consumer returned")
+    .expect("the consumer stops on shutdown");
+
+    let connection =
+        lapin::Connection::connect(&harness.url, lapin::ConnectionProperties::default())
+            .await
+            .expect("connect");
+    let channel = connection.create_channel().await.expect("channel");
+    let queue = format!("{}.cmd.conformance.ship", harness.namespace);
+    let copy = channel
+        .basic_get(queue.as_str().into(), BasicGetOptions { no_ack: true })
+        .await
+        .expect("the command queue exists")
+        .expect("the retried message is queued again");
+    assert!(
+        !copy.delivery.redelivered,
+        "a new copy, not the requeued delivery"
+    );
+    assert_eq!(*copy.delivery.properties.delivery_mode(), Some(PERSISTENT));
+    let headers = copy.delivery.properties.headers().clone().expect("headers");
+    let header = |key: &str| match headers.inner().get(key) {
+        Some(AMQPValue::LongString(value)) => Some(value.to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        header("x-distributed-failed-deliveries").as_deref(),
+        Some("1")
+    );
+    assert_eq!(header("x-distributed-id").as_deref(), Some("slow"));
+    assert_eq!(
+        header("x-distributed-name").as_deref(),
+        Some("conformance.ship")
+    );
+    let nothing_else = channel
+        .basic_get(queue.as_str().into(), BasicGetOptions { no_ack: true })
+        .await
+        .expect("get");
+    assert!(nothing_else.is_none(), "the original was acknowledged");
 }

@@ -297,6 +297,48 @@ test('handoffFrame: the prediction continues through a handoff in the target fra
 	client.close();
 });
 
+test('handoffFrame: the doorway bridge starts where the entity was drawn, not at the undrawn prediction', async () => {
+	const network = new FakeNetwork();
+	const scheduler = new FakeScheduler();
+	network.onMessage = (conn, m) => {
+		// The target stays silent: the bridge is what is drawn.
+		if (m.type === 'Hello' && conn.zoneId === 'z1') conn.send(welcome({ zoneId: conn.zoneId }));
+	};
+	const client = new GameClient({
+		url: (zone) => `ws://game.test/zones/${zone}`,
+		ticket: ({ zoneId }) => `fresh:${zoneId}`,
+		socket: network.factory,
+		scheduler,
+		pingIntervalMs: 60_000,
+		handoffTimeoutMs: 2000,
+		prediction: {
+			encodeInput: (dx) => new Uint8Array([dx & 0xff]),
+			predict: (s, dx, dt) => ({ x: s.x + (dx * dt) / 1000 }),
+			controlledEntity: () => 1,
+			handoffFrame: (fields, from, to) => (from === 'z1' && to === 'z2' ? { ...fields, x: fields.x - 10 } : undefined)
+		}
+	});
+	const world = (e) => (e.zoneId === 'z2' ? 10 : 0) + e.fields.x;
+	const own = () => client.render().filter((e) => e.id === 1);
+	await client.connect('z1');
+	network.last('z1').send(delta({ creates: [avatar(1, 9)] }));
+	// A stalled frame: the input pacer catches up four 100 ms steps at once
+	// (+0.4 m each). They are drawn as motion from where the entity was.
+	for (let i = 0; i < 4; i += 1) client.sendInput(4, 100);
+	const drawn = world(own()[0]);
+	assert.ok(Math.abs(drawn - 9) < 1e-3, `drawn at the start of the catch-up: ${drawn}`);
+
+	// The doorway's Handoff lands before the next frame.
+	network.last('z1').send({ type: 'Handoff', targetZone: 'z2', transferTicket: 'transfer:t1', ackSeq: 0 });
+	await scheduler.advance(10);
+	const bridge = own();
+	assert.deepEqual(bridge.map((e) => [e.key, e.predicted]), [['z2:1', true]]);
+	// Nothing new was predicted: the frame shows what the last one did, not
+	// the 1.6 m of undrawn prediction.
+	assert.ok(Math.abs(world(bridge[0]) - drawn) < 1e-3, `bridge jumped from ${drawn} to ${world(bridge[0])}`);
+	client.close();
+});
+
 test('handoffFrame: only the inputs after the source\'s ackSeq go to the target', async () => {
 	const network = new FakeNetwork();
 	const scheduler = new FakeScheduler();

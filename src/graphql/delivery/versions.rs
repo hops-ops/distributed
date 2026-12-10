@@ -506,71 +506,114 @@ mod tests {
     }
     /// Composition runs `install` while the service's background workers
     /// already write to the same database. A deferred transaction that read
-    /// and then wrote was refused outright ("database is locked") whenever
-    /// a writer committed in between.
+    /// and then wrote was refused outright ("database is locked"): SQLite
+    /// calls the busy handler only for a transaction that holds no lock yet,
+    /// so `busy_timeout` never applied to it.
+    ///
+    /// Ordered by signals, not by sleeps: another connection holds the write
+    /// lock, `install` must reach the busy handler (it waits), and only then is
+    /// the lock released. A deferred install fails before that signal.
     #[cfg(feature = "sqlite")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test]
     async fn sqlite_install_waits_for_a_concurrent_writer() {
-        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let directory =
-            std::env::temp_dir().join(format!("gateway-install-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&directory).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(directory.clone());
-        let pool = SqlitePoolOptions::new()
-            .max_connections(3)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(directory.join("app.sqlite"))
-                    .create_if_missing(true),
-            )
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE install_race (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        use sqlx::sqlite::{
+            SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions,
+        };
+        use sqlx::{Connection, Executor};
+        use std::ffi::{c_int, c_void};
+        use std::sync::Mutex;
+        use tokio::sync::oneshot;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let writer = tokio::spawn({
-            let (pool, stop) = (pool.clone(), stop.clone());
-            async move {
-                while !stop.load(Ordering::Relaxed) {
-                    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-                    sqlx::query("INSERT INTO install_race (title) VALUES ('row')")
-                        .execute(&mut *tx)
-                        .await
-                        .unwrap();
-                    // Hold the lock so every install has to wait for it, then
-                    // free it before taking it again. SQLite's busy handler
-                    // polls instead of queueing: a writer that retakes the
-                    // lock straight after commit (as a slow Linux fsync makes
-                    // it look) starves the installer past busy_timeout, which
-                    // is lock unfairness, not the refusal this test guards.
-                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-                    tx.commit().await.unwrap();
-                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        // The installer's busy handler reports its first call here.
+        static WAITING: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+        extern "C" fn on_busy(_: *mut c_void, _: c_int) -> c_int {
+            if let Some(waiting) = WAITING.lock().unwrap().take() {
+                let _ = waiting.send(());
+            }
+            // Runs on SQLx's connection thread; returning 1 retries the lock.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            1
+        }
+        // Linked by SQLx's SQLite; SQLx does not expose the busy handler.
+        extern "C" {
+            fn sqlite3_busy_handler(
+                db: *mut c_void,
+                handler: Option<extern "C" fn(*mut c_void, c_int) -> c_int>,
+                arg: *mut c_void,
+            ) -> c_int;
+        }
+
+        for journal in [SqliteJournalMode::Delete, SqliteJournalMode::Wal] {
+            let directory =
+                std::env::temp_dir().join(format!("gateway-install-{}", uuid::Uuid::now_v7()));
+            std::fs::create_dir(&directory).unwrap();
+            struct Cleanup(std::path::PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
                 }
             }
-        });
-        let adapter = GraphqlPool::Sqlite(pool.clone());
-        for round in 0..50 {
-            GatewayVersionStore::install(
-                &adapter,
-                &format!("install-race-{round}"),
-                vec!["install_race".to_owned()],
-            )
-            .await
-            .unwrap_or_else(|error| panic!("round {round}: {error}"));
+            let _cleanup = Cleanup(directory.clone());
+            let options = SqliteConnectOptions::new()
+                .filename(directory.join("app.sqlite"))
+                .create_if_missing(true)
+                .journal_mode(journal);
+            let mut writer = SqliteConnection::connect_with(&options).await.unwrap();
+            writer
+                .execute("CREATE TABLE install_race (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+                .await
+                .unwrap();
+            let installer = SqlitePoolOptions::new()
+                .max_connections(1)
+                .after_connect(|connection, _| {
+                    Box::pin(async move {
+                        let mut handle = connection.lock_handle().await?;
+                        // SAFETY: the handle is this connection's open
+                        // database; the handler is a plain function and
+                        // ignores its (null) argument.
+                        let code = unsafe {
+                            sqlite3_busy_handler(
+                                handle.as_raw_handle().as_ptr().cast(),
+                                Some(on_busy),
+                                std::ptr::null_mut(),
+                            )
+                        };
+                        assert_eq!(code, 0, "sqlite3_busy_handler");
+                        Ok(())
+                    })
+                })
+                .connect_with(options)
+                .await
+                .unwrap();
+
+            let (waiting, waited) = oneshot::channel();
+            *WAITING.lock().unwrap() = Some(waiting);
+            let mut held = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("INSERT INTO install_race (title) VALUES ('row')")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            let mut install = tokio::spawn(async move {
+                GatewayVersionStore::install(
+                    &GraphqlPool::Sqlite(installer),
+                    "install-race",
+                    vec!["install_race".to_owned()],
+                )
+                .await
+            });
+            tokio::select! {
+                waited = waited => waited.unwrap(),
+                result = &mut install => panic!(
+                    "{journal:?}: install finished while another connection held the write lock: {:?}",
+                    result.unwrap().map(|_| ())
+                ),
+            }
+            held.commit().await.unwrap();
+            install
+                .await
+                .unwrap()
+                .unwrap_or_else(|error| panic!("{journal:?}: {error}"));
         }
-        stop.store(true, Ordering::Relaxed);
-        writer.await.unwrap();
     }
     #[cfg(feature = "postgres")]
     #[tokio::test]

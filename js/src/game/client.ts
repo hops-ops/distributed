@@ -81,7 +81,7 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		controlledEntity?: ControlledEntityResolver;
 		/**
 		 * Continue the controlled entity's prediction through a handoff: its
-		 * predicted fields re-expressed in the target zone's frame (e.g. a
+		 * last drawn fields re-expressed in the target zone's frame (e.g. a
 		 * cell offset when positions are zone-local), or undefined to hold
 		 * it still as before. When given, inputs sampled while the handoff
 		 * is in flight are predicted (with the target's frame) and sent to
@@ -694,8 +694,12 @@ export class GameClient<TInput = unknown> {
 		if (last !== undefined && last.zoneId === from) {
 			this.#handoffBridge = { ...last, stale: false };
 			this.#handedOff = { zoneId: from, id: last.id };
-			const predicted = this.#predictor?.predicted();
-			const fields = predicted === undefined ? undefined : this.#options.prediction?.handoffFrame?.(predicted, from, to);
+			// The bridge goes on from what was drawn (the step blend and any
+			// running correction included), not from the undrawn prediction:
+			// after a stalled frame the pacer records several inputs at once
+			// and the prediction runs steps ahead of the drawing. The target's
+			// bind eases the rest (`easeFrom`).
+			const fields = this.#options.prediction?.handoffFrame?.(last.fields, from, to);
 			// The prediction includes the inputs sent after the last one the
 			// source applied (`ackSeq`); the source never will, so they go to
 			// the target first, or the target's state lags what was drawn.

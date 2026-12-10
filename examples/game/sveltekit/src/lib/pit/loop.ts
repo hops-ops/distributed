@@ -406,6 +406,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 	let lastMe: { x: number; y: number } | undefined;
 	let lastZone: string | undefined;
 	let lastFrame = 0;
+	let lastDrawn = 0;
 	let lastSpeed = 0;
 
 	let frame = requestAnimationFrame(function draw(now) {
@@ -414,6 +415,8 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 		const room = client.authority?.zoneId;
 		if (room !== undefined) canvas.dataset.room = room;
 		const here = parseRoom(room);
+		// When it was drawn: `render` reads the SDK clock (performance.now()).
+		const drawnAt = performance.now();
 		// One copy of a mob crossing between two watched rooms.
 		const rendered = withoutHomeCopies(client.render());
 		// Yours: predicted, or the SDK's hold of it during a doorway handoff.
@@ -429,13 +432,22 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 			// speeds times the time between them. Walking at any frame rate
 			// reads near 0; a doorway snap reads as its size. The headless
 			// test resets it to 0 before a doorway.
+			//
+			// A stall (over 50 ms) is not measured, on either clock: the
+			// drawing moves with wall time (eases, the step blend) and the
+			// inputs with frame time (the pacer), and after a long task
+			// headless Chromium gives the next frame a timestamp without the
+			// stall (8 ms where 150 ms passed), then the one after it the
+			// stall (142 ms where 0.3 ms passed): one clock alone counts a
+			// stall's legitimate catch-up as a one-frame jump.
 			const speed = Math.hypot(Number(meEntity?.fields.vx ?? 0), Number(meEntity?.fields.vy ?? 0));
-			if (lastMe !== undefined && now - lastFrame <= 50) {
-				const walked = (Math.max(speed, lastSpeed) * (now - lastFrame)) / 1000;
+			const frameMs = Math.max(now - lastFrame, drawnAt - lastDrawn);
+			if (lastMe !== undefined && frameMs <= 50) {
+				const walked = (Math.max(speed, lastSpeed) * frameMs) / 1000;
 				const jump = Math.max(0, Math.hypot(me.x - lastMe.x, me.y - lastMe.y) - walked);
 				if (jump > Number(canvas.dataset.jump ?? 0)) {
 					canvas.dataset.jump = jump.toFixed(3);
-					canvas.dataset.jumpDebug = JSON.stringify({ from: lastMe, to: me, frameMs: now - lastFrame, walked, zone: meEntity?.zoneId, lastZone, room, predicted: meEntity?.predicted, fields: meEntity?.fields });
+					canvas.dataset.jumpDebug = JSON.stringify({ from: lastMe, to: me, frameMs, walked, zone: meEntity?.zoneId, lastZone, room, predicted: meEntity?.predicted, fields: meEntity?.fields });
 				}
 			}
 			lastSpeed = speed;
@@ -443,6 +455,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 			lastZone = meEntity?.zoneId;
 		}
 		lastFrame = now;
+		lastDrawn = drawnAt;
 		const { width, height } = canvas;
 		const scale = Math.min(width, height) / VIEW;
 		const at = (x: number, y: number): [number, number] => [width / 2 + (x - centre.x) * scale, height / 2 - (y - centre.y) * scale];

@@ -91,12 +91,14 @@ function start(command, args, options, ready) {
 /**
  * Largest frame-to-frame move (m) of the own world position / view beyond
  * what walking explains for the time between the two frames. Ordinary
- * walking reads near 0 at any frame rate. In the doorway frame the client
- * shows one whole predicted step without easing it (0.251 m measured in a
- * 16.7 ms frame in CI), so the allowance is one tick of walking
- * (5 m/s × 50 ms = 0.25 m) plus f32 rounding where the position crosses into
- * the next room's coordinates. A real doorway jump is a room (40 m) or a
- * larger snap.
+ * walking reads near 0 at any frame rate. While a handoff is in flight the
+ * SDK draws each input's predicted step whole, without the step blend
+ * (5 m/s × 33 ms ≈ 0.167 m at 30 Hz), so the allowance is a step with
+ * room to spare, plus f32 rounding where the position crosses into the next
+ * room's coordinates. A real doorway jump is a room (40 m), or the bridge
+ * starting at the prediction instead of what was drawn (up to four steps
+ * after a stalled frame: 0.748 m in CI). A stall (a frame over 50 ms on the
+ * frame clock or the draw clock) is not measured.
  */
 const MAX_JUMP = 0.26;
 
@@ -155,11 +157,12 @@ async function walkInto(page, goal, room, from) {
 		for (const k of [...held]) if (!keys.includes(k)) (await page.keyboard.up(k), held.delete(k));
 		for (const k of keys) if (!held.has(k)) (await page.keyboard.down(k), held.add(k));
 	};
+	let me;
 	try {
 		for (const start = Date.now(); Date.now() - start < 60_000; ) {
 			const now = await room();
 			if (now !== from) return now;
-			const me = await page.evaluate(() => document.querySelector('canvas')?.dataset.me);
+			me = await page.evaluate(() => document.querySelector('canvas')?.dataset.me);
 			const [x, y] = (me ?? '0,0').split(',').map(Number);
 			const keys = [];
 			if (goal[0] - x > 0.3) keys.push('KeyD');
@@ -169,7 +172,7 @@ async function walkInto(page, goal, room, from) {
 			await hold(keys);
 			await page.waitForTimeout(80);
 		}
-		throw new Error(`walking ${side} out of ${from} timed out`);
+		throw new Error(`walking to ${goal} out of ${from} timed out at ${me}`);
 	} finally {
 		await hold([]);
 	}

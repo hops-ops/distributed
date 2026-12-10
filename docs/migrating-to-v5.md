@@ -119,8 +119,18 @@ does not cover internal changes.
   `RunOptions::until_shutdown(shutdown)` and any other options (attempt
   limit, backoff, dead-letter sink).
 - The SQL log and RabbitMQ now count deliveries, so `max_attempts` applies
-  to SQL events and to RabbitMQ above 2. RabbitMQ keeps dead letters in a
+  to SQL events and RabbitMQ. RabbitMQ keeps dead letters in a
   durable `{ns}.dead-letters` queue.
+- RabbitMQ: every message is published persistent (`delivery_mode` 2);
+  before, messages were transient and a broker restart dropped every queued
+  command, event and dead letter. A retried message is queued again as a
+  copy that carries its failed-delivery count, so the count survives a
+  consumer restart and moves to whichever consumer takes it; the copy goes
+  behind the queue's other messages. Every RabbitMQ channel the bus opens
+  has publisher confirms on; a channel passed to `RabbitSource::new` needs
+  them too.
+- **Breaking:** `x-distributed-failed-deliveries` is a reserved wire header:
+  message metadata may not use it.
 - **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that
@@ -133,6 +143,18 @@ does not cover internal changes.
   header, a forged dedup id) is dead-lettered like on every other bus;
   `NatsJetStreamSource::recv` no longer fails with it, so it no longer ends
   the run.
+- A projector's consumer retries a failed input itself, holding the
+  delivery through the backoff, instead of handing it back to the bus. On
+  NATS a retried input used to be overtaken by the next one and then skipped
+  as already covered, so the read model silently missed it. A custom
+  `MessageRouter` whose deliveries must stay in order overrides
+  `MessageRouter::ordered`; it always runs on the sequential runner,
+  whatever delivery lanes it reports.
+- On NATS, a projector's durable consumer is created, or updated in place,
+  with `max_ack_pending` 1, so no replica or restarted process receives a
+  later input while one is held or unacknowledged. Before, another replica
+  (or the next process after a crash) projected it first and the held input
+  was later skipped as already covered.
 - A projector's consumer no longer dead-letters a delivery its transport
   cannot decode: it retains the delivery and stops, so no input passes the
   projector unrecorded. A custom `MessageRouter` can do the same by
