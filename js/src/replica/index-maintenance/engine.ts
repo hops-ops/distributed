@@ -489,7 +489,7 @@ export function planAffected(
 		planValue.kind === 'relationship' &&
 		planValue.parentModel !== undefined &&
 		changes.recordChanges.some((change) =>
-			parentRecordChangeAffectsRelationship(planValue, index, change)
+			parentRecordChangeAffectsRelationship(planValue, index, change, changes)
 		)
 	) {
 		return true;
@@ -622,7 +622,7 @@ export function maintainEntityIndex(
 	const relationshipOverrides = new Map<string, boolean>();
 	if (planValue.kind === 'relationship') {
 		const parentChanged = changes.recordChanges.some((change) =>
-			parentRecordChangeAffectsRelationship(planValue, index, change)
+			parentRecordChangeAffectsRelationship(planValue, index, change, changes)
 		);
 		if (parentChanged) {
 			return stale(
@@ -869,7 +869,8 @@ export function certifyOffsetCoverage(
 export function parentRecordChangeAffectsRelationship(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
-	change: ReplicaIndexRecordChange
+	change: ReplicaIndexRecordChange,
+	changes: AppliedChanges
 ): boolean {
 	if (
 		change.model !== planValue.parentModel ||
@@ -888,8 +889,10 @@ export function parentRecordChangeAffectsRelationship(
 	const mappingFields =
 		mapping.kind === 'embedded' ? Object.freeze([]) : mapping.local;
 	if (
-		mappingFields.some((field) =>
-			Object.prototype.hasOwnProperty.call(change.fields, field)
+		mappingFields.some(
+			(field) =>
+				Object.prototype.hasOwnProperty.call(change.fields, field) &&
+				!mappingFieldUnchanged(change.key, field, changes)
 		)
 	) {
 		return true;
@@ -897,6 +900,28 @@ export function parentRecordChangeAffectsRelationship(
 	const dependencies = new Set(change.dependencies ?? []);
 	return relationship.dependencies.some((dependency) =>
 		dependencies.has(dependency)
+	);
+}
+
+/*
+ * The stored relationship index was resolved from the base parent record. A
+ * layer that writes a key field with the value the base already holds (an
+ * optimistic create whose server row has landed, an edit repeating a field)
+ * leaves that resolution exact; only a value that differs makes it unknown.
+ */
+function mappingFieldUnchanged(
+	key: string,
+	field: string,
+	changes: AppliedChanges
+): boolean {
+	const base = changes.baseRecords.get(key);
+	const next = changes.records.get(key);
+	if (base === undefined || next === undefined) return false;
+	const hadField = Object.prototype.hasOwnProperty.call(base.fields, field);
+	const hasField = Object.prototype.hasOwnProperty.call(next.fields, field);
+	return (
+		hadField === hasField &&
+		(!hadField || sameValue(base.fields[field], next.fields[field]))
 	);
 }
 
