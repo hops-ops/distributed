@@ -12,8 +12,13 @@
 --   redriving -> dead              it failed again: reason, error_kind and
 --                                  failed_at are the new failure's, attempts
 --                                  one more
---   dead | redrive_requested -> discarded   an operator gives it up (terminal)
--- A row is never deleted: it is the record of what was done.
+--   dead | redrive_requested | redriving with an expired claim -> discarded
+--                                  an operator gives it up (terminal)
+-- A replica claims one row at a time, for twice the time it lets the
+-- dispatch run, so a claim it still acts on has not expired.
+-- Only an operator deletes rows: `distributed dead-letters prune` removes
+-- redriven and discarded ones settled before a cutoff, never one still to
+-- act on.
 --
 -- `reason` is the failure's own text and may carry payload or tenant data:
 -- it is shown to an operator and logged, never used in a metric or alert.

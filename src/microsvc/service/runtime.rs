@@ -105,6 +105,8 @@ pub struct Service {
     /// Where the service records and redrives its dead letters, once a run
     /// has added the handling ([`Service::handle_dead_letters`]).
     dead_letters: Option<crate::microsvc::dead_letters::DeadLetterRecords>,
+    /// How long a redrive's dispatch may run ([`Service::redrive_timeout`]).
+    redrive_timeout: std::time::Duration,
 }
 
 impl Service {
@@ -130,6 +132,7 @@ impl Service {
             #[cfg(feature = "runtime-tokio")]
             ledger_compaction: None,
             dead_letters: None,
+            redrive_timeout: crate::microsvc::dead_letters::REDRIVE_TIMEOUT,
         }
     }
 
@@ -395,6 +398,20 @@ impl Service {
         D: Send + Sync + 'static,
     {
         Self::new().routes(routes)
+    }
+
+    /// How long a redrive of one of this service's dead letters may run
+    /// (default 30 s). A dispatch still running then is cut off and the row
+    /// is dead again, with that as its failure. A replica claims a row for
+    /// twice this long, so it has stopped before another replica can take
+    /// the row over. Raise it for handlers that legitimately run longer.
+    ///
+    /// # Panics
+    /// If `timeout` is zero.
+    pub fn redrive_timeout(mut self, timeout: std::time::Duration) -> Self {
+        assert!(!timeout.is_zero(), "the redrive timeout must not be zero");
+        self.redrive_timeout = timeout;
+        self
     }
 
     /// Assign a stable service/deployment identity.
@@ -1564,9 +1581,9 @@ impl Service {
     /// The redrive of this service's handler consumer, once
     /// [`handle_dead_letters`](Self::handle_dead_letters) found a store.
     pub(crate) fn redriver(&self) -> Option<crate::microsvc::dead_letters::Redriver> {
-        self.dead_letters
-            .clone()
-            .map(|store| crate::microsvc::dead_letters::Redriver::new(store, self.name()))
+        self.dead_letters.clone().map(|store| {
+            crate::microsvc::dead_letters::Redriver::new(store, self.name(), self.redrive_timeout)
+        })
     }
 
     pub(crate) async fn bootstrap_projectors(&self) -> Result<(), HandlerError> {

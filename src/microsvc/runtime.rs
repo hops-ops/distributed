@@ -161,7 +161,8 @@ where
     };
     // Without a timer a run cannot look again later: it redrives once.
     if let Some(redriver) = redrive {
-        redriver.redrive_requested(&service).await;
+        // A storage failure is logged; the rows stay requested.
+        let _ = redriver.redrive_requested(&service, None).await;
     }
     // A drain ends when all the consumers are idle together: what one
     // handles may publish to another that already found nothing to do.

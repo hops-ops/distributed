@@ -128,10 +128,12 @@ does not cover internal changes.
 - `Service::run` consumes `distributed.dead_letter` and
   records its own dead letters in its event store and redrives those an
   operator requests (see the bus guide); a service run gains that event
-  consumer and a redrive loop. `ServiceStores::Events` and the
-  repository of `Routes::for_stores` must implement
-  `dead_letters::HasDeadLetterStore` (the in-memory, SQLite and Postgres
-  repositories do): generic code over them adds the bound.
+  consumer and a redrive loop. The dead letters live beside the outbox: the
+  outbox store of `ServiceStores::Events` and of the repository of
+  `Routes::for_stores` must implement `dead_letters::DeadLetterStore` (the
+  in-memory, SQLite and Postgres ones do). Generic code that calls
+  `Routes::for_stores` with its own `R` adds
+  `R: HasOutboxStore<OutboxStore: DeadLetterStore + 'static>`.
 - A typed command a bus or Knative delivers and the handler rejects (a
   4xx the command ledger records) is acknowledged, not dead-lettered;
   `Service::dispatch_message` returns `Ok(null)` for it. Read rejections
