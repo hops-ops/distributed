@@ -113,6 +113,7 @@ set -eu
 root="$1"
 stage="$2"
 if test -f "$root/fail-plan"; then
+  printf 'failed\n' >> "$root/build-plan-failures.log"
   printf 'injected downstream failure\n' >&2
   exit 17
 fi
@@ -751,6 +752,56 @@ fn dev_readiness_failure_restores_processes_and_preserves_active_pointer() {
         log.lines().filter(|line| line.starts_with("ui:")).count(),
         1
     );
+}
+
+/// A rebuild that fails while its inputs stay unchanged (a save that does
+/// not compile) is waited out: the session and the prior generation's
+/// processes keep running, the failed inputs are not rebuilt again, and the
+/// next change rebuilds.
+#[test]
+fn dev_keeps_serving_after_a_failed_rebuild_and_rebuilds_on_the_next_change() {
+    let mut fixture = Fixture::new("dev-failed-rebuild");
+    enable_dev(&mut fixture);
+    let root = fixture.root.clone();
+    let supervisor = DevSupervisor::start(&fixture);
+    wait_until(Duration::from_secs(5), || {
+        let state = dev_state(&root);
+        state["phase"] == "active" && state["members"]["api"].is_object()
+    });
+    let initial = dev_state(&root);
+    let failures = || {
+        fs::read_to_string(root.join("build-plan-failures.log"))
+            .map_or(0, |log| log.lines().count())
+    };
+
+    fs::write(root.join("fail-plan"), "fail\n").unwrap();
+    fs::write(root.join("plan/input.txt"), "broken\n").unwrap();
+    wait_until(Duration::from_secs(5), || failures() == 1);
+    // Many poll intervals: long enough for the session to end, or to build
+    // the same inputs again, if it were going to.
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !supervisor.handle.as_ref().unwrap().is_finished(),
+        "the failed rebuild ended the session: {:?}",
+        supervisor.join_result()
+    );
+    assert_eq!(failures(), 1, "unchanged failed inputs were rebuilt");
+    let after_failure = dev_state(&root);
+    assert_eq!(after_failure["phase"], "active");
+    assert_eq!(after_failure["active"], initial["active"]);
+    assert_eq!(after_failure["members"], initial["members"]);
+
+    fs::remove_file(root.join("fail-plan")).unwrap();
+    fs::write(root.join("plan/input.txt"), "fixed\n").unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let state = dev_state(&root);
+        state["phase"] == "active"
+            && state["active"]["generationId"] != initial["active"]["generationId"]
+    });
+    assert_eq!(dev_state(&root)["members"], initial["members"]);
+    let report = supervisor.stop_and_join();
+    assert_eq!(report.rebuilds, 1);
+    assert_eq!(failures(), 1);
 }
 
 #[test]
