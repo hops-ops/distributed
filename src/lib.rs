@@ -56,6 +56,7 @@ pub mod clock;
 pub mod command;
 pub mod command_dispatch;
 pub(crate) mod command_ledger;
+pub mod dead_letters;
 pub mod domain_event;
 #[cfg(feature = "gateway")]
 pub mod gateway;

@@ -67,6 +67,7 @@
 mod causal;
 pub mod cell_host;
 mod context;
+pub(crate) mod dead_letters;
 mod dependencies;
 pub(crate) use dependencies::CausalHostProjections;
 mod descriptor;

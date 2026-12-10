@@ -16,7 +16,7 @@ use super::causal::{CausalDispatchError, CausalDispatchResult, SealModeledProjec
 use super::causal::{ExternalCausalAttempt, ExternalCausalReservation};
 use super::helpers::{
     is_json_content_type, message_to_json_input, message_to_session, names_by_kind,
-    transport_command_error, transport_command_id, transport_session,
+    transport_command_error, transport_session,
 };
 #[cfg(feature = "otel")]
 use super::helpers::{microsvc_dispatch_span, microsvc_handler_span};
@@ -102,6 +102,11 @@ pub struct Service {
     /// Started by `with_bus`; stops when the service is dropped.
     #[cfg(feature = "runtime-tokio")]
     ledger_compaction: Option<crate::microsvc::workers::LedgerCompactionWorker>,
+    /// Where the service records and redrives its dead letters, once a run
+    /// has added the handling ([`Service::handle_dead_letters`]).
+    dead_letters: Option<crate::microsvc::dead_letters::DeadLetterRecords>,
+    /// How long a redrive's dispatch may run ([`Service::redrive_timeout`]).
+    redrive_timeout: std::time::Duration,
 }
 
 impl Service {
@@ -126,6 +131,8 @@ impl Service {
             graphql: None,
             #[cfg(feature = "runtime-tokio")]
             ledger_compaction: None,
+            dead_letters: None,
+            redrive_timeout: crate::microsvc::dead_letters::REDRIVE_TIMEOUT,
         }
     }
 
@@ -391,6 +398,20 @@ impl Service {
         D: Send + Sync + 'static,
     {
         Self::new().routes(routes)
+    }
+
+    /// How long a redrive of one of this service's dead letters may run
+    /// (default 30 s). A dispatch still running then is cut off and the row
+    /// is dead again, with that as its failure. A replica claims a row for
+    /// twice this long, so it has stopped before another replica can take
+    /// the row over. Raise it for handlers that legitimately run longer.
+    ///
+    /// # Panics
+    /// If `timeout` is zero.
+    pub fn redrive_timeout(mut self, timeout: std::time::Duration) -> Self {
+        assert!(!timeout.is_zero(), "the redrive timeout must not be zero");
+        self.redrive_timeout = timeout;
+        self
     }
 
     /// Assign a stable service/deployment identity.
@@ -1311,7 +1332,7 @@ impl Service {
         let result = CommandHost::invoke(
             self,
             &message.name,
-            &transport_command_id(service_id, &message.name, message_id),
+            &crate::command_ledger::transport_command_id(service_id, &message.name, message_id),
             input,
             transport_session(message, message_id),
             VerifiedPrincipal::trusted_transport(TRANSPORT_USER_ID),
@@ -1519,6 +1540,50 @@ impl Service {
         let ledgers = self.command_ledgers();
         self.ledger_compaction = (!ledgers.is_empty())
             .then(|| crate::microsvc::workers::LedgerCompactionWorker::spawn(ledgers));
+    }
+
+    /// Handle this service's dead letters in the first route bundle's
+    /// dead-letter store, if any bundle has one: add the framework's
+    /// recording handler, and keep the store for [`Service::redriver`]. A
+    /// service keeps its dead letters in one store; a service whose bundles
+    /// share one event store (the usual case) keeps them there.
+    pub(crate) fn handle_dead_letters(&mut self) {
+        if self.dead_letters.is_some() {
+            return;
+        }
+        let Some(records) = self
+            .routes
+            .iter()
+            .find_map(|routes| routes.dead_letter_records())
+        else {
+            return;
+        };
+        let consumed = self
+            .handler_specs
+            .iter()
+            .flat_map(|spec| spec.names())
+            .map(|name| name.to_string())
+            .chain(
+                self.projectors
+                    .iter()
+                    .flat_map(|projector| projector.events.iter().cloned()),
+            )
+            .collect();
+        let recorder = crate::microsvc::dead_letters::DeadLetterRecorder::new(
+            records.clone(),
+            self.name.clone(),
+            consumed,
+        );
+        self.add_routes(recorder.routes());
+        self.dead_letters = Some(records);
+    }
+
+    /// The redrive of this service's handler consumer, once
+    /// [`handle_dead_letters`](Self::handle_dead_letters) found a store.
+    pub(crate) fn redriver(&self) -> Option<crate::microsvc::dead_letters::Redriver> {
+        self.dead_letters.clone().map(|store| {
+            crate::microsvc::dead_letters::Redriver::new(store, self.name(), self.redrive_timeout)
+        })
     }
 
     pub(crate) async fn bootstrap_projectors(&self) -> Result<(), HandlerError> {

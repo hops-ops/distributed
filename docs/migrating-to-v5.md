@@ -135,6 +135,15 @@ does not cover internal changes.
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that
   builds a `DeadLetter` sets the new fields.
+- `Service::run` consumes `distributed.dead_letter` and
+  records its own dead letters in its event store and redrives those an
+  operator requests (see the bus guide); a service run gains that event
+  consumer and a redrive loop. The dead letters live beside the outbox: the
+  outbox store of `ServiceStores::Events` and of the repository of
+  `Routes::for_stores` must implement `dead_letters::DeadLetterStore` (the
+  in-memory, SQLite and Postgres ones do). Generic code that calls
+  `Routes::for_stores` with its own `R` adds
+  `R: HasOutboxStore<OutboxStore: DeadLetterStore + 'static>`.
 - A typed command a bus or Knative delivers and the handler rejects (a
   4xx the command ledger records) is acknowledged, not dead-lettered;
   `Service::dispatch_message` returns `Ok(null)` for it. Read rejections
@@ -166,6 +175,7 @@ does not cover internal changes.
   and `0017` convert existing SQLite and Postgres databases in place.
 - Migration `0018` adds a partial index of stopped projection partitions,
   which the health check reads.
+- Migration `0019` adds the `dead_letters` table.
 - PostgreSQL text range comparisons and `order_by` use `COLLATE "C"`; an
   index meant to serve them must use that collation.
 

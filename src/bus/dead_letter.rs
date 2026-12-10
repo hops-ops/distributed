@@ -36,6 +36,25 @@ pub struct DeadLetter {
     pub failed_at_ms: u64,
 }
 
+impl DeadLetter {
+    /// The identity of this death: the consumer, the message id and the time
+    /// it failed. A dead letter delivered twice has one id; a message that
+    /// dies twice (redriven and failing again) has two.
+    ///
+    /// A message without an id is identified by the consumer and the time
+    /// alone, so two such messages that die in the same millisecond in the
+    /// same consumer share an id; [`PublishDeadLetters`] does not give such a
+    /// dead letter this id.
+    pub fn id(&self) -> String {
+        format!(
+            "dead-letter:{}:{}:{}",
+            self.consumer,
+            self.message.id().unwrap_or_default(),
+            self.failed_at_ms
+        )
+    }
+}
+
 /// Durable storage for dead letters.
 pub trait DeadLetterSink: Send + Sync {
     /// Store `dead`. The runner acknowledges the original delivery only after
@@ -48,10 +67,11 @@ pub trait DeadLetterSink: Send + Sync {
 
 /// Publishes each dead letter as a [`DEAD_LETTER_EVENT`] event.
 ///
-/// The event payload is the JSON [`DeadLetter`]. Its id is derived from the
-/// consumer, the original message id and the time it failed, so a message
-/// that dies twice (redelivered by hand, failing again) is stored twice,
-/// also on a broker that deduplicates by id.
+/// The event payload is the JSON [`DeadLetter`]. When the message has an id,
+/// the event's id is [`DeadLetter::id`], so a message that dies twice
+/// (redriven, failing again) is stored twice, also on a broker that
+/// deduplicates by id. A message without an id has no stable identity, so
+/// its dead letter gets whatever id the bus assigns.
 pub struct PublishDeadLetters<B>(pub B);
 
 impl<B: Bus> DeadLetterSink for PublishDeadLetters<B> {
@@ -64,11 +84,8 @@ impl<B: Bus> DeadLetterSink for PublishDeadLetters<B> {
                 TransportError::permanent(format!("encode dead letter: {error}"))
             })?;
             let mut event = Message::new(DEAD_LETTER_EVENT, MessageKind::Event, payload);
-            if let Some(id) = dead.message.id() {
-                event = event.with_id(format!(
-                    "dead-letter:{}:{id}:{}",
-                    dead.consumer, dead.failed_at_ms
-                ));
+            if dead.message.id().is_some() {
+                event = event.with_id(dead.id());
             }
             self.0.publish_message(event).await
         })

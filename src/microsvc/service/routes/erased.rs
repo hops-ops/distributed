@@ -349,6 +349,9 @@ pub(in crate::microsvc::service) trait ErasedRoutes:
     #[cfg(feature = "graphql")]
     fn projected_storage_identities(&self) -> Vec<crate::command_ledger::CausalStorageIdentity>;
 
+    /// Where this bundle's service records its dead letters, if it says.
+    fn dead_letter_records(&self) -> Option<crate::microsvc::dead_letters::DeadLetterRecords>;
+
     fn configure_outbox_publisher(
         &mut self,
         publisher: DynBusPublisher,

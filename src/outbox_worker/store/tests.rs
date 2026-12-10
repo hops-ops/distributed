@@ -371,6 +371,8 @@ async fn permanent_publish_failure_releases_until_the_ceiling_then_fails() {
 async fn missing_message_updates_return_not_found() {
     let store = InMemoryOutboxStore {
         storage: Default::default(),
+        dead_letters: Default::default(),
+        command_ledger: Default::default(),
     };
     let claim = OutboxClaimRef {
         message_id: "missing".into(),
