@@ -10,8 +10,8 @@ mod postgres_tests {
         CommandReservation, PrincipalPartitionId, ReservationOutcome, TerminalCommandState,
     };
     use crate::projection_protocol::{
-        ProjectionCheckpointProbe, ProjectionQuerySnapshotRequest, ProjectionRecordMutation,
-        ProjectionScopeCodec,
+        ProjectionCheckpointProbe, ProjectionCommitOutcome, ProjectionProtocolInspect,
+        ProjectionQuerySnapshotRequest, ProjectionRecordMutation, ProjectionScopeCodec,
     };
     use crate::repository::{CommitBatch, ReadModelWritePlanStore};
     use crate::table::{

@@ -14,13 +14,6 @@ pub enum ProjectionChangeRead {
 }
 
 /// Adapter contract for atomic causal projection persistence.
-///
-/// `projection_checkpoint`, `projection_record`, `projection_observation`,
-/// `projection_changes`, `projection_failure` and `compact_projection_changes`
-/// have no production caller. They are the contract's observable state: the
-/// conformance suite asserts every commit, failure, repair and compaction
-/// through them on each backend. That is why they stay, each allowed as dead
-/// code outside tests.
 pub(crate) trait ProjectionProtocolStore: Send + Sync {
     fn projection_rebuild_records<'a>(
         &'a self,
@@ -50,21 +43,6 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
         &self,
         batch: ProjectionFailureBatch,
     ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + '_;
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn projection_checkpoint<'a>(
-        &'a self,
-        cursor_scope: &'a ProjectionInputCursor,
-        generation: ProjectionGeneration,
-    ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a;
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn projection_record<'a>(
-        &'a self,
-        scope: &'a ProjectionRecordScope,
-    ) -> impl Future<Output = Result<Option<ProjectionRecordMetadata>, ProjectionProtocolError>>
-           + Send
-           + 'a;
 
     fn projection_input_disposition<'a>(
         &'a self,
@@ -108,23 +86,6 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
            + Send
            + 'a;
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn projection_observation<'a>(
-        &'a self,
-        causation_id: &'a str,
-        scope: &'a ProjectionRecordScope,
-        kind: ProjectionObservationKind,
-    ) -> impl Future<Output = Result<Option<ProjectionObservation>, ProjectionProtocolError>> + Send + 'a;
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn projection_changes<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        after: Option<&'a ProjectionChangeCursor>,
-        limit: usize,
-    ) -> impl Future<Output = Result<ProjectionChangeRead, ProjectionProtocolError>> + Send + 'a;
-
     /// Start an explicitly linked repair generation for the immutable failure
     /// currently stopping this exact partition. Implementations copy every
     /// last-good source checkpoint, atomically switch the active generation,
@@ -135,23 +96,6 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
         partition: &'a PartitionId,
         failure_id: &'a str,
     ) -> impl Future<Output = Result<ProjectionGeneration, ProjectionProtocolError>> + Send + 'a;
-
-    /// Compact durable changes through the supplied exact cursor. The returned
-    /// watermark is the last removed position; adapters never advertise a
-    /// larger window than they actually retain.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn compact_projection_changes<'a>(
-        &'a self,
-        through: &'a ProjectionChangeCursor,
-    ) -> impl Future<Output = Result<u64, ProjectionProtocolError>> + Send + 'a;
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn projection_failure<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        failure_id: &'a str,
-    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
 
     /// Resolve a globally unique durable failure ID to its exact stored scope.
     ///
@@ -174,4 +118,53 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
         &'a self,
         topology: &'a ProjectorTopologyId,
     ) -> impl Future<Output = Result<Vec<StoppedProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
+}
+
+/// Reads of a store's protocol state that no production path makes. The
+/// conformance suite asserts every commit, failure, repair and compaction
+/// through them on each backend, so they exist only in tests.
+#[cfg(test)]
+pub(crate) trait ProjectionProtocolInspect: ProjectionProtocolStore {
+    fn projection_checkpoint<'a>(
+        &'a self,
+        cursor_scope: &'a ProjectionInputCursor,
+        generation: ProjectionGeneration,
+    ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a;
+
+    fn projection_record<'a>(
+        &'a self,
+        scope: &'a ProjectionRecordScope,
+    ) -> impl Future<Output = Result<Option<ProjectionRecordMetadata>, ProjectionProtocolError>>
+           + Send
+           + 'a;
+
+    fn projection_observation<'a>(
+        &'a self,
+        causation_id: &'a str,
+        scope: &'a ProjectionRecordScope,
+        kind: ProjectionObservationKind,
+    ) -> impl Future<Output = Result<Option<ProjectionObservation>, ProjectionProtocolError>> + Send + 'a;
+
+    fn projection_changes<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        after: Option<&'a ProjectionChangeCursor>,
+        limit: usize,
+    ) -> impl Future<Output = Result<ProjectionChangeRead, ProjectionProtocolError>> + Send + 'a;
+
+    /// Compact durable changes through the supplied exact cursor. The returned
+    /// watermark is the last removed position; adapters never advertise a
+    /// larger window than they actually retain.
+    fn compact_projection_changes<'a>(
+        &'a self,
+        through: &'a ProjectionChangeCursor,
+    ) -> impl Future<Output = Result<u64, ProjectionProtocolError>> + Send + 'a;
+
+    fn projection_failure<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
 }

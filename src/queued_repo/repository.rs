@@ -19,14 +19,12 @@ use crate::microsvc::CausalHostProjections;
 use crate::projection::rebuild::{RebuildContext, SnapshotProjectionRebuildPlan};
 use crate::projection_protocol::{
     PartitionId, ProjectionCausationEvidenceBatch, ProjectionCausationEvidenceRequest,
-    ProjectionChangeCursor, ProjectionChangeRead, ProjectionCheckpoint, ProjectionCommitBatch,
-    ProjectionCommitResult, ProjectionExecutionSnapshotBatch,
+    ProjectionCommitBatch, ProjectionCommitResult, ProjectionExecutionSnapshotBatch,
     ProjectionExecutionSnapshotBatchRequest, ProjectionFailure, ProjectionFailureBatch,
-    ProjectionFailureLocation, ProjectionGeneration, ProjectionInputCursor,
-    ProjectionInputDisposition, ProjectionModelOwnership, ProjectionObservation,
-    ProjectionObservationKind, ProjectionPartitionRuntimeState, ProjectionProtocolError,
+    ProjectionFailureLocation, ProjectionGeneration, ProjectionInputDisposition,
+    ProjectionModelOwnership, ProjectionPartitionRuntimeState, ProjectionProtocolError,
     ProjectionProtocolStore, ProjectionQuerySnapshot, ProjectionQuerySnapshotRequest,
-    ProjectionRecordMetadata, ProjectionRecordScope, ProjectorTopologyId, TrustedProjectionInput,
+    ProjectionRecordMetadata, ProjectorTopologyId, TrustedProjectionInput,
 };
 use crate::read_model::{
     ReadModelLoadGraph, ReadModelLoadRequest, ReadModelScanPage, ReadModelScanRequest,
@@ -346,13 +344,6 @@ impl<R: ProjectionProtocolStore, L: LockManager> ProjectionProtocolStore
             -> impl Future<Output = Result<ProjectionCommitResult, ProjectionProtocolError>> + Send + '_;
         fn record_projection_failure(&self, batch: ProjectionFailureBatch)
             -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + '_;
-        fn projection_checkpoint<'a>(
-            &'a self,
-            cursor_scope: &'a ProjectionInputCursor,
-            generation: ProjectionGeneration,
-        ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a;
-        fn projection_record<'a>(&'a self, scope: &'a ProjectionRecordScope)
-            -> impl Future<Output = Result<Option<ProjectionRecordMetadata>, ProjectionProtocolError>> + Send + 'a;
         fn projection_input_disposition<'a>(&'a self, input: &'a TrustedProjectionInput)
             -> impl Future<Output = Result<ProjectionInputDisposition, ProjectionProtocolError>> + Send + 'a;
         fn projection_query_snapshot<'a>(&'a self, request: &'a ProjectionQuerySnapshotRequest)
@@ -368,33 +359,12 @@ impl<R: ProjectionProtocolStore, L: LockManager> ProjectionProtocolStore
             topology: &'a ProjectorTopologyId,
             partition: &'a PartitionId,
         ) -> impl Future<Output = Result<Option<ProjectionPartitionRuntimeState>, ProjectionProtocolError>> + Send + 'a;
-        fn projection_observation<'a>(
-            &'a self,
-            causation_id: &'a str,
-            scope: &'a ProjectionRecordScope,
-            kind: ProjectionObservationKind,
-        ) -> impl Future<Output = Result<Option<ProjectionObservation>, ProjectionProtocolError>> + Send + 'a;
-        fn projection_changes<'a>(
-            &'a self,
-            topology: &'a ProjectorTopologyId,
-            partition: &'a PartitionId,
-            after: Option<&'a ProjectionChangeCursor>,
-            limit: usize,
-        ) -> impl Future<Output = Result<ProjectionChangeRead, ProjectionProtocolError>> + Send + 'a;
         fn repair_projection<'a>(
             &'a self,
             topology: &'a ProjectorTopologyId,
             partition: &'a PartitionId,
             failure_id: &'a str,
         ) -> impl Future<Output = Result<ProjectionGeneration, ProjectionProtocolError>> + Send + 'a;
-        fn compact_projection_changes<'a>(&'a self, through: &'a ProjectionChangeCursor)
-            -> impl Future<Output = Result<u64, ProjectionProtocolError>> + Send + 'a;
-        fn projection_failure<'a>(
-            &'a self,
-            topology: &'a ProjectorTopologyId,
-            partition: &'a PartitionId,
-            failure_id: &'a str,
-        ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
         fn projection_failure_location<'a>(&'a self, failure_id: &'a str)
             -> impl Future<Output = Result<Option<ProjectionFailureLocation>, ProjectionProtocolError>> + Send + 'a;
         fn stopped_projection_failures<'a>(&'a self, topology: &'a ProjectorTopologyId)

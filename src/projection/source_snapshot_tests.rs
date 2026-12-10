@@ -567,7 +567,7 @@ fn rebuild_projector() -> crate::graphql::SurfaceProjector {
         .projector(SNAPSHOTS)
 }
 
-async fn rebuild_matrix(store: &impl ProjectionProtocolStore) {
+async fn rebuild_matrix(store: &impl ProjectionProtocolInspect) {
     let projector = rebuild_projector();
     let (_, binding) = projector.modeled[0].raw().unwrap();
     let physical = binding.physical_topology().unwrap();

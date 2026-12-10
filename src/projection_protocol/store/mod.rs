@@ -58,10 +58,14 @@ pub(crate) use commit::{
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) use decisions::same_input;
+// The change read's production caller exists only with `graphql`; the
+// conformance suite reads changes through it on every backend.
+#[cfg_attr(not(feature = "graphql"), allow(unused_imports))]
+pub(crate) use decisions::{change_page, change_read_window};
 pub(crate) use decisions::{
-    change_page, change_read_window, classify_input, corrupt_storage, ensure_active_input,
-    next_record, plan_repair, program_id_for_model, resolve_observation, sort_causation_evidence,
-    validate_input_identity, validate_pending_retry, validate_physical_row,
+    classify_input, commit_step, corrupt_storage, ensure_active_input, next_record, plan_repair,
+    program_id_for_model, resolve_observation, sort_causation_evidence, validate_input_identity,
+    validate_pending_retry, validate_physical_row, CommitStep,
 };
 pub use error::ProjectionProtocolError;
 pub(super) use helpers::domain_separated_digest;
@@ -78,6 +82,8 @@ pub(crate) use identity::{
 pub(crate) use ownership::validate_ownership_batch;
 pub use query::*;
 pub use r#trait::ProjectionChangeRead;
+#[cfg(test)]
+pub(crate) use r#trait::ProjectionProtocolInspect;
 pub(crate) use r#trait::ProjectionProtocolStore;
 pub(crate) use replay::SameTransactionProjectionEvidence;
 

@@ -12,27 +12,6 @@ pub(super) fn verify_stored_change(
     Ok(())
 }
 
-pub(super) fn checkpoint_from_stored(
-    cursor_scope: &ProjectionInputCursor,
-    source_epoch: ProjectionEpoch,
-    source_position: u64,
-    change: ProjectionChangeCursor,
-    gap_free: bool,
-) -> Result<ProjectionCheckpoint, ProjectionProtocolError> {
-    ProjectionCheckpoint::new(
-        ProjectionInputCursor::new(
-            cursor_scope.topology().clone(),
-            cursor_scope.projection_partition().clone(),
-            cursor_scope.source().clone(),
-            source_epoch,
-            source_position,
-        )?,
-        change,
-        gap_free,
-    )
-    .map_err(ProjectionProtocolError::from)
-}
-
 pub(super) fn decode_stored_receipt<DB>(
     row: &DB::Row,
     topology: &ProjectorTopologyId,
