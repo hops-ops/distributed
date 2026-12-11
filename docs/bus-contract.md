@@ -16,7 +16,7 @@ difference (`BusCapabilities`) and the suite checks the declared behaviour.
 | **A group shares its work** | Consumers of one group running side by side handle each message once between them (Kafka: see below). |
 | **The message arrives unchanged** | Name, kind, id, payload, content type and user metadata are what was sent. |
 | **One stream keeps its order** | Messages of one aggregate (the `x-distributed-source-aggregate-id` metadata the outbox sets) of one name arrive in the order they were produced. |
-| **Retryable failures are redelivered, a bounded number of times** | The message is handed back and delivered again after a backoff that grows with each delivery (`RunOptions::with_backoff`). On its `max_attempts`th failed delivery (100 by default, about 7 min 46 s with the default backoff; `with_max_attempts`) it is given up on like a permanent failure. An ordered router (`MessageRouter::ordered`, a projector's consumer) is never handed back: the runner holds the delivery through the backoff and retries it itself, so no later message overtakes it on any transport, and its last failure is recorded as the projector's terminal failure, never dead-lettered. On NATS its durable allows one unacknowledged delivery (`max_ack_pending` 1), so no replica or restarted process receives a later message while one is held. |
+| **Retryable failures are redelivered, a bounded number of times** | The message is handed back and delivered again after a backoff that grows with each delivery (`RunOptions::with_backoff`). On its `max_attempts`th failed delivery (100 by default, about 7 min 46 s with the default backoff; `with_max_attempts`) it is given up on like a permanent failure. An ordered router (`MessageRouter::ordered`, a stream-ordered projector's consumer) is never handed back: the runner holds the delivery through the backoff and retries it itself, so no later message overtakes it on any transport, and its last failure is recorded as the projector's terminal failure, never dead-lettered. On NATS its durable allows one unacknowledged delivery (`max_ack_pending` 1), so no replica or restarted process receives a later message while one is held. Every other router's failed delivery is handed back to the transport with the backoff. |
 | **Permanent failures are dead-lettered** | The runner stores `{message, reason, consumer, subscriber, error_kind, attempts, failed_at_ms}` as a `distributed.dead_letter` event on the same bus (its id is `dead-letter:{consumer}:{message id}:{failed_at_ms}`, so a message that dies twice is stored twice), then acknowledges the delivery. Later messages are not held up. A payload the handler cannot decode is a permanent failure like any other, and so is a delivery the transport cannot decode, except that a projector's consumer retains such a delivery and stops (`MessageRouter::undecodable`). |
 | **A consumer runs until shutdown** | A quiet transport does not end a run. `Shutdown::trigger` ends it with `Ok(())` after the delivery in hand is settled. `RunOptions::until_idle()` is the drain for tests: it ends when the transport has nothing to deliver (a Kafka consumer: its group joined and every assigned partition read to its end). |
 
@@ -25,6 +25,15 @@ failed delivery are done by the runner above the transport, which is why they
 are the same everywhere. A transport
 only receives, acknowledges, and hands a delivery back with a delay.
 
+A delivery a transport handed to a consumer that shut down before any
+handler saw it goes back to the transport. Redis Streams puts its delivery
+count back, so it is not counted. NATS JetStream counts it (the delivered
+count is the server's, and a nak cannot lower it), and so does RabbitMQ
+(the broker flags it redelivered; a `basic.get` in flight at shutdown, or
+an ordered consumer's prefetched delivery): such a message arrives one
+attempt further on, so rolling restarts bring an input closer to its last
+attempt without a handler having failed.
+
 ## Where transports differ
 
 Declared in each harness and checked by the suite:
@@ -32,13 +41,15 @@ Declared in each harness and checked by the suite:
 | Capability | In-memory | SQLite / Postgres | NATS | Kafka | RabbitMQ | Redis Streams | Knative (emulated) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Same id produced twice is stored once | events | events | yes, within the dedupe window | no | no | yes, within the dedupe window | events |
-| A message retried at once keeps its place | yes | yes | no | yes | yes | yes | yes |
+| A message retried at once keeps its place | yes | yes | no | yes | no, a copy goes to the tail | yes | yes |
+| A message waiting out its backoff holds up the ones behind it | yes | events; commands no | no | yes | no | no | yes |
+| Replicas of a group handle messages at the same time | commands | commands | yes | no (one partition per kind) | yes | yes | commands |
 | Delivery count seen by `max_attempts` | yes | yes | yes | yes | yes | yes | yes |
-| A consumer that takes over continues the count | yes | commands; events start again at 1 | yes | no, starts again at 1 | no, starts again at 2 | yes | yes |
+| A consumer that takes over continues the count | yes | commands; events start again at 1 | yes | no, starts again at 1 | yes (an ordered group's queue: no, starts again at 2) | yes | yes |
 | Backoff delay honoured | no, redelivered at once | yes | yes | yes, by holding the consumer | yes, by holding the consumer | yes, capped at the lease | no |
 | Order across names (one stream) | yes | yes | yes | yes, keyed by stream | events only | yes | yes |
 | A group member joining or leaving may redeliver | no | no | no | yes (partition rebalance) | no | no | no |
-| Replicas and a crashed replica keep the group's order | yes | yes | yes | yes | yes | yes | not declared (a Knative broker gives none) |
+| Replicas and a crashed replica keep an ordered router's group in order | yes | yes | yes | yes | yes | yes | not declared (a Knative broker gives none) |
 | Metadata added on delivery | none | none | none | none | none | none | `source` |
 
 Not covered by the suite; do not rely on it across transports:
@@ -73,8 +84,8 @@ harnesses by `tests/common/src/transport/projector.rs`
 | SQLite / Postgres | yes: one subscriber of a group reads the log, under the group's lease |
 | NATS JetStream | yes: a projector's durable allows one unacknowledged delivery (`max_ack_pending` 1) |
 | Kafka | yes: keyed by stream, one consumer per partition |
-| RabbitMQ | yes: single-active-consumer queues read with a prefetch of one; a retry is requeued in its place |
-| Redis Streams | yes: one reader per group (the group's reader key); the group's oldest pending entry is delivered before any new one |
+| RabbitMQ | yes: a stream-ordered projector's queue has a single active consumer and is read with a prefetch of one; a retry is requeued in its place |
+| Redis Streams | yes: a stream-ordered projector's group has one reader (the group's reader key); its oldest pending entry is delivered before any new one |
 | Knative (default broker) | **no**: a broker delivers each event by its own HTTP request, with retries, in no particular order |
 | celld Queue | **no**: relaying a cell's outbox to a native bus, it retries each failed delivery on its own, so a retried event can reach the native bus after a later one of its aggregate, and the native bus keeps that wrong order |
 
@@ -82,7 +93,14 @@ A stream-ordered projection behind Knative or celld Queue stops whenever
 the order breaks. Make such a projection a snapshot projection, or consume
 it from a bus in the table that orders. Nothing partitions a queue by
 aggregate: one reader per group (or per queue) is how these buses keep
-order, so a group's throughput is one consumer's.
+order, so a stream-ordered projector's throughput is one consumer's, and
+its group waits on its head: while the oldest input is retried, held by
+a consumer that stalled, or orphaned by one that died (until the lease or
+the broker hands it back), nothing behind it is delivered. That wait is
+the price of the order, and only a stream-ordered projector pays it: the
+consumers of handlers, commands and snapshot projectors are unordered, so
+their replicas share the work and a failing message does not hold up the
+others (on RabbitMQ, Redis Streams and NATS; see the table above).
 
 The shapes behind the table:
 
@@ -113,20 +131,45 @@ The shapes behind the table:
   answering cannot hang a drain.
 - **RabbitMQ** declares one queue per command name on send, so a command
   sent before any listener is kept; a listener of two names reads two
-  queues. A group's events share one queue. Every queue is declared with
-  `x-single-active-consumer`, and a consumer reads it with `basic.consume`
-  and a prefetch of one: one consumer of a queue is active at a time, and
-  when it stops (or its connection dies) the broker hands its unacknowledged
-  delivery back in its place and activates the next. Dead letters are also
-  kept in the durable `{ns}.dead-letters` queue, declared before the first
-  one is published, so none is lost when no group subscribes to them. Every
+  queues. A group's events share one queue. Dead letters are also kept in
+  the durable `{ns}.dead-letters` queue, declared before the first one is
+  published, so none is lost when no group subscribes to them. Every
   message is published persistent (`delivery_mode` 2), so a durable queue
-  keeps it across a broker restart. A retry holds the delivery for the
-  backoff and then requeues it (`basic.nack`, requeue), in its place, so it
-  is delivered again before the messages behind it. AMQP only flags a
-  redelivery, so the consumer counts the deliveries of a message it hands
-  back itself; a consumer that takes a requeued message over counts it from
-  2.
+  keeps it across a broker restart. Every declaration runs on a channel of
+  its own: a queue that exists with other arguments is refused by the
+  broker (`PRECONDITION_FAILED`, 406), which closes only that channel, and
+  the consumer fails with a permanent error that names the queue; drain and
+  delete the queue, then start the consumer again. Publishing goes on.
+  - An unordered consumer (handlers, commands, snapshot projectors) polls
+    its queues with `basic.get`, so replicas compete for a queue's
+    messages. A retry holds the delivery for the backoff, then queues a
+    copy at the tail of the queue that counts the failed delivery in its
+    `x-distributed-failed-deliveries` header, and acknowledges the
+    original: the messages behind it go first, and whichever consumer
+    takes the copy continues the count. Command and dead-letter queues are
+    always of this kind.
+  - A stream-ordered projector's group queue is declared with
+    `x-single-active-consumer` and read with `basic.consume` and a prefetch
+    of one: one consumer of the queue is active at a time, and when it
+    stops (or its connection dies) the broker hands its unacknowledged
+    delivery back in its place and activates the next. A handed-back
+    delivery is requeued (`basic.nack`, requeue) in its place. AMQP only
+    flags a redelivery, so the consumer counts the deliveries of a message
+    it hands back itself; a consumer that takes a requeued message over
+    counts it from 2. A consumer the broker cancels (its queue deleted, a
+    queue failover) ends the run with an error, so it is restarted.
+  - A retry holds its delivery unacknowledged for at most `MAX_RETRY_HOLD`
+    (60 s); a longer backoff is cut to it. The broker closes a channel that
+    holds a delivery past its `consumer_timeout` (30 min by default). A
+    stream-ordered projector's runner holds its input through every retry
+    (see the retry row above), so its hold is the sum of its backoffs and
+    handler runs: about 8 min with the defaults (100 attempts, at most 5 s
+    apart). Keep `max_attempts` × the backoff's maximum well below the
+    broker's `consumer_timeout`. Past it, the broker requeues the input in
+    its place (the order holds), the consumer's acknowledgement fails, and
+    the run ends with an error and is restarted; the attempt count starts
+    again at 2, so with `with_max_attempts(u32::MAX)` this repeats every
+    `consumer_timeout` while the input keeps failing.
 - **The SQL log** (SQLite / Postgres events) has no per-entry delivery
   count; the subscriber counts the deliveries of the entry it holds, so a
   restart or a lease handed to another subscriber starts again at 1. Kafka
@@ -134,13 +177,30 @@ The shapes behind the table:
   consumer that restarts more often than its attempts run out never gives
   up on a message.
 - **Redis Streams** sends every message of a kind to one stream
-  (`<prefix>:{<ns>}:cmd`, `…:evt`) read with a consumer group. One consumer
-  of a group reads at a time: it holds the group's reader key
-  (`<stream>:reader:<group>`), renewed on every read, which expires a lease
-  after its holder stops; the others wait. The reader delivers the group's
-  oldest pending entry before any new one, waiting until it is claimable: a
-  nacked entry after its backoff, an entry a dead consumer held after the
-  lease.
+  (`<prefix>:{<ns>}:cmd`, `…:evt`) read with a consumer group. An entry
+  stays pending until it is acknowledged; a nack makes it claimable once its
+  backoff has passed, and an entry a consumer stopped renewing for the lease
+  (a crash, a stall) is claimable by the others. A consumer renews,
+  acknowledges and hands back an entry only while it still owns it: once
+  another consumer claimed it, the stalled one leaves it to that consumer,
+  which delivers it again (a duplicate its inbox removes).
+  - An unordered consumer (handlers, commands, snapshot projectors) claims
+    an entry idle for the lease (`XAUTOCLAIM`) before it reads new ones.
+    Replicas read side by side, and the entries behind a nacked one are
+    delivered while it waits out its backoff.
+  - A stream-ordered projector's group has one reader at a time: it holds
+    the group's reader key (`<stream>:reader:<group>`), renewed on every
+    read, which expires a lease after its holder stops; the others wait.
+    The reader delivers the group's oldest pending entry before any new
+    one, waiting until it is claimable: a nacked entry after its backoff,
+    an entry a dead consumer held after the lease. The reader key is a
+    plain key: on Redis Cluster or Sentinel, a failover that loses a
+    recent write (replication is asynchronous) can lose it, and until the
+    old reader's next renewal two consumers may both read the group, so an
+    input may be projected after a later one and stop the projector with
+    `out_of_order_input` (it never folds the stream wrongly); discard the
+    input to resume. A key on an asynchronously replicated primary cannot
+    close this window.
 - **Knative** delivers by HTTP push through Triggers and has no in-process
   consumer. Its suite runs `KnativeBus` against a broker emulator that
   decodes each CloudEvent with the ingress decoder (`decode_cloud_event`)

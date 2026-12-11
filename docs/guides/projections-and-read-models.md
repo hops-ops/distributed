@@ -380,21 +380,30 @@ aggregate, or react to a later domain event.
 ends when every consumer is idle at the same time, so an event a handler
 publishes during the run is projected in that run.
 
-A projector's input is never passed while it fails. A retryable failure is
-retried by the consumer itself, which holds the delivery through the backoff
+A stream-ordered projector's input is never passed while it fails. A
+retryable failure is retried by the consumer itself, which holds the delivery through the backoff
 instead of handing it back to the bus: a bus that does not keep a retried
 message's place (NATS JetStream) would otherwise deliver the next input
 first, and the retried one, now older than its stream's head, would be late:
 a stream-ordered program would stop with `out_of_order_input`. When the attempts run out
 (`RunOptions::max_attempts`) the failure is recorded like a permanent one.
+A snapshot projection takes its inputs in any order, so its consumer hands
+a failed input back to the bus like any handler, and the inputs behind it
+go on; its last failure is still recorded, never dead-lettered.
 
-The same holds across processes. On NATS JetStream a projector's durable
+The same holds across processes. On NATS JetStream a stream-ordered
+projector's durable
 consumer allows one unacknowledged delivery (`max_ack_pending` 1; an
 existing durable is updated in place), so while one replica holds an input,
 or after a process died holding it, no replica receives a later one: the
 held input comes back first, after the consumer's ack wait (30 s by
-default). Running several replicas of a service therefore gives a projector
-failover, not parallelism. The SQL log gets the same from its group lease.
+default). RabbitMQ gives the same with a single-active-consumer queue, Redis
+Streams with one reader per group. Running several replicas of a service
+therefore gives a stream-ordered projector failover, not parallelism, and
+its group waits on its oldest input while that input is retried or held:
+the order costs that head-of-line wait. The SQL log gets the same from its
+group lease. A snapshot projector's replicas share its work on RabbitMQ,
+Redis Streams and NATS.
 
 Every projector input is a canonical domain event occurrence, as the outbox
 publishes it: an aggregate's event, or an external fact published with
@@ -448,9 +457,9 @@ the Knative ingress alike. A snapshot projection runs correctly on every one
 of them. A stream-ordered projection also needs each aggregate's events in
 order, through retries, crashes and replicas, which the in-memory bus, the
 SQL log, NATS JetStream, Kafka (keyed by stream), RabbitMQ
-(single-active-consumer queues, prefetch one, a retry requeued in its place)
-and Redis Streams (one reader per group, the oldest pending entry first)
-give. A default Knative broker and a celld Queue relay in front of a native
+(a stream-ordered projector's queue has a single active consumer, prefetch
+one, a retry requeued in its place) and Redis Streams (one reader per
+stream-ordered projector's group, the oldest pending entry first) give. A default Knative broker and a celld Queue relay in front of a native
 bus do not: a Knative broker delivers each event by its own request, and
 celld Queue retries each failed delivery on its own, so a reordered pair of
 one aggregate's events stops the projector with `out_of_order_input` (it
