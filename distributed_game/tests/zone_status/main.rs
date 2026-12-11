@@ -490,3 +490,92 @@ async fn a_late_activity_report_does_not_roll_the_row_back() {
     assert_eq!(status, "hibernated");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Lease and hibernation-slot events can reach the bus out of commit order
+/// too (the cells' outbox Queue retries a refused relay after the next one
+/// went through). Each carries its cell's whole post-transition state, so a
+/// late `zone.activated` must not bring a released lease back, and a late
+/// first save must not replace the newer snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_lease_and_snapshot_events_do_not_roll_rows_back() {
+    use base64::Engine as _;
+    use distributed::bus::{Bus, RunOptions};
+
+    let clock = ManualClock::new(SystemTime::UNIX_EPOCH + Duration::from_millis(T0));
+    let lease = mount_zone_lease(cell::<ZoneLease>("ZoneLease", "z-late", &clock));
+    let state = mount_zone_state(cell::<ZoneState>("ZoneState", "z-late", &clock));
+    let held = dispatch(
+        &lease,
+        ACQUIRE,
+        json!({ "zone_id": "z-late", "holder": "A#1", "ttl_ms": 60_000 }),
+    )
+    .await;
+    for version in ["v1", "v2"] {
+        dispatch(
+            &state,
+            SAVE,
+            json!({ "zone_id": "z-late", "token": held["token"], "content_version": version,
+                    "inline_b64": base64::engine::general_purpose::STANDARD.encode([7u8; 4]) }),
+        )
+        .await;
+    }
+    dispatch(
+        &lease,
+        RELEASE,
+        json!({ "zone_id": "z-late", "holder": "A#1", "token": held["token"] }),
+    )
+    .await;
+
+    // Newest first: every older event arrives after the one that supersedes it.
+    let mut events = lease.durable_outbox().unwrap();
+    events.extend(state.durable_outbox().unwrap());
+    events.sort_by_key(|m| std::cmp::Reverse(m.created_at));
+    assert_eq!(events.len(), 4, "activated, released, saved ×2");
+
+    let dir = std::env::temp_dir().join(unique::unique("zone-status-late"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bus_url = format!("sqlite:{}?mode=rwc", dir.join("bus.db").display());
+    let pool = sqlx::SqlitePool::connect(&bus_url).await.unwrap();
+    let bus = SqliteBus::new(pool.clone());
+    bus.ensure_tables().await.unwrap();
+    for event in events {
+        bus.publish_message(Message::from(event)).await.unwrap();
+    }
+    let read_url = format!("sqlite:{}?mode=rwc", dir.join("read.db").display());
+    let repo = SqliteRepository::connect_and_migrate(&read_url)
+        .await
+        .unwrap();
+    repo.bootstrap_table_schema_for_dev(&read_model_catalog().table_registry().unwrap())
+        .await
+        .unwrap();
+    let (leases, snapshots) = projectors();
+    Service::new()
+        .named(APPLICATION)
+        .routes(
+            Routes::new()
+                .with_read_model_store(repo.clone())
+                .modeled_projector(leases)
+                .handle(project_leases)
+                .modeled_projector(snapshots)
+                .handle(project_snapshots),
+        )
+        .with_bus(SqliteBus::new(pool))
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+
+    let status: String = sqlx::query_scalar("SELECT status FROM zone_leases WHERE zone_id = ?")
+        .bind("z-late")
+        .fetch_one(repo.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "released");
+    let version: String =
+        sqlx::query_scalar("SELECT content_version FROM zone_snapshots WHERE zone_id = ?")
+            .bind("z-late")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+    assert_eq!(version, "v2");
+    let _ = std::fs::remove_dir_all(dir);
+}

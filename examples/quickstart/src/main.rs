@@ -181,8 +181,12 @@ pub fn SaveTodo() -> Mutation<()> {
 distributed::projection! {
     pub const TODOS: ProjectionDescriptor<EventualOnly> = {
         name: "project_todos",
-        version: 1,
+        version: 2,
         model: Todos,
+        // Every event carries the whole todo, so a row is the newest event
+        // of its todo: an older one delivered late changes nothing. This
+        // works on every bus, ordered or not.
+        source: aggregate_snapshot,
         on {
             events: [TodoCreatedDomainEvent],
             mutation: SaveTodo,
@@ -257,4 +261,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     eprintln!("quickstart: GraphQL on http://{bind}/graphql ({database_url})");
     distributed::microsvc::serve(service, &bind).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use distributed::bus::{Bus, InMemoryBus, Message, RunOptions};
+    use distributed::microsvc::{SqlStores, SqliteStores};
+    use distributed::outbox::OutboxMessage;
+    use distributed::read_model::ReadModelWorkspaceExt;
+    use distributed::table::{RowKey, RowValue};
+
+    use super::*;
+
+    /// A bus that does not keep one todo's events in order hands the
+    /// projector the newer one first. Each event carries the whole todo, so
+    /// the newer row stands and the older event, arriving late, changes
+    /// nothing. (The quickstart records one event per todo; a second
+    /// `todo.created` stands in for any later event of the same todo.)
+    #[tokio::test]
+    async fn an_older_event_arriving_after_a_newer_one_leaves_the_newer_row() {
+        let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+        stores
+            .bootstrap_read_models(read_models().catalog())
+            .await
+            .unwrap();
+        let bus = InMemoryBus::new();
+
+        let mut todo = Todo::default();
+        todo.entity.set_causation_id("command-1");
+        todo.create("alice", "t1", "Hello").unwrap();
+        todo.created("t1".into(), "alice".into(), "Hello again".into())
+            .unwrap();
+        let messages = todo
+            .entity
+            .pending_domain_events()
+            .iter()
+            .map(|occurrence| {
+                OutboxMessage::from_domain_event_occurrence(occurrence)
+                    .unwrap()
+                    .into()
+            })
+            .collect::<Vec<Message>>();
+        assert_eq!(messages.len(), 2);
+
+        for message in messages.into_iter().rev() {
+            bus.publish_message(message).await.unwrap();
+            build_service(&stores)
+                .with_bus(bus.clone())
+                .run(RunOptions::until_idle())
+                .await
+                .unwrap();
+            let title = stores
+                .read_models
+                .workspace()
+                .load::<Todos>(RowKey::new([("todo_id", RowValue::String("t1".into()))]))
+                .one()
+                .await
+                .unwrap()
+                .map(|row| row.data.title);
+            assert_eq!(title.as_deref(), Some("Hello again"));
+        }
+    }
 }

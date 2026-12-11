@@ -13,9 +13,9 @@
 //! Each event carries its cell's post-transition state, so a row is an
 //! upsert of the body ([`ZONE_LEASES`], [`ZONE_SNAPSHOTS`],
 //! [`ZONE_ACTIVITIES`]). The bus does not promise commit order: a celld
-//! outbox Queue retry relays an older activity report after a newer one, so
-//! [`ZONE_ACTIVITIES`] is fenced on the cell's aggregate sequence
-//! (`source: aggregate_snapshot`). [`ZoneStatus::of`] combines a zone's rows: a zone hosted as a
+//! outbox Queue retry relays an older event after a newer one, so every
+//! row is fenced on its cell's aggregate sequence
+//! (`source: aggregate_snapshot`): a late event changes nothing. [`ZoneStatus::of`] combines a zone's rows: a zone hosted as a
 //! celld object ([`crate::celld_zone`]) has only an activity row (active /
 //! dormant / hibernated); a zone on the native multi-host server has lease
 //! and snapshot rows. Mount [`projectors`] on a consumer service (any read
@@ -129,8 +129,11 @@ pub fn SaveZoneSnapshot() -> Mutation<()> {
 distributed::projection! {
     pub const ZONE_LEASES: ProjectionDescriptor<EventualOnly> = {
         name: "project_zone_leases",
-        version: 1,
+        version: 2,
         model: ZoneLeases,
+        // Whole post-transition lease per event, relayed like the activity
+        // reports below: a late one must not roll the row back.
+        source: aggregate_snapshot,
         on {
             events: [
                 ZoneLeaseActivatedDomainEvent,
@@ -146,8 +149,11 @@ distributed::projection! {
 distributed::projection! {
     pub const ZONE_SNAPSHOTS: ProjectionDescriptor<EventualOnly> = {
         name: "project_zone_snapshots",
-        version: 1,
+        version: 2,
         model: ZoneSnapshots,
+        // Whole post-command slot status per event: a late one must not
+        // roll the row back.
+        source: aggregate_snapshot,
         on {
             events: [ZoneStateSavedDomainEvent, ZoneStateDeletedDomainEvent],
             mutation: SaveZoneSnapshot,

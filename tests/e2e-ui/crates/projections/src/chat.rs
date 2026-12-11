@@ -22,6 +22,10 @@ pub fn SaveChatMessage() -> Mutation<()> {
 }
 
 // Event-first: on { events, mutation, input }.
+//
+// Stream-ordered, and order cannot hurt it: every chat message is an
+// aggregate of its own with one event (`chat_message.posted`), so its stream
+// never holds an older event to arrive late; a redelivery is a duplicate.
 // Macro is `projection!` (crate root); `distributed::projection` is the module.
 distributed::projection! {
     pub const CHAT_MESSAGES: ProjectionDescriptor<DirectCandidate> = {

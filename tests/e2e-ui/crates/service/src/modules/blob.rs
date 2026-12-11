@@ -200,6 +200,59 @@ mod tests {
         );
     }
 
+    /// No projector consumes `blob.*` events: `BLOB_GAMES` is direct, so
+    /// each command writes its game's row in the same transaction as the
+    /// events, and two commands on one game serialize on the aggregate's
+    /// version. A bus that reorders a game's events therefore reorders
+    /// nothing a read model sees: the events, delivered newest first, write
+    /// no row and stop no projection.
+    #[tokio::test]
+    async fn blob_events_delivered_out_of_order_touch_no_projection() {
+        use distributed::bus::{Bus, InMemoryBus, Message, RunOptions};
+        use distributed::microsvc::{SqlStores, SqliteStores};
+        use distributed::outbox::OutboxMessage;
+
+        let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+        stores
+            .bootstrap_read_models(e2e_readmodels::read_models().catalog())
+            .await
+            .unwrap();
+        let bus = InMemoryBus::new();
+        let mut game = BlobGame::default();
+        game.entity.set_causation_id("command-1");
+        game.start_with_demo("g1", "alice").unwrap();
+        game.move_dir("alice", Direction::Right).unwrap();
+        let mut events = game
+            .entity
+            .pending_domain_events()
+            .iter()
+            .map(|occurrence| {
+                OutboxMessage::from_domain_event_occurrence(occurrence)
+                    .unwrap()
+                    .into()
+            })
+            .collect::<Vec<Message>>();
+        assert_eq!(events.len(), 2, "started, moved");
+        events.reverse();
+        for event in events {
+            bus.publish_message(event).await.unwrap();
+        }
+        let service = || crate::modules::compose::build_service(&stores).with_bus(bus.clone());
+        service().run(RunOptions::until_idle()).await.unwrap();
+
+        assert!(service().stopped_projections().await.unwrap().is_empty());
+        use distributed::read_model::ReadModelWorkspaceExt;
+        use distributed::table::{RowKey, RowValue};
+        let row = stores
+            .read_models
+            .workspace()
+            .load::<BlobGames>(RowKey::new([("game_id", RowValue::String("g1".into()))]))
+            .one()
+            .await
+            .unwrap();
+        assert!(row.is_none(), "only the command writes a game's row");
+    }
+
     #[test]
     fn a_move_addresses_its_game_cell() {
         let input = BlobMoveInput {

@@ -47,8 +47,12 @@ pub fn SaveBorough() -> Mutation<()> {
 distributed::projection! {
     pub const BOROUGHS: ProjectionDescriptor<EventualOnly> = {
         name: "project_boroughs",
-        version: 1,
+        version: 2,
         model: Boroughs,
+        // Each event carries the whole borough, and the celld outbox Queue
+        // can relay an older one after a newer one: fence on the borough
+        // cell's sequence so a late event changes nothing.
+        source: aggregate_snapshot,
         on {
             events: [
                 BoroughChangedDomainEvent,
