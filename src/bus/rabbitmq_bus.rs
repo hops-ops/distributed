@@ -27,11 +27,11 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use lapin::options::{ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions};
+use lapin::options::{ExchangeDeclareOptions, QueueBindOptions};
 use lapin::types::{FieldTable, ShortString};
 use lapin::{Channel, ExchangeKind};
 
-use super::rabbitmq::{connect_channel, publish_confirmed, RabbitSource};
+use super::rabbitmq::{connect_channel, declare_queue, publish_confirmed, RabbitSource};
 use super::{
     retryable, run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, PublishDeadLetters,
     RunOptions, TransportError, DEAD_LETTER_EVENT,
@@ -254,18 +254,7 @@ impl RabbitBus {
     }
 
     async fn declare_queue(&self, channel: &Channel, queue: &str) -> Result<(), TransportError> {
-        channel
-            .queue_declare(
-                ShortString::from(queue),
-                QueueDeclareOptions {
-                    durable: true,
-                    ..Default::default()
-                },
-                FieldTable::default(),
-            )
-            .await
-            .map_err(|err| retryable("amqp queue_declare", err))?;
-        Ok(())
+        declare_queue(channel, queue).await
     }
 
     async fn declare_events_exchange(
@@ -362,7 +351,7 @@ impl BusConsumer for RabbitBus {
             self.declare_queue(&channel, &queue).await?;
             queues.push(queue);
         }
-        let source = RabbitSource::multi(channel, queues, Some(self.command_prefix()?));
+        let source = RabbitSource::consume(channel, queues, Some(self.command_prefix()?)).await?;
         let options = options.or_dead_letters(|| Arc::new(PublishDeadLetters(self.clone())));
         run_source(router, source, options).await
     }
@@ -381,7 +370,7 @@ impl BusConsumer for RabbitBus {
             .resolve_consumer_group(router.as_ref(), "rabbitmq")?;
         let channel = connect_channel(&self.uri).await?;
         // Events are published with routing key == the bare event name.
-        let source = RabbitSource::multi(channel, vec![self.group_queue(&group)?], None);
+        let source = RabbitSource::consume(channel, vec![self.group_queue(&group)?], None).await?;
         let options = options.or_dead_letters(|| Arc::new(PublishDeadLetters(self.clone())));
         run_source(router, source, options).await
     }

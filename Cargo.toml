@@ -57,7 +57,7 @@ grpc = ["dep:tonic", "dep:tonic-prost", "dep:prost", "runtime-tokio"]
 postgres = ["dep:sqlx", "runtime-tokio", "sqlx/postgres", "sqlx/migrate", "sqlx/runtime-tokio", "sqlx/json", "common/postgres"]
 sqlite = ["dep:sqlx", "runtime-tokio", "sqlx/migrate", "sqlx/runtime-tokio", "sqlx/sqlite", "sqlx/json", "common/sqlite"]
 nats = ["dep:async-nats", "dep:futures", "runtime-tokio"]
-rabbitmq = ["dep:lapin", "dep:futures", "runtime-tokio"]
+rabbitmq = ["dep:lapin", "runtime-tokio"]
 kafka = ["dep:rdkafka", "runtime-tokio", "common/kafka"]
 # `bus::RedisStreamPublisher`: the Redis Streams `MessagePublisher`.
 redis-streams = ["dep:redis", "runtime-tokio"]

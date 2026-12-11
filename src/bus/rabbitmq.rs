@@ -3,25 +3,30 @@
 //! [`RabbitPublisher`] publishes a canonical [`Message`] to the default exchange
 //! keyed by the message name, as a persistent message, waiting for the
 //! **publisher confirm** (the durable publish threshold). [`RabbitSource`]
-//! polls a queue with `basic_get`. An ack acknowledges the delivery; a nack
-//! (a retry) queues a copy that counts the failed delivery and then
-//! acknowledges the original, so the attempt count travels with the message.
+//! consumes single-active-consumer queues with a prefetch of one, so a queue
+//! is delivered in order to one consumer at a time. An ack acknowledges the
+//! delivery; a nack (a retry) requeues it in its place.
 //!
 //! Requires the `rabbitmq` feature. Integration-tested in
 //! `tests/transports/rabbitmq_transport` against a broker (see `compose.yaml`).
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::stream::{BoxStream, SelectAll, StreamExt};
 use lapin::message::Delivery;
 use lapin::options::{
-    BasicAckOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions, ConfirmSelectOptions,
-    QueueDeclareOptions,
+    BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
+    ConfirmSelectOptions, QueueDeclareOptions,
 };
+use lapin::protocol::constants::REPLY_SUCCESS;
 use lapin::types::{AMQPValue, FieldTable, ShortString};
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties};
 
 use super::source::{MessageSource, ReceivedMessage};
-use super::wire_envelope::parse_failed_deliveries;
 use super::{retryable, MessagePublisher, TransportError};
 use super::{strip_address_prefix, Message, WireEnvelope};
 
@@ -138,68 +143,119 @@ impl MessagePublisher for RabbitPublisher {
     }
 }
 
-/// Polls one or more queues with `basic_get`, resolving the message name from
-/// the delivery's routing key (stripping a configured prefix — used by
+/// How long [`RabbitSource::recv`] waits for the broker to push a delivery
+/// before it reports that nothing is available.
+pub const RECEIVE_WAIT: Duration = Duration::from_millis(200);
+
+/// The queue arguments every queue a consumer reads is declared with: one
+/// consumer of the queue is active at a time (`x-single-active-consumer`), so
+/// replicas take over from each other instead of splitting the queue.
+pub(super) fn queue_arguments() -> FieldTable {
+    let mut arguments = FieldTable::default();
+    arguments.insert(
+        ShortString::from("x-single-active-consumer"),
+        AMQPValue::Boolean(true),
+    );
+    arguments
+}
+
+/// Declare the durable queue `queue` with [`queue_arguments`].
+pub(super) async fn declare_queue(channel: &Channel, queue: &str) -> Result<(), TransportError> {
+    channel
+        .queue_declare(
+            ShortString::from(queue),
+            QueueDeclareOptions {
+                durable: true,
+                ..Default::default()
+            },
+            queue_arguments(),
+        )
+        .await
+        .map_err(|err| retryable("amqp queue_declare", err))?;
+    Ok(())
+}
+
+type Deliveries = SelectAll<BoxStream<'static, (String, Result<Delivery, lapin::Error>)>>;
+
+/// Attempts this consumer counted for the messages it handed back, by
+/// [`delivery_key`]. A requeued message keeps its headers, so its count
+/// lives here: the consumer that takes it over sees it flagged as
+/// redelivered and counts from there.
+type Counted = Arc<Mutex<HashMap<u64, u32>>>;
+
+/// Consumes one or more queues, resolving the message name from the
+/// delivery's routing key (stripping a configured prefix — used by
 /// [`RabbitBus`](super::RabbitBus) for its `{ns}.cmd.` command queues).
 ///
-/// Polling is *sticky*: each `recv` starts at the queue that last yielded a
-/// message, so draining a busy queue costs one `basic_get` per message instead
-/// of re-polling every just-empty queue each time. `recv` reports nothing
-/// available after one empty cycle over all queues; an idle consumer then
-/// waits [`POLL_INTERVAL`] before the next cycle.
-/// How long an idle [`RabbitSource`] waits between polls.
-pub const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
+/// Every queue is a single-active-consumer queue read with a prefetch of
+/// one: the broker hands this consumer one delivery of a queue at a time, in
+/// queue order, and only while no other consumer of the queue is active. A
+/// handed-back delivery is requeued in its place, so it is delivered again
+/// before the messages behind it.
 pub struct RabbitSource {
-    channel: Channel,
-    queues: Vec<String>,
+    deliveries: Deliveries,
     strip_prefix: Option<String>,
-    /// Index of the queue that most recently yielded a message.
-    current: usize,
+    counted: Counted,
+    /// Kept open for the run: closing it hands every unacknowledged delivery
+    /// back to its queue and lets another consumer become active.
+    channel: Channel,
 }
 
 impl RabbitSource {
-    /// Wrap an existing channel bound to `queue`. With the default exchange the
-    /// routing key equals the queue name, so the delivered routing key is the
-    /// message name consumers subscribe to. Enable publisher confirms on the
-    /// channel: a retry queues a copy of the message on it and acknowledges
-    /// the original once the copy is stored.
-    pub fn new(channel: Channel, queue: impl Into<String>) -> Self {
-        Self::multi(channel, vec![queue.into()], None)
+    /// Consume `queue` on `channel`. With the default exchange the routing
+    /// key equals the queue name, so the delivered routing key is the message
+    /// name consumers subscribe to. Declare the queue with
+    /// [`x-single-active-consumer`](https://www.rabbitmq.com/docs/consumers#single-active-consumer)
+    /// for one active consumer.
+    pub async fn new(channel: Channel, queue: impl Into<String>) -> Result<Self, TransportError> {
+        Self::consume(channel, vec![queue.into()], None).await
     }
 
-    /// Poll several queues on one channel, optionally stripping `strip_prefix`
-    /// from each delivery's routing key when deriving the message name.
-    pub(super) fn multi(
+    /// Consume several queues on one channel, optionally stripping
+    /// `strip_prefix` from each delivery's routing key when deriving the
+    /// message name.
+    pub(super) async fn consume(
         channel: Channel,
         queues: Vec<String>,
         strip_prefix: Option<String>,
-    ) -> Self {
-        Self {
-            channel,
-            queues,
-            strip_prefix,
-            current: 0,
+    ) -> Result<Self, TransportError> {
+        channel
+            .basic_qos(1, BasicQosOptions::default())
+            .await
+            .map_err(|err| retryable("amqp basic_qos", err))?;
+        let mut deliveries = Deliveries::default();
+        for queue in queues {
+            let consumer = channel
+                .basic_consume(
+                    ShortString::from(queue.as_str()),
+                    ShortString::from(""),
+                    BasicConsumeOptions::default(),
+                    FieldTable::default(),
+                )
+                .await
+                .map_err(|err| retryable("amqp basic_consume", err))?;
+            deliveries.push(
+                consumer
+                    .map(move |delivery| (queue.clone(), delivery))
+                    .boxed(),
+            );
         }
+        Ok(Self {
+            deliveries,
+            strip_prefix,
+            counted: Counted::default(),
+            channel,
+        })
     }
 
-    /// Connect, declare a durable queue, and poll it. The default exchange routes
-    /// a message published with routing key == `queue` into this queue, so the
-    /// queue name is the message name consumers subscribe to.
+    /// Connect, declare a durable single-active-consumer queue, and consume
+    /// it. The default exchange routes a message published with routing key
+    /// == `queue` into this queue, so the queue name is the message name
+    /// consumers subscribe to.
     pub async fn connect(uri: &str, queue: &str) -> Result<Self, TransportError> {
         let channel = connect_channel(uri).await?;
-        channel
-            .queue_declare(
-                ShortString::from(queue),
-                QueueDeclareOptions {
-                    durable: true,
-                    ..Default::default()
-                },
-                FieldTable::default(),
-            )
-            .await
-            .map_err(|err| retryable("amqp queue_declare", err))?;
-        Ok(Self::new(channel, queue))
+        declare_queue(&channel, queue).await?;
+        Self::new(channel, queue).await
     }
 }
 
@@ -211,34 +267,41 @@ impl MessageSource for RabbitSource {
     }
 
     async fn recv(&mut self) -> Result<Option<Self::Received>, TransportError> {
-        for offset in 0..self.queues.len() {
-            let index = (self.current + offset) % self.queues.len();
-            let got = self
-                .channel
-                .basic_get(
-                    ShortString::from(self.queues[index].as_str()),
-                    BasicGetOptions::default(),
-                )
-                .await
-                .map_err(|err| retryable("amqp basic_get", err))?;
-            if let Some(get) = got {
-                self.current = index;
-                let routing_key = get.delivery.routing_key.to_string();
-                let name = strip_address_prefix(routing_key, self.strip_prefix.as_deref());
-                return Ok(Some(RabbitReceived::from_delivery(
-                    get.delivery,
-                    name,
-                    self.channel.clone(),
-                    self.queues[index].clone(),
-                )));
-            }
-        }
-        Ok(None)
+        let Ok(next) = tokio::time::timeout(RECEIVE_WAIT, self.deliveries.next()).await else {
+            return Ok(None);
+        };
+        let Some((queue, delivery)) = next else {
+            return Err(TransportError::retryable(
+                "amqp consumer: the broker cancelled the consumer",
+            ));
+        };
+        let delivery = delivery.map_err(|err| retryable("amqp delivery", err))?;
+        let routing_key = delivery.routing_key.to_string();
+        let name = strip_address_prefix(routing_key, self.strip_prefix.as_deref());
+        Ok(Some(RabbitReceived::from_delivery(
+            delivery,
+            name,
+            &queue,
+            self.counted.clone(),
+        )))
     }
 
-    async fn ready(&mut self) {
-        tokio::time::sleep(POLL_INTERVAL).await
+    async fn finish(&mut self) -> Result<(), TransportError> {
+        self.channel
+            .close(REPLY_SUCCESS, ShortString::from("consumer finished"))
+            .await
+            .map_err(|err| retryable("amqp channel close", err))
     }
+}
+
+/// Identifies a message across its redeliveries on one queue.
+fn delivery_key(queue: &str, delivery: &Delivery) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    queue.hash(&mut hasher);
+    delivery.routing_key.as_str().hash(&mut hasher);
+    delivery.data.hash(&mut hasher);
+    format!("{:?}", delivery.properties.headers()).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// An AMQP delivery plus its settle handle.
@@ -247,13 +310,8 @@ pub struct RabbitReceived {
     message: Message,
     decode_error: Option<TransportError>,
     attempts: u32,
-    /// The name the delivery's address gave the message, for the copy a
-    /// retry queues (its address is the queue, which does not name it).
-    name: String,
-    /// The channel and queue the delivery came from; a retry queues its copy
-    /// there.
-    channel: Channel,
-    queue: String,
+    key: u64,
+    counted: Counted,
 }
 
 impl RabbitReceived {
@@ -261,12 +319,18 @@ impl RabbitReceived {
     /// [`RabbitBus`](super::RabbitBus), which derives the name from the routing
     /// key (stripping its `{ns}.cmd.` prefix for commands) rather than the queue.
     ///
-    /// The attempt is one more than the deliveries its
-    /// [`FAILED_DELIVERIES`](WireEnvelope::FAILED_DELIVERIES) header counts,
-    /// and one more again when the broker flags it as redelivered: a consumer
-    /// that received it ended without settling it.
-    fn from_delivery(delivery: Delivery, name: String, channel: Channel, queue: String) -> Self {
-        let payload = delivery.data.clone();
+    /// The attempt is one more than this consumer counted for the message,
+    /// or 2 for a message the broker flags as redelivered that this consumer
+    /// has not counted (another consumer handed it back or ended without
+    /// settling it), or 1.
+    fn from_delivery(delivery: Delivery, name: String, queue: &str, counted: Counted) -> Self {
+        let key = delivery_key(queue, &delivery);
+        let first = 1 + u32::from(delivery.redelivered);
+        let attempts = counted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+            .map_or(first, |count| count.saturating_add(1).max(first));
         let headers: Vec<(String, String)> = delivery
             .properties
             .headers()
@@ -275,18 +339,10 @@ impl RabbitReceived {
             .flat_map(|headers| headers.inner())
             .map(|(key, value)| (key.to_string(), amqp_value_to_string(value)))
             .collect();
-        let failed = headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(WireEnvelope::FAILED_DELIVERIES))
-            .and_then(|(_, value)| parse_failed_deliveries(value).ok())
-            .unwrap_or(0);
-        let attempts = failed
-            .saturating_add(1)
-            .saturating_add(u32::from(delivery.redelivered));
         let (message, decode_error) = WireEnvelope {
-            name: name.clone(),
+            name,
             headers,
-            payload,
+            payload: delivery.data.clone(),
         }
         .decode();
         Self {
@@ -294,55 +350,21 @@ impl RabbitReceived {
             message,
             decode_error,
             attempts,
-            name,
-            channel,
-            queue,
+            key,
+            counted,
         }
     }
 
-    /// Queue a copy of this delivery on its own queue that counts it as
-    /// failed, with every property and header it arrived with. The copy is
-    /// addressed to the queue, so it names its message in a
-    /// [`NAME`](WireEnvelope::NAME) header.
-    async fn queue_retry(&self) -> Result<(), TransportError> {
-        let mut headers = self
-            .delivery
-            .properties
-            .headers()
-            .as_ref()
-            .map(|headers| headers.inner().clone())
-            .unwrap_or_default();
-        headers.retain(|key, _| {
-            !key.as_str()
-                .eq_ignore_ascii_case(WireEnvelope::FAILED_DELIVERIES)
-        });
-        headers.insert(
-            ShortString::from(WireEnvelope::FAILED_DELIVERIES),
-            AMQPValue::LongString(self.attempts.to_string().into()),
-        );
-        if !headers
-            .keys()
-            .any(|key| key.as_str().eq_ignore_ascii_case(WireEnvelope::NAME))
-        {
-            headers.insert(
-                ShortString::from(WireEnvelope::NAME),
-                AMQPValue::LongString(self.name.clone().into()),
-            );
+    fn count(&self, handed_back: bool) {
+        let mut counted = self
+            .counted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if handed_back {
+            counted.insert(self.key, self.attempts);
+        } else {
+            counted.remove(&self.key);
         }
-        let properties = self
-            .delivery
-            .properties
-            .clone()
-            .with_delivery_mode(PERSISTENT)
-            .with_headers(FieldTable::from(headers));
-        publish_raw(
-            &self.channel,
-            "",
-            &self.queue,
-            &self.delivery.data,
-            properties,
-        )
-        .await
     }
 }
 
@@ -351,8 +373,9 @@ impl ReceivedMessage for RabbitReceived {
         &self.message
     }
 
-    /// Carried by the message (see [`RabbitReceived::from_delivery`]), so a
-    /// consumer that takes over continues the count.
+    /// Counted by this consumer across its own redeliveries of the message.
+    /// A consumer that takes a requeued message over counts it afresh (from
+    /// 2, as a redelivery).
     fn attempts(&self) -> u32 {
         self.attempts
     }
@@ -362,6 +385,7 @@ impl ReceivedMessage for RabbitReceived {
     }
 
     async fn ack(self) -> Result<(), TransportError> {
+        self.count(false);
         let settled = self
             .delivery
             .ack(BasicAckOptions::default())
@@ -370,31 +394,22 @@ impl ReceivedMessage for RabbitReceived {
         settle_result("amqp ack", settled)
     }
 
-    /// The delivery stays unacknowledged for the delay; then a copy that
-    /// counts it as failed is queued behind the queue's other messages, and
-    /// the delivery is acknowledged. If this consumer dies before the copy is
-    /// stored, the broker requeues the delivery itself, flagged as
-    /// redelivered; if it dies between the two, both are delivered (the
-    /// consumer's inbox removes the second, as for any duplicate).
+    /// The delivery stays unacknowledged for the delay, holding the queue
+    /// (its prefetch is one); then it is requeued in its place, so it is the
+    /// queue's next delivery. If this consumer dies first, the broker
+    /// requeues it the same way.
     async fn nack(self, delay: Duration) -> Result<(), TransportError> {
         tokio::time::sleep(delay).await;
-        if let Err(error) = self.queue_retry().await {
-            // Hand the delivery back as it is: redelivered, it still counts.
-            let _ = self
-                .delivery
-                .nack(BasicNackOptions {
-                    requeue: true,
-                    ..Default::default()
-                })
-                .await;
-            return Err(error);
-        }
+        self.count(true);
         let settled = self
             .delivery
-            .ack(BasicAckOptions::default())
+            .nack(BasicNackOptions {
+                requeue: true,
+                ..Default::default()
+            })
             .await
-            .map_err(|err| retryable("amqp ack", err))?;
-        settle_result("amqp ack", settled)
+            .map_err(|err| retryable("amqp nack", err))?;
+        settle_result("amqp nack", settled)
     }
 }
 
