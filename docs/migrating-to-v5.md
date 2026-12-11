@@ -153,8 +153,6 @@ does not cover internal changes.
 - **Breaking:** an outbox row whose earlier row of the same aggregate failed
   to publish in the same pass is released unpublished, so an aggregate's
   events reach the bus in commit order.
-- **Breaking:** `x-distributed-failed-deliveries` is a reserved wire header:
-  message metadata may not use it.
 - **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that

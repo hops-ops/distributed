@@ -309,7 +309,6 @@ pub async fn reserved_header_override_is_refused<H: BusHarness>(harness: &H, kin
         "X-Distributed-Kind",
         "x-distributed-content-type",
         "X-DISTRIBUTED-NAME",
-        "x-distributed-failed-deliveries",
     ] {
         let forged = message(kind, "forged").with_metadata(key, "command");
         let error = match kind {
