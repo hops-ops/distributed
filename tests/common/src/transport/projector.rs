@@ -22,7 +22,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use distributed::bus::{Bus, Message, RunOptions, Shutdown};
+use std::sync::Arc;
+
+use distributed::bus::{
+    Bus, BusConsumer, LaneSet, Message, MessageKind, MessageRouter, RunOptions, Shutdown,
+    SubscriptionPlan, TransportError,
+};
 use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
 use distributed::domain_event::DomainState;
 use distributed::graphql::{AuthorizedReadModel, ModelPermissions, ReadModels};
@@ -39,7 +44,7 @@ use distributed::read_model::ReadModel;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::Connection as _;
+use tokio::sync::watch;
 
 use super::bus::BusHarness;
 
@@ -576,57 +581,173 @@ pub async fn a_late_input_stops_a_stream_projection_until_it_is_discarded<H: Bus
     assert_eq!(fixture.stopped(Consumes::Titles).await, []);
 }
 
-/// Two replicas consume a stream-ordered projection in one group. The one
-/// holding an input dies before it commits; the input goes to the other
-/// replica before any later event of its stream, so nothing stops.
-///
-/// The projectors' database is write-locked while the first replica takes
-/// its first input, so it dies holding it. The scenario waits for the bus to
-/// give the dead replica's input back (a lease, an ack wait, a session
-/// timeout), which can take tens of seconds.
-pub async fn replicas_and_a_crash_keep_a_stream_projection_in_order<H: BusHarness>(harness: &H) {
-    if !H::CAPABILITIES.orders_a_group_across_replicas {
-        return;
+/// A bus whose consumers take their first delivery and never finish it: a
+/// replica on it holds that input as a replica that died holding it would,
+/// and `held` names the input.
+struct Hanging<B> {
+    inner: B,
+    held: watch::Sender<Option<String>>,
+}
+
+impl<B: Bus> Bus for Hanging<B> {
+    async fn send_message(&self, message: Message) -> Result<(), TransportError> {
+        self.inner.send_message(message).await
     }
+
+    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+        self.inner.publish_message(message).await
+    }
+}
+
+impl<B: BusConsumer> BusConsumer for Hanging<B> {
+    async fn listen<R: MessageRouter>(
+        &self,
+        router: Arc<R>,
+        options: RunOptions,
+    ) -> Result<(), TransportError> {
+        let router = Arc::new(Hang {
+            inner: router,
+            held: self.held.clone(),
+        });
+        self.inner.listen(router, options).await
+    }
+
+    async fn subscribe<R: MessageRouter>(
+        &self,
+        router: Arc<R>,
+        options: RunOptions,
+    ) -> Result<(), TransportError> {
+        let router = Arc::new(Hang {
+            inner: router,
+            held: self.held.clone(),
+        });
+        self.inner.subscribe(router, options).await
+    }
+}
+
+/// [`Hanging`]'s router: `inner` in all but dispatch, which holds.
+struct Hang<R> {
+    inner: Arc<R>,
+    held: watch::Sender<Option<String>>,
+}
+
+impl<R> Hang<R> {
+    async fn hold(&self, message: &Message) -> Result<(), TransportError> {
+        self.held
+            .send_replace(Some(message.id().unwrap_or_default().to_string()));
+        std::future::pending().await
+    }
+}
+
+impl<R: MessageRouter> MessageRouter for Hang<R> {
+    fn consumer_group(&self) -> Option<&str> {
+        self.inner.consumer_group()
+    }
+
+    fn consumer_scope(&self) -> Option<&str> {
+        self.inner.consumer_scope()
+    }
+
+    fn handles(&self, kind: MessageKind, name: &str) -> bool {
+        self.inner.handles(kind, name)
+    }
+
+    fn subscription_plan(&self) -> SubscriptionPlan {
+        self.inner.subscription_plan()
+    }
+
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
+        self.hold(message).await
+    }
+
+    async fn dispatch_final(&self, message: &Message) -> Result<(), TransportError> {
+        self.hold(message).await
+    }
+
+    fn ordered(&self) -> bool {
+        self.inner.ordered()
+    }
+
+    fn undecodable(&self, message: &Message, error: TransportError) -> TransportError {
+        self.inner.undecodable(message, error)
+    }
+
+    fn delivery_lanes(&self) -> usize {
+        self.inner.delivery_lanes()
+    }
+
+    fn lanes_for(&self, kind: MessageKind, name: &str) -> LaneSet {
+        self.inner.lanes_for(kind, name)
+    }
+
+    async fn dispatch_lane(&self, message: &Message, _lane: usize) -> Result<(), TransportError> {
+        self.hold(message).await
+    }
+}
+
+/// How long the surviving replica runs beside the one holding an input
+/// before that one dies. Not a synchronisation: the scenario has already
+/// seen the input held. It is the window in which a bus that does not order
+/// a group across replicas would hand the survivor a later event of the held
+/// stream, which the projection applies first and then stops on the held one.
+const OVERLAP: Duration = Duration::from_millis(500);
+
+/// Two replicas consume a stream-ordered projection in one group. The first
+/// takes an input and holds it, and dies holding it while the second runs;
+/// the input goes to the second replica before any later event of its
+/// stream, so nothing stops.
+///
+/// The scenario waits for the bus to give the dead replica's input back (a
+/// lease, an ack wait, a session timeout), which can take tens of seconds.
+/// Only a bus that orders a group across replicas runs it; on the others it
+/// is not applicable, and the suite marks it ignored.
+pub async fn replicas_and_a_crash_keep_a_stream_projection_in_order<H: BusHarness>(harness: &H) {
+    assert!(
+        H::CAPABILITIES.orders_a_group_across_replicas,
+        "not applicable: this bus does not order a group across replicas"
+    );
     let fixture = Fixture::start(harness).await;
     let events = fixture.record(HISTORY).await;
+    fixture.publish(&events).await;
 
-    // Both replicas start on an idle bus, the first one first, so it is the
-    // group's active consumer, and both have their setup committed. Then the
-    // database is locked and the events published: a replica that takes one
-    // cannot commit it.
-    let doomed = tokio::spawn({
-        let service = fixture
+    let (held, mut holding) = watch::channel(None);
+    let doomed = tokio::spawn(
+        fixture
             .service(Consumes::Titles)
-            .with_bus(harness.bus().await);
-        service.run(RunOptions::until_shutdown(Shutdown::new()))
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
+            .with_bus(Hanging {
+                inner: harness.bus().await,
+                held,
+            })
+            .run(RunOptions::until_shutdown(Shutdown::new())),
+    );
+    let held = tokio::time::timeout(GUARD, holding.wait_for(Option::is_some))
+        .await
+        .expect("the first replica takes an input")
+        .expect("the first replica runs")
+        .clone()
+        .expect("an input is held");
+    // The first input of a stream: the group's first delivery.
+    let firsts = [events[0].id(), events[2].id()];
+    assert!(
+        firsts.contains(&Some(held.as_str())),
+        "the held input {held} is the first of its stream"
+    );
+
     let shutdown = Shutdown::new();
     let survivor = fixture.run(
         Consumes::Titles,
         RunOptions::until_shutdown(shutdown.clone()),
     );
     let crash = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let mut lock = sqlx::SqliteConnection::connect_with(
-            &sqlx::sqlite::SqliteConnectOptions::new().filename(&fixture.read.path),
-        )
-        .await
-        .expect("a second connection");
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut lock)
-            .await
-            .expect("write-lock the projectors' database");
-        fixture.publish(&events).await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(OVERLAP).await;
         doomed.abort();
-        let _ = doomed.await;
-        sqlx::query("ROLLBACK")
-            .execute(&mut lock)
-            .await
-            .expect("release the lock");
-        drop(lock);
+        assert!(
+            doomed
+                .await
+                .expect_err("the first replica dies")
+                .is_cancelled(),
+            "the first replica was still holding its input"
+        );
         while fixture.receipts().await < events.len() as i64
             && fixture.stopped(Consumes::Titles).await.is_empty()
         {
@@ -638,15 +759,26 @@ pub async fn replicas_and_a_crash_keep_a_stream_projection_in_order<H: BusHarnes
     assert_eq!(fixture.stopped(Consumes::Titles).await, []);
     survived.expect("the surviving replica stops on shutdown");
     assert_eq!(fixture.rows(Consumes::Titles).await, final_rows());
+    assert_eq!(
+        fixture.receipts().await,
+        events.len() as i64,
+        "the survivor projected every input, the held one included"
+    );
 }
 
 #[macro_export]
 macro_rules! projector_conformance_tests {
     ($harness:ty) => {
+        $crate::projector_conformance_tests!($harness, not_applicable: []);
+    };
+    ($harness:ty, not_applicable: [$($skip:ident),* $(,)?]) => {
         mod projector_conformance {
             use super::*;
             use $crate::transport::bus::BusHarness;
             use $crate::transport::projector as suite;
+
+            /// The scenarios this bus cannot run, reported as ignored.
+            const NOT_APPLICABLE: &[&str] = &[$(stringify!($skip)),*];
 
             macro_rules! scenario {
                 ($name:ident) => {
@@ -658,13 +790,38 @@ macro_rules! projector_conformance_tests {
                         suite::$name(&harness).await;
                     }
                 };
+                ($name:ident, not_applicable) => {
+                    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                    #[ignore = "not applicable to this bus (see its BusCapabilities)"]
+                    async fn $name() {
+                        let Some(harness) = <$harness as BusHarness>::start().await else {
+                            return;
+                        };
+                        suite::$name(&harness).await;
+                    }
+                };
+            }
+
+            /// What the harness declares it cannot do is what it skips.
+            #[test]
+            fn not_applicable_scenarios_match_the_capabilities() {
+                assert_eq!(
+                    NOT_APPLICABLE.contains(&"replicas_and_a_crash_keep_a_stream_projection_in_order"),
+                    !<$harness as BusHarness>::CAPABILITIES.orders_a_group_across_replicas,
+                );
             }
 
             scenario!(a_snapshot_projection_converges_under_shuffle_and_republish);
             scenario!(each_occurrence_takes_effect_once_under_redelivery);
             scenario!(a_restarted_projector_resumes_without_loss);
             scenario!(a_late_input_stops_a_stream_projection_until_it_is_discarded);
-            scenario!(replicas_and_a_crash_keep_a_stream_projection_in_order);
+            $crate::projector_conformance_tests!(@crash $($skip)*);
         }
+    };
+    (@crash) => {
+        scenario!(replicas_and_a_crash_keep_a_stream_projection_in_order);
+    };
+    (@crash replicas_and_a_crash_keep_a_stream_projection_in_order) => {
+        scenario!(replicas_and_a_crash_keep_a_stream_projection_in_order, not_applicable);
     };
 }
