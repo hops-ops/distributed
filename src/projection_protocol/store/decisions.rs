@@ -68,11 +68,12 @@ pub(crate) fn ensure_active_input(
 /// `pending_retry` the failure a repair of this partition retries first.
 ///
 /// - a receipt makes it a `Duplicate`, whatever generation applied it;
-/// - the retried input of a repair is `Pending`, matched by message id,
-///   whatever its version: the operator chose to apply it;
-/// - otherwise it is `Late` when older than the head, and `Pending` when
-///   there is no head, it is newer, or it is the head's version under
-///   another id (a derived occurrence and its parent share a version).
+/// - while a repair waits for its retried input, any other input is refused
+///   (`PendingRetry`);
+/// - otherwise, the retried input included, it is `Late` when older than the
+///   head, and `Pending` when there is no head, it is newer, or it is the
+///   head's version under another id (a derived occurrence and its parent
+///   share a version). A retry never applies an input out of order.
 pub(crate) fn classify_input(
     input: &TrustedProjectionInput,
     receipt: Option<&StoredReceipt>,
@@ -91,7 +92,6 @@ pub(crate) fn classify_input(
     }
     if let Some(failure) = pending_retry {
         validate_pending_retry(input, failure)?;
-        return Ok(ProjectionInputDisposition::Pending);
     }
     match (input.version.as_ref(), head) {
         (Some(version), Some(head)) if version.position() < head => {
@@ -102,9 +102,11 @@ pub(crate) fn classify_input(
 }
 
 /// Decide whether a commit applies its classified input, or the result it
-/// stops with. A late input applies only to a snapshot program, whose rows
-/// prove it superseded; to a stream-ordered program it is an error naming
-/// both versions, which the runtime records as `out_of_order_input`.
+/// stops with. A late input applies only to a snapshot program, and only
+/// when every write it stages is fenced by its own version, so the stored
+/// row versions prove each one superseded or newer. A late input of a
+/// stream-ordered program, or one that stages an unfenced write, is an error
+/// naming both versions, which the runtime records as `out_of_order_input`.
 pub(crate) fn commit_step(
     disposition: ProjectionInputDisposition,
     batch: &ProjectionCommitBatch,
@@ -114,7 +116,13 @@ pub(crate) fn commit_step(
             ProjectionCommitResult::not_applied(ProjectionCommitOutcome::Duplicate, Some(change)),
         )),
         ProjectionInputDisposition::Pending => Ok(ControlFlow::Continue(())),
-        ProjectionInputDisposition::Late { .. } if batch.order == InputOrder::Snapshot => {
+        ProjectionInputDisposition::Late { .. }
+            if batch.order == InputOrder::Snapshot
+                && batch.mutations.iter().all(|mutation| {
+                    mutation.source_snapshot.is_some()
+                        && mutation.source_snapshot.as_ref() == batch.input.version.as_ref()
+                }) =>
+        {
             Ok(ControlFlow::Continue(()))
         }
         ProjectionInputDisposition::Late { head } => Err(out_of_order(&batch.input, head)),
@@ -175,8 +183,16 @@ pub(crate) fn validate_pending_retry(
     Ok(())
 }
 
+/// The code of the failure a stream-ordered projector records for an input
+/// older than its stream's head.
+pub(crate) const OUT_OF_ORDER_INPUT: &str = "out_of_order_input";
+
 /// Decide the repair generation for the failure currently stopping a
 /// partition. `failure` is the stored failure named `failure_id`, if any.
+///
+/// An `out_of_order_input` failure is not repairable: its input is older
+/// than its stream's head, so a retry would still be late. Rebuilding the
+/// read model is the remedy.
 pub(crate) fn plan_repair(
     topology: &ProjectorTopologyId,
     partition: &PartitionId,
@@ -207,6 +223,12 @@ pub(crate) fn plan_repair(
         return Err(ProjectionProtocolError::ScopeMismatch {
             field: "projection repair failure",
         });
+    }
+    if failure.failure_code == OUT_OF_ORDER_INPUT {
+        return Err(ProjectionProtocolError::InvalidBatch(format!(
+            "projection failure `{failure_id}` is {OUT_OF_ORDER_INPUT}: its input is older than \
+             its stream's head and can never apply; rebuild the read model instead of repairing"
+        )));
     }
     if failure.generation != active_generation {
         return Err(corrupt_storage(format!(

@@ -27,7 +27,7 @@ durable facts of its partition: the receipt of its message id
 | a receipt holds its message id, same bytes and causation | duplicate | nothing is written; the receipt's change is returned |
 | a receipt holds its message id, other bytes or causation | message-id reuse | refused |
 | no head for its stream, or a newer version | pending | applies, and the head moves to its version |
-| the head's version under another message id | pending | applies; the head stays |
+| the head's version under another message id | pending | applies; the head stays (in a snapshot program a row already at that version keeps the first arrival) |
 | older than the head, no receipt | late | see below |
 
 The fingerprint a receipt holds covers the occurrence's canonical bytes and
@@ -37,13 +37,26 @@ another broker, partition, offset or delivery id is the same input.
 A late input runs in a snapshot program (`source: aggregate_snapshot` or
 `source: external_snapshot`): each row it would write carries a newer stored
 version, which proves it superseded, so it writes nothing, confirms what it
-observes, and records its receipt. In a stream-ordered program (every other
-program) a late input means its stream was delivered out of order, and
+observes, and records its receipt. That proof holds only for writes fenced by
+the input's own version: a late input whose batch stages any write without
+that fence (an extra `create`, `patch` or `delete` the handler adds) is
+refused whole with `out_of_order_input`. In a stream-ordered program (every
+other program) a late input means its stream was delivered out of order, and
 applying it would fold the stream wrongly. The commit refuses it with
 `out_of_order_input`, naming both versions. The projector records that as the
-partition's terminal failure and stops the partition. A repair retries the
-failed message, matched by its message id whatever its version: the operator
-decides that it applies. The head does not move back.
+partition's terminal failure and stops the partition.
+
+Nothing applies an input older than its stream's head, a retry included. A
+repair of any other failure retries the failed message first, and if a newer
+input of its stream was applied meanwhile, the retry is late like any other.
+An `out_of_order_input` failure cannot be repaired at all: `repair_projection`
+refuses it, since its retry could only be late again. The remedy is to
+rebuild the read model from history (for a snapshot program, the
+[snapshot rebuild](#rebuilding-existing-snapshot-projections)). There is no
+operator action that skips the input, and no in-place rebuild of a
+stream-ordered program yet: until there is, its stopped partition stays
+stopped, which is the honest state of a read model folded from an
+out-of-order stream.
 
 Receipts belong to the partition, not to a generation: after a repair, a
 message the failed generation applied is still a duplicate.
@@ -53,10 +66,14 @@ topology applies the same message on its own.
 
 **Derived occurrences.** A fact derived from an event carries its parent's
 stream version under its own message id. Several facts derived from one
-event, and the event itself, share one version: each applies once, in
-whatever order the bus delivers them, and none is late. A program that needs
-an order between facts derived from one event must not rely on the stream
-version for it. Put the order in the facts themselves, or derive one fact.
+event, and the event itself, share one version and are unordered among
+themselves: none is late, and they arrive in whatever order the bus delivers
+them. In a stream-ordered program each applies once. In a snapshot program a
+row is a whole-row write, so the first of them to reach a row wins: a later
+one at the row's version writes nothing, confirms the row and records its
+receipt. A program that needs an order between facts derived from one event
+must not rely on the stream version for it. Put the order in the facts
+themselves, or derive one fact.
 
 **Growth.** `projection_stream_heads` holds one row per stream a partition
 has seen: for each projector, the number of distinct aggregates (or external

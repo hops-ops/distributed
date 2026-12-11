@@ -302,6 +302,49 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
         .prepare(store, &event("a", 3, "conflict", false))
         .await
         .is_err());
+    // Another occurrence at the row's version (another event of the same
+    // aggregate commit position) is superseded: the first arrival wins, the
+    // row and its revision stay, and the input is received.
+    let current = h.read(store, "a").await.record.unwrap().revision;
+    let sibling = h.apply(store, &event("a", 3, "", true)).await.unwrap();
+    assert_eq!(sibling.outcome, ProjectionCommitOutcome::Applied);
+    assert!(sibling.records.is_empty(), "nothing is written");
+    let snapshot = h.read(store, "a").await;
+    assert_eq!(snapshot.record.unwrap().revision, current);
+    assert_eq!(
+        snapshot.row.unwrap().get_serde::<String>("title").unwrap(),
+        "new"
+    );
+    assert_eq!(
+        h.apply(store, &event("a", 3, "", true))
+            .await
+            .unwrap()
+            .outcome,
+        ProjectionCommitOutcome::Duplicate
+    );
+    // A late input may write only what its own version fences. An unfenced
+    // write staged beside it (here, another row's) would land out of order,
+    // so the whole batch is refused and nothing is written.
+    let mut late = h
+        .prepare(store, &occurrence("a", 1, 1, "a", "older", false))
+        .await
+        .unwrap();
+    let mut stray = h
+        .prepare(store, &event("stray", 1, "unfenced", false))
+        .await
+        .unwrap();
+    stray.mutations[0].source_snapshot = None;
+    late.mutations.extend(stray.mutations);
+    let refused = store.commit_projection(late).await;
+    assert!(
+        matches!(
+            refused,
+            Err(ProjectionProtocolError::OutOfOrderInput { .. })
+        ),
+        "{:?}",
+        refused.map(|result| result.outcome)
+    );
+    assert!(h.read(store, "stray").await.row.is_none());
     // A different stream cannot overwrite another aggregate's row.
     assert!(h
         .prepare(

@@ -9,7 +9,7 @@ use crate::projection_protocol::{
     out_of_order, CompiledProjectionTopology, InputOrder, ProjectionCommitBatch,
     ProjectionGeneration, ProjectionInputDisposition, ProjectionModelOwnership,
     ProjectionProtocolError, ProjectionProtocolStore, ProjectionWorkspace, ProjectorTopologyId,
-    TrustedProjectionInput,
+    TrustedProjectionInput, OUT_OF_ORDER_INPUT,
 };
 
 use super::super::dependencies::CausalProjectionRouteDependencies;
@@ -57,10 +57,6 @@ async fn stopped_failures<S: ProjectionProtocolStore>(
         })
         .collect())
 }
-
-/// The code of the failure a stream-ordered projector records for an input
-/// older than its stream's head.
-const OUT_OF_ORDER_INPUT: &str = "out_of_order_input";
 
 /// Whether the projector runs on `input`: not when it is applied already. A
 /// late input runs in a snapshot program, whose rows prove it superseded; in

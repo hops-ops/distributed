@@ -160,6 +160,11 @@ impl StreamVersion {
     }
 
     /// True only when this occurrence advances the same authoritative stream.
+    ///
+    /// Another occurrence at the stored version does not advance it: the
+    /// occurrences at one version are unordered among themselves, so for a
+    /// whole-row write the first to arrive wins. One occurrence id at the
+    /// stored version with other bytes is a conflict.
     pub(crate) fn advances(&self, current: &Self) -> Result<bool, ProjectionProtocolError> {
         if self.external != current.external
             || self.aggregate_type != current.aggregate_type
@@ -172,8 +177,8 @@ impl StreamVersion {
         let incoming = (self.sequence, self.publication_ordinal);
         let stored = (current.sequence, current.publication_ordinal);
         if incoming == stored
-            && (self.occurrence_id != current.occurrence_id
-                || self.occurrence_fingerprint != current.occurrence_fingerprint)
+            && self.occurrence_id == current.occurrence_id
+            && self.occurrence_fingerprint != current.occurrence_fingerprint
         {
             return Err(ProjectionProtocolError::InvalidBatch(
                 "source snapshot version has conflicting occurrence identities".into(),

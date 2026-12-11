@@ -801,8 +801,9 @@ pub(crate) async fn a_late_input_in_a_snapshot_program_is_superseded(
 
 /// In a stream-ordered program a late input is `out_of_order_input`, naming
 /// both versions, and leaves no trace. Recorded as a failure it stops the
-/// partition; a repair retries it, matched by message id, and it applies
-/// without moving the head back.
+/// partition, and that failure cannot be repaired: a retry would still be
+/// late. Whatever stopped the partition, a retried input older than its
+/// stream's head is late and never applies.
 pub(crate) async fn a_late_input_in_a_stream_program_stops_the_partition(
     scenario: impl ProjectionProtocolScenario,
 ) {
@@ -855,32 +856,68 @@ pub(crate) async fn a_late_input_in_a_stream_program_stops_the_partition(
             if stopped == failure_id
     ));
 
-    let generation = store
+    match store
         .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
         .await
-        .unwrap();
-    let retry = empty_input(&scenario, 1, "stream-1", generation);
-    assert_eq!(
-        store.projection_input_disposition(&retry).await.unwrap(),
-        ProjectionInputDisposition::Pending,
-        "the retried input is matched by message id, whatever its version"
-    );
-    let applied = store
-        .commit_projection(scenario.batch(retry.clone(), Vec::new(), Vec::new()))
-        .await
-        .unwrap();
-    assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
-    assert_eq!(head(&scenario, &store).await, Some(2));
-    let next = store
+    {
+        Err(ProjectionProtocolError::InvalidBatch(message)) => {
+            assert!(message.contains("rebuild the read model"), "{message}");
+        }
+        other => panic!("repairing out_of_order_input: {other:?}"),
+    }
+    assert!(matches!(
+        store
+            .commit_projection(scenario.batch(late.clone(), Vec::new(), Vec::new()))
+            .await,
+        Err(ProjectionProtocolError::PartitionStopped { failure_id: stopped })
+            if stopped == failure_id
+    ));
+}
+
+/// A repair retries its failed input first, but a retried input older than
+/// its stream's head is still late: in a stream-ordered program it is
+/// `out_of_order_input` again, and nothing applies it out of order.
+pub(crate) async fn a_retried_late_input_is_still_late(scenario: impl ProjectionProtocolScenario) {
+    let store = scenario.repository().await;
+    store
         .commit_projection(scenario.batch(
-            empty_input(&scenario, 3, "stream-3", generation),
+            empty_input(&scenario, 2, "stream-2", ProjectionGeneration::initial()),
             Vec::new(),
             Vec::new(),
         ))
         .await
         .unwrap();
-    assert_eq!(next.outcome, ProjectionCommitOutcome::Applied);
-    assert_eq!(head(&scenario, &store).await, Some(3));
+    let late = empty_input(&scenario, 1, "stream-1", ProjectionGeneration::initial());
+    let failure_id = scenario.failure_id("late-handler");
+    store
+        .record_projection_failure(
+            ProjectionFailureBatch::new(
+                late.clone(),
+                &failure_id,
+                "handler_error",
+                b"failed before its order was checked".to_vec(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let generation = store
+        .repair_projection(&scenario.topology(), &scenario.partition(), &failure_id)
+        .await
+        .unwrap();
+    let retry = empty_input(&scenario, 1, "stream-1", generation);
+    assert!(matches!(
+        store.projection_input_disposition(&retry).await.unwrap(),
+        ProjectionInputDisposition::Late { head } if head.sequence() == 2
+    ));
+    assert!(matches!(
+        store
+            .commit_projection(scenario.batch(retry.clone(), Vec::new(), Vec::new()))
+            .await,
+        Err(ProjectionProtocolError::OutOfOrderInput { .. })
+    ));
+    assert_input_left_no_trace(&store, &retry).await;
+    assert_eq!(head(&scenario, &store).await, Some(2));
 }
 
 /// An external producer's facts about one entity are one stream, ordered by
@@ -3327,6 +3364,7 @@ macro_rules! projection_protocol_scenario_tests {
             an_equal_version_under_another_id_is_pending,
             a_late_input_in_a_snapshot_program_is_superseded,
             a_late_input_in_a_stream_program_stops_the_partition,
+            a_retried_late_input_is_still_late,
             an_external_fact_stream_is_ordered_by_its_position,
             failure_recording_is_idempotent_for_exact_batch,
             registered_table_ownership_rejects_other_topology,
