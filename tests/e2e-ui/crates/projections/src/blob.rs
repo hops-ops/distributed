@@ -22,6 +22,14 @@ pub fn SaveBlobGame() -> Mutation<()> {
 // Command path stages the row via `Mutation::from_state` +
 // `readmodel(row).commit()?.atomic()`.
 // Macro is `projection!` (crate root); `distributed::projection` is the module.
+//
+// Stream-ordered, and order cannot hurt it: it is mounted `direct`, so no
+// projector consumes `blob.*` events. Each command writes its game's row in
+// the transaction that commits the events, and two commands on one game
+// serialize on the aggregate's version (see
+// `modules::blob::tests::blob_events_delivered_out_of_order_touch_no_projection`).
+// Mounted `eventual` instead it would stop on a bus that reorders a game's
+// events; a snapshot projection cannot be direct.
 distributed::projection! {
     pub const BLOB_GAMES: ProjectionDescriptor<DirectCandidate> = {
         name: "project_blob",

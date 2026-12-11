@@ -189,8 +189,13 @@ pub fn run_projections(args: &ProjectionsArgs) -> Outcome {
             ]
         }));
         Ok(format!(
-            "{}\nFix the cause, then call `Service::repair_projection` with the handle in the \
-             service that owns the projector, and restart its consumption.",
+            "{}\nIn the service that owns the projector, with the handle, then restart its \
+             consumption:\n\
+             - fix the cause and call `Service::repair_projection` to retry the input; or\n\
+             - call `Service::discard_projection_input` to pass the input over: it is recorded \
+             as a discarded dead letter (`distributed dead-letters show`) and the read model \
+             goes without it until rebuilt. An `out_of_order_input` can only be discarded or \
+             rebuilt.",
             render(&table)
         ))
     })

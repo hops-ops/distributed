@@ -477,8 +477,11 @@ service, or no longer has that consumer. `redrive` explains a refusal: a
 projector's dead letter (repair the projection), a discarded or redriven one,
 or a command the ledger already answered. `prune` takes an age in
 `s`, `m`, `h` or `d` and never deletes a row still to act on. `projections stopped` lists every
-stopped partition in the database, whichever service owns it; repairing still
-takes `Service::repair_projection` in that service.
+stopped partition in the database, whichever service owns it. Acting on one
+still takes the service that owns it: `Service::repair_projection` retries the
+input after a fix, and `Service::discard_projection_input` passes it over,
+recording it as a discarded dead letter `projection-discard:<failure id>`
+(see [input identity and order](projections-and-read-models.md#input-identity-and-order)).
 
 ### Alerting
 
@@ -517,7 +520,7 @@ A stopped projection has no metric: `GET /health` answers `200` with
 `"status": "degraded"` and lists it. Alert on the body, for example with the
 blackbox exporter's `fail_if_body_matches_regexp: ['"status":\s*"degraded"']`
 on an HTTP probe of `/health`, and act with `distributed projections stopped`
-and `Service::repair_projection`.
+and `Service::repair_projection` or `Service::discard_projection_input`.
 
 A redrive request no service picks up does not alert by itself; `distributed
 dead-letters list --status redrive_requested` shows how long each has waited.

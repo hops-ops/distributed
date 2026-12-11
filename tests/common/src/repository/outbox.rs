@@ -133,6 +133,79 @@ where
     assert_eq!(rollback_seat.entity.committed_version(), 0);
 }
 
+/// A message enqueued again under its stored id is the same message when
+/// its content is identical (an external fact two commands relay): the
+/// second commit succeeds and leaves the row, delivery state included, as it
+/// is, unless the row failed: then it is queued again. A different message
+/// under that id is still refused.
+pub async fn the_same_outbox_message_enqueued_twice_is_one_row<R, S>(repo: R, outbox: S)
+where
+    R: TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let message_id = unique_id("relayed-fact");
+    let message = outbox_message(&message_id, "fact.relayed");
+    let enqueue = |message: OutboxMessage| {
+        let repo = repo.clone();
+        async move {
+            let mut batch = distributed::CommitBatch::new(Vec::new());
+            batch.outbox_messages.push(message);
+            repo.commit_batch(batch).await
+        }
+    };
+    enqueue(message.clone())
+        .await
+        .expect("the first enqueue commits");
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids(
+            "relay-worker",
+            vec![message_id.clone()],
+            Duration::from_secs(60),
+        ),
+    )
+    .await;
+
+    let mut again = message.clone();
+    again.created_at = message.created_at + Duration::from_secs(5);
+    enqueue(again)
+        .await
+        .expect("the same message enqueued again is no change");
+    let stored = find_outbox_by_id(&outbox, &message_id)
+        .await
+        .expect("the message is stored");
+    assert_eq!(stored.status, OutboxMessageStatus::InFlight);
+    assert_eq!(stored.created_at, claimed.created_at);
+    assert_eq!(stored.payload, message.payload);
+
+    // A row that gave up publishing is queued again when the producer
+    // offers the message again, with a fresh attempt count.
+    let claim = OutboxClaimRef::from_message(&claimed).expect("claim should be valid");
+    assert_eq!(
+        outbox
+            .record_failure(&claim, "the broker refused it", false, 1)
+            .await
+            .expect("the failure is recorded"),
+        OutboxPublishFailureAction::Failed
+    );
+    enqueue(message.clone())
+        .await
+        .expect("the same message offered again over a failed row commits");
+    let requeued = find_outbox_by_id(&outbox, &message_id)
+        .await
+        .expect("the message is stored");
+    assert_eq!(requeued.status, OutboxMessageStatus::Pending);
+    assert_eq!(requeued.attempts, 0);
+    assert_eq!(requeued.created_at, claimed.created_at);
+
+    let mut different = message;
+    different.payload = b"{\"other\":true}".to_vec();
+    assert!(matches!(
+        enqueue(different).await,
+        Err(RepositoryError::DuplicateOutboxMessage { id }) if id == message_id
+    ));
+}
+
 pub async fn aggregate_conflict_rolls_back_outbox<R, S>(repo: R, outbox: S)
 where
     R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,

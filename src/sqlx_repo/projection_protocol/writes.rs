@@ -1074,6 +1074,28 @@ where
             .map_err(|error| protocol_storage_error::<DB>("decode failure generation", error))?,
         "projection failure generation",
     )?)?;
+    let input_message: Option<String> = row
+        .try_get("input_message")
+        .map_err(|error| protocol_storage_error::<DB>("decode failure input message", error))?;
+    let input_payload: Option<Vec<u8>> = row
+        .try_get("input_payload")
+        .map_err(|error| protocol_storage_error::<DB>("decode failure input payload", error))?;
+    let input_message = match (input_message, input_payload) {
+        (Some(json), Some(payload)) => {
+            let mut message =
+                serde_json::from_str::<crate::bus::Message>(&json).map_err(|error| {
+                    corrupt_storage(format!("decode failure input message: {error}"))
+                })?;
+            message.payload = payload;
+            Some(message)
+        }
+        (None, None) => None,
+        _ => {
+            return Err(corrupt_storage(
+                "projection failure keeps half of its input message",
+            ))
+        }
+    };
     Ok(StoredFailure {
         failure: ProjectionFailure {
             failure_id: row.try_get("failure_id").map_err(|error| {
@@ -1101,6 +1123,7 @@ where
                 change_epoch,
                 change_position,
             )?,
+            input_message,
         },
     })
 }
@@ -1108,7 +1131,7 @@ where
 /// The columns [`decode_failure_row`] reads.
 pub(super) const FAILURE_COLUMNS: &str = "failure_id, message_id, input_hash, causation_id, \
      generation, stream_version, failure_code, failure_bytes, failure_hash, change_epoch, \
-     change_position";
+     change_position, input_message, input_payload";
 
 pub(super) async fn failure_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
@@ -1171,11 +1194,24 @@ where
         .map(serde_json::to_string)
         .transpose()
         .map_err(|error| corrupt_storage(format!("encode failure stream version: {error}")))?;
+    // The payload goes in its own bytes column, as a dead letter keeps it;
+    // the rest of the message is JSON.
+    let input_message = batch
+        .input_message
+        .as_ref()
+        .map(|message| {
+            serde_json::to_string(&crate::bus::Message {
+                payload: Vec::new(),
+                ..message.clone()
+            })
+        })
+        .transpose()
+        .map_err(|error| corrupt_storage(format!("encode failure input message: {error}")))?;
     let mut builder = QueryBuilder::<DB>::new(
         "INSERT INTO projection_failures \
          (topology_hash, partition_hash, failure_id, message_id, input_hash, causation_id, \
          generation, stream_version, failure_code, failure_bytes, failure_hash, change_epoch, \
-         change_position) VALUES (",
+         change_position, input_message, input_payload) VALUES (",
     );
     builder.push_bind(topology_hash.as_slice());
     builder.push(", ");
@@ -1211,6 +1247,16 @@ where
         change.position(),
         "projection failure change position",
     )?);
+    builder.push(", ");
+    match &input_message {
+        Some(message) => builder.push_bind(message.as_str()),
+        None => builder.push("NULL"),
+    };
+    builder.push(", ");
+    match &batch.input_message {
+        Some(message) => builder.push_bind(message.payload.as_slice()),
+        None => builder.push("NULL"),
+    };
     builder.push(") ON CONFLICT DO NOTHING");
     let result = builder
         .build()

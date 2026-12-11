@@ -1648,13 +1648,79 @@ impl Service {
     /// allowed only when that exact compiled topology belongs to this service.
     /// Rebuild the service with the same repository, call this method, then
     /// restart consumption so the retained failed delivery is retried first.
+    ///
+    /// An `out_of_order_input` failure is refused: its input can never
+    /// apply. [`discard_projection_input`](Self::discard_projection_input)
+    /// passes it over instead.
     pub async fn repair_projection(
         &self,
         handle: &ProjectionRepairHandle,
     ) -> Result<crate::projection_protocol::ProjectionGeneration, HandlerError> {
-        // Resolve every candidate before mutating any store. A corrupt
-        // deployment that presents the same globally unique failure ID through
-        // multiple stores must fail without advancing even the first one.
+        self.routes[self.projection_failure_owner(handle).await?]
+            .repair_projection(handle)
+            .await?
+            .ok_or_else(|| failure_disappeared("repair"))
+    }
+
+    /// Pass over the input a durable terminal failure stopped a projector
+    /// on, named by its handle, and resume the partition without it.
+    ///
+    /// The input is never dropped silently. The delivered message is
+    /// recorded as a dead letter of the projector's consumer, its reason
+    /// naming the failure (an `out_of_order_input` names both versions),
+    /// then the projection store records the input as handled, so a
+    /// redelivery is a duplicate, and clears the stop, in one transaction.
+    /// The dead letter is then marked discarded: `distributed dead-letters
+    /// show` prints it; it cannot be redriven, since the projector has
+    /// passed the input over. Returns the dead letter's id.
+    ///
+    /// Use it for an input the read model must go without: an
+    /// `out_of_order_input`, which no repair can apply, or a delivery the
+    /// projector can never apply. The read model then lacks that input's
+    /// effect until it is rebuilt from history. Restart consumption
+    /// afterwards. Refused for a service with no dead-letter store, and for a
+    /// failure recorded without its message (before migration 21), and,
+    /// before anything is recorded, unless the failure still stops its
+    /// partition. Running it again after a partial failure finishes it:
+    /// before the store step it resumes the partition, after it it marks
+    /// the dead letter (whose id is the failure's) discarded.
+    ///
+    /// An input the projector could not read has its receipt in the
+    /// projector's ingress partition: if a later build reads the same
+    /// message, its redelivery is applied in its stream's partition. See the
+    /// projections guide.
+    pub async fn discard_projection_input(
+        &self,
+        handle: &ProjectionRepairHandle,
+    ) -> Result<String, HandlerError> {
+        let owner = self.projection_failure_owner(handle).await?;
+        let records = self
+            .routes
+            .iter()
+            .find_map(|routes| routes.dead_letter_records())
+            .ok_or_else(|| {
+                HandlerError::Projection(
+                    crate::projection_protocol::ProjectionProtocolError::InvalidBatch(
+                        "this service has no dead-letter store to record a discarded \
+                         projection input in"
+                            .into(),
+                    ),
+                )
+            })?;
+        self.routes[owner]
+            .discard_projection_input(handle, records.as_ref(), self.name())
+            .await?
+            .ok_or_else(|| failure_disappeared("discard"))
+    }
+
+    /// The route bundle whose store holds the failure `handle` names.
+    /// Every candidate is resolved before any store is changed: a corrupt
+    /// deployment presenting one globally unique failure ID through several
+    /// stores must fail without changing even the first.
+    async fn projection_failure_owner(
+        &self,
+        handle: &ProjectionRepairHandle,
+    ) -> Result<usize, HandlerError> {
         let mut owner = None;
         for (index, routes) in self.routes.iter().enumerate() {
             if !routes.locates_projection_failure(handle).await? {
@@ -1669,23 +1735,13 @@ impl Service {
                 ));
             }
         }
-        let owner = owner.ok_or_else(|| {
+        owner.ok_or_else(|| {
             HandlerError::Projection(
                 crate::projection_protocol::ProjectionProtocolError::InvalidBatch(format!(
                     "projection repair handle `{handle}` does not name a failure owned by this service"
                 )),
             )
-        })?;
-        self.routes[owner]
-            .repair_projection(handle)
-            .await?
-            .ok_or_else(|| {
-                HandlerError::Projection(
-                    crate::projection_protocol::ProjectionProtocolError::InvalidBatch(
-                        "projection failure disappeared after repair ownership resolution".into(),
-                    ),
-                )
-            })
+        })
     }
 }
 
@@ -1735,4 +1791,12 @@ impl Default for Service {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn failure_disappeared(operation: &str) -> HandlerError {
+    HandlerError::Projection(
+        crate::projection_protocol::ProjectionProtocolError::InvalidBatch(format!(
+            "projection failure disappeared after {operation} ownership resolution"
+        )),
+    )
 }

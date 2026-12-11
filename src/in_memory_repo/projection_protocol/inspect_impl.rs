@@ -132,24 +132,4 @@ impl ProjectionProtocolInspect for InMemoryRepository {
             protocol.compact_changes_through(&key, through.position())
         }
     }
-
-    fn projection_failure<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        failure_id: &'a str,
-    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a
-    {
-        async move {
-            let protocol = self
-                .projection_protocol
-                .read()
-                .map_err(|_| RepositoryError::LockPoisoned("projection failure read"))?;
-            Ok(protocol
-                .failures
-                .get(failure_id)
-                .filter(|failure| &failure.topology == topology && &failure.partition == partition)
-                .cloned())
-        }
-    }
 }

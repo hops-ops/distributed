@@ -455,6 +455,7 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 failure_bytes: batch.failure_bytes,
                 failure_digest: batch.failure_digest,
                 change: change.cursor.clone(),
+                input_message: batch.input_message,
             };
             let through = retained_through(partition, head, self.projection_change_retention)?;
 
@@ -730,6 +731,81 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 GenerationLineage::retry_of(current_generation, failure_id.to_string()),
             );
             Ok(next_generation)
+        }
+    }
+
+    fn projection_failure<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a
+    {
+        async move {
+            let protocol = self
+                .projection_protocol
+                .read()
+                .map_err(|_| RepositoryError::LockPoisoned("projection failure read"))?;
+            Ok(protocol
+                .failures
+                .get(failure_id)
+                .filter(|failure| &failure.topology == topology && &failure.partition == partition)
+                .cloned())
+        }
+    }
+
+    fn discard_projection_input<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + 'a {
+        async move {
+            let mut protocol = self
+                .projection_protocol
+                .write()
+                .map_err(|_| RepositoryError::LockPoisoned("projection discard write"))?;
+            let key = PartitionKey::new(topology, partition);
+            let Some(state) = protocol.partitions.get(&key) else {
+                return Err(ProjectionProtocolError::InvalidBatch(
+                    "cannot discard an input of an unknown projection partition".into(),
+                ));
+            };
+            let failure = protocol.failures.get(failure_id);
+            let receipt = match failure {
+                Some(failure) => protocol
+                    .receipts
+                    .get(&ReceiptKey::new(&discarded_input(failure)?)),
+                None => None,
+            };
+            let plan = plan_discard(
+                topology,
+                partition,
+                state.active_generation,
+                state.stopped_failure_id.as_deref(),
+                failure_id,
+                failure,
+                receipt,
+            )?;
+            let failure = failure.expect("plan_discard found the failure").clone();
+            let DiscardPlan::Discard(input) = plan else {
+                return Ok(failure);
+            };
+            // Nothing below can fail.
+            protocol.receipts.insert(
+                ReceiptKey::new(&input),
+                StoredReceipt {
+                    fingerprint: input.fingerprint,
+                    causation_id: input.causation_id.clone(),
+                    change: failure.change.clone(),
+                },
+            );
+            protocol
+                .partitions
+                .get_mut(&key)
+                .expect("the partition was read above under this guard")
+                .stopped_failure_id = None;
+            Ok(failure)
         }
     }
 

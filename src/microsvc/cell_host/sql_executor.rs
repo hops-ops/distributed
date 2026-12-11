@@ -177,6 +177,7 @@ impl SqlExecutor for CellSqlExecutor {
     const EVENT_SELECT: &'static str = sqlite_select::EVENT_SELECT;
     const SNAPSHOT_SELECT: &'static str = sqlite_select::SNAPSHOT_SELECT;
     const OUTBOX_SELECT: &'static str = sqlite_select::OUTBOX_SELECT;
+    const EXACT_ROW_COUNT: bool = false;
     const NOW: &'static str = crate::repository::sql::sqlite_now!();
     const COMMAND_LEDGER_SELECT: &'static str = sqlite_select::COMMAND_LEDGER_SELECT;
     const COMMAND_LEDGER_LOCK_SUFFIX: &'static str = "";

@@ -26,8 +26,8 @@ pub(super) use errors::projection_error_is_retryable;
 #[cfg(feature = "graphql")]
 pub(super) use runtime::RegisteredModeledProjector;
 pub(super) use runtime::{
-    ErasedProjectorHandler, ProjectorDispatchFuture, ProjectorRegistration, ProjectorRepairFuture,
-    ProjectorRepairLookupFuture,
+    DiscardedInputRecord, ErasedProjectorHandler, ProjectorDiscardFuture, ProjectorDispatchFuture,
+    ProjectorRegistration, ProjectorRepairFuture, ProjectorRepairLookupFuture,
 };
 
 #[cfg(test)]

@@ -19,80 +19,144 @@ use crate::repository::RepositoryError;
 use std::borrow::Cow;
 use std::time::{Duration, SystemTime};
 
-pub(crate) struct OutboxInsert<'a> {
-    pub statement: Statement<'a>,
-    // Read by the SQLx adapters only; cell executors do not report it.
-    #[cfg_attr(not(any(feature = "sqlite", feature = "postgres")), allow(dead_code))]
-    pub first_id: &'a str,
-}
-
 fn optional(value: Option<SqlBind<'_>>) -> SqlPart<'_> {
     value
         .map(SqlPart::Bind)
         .unwrap_or_else(|| SqlPart::Sql("NULL".into()))
 }
 
-/// Borrow payloads and emit at most nineteen bindings per row. Optional NULLs
-/// are SQL literals, never stringified values or untyped driver bindings.
-pub(crate) fn inserts(
+/// Insert `messages` in the caller's transaction, at most
+/// `max_bind_params` bindings per statement.
+///
+/// A message whose id is already stored is skipped when it is the same
+/// message ([`OutboxMessage::is_same_message`]): an external fact relayed
+/// twice while the first is still in the outbox. A stored row that failed
+/// (gave up publishing) is put back in the queue: the producer offers the
+/// message again. Any other message under a stored id is
+/// [`RepositoryError::DuplicateOutboxMessage`]. A row a
+/// concurrent transaction inserts first is compared once it commits
+/// (`ON CONFLICT DO NOTHING` waits for it).
+///
+/// A chunk is read back by primary key when its insert skipped a row, or
+/// always where the executor's row count is not exact.
+pub(crate) async fn insert<E: SqlExecutor>(
+    executor: &mut E,
     messages: &[OutboxMessage],
     max_bind_params: usize,
-) -> Result<Vec<OutboxInsert<'_>>, RepositoryError> {
+) -> Result<(), RepositoryError> {
+    for (statement, chunk) in insert_plans(messages, max_bind_params)? {
+        let written = executor.execute(statement).await?;
+        if !E::EXACT_ROW_COUNT || written != chunk.len() as u64 {
+            confirm_stored(executor, chunk).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The insert statements of `messages`, each with the messages it writes,
+/// binding at most `max_bind_params` values (nineteen per row).
+fn insert_plans(
+    messages: &[OutboxMessage],
+    max_bind_params: usize,
+) -> Result<Vec<(Statement<'_>, &[OutboxMessage])>, RepositoryError> {
     const COLUMNS: usize = 19;
     if max_bind_params < COLUMNS {
         return Err(RepositoryError::Model(
             "SQL executor cannot bind one outbox row".into(),
         ));
     }
-    let mut result = Vec::new();
-    for chunk in messages.chunks(max_bind_params / COLUMNS) {
-        let mut statement = Statement::new("INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, destination, metadata, status, created_at, next_available_at, claimed_by, claimed_until, attempts, last_error, source_aggregate_type, source_aggregate_id, source_sequence, correlation_id, causation_id) VALUES ");
-        for (index, message) in chunk.iter().enumerate() {
-            if index != 0 {
+    messages
+        .chunks(max_bind_params / COLUMNS)
+        .map(|chunk| Ok((insert_statement(chunk)?, chunk)))
+        .collect()
+}
+
+/// Every message of `chunk` is stored as itself.
+async fn confirm_stored<E: SqlExecutor>(
+    executor: &mut E,
+    chunk: &[OutboxMessage],
+) -> Result<(), RepositoryError> {
+    let mut query = Statement::new("SELECT ")
+        .sql(E::OUTBOX_SELECT)
+        .sql(" FROM outbox_messages WHERE message_id IN (");
+    for (index, message) in chunk.iter().enumerate() {
+        if index != 0 {
+            query.push(", ");
+        }
+        query.push_bind(message.id());
+    }
+    query.push(")");
+    let stored = executor
+        .query(query)
+        .await?
+        .into_iter()
+        .map(|row| from_row(row).map(|stored| (stored.id.clone(), stored)))
+        .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+    for message in chunk {
+        let Some(stored) = stored
+            .get(message.id())
+            .filter(|stored| stored.is_same_message(message))
+        else {
+            return Err(RepositoryError::DuplicateOutboxMessage {
+                id: message.id().to_string(),
+            });
+        };
+        if stored.status == OutboxMessageStatus::Failed {
+            executor
+                .execute(requeue_statement::<E>(message.id(), crate::time::now())?)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// One multi-row insert of `chunk`, skipping ids already stored. Payloads
+/// are borrowed; optional NULLs are SQL literals, never stringified values
+/// or untyped driver bindings.
+fn insert_statement(chunk: &[OutboxMessage]) -> Result<Statement<'_>, RepositoryError> {
+    let mut statement = Statement::new("INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, destination, metadata, status, created_at, next_available_at, claimed_by, claimed_until, attempts, last_error, source_aggregate_type, source_aggregate_id, source_sequence, correlation_id, causation_id) VALUES ");
+    for (index, message) in chunk.iter().enumerate() {
+        if index != 0 {
+            statement.push(", ");
+        }
+        statement.push("(");
+        let values = [
+            Some(SqlBind::from(message.id())),
+            Some(SqlBind::from(message.event_type.as_str())),
+            Some(SqlBind::Bytes(Cow::Borrowed(&message.payload))),
+            Some(SqlBind::from(message.payload_codec.as_str())),
+            Some(SqlBind::Integer(i64::from(message.payload_codec_version))),
+            message.destination.as_deref().map(SqlBind::from),
+            Some(SqlBind::Metadata(
+                serde_json::to_string(&message.metadata).map_err(json_error)?,
+            )),
+            Some(SqlBind::from(message.status.as_str())),
+            Some(SqlBind::timestamp(message.created_at)?),
+            // A new row is claimable at once; only a release delays it.
+            Some(SqlBind::timestamp(message.created_at)?),
+            message.worker_id.as_deref().map(SqlBind::from),
+            message.leased_until.map(SqlBind::timestamp).transpose()?,
+            Some(SqlBind::Integer(i64::from(message.attempts))),
+            message.last_error.as_deref().map(SqlBind::from),
+            message.source_aggregate_type.as_deref().map(SqlBind::from),
+            message.source_aggregate_id.as_deref().map(SqlBind::from),
+            message
+                .source_sequence
+                .map(|value| signed(value, "outbox source sequence").map(SqlBind::Integer))
+                .transpose()?,
+            message.correlation_id().map(SqlBind::from),
+            message.causation_id().map(SqlBind::from),
+        ];
+        for (column, value) in values.into_iter().enumerate() {
+            if column != 0 {
                 statement.push(", ");
             }
-            statement.push("(");
-            let values = [
-                Some(SqlBind::from(message.id())),
-                Some(SqlBind::from(message.event_type.as_str())),
-                Some(SqlBind::Bytes(Cow::Borrowed(&message.payload))),
-                Some(SqlBind::from(message.payload_codec.as_str())),
-                Some(SqlBind::Integer(i64::from(message.payload_codec_version))),
-                message.destination.as_deref().map(SqlBind::from),
-                Some(SqlBind::Metadata(
-                    serde_json::to_string(&message.metadata).map_err(json_error)?,
-                )),
-                Some(SqlBind::from(message.status.as_str())),
-                Some(SqlBind::timestamp(message.created_at)?),
-                // A new row is claimable at once; only a release delays it.
-                Some(SqlBind::timestamp(message.created_at)?),
-                message.worker_id.as_deref().map(SqlBind::from),
-                message.leased_until.map(SqlBind::timestamp).transpose()?,
-                Some(SqlBind::Integer(i64::from(message.attempts))),
-                message.last_error.as_deref().map(SqlBind::from),
-                message.source_aggregate_type.as_deref().map(SqlBind::from),
-                message.source_aggregate_id.as_deref().map(SqlBind::from),
-                message
-                    .source_sequence
-                    .map(|value| signed(value, "outbox source sequence").map(SqlBind::Integer))
-                    .transpose()?,
-                message.correlation_id().map(SqlBind::from),
-                message.causation_id().map(SqlBind::from),
-            ];
-            for (column, value) in values.into_iter().enumerate() {
-                if column != 0 {
-                    statement.push(", ");
-                }
-                statement.part(optional(value));
-            }
-            statement.push(")");
+            statement.part(optional(value));
         }
-        result.push(OutboxInsert {
-            statement,
-            first_id: chunk[0].id(),
-        });
+        statement.push(")");
     }
-    Ok(result)
+    statement.push(" ON CONFLICT (message_id) DO NOTHING");
+    Ok(statement)
 }
 
 pub(crate) fn from_row(row: impl SqlRow) -> Result<OutboxMessage, RepositoryError> {
@@ -346,13 +410,12 @@ pub(crate) async fn transition<E: SqlExecutor>(
     })
 }
 
-/// Put a failed row back in the queue with a fresh attempt count, claimable
-/// at once.
-pub(crate) async fn requeue_failed<E: SqlExecutor>(
-    executor: &mut E,
+/// The update that puts `message_id` back in the queue, claimable at
+/// `now`, if it is failed.
+fn requeue_statement<E: SqlExecutor>(
     message_id: &str,
     now: SystemTime,
-) -> Result<(), RepositoryError> {
+) -> Result<Statement<'_>, RepositoryError> {
     let mut statement = Statement::new(
         "UPDATE outbox_messages SET status = 'pending', attempts = 0, failed_at = NULL, \
          next_available_at = ",
@@ -362,7 +425,21 @@ pub(crate) async fn requeue_failed<E: SqlExecutor>(
     statement.push(E::NOW);
     statement.push(" WHERE status = 'failed' AND message_id = ");
     statement.push_bind(message_id);
-    if executor.execute(statement).await? > 0 {
+    Ok(statement)
+}
+
+/// Put a failed row back in the queue with a fresh attempt count, claimable
+/// at once.
+pub(crate) async fn requeue_failed<E: SqlExecutor>(
+    executor: &mut E,
+    message_id: &str,
+    now: SystemTime,
+) -> Result<(), RepositoryError> {
+    if executor
+        .execute(requeue_statement::<E>(message_id, now)?)
+        .await?
+        > 0
+    {
         return Ok(());
     }
     let row = executor
@@ -397,11 +474,11 @@ mod tests {
                 OutboxMessage::create(format!("message-{n}"), "Changed", vec![7; 4096]).unwrap()
             })
             .collect::<Vec<_>>();
-        let plans = inserts(&messages, 38).unwrap();
+        let plans = insert_plans(&messages, 38).unwrap();
         assert_eq!(plans.len(), 2);
         let payloads = plans
             .iter()
-            .flat_map(|plan| &plan.statement.0)
+            .flat_map(|plan| &plan.0 .0)
             .filter_map(|part| match part {
                 SqlPart::Bind(SqlBind::Bytes(Cow::Borrowed(bytes))) => Some(*bytes),
                 SqlPart::Bind(SqlBind::Bytes(Cow::Owned(_))) => panic!("payload was copied"),
@@ -414,18 +491,18 @@ mod tests {
         }
         for plan in &plans {
             assert!(
-                plan.statement
-                    .0
+                plan.0
+                     .0
                     .iter()
                     .filter(|part| matches!(part, SqlPart::Bind(_)))
                     .count()
                     <= 38
             );
         }
-        assert!(inserts(&messages, 18).is_err());
+        assert!(insert_plans(&messages, 18).is_err());
         let mut overflow = messages;
         overflow[0].source_sequence = Some(u64::MAX);
-        assert!(inserts(&overflow, 38).is_err());
+        assert!(insert_plans(&overflow, 38).is_err());
     }
 
     #[cfg(feature = "sqlite")]

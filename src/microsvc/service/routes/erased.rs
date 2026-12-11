@@ -20,8 +20,8 @@ use crate::command_ledger::{CausalStorageIdentity, CommandLedgerError};
 use crate::command_ledger::{CommandContractFingerprint, CommandId, CommandLedgerKey};
 use crate::microsvc::cell_host::{CellCommandIdentity, CellWake};
 use crate::microsvc::projector::{
-    ProjectionRepairHandle, ProjectorDispatchFuture, ProjectorRegistration, ProjectorRepairFuture,
-    ProjectorRepairLookupFuture, StoppedProjection,
+    ProjectionRepairHandle, ProjectorDiscardFuture, ProjectorDispatchFuture, ProjectorRegistration,
+    ProjectorRepairFuture, ProjectorRepairLookupFuture, StoppedProjection,
 };
 use crate::microsvc::session::Session;
 use crate::repository::StreamIdentity;
@@ -248,6 +248,17 @@ pub(in crate::microsvc::service) trait ErasedRoutes:
         &'a self,
         handle: &'a ProjectionRepairHandle,
     ) -> ProjectorRepairLookupFuture<'a>;
+
+    /// Discard the input the failure `handle` names stopped a projector of
+    /// this bundle on, recording it in `records` as a dead letter of that
+    /// projector's consumer in `service`'s group. Returns the dead letter's
+    /// id; `None` when no projector here owns the failure.
+    fn discard_projection_input<'a>(
+        &'a self,
+        handle: &'a ProjectionRepairHandle,
+        records: &'a dyn crate::microsvc::dead_letters::ErasedDeadLetterStore,
+        service: Option<&'a str>,
+    ) -> ProjectorDiscardFuture<'a>;
 
     /// Every projector of this bundle that a durable failure has stopped.
     fn stopped_projections(&self) -> StoppedProjectionsFuture<'_>;

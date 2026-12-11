@@ -440,6 +440,9 @@ pub struct ProjectionFailure {
     pub failure_bytes: Vec<u8>,
     pub failure_digest: [u8; 32],
     pub change: ProjectionChangeCursor,
+    /// The message the projector stopped on; `None` for a failure recorded
+    /// without it (before migration 21, or by a store-level test).
+    pub input_message: Option<crate::bus::Message>,
 }
 
 /// A terminal failure that stops one partition, as

@@ -220,6 +220,10 @@ pub(crate) trait SqlExecutor: Send {
     /// Row-lock clause of the schedule worker's claim subquery (`FOR UPDATE
     /// SKIP LOCKED` on Postgres; SQLite serializes writers instead).
     const SCHEDULE_CLAIM_LOCK_SUFFIX: &'static str = "";
+    /// Whether [`execute`](Self::execute) returns exactly the rows the
+    /// statement inserted, updated or deleted. A cell's SQL runtime reports
+    /// rows written, which may count index writes too.
+    const EXACT_ROW_COUNT: bool = true;
 
     fn query(
         &mut self,

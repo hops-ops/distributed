@@ -11,7 +11,7 @@
 //! - a command that stages nothing succeeds;
 //! - an external fact (`publish_external`) is published as a domain-event
 //!   occurrence, identified by its source and caused by itself, so a second
-//!   command relaying it publishes the same bytes.
+//!   command relaying it enqueues the same message, which is one row.
 //!
 //! The scenarios run on the in-memory repository and, with `sqlite`, on a
 //! SQLite file.
@@ -299,16 +299,24 @@ macro_rules! scenarios {
                 }
             );
 
-            // Another command publishing the same source fact is the typed
-            // duplicate: its transaction fails whole, with no receipt.
+            // Another command relaying the same source fact while the first
+            // is still in the outbox enqueues the same message: it succeeds,
+            // and the outbox still holds the one row.
             let other = command_id(concat!($backend, "-external-again"));
-            let error = dispatch(&service, &other, delivery, "external")
+            dispatch(&service, &other, delivery, "external")
                 .await
-                .unwrap_err();
-            assert!(
-                matches!(error, CausalDispatchError::Internal(_)),
-                "{error:?}"
-            );
+                .unwrap();
+            assert_eq!(runs(delivery), 2);
+            let relayed: Vec<_> = repo
+                .outbox_store()
+                .pending(usize::MAX)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|stored| stored.id() == message.id())
+                .collect();
+            assert_eq!(relayed.len(), 1);
+            assert_eq!(relayed[0].payload, message.payload);
         }
 
         #[tokio::test]

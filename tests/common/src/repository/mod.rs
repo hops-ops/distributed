@@ -413,6 +413,9 @@ macro_rules! repository_conformance_tests {
             duplicate_outbox_insert_rolls_back_aggregate(b) =>
                 $crate::repository::outbox::duplicate_outbox_insert_rolls_back_aggregate(b.repository());
             #[tokio::test]
+            the_same_outbox_message_enqueued_twice_is_one_row(b) =>
+                $crate::repository::outbox::the_same_outbox_message_enqueued_twice_is_one_row(b.repository(), b.outbox());
+            #[tokio::test]
             aggregate_conflict_rolls_back_outbox(b) =>
                 $crate::repository::outbox::aggregate_conflict_rolls_back_outbox(b.repository(), b.outbox());
             #[tokio::test]

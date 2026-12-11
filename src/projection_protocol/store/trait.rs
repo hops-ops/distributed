@@ -97,6 +97,27 @@ pub(crate) trait ProjectionProtocolStore: Send + Sync {
         failure_id: &'a str,
     ) -> impl Future<Output = Result<ProjectionGeneration, ProjectionProtocolError>> + Send + 'a;
 
+    /// Discard the input the immutable failure `failure_id` stopped this
+    /// exact partition on, atomically: record a receipt for it (the
+    /// failure's change as its change), so a redelivery is a duplicate, and
+    /// clear the stop fence. The generation does not change. Returns the
+    /// failure. The caller has recorded the input elsewhere first (a dead
+    /// letter); the store keeps the failure.
+    fn discard_projection_input<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + 'a;
+
+    /// The stored failure `failure_id` of this exact partition, if any.
+    fn projection_failure<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
+
     /// Resolve a globally unique durable failure ID to its exact stored scope.
     ///
     /// Adapters must reconstruct and validate the canonical topology/partition
@@ -162,11 +183,4 @@ pub(crate) trait ProjectionProtocolInspect: ProjectionProtocolStore {
         &'a self,
         through: &'a ProjectionChangeCursor,
     ) -> impl Future<Output = Result<u64, ProjectionProtocolError>> + Send + 'a;
-
-    fn projection_failure<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        failure_id: &'a str,
-    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a;
 }

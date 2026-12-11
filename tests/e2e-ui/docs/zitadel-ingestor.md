@@ -185,10 +185,9 @@ grant.
   grants without a user or grant event.
 - Two scrapes of one unchanged state, before the first is projected, publish
   the same fact twice, byte for byte. While the first is still in the outbox
-  the second scrape's commit is refused (a duplicate outbox message: that
-  scrape publishes nothing, and the next one retries); once both reach a
-  bus that delivers both, the projector applies one and takes the other as
-  a duplicate.
+  the second scrape enqueues the same message, which changes nothing; once
+  both reach a bus that delivers both, the projector applies one and takes
+  the other as a duplicate.
 
 ### One fact, one set of bytes
 

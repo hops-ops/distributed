@@ -401,8 +401,13 @@ impl InMemoryRepository {
             "read model plan wrote a row outside its mutations' lock keys"
         );
 
+        // A message stored under its id already is enqueued again only when
+        // it is the same message (an external fact relayed twice).
         for message in &batch.outbox_messages {
-            if outbox_storage.contains_key(message.id()) {
+            if outbox_storage
+                .get(message.id())
+                .is_some_and(|stored| !stored.is_same_message(message))
+            {
                 return Err(RepositoryError::DuplicateOutboxMessage {
                     id: message.id().to_string(),
                 }
@@ -494,7 +499,21 @@ impl InMemoryRepository {
             }
         }
         for message in batch.outbox_messages {
-            outbox_storage.insert(message.id().to_string(), message);
+            // The same message stored already keeps its delivery state,
+            // unless it failed: offered again, it is queued again.
+            match outbox_storage.entry(message.id().to_string()) {
+                std::collections::hash_map::Entry::Occupied(mut stored) => {
+                    if stored.get().status == crate::outbox::OutboxMessageStatus::Failed {
+                        stored
+                            .get_mut()
+                            .requeue()
+                            .expect("a failed message can be requeued");
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(message);
+                }
+            }
         }
         for receipt in batch.inbox_receipts {
             inbox_storage.insert((receipt.consumer, receipt.message_id));

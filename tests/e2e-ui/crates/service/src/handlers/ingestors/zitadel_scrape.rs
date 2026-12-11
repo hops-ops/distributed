@@ -115,8 +115,8 @@ enum Changed {
 /// newer to say: a change Zitadel makes without moving the sequence is not
 /// published until the sequence next moves. Two scrapes of one unchanged
 /// state before the first is projected publish the same fact, the same
-/// bytes: while the first is still in the outbox the second commit is
-/// refused as a duplicate outbox message, and once both reach the bus the
+/// bytes: while the first is still in the outbox the second enqueues the
+/// same message, which changes nothing, and once both reach the bus the
 /// projector takes the second as a duplicate. Two different states at one
 /// position, both listed before either is projected, are two facts at one
 /// version: the projection keeps the first.

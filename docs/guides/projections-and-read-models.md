@@ -53,13 +53,59 @@ Nothing applies an input older than its stream's head, a retry included. A
 repair of any other failure retries the failed message first, and if a newer
 input of its stream was applied meanwhile, the retry is late like any other.
 An `out_of_order_input` failure cannot be repaired at all: `repair_projection`
-refuses it, since its retry could only be late again. The remedy is to
-rebuild the read model from history (for a snapshot program, the
-[snapshot rebuild](#rebuilding-existing-snapshot-projections)). There is no
-operator action that skips the input, and no in-place rebuild of a
-stream-ordered program yet: until there is, its stopped partition stays
-stopped, which is the honest state of a read model folded from an
-out-of-order stream.
+refuses it, since its retry could only be late again.
+
+**Recovering a stopped partition.** `distributed projections stopped` (or
+`Service::stopped_projections`) lists each stopped partition's projector,
+failure code and handle. In the service that owns the projector, with that
+handle, the operator does one of two things, then restarts consumption:
+
+- `Service::repair_projection`: after fixing the cause, retry the failed
+  input first under a new generation. Not for `out_of_order_input`.
+- `Service::discard_projection_input`: pass the input over. The delivered
+  message is recorded first as a dead letter of the projector's consumer,
+  its reason naming the failure (for `out_of_order_input`, both versions).
+  Then one store transaction records the input's receipt (so a redelivery
+  is a duplicate) and resumes the partition under the same generation. The
+  dead letter is then marked discarded. `distributed dead-letters show
+  projection-discard:<failure id>` prints it, and it cannot be redriven:
+  the projector has already passed it over. The discard is refused, and
+  nothing is recorded, unless the failure still stops its partition. If a
+  step fails, running the discard again finishes it: before the store step
+  it resumes the partition, after it it marks the dead letter discarded.
+
+A discarded delivery the projector could not read (an `ingress_partition`
+failure: the payload is not an occurrence, or disagrees with its envelope)
+has its receipt in the projector's ingress partition, because no stream
+partition can be named for it. Its redeliveries are duplicates only while
+the projector still cannot read it. If a later build of the projector can
+read the same message, a redelivery of it lands in its stream's partition,
+which holds no receipt for it, and is applied there although its dead
+letter says discarded.
+
+A discard is not a silent acknowledgement, but it does leave the read model
+without that input's effect. For a stream-ordered program that means the
+fold skipped an event, so the rows the input touched are suspect until the
+read model is rebuilt from history. For a snapshot program, the
+[snapshot rebuild](#rebuilding-existing-snapshot-projections) restores them.
+There is no in-place rebuild of a stream-ordered program yet. The service
+needs a dead-letter store (routes built from service stores have one), and
+the failure must have been recorded with its message, which every failure
+since migration 21 is.
+
+**When a stream-ordered program is the wrong choice.** A stream-ordered
+program is right only when its bus delivers each aggregate's events in order
+to one consumer at a time, and when the program truly folds the stream (a
+counter, a running total, an append-only log whose order matters). See
+[the bus contract](../bus-contract.md) for which buses give that order. A
+read model whose rows are whole snapshots of one aggregate (a todo list, a
+game lobby, a lease table) should declare `source: aggregate_snapshot`
+instead. Each row is then fenced on its aggregate's version, a late input
+writes nothing, and the projection cannot stop on a bus that reorders. A
+stream-ordered program on a bus that does not order its deliveries (the
+celld Queue, Knative's default delivery, or several replicas racing on one
+partition) will stop on the first reordering, and each stop needs an
+operator.
 
 Receipts belong to the partition, not to a generation: after a repair, a
 message the failed generation applied is still a duplicate.
@@ -140,12 +186,22 @@ source versions with conflicting occurrence content fail closed.
 own version (see [external facts](../external-facts.md)).
 
 Migration `0005_projection_source_snapshots` persists the fence alongside each
-record, including tombstones; compaction does not remove it. Enabling this on
-an existing unversioned projection requires an explicit read-model rebuild
-from retained canonical events. Merely changing the projection version does
-not infer a source version for existing rows. Input receipts and message-id
-checks still apply; this is not a replacement for reliable broker delivery or
-an incremental-event reorder buffer.
+record, including tombstones; compaction does not remove it. Rows a
+stream-ordered program wrote carry no fence, and the snapshot program cannot
+tell whether such a row is newer than an input. Against one it fails closed:
+the first input that touches it is refused (`source snapshot requires
+rebuilding an unversioned row`), recorded as a `modeled_apply` failure, and
+its partition stops with the row unchanged; it is never overwritten out of
+order. Changing the projection's version does not change this. So converting
+a projection on a database it already wrote needs, before the new program
+first runs, either a [snapshot rebuild](#rebuilding-existing-snapshot-projections)
+from retained canonical events, or a reset of the read model, its receipts
+and the history it is projected from together (a demo or development
+database). A partition already stopped this way is not repaired by
+`repair_projection` (the row is still unversioned): rebuild or reset, then
+repair. Input receipts and message-id checks still apply; this is not a
+replacement for reliable broker delivery or an incremental-event reorder
+buffer.
 
 A hand-built `ProjectionProgram` opts in with
 `.with_source_ordering(SourceOrdering::AggregateSnapshot)` (or

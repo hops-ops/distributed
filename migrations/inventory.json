@@ -240,6 +240,18 @@
         "path": "migrations/postgres/0020_projection_stream_order.sql",
         "sha256": "cb2df45c68195a07e0c7eb2b2e592f620c5d0f657a3ce41321f2d91ff40962d2"
       }
+    },
+    {
+      "version": 21,
+      "description": "projection failure input",
+      "sqlite": {
+        "path": "migrations/sqlite/0021_projection_failure_input.sql",
+        "sha256": "f8d37ecb5fba58211e03c8adce723d591a56a9119ba577184672a7825bd8039f"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0021_projection_failure_input.sql",
+        "sha256": "ff1c79f56cd48f0f60bb476179b0a8268325bf25c43882c1d14e72bbd33050dd"
+      }
     }
   ]
 }

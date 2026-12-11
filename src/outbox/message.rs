@@ -166,6 +166,24 @@ impl OutboxMessage {
         Self::default()
     }
 
+    /// Whether `other` is this message enqueued again: the same id and the
+    /// same publishable content (name, payload and codec, destination,
+    /// metadata, source). Delivery state and the time it was enqueued are
+    /// not the message. An external fact relayed by two commands is the same
+    /// message; a different message under a stored id is not.
+    pub(crate) fn is_same_message(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.event_type == other.event_type
+            && self.payload == other.payload
+            && self.payload_codec == other.payload_codec
+            && self.payload_codec_version == other.payload_codec_version
+            && self.destination == other.destination
+            && self.metadata == other.metadata
+            && self.source_aggregate_type == other.source_aggregate_type
+            && self.source_aggregate_id == other.source_aggregate_id
+            && self.source_sequence == other.source_sequence
+    }
+
     /// Create a new outbox message with raw bytes payload.
     ///
     /// The `event_type` names the publishable message, not an aggregate replay
