@@ -44,8 +44,31 @@ Not covered by the suite; do not rely on them across transports:
 
 | Behaviour | In-memory | SQLite / Postgres | NATS | Kafka | RabbitMQ | Redis Streams |
 | --- | --- | --- | --- | --- | --- | --- |
-| Ordered-delivery evidence for projections | yes | yes | yes | no | no | no |
+| Each aggregate's events in order to a stream-ordered projector, through retries, crashes and replicas | yes | yes | yes | yes, keyed by stream | not yet | not yet |
 | Events published before a group first subscribes | delivered | delivered | delivered | delivered | dropped | delivered |
+
+**Projectors.** A projector takes its order from the events (see
+[projections and read models](guides/projections-and-read-models.md#input-identity-and-order)).
+A snapshot projection (`source: aggregate_snapshot` or `external_snapshot`)
+runs on every bus: a late event proves itself superseded and changes
+nothing. A stream-ordered projection (every other projection) needs each
+aggregate's events delivered in order, and stops with `out_of_order_input`
+when one arrives after a later one of its stream was applied. The
+in-memory bus, the SQL log (one subscriber per group, under a lease), NATS
+JetStream (`max_ack_pending` 1 on a projector's durable) and Kafka (keyed by
+stream, one consumer per partition) give that today. These do not yet:
+
+- **Redis Streams** hands a consumer later entries while one is pending, and
+  several replicas in one group split a stream's entries between them. A
+  crash, a nack, or a second replica while two events of one aggregate are
+  in flight stops a stream-ordered projector.
+- **RabbitMQ** puts a retried message back at the tail of its queue, behind
+  later events of its stream.
+- **Knative** with a default broker gives no order between deliveries.
+
+Running one reader per stream for ordered routers on those buses is
+planned. Until then, run stream-ordered projections on a bus that keeps
+stream order, or make them snapshot projections.
 
 The shapes behind the table:
 

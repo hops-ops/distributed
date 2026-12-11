@@ -98,6 +98,13 @@ does not cover internal changes.
 - Kafka topics are keyed by stream id and the topic layout changed;
   `with_strip_prefix` is removed. `MessageSource` has a `finish()` method.
 - The `redis` feature is `redis-streams` (`bus::RedisStreamBus`).
+- The SQL buses fence their log with `bus::SqlLogEpoch`:
+  `with_source_epoch(ProjectionEpoch)` is `with_log_epoch(SqlLogEpoch)` and
+  `reset_ordered_log` is `reset_log`.
+- A stream-ordered projection needs each aggregate's events in order, which
+  Redis Streams, RabbitMQ and a default Knative broker do not give yet (see
+  the [bus contract](bus-contract.md#where-transports-differ)); snapshot
+  projections run on every bus.
 - **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`
   renders the Triggers. Each Trigger now has a `delivery` block (5
   exponential retries, then a `deadLetterSink` at the service's
