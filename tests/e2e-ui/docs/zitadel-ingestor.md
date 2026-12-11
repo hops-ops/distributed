@@ -11,7 +11,7 @@ commands needed to operate and verify the in-repository teaching fixture.
 |---|---|
 | `ZITADEL_INGESTOR_SECRET` | shared secret required by Action ingress and the on-demand scrape command |
 | `ZITADEL_INGESTOR_ALLOW_ACTION_EVENTS` | local-only exception for native Actions v2 bodies |
-| `ZITADEL_SERVICE_USER_TOKEN` | PAT used to list users through the Management API |
+| `ZITADEL_SERVICE_USER_TOKEN` | PAT used to list users and user grants through the Management API |
 | `ZITADEL_API_URL` or `OIDC_ISSUER` | Zitadel API base |
 | `ZITADEL_SCRAPE_INTERVAL_SECS` | background reconciliation interval; `0` disables it |
 | `ZITADEL_SCRAPE_ON_START` | run one reconciliation at process start |
@@ -78,8 +78,7 @@ curl -sS -X POST "$BASE/zitadel.ingress.v1" \
     \"sequence\": 1,
     \"provider_subject\": \"$E2E_HUMAN_ALICE_UID\",
     \"email\": \"alice@e2e.local\",
-    \"display_name\": \"Alice\",
-    \"approval_status\": \"approved\"
+    \"display_name\": \"Alice\"
   }"
 ```
 
@@ -92,11 +91,57 @@ publishes the user's profile as a `zitadel.user_profile` external fact
 A redelivery of the same `delivery_id` replays the receipt and publishes
 nothing more.
 
+A fixture body states the user's whole profile. A native Action event is
+published only when it carries a whole row:
+
+| Action event | Published |
+|---|---|
+| `user.human.added`, `user.human.selfregistered`, `user.machine.added` | the user's profile |
+| `user.grant.added` | the grant (`zitadel.user_grant`) |
+| `user.grant.removed`, `user.grant.cascade.removed` | the grant's removal (`zitadel.user_grant_removed`) |
+| any other user or grant event | nothing (`skipped: partial_event`) |
+
+An event that changed part of a row (an email, a state, a grant's roles) does
+not hold the rest of it, so publishing it as the row would overwrite what it
+does not carry. The next scrape publishes the row as Zitadel lists it.
+
+## Approval
+
+Approval is not part of a user's profile. It follows from the user's grants
+(`e2e_readmodels::approval_status`): a machine user is approved, and a human
+is approved while one of their active grants holds the role `approved`. The
+`AUTH_USER_GRANTS` projection keeps one `auth_user_grants` row per Zitadel
+user grant. Grant one through Zitadel (an Action delivers
+`user.grant.added`), or post the Action body yourself:
+
+```bash
+curl -sS -X POST "$BASE/zitadel.ingress.v1" \
+  -H "content-type: application/json" \
+  -H "x-zitadel-ingestor-secret: $SECRET" \
+  -d "{
+    \"aggregateID\": \"grant-alice\",
+    \"aggregateType\": \"usergrant\",
+    \"sequence\": 1,
+    \"type\": \"user.grant.added\",
+    \"event_payload\": {
+      \"userId\": \"$E2E_HUMAN_ALICE_UID\",
+      \"projectId\": \"project\",
+      \"roleKeys\": [\"approved\"]
+    }
+  }"
+```
+
+A native Action body is accepted only with
+`ZITADEL_INGESTOR_ALLOW_ACTION_EVENTS` set.
+
 ## Stream and position
 
 Every profile fact, from either path, goes on the user's own stream:
-producer `zitadel`, stream the Zitadel user id, key `user_profile`. Its
-position comes from Zitadel, never from a delivery, a command or a listing
+producer `zitadel`, stream the Zitadel user id, key `user_profile`. Every
+grant fact goes on the grant's own stream: producer `zitadel`, stream the
+`usergrant` aggregate id, key `user_grant`. A grant is its own Zitadel
+aggregate with its own sequence, so it never shares a stream with its user.
+Positions come from Zitadel, never from a delivery, a command or a listing
 index:
 
 - A Zitadel user is one event-store aggregate. Each event on it takes the
@@ -104,23 +149,43 @@ index:
   aggregate_type, aggregate_id, sequence)`), and an Actions v2 event body
   carries it (`aggregateID`, `aggregateType`, `sequence`, `event_type`,
   `created_at`, `event_payload`). The event at sequence `s` is position `2s`.
-- A Management API user carries `details.sequence`, the sequence of the last
-  event the user projection reduced. The listed state after sequence `s` is
-  position `2s + 1`: after event `s`, before event `s + 1`. The two paths
-  never put two different facts at one position.
+- A Management API user or user grant carries `details.sequence`, the
+  sequence of the last event its projection reduced. The listed state after
+  sequence `s` is position `2s + 1`: after event `s`, before event `s + 1`.
+  The two paths never put two different facts at one position.
 
-A body without a sequence on the user's own aggregate is refused, not given
-a position: a fixture body must send `sequence`, and an event on another
-aggregate (a user grant, an org) carries that aggregate's sequence, which
-says nothing about the user's order. A listed user without
-`details.sequence` is skipped. The scrape publishes a profile only when it
-differs from the `auth_users` row and sits later in the stream than the row
-(`auth_users.source_position`); a listing that lags events already
-delivered says nothing newer.
+A body without a sequence is refused, not given a position: a fixture body
+must send `sequence`. A listed user or grant without `details.sequence` is
+skipped. The scrape publishes a profile or grant only when it differs from
+its row and sits later in the stream than the row (`source_position`); a
+listing that lags events already delivered says nothing newer.
 
-`AUTH_USERS` is declared `source: external_snapshot`: each fact is the whole
-row, and one older than the row is superseded instead of applied, so an
-event Zitadel delivers late never overwrites a newer profile.
+`AUTH_USERS` and `AUTH_USER_GRANTS` are declared `source:
+external_snapshot`: each fact is the whole row (or a grant's removal), and
+one older than the row is superseded instead of applied, so an event Zitadel
+delivers late never overwrites a newer row, and never brings back a removed
+grant.
+
+### Limits
+
+- Zitadel does not retry an Action target that fails: a refused or lost
+  delivery waits for the next scrape.
+- Zitadel's user projection changes the state on some events without moving
+  `details.sequence` (an initialisation code added or verified, a password
+  change, an MFA step skipped). A listed `state` can then be newer than its
+  position, and a later event at `2(s + 1)` orders after it. The profile's
+  columns other than `status` are not affected.
+- A grant removed while no Action reached the ingestor is no longer listed,
+  and an absent row has no position: its `auth_user_grants` row stays until a
+  removal event arrives. Removing an organisation removes its users and
+  grants without a user or grant event.
+- Two scrapes of one unchanged state, before the first is projected, publish
+  the same fact twice (one occurrence id). The outbox refuses the second
+  while the first is still in it, and the SQL log and the in-memory bus keep
+  one message per id. A bus that delivers both hands the projector one
+  message id with different occurrence metadata (capture time, causation),
+  which it refuses as a reused message id, stopping the partition. The
+  scrape loop runs one scrape at a time, far apart.
 
 ### What an external producer owes
 

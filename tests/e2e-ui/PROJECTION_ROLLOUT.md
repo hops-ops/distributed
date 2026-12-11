@@ -54,3 +54,4 @@ failed input.
 | `project_chat_messages` | `ChatMessages` | eventual |
 | `project_blob` | `BlobGames` | direct |
 | `project_auth_users` | `AuthUsers` | eventual |
+| `project_auth_user_grants` | `AuthUserGrants` | eventual |

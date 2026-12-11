@@ -1,8 +1,10 @@
-//! Zitadel Management API scrape: configuration, listing, mapping, and the
-//! background loop that dispatches `zitadel.scrape.v1`.
+//! Zitadel Management API scrape: configuration, listing users and user
+//! grants, mapping them to facts, and the background loop that dispatches
+//! `zitadel.scrape.v1`.
 //!
-//! Actions cover the happy path. Scrape reconciles users we never got events for
-//! (Action downtime, misconfig, historical backfill).
+//! Actions cover the happy path. Scrape reconciles users and grants we never
+//! got whole rows for: Action downtime, misconfig, historical backfill, and
+//! every event that changed only part of a row.
 
 use std::env;
 use std::sync::Arc;
@@ -11,6 +13,8 @@ use std::time::Duration;
 use distributed::microsvc::Service;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+use e2e_projections::ZitadelUserGrant;
 
 use super::map::{
     listed_position, user_profile, MappedDelivery, HUMAN_DEACTIVATED, HUMAN_UPDATED,
@@ -91,17 +95,40 @@ impl ZitadelScrapeConfig {
 pub async fn list_mapped_users(
     cfg: &ZitadelScrapeConfig,
 ) -> Result<(usize, Vec<MappedDelivery>), String> {
-    let users = list_all_users(cfg).await?;
+    let body = json!({ "sortingColumn": "USER_FIELD_NAME_USER_NAME", "queries": [] });
+    let users = search(cfg, "/management/v1/users/_search", body).await?;
     Ok((
         users.len(),
-        users.iter().filter_map(map_mgmt_user).collect(),
+        users.iter().filter_map(map_management_user).collect(),
+    ))
+}
+
+/// List user grants (of `user_id` alone, when given) from the Management API:
+/// how many were listed, and the ones with a usable id and sequence.
+pub async fn list_grants(
+    cfg: &ZitadelScrapeConfig,
+    user_id: Option<&str>,
+) -> Result<(usize, Vec<ZitadelUserGrant>), String> {
+    let queries = match user_id {
+        Some(user_id) => json!([{ "userIdQuery": { "userId": user_id } }]),
+        None => json!([]),
+    };
+    let grants = search(
+        cfg,
+        "/management/v1/users/grants/_search",
+        json!({ "queries": queries }),
+    )
+    .await?;
+    Ok((
+        grants.len(),
+        grants.iter().filter_map(map_management_grant).collect(),
     ))
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct SearchResponse {
     #[serde(default)]
-    result: Vec<MgmtUser>,
+    result: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -122,8 +149,8 @@ struct MgmtUser {
 }
 
 /// `zitadel.v1.ObjectDetails`. On read, `sequence` is the sequence of the
-/// last event the user projection reduced: the user aggregate's own
-/// sequence, rendered by the gRPC gateway as a decimal string.
+/// last event the projection reduced: the user's (or the grant's) own
+/// aggregate sequence, rendered by the gRPC gateway as a decimal string.
 #[derive(Debug, Clone, Deserialize)]
 struct MgmtDetails {
     #[serde(default)]
@@ -173,22 +200,20 @@ struct MgmtMachine {
     name: Option<String>,
 }
 
-async fn list_all_users(cfg: &ZitadelScrapeConfig) -> Result<Vec<MgmtUser>, String> {
+/// Every page of one Management API search: `body` with the page `query`.
+async fn search(cfg: &ZitadelScrapeConfig, path: &str, body: Value) -> Result<Vec<Value>, String> {
     let client = reqwest::Client::new();
     let mut offset: u64 = 0;
     let mut all = Vec::new();
 
     loop {
-        let body = json!({
-            "query": {
-                "offset": offset.to_string(),
-                "limit": cfg.page_size,
-                "asc": true
-            },
-            "sortingColumn": "USER_FIELD_NAME_USER_NAME",
-            "queries": []
+        let mut body = body.clone();
+        body["query"] = json!({
+            "offset": offset.to_string(),
+            "limit": cfg.page_size,
+            "asc": true
         });
-        let url = format!("{}/management/v1/users/_search", cfg.api_base);
+        let url = format!("{}{path}", cfg.api_base);
         let resp = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", cfg.token))
@@ -308,14 +333,53 @@ fn map_mgmt_user(user: &MgmtUser) -> Option<MappedDelivery> {
         user_kind,
         email,
         Some(display_name),
-        // Scrape treats every listed identity as a directory member.
-        "approved".into(),
     );
 
     Some(MappedDelivery {
         message_name: message_name.to_string(),
         delivery_id,
         profile,
+    })
+}
+
+/// `management.v1` `UserGrant`, as listed.
+#[derive(Debug, Clone, Deserialize)]
+struct MgmtGrant {
+    id: Option<String>,
+    #[serde(default, rename = "userId")]
+    user_id: Option<String>,
+    #[serde(default, rename = "projectId")]
+    project_id: Option<String>,
+    #[serde(default, rename = "roleKeys")]
+    role_keys: Vec<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    details: Option<MgmtDetails>,
+}
+
+/// Map one listed user grant to its whole row at the listed position, or
+/// `None` when it has no id, user or `details.sequence`.
+pub fn map_management_grant(raw: &Value) -> Option<ZitadelUserGrant> {
+    let grant: MgmtGrant = serde_json::from_value(raw.clone()).ok()?;
+    let grant_id = grant.id.filter(|id| !id.trim().is_empty())?;
+    let user_id = grant.user_id.filter(|id| !id.trim().is_empty())?;
+    let source_position = grant
+        .details
+        .as_ref()
+        .and_then(MgmtDetails::sequence)
+        .and_then(listed_position)?;
+    let inactive = grant
+        .state
+        .as_deref()
+        .is_some_and(|state| state.contains("INACTIVE"));
+    Some(ZitadelUserGrant {
+        grant_id,
+        user_id,
+        project_id: grant.project_id.unwrap_or_default(),
+        role_keys: grant.role_keys,
+        status: if inactive { "inactive" } else { "active" }.into(),
+        source_position,
     })
 }
 
@@ -410,7 +474,6 @@ mod tests {
         assert_eq!(m.profile.user_id, "user-1");
         assert_eq!(m.profile.display_name, "Alice");
         assert_eq!(m.profile.email, "alice@e2e.local");
-        assert_eq!(m.profile.approval_status, "approved");
         assert!(m.delivery_id.starts_with("zitadel-scrape:user-1:"));
     }
 
@@ -457,6 +520,30 @@ mod tests {
         let a = map_management_user(&raw).unwrap();
         let b = map_management_user(&raw).unwrap();
         assert_eq!(a.delivery_id, b.delivery_id);
+    }
+
+    #[test]
+    fn maps_a_listed_grant_at_the_state_after_its_sequence() {
+        let raw = json!({
+            "id": "grant-1",
+            "userId": "user-1",
+            "projectId": "p-1",
+            "roleKeys": ["user", "approved"],
+            "state": "USER_GRANT_STATE_ACTIVE",
+            "details": { "sequence": "3" }
+        });
+        let grant = map_management_grant(&raw).unwrap();
+        assert_eq!(grant.source_position, 7);
+        assert_eq!(grant.status, "active");
+        assert_eq!(grant.role_keys, ["user", "approved"]);
+        let inactive = json!({
+            "id": "grant-1",
+            "userId": "user-1",
+            "state": "USER_GRANT_STATE_INACTIVE",
+            "details": { "sequence": 4 }
+        });
+        assert_eq!(map_management_grant(&inactive).unwrap().status, "inactive");
+        assert!(map_management_grant(&json!({ "id": "grant-1", "userId": "u" })).is_none());
     }
 
     #[test]

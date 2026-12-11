@@ -1,9 +1,9 @@
 //! Command: `zitadel.scrape.v1` — reconcile from the Management API.
 //!
-//! Lists every user and publishes the profiles that are newer than, and
-//! differ from, their `auth_users` row, in one commit with the command's
-//! receipt; the
-//! `auth_users` projection writes them. No aggregate. Requires
+//! Lists every user and user grant and publishes the profiles and grants that
+//! are newer than, and differ from, their `auth_users` / `auth_user_grants`
+//! row, in one commit with the command's receipt; the projections write
+//! them. No aggregate. Requires
 //! `ZITADEL_SERVICE_USER_TOKEN` + `ZITADEL_API_URL` / `OIDC_ISSUER` in env.
 
 use std::future::Future;
@@ -11,6 +11,7 @@ use std::pin::Pin;
 
 use axum::http::HeaderMap;
 use distributed::command::{typed_command, PreparedCommand, Succeeded, TypedCommand};
+use distributed::domain_event::ExternalEventSource;
 use distributed::microsvc::{
     CausalCommandContext, CausalDispatchError, HandlerError, HttpCommandDispatch,
     PreparedCommandHandler, Service,
@@ -18,13 +19,16 @@ use distributed::microsvc::{
 use distributed::read_model::ReadModelWorkspaceExt;
 use distributed::table::{RowKey, RowValue};
 use distributed::{ReadModelWritePlanStore, RelationalReadModelQueryStore};
-use e2e_readmodels::AuthUsers;
+use e2e_projections::{ZitadelUserGrant, ZitadelUserProfile};
+use e2e_readmodels::{AuthUserGrants, AuthUsers};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::zitadel::scrape::{list_mapped_users, ZitadelScrapeConfig, API_URL_ENV, TOKEN_ENV};
+use super::zitadel::scrape::{
+    list_grants, list_mapped_users, ZitadelScrapeConfig, API_URL_ENV, TOKEN_ENV,
+};
+use super::zitadel::{grant_source, profile_source, MappedDelivery};
 use super::zitadel::{ingestor_principal, ingestor_session, verify_authenticity, INGESTOR_ROLE};
-use super::zitadel::{profile_source, MappedDelivery};
 
 pub const COMMAND: &str = "zitadel.scrape.v1";
 
@@ -36,12 +40,12 @@ pub struct ZitadelScrapeInput {
 
 #[derive(Debug, Serialize, distributed::command::CommandOutput)]
 pub struct ZitadelScrapePayload {
-    /// Users the Management API listed.
+    /// Users and user grants the Management API listed.
     pub listed: u32,
-    /// Profiles published: one per user whose profile changed.
+    /// Profiles and grants published: one per user or grant that changed.
     pub published: u32,
-    /// Listed users not published: unchanged, not newer than their row, or
-    /// with no usable id or sequence.
+    /// Listed users and grants not published: unchanged, not newer than
+    /// their row, or with no usable id or sequence.
     pub skipped: u32,
 }
 
@@ -50,7 +54,8 @@ pub fn command() -> TypedCommand<ZitadelScrapeInput, Succeeded<ZitadelScrapePayl
 }
 
 /// The `zitadel.scrape.v1` handler. It holds the read-model store because it
-/// reads `auth_users` to tell which listed profiles changed.
+/// reads `auth_users` and `auth_user_grants` to tell which listed rows
+/// changed.
 pub struct Scrape<S>(pub S);
 
 type Prepared = Result<PreparedCommand<Succeeded<ZitadelScrapePayload>>, HandlerError>;
@@ -76,34 +81,54 @@ where
             })?;
             // Reading the provider is repeatable; a rerun of this attempt
             // lists again.
-            let (listed, users) = list_mapped_users(&cfg)
-                .await
-                .map_err(|error| HandlerError::Other(error.into()))?;
-            reconcile(ctx, &read_models, listed, &users).await
+            let read_failed = |error: String| HandlerError::Other(error.into());
+            let (listed_users, users) = list_mapped_users(&cfg).await.map_err(read_failed)?;
+            let (listed_grants, grants) = list_grants(&cfg, None).await.map_err(read_failed)?;
+            reconcile(
+                ctx,
+                &read_models,
+                listed_users + listed_grants,
+                &users,
+                &grants,
+            )
+            .await
         })
     }
 }
 
-/// Publish the `users` (of `listed`) whose profile differs from their
-/// `auth_users` row and sits later in the user's stream than it.
+/// One listed row to publish.
+enum Changed {
+    Profile(ExternalEventSource, ZitadelUserProfile),
+    Grant(ExternalEventSource, ZitadelUserGrant),
+}
+
+/// Publish the `users` and `grants` (of `listed`) that differ from their row
+/// and sit later in their stream than it.
 ///
-/// Each profile goes on the user's own stream at the position of the listed
-/// state (see [`profile_source`]). A row equal to the listed profile was
-/// already published and projected. A row at or past the listed position
-/// came from that state or a later one (the provider's listing can lag the
-/// events it delivered), so the listing has nothing newer to say. Two
-/// scrapes of one unchanged state before the first is projected would both
-/// publish at one position; the scrape loop runs one at a time, and the
-/// interval is far longer than the projection's lag.
+/// Each goes on its own stream (the user's, the grant's) at the position of
+/// the listed state (see [`profile_source`], [`grant_source`]). A row equal
+/// to the listed one was already published and projected. A row at or past
+/// the listed position came from that state or a later one (the provider's
+/// listing can lag the events it delivered), so the listing has nothing
+/// newer to say. Two scrapes of one unchanged state before the first is
+/// projected publish the same fact (the same bytes at the same position):
+/// the second commit is refused as a duplicate outbox message, and the
+/// next scrape, after the projection caught up, has nothing to publish.
+///
+/// A grant removed while no Action reached the ingestor is not listed any
+/// more, and a missing row has no position: its `auth_user_grants` row stays
+/// until a removal event arrives.
 async fn reconcile<S>(
     ctx: &CausalCommandContext<'_, ()>,
     read_models: &S,
     listed: usize,
     users: &[MappedDelivery],
+    grants: &[ZitadelUserGrant],
 ) -> Prepared
 where
     S: ReadModelWritePlanStore + RelationalReadModelQueryStore,
 {
+    let load_failed = |error| HandlerError::Other(Box::new(error));
     let mut changed = Vec::new();
     for user in users {
         let key = RowKey::new([("user_id", RowValue::String(user.profile.user_id.clone()))]);
@@ -112,12 +137,28 @@ where
             .load::<AuthUsers>(key)
             .one()
             .await
-            .map_err(|error| HandlerError::Other(Box::new(error)))?;
+            .map_err(load_failed)?;
         let stored = stored.as_ref().map(|stored| &stored.data);
         let newer = stored.is_none_or(|row| user.profile.source_position > row.source_position);
         if newer && user.profile.differs_from(stored) {
             let source = profile_source(&user.profile).map_err(HandlerError::Rejected)?;
-            changed.push((source, user.profile.clone()));
+            changed.push(Changed::Profile(source, user.profile.clone()));
+        }
+    }
+    for grant in grants {
+        let key = RowKey::new([("grant_id", RowValue::String(grant.grant_id.clone()))]);
+        let stored = read_models
+            .workspace()
+            .load::<AuthUserGrants>(key)
+            .one()
+            .await
+            .map_err(load_failed)?;
+        let stored = stored.as_ref().map(|stored| &stored.data);
+        let newer = stored.is_none_or(|row| grant.source_position > row.source_position);
+        if newer && grant.differs_from(stored) {
+            let source = grant_source(&grant.grant_id, grant.source_position)
+                .map_err(HandlerError::Rejected)?;
+            changed.push(Changed::Grant(source, grant.clone()));
         }
     }
     let payload = ZitadelScrapePayload {
@@ -126,15 +167,19 @@ where
         skipped: listed.saturating_sub(changed.len()) as u32,
     };
     let mut changed = changed.into_iter();
-    let Some((source, first)) = changed.next() else {
-        return PreparedCommand::prepare(payload)
-            .map_err(|error| HandlerError::Other(Box::new(error)));
+    let unit = match changed.next() {
+        None => {
+            return PreparedCommand::prepare(payload)
+                .map_err(|error| HandlerError::Other(Box::new(error)))
+        }
+        Some(Changed::Profile(source, profile)) => ctx.publish_external(source, profile),
+        Some(Changed::Grant(source, grant)) => ctx.publish_external(source, grant),
     };
     changed
-        .fold(
-            ctx.publish_external(source, first),
-            |unit, (source, profile)| unit.publish_external(source, profile),
-        )
+        .fold(unit, |unit, changed| match changed {
+            Changed::Profile(source, profile) => unit.publish_external(source, profile),
+            Changed::Grant(source, grant) => unit.publish_external(source, grant),
+        })
         .commit()?
         .succeeded(payload)
 }
@@ -192,13 +237,16 @@ mod tests {
                 "human".into(),
                 format!("{subject}@example.com"),
                 Some(display_name.into()),
-                "approved".into(),
             ),
         }
     }
 
     /// [`Scrape`] with the listing given, not fetched from Zitadel.
-    struct Listed(InMemoryRepository, Vec<MappedDelivery>);
+    struct Listed(
+        InMemoryRepository,
+        Vec<MappedDelivery>,
+        Vec<ZitadelUserGrant>,
+    );
 
     impl<'a> PreparedCommandHandler<'a, (), ZitadelScrapeInput, Succeeded<ZitadelScrapePayload>>
         for Listed
@@ -210,8 +258,11 @@ mod tests {
             ctx: &'a CausalCommandContext<'a, ()>,
             _input: ZitadelScrapeInput,
         ) -> Self::Future {
-            let (read_models, users) = (self.0.clone(), self.1.clone());
-            Box::pin(async move { reconcile(ctx, &read_models, users.len() + 1, &users).await })
+            let (read_models, users, grants) = (self.0.clone(), self.1.clone(), self.2.clone());
+            Box::pin(async move {
+                let listed = users.len() + grants.len() + 1;
+                reconcile(ctx, &read_models, listed, &users, &grants).await
+            })
         }
     }
 
@@ -222,7 +273,7 @@ mod tests {
             Service::new().named("identity").routes(
                 Routes::for_stores(repo.clone(), repo.clone())
                     .typed_command(command())
-                    .handle(Listed(repo.clone(), users)),
+                    .handle(Listed(repo.clone(), users, Vec::new())),
             )
         };
         let published = || async {
@@ -317,5 +368,63 @@ mod tests {
             json!({ "listed": 3, "published": 1, "skipped": 2 })
         );
         assert_eq!(published().await[2], ("grace".into(), "Grace H.".into()));
+    }
+
+    #[tokio::test]
+    async fn a_scrape_publishes_a_listed_grant_until_its_row_holds_it() {
+        use e2e_projections::AUTH_USER_GRANTS;
+        let repo = InMemoryRepository::new();
+        let grant = |sequence: i64, roles: &[&str]| ZitadelUserGrant {
+            grant_id: "grant-1".into(),
+            user_id: "ada".into(),
+            project_id: "project-1".into(),
+            role_keys: roles.iter().map(|role| role.to_string()).collect(),
+            status: "active".into(),
+            source_position: 2 * sequence + 1,
+        };
+        let scrape_listing = |grants: Vec<ZitadelUserGrant>| {
+            let service = Service::new().named("identity").routes(
+                Routes::for_stores(repo.clone(), repo.clone())
+                    .typed_command(command())
+                    .handle(Listed(repo.clone(), Vec::new(), grants)),
+            );
+            async move { scrape(&service, "interval").await.unwrap() }
+        };
+        let project = || async {
+            for message in repo.outbox_store().pending(usize::MAX).await.unwrap() {
+                let occurrence = message.domain_event_occurrence().unwrap();
+                let source = occurrence.external_source().unwrap();
+                assert_eq!(
+                    (source.stream.as_str(), source.key.as_str()),
+                    ("grant-1", "user_grant")
+                );
+                let lowered = AUTH_USER_GRANTS
+                    .server_executor()
+                    .unwrap()
+                    .plan(&occurrence)
+                    .unwrap();
+                let mut rows = ReadModelWritePlanBuilder::new();
+                for (_, record) in lowered.records() {
+                    rows.upsert(&AuthUserGrants::from_row(record.values().clone()).unwrap())
+                        .unwrap();
+                }
+                repo.commit_write_plan(rows.into_write_plan().unwrap())
+                    .await
+                    .unwrap();
+            }
+        };
+
+        let first = scrape_listing(vec![grant(1, &["user"])]).await;
+        assert_eq!(first, json!({ "listed": 2, "published": 1, "skipped": 1 }));
+        project().await;
+        let unchanged = scrape_listing(vec![grant(1, &["user"])]).await;
+        assert_eq!(unchanged["published"], 0);
+        // Approved in Zitadel with no Action reaching the ingestor.
+        let approved = scrape_listing(vec![grant(2, &["user", "approved"])]).await;
+        assert_eq!(approved["published"], 1);
+        assert_eq!(
+            repo.outbox_store().pending(usize::MAX).await.unwrap().len(),
+            2
+        );
     }
 }

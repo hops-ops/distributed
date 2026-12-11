@@ -1,8 +1,8 @@
-//! Map Zitadel Action / fixture payloads → the provider event they name and
-//! the user profile they carry.
+//! Map Zitadel Action / fixture payloads → the facts they carry: a user's
+//! whole profile, a user grant, a grant's removal, or only a change to read.
 
 use distributed::domain_event::ExternalEventSource;
-use e2e_projections::ZitadelUserProfile;
+use e2e_projections::{ZitadelUserGrant, ZitadelUserGrantRemoved, ZitadelUserProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,10 +12,12 @@ pub const HUMAN_DEACTIVATED: &str = "zitadel.user.human.deactivated.v1";
 pub const HUMAN_REACTIVATED: &str = "zitadel.user.human.reactivated.v1";
 pub const MACHINE_CREATED: &str = "zitadel.user.machine.created.v1";
 
-/// Producer of every user-profile fact, from either path.
+/// Producer of every Zitadel fact, from either path.
 pub const PRODUCER: &str = "zitadel";
 /// Key of the user-profile fact within a user's stream.
 pub const PROFILE_KEY: &str = "user_profile";
+/// Key of the grant facts within a grant's stream.
+pub const GRANT_KEY: &str = "user_grant";
 
 /// The one stream a user's profile facts share, at `profile.source_position`.
 ///
@@ -30,29 +32,35 @@ pub const PROFILE_KEY: &str = "user_profile";
 /// `s` then orders after event `s` and before event `s + 1`, and two paths
 /// never publish two different facts at one position.
 pub fn profile_source(profile: &ZitadelUserProfile) -> Result<ExternalEventSource, String> {
-    let position = u64::try_from(profile.source_position)
+    source(&profile.user_id, profile.source_position, PROFILE_KEY)
+}
+
+/// The grant's own stream: a user grant is its own Zitadel aggregate
+/// (`usergrant`, id the grant id) with its own sequence, on the same `2s` /
+/// `2s + 1` scale as a user's.
+pub fn grant_source(grant_id: &str, source_position: i64) -> Result<ExternalEventSource, String> {
+    source(grant_id, source_position, GRANT_KEY)
+}
+
+fn source(stream: &str, source_position: i64, key: &str) -> Result<ExternalEventSource, String> {
+    let position = u64::try_from(source_position)
         .ok()
         .filter(|position| *position > 0)
-        .ok_or_else(|| {
-            format!(
-                "profile of `{}` has no provider position ({})",
-                profile.user_id, profile.source_position
-            )
-        })?;
+        .ok_or_else(|| format!("`{stream}` has no provider position ({source_position})"))?;
     Ok(ExternalEventSource {
         producer: PRODUCER.into(),
-        stream: profile.user_id.clone(),
+        stream: stream.to_string(),
         position,
-        key: PROFILE_KEY.into(),
+        key: key.into(),
     })
 }
 
-/// Position of the Action event at user-aggregate `sequence`.
+/// Position of the Action event at aggregate `sequence`.
 pub fn event_position(sequence: u64) -> Option<i64> {
     sequence.checked_mul(2).and_then(|p| i64::try_from(p).ok())
 }
 
-/// Position of the listed user state after user-aggregate `sequence`.
+/// Position of the listed state after aggregate `sequence`.
 pub fn listed_position(sequence: u64) -> Option<i64> {
     sequence
         .checked_mul(2)
@@ -65,22 +73,25 @@ pub fn listed_position(sequence: u64) -> Option<i64> {
 ///
 /// It holds nothing that differs between two deliveries of one event, so a
 /// redelivery is the same command.
-#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, distributed::command::CommandInput)]
 pub struct ZitadelIngressInput {
     pub delivery_id: Option<String>,
     pub event_type: Option<String>,
-    /// The event's `sequence` on the user's own aggregate. `None` when the
-    /// body names none, or the event is on another aggregate (a user grant,
-    /// an org): that aggregate's sequence is not the user's.
+    /// The Action event's aggregate: `user`, `usergrant`, … `None` for a
+    /// fixture body, which states a user's whole profile.
+    pub aggregate_type: Option<String>,
+    pub aggregate_id: Option<String>,
+    /// The event's `sequence` on its own aggregate (a fixture: the user's).
     pub sequence: Option<u64>,
     pub provider_subject: Option<String>,
     pub user_kind: Option<String>,
     pub email: Option<String>,
     pub emails: Option<Vec<ZitadelIngressEmail>>,
     pub display_name: Option<String>,
-    pub approval_status: Option<String>,
-    pub grants: Option<Vec<String>>,
-    pub roles: Option<Vec<String>>,
+    /// A grant event's project.
+    pub project_id: Option<String>,
+    /// A grant event's role keys.
+    pub role_keys: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
@@ -92,8 +103,7 @@ pub struct ZitadelIngressEmail {
     pub verified: Option<bool>,
 }
 
-/// One provider delivery: which Zitadel event it is, and the user's profile
-/// after it.
+/// One user's whole profile, and the Zitadel event it came from.
 #[derive(Debug, Clone)]
 pub struct MappedDelivery {
     pub message_name: String,
@@ -101,6 +111,21 @@ pub struct MappedDelivery {
     /// The profile; its `source_position` is `0` when the delivery has no
     /// position on the user's stream, and [`profile_source`] refuses it.
     pub profile: ZitadelUserProfile,
+}
+
+/// What one delivery carries. A fact is published only when the delivery
+/// holds the whole row.
+#[derive(Debug, Clone)]
+pub enum IngressFact {
+    /// A user's whole profile: a fixture body, or a Zitadel user-added event.
+    Profile(MappedDelivery),
+    /// A grant's whole row: `user.grant.added`.
+    Grant(ZitadelUserGrant),
+    /// `user.grant.removed` / `user.grant.cascade.removed`.
+    GrantRemoved(ZitadelUserGrantRemoved),
+    /// Any other event on a user or grant (an email, a state, a grant's
+    /// roles): it changed part of the row, and does not hold the rest.
+    Partial,
 }
 
 /// The profile a provider event leaves a user with. A deactivation leaves
@@ -113,7 +138,6 @@ pub fn user_profile(
     user_kind: String,
     email: String,
     display_name: Option<String>,
-    approval_status: String,
 ) -> ZitadelUserProfile {
     let display_name = display_name
         .filter(|name| !name.trim().is_empty())
@@ -134,10 +158,8 @@ pub fn user_profile(
         email,
         display_name,
         user_kind,
-        approval_status,
         status: status.into(),
         source_position,
-        updated_at: now_ms(),
     }
 }
 
@@ -159,7 +181,6 @@ pub fn normalize_ingress_body(raw: &Value) -> ZitadelIngressInput {
             .find_map(|name| raw.get(name)?.as_str())
             .map(str::to_string)
     };
-    let list = |name: &str| serde_json::from_value(raw.get(name)?.clone()).ok();
     ZitadelIngressInput {
         delivery_id: text(&["delivery_id", "event_id", "id"]),
         event_type: text(&["event_type", "action_event", "type"]),
@@ -171,108 +192,70 @@ pub fn normalize_ingress_body(raw: &Value) -> ZitadelIngressInput {
             .get("emails")
             .and_then(|emails| serde_json::from_value(emails.clone()).ok()),
         display_name: text(&["display_name", "displayName"]),
-        approval_status: text(&["approval_status"]),
-        grants: list("grants"),
-        roles: list("roles"),
+        ..ZitadelIngressInput::default()
     }
 }
 
 fn action_event_to_delivery(raw: &Value) -> ZitadelIngressInput {
-    let aggregate_id = raw
-        .get("aggregateID")
-        .or_else(|| raw.get("aggregateId"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let event_type = raw
-        .get("type")
-        .or_else(|| raw.get("eventType"))
-        .or_else(|| raw.get("event_type"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let aggregate_type = raw
-        .get("aggregateType")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let sequence = sequence_of(raw).map(|s| s.to_string());
-    let delivery_id = match (&aggregate_id, &event_type, &sequence) {
+    let text = |value: &Value, names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| value.get(name)?.as_str())
+            .map(str::to_string)
+    };
+    let aggregate_id = text(raw, &["aggregateID", "aggregateId"]);
+    let event_type = text(raw, &["type", "eventType", "event_type"]);
+    let aggregate_type = text(raw, &["aggregateType"]);
+    let sequence = sequence_of(raw);
+    let delivery_id = match (&aggregate_id, &event_type, sequence) {
         (Some(a), Some(t), Some(s)) => Some(format!("zitadel-action:{t}:{a}:{s}")),
         (Some(a), Some(t), None) => Some(format!("zitadel-action:{t}:{a}")),
         // A sequence alone does not name an event.
         _ => None,
     };
 
-    let event_payload = raw
+    let payload = raw
         .get("event_payload")
         .or_else(|| raw.get("eventPayload"))
         .or_else(|| raw.get("payload"))
         .cloned()
         .unwrap_or(Value::Null);
-
-    let email = event_payload
-        .get("emailAddress")
-        .or_else(|| event_payload.get("email"))
-        .or_else(|| event_payload.pointer("/email/email"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let display_name = event_payload
-        .get("displayName")
-        .or_else(|| event_payload.get("display_name"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let user_name = event_payload
-        .get("userName")
-        .or_else(|| event_payload.get("user_name"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let grants = event_payload
-        .get("roleKeys")
-        .or_else(|| event_payload.get("role_keys"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| !v.is_empty());
-
-    let subject = event_payload
-        .get("userId")
-        .or_else(|| event_payload.get("userID"))
-        .or_else(|| event_payload.get("user_id"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or(aggregate_id.clone());
-    // The sequence orders the user's facts only on the user's own aggregate.
-    let user_sequence = sequence_of(raw).filter(|_| {
-        aggregate_type.as_deref() == Some("user")
-            && aggregate_id.is_some()
-            && subject == aggregate_id
-    });
-
-    let kind = if event_type
+    let machine = event_type
         .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .contains("machine")
-    {
-        Some("machine".into())
-    } else {
-        Some("human".into())
-    };
+        .is_some_and(|t| t.to_ascii_lowercase().contains("machine"));
+    let user_name = text(&payload, &["userName", "user_name"]);
+    let role_keys = payload
+        .get("roleKeys")
+        .or_else(|| payload.get("role_keys"))
+        .and_then(|keys| serde_json::from_value(keys.clone()).ok());
+    // A user event is about its aggregate; a grant event names its user.
+    let subject = text(&payload, &["userId", "userID", "user_id"]).or_else(|| {
+        (aggregate_type.as_deref() == Some("user"))
+            .then(|| aggregate_id.clone())
+            .flatten()
+    });
 
     ZitadelIngressInput {
         delivery_id,
         event_type,
-        sequence: user_sequence,
+        aggregate_type,
+        aggregate_id,
+        sequence,
         provider_subject: subject,
-        user_kind: kind,
-        email: email.or(user_name),
+        user_kind: Some(if machine { "machine" } else { "human" }.into()),
+        email: text(&payload, &["emailAddress", "email"])
+            .or_else(|| {
+                payload
+                    .pointer("/email/email")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or(user_name),
         emails: None,
-        display_name,
-        approval_status: None,
-        grants,
-        roles: None,
+        display_name: text(&payload, &["displayName", "display_name"])
+            .or_else(|| machine.then(|| text(&payload, &["name"])).flatten()),
+        project_id: text(&payload, &["projectId", "projectID", "project_id"]),
+        role_keys,
     }
 }
 
@@ -288,7 +271,62 @@ fn sequence_of(raw: &Value) -> Option<u64> {
     .filter(|sequence| *sequence > 0)
 }
 
-pub fn map_action_delivery(input: &ZitadelIngressInput) -> Option<MappedDelivery> {
+/// What `input` carries, or `None` when it is about nothing this ingestor
+/// keeps (an org, a project, an unknown event).
+pub fn ingress_fact(input: &ZitadelIngressInput) -> Option<IngressFact> {
+    let event_type = input
+        .event_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_ascii_lowercase();
+    let aggregate_id = input
+        .aggregate_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let position = input.sequence.and_then(event_position).unwrap_or(0);
+    match input.aggregate_type.as_deref() {
+        // A fixture states the user's whole profile.
+        None => map_profile(input).map(IngressFact::Profile),
+        Some("user") => {
+            aggregate_id?;
+            // Only a user's creation carries every column of the row.
+            let created = [".added", ".selfregistered", ".registered"]
+                .iter()
+                .any(|suffix| event_type.ends_with(suffix));
+            if created {
+                map_profile(input).map(IngressFact::Profile)
+            } else {
+                Some(IngressFact::Partial)
+            }
+        }
+        Some("usergrant") => {
+            let grant_id = aggregate_id?.to_string();
+            if event_type.ends_with("grant.added") {
+                Some(IngressFact::Grant(ZitadelUserGrant {
+                    grant_id,
+                    user_id: input.provider_subject.clone()?,
+                    project_id: input.project_id.clone().unwrap_or_default(),
+                    role_keys: input.role_keys.clone().unwrap_or_default(),
+                    status: "active".into(),
+                    source_position: position,
+                }))
+            } else if event_type.ends_with(".removed") {
+                Some(IngressFact::GrantRemoved(ZitadelUserGrantRemoved {
+                    grant_id,
+                    source_position: position,
+                }))
+            } else {
+                Some(IngressFact::Partial)
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+/// The whole profile a fixture body or a user-added event states.
+fn map_profile(input: &ZitadelIngressInput) -> Option<MappedDelivery> {
     let subject = input
         .provider_subject
         .as_deref()
@@ -316,7 +354,6 @@ pub fn map_action_delivery(input: &ZitadelIngressInput) -> Option<MappedDelivery
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("zitadel:{message_name}:{subject}"));
 
-    let approval_status = derive_approval(input, &user_kind);
     let profile = user_profile(
         message_name,
         subject,
@@ -324,7 +361,6 @@ pub fn map_action_delivery(input: &ZitadelIngressInput) -> Option<MappedDelivery
         user_kind,
         primary_email(input),
         input.display_name.clone(),
-        approval_status,
     );
 
     Some(MappedDelivery {
@@ -359,13 +395,12 @@ fn resolve_message_name(event_type: &str, user_kind: Option<&str>) -> Option<&'s
     if t.contains("reactivat") || t.contains(".unlocked") || t.ends_with(".unlocked") {
         return Some(HUMAN_REACTIVATED);
     }
-    if t.contains("human") && (t.contains("added") || t.contains("created")) {
+    if t.contains("human")
+        && (t.contains("added") || t.contains("created") || t.contains("registered"))
+    {
         return Some(HUMAN_CREATED);
     }
-    if t.contains("created")
-        || t.contains("create")
-        || (t.ends_with(".added") && !t.contains("grant"))
-    {
+    if t.contains("created") || t.contains("create") || t.ends_with(".added") {
         return if kind_machine {
             Some(MACHINE_CREATED)
         } else {
@@ -375,8 +410,6 @@ fn resolve_message_name(event_type: &str, user_kind: Option<&str>) -> Option<&'s
     if t.contains("updated")
         || t.contains("update")
         || t.contains("changed")
-        || t.contains("grant")
-        || t.contains("role")
         || t.contains("profile")
         || t.contains("email")
     {
@@ -403,106 +436,53 @@ fn primary_email(input: &ZitadelIngressInput) -> String {
         .unwrap_or_default()
 }
 
-fn derive_approval(input: &ZitadelIngressInput, user_kind: &str) -> String {
-    if user_kind == "machine" {
-        return "approved".into();
-    }
-    if let Some(status) = input
-        .approval_status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return status.to_ascii_lowercase();
-    }
-    let has_approved = input
-        .grants
-        .iter()
-        .flatten()
-        .chain(input.roles.iter().flatten())
-        .any(|g| g.eq_ignore_ascii_case("approved"));
-    if has_approved {
-        "approved".into()
-    } else {
-        "pending".into()
-    }
-}
-
-/// Milliseconds since the epoch: a sortable timestamp without chrono.
-fn now_ms() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let d = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{}", d.as_millis())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn maps_human_created_with_waitlist_pending() {
-        let input = ZitadelIngressInput {
+    fn fixture(event_type: &str, sequence: u64) -> ZitadelIngressInput {
+        ZitadelIngressInput {
             delivery_id: Some("d1".into()),
-            event_type: Some("user.human.created".into()),
-            sequence: Some(1),
+            event_type: Some(event_type.into()),
+            sequence: Some(sequence),
             provider_subject: Some("sub-1".into()),
             user_kind: Some("human".into()),
             email: Some("ada@example.com".into()),
-            emails: None,
             display_name: Some("Ada".into()),
-            approval_status: None,
-            grants: None,
-            roles: None,
-        };
-        let m = map_action_delivery(&input).expect("mapped");
+            ..ZitadelIngressInput::default()
+        }
+    }
+
+    fn profile(input: &ZitadelIngressInput) -> MappedDelivery {
+        match ingress_fact(input) {
+            Some(IngressFact::Profile(mapped)) => mapped,
+            other => panic!("expected a whole profile, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_fixture_states_the_whole_profile() {
+        let m = profile(&fixture("user.human.created", 1));
         assert_eq!(m.message_name, HUMAN_CREATED);
         assert_eq!(m.delivery_id, "d1");
-        assert_eq!(m.profile.approval_status, "pending");
         assert_eq!(m.profile.user_kind, "human");
         assert_eq!(m.profile.email, "ada@example.com");
         assert_eq!(m.profile.display_name, "Ada");
         assert_eq!(m.profile.status, "active");
-    }
-
-    #[test]
-    fn maps_updated_with_approved_grant() {
-        let input = ZitadelIngressInput {
-            delivery_id: Some("d2".into()),
-            event_type: Some("user.human.updated".into()),
-            sequence: Some(2),
-            provider_subject: Some("sub-1".into()),
-            user_kind: None,
-            email: Some("ada@example.com".into()),
-            emails: None,
-            display_name: Some("Ada".into()),
-            approval_status: None,
-            grants: Some(vec!["approved".into()]),
-            roles: None,
-        };
-        let m = map_action_delivery(&input).unwrap();
-        assert_eq!(m.message_name, HUMAN_UPDATED);
-        assert_eq!(m.profile.approval_status, "approved");
+        assert_eq!(m.profile.source_position, 2);
     }
 
     #[test]
     fn unmapped_type_returns_none() {
-        let input = ZitadelIngressInput {
-            delivery_id: Some("d3".into()),
-            event_type: Some("org.metadata.set".into()),
-            sequence: None,
-            provider_subject: Some("sub-1".into()),
-            user_kind: None,
-            email: None,
-            emails: None,
-            display_name: None,
-            approval_status: None,
-            grants: None,
-            roles: None,
-        };
-        assert!(map_action_delivery(&input).is_none());
+        assert!(ingress_fact(&fixture("org.metadata.set", 1)).is_none());
+        let org = json!({
+            "aggregateID": "org-1",
+            "aggregateType": "org",
+            "sequence": 3,
+            "type": "org.added",
+        });
+        assert!(ingress_fact(&normalize_ingress_body(&org)).is_none());
     }
 
     #[test]
@@ -520,9 +500,10 @@ mod tests {
         });
         let d = normalize_ingress_body(&raw);
         assert_eq!(d.provider_subject.as_deref(), Some("user-99"));
-        let m = map_action_delivery(&d).expect("mapped");
+        let m = profile(&d);
         assert_eq!(m.message_name, HUMAN_CREATED);
         assert_eq!(m.profile.user_id, "user-99");
+        assert_eq!(m.profile.display_name, "Ada");
         assert_eq!(m.profile.source_position, 14, "event at sequence 7");
         let source = profile_source(&m.profile).unwrap();
         assert_eq!(
@@ -537,28 +518,96 @@ mod tests {
     }
 
     #[test]
-    fn an_event_on_another_aggregate_has_no_position_on_the_users_stream() {
-        // A user grant is its own aggregate: its sequence is not the user's.
-        let raw = json!({
-            "aggregateID": "grant-1",
-            "aggregateType": "usergrant",
-            "sequence": 3,
-            "type": "user.grant.added",
-            "event_payload": { "userId": "user-99", "roleKeys": ["approved"] }
-        });
-        let m = map_action_delivery(&normalize_ingress_body(&raw)).expect("mapped");
-        assert_eq!(m.profile.user_id, "user-99");
-        assert_eq!(m.profile.source_position, 0);
-        assert!(profile_source(&m.profile).is_err());
+    fn a_partial_user_event_is_not_a_profile() {
+        // `email.changed` carries no display name: it is not the whole row.
+        for event_type in [
+            "user.human.email.changed",
+            "user.human.profile.changed",
+            "user.deactivated",
+            "user.locked",
+        ] {
+            let raw = json!({
+                "aggregateID": "user-99",
+                "aggregateType": "user",
+                "sequence": 9,
+                "type": event_type,
+                "event_payload": { "email": "new@example.com" }
+            });
+            let fact = ingress_fact(&normalize_ingress_body(&raw));
+            assert!(
+                matches!(fact, Some(IngressFact::Partial)),
+                "{event_type}: {fact:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn grant_events_are_facts_on_the_grants_own_stream() {
+        let event = |event_type: &str, sequence: u64, payload: Value| {
+            ingress_fact(&normalize_ingress_body(&json!({
+                "aggregateID": "grant-1",
+                "aggregateType": "usergrant",
+                "sequence": sequence,
+                "type": event_type,
+                "event_payload": payload,
+            })))
+        };
+        let Some(IngressFact::Grant(added)) = event(
+            "user.grant.added",
+            1,
+            json!({ "userId": "user-99", "projectId": "p-1", "grantId": "grant-1", "roleKeys": ["user", "approved"] }),
+        ) else {
+            panic!("a grant's creation is its whole row");
+        };
+        assert_eq!(
+            added,
+            ZitadelUserGrant {
+                grant_id: "grant-1".into(),
+                user_id: "user-99".into(),
+                project_id: "p-1".into(),
+                role_keys: vec!["user".into(), "approved".into()],
+                status: "active".into(),
+                source_position: 2,
+            }
+        );
+        let source = grant_source(&added.grant_id, added.source_position).unwrap();
+        assert_eq!(
+            (source.stream.as_str(), source.position, source.key.as_str()),
+            ("grant-1", 2, GRANT_KEY)
+        );
+
+        for removal in ["user.grant.removed", "user.grant.cascade.removed"] {
+            let Some(IngressFact::GrantRemoved(removed)) = event(removal, 4, Value::Null) else {
+                panic!("{removal} removes the grant");
+            };
+            assert_eq!(
+                (removed.grant_id.as_str(), removed.source_position),
+                ("grant-1", 8)
+            );
+        }
+
+        // A change carries part of the row.
+        for partial in [
+            event(
+                "user.grant.changed",
+                2,
+                json!({ "userId": "user-99", "roleKeys": ["approved"] }),
+            ),
+            event("user.grant.cascade.changed", 3, json!({ "roleKeys": [] })),
+            event("user.grant.deactivated", 3, Value::Null),
+            event("user.grant.reactivated", 3, Value::Null),
+        ] {
+            assert!(matches!(partial, Some(IngressFact::Partial)), "{partial:?}");
+        }
     }
 
     #[test]
     fn a_fixture_without_a_sequence_has_no_position() {
         let raw = json!({ "event_type": "user.human.created", "user_id": "u1", "sequence": "0" });
-        let m = map_action_delivery(&normalize_ingress_body(&raw)).unwrap();
+        let m = profile(&normalize_ingress_body(&raw));
         assert!(profile_source(&m.profile).is_err());
         let raw = json!({ "event_type": "user.human.created", "user_id": "u1", "sequence": "5" });
-        let m = map_action_delivery(&normalize_ingress_body(&raw)).unwrap();
+        let m = profile(&normalize_ingress_body(&raw));
         assert_eq!(profile_source(&m.profile).unwrap().position, 10);
     }
 
@@ -574,11 +623,6 @@ mod tests {
     #[test]
     fn a_deactivation_leaves_the_user_deactivated_and_names_fall_back() {
         let input = ZitadelIngressInput {
-            delivery_id: Some("d4".into()),
-            event_type: Some("user.human.deactivated".into()),
-            sequence: Some(4),
-            provider_subject: Some("sub-1".into()),
-            user_kind: None,
             email: None,
             emails: Some(vec![
                 ZitadelIngressEmail {
@@ -593,22 +637,19 @@ mod tests {
                 },
             ]),
             display_name: Some(" ".into()),
-            approval_status: None,
-            grants: None,
-            roles: None,
+            ..fixture("user.human.deactivated", 4)
         };
-        let m = map_action_delivery(&input).unwrap();
+        let m = profile(&input);
         assert_eq!(m.message_name, HUMAN_DEACTIVATED);
         assert_eq!(m.profile.status, "deactivated");
         assert_eq!(m.profile.email, "ada@example.com");
         assert_eq!(m.profile.display_name, "ada@example.com");
 
-        let reactivated = map_action_delivery(&ZitadelIngressInput {
+        let reactivated = profile(&ZitadelIngressInput {
             event_type: Some("user.human.reactivated".into()),
             emails: None,
             ..input
-        })
-        .unwrap();
+        });
         assert_eq!(reactivated.profile.status, "active");
         assert_eq!(reactivated.profile.display_name, "sub-1");
     }

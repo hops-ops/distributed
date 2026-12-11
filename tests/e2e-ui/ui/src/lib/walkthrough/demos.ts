@@ -1482,13 +1482,14 @@ IdentityConfig::oidc_bearer(oidc)`
 				},
 				{
 					file: 'modules/identity.rs · Zitadel ingress',
-					caption: 'These are typed commands with no aggregate. Each user profile they publish commits with its command ledger receipt. Each command has its own HTTP edge: it checks the shared secret and dispatches as the ingestor. No user role can call them, and every other command path stays closed.',
+					caption: 'These are typed commands with no aggregate. Each user profile or grant they publish commits with its command ledger receipt. Each command has its own HTTP edge: it checks the shared secret and dispatches as the ingestor. No user role can call them, and every other command path stays closed.',
 					code: `Routes::for_stores(stores.events().clone(), stores.read_models().clone())
   .typed_command(zitadel::command())
   .handle(zitadel::handle)
   .typed_command(zitadel_scrape::command())
   .handle(zitadel_scrape::Scrape(stores.read_models().clone()))
   .consume_projection(projections.projector(AUTH_USERS))
+  .consume_projection(projections.projector(AUTH_USER_GRANTS))
 
 // compose.rs
 Service::new()
@@ -1523,13 +1524,10 @@ pub struct AuthUsers {
   pub display_name: String,
   /// human | machine
   pub user_kind: String,
-  /// pending | approved | rejected
-  pub approval_status: String,
   /// active | deactivated
   pub status: String,
   /// position in the user's stream; only grows
   pub source_position: i64,
-  pub updated_at: String,
 }`
 				},
 				{
