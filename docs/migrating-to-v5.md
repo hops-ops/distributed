@@ -102,7 +102,8 @@ does not cover internal changes.
   `with_source_epoch(ProjectionEpoch)` is `with_log_epoch(SqlLogEpoch)` and
   `reset_ordered_log` is `reset_log`.
 - A stream-ordered projection needs each aggregate's events in order, which
-  Redis Streams, RabbitMQ and a default Knative broker do not give yet (see
+  Redis Streams, RabbitMQ, a default Knative broker and a celld Queue relay
+  do not give yet (see
   the [bus contract](bus-contract.md#where-transports-differ)); snapshot
   projections run on every bus.
 - **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`

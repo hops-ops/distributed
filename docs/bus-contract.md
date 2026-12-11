@@ -65,6 +65,9 @@ stream, one consumer per partition) give that today. These do not yet:
 - **RabbitMQ** puts a retried message back at the tail of its queue, behind
   later events of its stream.
 - **Knative** with a default broker gives no order between deliveries.
+- **celld Queue**, relaying a cell's outbox to a native bus, retries each
+  failed delivery on its own, so a retried event can reach the native bus
+  after a later one of its aggregate. NATS then keeps that wrong order.
 
 Running one reader per stream for ordered routers on those buses is
 planned. Until then, run stream-ordered projections on a bus that keeps

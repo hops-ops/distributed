@@ -292,12 +292,14 @@ fn record_completed(&mut self) {
 			samples: [
 				{
 					file: 'projections/todos.rs',
-					caption: 'Each `on` arm names the events and the mutation program.',
+					caption:
+						'Each `on` arm names the events and the mutation program. Every event carries the whole todo, so the newest one stands (`aggregate_snapshot`).',
 					code: `projection! {
   pub const TODOS: ProjectionDescriptor<EventualOnly> = {
     name: "project_todos",
     version: 1,
     model: Todos,
+    source: aggregate_snapshot,
     on {
       events: [
         TodoCreatedDomainEvent,

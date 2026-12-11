@@ -389,12 +389,13 @@ in-memory, SQL, NATS JetStream, Kafka, RabbitMQ and Redis Streams buses and
 the Knative ingress alike. A snapshot projection runs correctly on every one
 of them. A stream-ordered projection also needs each aggregate's events in
 order, which the in-memory bus, the SQL log, NATS JetStream and Kafka (keyed
-by stream) give today. Redis Streams, RabbitMQ and a default Knative broker
-do not yet: Redis Streams hands out later entries while one is pending and
-splits a group's entries between replicas, RabbitMQ re-queues a retry at the
-tail, and a crash, nack or second replica with two events of one aggregate
-in flight then stops the projector with `out_of_order_input` (it never folds
-the stream wrongly). See the [bus contract](../bus-contract.md#where-transports-differ).
+by stream) give today. Redis Streams, RabbitMQ, a default Knative broker
+and a celld Queue relay in front of a native bus do not yet: Redis Streams
+hands out later entries while one is pending and splits a group's entries
+between replicas, RabbitMQ re-queues a retry at the tail, celld Queue retries
+each failed delivery on its own, and a crash, nack or second replica with
+two events of one aggregate in flight then stops the projector with
+`out_of_order_input` (it never folds the stream wrongly). See the [bus contract](../bus-contract.md#where-transports-differ).
 
 ### Changing a projection
 

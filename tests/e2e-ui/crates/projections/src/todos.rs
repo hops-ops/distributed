@@ -29,11 +29,18 @@ pub fn DeleteTodo() -> Mutation<()> {
 
 // Lifecycle state events → [`SaveTodo`]; purge → [`DeleteTodo`].
 // Macro is `projection!` (crate root); `distributed::projection` is the module.
+//
+// Every lifecycle event carries the whole todo, so the row is a snapshot of
+// its aggregate (`source: aggregate_snapshot`): the newest event stands and
+// an older one arriving after it changes nothing. A bus that does not keep
+// one todo's events in order (celld Queue retries, Redis Streams replicas)
+// then cannot stop the projection.
 distributed::projection! {
     pub const TODOS: ProjectionDescriptor<EventualOnly> = {
         name: "project_todos",
         version: 1,
         model: Todos,
+        source: aggregate_snapshot,
         on {
             events: [
                 TodoCreatedDomainEvent,
