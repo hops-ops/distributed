@@ -635,8 +635,8 @@ pub async fn replicas_and_a_crash_keep_a_stream_projection_in_order<H: BusHarnes
         shutdown.trigger();
     };
     let (survived, ()) = tokio::join!(survivor, crash);
-    survived.expect("the surviving replica stops on shutdown");
     assert_eq!(fixture.stopped(Consumes::Titles).await, []);
+    survived.expect("the surviving replica stops on shutdown");
     assert_eq!(fixture.rows(Consumes::Titles).await, final_rows());
 }
 

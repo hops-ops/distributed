@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::stream::{BoxStream, SelectAll, StreamExt};
+use futures_util::FutureExt;
 use lapin::message::Delivery;
 use lapin::options::{
     BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
@@ -291,6 +292,23 @@ impl MessageSource for RabbitSource {
             .close(REPLY_SUCCESS, ShortString::from("consumer finished"))
             .await
             .map_err(|err| retryable("amqp channel close", err))
+    }
+}
+
+/// A source dropped without [`finish`](MessageSource::finish) (its task
+/// aborted or panicked) closes its channel before its consumers go. Dropping
+/// a consumer cancels it at once, and the broker would then activate the
+/// queue's next consumer while this channel still held the unacknowledged
+/// delivery, which would come back behind the next message. Closing the
+/// channel first hands it back in its place and ends the consumers with it.
+impl Drop for RabbitSource {
+    fn drop(&mut self) {
+        // The first poll queues `channel.close` ahead of the cancels the
+        // consumers send when they drop; the reply is not awaited.
+        let _ = self
+            .channel
+            .close(REPLY_SUCCESS, ShortString::from("consumer dropped"))
+            .now_or_never();
     }
 }
 
