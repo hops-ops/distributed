@@ -1136,6 +1136,19 @@ mod size_limit_tests {
         assert!(bytes.len() < MAX_APPLICATION_MANIFEST_BYTES);
         let decoded = ApplicationManifest::from_canonical_bytes(&bytes).unwrap();
         assert_eq!(decoded.canonical_bytes().unwrap(), bytes);
+        // The bytes are the canonical JSON of the manifest they decode to,
+        // fingerprints included, though encoding serializes it only twice.
+        assert_eq!(
+            serde_json::to_vec(&crate::application::canonical_json(
+                &serde_json::to_value(&decoded).unwrap()
+            ))
+            .unwrap(),
+            bytes
+        );
+        assert_eq!(
+            decoded.fingerprints,
+            super::expected_fingerprints(&decoded).unwrap()
+        );
         for index in 0..6 {
             assert_eq!(
                 decoded

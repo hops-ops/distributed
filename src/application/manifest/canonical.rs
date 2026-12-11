@@ -10,20 +10,16 @@ impl ApplicationManifest {
         // not manufacture a byte artifact with empty nested fingerprints and
         // rely on the outer manifest fingerprint to make it look complete.
         self.validate_inner(true, false)?;
-        let mut canonical = self.clone();
-        canonical.canonicalize_collections();
-        canonical.fingerprints = ManifestFingerprint::default();
-        let mut logical = canonical.clone();
-        logical.provenance = ManifestProvenance::default();
-        logical
-            .extensions
-            .retain(|extension| extension.id != FRAMEWORK_COMPATIBILITY_EXTENSION_ID);
-        let logical_bytes = serde_json::to_vec(&canonical_json(&serde_json::to_value(&logical)?))?;
-        canonical.fingerprints.logical = sha256_fingerprint(&logical_bytes);
-        let canonical_without_canonical =
-            serde_json::to_vec(&canonical_json(&serde_json::to_value(&canonical)?))?;
-        canonical.fingerprints.canonical = sha256_fingerprint(&canonical_without_canonical);
-        let bytes = serde_json::to_vec(&canonical_json(&serde_json::to_value(&canonical)?))?;
+        let (mut value, fingerprints) = fingerprinted(self)?;
+        // The fingerprint is computed over these bytes with it empty, so set
+        // it in the canonical value rather than serialize the manifest again.
+        *value
+            .get_mut("fingerprints")
+            .and_then(|fingerprints| fingerprints.get_mut("canonical"))
+            .ok_or_else(|| {
+                ApplicationError::Canonical("manifest JSON has no canonical fingerprint".into())
+            })? = serde_json::Value::String(fingerprints.canonical);
+        let bytes = serde_json::to_vec(&value)?;
         if bytes.len() > MAX_APPLICATION_MANIFEST_BYTES {
             return Err(ApplicationError::InvalidSpec(format!(
                 "application manifest exceeds {MAX_APPLICATION_MANIFEST_BYTES} bytes"
@@ -88,6 +84,17 @@ impl ApplicationManifest {
 pub(super) fn expected_fingerprints(
     manifest: &ApplicationManifest,
 ) -> ApplicationResult<ManifestFingerprint> {
+    Ok(fingerprinted(manifest)?.1)
+}
+
+/// `manifest`'s fingerprints, and its canonical JSON with the logical
+/// fingerprint set and the canonical one empty: the value the canonical
+/// fingerprint is computed over. Each fingerprint excludes itself; the
+/// logical one also excludes provenance and the framework-compatibility
+/// extension.
+fn fingerprinted(
+    manifest: &ApplicationManifest,
+) -> ApplicationResult<(serde_json::Value, ManifestFingerprint)> {
     let mut canonical = manifest.clone();
     canonical.canonicalize_collections();
     canonical.fingerprints = ManifestFingerprint::default();
@@ -99,12 +106,15 @@ pub(super) fn expected_fingerprints(
     let logical_bytes = serde_json::to_vec(&canonical_json(&serde_json::to_value(&logical)?))?;
     let logical = sha256_fingerprint(&logical_bytes);
     canonical.fingerprints.logical = logical.clone();
-    let with_logical = serde_json::to_vec(&canonical_json(&serde_json::to_value(&canonical)?))?;
-    let canonical_fingerprint = sha256_fingerprint(&with_logical);
-    Ok(ManifestFingerprint {
-        logical,
-        canonical: canonical_fingerprint,
-    })
+    let value = canonical_json(&serde_json::to_value(&canonical)?);
+    let canonical_fingerprint = sha256_fingerprint(&serde_json::to_vec(&value)?);
+    Ok((
+        value,
+        ManifestFingerprint {
+            logical,
+            canonical: canonical_fingerprint,
+        },
+    ))
 }
 
 pub(super) fn validate_fingerprint<T: Serialize>(
