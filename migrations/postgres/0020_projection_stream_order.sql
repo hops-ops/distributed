@@ -5,14 +5,23 @@
 -- external producer's position for one entity. Broker cursors, delivery
 -- aliases, source capabilities and source epochs are gone.
 --
--- Upgrading drops the old input evidence. Records, observations, ownership,
--- generations and the change log are kept. Receipts start empty, so an input
--- applied before the upgrade and delivered again after it applies again: a
--- snapshot program's rows are fenced by their stored versions and ignore it,
--- a stream-ordered program applies it a second time. Rebuild stream-ordered
--- read models that cannot tolerate that. Stopped partitions are released,
--- since their failure rows are dropped. The input that stopped one is
--- delivered again and fails again if its cause remains.
+-- Upgrading drops the old input evidence: receipts, cursors and every
+-- terminal-failure record. Records, observations, ownership and the change
+-- log are kept.
+--
+-- - Receipts start empty, so an input applied before the upgrade and
+--   delivered again after it applies again: a snapshot program's rows are
+--   fenced by their stored versions and ignore it, a stream-ordered program
+--   applies it a second time. Rebuild stream-ordered read models that cannot
+--   tolerate that.
+-- - Stopped partitions are released, and a repair waiting for its retried
+--   input is cancelled, since their failure rows are dropped. The input that
+--   stopped one is delivered again and fails again if its cause remains.
+-- - Repair lineage names failures, so it goes with them: every partition is
+--   back at generation 1, and no generation names a dropped failure.
+-- - A command waiting on read-your-writes for an input whose failure was
+--   recorded before the upgrade no longer sees that input as failed: it waits
+--   until the input applies, or until its own timeout.
 
 DROP TABLE IF EXISTS projection_input_delivery_aliases;
 DROP TABLE IF EXISTS projection_input_identities;
@@ -38,7 +47,8 @@ ALTER TABLE projection_partitions
   DROP COLUMN stopped_causation_id,
   DROP COLUMN stopped_gap_free,
   ADD COLUMN stop_failure_id text;
-UPDATE projection_partitions SET pending_retry_failure_id = NULL;
+UPDATE projection_partitions SET pending_retry_failure_id = NULL, active_generation = 1;
+DELETE FROM projection_generations WHERE generation > 1;
 ALTER TABLE projection_partitions
   ADD CHECK (stop_failure_id IS NULL
     OR (char_length(stop_failure_id) BETWEEN 1 AND 255

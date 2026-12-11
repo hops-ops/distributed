@@ -47,7 +47,6 @@ use sqlx::{
     Transaction, Type,
 };
 
-use crate::projection_protocol::ProjectionEpoch;
 use crate::sqlx_repo::is_sqlx_transient;
 
 use super::source::{MessageSource, ReceivedMessage};
@@ -176,8 +175,36 @@ fn parse_metadata(backend: &str, value: &str) -> Result<Vec<(String, String)>, T
     })
 }
 
-fn parse_epoch(backend: &str, value: String) -> Result<ProjectionEpoch, TransportError> {
-    ProjectionEpoch::new(value).map_err(|error| {
+/// The identity of one generation of a SQL bus log: the epoch every offset
+/// and settlement of that generation is fenced by. Compared only for exact
+/// equality; its contents imply no order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SqlLogEpoch(String);
+
+impl SqlLogEpoch {
+    /// The longest epoch, in bytes.
+    pub const MAX_BYTES: usize = 128;
+
+    /// An epoch of 1 to [`Self::MAX_BYTES`] bytes.
+    pub fn new(value: impl Into<String>) -> Result<Self, TransportError> {
+        let value = value.into();
+        if value.is_empty() || value.len() > Self::MAX_BYTES {
+            return Err(TransportError::permanent(format!(
+                "a SQL bus log epoch must be 1 to {} bytes, not {}",
+                Self::MAX_BYTES,
+                value.len()
+            )));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn parse_epoch(backend: &str, value: String) -> Result<SqlLogEpoch, TransportError> {
+    SqlLogEpoch::new(value).map_err(|error| {
         TransportError::permanent(format!("{backend} bus corrupt log identity epoch: {error}"))
     })
 }
@@ -210,15 +237,14 @@ fn validate_log_retry(
     )))
 }
 
-fn fresh_log_epoch() -> ProjectionEpoch {
-    ProjectionEpoch::new(format!("sql-log-{}", uuid::Uuid::now_v7()))
-        .expect("a UUID-backed SQL log epoch is valid")
+fn fresh_log_epoch() -> SqlLogEpoch {
+    SqlLogEpoch(format!("sql-log-{}", uuid::Uuid::now_v7()))
 }
 
 fn check_epoch(
     backend: &str,
-    actual: &ProjectionEpoch,
-    expected: &ProjectionEpoch,
+    actual: &SqlLogEpoch,
+    expected: &SqlLogEpoch,
 ) -> Result<(), TransportError> {
     if actual == expected {
         return Ok(());
@@ -232,12 +258,12 @@ fn check_epoch(
 
 fn check_configured_epoch(
     backend: &str,
-    durable: &ProjectionEpoch,
-    configured: Option<&ProjectionEpoch>,
+    durable: &SqlLogEpoch,
+    configured: Option<&SqlLogEpoch>,
 ) -> Result<(), TransportError> {
     match configured {
         Some(configured) if configured != durable => Err(TransportError::permanent(format!(
-            "{backend} bus configured source epoch {:?} does not match durable ordered-log \
+            "{backend} bus configured log epoch {:?} does not match durable ordered-log \
              epoch {:?}",
             configured.as_str(),
             durable.as_str()
@@ -272,7 +298,7 @@ pub struct LogBatch<'a> {
     holder: &'a str,
     lease_secs: f64,
     flush: Option<i64>,
-    epoch: &'a ProjectionEpoch,
+    epoch: &'a SqlLogEpoch,
 }
 
 /// Every statement the SQL bus runs, written once for every
@@ -301,7 +327,7 @@ pub trait SqlBusStore: SqlBusDialect {
     fn append(
         pool: &Pool<Self>,
         message: &Message,
-        configured: Option<&ProjectionEpoch>,
+        configured: Option<&SqlLogEpoch>,
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// Load the epoch durably paired with `bus_log`, creating it from
@@ -309,14 +335,14 @@ pub trait SqlBusStore: SqlBusDialect {
     /// when the log ends below the persisted high-water mark.
     fn prepare_log_epoch(
         pool: &Pool<Self>,
-        configured: Option<&ProjectionEpoch>,
-    ) -> impl Future<Output = Result<ProjectionEpoch, TransportError>> + Send;
+        configured: Option<&SqlLogEpoch>,
+    ) -> impl Future<Output = Result<SqlLogEpoch, TransportError>> + Send;
 
     /// Compare-and-swap reset of the log and its cursor domain.
     fn reset_log(
         pool: &Pool<Self>,
-        expected: &ProjectionEpoch,
-        next: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
+        next: &SqlLogEpoch,
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// Claim the lowest available `bus_queue` row whose `name` is one of
@@ -351,7 +377,7 @@ pub trait SqlBusStore: SqlBusDialect {
     /// Fail unless `expected` is still the durable log identity.
     fn verify_log_epoch(
         pool: &Pool<Self>,
-        expected: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// `None` when another consumer of the group holds its lease.
@@ -366,7 +392,7 @@ pub trait SqlBusStore: SqlBusDialect {
         consumer: &str,
         holder: &str,
         flush: Option<i64>,
-        epoch: &ProjectionEpoch,
+        epoch: &SqlLogEpoch,
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// Extend a group lease; `false` when it is no longer held.
@@ -430,7 +456,7 @@ where
     async fn append(
         pool: &Pool<Self>,
         message: &Message,
-        configured: Option<&ProjectionEpoch>,
+        configured: Option<&SqlLogEpoch>,
     ) -> Result<(), TransportError> {
         let mut tx = begin_write::<DB>(pool, "begin append").await?;
         // Every append takes this lock before allocating a sequence, so
@@ -473,7 +499,7 @@ where
             Some(seq) if seq <= high_water => {
                 return Err(TransportError::permanent(format!(
                     "{} bus appended position {seq} at or below durable high-water \
-                     {high_water}; the log was rebuilt, use reset_ordered_log with the \
+                     {high_water}; the log was rebuilt, use reset_log with the \
                      expected epoch",
                     DB::BACKEND
                 )));
@@ -518,8 +544,8 @@ where
 
     async fn prepare_log_epoch(
         pool: &Pool<Self>,
-        configured: Option<&ProjectionEpoch>,
-    ) -> Result<ProjectionEpoch, TransportError> {
+        configured: Option<&SqlLogEpoch>,
+    ) -> Result<SqlLogEpoch, TransportError> {
         let mut tx = begin_write::<DB>(pool, "begin log identity").await?;
         let epoch = reconcile_log_identity::<DB>(&mut tx, configured).await?;
         tx.commit()
@@ -530,8 +556,8 @@ where
 
     async fn reset_log(
         pool: &Pool<Self>,
-        expected: &ProjectionEpoch,
-        next: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
+        next: &SqlLogEpoch,
     ) -> Result<(), TransportError> {
         let mut tx = begin_write::<DB>(pool, "begin ordered-log reset").await?;
         let actual = lock_identity::<DB>(&mut tx)
@@ -678,7 +704,7 @@ where
 
     async fn verify_log_epoch(
         pool: &Pool<Self>,
-        expected: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
     ) -> Result<(), TransportError> {
         let actual: String = QueryBuilder::<DB>::new(
             "SELECT source_epoch FROM bus_log_identity WHERE singleton = 1",
@@ -757,7 +783,7 @@ where
         consumer: &str,
         holder: &str,
         flush: Option<i64>,
-        epoch: &ProjectionEpoch,
+        epoch: &SqlLogEpoch,
     ) -> Result<(), TransportError> {
         let flushed = match flush {
             Some(seq) => {
@@ -844,7 +870,7 @@ async fn begin_write<DB: SqlBusDialect>(
 /// the log has no identity yet.
 async fn lock_identity<DB>(
     tx: &mut Transaction<'static, DB>,
-) -> Result<Option<(ProjectionEpoch, i64)>, TransportError>
+) -> Result<Option<(SqlLogEpoch, i64)>, TransportError>
 where
     DB: SqlBusDialect,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -874,7 +900,7 @@ where
 /// reset until the transaction ends.
 async fn share_identity<DB>(
     tx: &mut Transaction<'static, DB>,
-    expected: &ProjectionEpoch,
+    expected: &SqlLogEpoch,
 ) -> Result<(), TransportError>
 where
     DB: SqlBusDialect,
@@ -898,7 +924,7 @@ async fn advance_offset<DB>(
     tx: &mut Transaction<'static, DB>,
     consumer: &str,
     seq: i64,
-    epoch: &ProjectionEpoch,
+    epoch: &SqlLogEpoch,
 ) -> Result<(), TransportError>
 where
     DB: SqlBusDialect,
@@ -940,8 +966,8 @@ where
 /// closed; only [`SqlBus::reset_ordered_log`] may retire that cursor domain.
 async fn reconcile_log_identity<DB>(
     tx: &mut Transaction<'static, DB>,
-    configured: Option<&ProjectionEpoch>,
-) -> Result<ProjectionEpoch, TransportError>
+    configured: Option<&SqlLogEpoch>,
+) -> Result<SqlLogEpoch, TransportError>
 where
     DB: SqlBusDialect,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -1100,7 +1126,7 @@ pub struct SqlBus<DB: Database> {
     pool: Pool<DB>,
     topology: BusTopologyConfig,
     lease: Duration,
-    source_epoch: Option<ProjectionEpoch>,
+    log_epoch: Option<SqlLogEpoch>,
     /// How long an idle consumer waits before it looks for work again.
     poll_interval: Duration,
 }
@@ -1111,7 +1137,7 @@ impl<DB: Database> Clone for SqlBus<DB> {
             pool: self.pool.clone(),
             topology: self.topology.clone(),
             lease: self.lease,
-            source_epoch: self.source_epoch.clone(),
+            log_epoch: self.log_epoch.clone(),
             poll_interval: self.poll_interval,
         }
     }
@@ -1131,7 +1157,7 @@ impl<DB: SqlBusStore> SqlBus<DB> {
             pool,
             topology: BusTopologyConfig::default(),
             lease: DEFAULT_LEASE,
-            source_epoch: None,
+            log_epoch: None,
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
     }
@@ -1165,8 +1191,8 @@ impl<DB: SqlBusStore> SqlBus<DB> {
     /// epoch. On an existing generation it must exactly match the persisted
     /// identity. A builder can never relabel an identified generation or
     /// authorize a reset.
-    pub fn with_source_epoch(mut self, epoch: ProjectionEpoch) -> Self {
-        self.source_epoch = Some(epoch);
+    pub fn with_log_epoch(mut self, epoch: SqlLogEpoch) -> Self {
+        self.log_epoch = Some(epoch);
         self
     }
 
@@ -1198,7 +1224,7 @@ impl<DB: SqlBusStore> SqlBus<DB> {
         // Persist the identity beside the log even for producer-only setups.
         // Backups and explicit resets must treat `bus_log` and
         // `bus_log_identity` as one unit.
-        DB::prepare_log_epoch(&self.pool, self.source_epoch.as_ref()).await?;
+        DB::prepare_log_epoch(&self.pool, self.log_epoch.as_ref()).await?;
         Ok(())
     }
 
@@ -1216,10 +1242,10 @@ impl<DB: SqlBusStore> SqlBus<DB> {
     /// operator must stop consumers before reset and restart them against the
     /// new generation. Projection handlers should still commit effects and
     /// their own idempotency/checkpoint state transactionally.
-    pub async fn reset_ordered_log(
+    pub async fn reset_log(
         &self,
-        expected_epoch: &ProjectionEpoch,
-        next_epoch: &ProjectionEpoch,
+        expected_epoch: &SqlLogEpoch,
+        next_epoch: &SqlLogEpoch,
     ) -> Result<(), TransportError> {
         if expected_epoch == next_epoch {
             return Err(TransportError::permanent(
@@ -1244,7 +1270,7 @@ impl<DB: SqlBusStore> Bus for SqlBus<DB> {
 
     async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
         WireEnvelope::validate(&message)?;
-        DB::append(&self.pool, &message, self.source_epoch.as_ref()).await
+        DB::append(&self.pool, &message, self.log_epoch.as_ref()).await
     }
 }
 
@@ -1281,7 +1307,7 @@ impl<DB: SqlBusStore> BusConsumer for SqlBus<DB> {
         let group = self
             .topology
             .resolve_consumer_group(router.as_ref(), DB::BACKEND)?;
-        let source_epoch = DB::prepare_log_epoch(&self.pool, self.source_epoch.as_ref()).await?;
+        let source_epoch = DB::prepare_log_epoch(&self.pool, self.log_epoch.as_ref()).await?;
         // The holder is the logical consumer when the caller names one, so
         // its next run takes back a lease this run could not give up.
         let holder = options
@@ -1300,7 +1326,7 @@ impl<DB: SqlBusStore> BusConsumer for SqlBus<DB> {
             last_attempts: 0,
             settled_seq: Arc::new(AtomicI64::new(0)),
             flushed_seq: 0,
-            source_epoch,
+            log_epoch: source_epoch,
             poll_interval: self.poll_interval,
         };
         run_source(router, source, self.with_dead_letters(options)).await
@@ -1486,7 +1512,7 @@ struct SqlLogSource<DB: SqlBusStore> {
     settled_seq: Arc<AtomicI64>,
     /// Highest `seq` written as the group's offset.
     flushed_seq: i64,
-    source_epoch: ProjectionEpoch,
+    log_epoch: SqlLogEpoch,
     poll_interval: Duration,
 }
 
@@ -1566,7 +1592,7 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
                     holder: &self.holder,
                     lease_secs: self.lease.as_secs_f64(),
                     flush,
-                    epoch: &self.source_epoch,
+                    epoch: &self.log_epoch,
                 },
             )
             .await?;
@@ -1586,7 +1612,7 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
             }
         } else {
             // A reset retires buffered rows of the old generation at once.
-            DB::verify_log_epoch(&self.pool, &self.source_epoch).await?;
+            DB::verify_log_epoch(&self.pool, &self.log_epoch).await?;
         }
         let Some(row) = self.buffer.pop_front() else {
             return Ok(None);
@@ -1617,7 +1643,7 @@ impl<DB: SqlBusStore> MessageSource for SqlLogSource<DB> {
                 &self.consumer,
                 &self.holder,
                 flush,
-                &self.source_epoch,
+                &self.log_epoch,
             )
             .await;
             match finished {

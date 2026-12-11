@@ -10,13 +10,13 @@ use common::transport::bus::{BusCapabilities, BusHarness, KindCapabilities};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use distributed::bus::SqlLogEpoch;
 use distributed::bus::{
     run_source, MessageSource, PostgresBus, ReceivedMessage, RunOptions, TransportError,
 };
 use distributed::microsvc::{Context, Routes, Service};
 use distributed::outbox::{OutboxMessage, OutboxMessageStatus};
 use distributed::outbox_worker::OutboxSource;
-use distributed::projection_protocol::ProjectionEpoch;
 use distributed::{CommitBatch, PostgresOutboxStore, PostgresRepository, TransactionalCommit};
 use serde_json::json;
 
@@ -253,20 +253,20 @@ impl SqlBackend for Postgres {
         bus.ensure_tables().await
     }
 
-    fn with_source_epoch(bus: PostgresBus, epoch: ProjectionEpoch) -> PostgresBus {
-        bus.with_source_epoch(epoch)
+    fn with_log_epoch(bus: PostgresBus, epoch: SqlLogEpoch) -> PostgresBus {
+        bus.with_log_epoch(epoch)
     }
 
     fn with_lease(bus: PostgresBus, lease: Duration) -> PostgresBus {
         bus.with_lease(lease)
     }
 
-    async fn reset_ordered_log(
+    async fn reset_log(
         bus: &PostgresBus,
-        expected: &ProjectionEpoch,
-        next: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
+        next: &SqlLogEpoch,
     ) -> Result<(), TransportError> {
-        bus.reset_ordered_log(expected, next).await
+        bus.reset_log(expected, next).await
     }
 }
 

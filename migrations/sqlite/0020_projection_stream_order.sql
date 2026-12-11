@@ -5,14 +5,23 @@
 -- external producer's position for one entity. Broker cursors, delivery
 -- aliases, source capabilities and source epochs are gone.
 --
--- Upgrading drops the old input evidence. Records, observations, ownership,
--- generations and the change log are kept. Receipts start empty, so an input
--- applied before the upgrade and delivered again after it applies again: a
--- snapshot program's rows are fenced by their stored versions and ignore it,
--- a stream-ordered program applies it a second time. Rebuild stream-ordered
--- read models that cannot tolerate that. Stopped partitions are released,
--- since their failure rows are dropped. The input that stopped one is
--- delivered again and fails again if its cause remains.
+-- Upgrading drops the old input evidence: receipts, cursors and every
+-- terminal-failure record. Records, observations, ownership and the change
+-- log are kept.
+--
+-- - Receipts start empty, so an input applied before the upgrade and
+--   delivered again after it applies again: a snapshot program's rows are
+--   fenced by their stored versions and ignore it, a stream-ordered program
+--   applies it a second time. Rebuild stream-ordered read models that cannot
+--   tolerate that.
+-- - Stopped partitions are released, and a repair waiting for its retried
+--   input is cancelled, since their failure rows are dropped. The input that
+--   stopped one is delivered again and fails again if its cause remains.
+-- - Repair lineage names failures, so it goes with them: every partition is
+--   back at generation 1, and no generation names a dropped failure.
+-- - A command waiting on read-your-writes for an input whose failure was
+--   recorded before the upgrade no longer sees that input as failed: it waits
+--   until the input applies, or until its own timeout.
 
 DROP TABLE IF EXISTS projection_input_delivery_aliases;
 DROP TABLE IF EXISTS projection_input_identities;
@@ -22,28 +31,56 @@ DROP TABLE IF EXISTS projection_input_receipts;
 DROP TABLE IF EXISTS projection_failures;
 
 -- A stopped partition names its failure in `stop_failure_id`, and the failure
--- row holds the input. SQLite cannot drop columns a CHECK names, nor rebuild
--- a table other tables reference while foreign keys are enforced, so the
--- `stopped_*` columns stay, always NULL, and nothing reads them.
+-- row holds the input. The table is rebuilt without the old `stopped_*`
+-- columns and their checks. Other tables reference it by name, and renaming
+-- it would rewrite those references, so its rows are copied aside, the table
+-- is dropped and created again under its name, and the rows come back.
+-- `defer_foreign_keys` lets the references dangle inside this transaction
+-- only; the commit checks that every one resolves again.
+DELETE FROM projection_generations WHERE generation > 1;
 DROP INDEX IF EXISTS projection_partitions_stopped_idx;
-UPDATE projection_partitions SET
-  pending_retry_failure_id = NULL,
-  stopped_failure_id = NULL,
-  stopped_source_bytes = NULL,
-  stopped_source_hash = NULL,
-  stopped_source_partition_bytes = NULL,
-  stopped_source_partition_hash = NULL,
-  stopped_source_epoch = NULL,
-  stopped_source_position = NULL,
-  stopped_generation = NULL,
-  stopped_input_hash = NULL,
-  stopped_message_id = NULL,
-  stopped_causation_id = NULL,
-  stopped_gap_free = NULL;
-ALTER TABLE projection_partitions ADD COLUMN stop_failure_id TEXT
+PRAGMA defer_foreign_keys = ON;
+CREATE TEMP TABLE projection_partitions_v19 AS
+  SELECT topology_bytes, topology_hash, partition_bytes, partition_hash,
+    change_epoch, change_head, compacted_through
+  FROM projection_partitions;
+DROP TABLE projection_partitions;
+CREATE TABLE projection_partitions (
+  topology_bytes BLOB NOT NULL,
+  topology_hash BLOB NOT NULL,
+  partition_bytes BLOB NOT NULL,
+  partition_hash BLOB NOT NULL,
+  active_generation INTEGER NOT NULL DEFAULT 1,
+  change_epoch TEXT NOT NULL,
+  change_head INTEGER NOT NULL DEFAULT 0,
+  compacted_through INTEGER NOT NULL DEFAULT 0,
+  pending_retry_failure_id TEXT,
+  stop_failure_id TEXT,
+  PRIMARY KEY (topology_hash, partition_hash),
+  CHECK (typeof(topology_bytes) = 'blob'
+    AND length(topology_bytes) BETWEEN 1 AND 4096),
+  CHECK (typeof(topology_hash) = 'blob' AND length(topology_hash) = 32),
+  CHECK (typeof(partition_bytes) = 'blob'
+    AND length(partition_bytes) BETWEEN 1 AND 4096),
+  CHECK (typeof(partition_hash) = 'blob' AND length(partition_hash) = 32),
+  CHECK (active_generation > 0),
+  CHECK (typeof(change_epoch) = 'text'
+    AND length(change_epoch) BETWEEN 1 AND 128),
+  CHECK (change_head >= 0),
+  CHECK (compacted_through >= 0 AND compacted_through <= change_head),
+  CHECK (pending_retry_failure_id IS NULL
+    OR length(pending_retry_failure_id) BETWEEN 1 AND 255),
   CHECK (stop_failure_id IS NULL
     OR (length(stop_failure_id) BETWEEN 1 AND 255
-      AND pending_retry_failure_id IS NULL));
+      AND pending_retry_failure_id IS NULL))
+);
+INSERT INTO projection_partitions (topology_bytes, topology_hash,
+  partition_bytes, partition_hash, active_generation, change_epoch,
+  change_head, compacted_through)
+SELECT topology_bytes, topology_hash, partition_bytes, partition_hash, 1,
+  change_epoch, change_head, compacted_through
+FROM temp.projection_partitions_v19;
+DROP TABLE temp.projection_partitions_v19;
 
 CREATE INDEX projection_partitions_stopped_idx
   ON projection_partitions (topology_hash, stop_failure_id)

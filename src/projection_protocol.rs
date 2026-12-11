@@ -583,8 +583,9 @@ impl RecordRevision {
 
 /// Durable change-log position emitted by one projector partition.
 ///
-/// This is intentionally distinct from [`ProjectionInputCursor`]: accepting an
-/// input and publishing a resumable change are different protocol facts.
+/// It says where a reader resumes the partition's change log. It is not an
+/// input position: an input is identified by its message id and ordered by
+/// its [`StreamVersion`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectionChangeCursor {
     topology: ProjectorTopologyId,

@@ -525,6 +525,33 @@ mod tests {
         }
     }
 
+    /// The head moves only forward on its own, whatever the caller: an older
+    /// position written after a newer one leaves the newer one in place.
+    #[tokio::test]
+    async fn sqlite_stream_head_write_never_moves_back() {
+        let repository = repository().await;
+        let newer = input(3, b"head-3", "head-3", "head-cause-3", ProjectionGeneration::initial());
+        repository
+            .commit_projection(batch(newer.clone(), Vec::new(), Vec::new()))
+            .await
+            .unwrap();
+        let mut tx = repository.pool().begin().await.unwrap();
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(1, 0))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 0)));
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(3, 1))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 1)));
+    }
+
     async fn row_exists(repository: &SqlxRepository<sqlx::Sqlite>) -> bool {
         let row = sqlx::query("SELECT 1 AS present FROM sql_todo_views WHERE id = ? LIMIT 1")
             .bind("todo-1")

@@ -16,11 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::transport::bus::BusHarness;
+use distributed::bus::SqlLogEpoch;
 use distributed::bus::{
     Bus, BusConsumer, DeadLetter, FailurePolicy, Handlers, Message, MessageKind, MessageRouter,
     RunOptions, SubscriptionPlan, TransportError, DEAD_LETTER_EVENT,
 };
-use distributed::projection_protocol::ProjectionEpoch;
 use distributed::trace_context::{CAUSATION_ID, TRACEPARENT};
 use tokio::sync::Notify;
 
@@ -45,12 +45,12 @@ pub trait SqlBackend: BusHarness<Bus: Clone + Send + Sync + 'static> + Send + Sy
     fn execute(&self, sql: &str) -> impl Future<Output = Result<(), String>>;
 
     fn ensure_tables(bus: &Self::Bus) -> impl Future<Output = Result<(), TransportError>>;
-    fn with_source_epoch(bus: Self::Bus, epoch: ProjectionEpoch) -> Self::Bus;
+    fn with_log_epoch(bus: Self::Bus, epoch: SqlLogEpoch) -> Self::Bus;
     fn with_lease(bus: Self::Bus, lease: Duration) -> Self::Bus;
-    fn reset_ordered_log(
+    fn reset_log(
         bus: &Self::Bus,
-        expected: &ProjectionEpoch,
-        next: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
+        next: &SqlLogEpoch,
     ) -> impl Future<Output = Result<(), TransportError>>;
 }
 
@@ -192,8 +192,8 @@ async fn deliveries<B: Bus + BusConsumer>(bus: &B, group: &str) -> Arc<Deliverie
 }
 
 /// A bus whose log, when new, takes `epoch`.
-async fn bus_in_epoch<B: SqlBackend>(backend: &B, epoch: &ProjectionEpoch) -> B::Bus {
-    let bus = B::with_source_epoch(backend.bus().await, epoch.clone());
+async fn bus_in_epoch<B: SqlBackend>(backend: &B, epoch: &SqlLogEpoch) -> B::Bus {
+    let bus = B::with_log_epoch(backend.bus().await, epoch.clone());
     B::ensure_tables(&bus)
         .await
         .expect("a configured epoch initializes a new log");
@@ -377,8 +377,8 @@ pub async fn a_lost_identity_is_adopted_only_explicitly<B: SqlBackend>(backend: 
         .expect_err("the failed adoption installed nothing");
     assert!(error.is_permanent());
 
-    let adopted = ProjectionEpoch::new("operator-adopted-retained-log").unwrap();
-    let adopting = B::with_source_epoch(backend.bus().await, adopted.clone());
+    let adopted = SqlLogEpoch::new("operator-adopted-retained-log").unwrap();
+    let adopting = B::with_log_epoch(backend.bus().await, adopted.clone());
     B::ensure_tables(&adopting)
         .await
         .expect("explicitly adopt the retained log");
@@ -392,14 +392,14 @@ pub async fn a_lost_identity_is_adopted_only_explicitly<B: SqlBackend>(backend: 
 
 /// A configured epoch names a new log; it cannot relabel an existing one.
 pub async fn a_configured_epoch_cannot_relabel_a_log<B: SqlBackend>(backend: B) {
-    let initial = ProjectionEpoch::new("operator-generation-1").unwrap();
+    let initial = SqlLogEpoch::new("operator-generation-1").unwrap();
     let bus = bus_in_epoch(&backend, &initial).await;
     bus.publish_message(event("first")).await.unwrap();
     assert_eq!(deliveries(&bus, GROUP).await.ids(), vec!["first"]);
 
-    let mismatched = B::with_source_epoch(
+    let mismatched = B::with_log_epoch(
         backend.bus().await,
-        ProjectionEpoch::new("operator-generation-2").unwrap(),
+        SqlLogEpoch::new("operator-generation-2").unwrap(),
     );
     let error = B::ensure_tables(&mismatched).await.unwrap_err();
     assert!(error.is_permanent(), "{error}");
@@ -420,7 +420,7 @@ pub async fn a_configured_epoch_cannot_relabel_a_log<B: SqlBackend>(backend: B) 
 /// until an operator resets it, fenced on the epoch it replaces. After the
 /// reset every group reads the new log from its start, under the new epoch.
 pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
-    let before = ProjectionEpoch::new("operator-generation-1").unwrap();
+    let before = SqlLogEpoch::new("operator-generation-1").unwrap();
     let bus = bus_in_epoch(&backend, &before).await;
     bus.publish_message(event("before")).await.unwrap();
     assert_eq!(drain(&bus, MessageKind::Event, GROUP).await, vec!["before"]);
@@ -440,15 +440,13 @@ pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
         "publish cannot reuse positions: {error}"
     );
 
-    let wrong = ProjectionEpoch::new("wrong-current-generation").unwrap();
-    let next = ProjectionEpoch::new("operator-reset-generation-2").unwrap();
-    let error = B::reset_ordered_log(&bus, &wrong, &next).await.unwrap_err();
+    let wrong = SqlLogEpoch::new("wrong-current-generation").unwrap();
+    let next = SqlLogEpoch::new("operator-reset-generation-2").unwrap();
+    let error = B::reset_log(&bus, &wrong, &next).await.unwrap_err();
     assert!(error.is_permanent(), "a stale expected epoch is refused");
-    let error = B::reset_ordered_log(&bus, &before, &before)
-        .await
-        .unwrap_err();
+    let error = B::reset_log(&bus, &before, &before).await.unwrap_err();
     assert!(error.is_permanent(), "the retired epoch cannot be reused");
-    B::reset_ordered_log(&bus, &before, &next)
+    B::reset_log(&bus, &before, &next)
         .await
         .expect("operator-authorized reset");
 
@@ -469,7 +467,7 @@ pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
 /// dispatches anything else it already read, and settles nothing into the
 /// new epoch.
 pub async fn a_reset_stops_a_running_subscriber<B: SqlBackend>(backend: B) {
-    let epoch = ProjectionEpoch::new("live-reset-generation-1").unwrap();
+    let epoch = SqlLogEpoch::new("live-reset-generation-1").unwrap();
     let producer = bus_in_epoch(&backend, &epoch).await;
     for n in 0..17 {
         producer
@@ -519,8 +517,8 @@ pub async fn a_reset_stops_a_running_subscriber<B: SqlBackend>(backend: B) {
     });
     router.started.notified().await;
 
-    let next = ProjectionEpoch::new("live-reset-generation-2").unwrap();
-    B::reset_ordered_log(&producer, &epoch, &next)
+    let next = SqlLogEpoch::new("live-reset-generation-2").unwrap();
+    B::reset_log(&producer, &epoch, &next)
         .await
         .expect("reset while a handler is in flight");
     let error = producer

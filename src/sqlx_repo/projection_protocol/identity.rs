@@ -286,9 +286,14 @@ where
     builder.push_bind(to_i64::<DB>(position.sequence(), "stream head sequence")?);
     builder.push(", ");
     builder.push_bind(i64::from(position.publication_ordinal()));
+    // Monotonic on its own: an older position never replaces a newer one,
+    // whether or not the caller holds the partition lock.
     builder.push(
         ") ON CONFLICT (topology_hash, partition_hash, stream_hash) DO UPDATE SET \
-         sequence = excluded.sequence, publication_ordinal = excluded.publication_ordinal",
+         sequence = excluded.sequence, publication_ordinal = excluded.publication_ordinal \
+         WHERE excluded.sequence > projection_stream_heads.sequence \
+         OR (excluded.sequence = projection_stream_heads.sequence \
+         AND excluded.publication_ordinal > projection_stream_heads.publication_ordinal)",
     );
     builder
         .build()

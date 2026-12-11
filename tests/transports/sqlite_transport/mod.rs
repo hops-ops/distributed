@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use common::sqlite::TempDb;
 use common::transport::bus::{BusCapabilities, BusHarness, KindCapabilities};
+use distributed::bus::SqlLogEpoch;
 use distributed::bus::{Bus, SqliteBus, TransportError};
-use distributed::projection_protocol::ProjectionEpoch;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::sql_bus_conformance::{sql_bus_conformance_tests, SqlBackend};
@@ -121,20 +121,20 @@ impl SqlBackend for Sqlite {
         bus.ensure_tables().await
     }
 
-    fn with_source_epoch(bus: SqliteBus, epoch: ProjectionEpoch) -> SqliteBus {
-        bus.with_source_epoch(epoch)
+    fn with_log_epoch(bus: SqliteBus, epoch: SqlLogEpoch) -> SqliteBus {
+        bus.with_log_epoch(epoch)
     }
 
     fn with_lease(bus: SqliteBus, lease: Duration) -> SqliteBus {
         bus.with_lease(lease)
     }
 
-    async fn reset_ordered_log(
+    async fn reset_log(
         bus: &SqliteBus,
-        expected: &ProjectionEpoch,
-        next: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
+        next: &SqlLogEpoch,
     ) -> Result<(), TransportError> {
-        bus.reset_ordered_log(expected, next).await
+        bus.reset_log(expected, next).await
     }
 }
 

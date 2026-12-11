@@ -334,6 +334,70 @@ mod postgres_tests {
         assert_eq!(snapshot.change_head.as_ref(), Some(&record.change));
     }
 
+    /// The head moves only forward on its own, whatever the caller: an older
+    /// position written after a newer one leaves the newer one in place.
+    #[tokio::test]
+    async fn postgres_stream_head_write_never_moves_back() {
+        let Some(url) = crate::test_env::require_service(
+            "DISTRIBUTED_TEST_POSTGRES_URL",
+            "Postgres projection protocol test",
+        ) else {
+            return;
+        };
+        let _test_guard = POSTGRES_PROJECTION_TEST_LOCK.lock().await;
+        let repository = SqlxRepository::<sqlx::Postgres>::connect_and_migrate(&url)
+            .await
+            .unwrap();
+        let mut registry = TableSchemaRegistry::new();
+        registry.register_schema(schema().clone()).unwrap();
+        repository
+            .bootstrap_table_schema_for_dev(&registry)
+            .await
+            .unwrap();
+        repository
+            .register_projection_models(&topology(), &[ownership()])
+            .await
+            .unwrap();
+        // A stream of its own, so runs against one database never meet.
+        let stream = uuid::Uuid::now_v7().to_string();
+        let message_id = format!("head-{stream}");
+        let newer = TrustedProjectionInput::mint(
+            topology(),
+            partition(),
+            Some(StreamVersion::for_test(
+                false,
+                ("postgres_head", &stream),
+                (3, 0),
+                &message_id,
+            )),
+            ProjectionInputFingerprint::of_input(b"head-3", "head-cause-3"),
+            &message_id,
+            "head-cause-3",
+            ProjectionGeneration::initial(),
+        )
+        .unwrap();
+        repository
+            .commit_projection(batch(newer.clone(), Vec::new()))
+            .await
+            .unwrap();
+        let mut tx = repository.pool().begin().await.unwrap();
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(1, 0))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 0)));
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(3, 1))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 1)));
+        tx.rollback().await.unwrap();
+    }
+
     /// Raw writers of one table hold its ownership fence together; causal
     /// registration of that table excludes them, in both orders.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

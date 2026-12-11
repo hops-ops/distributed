@@ -177,6 +177,8 @@ pub use run_options::{
 pub use runner::run_source;
 pub use shutdown::Shutdown;
 pub use source::{MessageSource, ReceivedMessage};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use sql_bus_common::SqlLogEpoch;
 #[cfg(feature = "sqlite")]
 pub use sqlite_bus::{SqliteBus, SqliteLogReceived, SqliteQueueReceived};
 pub use stable_id::{validate_stable_message_id, StableMessageIdError, MAX_STABLE_MESSAGE_ID_LEN};
