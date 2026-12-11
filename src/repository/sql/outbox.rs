@@ -522,6 +522,7 @@ pub(crate) async fn requeue_failed<E: SqlExecutor>(
 /// caller's transaction. See [`OutboxStore::discard_failed`].
 ///
 /// [`OutboxStore::discard_failed`]: crate::outbox_worker::OutboxStore::discard_failed
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) async fn discard_failed<E: SqlExecutor>(
     executor: &mut E,
     message_id: &str,
