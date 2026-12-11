@@ -155,7 +155,10 @@ does not cover internal changes.
   so a stream's rows reach the bus in its order across passes, retries,
   hints and workers. A row waiting out a retry, held by a worker, or failed
   holds the rows behind it: **a failed row holds its stream until it is
-  requeued** (`distributed outbox failed` shows the stream under `HOLDS`).
+  requeued or discarded** (`distributed outbox failed` shows the stream
+  under `HOLDS`; `distributed outbox discard <id>` records the row as a
+  discarded dead letter and deletes it). `OutboxStore` has a new required
+  method, `discard_failed`.
   Migration 22 adds `outbox_messages.source_ordinal` and the
   `outbox_messages_stream_idx` index. External facts' rows now carry their
   entity as their source (`x-distributed-source-aggregate-*` headers; Kafka

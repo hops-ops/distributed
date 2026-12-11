@@ -586,6 +586,13 @@ mod tests {
             self.inner.requeue_failed(message_id)
         }
 
+        fn discard_failed<'a>(
+            &'a self,
+            message_id: &'a str,
+        ) -> impl Future<Output = Result<String, RepositoryError>> + Send + 'a {
+            self.inner.discard_failed(message_id)
+        }
+
         fn fail<'a>(
             &'a self,
             claim: &'a OutboxClaimRef,

@@ -260,6 +260,13 @@ async fn default_backlog_stats_scan_is_bounded() {
             async move { unimplemented!("probe store only lists") }
         }
 
+        fn discard_failed<'a>(
+            &'a self,
+            _message_id: &'a str,
+        ) -> impl Future<Output = Result<String, RepositoryError>> + Send + 'a {
+            async move { unimplemented!("probe store only lists") }
+        }
+
         fn fail<'a>(
             &'a self,
             _claim: &'a OutboxClaimRef,

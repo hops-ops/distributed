@@ -518,6 +518,48 @@ pub(crate) async fn requeue_failed<E: SqlExecutor>(
     })
 }
 
+/// Record a failed row as a discarded dead letter and delete it, in the
+/// caller's transaction. See [`OutboxStore::discard_failed`].
+///
+/// [`OutboxStore::discard_failed`]: crate::outbox_worker::OutboxStore::discard_failed
+pub(crate) async fn discard_failed<E: SqlExecutor>(
+    executor: &mut E,
+    message_id: &str,
+    now: SystemTime,
+) -> Result<String, RepositoryError> {
+    let row = executor
+        .query(
+            Statement::new("SELECT ")
+                .sql(E::OUTBOX_SELECT)
+                .sql(" FROM outbox_messages WHERE message_id = ")
+                .bind(message_id.into()),
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| RepositoryError::NotFound {
+            id: message_id.to_string(),
+        })?;
+    let message = from_row(row)?;
+    if message.status != OutboxMessageStatus::Failed {
+        return Err(RepositoryError::InvalidState {
+            id: message_id.to_string(),
+            expected: "failed",
+            actual: format!("{:?}", message.status),
+        });
+    }
+    let (id, dead) = crate::outbox_worker::discarded_dead_letter(&message, now);
+    super::dead_letters::record(executor, &id, &dead, now).await?;
+    super::dead_letters::discard(executor, &id, now).await?;
+    executor
+        .execute(
+            Statement::new("DELETE FROM outbox_messages WHERE status = 'failed' AND message_id = ")
+                .bind(message_id.into()),
+        )
+        .await?;
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

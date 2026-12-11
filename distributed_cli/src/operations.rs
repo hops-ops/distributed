@@ -119,6 +119,9 @@ pub enum OutboxCommands {
     },
     /// Put a failed row back in the queue with a fresh attempt count
     Requeue { message_id: String },
+    /// Give up on a failed row: record it as a discarded dead letter and
+    /// delete it, so the stream it held goes on without it
+    Discard { message_id: String },
 }
 
 type Outcome = Result<String, Box<dyn Error>>;
@@ -398,6 +401,28 @@ async fn outbox<S: OutboxStore>(store: &S, command: &OutboxCommands, json: bool)
                 "{message_id} is pending again; the service's outbox worker publishes it"
             ))
         }
+        OutboxCommands::Discard { message_id } => {
+            let id = store
+                .discard_failed(message_id)
+                .await
+                .map_err(|error| match error {
+                    RepositoryError::InvalidState { actual, .. } => {
+                        format!("cannot discard {message_id}: it is {actual}, not failed").into()
+                    }
+                    RepositoryError::NotFound { .. } => {
+                        format!("no outbox row `{message_id}`").into()
+                    }
+                    other => Box::<dyn Error>::from(other),
+                })?;
+            if json {
+                return Ok(serde_json::to_string_pretty(
+                    &json!({ "message_id": message_id, "dead_letter": id }),
+                )?);
+            }
+            Ok(format!(
+                "{message_id} is discarded, recorded as dead letter {id}; its stream goes on"
+            ))
+        }
     }
 }
 
@@ -413,16 +438,10 @@ fn outbox_row(message: &OutboxMessage) -> Value {
 }
 
 /// The aggregate stream a failed row holds: the outbox claims none of the
-/// stream's later rows until this one is requeued and published.
+/// stream's later rows until this one is requeued and published, or
+/// discarded.
 fn held_stream(message: &OutboxMessage) -> Option<String> {
-    let (kind, id) = message
-        .source_aggregate_type
-        .as_ref()
-        .zip(message.source_aggregate_id.as_ref())?;
-    Some(match message.source_sequence {
-        Some(sequence) => format!("{kind}/{id} from {sequence}.{}", message.source_ordinal),
-        None => format!("{kind}/{id}"),
-    })
+    message.source_stream()
 }
 
 fn failed_at(record: &DeadLetterRecord) -> SystemTime {

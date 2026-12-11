@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use distributed::bus::{Message, MessagePublisher, TransportError};
+use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
 use distributed::outbox::{OutboxMessage, OutboxMessageStatus};
 use distributed::outbox_worker::{
     ClaimOutboxMessages, OutboxClaimRef, OutboxDispatcher, OutboxPublishFailureAction, OutboxStore,
@@ -969,6 +970,81 @@ where
         .expect("claim after the requeue");
     let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
     assert_eq!(ids, rows.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// A failed row that will never publish is discarded: recorded as a
+/// discarded dead letter naming the stream it held, and removed, so the
+/// stream's later rows are claimed. Only a failed row is discarded.
+pub async fn a_discarded_failed_row_is_recorded_and_frees_its_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + DeadLetterStore + Send + Sync,
+{
+    let stream = unique_id("discard-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0)]).await;
+    let head = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-d", rows[..1].to_vec(), Duration::from_secs(60)),
+    )
+    .await;
+    let claim = OutboxClaimRef::from_message(&head).expect("claim");
+    let action = outbox
+        .record_failure(&claim, "message too large", false, 1)
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Failed);
+
+    let pending = outbox
+        .discard_failed(&rows[1])
+        .await
+        .expect_err("a pending row is not discarded");
+    assert!(
+        matches!(pending, RepositoryError::InvalidState { .. }),
+        "{pending:?}"
+    );
+    let missing = outbox
+        .discard_failed("no-such-outbox-row")
+        .await
+        .expect_err("a missing row is reported");
+    assert!(
+        matches!(missing, RepositoryError::NotFound { .. }),
+        "{missing:?}"
+    );
+
+    let id = outbox.discard_failed(&rows[0]).await.expect("discard");
+    assert_eq!(id, format!("outbox-discard:{}", rows[0]));
+    assert!(find_outbox_by_id(&outbox, &rows[0]).await.is_none());
+    let record = outbox
+        .dead_letter(&id)
+        .await
+        .expect("read the dead letter")
+        .expect("the discarded row is a dead letter");
+    assert_eq!(record.status, DeadLetterStatus::Discarded);
+    assert_eq!(record.dead_letter.consumer, "outbox");
+    assert_eq!(record.dead_letter.message.id(), Some(rows[0].as_str()));
+    assert!(
+        record.dead_letter.reason.contains("message too large")
+            && record.dead_letter.reason.contains(&format!(
+                "it held stream conformance.stream/{stream} from 1.0"
+            )),
+        "{}",
+        record.dead_letter.reason
+    );
+
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::new("worker-d", 10, Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(claimed.id(), rows[1], "the stream goes on without the row");
+    let again = outbox
+        .discard_failed(&rows[0])
+        .await
+        .expect_err("a discarded row is gone");
+    assert!(
+        matches!(again, RepositoryError::NotFound { .. }),
+        "{again:?}"
+    );
 }
 
 /// Commits one outbox row of stream `conformance.stream/{stream}` per

@@ -446,6 +446,9 @@ macro_rules! repository_conformance_tests {
             a_held_or_failed_row_holds_its_stream(b) =>
                 $crate::repository::outbox::a_held_or_failed_row_holds_its_stream(b.repository(), b.outbox());
             #[tokio::test]
+            a_discarded_failed_row_is_recorded_and_frees_its_stream(b) =>
+                $crate::repository::outbox::a_discarded_failed_row_is_recorded_and_frees_its_stream(b.repository(), b.outbox());
+            #[tokio::test]
             worker_completes_claims_in_one_batch(b) =>
                 $crate::repository::outbox::worker_completes_claims_in_one_batch(b.repository(), b.outbox());
             #[tokio::test]

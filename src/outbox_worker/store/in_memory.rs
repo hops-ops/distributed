@@ -208,6 +208,13 @@ impl OutboxStore for InMemoryOutboxStore {
         }
     }
 
+    fn discard_failed<'a>(
+        &'a self,
+        message_id: &'a str,
+    ) -> impl Future<Output = Result<String, RepositoryError>> + Send + 'a {
+        async move { self.discard_failed_row(message_id) }
+    }
+
     fn fail<'a>(
         &'a self,
         claim: &'a OutboxClaimRef,
@@ -250,6 +257,58 @@ pub(crate) mod dead_letters {
             self.dead_letters
                 .write()
                 .map_err(|_| RepositoryError::LockPoisoned("dead letters"))
+        }
+
+        /// [`OutboxStore::discard_failed`] under both locks, outbox first.
+        ///
+        /// [`OutboxStore::discard_failed`]: crate::outbox_worker::OutboxStore::discard_failed
+        pub(super) fn discard_failed_row(
+            &self,
+            message_id: &str,
+        ) -> Result<String, RepositoryError> {
+            let mut storage = self
+                .storage
+                .write()
+                .map_err(|_| RepositoryError::LockPoisoned("outbox write"))?;
+            let message = storage
+                .get(message_id)
+                .ok_or_else(|| RepositoryError::NotFound {
+                    id: message_id.to_string(),
+                })?;
+            if message.status != crate::outbox::OutboxMessageStatus::Failed {
+                return Err(RepositoryError::InvalidState {
+                    id: message_id.to_string(),
+                    expected: "failed",
+                    actual: format!("{:?}", message.status),
+                });
+            }
+            let now = crate::time::now();
+            let (id, dead) = crate::outbox_worker::discarded_dead_letter(message, now);
+            let mut rows = self.rows()?;
+            let row = rows.entry(id.clone()).or_insert_with(|| StoredDeadLetter {
+                record: DeadLetterRecord {
+                    id: id.clone(),
+                    dead_letter: dead,
+                    status: DeadLetterStatus::Dead,
+                    recorded_at: now,
+                    redrive_requested_at: None,
+                    redrives: 0,
+                    redriven_at: None,
+                    discarded_at: None,
+                },
+                claim: None,
+            });
+            let expired = row.claim.as_ref().is_some_and(|(_, until)| *until < now);
+            if let Some(refusal) = discard_refusal(&row.record, expired) {
+                return Err(refusal);
+            }
+            if row.record.status != DeadLetterStatus::Discarded {
+                row.claim = None;
+                row.record.status = DeadLetterStatus::Discarded;
+                row.record.discarded_at = Some(now);
+            }
+            storage.remove(message_id);
+            Ok(id)
         }
     }
 

@@ -86,6 +86,27 @@ where
         requeue_failed_outbox_message(&self.pool, message_id)
     }
 
+    fn discard_failed<'a>(
+        &'a self,
+        message_id: &'a str,
+    ) -> impl Future<Output = Result<String, RepositoryError>> + Send + 'a {
+        async move {
+            let mut tx = self.pool.begin().await.map_err(|error| {
+                repository_storage_error::<DB>("begin outbox discard transaction", error)
+            })?;
+            let id = crate::repository::sql::outbox::discard_failed(
+                &mut executor::ConnectionExecutor::<DB>(&mut tx),
+                message_id,
+                SystemTime::now(),
+            )
+            .await?;
+            tx.commit().await.map_err(|error| {
+                repository_storage_error::<DB>("commit outbox discard transaction", error)
+            })?;
+            Ok(id)
+        }
+    }
+
     fn fail<'a>(
         &'a self,
         claim: &'a OutboxClaimRef,

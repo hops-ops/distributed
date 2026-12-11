@@ -124,11 +124,24 @@ or failed. So:
   limit takes none of them;
 - a worker that dies holding a row holds its stream until the row's lease
   runs out; the next claim takes the row and the rows behind it, in order;
-- **a failed row holds its stream until it is requeued**: none of its
-  aggregate's later events (or its entity's later facts) is published.
-  `distributed outbox failed` names the stream each failed row holds (`HOLDS`).
-  Fix the cause and requeue the row. There is no discard: a row the broker
-  will never accept keeps its stream held.
+- **a failed row holds its stream until it is requeued or discarded**: none
+  of its aggregate's later events (or its entity's later facts) is
+  published. `distributed outbox failed` names the stream each failed row
+  holds (`HOLDS`). Fix the cause and requeue the row; for a row the broker
+  will never accept, discard it.
+
+**Discarding a failed row** (`distributed outbox discard <id>`, or
+`OutboxStore::discard_failed` on the service's outbox store) records it as a
+dead letter, already `discarded`, with id `outbox-discard:<message id>`,
+consumer `outbox`, and as its reason the row's last error and the stream it
+held; then it deletes the row, in one transaction. Only a `failed` row is
+discarded. The message is never published, so downstream it never happened:
+no subscriber receives that event, a snapshot projection keeps the state of
+the events it did receive, and a stream-ordered projection never sees it, so
+the next event of the stream is not late (nothing later arrived before it)
+and is applied over the gap. If the discarded event matters to a read model,
+rebuild it from the event store. A cell keeps no dead letters and refuses
+the discard.
 
 Rows with no stream (a message an aggregate commit does not stamp) are never
 held. Rows enqueued at one version (several messages a commit stamps with the
@@ -144,7 +157,8 @@ search (`outbox_messages_stream_idx`). A claim of 100 rows from a backlog of
 100,000 took the same time with and without the check on Postgres (about
 1-2 ms). Rows held behind an unpublished row are skipped one by one: with
 50,000 rows held behind one failed row and older than every claimable row,
-each claim took about 270 ms, until the row is requeued and published.
+each claim took about 270 ms, until the row is requeued and published (or
+discarded).
 
 The polling worker is the `OutboxDispatcher` primitive composed with your
 runtime's timer. Run it when no bus is attached, or as an extra competing
@@ -504,6 +518,7 @@ distributed dead-letters prune --older-than 30d   # delete redriven and discarde
 distributed projections stopped           # projector, failure code, repair handle
 distributed outbox failed [--limit 100]  # HOLDS: the stream a failed row holds
 distributed outbox requeue <message-id>   # failed -> pending, attempts reset
+distributed outbox discard <message-id>   # failed -> a discarded dead letter; the stream goes on
 ```
 
 Each takes `--json`. `list` ages a redrive that has not finished

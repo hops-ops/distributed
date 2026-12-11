@@ -36,8 +36,8 @@ pub(crate) mod store;
 pub(crate) mod testing;
 
 pub use store::{
-    ClaimOutboxMessages, OutboxBacklogStats, OutboxClaimRef, OutboxPublishFailureAction,
-    OutboxStore, OUTBOX_RETRY,
+    discarded_dead_letter, ClaimOutboxMessages, OutboxBacklogStats, OutboxClaimRef,
+    OutboxPublishFailureAction, OutboxStore, OUTBOX_RETRY,
 };
 
 // Outbox -> bus bridge (moved out of the bus module; depends up on bus traits).

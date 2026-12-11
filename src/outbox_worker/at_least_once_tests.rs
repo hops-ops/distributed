@@ -69,6 +69,10 @@ impl OutboxStore for CompleteOnceFailingStore {
         self.inner.requeue_failed(message_id).await
     }
 
+    async fn discard_failed<'a>(&'a self, message_id: &'a str) -> Result<String, RepositoryError> {
+        self.inner.discard_failed(message_id).await
+    }
+
     async fn fail<'a>(
         &'a self,
         claim: &'a OutboxClaimRef,
