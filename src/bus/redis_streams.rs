@@ -344,13 +344,16 @@ impl RedisStreamBus {
             }
         }
         let source = RedisStreamSource {
-            conn,
-            reader: format!("{stream}:reader:{group}"),
-            stream,
-            group,
-            consumer: uuid::Uuid::now_v7().to_string(),
-            lease: self.lease,
-            block: self.block,
+            reader: RedisReader {
+                conn,
+                reader: format!("{stream}:reader:{group}"),
+                stream,
+                group,
+                consumer: uuid::Uuid::now_v7().to_string(),
+                lease: self.lease,
+                block: self.block,
+            },
+            read: None,
         };
         let options = options.or_dead_letters(|| Arc::new(PublishDeadLetters(self.clone())));
         run_source(router, source, options).await
@@ -394,7 +397,20 @@ impl BusConsumer for RedisStreamBus {
 }
 
 /// One consumer of a Redis consumer group.
+///
+/// A read runs as its own task and outlives a `recv` the runner drops (at
+/// shutdown): Redis assigns an entry to this consumer when it answers a read
+/// or a claim, so a read abandoned mid-reply would leave an entry pending,
+/// unrenewed, that nothing could deliver before the lease runs out. The next
+/// `recv` takes the read's result; `finish` hands back an entry it got.
 struct RedisStreamSource {
+    reader: RedisReader,
+    read: Option<tokio::task::JoinHandle<Result<Option<RedisStreamReceived>, TransportError>>>,
+}
+
+/// What a read of the group needs; cloned into each read task.
+#[derive(Clone)]
+struct RedisReader {
     conn: ConnectionManager,
     /// The group's reader key; it shares the stream's hash tag.
     reader: String,
@@ -405,7 +421,7 @@ struct RedisStreamSource {
     block: Duration,
 }
 
-impl RedisStreamSource {
+impl RedisReader {
     fn received(&self, entry: Entry, attempts: u32) -> RedisStreamReceived {
         let (message, decode_error) = entry.envelope.decode();
         let renewal = {
@@ -565,6 +581,30 @@ impl MessageSource for RedisStreamSource {
     }
 
     async fn recv(&mut self) -> Result<Option<Self::Received>, TransportError> {
+        let reader = &self.reader;
+        let read = self
+            .read
+            .get_or_insert_with(|| tokio::spawn(reader.clone().read_one()));
+        let result = read.await;
+        self.read = None;
+        result.map_err(|error| TransportError::retryable(format!("redis read task: {error}")))?
+    }
+
+    async fn finish(&mut self) -> Result<(), TransportError> {
+        if let Some(read) = self.read.take() {
+            if let Ok(Ok(Some(received))) = read.await {
+                // Read for a recv that is gone: claimable again at once.
+                received.nack(Duration::ZERO).await?;
+            }
+        }
+        self.reader.resign().await
+    }
+}
+
+impl RedisReader {
+    /// The group's next entry for this consumer, `None` when there is none
+    /// yet (or another consumer is the reader).
+    async fn read_one(mut self) -> Result<Option<RedisStreamReceived>, TransportError> {
         loop {
             if !self.lead().await? {
                 tokio::time::sleep(self.block).await;
@@ -582,7 +622,8 @@ impl MessageSource for RedisStreamSource {
         }
     }
 
-    async fn finish(&mut self) -> Result<(), TransportError> {
+    /// Give up the group's reader key if this consumer holds it.
+    async fn resign(&mut self) -> Result<(), TransportError> {
         let _: i64 = Script::new(RESIGN_SCRIPT)
             .key(&self.reader)
             .arg(&self.consumer)
@@ -759,5 +800,105 @@ impl ReceivedMessage for RedisStreamReceived {
             self.lease.saturating_sub(delay),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use super::*;
+
+    /// The runner drops `recv` at shutdown. When Redis has already assigned
+    /// an entry to the read it was waiting on, the entry is not orphaned
+    /// until the lease runs out: `finish` hands it back, and the group's next
+    /// consumer gets it at once.
+    #[tokio::test]
+    async fn an_entry_read_for_a_dropped_recv_is_handed_back() {
+        let Some(url) = crate::test_env::require_service("REDIS_URL", "redis dropped recv test")
+        else {
+            return;
+        };
+        let stream = format!("test:dropped-recv-{}", uuid::Uuid::now_v7().simple());
+        let group = "projector".to_string();
+        let mut conn = lazy_connection(&url, Duration::from_secs(5)).unwrap();
+        let _: Value = redis::cmd("XGROUP")
+            .arg("CREATE")
+            .arg(&stream)
+            .arg(&group)
+            .arg("0")
+            .arg("MKSTREAM")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        // A blocking read holds its connection, so each consumer has its own.
+        let source = || RedisStreamSource {
+            reader: RedisReader {
+                conn: lazy_connection(&url, Duration::from_secs(5)).unwrap(),
+                reader: format!("{stream}:reader:{group}"),
+                stream: stream.clone(),
+                group: group.clone(),
+                consumer: uuid::Uuid::now_v7().to_string(),
+                lease: Duration::from_secs(30),
+                block: Duration::from_secs(2),
+            },
+            read: None,
+        };
+        let pending = |mut conn: ConnectionManager| {
+            let (stream, group) = (stream.clone(), group.clone());
+            async move {
+                let reply: Value = redis::cmd("XPENDING")
+                    .arg(&stream)
+                    .arg(&group)
+                    .query_async(&mut conn)
+                    .await
+                    .unwrap();
+                match reply {
+                    Value::Array(summary) => match summary.first() {
+                        Some(Value::Int(count)) => *count,
+                        _ => panic!("XPENDING summary {summary:?}"),
+                    },
+                    other => panic!("XPENDING summary {other:?}"),
+                }
+            }
+        };
+
+        let mut first = source();
+        {
+            let mut recv = pin!(first.recv());
+            // Poll the recv until its read blocks in XREADGROUP, then publish.
+            let polled = tokio::time::timeout(Duration::from_millis(300), recv.as_mut()).await;
+            assert!(polled.is_err(), "nothing to receive yet");
+            let message = Message::new("sheet.renamed", MessageKind::Event, vec![]).with_id("m-1");
+            RedisStreamPublisher::new(conn.clone())
+                .with_stream(stream.clone())
+                .publish_entry(message)
+                .await
+                .unwrap();
+            // Redis assigns the entry to the read; the recv is not polled
+            // again and is dropped, as at shutdown.
+            let assigned = tokio::time::timeout(Duration::from_secs(5), async {
+                while pending(conn.clone()).await == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            assert!(assigned.is_ok(), "the read takes the entry");
+        }
+        first.finish().await.unwrap();
+
+        let mut second = source();
+        let received = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(received) = second.recv().await.unwrap() {
+                    return received;
+                }
+            }
+        })
+        .await
+        .expect("the next consumer gets the entry before the lease runs out");
+        assert_eq!(received.message().id(), Some("m-1"));
+        received.ack().await.unwrap();
+        second.finish().await.unwrap();
     }
 }
