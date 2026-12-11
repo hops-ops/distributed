@@ -138,9 +138,8 @@ does not cover internal changes.
   durable `{ns}.dead-letters` queue.
 - RabbitMQ: every message is published persistent (`delivery_mode` 2);
   before, messages were transient and a broker restart dropped every queued
-  command, event and dead letter. Every RabbitMQ channel the bus opens has
-  publisher confirms on; a channel passed to `RabbitSource::new` needs them
-  too.
+  command, event and dead letter. Every RabbitMQ channel the bus publishes
+  on has publisher confirms on.
 - **Breaking:** RabbitMQ queues are declared with
   `x-single-active-consumer` and consumed with `basic.consume` and a
   prefetch of one; `RabbitSource::new` is `async` and consumes. A queue
@@ -150,9 +149,18 @@ does not cover internal changes.
 - **Breaking:** Redis Streams: one consumer of a group reads at a time,
   under the group's reader key, and it delivers the group's oldest pending
   entry before any new one.
-- **Breaking:** an outbox row whose earlier row of the same aggregate failed
-  to publish in the same pass is released unpublished, so an aggregate's
-  events reach the bus in commit order.
+- **Breaking:** the outbox claims a row only when no earlier row of its
+  stream (an aggregate by sequence and publication ordinal, an external
+  fact's entity by position) is left, unless the same claim takes it first,
+  so a stream's rows reach the bus in its order across passes, retries,
+  hints and workers. A row waiting out a retry, held by a worker, or failed
+  holds the rows behind it: **a failed row holds its stream until it is
+  requeued** (`distributed outbox failed` shows the stream under `HOLDS`).
+  Migration 22 adds `outbox_messages.source_ordinal` and the
+  `outbox_messages_stream_idx` index. External facts' rows now carry their
+  entity as their source (`x-distributed-source-aggregate-*` headers; Kafka
+  keys them by it). See the
+  [bus guide](guides/bus-and-outbox.md#publishing-the-outbox).
 - **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that

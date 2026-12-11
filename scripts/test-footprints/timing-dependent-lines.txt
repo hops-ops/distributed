@@ -39,11 +39,6 @@ src/bus/kafka.rs:383	}
 src/bus/kafka.rs:384	self.consecutive_errors = 0;
 src/bus/kafka.rs:385	return Ok(None);
 
-# the RabbitMQ consumer sleeps a poll interval only when no message is ready
-src/bus/rabbitmq.rs:204	async fn ready(&mut self) {
-src/bus/rabbitmq.rs:205	tokio::time::sleep(POLL_INTERVAL).await
-src/bus/rabbitmq.rs:206	}
-
 # the SQL bus consumer sleeps a poll interval only when it finds no row ready
 src/bus/sql_bus_common.rs:1339	async fn ready(&mut self) {
 src/bus/sql_bus_common.rs:1340	tokio::time::sleep(self.poll_interval).await
