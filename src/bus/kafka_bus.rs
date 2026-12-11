@@ -66,9 +66,10 @@ impl KafkaBusConnect {
     /// Bound one wait of a `listen`/`subscribe` consumer on the broker (8 s
     /// by default): for its group to be joined, then for the next record. A
     /// consumer is idle once it has read its partitions to their end, not
-    /// after this much quiet; a wait that runs out also ends an
-    /// [`until_idle`](super::RunOptions::until_idle) drain, so a broker that
-    /// does not answer does not hang it.
+    /// after this much quiet: a wait that runs out before then waits again,
+    /// and a consumer that has not caught up after two minutes with no
+    /// record fails the run retryably, so a broker that does not answer does
+    /// not hang an [`until_idle`](super::RunOptions::until_idle) drain.
     pub fn with_fetch_timeout(mut self, timeout: Duration) -> Self {
         self.fetch_timeout = timeout;
         self
@@ -140,9 +141,10 @@ impl KafkaBus {
     /// Bound one wait of a `listen`/`subscribe` consumer on the broker (8 s
     /// by default): for its group to be joined, then for the next record. A
     /// consumer is idle once it has read its partitions to their end, not
-    /// after this much quiet; a wait that runs out also ends an
-    /// [`until_idle`](super::RunOptions::until_idle) drain, so a broker that
-    /// does not answer does not hang it.
+    /// after this much quiet: a wait that runs out before then waits again,
+    /// and a consumer that has not caught up after two minutes with no
+    /// record fails the run retryably, so a broker that does not answer does
+    /// not hang an [`until_idle`](super::RunOptions::until_idle) drain.
     pub fn with_fetch_timeout(mut self, timeout: Duration) -> Self {
         self.fetch_timeout = timeout;
         self
