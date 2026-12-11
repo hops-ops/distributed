@@ -1679,9 +1679,16 @@ impl Service {
     /// projector can never apply. The read model then lacks that input's
     /// effect until it is rebuilt from history. Restart consumption
     /// afterwards. Refused for a service with no dead-letter store, and for a
-    /// failure recorded without its message (before migration 21). Running
-    /// it again after a partial failure finishes it: the dead letter's id is
-    /// the failure's.
+    /// failure recorded without its message (before migration 21), and,
+    /// before anything is recorded, unless the failure still stops its
+    /// partition. Running it again after a partial failure finishes it:
+    /// before the store step it resumes the partition, after it it marks
+    /// the dead letter (whose id is the failure's) discarded.
+    ///
+    /// An input the projector could not read has its receipt in the
+    /// projector's ingress partition: if a later build reads the same
+    /// message, its redelivery is applied in its stream's partition. See the
+    /// projections guide.
     pub async fn discard_projection_input(
         &self,
         handle: &ProjectionRepairHandle,

@@ -772,24 +772,28 @@ impl ProjectionProtocolStore for InMemoryRepository {
                 ));
             };
             let failure = protocol.failures.get(failure_id);
-            let input = plan_discard(
+            let receipt = match failure {
+                Some(failure) => protocol
+                    .receipts
+                    .get(&ReceiptKey::new(&discarded_input(failure)?)),
+                None => None,
+            };
+            let plan = plan_discard(
                 topology,
                 partition,
                 state.active_generation,
                 state.stopped_failure_id.as_deref(),
                 failure_id,
                 failure,
+                receipt,
             )?;
             let failure = failure.expect("plan_discard found the failure").clone();
-            let receipt = ReceiptKey::new(&input);
-            if protocol.receipts.contains_key(&receipt) {
-                return Err(corrupt_storage(format!(
-                    "stopped failure `{failure_id}` names an input with a receipt"
-                )));
-            }
+            let DiscardPlan::Discard(input) = plan else {
+                return Ok(failure);
+            };
             // Nothing below can fail.
             protocol.receipts.insert(
-                receipt,
+                ReceiptKey::new(&input),
                 StoredReceipt {
                     fingerprint: input.fingerprint,
                     causation_id: input.causation_id.clone(),

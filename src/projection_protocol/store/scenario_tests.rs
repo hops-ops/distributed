@@ -878,7 +878,8 @@ pub(crate) async fn a_late_input_in_a_stream_program_stops_the_partition(
 /// with the generation unchanged. The input keeps no row but gets a receipt
 /// whose change is its failure's, so a redelivery is a duplicate; the
 /// failure stays stored and inspectable; a discard of anything but the
-/// failure stopping the partition is refused.
+/// failure stopping the partition is refused, and one run again after it
+/// committed finds it done.
 pub(crate) async fn discarding_a_stopped_input_resumes_its_partition(
     scenario: impl ProjectionProtocolScenario,
 ) {
@@ -949,14 +950,17 @@ pub(crate) async fn discarding_a_stopped_input_resumes_its_partition(
             .projection_failure(&scenario.topology(), &scenario.partition(), &failure_id)
             .await
             .unwrap(),
-        Some(recorded)
+        Some(recorded.clone())
     );
-    assert!(matches!(
+    // A discard run again finds the receipt under the failure's own change:
+    // it is done, and changes nothing.
+    assert_eq!(
         store
             .discard_projection_input(&scenario.topology(), &scenario.partition(), &failure_id)
-            .await,
-        Err(ProjectionProtocolError::InvalidBatch(message)) if message.contains("not stopped")
-    ));
+            .await
+            .unwrap(),
+        recorded
+    );
     store
         .commit_projection(scenario.batch(
             empty_input(&scenario, 3, "stream-3", ProjectionGeneration::initial()),

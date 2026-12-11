@@ -2437,10 +2437,19 @@ fn discarding_service(
     applied: &Arc<Mutex<Vec<String>>>,
 ) -> Service {
     use crate::microsvc::HasOutboxStore as _;
+    discarding_service_with(repository, applied, repository.outbox_store())
+}
+
+/// [`discarding_service`] with its dead letters in `dead_letters`.
+fn discarding_service_with(
+    repository: &InMemoryRepository,
+    applied: &Arc<Mutex<Vec<String>>>,
+    dead_letters: impl crate::dead_letters::DeadLetterStore + 'static,
+) -> Service {
     let applied = Arc::clone(applied);
     Service::new().named("discards").routes(
         Routes::new()
-            .with_dead_letter_store(repository.outbox_store())
+            .with_dead_letter_store(dead_letters)
             .with_read_model_store(repository.clone())
             .causal_projector::<TodoChanged>(primary_projector())
             .model::<PrimaryView>()
@@ -2516,14 +2525,17 @@ async fn a_discarded_out_of_order_input_is_dead_lettered_and_the_projector_resum
         record.dead_letter.subscriber.as_deref(),
         Some("task15_a_primary")
     );
-    let reason = &record.dead_letter.reason;
-    assert!(reason.contains("out_of_order_input"), "{reason}");
-    assert!(
-        reason.contains("todo/a at 1") && reason.contains("2"),
-        "{reason}"
+    assert_eq!(
+        record.dead_letter.reason,
+        format!(
+            "discarded by an operator: projection `task15_a_primary` stopped on it with \
+             out_of_order_input: projection input aggregate todo/a at 1.0 (occurrence `{}`) is \
+             older than its stream's head 2.0; this projector needs its inputs in stream order",
+            late.id().unwrap()
+        )
     );
-    // Discarding again is refused: nothing is stopped.
-    assert!(service.discard_projection_input(&handle).await.is_err());
+    // Discarding again finds it done.
+    assert_eq!(service.discard_projection_input(&handle).await.unwrap(), id);
 
     // The retained late input is redelivered: a duplicate now.
     service.with_bus(bus.clone()).run(options()).await.unwrap();
@@ -2586,4 +2598,277 @@ async fn a_discarded_unreadable_delivery_settles_its_redeliveries() {
         .await
         .unwrap();
     assert_eq!(*applied.lock().unwrap(), ["first"]);
+}
+
+/// A dead-letter store whose first `discard_dead_letter` fails, as if the
+/// process died after the projection store's discard committed.
+struct DiscardFailsOnce {
+    inner: crate::InMemoryOutboxStore,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl crate::dead_letters::DeadLetterStore for DiscardFailsOnce {
+    fn record_dead_letter<'a>(
+        &'a self,
+        id: &'a str,
+        dead: &'a crate::dead_letters::DeadLetter,
+    ) -> impl std::future::Future<Output = Result<bool, crate::RepositoryError>> + Send + 'a {
+        self.inner.record_dead_letter(id, dead)
+    }
+
+    fn dead_letters(
+        &self,
+        status: Option<crate::dead_letters::DeadLetterStatus>,
+        limit: usize,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<crate::dead_letters::DeadLetterRecord>, crate::RepositoryError>,
+    > + Send
+           + '_ {
+        self.inner.dead_letters(status, limit)
+    }
+
+    fn dead_letter<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl std::future::Future<
+        Output = Result<Option<crate::dead_letters::DeadLetterRecord>, crate::RepositoryError>,
+    > + Send
+           + 'a {
+        self.inner.dead_letter(id)
+    }
+
+    fn request_redrive<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl std::future::Future<
+        Output = Result<crate::dead_letters::RedriveRequest, crate::RepositoryError>,
+    > + Send
+           + 'a {
+        self.inner.request_redrive(id)
+    }
+
+    fn discard_dead_letter<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl std::future::Future<Output = Result<(), crate::RepositoryError>> + Send + 'a {
+        async move {
+            if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::RepositoryError::Storage {
+                    operation: "the process died here".into(),
+                    retryable: true,
+                    source: None,
+                });
+            }
+            self.inner.discard_dead_letter(id).await
+        }
+    }
+
+    fn prune_dead_letters(
+        &self,
+        settled_before: std::time::SystemTime,
+    ) -> impl std::future::Future<Output = Result<u64, crate::RepositoryError>> + Send + '_ {
+        self.inner.prune_dead_letters(settled_before)
+    }
+
+    fn claim_redrive<'a>(
+        &'a self,
+        consumer: &'a str,
+        worker: &'a str,
+        lease: std::time::Duration,
+    ) -> impl std::future::Future<
+        Output = Result<Option<crate::dead_letters::DeadLetterRecord>, crate::RepositoryError>,
+    > + Send
+           + 'a {
+        self.inner.claim_redrive(consumer, worker, lease)
+    }
+
+    fn settle_redrive<'a>(
+        &'a self,
+        id: &'a str,
+        worker: &'a str,
+        outcome: &'a crate::dead_letters::RedriveOutcome,
+    ) -> impl std::future::Future<Output = Result<bool, crate::RepositoryError>> + Send + 'a {
+        self.inner.settle_redrive(id, worker, outcome)
+    }
+}
+
+/// The handle of the `out_of_order_input` failure a late input stops the
+/// discarding service on.
+async fn stop_on_a_late_input(
+    repository: &InMemoryRepository,
+    applied: &Arc<Mutex<Vec<String>>>,
+) -> ProjectionRepairHandle {
+    let bus = InMemoryBus::new();
+    bus.publish_message(sequenced_fact_message("a", 2, "second"))
+        .await
+        .unwrap();
+    bus.publish_message(sequenced_fact_message("a", 1, "first"))
+        .await
+        .unwrap();
+    let stopped = discarding_service(repository, applied)
+        .with_bus(bus)
+        .run(RunOptions::until_idle().with_max_attempts(PROJECTOR_ATTEMPTS))
+        .await
+        .expect_err("the late input stops its stream-ordered projector");
+    repair_handle(&stopped)
+}
+
+/// A discard that stopped after the store resumed the partition, before its
+/// dead letter was marked discarded, is finished by running it again.
+#[tokio::test]
+async fn running_a_discard_again_finishes_one_that_stopped_before_its_last_step() {
+    use crate::dead_letters::{DeadLetterStatus, DeadLetterStore as _};
+    use crate::microsvc::HasOutboxStore as _;
+
+    let repository = InMemoryRepository::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let handle = stop_on_a_late_input(&repository, &applied).await;
+    let service = discarding_service_with(
+        &repository,
+        &applied,
+        DiscardFailsOnce {
+            inner: repository.outbox_store(),
+            failed: std::sync::atomic::AtomicBool::new(false),
+        },
+    );
+
+    let died = service.discard_projection_input(&handle).await.unwrap_err();
+    assert!(died.to_string().contains("the process died here"), "{died}");
+    assert!(service.stopped_projections().await.unwrap().is_empty());
+    let id = format!("projection-discard:{}", handle.failure_id());
+    let dead = repository
+        .outbox_store()
+        .dead_letter(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dead.status, DeadLetterStatus::Dead);
+
+    assert_eq!(service.discard_projection_input(&handle).await.unwrap(), id);
+    let discarded = repository
+        .outbox_store()
+        .dead_letter(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(discarded.status, DeadLetterStatus::Discarded);
+}
+
+/// A discard of a failure that no longer stops its partition (it was
+/// repaired) is refused before anything is recorded.
+#[tokio::test]
+async fn a_discard_of_a_repaired_failure_records_nothing() {
+    use crate::dead_letters::DeadLetterStore as _;
+    use crate::microsvc::HasOutboxStore as _;
+    use crate::projection_protocol::ProjectionProtocolStore as _;
+
+    let repository = InMemoryRepository::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let bus = InMemoryBus::new();
+    let rejected = fact_message("a", "rejected");
+    bus.publish_message(rejected.clone()).await.unwrap();
+    // A stream-ordered projector that rejects its first input: a repairable
+    // failure.
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let service = || {
+        let fail = Arc::clone(&fail);
+        let applied = Arc::clone(&applied);
+        Service::new().named("discards").routes(
+            Routes::new()
+                .with_dead_letter_store(repository.outbox_store())
+                .with_read_model_store(repository.clone())
+                .causal_projector::<TodoChanged>(primary_projector())
+                .model::<PrimaryView>()
+                .handle(move |context: CausalProjectorContext, fact: TodoChanged| {
+                    let fail = Arc::clone(&fail);
+                    let applied = Arc::clone(&applied);
+                    async move {
+                        if fail.load(std::sync::atomic::Ordering::SeqCst) {
+                            return Err(HandlerError::Rejected("rejected".into()));
+                        }
+                        applied.lock().unwrap().push(fact.title.clone());
+                        context
+                            .project(&PrimaryView {
+                                id: fact.id,
+                                title: fact.title,
+                            })
+                            .await?;
+                        Ok(())
+                    }
+                }),
+        )
+    };
+    let stopped = service()
+        .with_bus(bus.clone())
+        .run(RunOptions::until_idle().with_max_attempts(PROJECTOR_ATTEMPTS))
+        .await
+        .expect_err("the rejected input stops the projector");
+    let handle = repair_handle(&stopped);
+    service().repair_projection(&handle).await.unwrap();
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    service()
+        .with_bus(bus)
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+    assert_eq!(*applied.lock().unwrap(), ["rejected"]);
+
+    let refused = service()
+        .discard_projection_input(&handle)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("not stopped"), "{refused}");
+    let id = format!("projection-discard:{}", handle.failure_id());
+    assert!(repository
+        .outbox_store()
+        .dead_letter(&id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(repository
+        .projection_failure_location(handle.failure_id())
+        .await
+        .unwrap()
+        .is_some());
+}
+
+/// A delivery that classified its input late just before an operator
+/// discarded that input finds the failure it records already taken and the
+/// input's receipt stored: it settles the input as a duplicate, and the
+/// resumed partition goes on.
+#[tokio::test]
+async fn a_late_input_discarded_while_its_delivery_runs_settles_as_a_duplicate() {
+    let repository = InMemoryRepository::new();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let handle = stop_on_a_late_input(&repository, &applied).await;
+    use crate::projection_protocol::ProjectionProtocolStore as _;
+
+    let service = discarding_service(&repository, &applied);
+    let late = sequenced_fact_message("a", 1, "first");
+    // The input as the delivery's preflight minted it, before the stop.
+    let location = repository
+        .projection_failure_location(handle.failure_id())
+        .await
+        .unwrap()
+        .unwrap();
+    let failure = repository
+        .projection_failure(&location.topology, &location.partition, handle.failure_id())
+        .await
+        .unwrap()
+        .unwrap();
+    let input = crate::projection_protocol::discarded_input(&failure).unwrap();
+    service.discard_projection_input(&handle).await.unwrap();
+
+    // The delivery now records the failure it classified before the discard.
+    super::errors::record_terminal_protocol_failure(
+        &repository,
+        &late,
+        input,
+        crate::projection_protocol::OUT_OF_ORDER_INPUT,
+        crate::projection_protocol::ProjectionProtocolError::InvalidBatch("late".into()),
+        true,
+    )
+    .await
+    .expect("the discarded input is settled");
+    assert!(service.stopped_projections().await.unwrap().is_empty());
 }

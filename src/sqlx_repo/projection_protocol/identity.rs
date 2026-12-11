@@ -17,7 +17,7 @@ pub(super) fn verify_stored_change(
 }
 
 /// The partition's receipt for the input's message id.
-async fn receipt_in_tx<DB>(
+pub(super) async fn receipt_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     input: &TrustedProjectionInput,
     state: &PartitionState,

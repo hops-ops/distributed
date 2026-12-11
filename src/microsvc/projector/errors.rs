@@ -32,7 +32,7 @@ where
     {
         return Ok(());
     }
-    Err(handle_projector_error(
+    handle_projector_error(
         store,
         message,
         input,
@@ -40,7 +40,7 @@ where
         error,
         final_attempt,
     )
-    .await)
+    .await
 }
 
 /// The trusted input an ingress failure is recorded against, in the
@@ -113,9 +113,11 @@ pub(super) fn preflight_runtime_state(
 
 /// Record `error` as the terminal failure of `input`, unless it is retryable
 /// and this is not the delivery's `final_attempt`: then it is returned for
-/// the consumer to redeliver. Always an error: the input was not applied. A retryable failure on the final attempt is
+/// the consumer to redeliver. A retryable failure on the final attempt is
 /// recorded like a permanent one, so the projector stops on its input
-/// instead of the input being given up on and passed.
+/// instead of the input being given up on and passed. `Ok` only when the
+/// input turns out to be processed already (an operator discarded it while
+/// this delivery ran): it is settled like a duplicate.
 pub(super) async fn handle_projector_error<S>(
     store: &S,
     message: &Message,
@@ -123,19 +125,15 @@ pub(super) async fn handle_projector_error<S>(
     code: &'static str,
     error: HandlerError,
     final_attempt: bool,
-) -> HandlerError
+) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
 {
     if error.is_projection_retryable() && !final_attempt {
-        return error;
+        return Err(error);
     }
     let detail = error.to_string();
-    let topology = input.topology.clone();
-    match record_terminal_failure(store, message, input, code, detail.as_bytes()).await {
-        Ok(failure_id) => terminal_recorded(&topology, failure_id),
-        Err(error) => error,
-    }
+    record_terminal_failure(store, message, input, code, detail.as_bytes()).await
 }
 
 pub(super) async fn record_terminal_protocol_failure<S>(
@@ -145,22 +143,18 @@ pub(super) async fn record_terminal_protocol_failure<S>(
     code: &'static str,
     error: ProjectionProtocolError,
     final_attempt: bool,
-) -> HandlerError
+) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
 {
     if let ProjectionProtocolError::PartitionStopped { failure_id } = error {
-        return terminal_recorded(&input.topology, failure_id);
+        return Err(terminal_recorded(&input.topology, failure_id));
     }
     if projection_error_is_retryable(&error) && !final_attempt {
-        return error.into();
+        return Err(error.into());
     }
     let detail = error.to_string();
-    let topology = input.topology.clone();
-    match record_terminal_failure(store, message, input, code, detail.as_bytes()).await {
-        Ok(failure_id) => terminal_recorded(&topology, failure_id),
-        Err(error) => error,
-    }
+    record_terminal_failure(store, message, input, code, detail.as_bytes()).await
 }
 
 async fn record_terminal_failure<S>(
@@ -169,7 +163,7 @@ async fn record_terminal_failure<S>(
     input: TrustedProjectionInput,
     code: &'static str,
     detail: &[u8],
-) -> Result<String, HandlerError>
+) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
 {
@@ -182,17 +176,24 @@ where
     } else {
         detail
     };
-    let batch = ProjectionFailureBatch::new(input, failure_id.clone(), code, detail.to_vec())?
-        .with_input_message(message.clone());
+    let batch =
+        ProjectionFailureBatch::new(input.clone(), failure_id.clone(), code, detail.to_vec())?
+            .with_input_message(message.clone());
     match store.record_projection_failure(batch).await {
-        Ok(_) => Ok(failure_id),
+        Ok(_) => Err(terminal_recorded(&topology, failure_id)),
         // Another worker can durably stop this partition between our preflight
         // and failure write. Stopping behind that failure is the same required
         // outcome as observing it in preflight.
         Err(ProjectionProtocolError::PartitionStopped { failure_id }) => {
             Err(terminal_recorded(&topology, failure_id))
         }
-        Err(error) => Err(error.into()),
+        // An operator discarded this very input since the delivery's
+        // preflight: its failure id is taken and its receipt is stored. The
+        // input is settled, as a redelivery of it would be.
+        Err(error) => match store.projection_input_disposition(&input).await {
+            Ok(ProjectionInputDisposition::Duplicate(_)) => Ok(()),
+            _ => Err(error.into()),
+        },
     }
 }
 

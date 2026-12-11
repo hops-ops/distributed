@@ -219,27 +219,21 @@ pub(crate) fn plan_repair(
     active_generation.checked_next()
 }
 
-/// Discard the input the stored failure `failure_id` stopped this
-/// partition on: the partition resumes without applying it. Returns the
-/// input to record a receipt for, as an applied input has, so a redelivery
-/// of it is a duplicate. Its change is the failure's own. Refused, like a
-/// repair, unless that failure is the one stopping the partition.
-pub(crate) fn plan_discard(
-    topology: &ProjectorTopologyId,
-    partition: &PartitionId,
-    active_generation: ProjectionGeneration,
-    stopped_failure_id: Option<&str>,
-    failure_id: &str,
-    failure: Option<&ProjectionFailure>,
+/// What a discard of a stored failure's input does.
+#[derive(Debug)]
+pub(crate) enum DiscardPlan {
+    /// Record a receipt for this input, as an applied input has, so a
+    /// redelivery of it is a duplicate, and resume the partition.
+    Discard(Box<TrustedProjectionInput>),
+    /// An earlier discard of the input committed: the partition holds its
+    /// receipt under the failure's own change. Nothing to write.
+    Discarded,
+}
+
+/// The input a failure stopped its partition on, as a discard records it.
+pub(crate) fn discarded_input(
+    failure: &ProjectionFailure,
 ) -> Result<TrustedProjectionInput, ProjectionProtocolError> {
-    let failure = stopping_failure(
-        topology,
-        partition,
-        active_generation,
-        stopped_failure_id,
-        failure_id,
-        failure,
-    )?;
     TrustedProjectionInput::mint(
         failure.topology.clone(),
         failure.partition.clone(),
@@ -249,6 +243,48 @@ pub(crate) fn plan_discard(
         failure.causation_id.clone(),
         failure.generation,
     )
+}
+
+/// Discard the input the stored failure `failure_id` stopped this partition
+/// on: the partition resumes without applying it. Its receipt's change is
+/// the failure's own, which is how a discard that committed is told apart
+/// from an input that applied (`receipt` is the partition's receipt for the
+/// failure's message id). Refused, like a repair, unless that failure is the
+/// one stopping the partition, or its discard already committed.
+pub(crate) fn plan_discard(
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+    active_generation: ProjectionGeneration,
+    stopped_failure_id: Option<&str>,
+    failure_id: &str,
+    failure: Option<&ProjectionFailure>,
+    receipt: Option<&StoredReceipt>,
+) -> Result<DiscardPlan, ProjectionProtocolError> {
+    if stopped_failure_id != Some(failure_id) {
+        if let (Some(failure), Some(receipt)) = (failure, receipt) {
+            if &failure.topology == topology
+                && &failure.partition == partition
+                && receipt.change == failure.change
+                && receipt.fingerprint == failure.input_fingerprint
+            {
+                return Ok(DiscardPlan::Discarded);
+            }
+        }
+    }
+    let failure = stopping_failure(
+        topology,
+        partition,
+        active_generation,
+        stopped_failure_id,
+        failure_id,
+        failure,
+    )?;
+    if receipt.is_some() {
+        return Err(corrupt_storage(format!(
+            "stopped failure `{failure_id}` names an input with a receipt"
+        )));
+    }
+    Ok(DiscardPlan::Discard(Box::new(discarded_input(failure)?)))
 }
 
 /// The stored failure `failure_id`, checked to be the one stopping this
