@@ -41,6 +41,7 @@ impl BusHarness for Kafka {
         // A record handled but not yet committed when a partition moves to
         // another group member is read again there.
         rebalance_may_redeliver: true,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -62,3 +63,5 @@ impl BusHarness for Kafka {
 }
 
 common::bus_conformance_tests!(Kafka);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Kafka);

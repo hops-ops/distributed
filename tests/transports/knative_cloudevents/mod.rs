@@ -491,6 +491,9 @@ impl BusHarness for Knative {
     // `source` attribute (the producing service) arrives as metadata.
     const CAPABILITIES: BusCapabilities = BusCapabilities {
         added_metadata: &["source"],
+        // The emulation runs on the in-memory bus; a Knative broker gives no
+        // order between deliveries.
+        orders_a_group_across_replicas: false,
         ..IN_MEMORY
     };
 
@@ -545,3 +548,5 @@ impl BusHarness for Knative {
 }
 
 common::bus_conformance_tests!(Knative);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Knative);

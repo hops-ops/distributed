@@ -127,6 +127,7 @@ impl BusHarness for Redis {
         commands: KindCapabilities::LOG,
         events: KindCapabilities::LOG,
         rebalance_may_redeliver: false,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -145,3 +146,5 @@ impl BusHarness for Redis {
 }
 
 common::bus_conformance_tests!(Redis);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Redis);

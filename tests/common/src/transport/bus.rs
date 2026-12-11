@@ -37,7 +37,7 @@ use crate::logs::{capture, LogLine};
 
 /// How a test target connects its transport.
 pub trait BusHarness: Sized {
-    type Bus: Bus + BusConsumer;
+    type Bus: Bus + BusConsumer + 'static;
 
     /// Where this transport differs from the others.
     const CAPABILITIES: BusCapabilities;
@@ -63,6 +63,12 @@ pub struct BusCapabilities {
     /// partition rebalance). Without it, competing consumers handle each
     /// message exactly once.
     pub rebalance_may_redeliver: bool,
+    /// Replicas of one consumer group, and a replica that takes over from
+    /// one that died holding a delivery, keep the order the group is
+    /// delivered in: a later message never goes out while an earlier one is
+    /// held or handed back. Stream-ordered projections need it (see
+    /// `projector_conformance_tests!`).
+    pub orders_a_group_across_replicas: bool,
     /// Metadata keys the transport adds to every delivery (Knative's
     /// CloudEvent `source`). Everything else a consumer receives is what
     /// was sent.

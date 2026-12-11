@@ -430,6 +430,7 @@ impl BusHarness for Nats {
         commands: JETSTREAM,
         events: JETSTREAM,
         rebalance_may_redeliver: false,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -452,6 +453,8 @@ impl BusHarness for Nats {
 }
 
 common::bus_conformance_tests!(Nats);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Nats);
 
 // ---- latency: idle delivery, retry backoff, delivery lanes ----
 // See docs/consumer-delivery-lanes.md.

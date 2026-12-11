@@ -171,6 +171,7 @@ impl BusHarness for Postgres {
             ..KindCapabilities::LOG
         },
         rebalance_may_redeliver: false,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -271,6 +272,8 @@ impl SqlBackend for Postgres {
 }
 
 common::bus_conformance_tests!(Postgres);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Postgres);
 sql_bus_conformance_tests!(Postgres);
 
 /// Starting a consumer does not wait behind a write in flight. Every

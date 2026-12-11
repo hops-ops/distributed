@@ -40,6 +40,7 @@ impl BusHarness for Sqlite {
             ..KindCapabilities::LOG
         },
         rebalance_may_redeliver: false,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -139,6 +140,8 @@ impl SqlBackend for Sqlite {
 }
 
 common::bus_conformance_tests!(Sqlite);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Sqlite);
 sql_bus_conformance_tests!(Sqlite);
 
 /// A write that finds the database locked fails at once as retryable, so

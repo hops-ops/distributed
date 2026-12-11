@@ -17,6 +17,7 @@ pub(crate) const IN_MEMORY: BusCapabilities = BusCapabilities {
         ..KindCapabilities::LOG
     },
     rebalance_may_redeliver: false,
+    orders_a_group_across_replicas: true,
     added_metadata: &[],
 };
 
@@ -38,3 +39,5 @@ impl BusHarness for InMemory {
 }
 
 common::bus_conformance_tests!(InMemory);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(InMemory);
