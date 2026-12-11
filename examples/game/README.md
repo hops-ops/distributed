@@ -92,6 +92,16 @@ when it degrades. `MOBPIT_SOAK=1 node --test
 client/tests/mobpit-soak-headless.test.mjs` ages a state and checks rooms
 still keep their pace (`MOBPIT_SOAK_FLEET=3` on a local fleet).
 
+The zone lease, zone snapshot and borough read models are snapshot
+projections (`source: aggregate_snapshot`). A data directory an earlier build
+wrote, when they were stream-ordered, holds rows without a source version:
+the first event that touches one stops its projector with a recorded
+`modeled_apply` failure and leaves the row as it was (never overwritten out
+of order). Reset such a state before running this build: delete
+`MOBPIT_DATA_DIR` (default `.data/mobpit`, and `.data/mobpit-sveltekit` for
+`run.sh sveltekit`), which drops the rooms, players and progress with the
+read models.
+
 Network panel (Mob Pit's HUD): **P** toggles client prediction (off = your
 capsule is drawn like everyone else's, one RTT + the interpolation delay
 behind your keys), **G** the wireframe ghost at the room's latest

@@ -69,8 +69,19 @@ handle, the operator does one of two things, then restarts consumption:
   is a duplicate) and resumes the partition under the same generation. The
   dead letter is then marked discarded. `distributed dead-letters show
   projection-discard:<failure id>` prints it, and it cannot be redriven:
-  the projector has already passed it over. If a step fails, running the
-  discard again finishes it.
+  the projector has already passed it over. The discard is refused, and
+  nothing is recorded, unless the failure still stops its partition. If a
+  step fails, running the discard again finishes it: before the store step
+  it resumes the partition, after it it marks the dead letter discarded.
+
+A discarded delivery the projector could not read (an `ingress_partition`
+failure: the payload is not an occurrence, or disagrees with its envelope)
+has its receipt in the projector's ingress partition, because no stream
+partition can be named for it. Its redeliveries are duplicates only while
+the projector still cannot read it. If a later build of the projector can
+read the same message, a redelivery of it lands in its stream's partition,
+which holds no receipt for it, and is applied there although its dead
+letter says discarded.
 
 A discard is not a silent acknowledgement, but it does leave the read model
 without that input's effect. For a stream-ordered program that means the
@@ -174,12 +185,22 @@ source versions with conflicting occurrence content fail closed.
 own version (see [external facts](../external-facts.md)).
 
 Migration `0005_projection_source_snapshots` persists the fence alongside each
-record, including tombstones; compaction does not remove it. Enabling this on
-an existing unversioned projection requires an explicit read-model rebuild
-from retained canonical events. Merely changing the projection version does
-not infer a source version for existing rows. Input receipts and message-id
-checks still apply; this is not a replacement for reliable broker delivery or
-an incremental-event reorder buffer.
+record, including tombstones; compaction does not remove it. Rows a
+stream-ordered program wrote carry no fence, and the snapshot program cannot
+tell whether such a row is newer than an input. Against one it fails closed:
+the first input that touches it is refused (`source snapshot requires
+rebuilding an unversioned row`), recorded as a `modeled_apply` failure, and
+its partition stops with the row unchanged; it is never overwritten out of
+order. Changing the projection's version does not change this. So converting
+a projection on a database it already wrote needs, before the new program
+first runs, either a [snapshot rebuild](#rebuilding-existing-snapshot-projections)
+from retained canonical events, or a reset of the read model, its receipts
+and the history it is projected from together (a demo or development
+database). A partition already stopped this way is not repaired by
+`repair_projection` (the row is still unversioned): rebuild or reset, then
+repair. Input receipts and message-id checks still apply; this is not a
+replacement for reliable broker delivery or an incremental-event reorder
+buffer.
 
 A hand-built `ProjectionProgram` opts in with
 `.with_source_ordering(SourceOrdering::AggregateSnapshot)` (or

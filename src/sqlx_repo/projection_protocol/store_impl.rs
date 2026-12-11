@@ -824,10 +824,11 @@ where
     ) -> impl Future<Output = Result<ProjectionGeneration, ProjectionProtocolError>> + Send + 'a
     {
         async move {
-            let mut tx =
-                self.pool().begin().await.map_err(|error| {
-                    protocol_storage_error::<DB>("begin projection repair", error)
-                })?;
+            let mut tx = self
+                .pool()
+                .begin_with(DB::BEGIN_READ_THEN_WRITE)
+                .await
+                .map_err(|error| protocol_storage_error::<DB>("begin projection repair", error))?;
             let Some(state) = lock_existing_partition_in_tx(&mut tx, topology, partition).await?
             else {
                 return Err(ProjectionProtocolError::InvalidBatch(
@@ -989,10 +990,11 @@ where
         failure_id: &'a str,
     ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + 'a {
         async move {
-            let mut tx =
-                self.pool().begin().await.map_err(|error| {
-                    protocol_storage_error::<DB>("begin projection discard", error)
-                })?;
+            let mut tx = self
+                .pool()
+                .begin_with(DB::BEGIN_READ_THEN_WRITE)
+                .await
+                .map_err(|error| protocol_storage_error::<DB>("begin projection discard", error))?;
             let Some(state) = lock_existing_partition_in_tx(&mut tx, topology, partition).await?
             else {
                 return Err(ProjectionProtocolError::InvalidBatch(
@@ -1008,15 +1010,23 @@ where
             )
             .await?
             .map(|stored| stored.failure);
-            let input = plan_discard(
+            let receipt = match &failure {
+                Some(failure) => receipt_in_tx(&mut tx, &discarded_input(failure)?, &state).await?,
+                None => None,
+            };
+            let plan = plan_discard(
                 topology,
                 partition,
                 state.active_generation,
                 state.stopped_failure_id.as_deref(),
                 failure_id,
                 failure.as_ref(),
+                receipt.as_ref(),
             )?;
             let failure = failure.expect("plan_discard found the failure");
+            let DiscardPlan::Discard(input) = plan else {
+                return Ok(failure);
+            };
             insert_input_receipt_in_tx(&mut tx, &input, &failure.change).await?;
 
             let mut resume = QueryBuilder::<DB>::new(

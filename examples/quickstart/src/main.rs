@@ -38,6 +38,12 @@
 //!
 //! Environment: `DATABASE_URL` (default `sqlite:quickstart.db?mode=rwc`) and
 //! `BIND` (default `127.0.0.1:4000`).
+//!
+//! The todos projection is a snapshot projection since version 2. A
+//! `quickstart.db` an earlier build wrote holds rows without a source
+//! version, and the projection stops on the first event that touches one
+//! (see the projections guide): delete `quickstart.db` before running this
+//! build.
 
 use std::sync::Arc;
 
@@ -321,5 +327,81 @@ mod tests {
                 .map(|row| row.data.title);
             assert_eq!(title.as_deref(), Some("Hello again"));
         }
+    }
+
+    // The quickstart's todos before they were snapshots.
+    distributed::projection! {
+        const STREAM_TODOS: ProjectionDescriptor<EventualOnly> = {
+            name: "project_todos",
+            version: 1,
+            model: Todos,
+            on {
+                events: [TodoCreatedDomainEvent],
+                mutation: SaveTodo,
+                input: { todo: body },
+            },
+        };
+    }
+
+    /// Upgrading a database whose rows the stream-ordered program wrote: the
+    /// snapshot program cannot tell whether such a row is newer than an
+    /// event, so the first event that touches one stops the projection with
+    /// a recorded failure and leaves the row as it was. It never overwrites
+    /// it out of order. The remedy is a reset or a snapshot rebuild.
+    #[tokio::test]
+    async fn the_snapshot_program_stops_on_a_row_the_stream_program_wrote() {
+        let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+        stores
+            .bootstrap_read_models(read_models().catalog())
+            .await
+            .unwrap();
+        let bus = InMemoryBus::new();
+        let mut todo = Todo::default();
+        todo.entity.set_causation_id("command-1");
+        todo.create("alice", "t1", "Hello").unwrap();
+        todo.created("t1".into(), "alice".into(), "Hello again".into())
+            .unwrap();
+        let messages = todo
+            .entity
+            .pending_domain_events()
+            .iter()
+            .map(|occurrence| {
+                OutboxMessage::from_domain_event_occurrence(occurrence)
+                    .unwrap()
+                    .into()
+            })
+            .collect::<Vec<Message>>();
+        let stream = LocalProjectionMounts::builder(APPLICATION, "domain-events")
+            .eventual(STREAM_TODOS)
+            .build()
+            .unwrap();
+        bus.publish_message(messages[0].clone()).await.unwrap();
+        Service::new()
+            .named(APPLICATION)
+            .routes(todo_routes(&stores, &stream))
+            .with_bus(bus.clone())
+            .run(RunOptions::until_idle())
+            .await
+            .unwrap();
+
+        bus.publish_message(messages[1].clone()).await.unwrap();
+        build_service(&stores)
+            .with_bus(bus)
+            .run(RunOptions::until_idle())
+            .await
+            .expect_err("the snapshot program stops on the unversioned row");
+        let stopped = build_service(&stores).stopped_projections().await.unwrap();
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].projection, "project_todos");
+        assert_eq!(stopped[0].failure, "modeled_apply");
+        let title = stores
+            .read_models
+            .workspace()
+            .load::<Todos>(RowKey::new([("todo_id", RowValue::String("t1".into()))]))
+            .one()
+            .await
+            .unwrap()
+            .map(|row| row.data.title);
+        assert_eq!(title.as_deref(), Some("Hello"));
     }
 }

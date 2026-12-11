@@ -63,9 +63,13 @@ pub(in crate::microsvc) struct DiscardedInputRecord<'a> {
 /// a dead letter first, its reason naming the failure (for an
 /// `out_of_order_input`, both versions), and only then does the store record
 /// the input's receipt and resume the partition, in one transaction. The
-/// dead letter is marked discarded last. A failure between the steps leaves
-/// the partition stopped, or the dead letter `dead`, and running the discard
-/// again (its dead letter's id is the failure's) finishes it.
+/// dead letter is marked discarded last. Nothing is recorded unless the
+/// failure still stops its partition, or its discard already committed.
+///
+/// Running the discard again finishes one that stopped part-way: before the
+/// store step it records the same dead letter again (its id is the
+/// failure's) and resumes the partition; after it, the store reports the
+/// discard done and the dead letter is marked discarded.
 async fn discard_stopped_input<S: ProjectionProtocolStore>(
     store: &S,
     compiled: &CompiledProjectionTopology,
@@ -96,6 +100,20 @@ async fn discard_stopped_input<S: ProjectionProtocolStore>(
         ))
     })?;
     let id = format!("projection-discard:{}", failure.failure_id);
+    let stopping = store
+        .stopped_projection_failures(compiled.topology())
+        .await?
+        .iter()
+        .any(|stopped| stopped.failure_id == failure.failure_id);
+    if !stopping {
+        // Refused unless an earlier discard of it committed, whose dead
+        // letter that discard recorded first.
+        store
+            .discard_projection_input(&location.topology, &location.partition, handle.failure_id())
+            .await?;
+        record.records.discard(&id).await?;
+        return Ok(Some(id));
+    }
     let dead = DeadLetter {
         message,
         reason: format!(
@@ -159,7 +177,7 @@ async fn runs_on<S: ProjectionProtocolStore>(
         ProjectionInputDisposition::Pending => Ok(true),
         ProjectionInputDisposition::Duplicate(_) => Ok(false),
         ProjectionInputDisposition::Late { .. } if order == InputOrder::Snapshot => Ok(true),
-        ProjectionInputDisposition::Late { head } => Err(record_terminal_protocol_failure(
+        ProjectionInputDisposition::Late { head } => record_terminal_protocol_failure(
             store,
             message,
             input.clone(),
@@ -167,7 +185,8 @@ async fn runs_on<S: ProjectionProtocolStore>(
             out_of_order(input, head),
             final_attempt,
         )
-        .await),
+        .await
+        .map(|()| false),
     }
 }
 
@@ -193,7 +212,7 @@ async fn commit<S: ProjectionProtocolStore>(
             } else {
                 code
             };
-            Err(record_terminal_protocol_failure(
+            record_terminal_protocol_failure(
                 store,
                 message,
                 failure_input,
@@ -201,7 +220,7 @@ async fn commit<S: ProjectionProtocolStore>(
                 error,
                 final_attempt,
             )
-            .await)
+            .await
         }
     }
 }
@@ -415,7 +434,7 @@ where
                 let (projection, applied) =
                     ModeledProjection::new(self.executor.program_id, lowered);
                 if let Err(error) = handle(context, projection).await {
-                    return Err(handle_projector_error(
+                    return handle_projector_error(
                         store,
                         message,
                         failure_input,
@@ -423,10 +442,10 @@ where
                         error,
                         final_attempt,
                     )
-                    .await);
+                    .await;
                 }
                 if !applied.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(handle_projector_error(
+                    return handle_projector_error(
                         store,
                         message,
                         failure_input,
@@ -437,10 +456,10 @@ where
                         ),
                         final_attempt,
                     )
-                    .await);
+                    .await;
                 }
             } else if let Err(error) = context.apply_portable(lowered).await {
-                return Err(handle_projector_error(
+                return handle_projector_error(
                     store,
                     message,
                     failure_input,
@@ -448,7 +467,7 @@ where
                     error,
                     final_attempt,
                 )
-                .await);
+                .await;
             }
             let workspace = workspace
                 .lock()
@@ -458,7 +477,7 @@ where
             let batch = match workspace.into_batch() {
                 Ok(batch) => batch,
                 Err(error) => {
-                    return Err(record_terminal_protocol_failure(
+                    return record_terminal_protocol_failure(
                         store,
                         message,
                         failure_input,
@@ -466,7 +485,7 @@ where
                         error,
                         final_attempt,
                     )
-                    .await)
+                    .await
                 }
             };
             commit(
@@ -620,7 +639,7 @@ where
             let typed = match serde_json::from_value::<I>(body) {
                 Ok(typed) => typed,
                 Err(error) => {
-                    return Err(handle_projector_error(
+                    return handle_projector_error(
                         store,
                         message,
                         failure_input,
@@ -628,7 +647,7 @@ where
                         HandlerError::from(error),
                         final_attempt,
                     )
-                    .await)
+                    .await
                 }
             };
             let workspace =
@@ -636,7 +655,7 @@ where
             let (context, workspace) =
                 CausalProjectorContext::new(message, D::Store::clone(store), workspace);
             if let Err(error) = (self.handle)(context, typed).await {
-                return Err(handle_projector_error(
+                return handle_projector_error(
                     store,
                     message,
                     failure_input,
@@ -644,7 +663,7 @@ where
                     error,
                     final_attempt,
                 )
-                .await);
+                .await;
             }
             let workspace = workspace
                 .lock()
@@ -654,7 +673,7 @@ where
             let batch = match workspace.into_batch() {
                 Ok(batch) => batch,
                 Err(error) => {
-                    return Err(record_terminal_protocol_failure(
+                    return record_terminal_protocol_failure(
                         store,
                         message,
                         failure_input,
@@ -662,7 +681,7 @@ where
                         error,
                         final_attempt,
                     )
-                    .await)
+                    .await
                 }
             };
             commit(

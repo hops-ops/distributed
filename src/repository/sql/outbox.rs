@@ -30,8 +30,10 @@ fn optional(value: Option<SqlBind<'_>>) -> SqlPart<'_> {
 ///
 /// A message whose id is already stored is skipped when it is the same
 /// message ([`OutboxMessage::is_same_message`]): an external fact relayed
-/// twice while the first is still in the outbox. Any other message under a
-/// stored id is [`RepositoryError::DuplicateOutboxMessage`]. A row a
+/// twice while the first is still in the outbox. A stored row that failed
+/// (gave up publishing) is put back in the queue: the producer offers the
+/// message again. Any other message under a stored id is
+/// [`RepositoryError::DuplicateOutboxMessage`]. A row a
 /// concurrent transaction inserts first is compared once it commits
 /// (`ON CONFLICT DO NOTHING` waits for it).
 ///
@@ -91,13 +93,18 @@ async fn confirm_stored<E: SqlExecutor>(
         .map(|row| from_row(row).map(|stored| (stored.id.clone(), stored)))
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
     for message in chunk {
-        if !stored
+        let Some(stored) = stored
             .get(message.id())
-            .is_some_and(|stored| stored.is_same_message(message))
-        {
+            .filter(|stored| stored.is_same_message(message))
+        else {
             return Err(RepositoryError::DuplicateOutboxMessage {
                 id: message.id().to_string(),
             });
+        };
+        if stored.status == OutboxMessageStatus::Failed {
+            executor
+                .execute(requeue_statement::<E>(message.id(), crate::time::now())?)
+                .await?;
         }
     }
     Ok(())
@@ -403,13 +410,12 @@ pub(crate) async fn transition<E: SqlExecutor>(
     })
 }
 
-/// Put a failed row back in the queue with a fresh attempt count, claimable
-/// at once.
-pub(crate) async fn requeue_failed<E: SqlExecutor>(
-    executor: &mut E,
+/// The update that puts `message_id` back in the queue, claimable at
+/// `now`, if it is failed.
+fn requeue_statement<E: SqlExecutor>(
     message_id: &str,
     now: SystemTime,
-) -> Result<(), RepositoryError> {
+) -> Result<Statement<'_>, RepositoryError> {
     let mut statement = Statement::new(
         "UPDATE outbox_messages SET status = 'pending', attempts = 0, failed_at = NULL, \
          next_available_at = ",
@@ -419,7 +425,21 @@ pub(crate) async fn requeue_failed<E: SqlExecutor>(
     statement.push(E::NOW);
     statement.push(" WHERE status = 'failed' AND message_id = ");
     statement.push_bind(message_id);
-    if executor.execute(statement).await? > 0 {
+    Ok(statement)
+}
+
+/// Put a failed row back in the queue with a fresh attempt count, claimable
+/// at once.
+pub(crate) async fn requeue_failed<E: SqlExecutor>(
+    executor: &mut E,
+    message_id: &str,
+    now: SystemTime,
+) -> Result<(), RepositoryError> {
+    if executor
+        .execute(requeue_statement::<E>(message_id, now)?)
+        .await?
+        > 0
+    {
         return Ok(());
     }
     let row = executor
