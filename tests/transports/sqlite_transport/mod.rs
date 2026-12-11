@@ -30,8 +30,12 @@ impl BusHarness for Sqlite {
 
     const CAPABILITIES: BusCapabilities = BusCapabilities {
         // The queue keeps every send; the log stores a stable id once.
+        // Listeners claim commands side by side, and a command waiting out
+        // its backoff is not claimable, so the next one goes first.
         commands: KindCapabilities {
             dedupes_ids: false,
+            backoff_holds_position: false,
+            replicas_work_side_by_side: true,
             ..KindCapabilities::LOG
         },
         // The log's attempt count is kept by the consumer reading it.

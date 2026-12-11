@@ -30,6 +30,10 @@ const KAFKA: KindCapabilities = KindCapabilities {
     // The count is kept by the consumer that read the record.
     counts_attempts_across_consumers: false,
     honours_backoff: true,
+    // A consumer holds its partition through the backoff, and every message
+    // of a kind shares one partition here.
+    backoff_holds_position: true,
+    replicas_work_side_by_side: false,
 };
 
 impl BusHarness for Kafka {

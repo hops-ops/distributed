@@ -63,10 +63,11 @@ pub struct BusCapabilities {
     /// partition rebalance). Without it, competing consumers handle each
     /// message exactly once.
     pub rebalance_may_redeliver: bool,
-    /// Replicas of one consumer group, and a replica that takes over from
-    /// one that died holding a delivery, keep the order the group is
-    /// delivered in: a later message never goes out while an earlier one is
-    /// held or handed back. Stream-ordered projections need it (see
+    /// Replicas of an [ordered](distributed::bus::MessageRouter::ordered)
+    /// router's group, and a replica that takes over from one that died
+    /// holding a delivery, keep the order the group is delivered in: a later
+    /// message never goes out while an earlier one is held or handed back.
+    /// Stream-ordered projections need it (see
     /// `projector_conformance_tests!`).
     pub orders_a_group_across_replicas: bool,
     /// Metadata keys the transport adds to every delivery (Knative's
@@ -100,6 +101,15 @@ pub struct KindCapabilities {
     /// A redelivery waits for the backoff the runner asked for. Otherwise
     /// the message is delivered again at once.
     pub honours_backoff: bool,
+    /// A message waiting out a retry backoff keeps its place: nothing behind
+    /// it is handled before it succeeds or is given up on. Otherwise a later
+    /// message is handled before its next attempt, so one failing message
+    /// does not hold up its group.
+    pub backoff_holds_position: bool,
+    /// Replicas of one group handle its messages at the same time. Otherwise
+    /// one replica reads at a time (a group lease, one partition) and the
+    /// others stand by.
+    pub replicas_work_side_by_side: bool,
 }
 
 impl KindCapabilities {
@@ -111,6 +121,8 @@ impl KindCapabilities {
         counts_attempts: true,
         counts_attempts_across_consumers: true,
         honours_backoff: true,
+        backoff_holds_position: true,
+        replicas_work_side_by_side: false,
     };
 }
 
@@ -309,6 +321,7 @@ pub async fn reserved_header_override_is_refused<H: BusHarness>(harness: &H, kin
         "X-Distributed-Kind",
         "x-distributed-content-type",
         "X-DISTRIBUTED-NAME",
+        "x-distributed-failed-deliveries",
     ] {
         let forged = message(kind, "forged").with_metadata(key, "command");
         let error = match kind {
@@ -375,6 +388,85 @@ pub async fn one_group_shares_the_work<H: BusHarness>(harness: &H, kind: Message
     .await;
     assert_eq!(again.ids(), Vec::<String>::new(), "all were acknowledged");
 }
+
+/// Replicas of one group work side by side where the transport declares it:
+/// each replica holds one message until the other holds one too, which only
+/// happens when both are handling a message at once.
+pub async fn replicas_of_a_group_work_side_by_side<H: BusHarness>(harness: &H, kind: MessageKind) {
+    if !H::CAPABILITIES.of(kind).replicas_work_side_by_side {
+        return;
+    }
+    let producer = harness.bus().await;
+    establish(&producer, kind, GROUP, &[name_for(kind)]).await;
+    let expected = numbered("s", 2);
+    produce_all(&producer, kind, &expected).await;
+
+    let handled = Handled::default();
+    let alone = Arc::new(Mutex::new(Vec::<String>::new()));
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let shutdown = Shutdown::new();
+    let replica = || {
+        let (handled, alone, both, shutdown) = (
+            handled.clone(),
+            alone.clone(),
+            both.clone(),
+            shutdown.clone(),
+        );
+        let handle = move |message: &Message| {
+            let (handled, alone, both, shutdown, message) = (
+                handled.clone(),
+                alone.clone(),
+                both.clone(),
+                shutdown.clone(),
+                message.clone(),
+            );
+            async move {
+                if tokio::time::timeout(SIDE_BY_SIDE, both.wait())
+                    .await
+                    .is_err()
+                {
+                    let id = message.id().unwrap_or_default().to_string();
+                    alone.lock().unwrap().push(id);
+                }
+                if handled.push(&message) >= 2 {
+                    shutdown.trigger();
+                }
+                Ok::<(), TransportError>(())
+            }
+        };
+        let handlers = Handlers::new().named(GROUP);
+        Arc::new(match kind {
+            MessageKind::Command => handlers.on_command(name_for(kind), handle),
+            MessageKind::Event => handlers.on_event(name_for(kind), handle),
+        })
+    };
+    let (a, b) = (harness.bus().await, harness.bus().await);
+    let (ra, rb) = tokio::join!(
+        consume(
+            &a,
+            kind,
+            replica(),
+            RunOptions::until_shutdown(shutdown.clone())
+        ),
+        consume(
+            &b,
+            kind,
+            replica(),
+            RunOptions::until_shutdown(shutdown.clone())
+        ),
+    );
+    ra.expect("replica a stops cleanly");
+    rb.expect("replica b stops cleanly");
+    assert_eq!(handled.sorted(), expected, "each message handled once");
+    assert_eq!(
+        alone.lock().unwrap().clone(),
+        Vec::<String>::new(),
+        "no replica handled a message while the other stood by"
+    );
+}
+
+/// How long a replica waits for the other one to hold a message too.
+const SIDE_BY_SIDE: Duration = Duration::from_secs(20);
 
 /// Every group sees every event.
 pub async fn every_group_sees_every_event<H: BusHarness>(harness: &H) {
@@ -778,6 +870,60 @@ pub async fn retried_message_keeps_its_declared_position<H: BusHarness>(
     }
 }
 
+/// A message waiting out its retry backoff holds up the messages behind it
+/// only where the transport declares it. Otherwise the next message is
+/// handled before the failing one's next attempt.
+pub async fn a_message_in_backoff_holds_its_place_as_declared<H: BusHarness>(
+    harness: &H,
+    kind: MessageKind,
+) {
+    let bus = harness.bus().await;
+    establish(&bus, kind, GROUP, &[name_for(kind)]).await;
+    produce(&bus, message(kind, "stuck")).await;
+    produce(&bus, message(kind, "next")).await;
+
+    const ATTEMPTS: u32 = 3;
+    let handled = Handled::default();
+    let shutdown = Shutdown::new();
+    let router = {
+        let (handled, shutdown) = (handled.clone(), shutdown.clone());
+        handlers(kind, GROUP, &[name_for(kind)], move |message| {
+            let seen = handled.push(message);
+            if seen == ATTEMPTS as usize + 1 {
+                shutdown.trigger();
+            }
+            if message.id() == Some("stuck") {
+                return Err(TransportError::retryable("not yet"));
+            }
+            Ok(())
+        })
+    };
+    let backoff = Duration::from_millis(300);
+    consume(
+        &bus,
+        kind,
+        router,
+        RunOptions::until_shutdown(shutdown)
+            .with_backoff(RetryBackoff::new(backoff, backoff))
+            .with_max_attempts(ATTEMPTS),
+    )
+    .await
+    .expect("the consumer stops on shutdown");
+
+    let handled = handled.ids();
+    let next = handled.iter().position(|id| id == "next");
+    let last_stuck = handled.iter().rposition(|id| id == "stuck");
+    assert_eq!(handled.len(), ATTEMPTS as usize + 1, "{handled:?}");
+    if H::CAPABILITIES.of(kind).backoff_holds_position {
+        assert_eq!(next, Some(ATTEMPTS as usize), "next waited: {handled:?}");
+    } else {
+        assert!(
+            next < last_stuck,
+            "next went ahead of the message in backoff: {handled:?}"
+        );
+    }
+}
+
 /// A permanent failure is stored on the bus as a dead letter, is not
 /// delivered again, and does not hold up the messages behind it.
 pub async fn permanent_failure_is_dead_lettered<H: BusHarness>(harness: &H, kind: MessageKind) {
@@ -1073,6 +1219,26 @@ macro_rules! bus_conformance_tests {
             scenario!(
                 events_compete_inside_a_group,
                 one_group_shares_the_work,
+                Event
+            );
+            scenario!(
+                command_replicas_work_side_by_side,
+                replicas_of_a_group_work_side_by_side,
+                Command
+            );
+            scenario!(
+                event_replicas_work_side_by_side,
+                replicas_of_a_group_work_side_by_side,
+                Event
+            );
+            scenario!(
+                command_in_backoff_holds_its_place_as_declared,
+                a_message_in_backoff_holds_its_place_as_declared,
+                Command
+            );
+            scenario!(
+                event_in_backoff_holds_its_place_as_declared,
+                a_message_in_backoff_holds_its_place_as_declared,
                 Event
             );
             scenario!(events_fan_out_to_every_group, every_group_sees_every_event);

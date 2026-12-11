@@ -19,20 +19,24 @@ impl BusHarness for Rabbit {
     const CAPABILITIES: BusCapabilities = BusCapabilities {
         // A command goes to the queue named by its name, declared on send so
         // nothing sent before a listener starts is lost; a listener of two
-        // names reads two queues. Every queue has one active consumer with a
-        // prefetch of one, and a retry is requeued in its place. A requeue
-        // keeps the message as it was, so the consumer that handed it back
-        // keeps the count; another one counts it as a redelivery (2).
+        // names reads two queues. Replicas poll a queue side by side; a
+        // retry queues a copy that carries the count behind the queue's
+        // other messages. (An ordered router's queue has one active consumer
+        // and requeues a retry in its place.)
         commands: KindCapabilities {
             dedupes_ids: false,
+            retry_holds_position: false,
             ordered_across_names: false,
-            counts_attempts_across_consumers: false,
+            backoff_holds_position: false,
+            replicas_work_side_by_side: true,
             ..KindCapabilities::LOG
         },
         // A group's events share one queue bound to every name it handles.
         events: KindCapabilities {
             dedupes_ids: false,
-            counts_attempts_across_consumers: false,
+            retry_holds_position: false,
+            backoff_holds_position: false,
+            replicas_work_side_by_side: true,
             ..KindCapabilities::LOG
         },
         rebalance_may_redeliver: false,
@@ -123,3 +127,198 @@ async fn a_dead_letter_is_kept_with_no_subscriber() {
 
 /// `delivery_mode` of a message the broker writes to disk.
 const PERSISTENT: u8 = 2;
+
+/// A [`Handlers`](distributed::bus::Handlers) router that is
+/// [ordered](distributed::bus::MessageRouter::ordered), as a stream-ordered
+/// projector's consumer is.
+struct Ordered(distributed::bus::Handlers);
+
+impl distributed::bus::MessageRouter for Ordered {
+    fn consumer_group(&self) -> Option<&str> {
+        self.0.consumer_group()
+    }
+
+    fn handles(&self, kind: distributed::bus::MessageKind, name: &str) -> bool {
+        self.0.handles(kind, name)
+    }
+
+    fn subscription_plan(&self) -> distributed::bus::SubscriptionPlan {
+        self.0.subscription_plan()
+    }
+
+    fn dispatch(
+        &self,
+        message: &distributed::bus::Message,
+    ) -> impl std::future::Future<Output = Result<(), distributed::bus::TransportError>> + Send
+    {
+        self.0.dispatch(message)
+    }
+
+    fn ordered(&self) -> bool {
+        true
+    }
+}
+
+/// Declare `queue` durable with no arguments, as an earlier version did.
+async fn declare_plain(url: &str, queue: &str) {
+    let connection = lapin::Connection::connect(url, lapin::ConnectionProperties::default())
+        .await
+        .expect("connect");
+    let channel = connection.create_channel().await.expect("channel");
+    channel
+        .queue_declare(
+            queue.into(),
+            lapin::options::QueueDeclareOptions {
+                durable: true,
+                ..Default::default()
+            },
+            lapin::types::FieldTable::default(),
+        )
+        .await
+        .expect("declare");
+}
+
+/// Queues an earlier version declared without `x-single-active-consumer`:
+/// the dead-letter queue (never single-active) keeps taking dead letters,
+/// and an ordered group's queue is refused with a permanent error that says
+/// what to do. The broker closes the channel of a refused declaration, and
+/// the bus keeps publishing.
+#[tokio::test]
+async fn a_queue_declared_with_other_arguments_is_refused_and_publishing_goes_on() {
+    use distributed::bus::{
+        Bus as _, BusConsumer as _, DeadLetter, Handlers, Message, MessageKind, RunOptions,
+        TransportError, TransportErrorKind, DEAD_LETTER_EVENT,
+    };
+    use std::sync::Arc;
+
+    let Some(harness) = <Rabbit as BusHarness>::start().await else {
+        return;
+    };
+    let ns = &harness.namespace;
+    declare_plain(&harness.url, &format!("{ns}.dead-letters")).await;
+    declare_plain(&harness.url, &format!("{ns}.evt.rabbit-ordered")).await;
+    let bus = harness.bus().await;
+    let dead_letter = || {
+        let dead = DeadLetter {
+            message: Message::new("conformance.ship", MessageKind::Command, b"{}".to_vec())
+                .with_id("poison"),
+            reason: "never".into(),
+            consumer: "rabbit-ordered".into(),
+            subscriber: None,
+            error_kind: TransportErrorKind::Permanent,
+            attempts: 1,
+            failed_at_ms: 1,
+        };
+        Message::new(
+            DEAD_LETTER_EVENT,
+            MessageKind::Event,
+            serde_json::to_vec(&dead).unwrap(),
+        )
+        .with_id(uuid::Uuid::now_v7().to_string())
+    };
+    bus.publish_message(dead_letter())
+        .await
+        .expect("a dead letter goes to the plain dead-letter queue");
+
+    let router = Arc::new(Ordered(
+        Handlers::new()
+            .named("rabbit-ordered")
+            .on_event("conformance.shipped", |_: &Message| async {
+                Ok::<(), TransportError>(())
+            }),
+    ));
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        bus.subscribe(router, RunOptions::until_idle()),
+    )
+    .await
+    .expect("the consumer returned")
+    .expect_err("the plain queue is refused to an ordered group");
+    assert!(error.is_permanent(), "{error}");
+    let text = error.to_string();
+    assert!(text.contains(&format!("{ns}.evt.rabbit-ordered")), "{text}");
+    assert!(text.contains("delete it"), "{text}");
+
+    bus.publish_message(
+        Message::new("conformance.shipped", MessageKind::Event, b"{}".to_vec()).with_id("after"),
+    )
+    .await
+    .expect("an event is published after the refusal");
+    bus.send_message(
+        Message::new("conformance.ship", MessageKind::Command, b"{}".to_vec()).with_id("after"),
+    )
+    .await
+    .expect("a command is sent after the refusal");
+    bus.publish_message(dead_letter())
+        .await
+        .expect("a dead letter is published after the refusal");
+}
+
+/// An ordered consumer of several queues whose consumer of one queue the
+/// broker cancels (here: the queue is deleted) ends its run with an error,
+/// so it is restarted, instead of reading the other queues alone.
+#[tokio::test]
+async fn a_cancelled_consumer_ends_an_ordered_run() {
+    use distributed::bus::{
+        Bus as _, BusConsumer as _, Handlers, Message, MessageKind, RunOptions, Shutdown,
+        TransportError,
+    };
+    use std::sync::Arc;
+
+    let Some(harness) = <Rabbit as BusHarness>::start().await else {
+        return;
+    };
+    let bus = harness.bus().await;
+    let handled = Arc::new(tokio::sync::Notify::new());
+    let router = {
+        let handled = handled.clone();
+        Arc::new(Ordered(
+            Handlers::new()
+                .named("rabbit-cancelled")
+                .on_command("conformance.ship", move |_: &Message| {
+                    handled.notify_one();
+                    async { Ok::<(), TransportError>(()) }
+                })
+                .on_command("conformance.pack", |_: &Message| async {
+                    Ok::<(), TransportError>(())
+                }),
+        ))
+    };
+    let listening = {
+        let bus = harness.bus().await;
+        tokio::spawn(async move {
+            bus.listen(router, RunOptions::until_shutdown(Shutdown::new()))
+                .await
+        })
+    };
+    bus.send_message(
+        Message::new("conformance.ship", MessageKind::Command, b"{}".to_vec()).with_id("first"),
+    )
+    .await
+    .expect("send");
+    tokio::time::timeout(std::time::Duration::from_secs(60), handled.notified())
+        .await
+        .expect("the consumer runs");
+
+    let connection =
+        lapin::Connection::connect(&harness.url, lapin::ConnectionProperties::default())
+            .await
+            .expect("connect");
+    let channel = connection.create_channel().await.expect("channel");
+    channel
+        .queue_delete(
+            format!("{}.cmd.conformance.pack", harness.namespace)
+                .as_str()
+                .into(),
+            lapin::options::QueueDeleteOptions::default(),
+        )
+        .await
+        .expect("delete");
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), listening)
+        .await
+        .expect("the run ends when the broker cancels a consumer")
+        .expect("the run did not panic");
+    let error = ended.expect_err("it ends with an error");
+    assert!(error.to_string().contains("cancelled"), "{error}");
+}
