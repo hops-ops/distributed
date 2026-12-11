@@ -59,8 +59,8 @@ pub(crate) use commit::{
 // conformance suite reads changes through it on every backend.
 pub(crate) use decisions::{
     advanced_head, classify_input, commit_step, corrupt_storage, ensure_active_input, next_record,
-    out_of_order, plan_discard, plan_repair, program_id_for_model, resolve_observation, sort_causation_evidence,
-    validate_physical_row, StoredReceipt, OUT_OF_ORDER_INPUT,
+    out_of_order, plan_discard, plan_repair, program_id_for_model, resolve_observation,
+    sort_causation_evidence, validate_physical_row, StoredReceipt, OUT_OF_ORDER_INPUT,
 };
 #[cfg_attr(not(feature = "graphql"), allow(unused_imports))]
 pub(crate) use decisions::{change_page, change_read_window};
