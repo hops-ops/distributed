@@ -221,9 +221,11 @@ impl<'context, 'route, A, Publication, Projection>
     ///
     /// The fact becomes a [`DomainEventOccurrence`](crate::domain_event::DomainEventOccurrence)
     /// whose identity is `source` alone, so the same source position published
-    /// twice is one outbox message id (while the first is still in the
-    /// outbox, the second commit fails with
-    /// [`RepositoryError::DuplicateOutboxMessage`](crate::RepositoryError::DuplicateOutboxMessage)).
+    /// twice is one outbox message id. While the first is still in the
+    /// outbox, enqueuing the identical fact again changes nothing; the same
+    /// id with other bytes (another `occurred_at` or body) fails the commit
+    /// with
+    /// [`RepositoryError::DuplicateOutboxMessage`](crate::RepositoryError::DuplicateOutboxMessage).
     ///
     /// A fact is the producer's, not this command's: its bytes are
     /// `source`, `occurred_at` (the producer's time for it, never the

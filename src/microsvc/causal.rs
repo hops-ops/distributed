@@ -836,11 +836,13 @@ impl CausalWorkspaceParts {
 
         // Preserve ordinary AggregateCommit source metadata for low-level
         // messages only when the source is unambiguous. Canonical domain-event
-        // rows already carry their exact occurrence source and are never
-        // overwritten.
+        // rows are never stamped: an aggregate's carries its exact occurrence
+        // source, and an external fact has none, so every command relaying
+        // it enqueues the same message.
         if let [staged] = self.aggregates.as_slice() {
             for message in &mut self.outbox_messages {
-                if message.source_aggregate_type.is_none()
+                if message.payload_codec != OutboxMessage::DOMAIN_EVENT_PAYLOAD_CODEC
+                    && message.source_aggregate_type.is_none()
                     && message.source_aggregate_id.is_none()
                     && message.source_sequence.is_none()
                 {

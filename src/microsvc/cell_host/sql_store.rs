@@ -151,28 +151,7 @@ impl CellSqlRepository {
                 for insert in sql::event_inserts(&prepared, MAX_SQL_BIND_PARAMS)? {
                     executor.execute(insert.statement).await?;
                 }
-                // SQL binding errors in this runtime have no structured constraint
-                // code. Check identities within the same synchronous transaction,
-                // where another request cannot insert between this read and write.
-                for message in &batch.outbox_messages {
-                    let existing = executor
-                        .query(
-                            Statement::new(
-                                "SELECT message_id FROM outbox_messages WHERE message_id = ",
-                            )
-                            .bind(message.id().into()),
-                        )
-                        .await?;
-                    if !existing.is_empty() {
-                        return Err(RepositoryError::DuplicateOutboxMessage {
-                            id: message.id().into(),
-                        }
-                        .into());
-                    }
-                }
-                for insert in outbox::inserts(&batch.outbox_messages, MAX_SQL_BIND_PARAMS)? {
-                    executor.execute(insert.statement).await?;
-                }
+                outbox::insert(executor, &batch.outbox_messages, MAX_SQL_BIND_PARAMS).await?;
                 for snapshot in &batch.snapshots {
                     let SnapshotWrite::Save { identity, record } = snapshot;
                     sql::save_snapshot(executor, identity, record).await?;

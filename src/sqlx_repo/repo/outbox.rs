@@ -169,26 +169,12 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    use crate::repository::sql::SqlExecutor;
-    use std::error::Error;
-    for insert in crate::repository::sql::outbox::inserts(messages, DB::MAX_BIND_PARAMS)? {
-        let result = executor::ConnectionExecutor::<DB>(&mut **tx)
-            .execute(insert.statement)
-            .await;
-        if let Err(error) = result {
-            if error
-                .source()
-                .and_then(|source| source.downcast_ref::<sqlx::Error>())
-                .is_some_and(DB::is_unique_violation)
-            {
-                return Err(RepositoryError::DuplicateOutboxMessage {
-                    id: insert.first_id.to_string(),
-                });
-            }
-            return Err(error);
-        }
-    }
-    Ok(())
+    crate::repository::sql::outbox::insert(
+        &mut executor::ConnectionExecutor::<DB>(&mut **tx),
+        messages,
+        DB::MAX_BIND_PARAMS,
+    )
+    .await
 }
 
 #[cfg(feature = "postgres")]
