@@ -58,6 +58,9 @@ pub(crate) struct ProjectorRoute {
     route: usize,
     /// The event names the projector consumes.
     pub(crate) events: Vec<String>,
+    /// Whether the projector needs its inputs in stream order
+    /// ([`MessageRouter::ordered`](crate::bus::MessageRouter::ordered)).
+    pub(crate) stream_ordered: bool,
 }
 
 impl ProjectorRoute {
@@ -621,6 +624,7 @@ impl Service {
                 name: projector.topology.name().to_owned(),
                 route: route_index,
                 events: projector.events,
+                stream_ordered: projector.stream_ordered,
             }));
         let typed_commands = routes
             .typed_contracts()
