@@ -225,6 +225,11 @@ pub struct NatsJetStreamSource {
     consumer: Consumer<PullConfig>,
     fetch_timeout: Duration,
     strip_prefix: Option<String>,
+    /// The pull in flight. It runs as its own task and outlives a `recv`
+    /// that is dropped (a run's shutdown), so the message the server
+    /// assigns to it is received, not left unacknowledged until the
+    /// consumer's ack wait; [`finish`](MessageSource::finish) hands it back.
+    pull: Option<tokio::task::JoinHandle<Result<Option<jetstream::Message>, TransportError>>>,
 }
 
 impl NatsJetStreamSource {
@@ -234,6 +239,7 @@ impl NatsJetStreamSource {
             consumer,
             fetch_timeout: Duration::from_millis(500),
             strip_prefix: None,
+            pull: None,
         }
     }
 
@@ -314,27 +320,50 @@ impl MessageSource for NatsJetStreamSource {
     }
 
     async fn recv(&mut self) -> Result<Option<Self::Received>, TransportError> {
-        let mut batch = self
-            .consumer
-            .batch()
-            .max_messages(1)
-            .expires(self.fetch_timeout)
-            .messages()
-            .await
-            .map_err(|err| retryable("nats fetch", err))?;
-
-        match batch.next().await {
-            // A delivery whose envelope cannot be decoded is handed over with
-            // its decode error, which the runner dead-letters like on every
-            // other bus.
-            Some(Ok(message)) => Ok(Some(NatsReceived::from_jetstream(
-                message,
-                self.strip_prefix.as_deref(),
-            ))),
-            Some(Err(err)) => Err(retryable("nats batch message", err)),
-            None => Ok(None),
-        }
+        let pull = self.pull.get_or_insert_with(|| {
+            tokio::spawn(pull_one(self.consumer.clone(), self.fetch_timeout))
+        });
+        let pulled = pull.await;
+        self.pull = None;
+        let message = pulled.map_err(|err| retryable("nats fetch task", err))??;
+        // A delivery whose envelope cannot be decoded is handed over with its
+        // decode error, which the runner dead-letters like on every other bus.
+        Ok(message
+            .map(|message| NatsReceived::from_jetstream(message, self.strip_prefix.as_deref())))
     }
+
+    /// A message pulled for a `recv` that was dropped goes back at once.
+    async fn finish(&mut self) -> Result<(), TransportError> {
+        let Some(pull) = self.pull.take() else {
+            return Ok(());
+        };
+        if let Ok(Ok(Some(message))) = pull.await {
+            message
+                .ack_with(AckKind::Nak(None))
+                .await
+                .map_err(|err| retryable("nats nak", err))?;
+        }
+        Ok(())
+    }
+}
+
+/// Pull one message, waiting up to `expires` for it.
+async fn pull_one(
+    consumer: Consumer<PullConfig>,
+    expires: Duration,
+) -> Result<Option<jetstream::Message>, TransportError> {
+    let mut batch = consumer
+        .batch()
+        .max_messages(1)
+        .expires(expires)
+        .messages()
+        .await
+        .map_err(|err| retryable("nats fetch", err))?;
+    batch
+        .next()
+        .await
+        .transpose()
+        .map_err(|err| retryable("nats batch message", err))
 }
 
 /// A JetStream message plus the means to ack or nak it.
