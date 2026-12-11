@@ -33,11 +33,18 @@
 //! every event, its subscribers compete). A new group starts at the beginning
 //! of the stream.
 //!
+//! One consumer of a group reads at a time: it holds the group's reader key
+//! (`<stream>:reader:<group>`, renewed on every read and expiring a lease
+//! after its holder stops), and the other replicas wait for it. So the group
+//! is delivered in stream order whatever the number of replicas.
+//!
 //! An entry stays pending in its group until it is acknowledged (`XACK`). A
 //! nack hands it back by setting its idle time so it becomes claimable once
-//! its delay has passed; any consumer of the group then claims it
-//! (`XAUTOCLAIM`), and later entries are not held up behind it. A consumer
-//! that stops renewing an entry for the lease (a crash) loses it the same way.
+//! its delay has passed. A consumer that stops renewing an entry for the
+//! lease (a crash) loses it the same way. The reader delivers the group's
+//! oldest pending entry before any new one, waiting for it to become
+//! claimable: a handed-back or orphaned entry keeps its place, and nothing
+//! behind it is delivered first.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,6 +83,25 @@ for i = 3, #ARGV do
 end
 redis.call(unpack(args))
 return 1
+"#;
+
+/// Take or keep the group's reader key: set it to this consumer, expiring
+/// after `ARGV[2]` ms, unless another consumer holds it.
+const LEAD_SCRIPT: &str = r#"
+local holder = redis.call('GET', KEYS[1])
+if holder == false or holder == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+  return 1
+end
+return 0
+"#;
+
+/// Give up the group's reader key if this consumer holds it.
+const RESIGN_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+end
+return 0
 "#;
 
 /// Publishes canonical messages to Redis Streams with `XADD`.
@@ -257,7 +283,8 @@ impl RedisStreamBus {
     }
 
     /// How long a pending entry may go unrenewed before another consumer of
-    /// its group claims it (default [`DEFAULT_REDIS_LEASE`]). It also caps a
+    /// its group claims it, and how long the group's reader key outlives a
+    /// reader that stopped (default [`DEFAULT_REDIS_LEASE`]). It also caps a
     /// nack's delay.
     pub fn with_lease(mut self, lease: Duration) -> Self {
         self.lease = lease.max(Duration::from_millis(1));
@@ -318,6 +345,7 @@ impl RedisStreamBus {
         }
         let source = RedisStreamSource {
             conn,
+            reader: format!("{stream}:reader:{group}"),
             stream,
             group,
             consumer: uuid::Uuid::now_v7().to_string(),
@@ -368,6 +396,8 @@ impl BusConsumer for RedisStreamBus {
 /// One consumer of a Redis consumer group.
 struct RedisStreamSource {
     conn: ConnectionManager,
+    /// The group's reader key; it shares the stream's hash tag.
+    reader: String,
     stream: String,
     group: String,
     consumer: String,
@@ -413,28 +443,83 @@ impl RedisStreamSource {
         }
     }
 
-    /// An entry of the group that has been idle for the lease: handed back,
-    /// or held by a consumer that stopped.
-    async fn claim_stale(&mut self) -> Result<Option<Entry>, TransportError> {
-        let reply: Value = redis::cmd("XAUTOCLAIM")
+    /// Whether this consumer is the group's reader. It holds the key for
+    /// the lease plus one blocking read past this call, so a read it starts
+    /// now ends before another consumer can take over.
+    async fn lead(&mut self) -> Result<bool, TransportError> {
+        let held: i64 = Script::new(LEAD_SCRIPT)
+            .key(&self.reader)
+            .arg(&self.consumer)
+            .arg(millis(self.lease + self.block))
+            .invoke_async(&mut self.conn)
+            .await
+            .map_err(|err| retryable("reader key", err))?;
+        Ok(held == 1)
+    }
+
+    /// The group's oldest pending entry, which goes before any new one:
+    /// `Ok(Some)` once it is claimed, `Err(wait)` while it is not claimable
+    /// yet (held by a consumer still renewing it, or handed back with a
+    /// delay), `Ok(None)` when nothing is pending.
+    async fn claim_oldest(
+        &mut self,
+    ) -> Result<Result<Option<(Entry, u32)>, Duration>, TransportError> {
+        let reply: Value = redis::cmd("XPENDING")
+            .arg(&self.stream)
+            .arg(&self.group)
+            .arg("-")
+            .arg("+")
+            .arg(1)
+            .query_async(&mut self.conn)
+            .await
+            .map_err(|err| retryable("XPENDING", err))?;
+        // [[id, consumer, idle, deliveries]]
+        let row = match &reply {
+            Value::Array(rows) => match rows.first() {
+                Some(Value::Array(row)) => row,
+                None => return Ok(Ok(None)),
+                Some(_) => return Err(unexpected("XPENDING", &reply)),
+            },
+            _ => return Err(unexpected("XPENDING", &reply)),
+        };
+        let (Some(id), Some(Value::Int(idle)), Some(Value::Int(deliveries))) =
+            (row.first().and_then(text), row.get(2), row.get(3))
+        else {
+            return Err(unexpected("XPENDING", &reply));
+        };
+        let idle = Duration::from_millis(u64::try_from(*idle).unwrap_or(0));
+        if idle < self.lease {
+            return Ok(Err(self.lease - idle));
+        }
+        let reply: Value = redis::cmd("XCLAIM")
             .arg(&self.stream)
             .arg(&self.group)
             .arg(&self.consumer)
             .arg(millis(self.lease))
-            .arg("0-0")
-            .arg("COUNT")
-            .arg(1)
+            .arg(&id)
             .query_async(&mut self.conn)
             .await
-            .map_err(|err| retryable("XAUTOCLAIM", err))?;
-        let Value::Array(parts) = reply else {
-            return Err(unexpected("XAUTOCLAIM", &reply));
+            .map_err(|err| retryable("XCLAIM", err))?;
+        let Value::Array(entries) = &reply else {
+            return Err(unexpected("XCLAIM", &reply));
         };
-        let entries = match parts.get(1) {
-            Some(Value::Array(entries)) => entries,
-            _ => return Ok(None),
-        };
-        Ok(entries.iter().find_map(Entry::parse))
+        let attempts = u32::try_from(deliveries.saturating_add(1)).unwrap_or(u32::MAX);
+        if let Some(entry) = entries.iter().find_map(Entry::parse) {
+            return Ok(Ok(Some((entry, attempts))));
+        }
+        if !entries.is_empty() {
+            // The entry was trimmed while pending: there is nothing left to
+            // deliver, so it leaves the group.
+            let _: Value = redis::cmd("XACK")
+                .arg(&self.stream)
+                .arg(&self.group)
+                .arg(&id)
+                .query_async(&mut self.conn)
+                .await
+                .map_err(|err| retryable("XACK", err))?;
+        }
+        // Trimmed, or claimed by another consumer first: look again.
+        Ok(Err(Duration::ZERO))
     }
 
     async fn read_new(&mut self) -> Result<Option<Entry>, TransportError> {
@@ -470,31 +555,6 @@ impl RedisStreamSource {
             }
         }))
     }
-
-    /// How often the group has delivered entry `id`, counting this delivery.
-    async fn deliveries(&mut self, id: &str) -> Result<u32, TransportError> {
-        let reply: Value = redis::cmd("XPENDING")
-            .arg(&self.stream)
-            .arg(&self.group)
-            .arg(id)
-            .arg(id)
-            .arg(1)
-            .query_async(&mut self.conn)
-            .await
-            .map_err(|err| retryable("XPENDING", err))?;
-        // [[id, consumer, idle, deliveries]]
-        let count = match &reply {
-            Value::Array(rows) => match rows.first() {
-                Some(Value::Array(row)) => match row.get(3) {
-                    Some(Value::Int(count)) => *count,
-                    _ => 1,
-                },
-                _ => 1,
-            },
-            _ => 1,
-        };
-        Ok(u32::try_from(count.max(1)).unwrap_or(u32::MAX))
-    }
 }
 
 impl MessageSource for RedisStreamSource {
@@ -505,11 +565,31 @@ impl MessageSource for RedisStreamSource {
     }
 
     async fn recv(&mut self) -> Result<Option<Self::Received>, TransportError> {
-        if let Some(entry) = self.claim_stale().await? {
-            let attempts = self.deliveries(&entry.id).await?;
-            return Ok(Some(self.received(entry, attempts)));
+        loop {
+            if !self.lead().await? {
+                tokio::time::sleep(self.block).await;
+                return Ok(None);
+            }
+            return match self.claim_oldest().await? {
+                Ok(Some((entry, attempts))) => Ok(Some(self.received(entry, attempts))),
+                Ok(None) => Ok(self.read_new().await?.map(|entry| self.received(entry, 1))),
+                Err(Duration::ZERO) => continue,
+                Err(wait) => {
+                    tokio::time::sleep(wait.min(self.block)).await;
+                    Ok(None)
+                }
+            };
         }
-        Ok(self.read_new().await?.map(|entry| self.received(entry, 1)))
+    }
+
+    async fn finish(&mut self) -> Result<(), TransportError> {
+        let _: i64 = Script::new(RESIGN_SCRIPT)
+            .key(&self.reader)
+            .arg(&self.consumer)
+            .invoke_async(&mut self.conn)
+            .await
+            .map_err(|err| retryable("reader key", err))?;
+        Ok(())
     }
 }
 
