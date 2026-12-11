@@ -1,38 +1,28 @@
 use super::*;
 use crate::projection_protocol::{
     change_page, change_read_window, ProjectionChangeRead, ProjectionProtocolInspect,
-    RevisionComparison,
 };
 
 impl ProjectionProtocolInspect for InMemoryRepository {
-    fn projection_checkpoint<'a>(
+    fn projection_stream_head<'a>(
         &'a self,
-        cursor_scope: &'a ProjectionInputCursor,
-        generation: ProjectionGeneration,
-    ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        stream: &'a crate::projection_protocol::StreamVersion,
+    ) -> impl Future<Output = Result<Option<StreamPosition>, ProjectionProtocolError>> + Send + 'a
     {
         async move {
             let protocol = self
                 .projection_protocol
                 .read()
-                .map_err(|_| RepositoryError::LockPoisoned("projection checkpoint read"))?;
-            let Some((input, change)) = protocol
-                .inputs
-                .get(&InputKey::new(cursor_scope, generation))
-            else {
-                return Ok(None);
-            };
-            if matches!(
-                cursor_scope.compare_position(&input.cursor),
-                RevisionComparison::Incomparable
-            ) {
-                return Err(ProjectionProtocolError::IncomparableInput);
-            }
-            Ok(Some(ProjectionCheckpoint::new(
-                input.cursor.clone(),
-                change.clone(),
-                input.gap_free,
-            )?))
+                .map_err(|_| RepositoryError::LockPoisoned("projection stream head read"))?;
+            Ok(protocol
+                .heads
+                .get(&HeadKey {
+                    partition: PartitionKey::new(topology, partition),
+                    stream: stream.stream_bytes(),
+                })
+                .copied())
         }
     }
 
@@ -158,10 +148,7 @@ impl ProjectionProtocolInspect for InMemoryRepository {
             Ok(protocol
                 .failures
                 .get(failure_id)
-                .filter(|failure| {
-                    failure.input.topology() == topology
-                        && failure.input.projection_partition() == partition
-                })
+                .filter(|failure| &failure.topology == topology && &failure.partition == partition)
                 .cloned())
         }
     }

@@ -24,7 +24,7 @@ use super::execute::RegisteredCausalHandler;
 use super::outbox_wiring::{DynBusPublisher, OutboxConfigurator};
 use super::spec::HandlerSpec;
 use crate::application::{CommandMount, CommandMountRegistrar, CommandSpec};
-use crate::bus::{Message, MessageKind, OrderedDelivery};
+use crate::bus::{Message, MessageKind};
 #[cfg(feature = "graphql")]
 use crate::command::CommandConsistency;
 use crate::command::{
@@ -266,7 +266,7 @@ impl<D: Send + Sync + 'static> Routes<D> {
         &self.command_mounts
     }
 
-    /// Register one typed, ordered causal projector using the exact
+    /// Register one typed causal projector using the exact
     /// [`SurfaceProjector`] declaration also supplied to the GraphQL engine.
     ///
     /// Its inputs are canonical domain event occurrences; the handler receives
@@ -288,8 +288,8 @@ impl<D: Send + Sync + 'static> Routes<D> {
     /// handler.
     ///
     /// The handler receives the resolved projection token and must apply it
-    /// through its causal projector context. The framework still owns ordered
-    /// delivery, checkpoints, failures, and the atomic read-model commit.
+    /// through its causal projector context. The framework still owns input
+    /// order, receipts, failures, and the atomic read-model commit.
     #[cfg(feature = "graphql")]
     pub fn modeled_projector(self, projector: SurfaceProjector) -> ModeledProjectorRouteBuilder<D>
     where
@@ -811,7 +811,6 @@ where
         &'a self,
         projector: &'a str,
         message: &'a Message,
-        ordered: Option<&'a OrderedDelivery>,
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
@@ -822,7 +821,7 @@ where
                 .ok_or_else(|| HandlerError::UnknownCommand(message.name.clone()))?;
             match routed
                 .handler
-                .dispatch(&self.dependencies, message, ordered, final_attempt)
+                .dispatch(&self.dependencies, message, final_attempt)
                 .await
             {
                 Ok(()) => Ok(()),

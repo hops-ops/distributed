@@ -82,6 +82,7 @@ async fn publish(repository: &SqliteRepository, bus: &InMemoryBus, revision: &st
             stream: "revisions".into(),
             position: 1,
             key: revision.into(),
+            variant: None,
         },
         std::time::UNIX_EPOCH,
         [(

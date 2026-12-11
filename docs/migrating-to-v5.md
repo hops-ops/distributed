@@ -98,6 +98,14 @@ does not cover internal changes.
 - Kafka topics are keyed by stream id and the topic layout changed;
   `with_strip_prefix` is removed. `MessageSource` has a `finish()` method.
 - The `redis` feature is `redis-streams` (`bus::RedisStreamBus`).
+- The SQL buses fence their log with `bus::SqlLogEpoch`:
+  `with_source_epoch(ProjectionEpoch)` is `with_log_epoch(SqlLogEpoch)` and
+  `reset_ordered_log` is `reset_log`.
+- A stream-ordered projection needs each aggregate's events in order, which
+  Redis Streams, RabbitMQ, a default Knative broker and a celld Queue relay
+  do not give yet (see
+  the [bus contract](bus-contract.md#where-transports-differ)); snapshot
+  projections run on every bus.
 - **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`
   renders the Triggers. Each Trigger now has a `delivery` block (5
   exponential retries, then a `deadLetterSink` at the service's
@@ -183,6 +191,17 @@ does not cover internal changes.
 - Migration `0018` adds a partial index of stopped projection partitions,
   which the health check reads.
 - Migration `0019` adds the `dead_letters` table.
+- Migration `0020` orders projector inputs by their stream version and drops
+  the old input evidence: broker cursors, delivery aliases, receipts and
+  every terminal-failure record. Records, observations, ownership and the
+  change log are kept. Receipts start empty, so an input delivered again
+  after the upgrade applies again: a snapshot program ignores it, a
+  stream-ordered program applies it a second time (rebuild one that cannot
+  tolerate that). Stopped partitions are released and pending repairs
+  cancelled; every partition is back at generation 1. A command waiting on
+  read-your-writes for an input whose failure was recorded before the
+  upgrade no longer sees that input as failed: it waits until the input
+  applies, or until its own timeout.
 - PostgreSQL text range comparisons and `order_by` use `COLLATE "C"`; an
   index meant to serve them must use that collation.
 

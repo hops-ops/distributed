@@ -97,7 +97,6 @@ mod message_name;
 mod nats;
 #[cfg(feature = "nats")]
 mod nats_bus;
-mod ordered_delivery;
 #[cfg(feature = "postgres")]
 mod postgres_bus;
 mod publisher;
@@ -162,7 +161,6 @@ pub use in_memory_bus::{InMemoryBus, InMemoryReceived};
 pub(crate) use message::strip_address_prefix;
 pub use message::{Message, MessageKind, PayloadDecodeError, SubscriptionPlan};
 pub use message_name::{validate_message_name, MessageNameError, MAX_MESSAGE_NAME_LEN};
-pub use ordered_delivery::OrderedDelivery;
 #[cfg(feature = "postgres")]
 pub use postgres_bus::{LogReceived, PostgresBus, QueueReceived};
 pub use publisher::MessagePublisher;
@@ -179,6 +177,8 @@ pub use run_options::{
 pub use runner::run_source;
 pub use shutdown::Shutdown;
 pub use source::{MessageSource, ReceivedMessage};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use sql_bus_common::SqlLogEpoch;
 #[cfg(feature = "sqlite")]
 pub use sqlite_bus::{SqliteBus, SqliteLogReceived, SqliteQueueReceived};
 pub use stable_id::{validate_stable_message_id, StableMessageIdError, MAX_STABLE_MESSAGE_ID_LEN};

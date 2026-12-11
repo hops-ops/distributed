@@ -4,19 +4,20 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::bus::{Message, OrderedDelivery};
+use crate::bus::Message;
 use crate::projection_protocol::{
-    CompiledProjectionTopology, ProjectionGeneration, ProjectionInputCursor,
-    ProjectionInputDisposition, ProjectionModelOwnership, ProjectionProtocolError,
-    ProjectionProtocolStore, ProjectionWorkspace, ProjectorTopologyId, TrustedProjectionInput,
+    out_of_order, CompiledProjectionTopology, InputOrder, ProjectionCommitBatch,
+    ProjectionGeneration, ProjectionInputDisposition, ProjectionModelOwnership,
+    ProjectionProtocolError, ProjectionProtocolStore, ProjectionWorkspace, ProjectorTopologyId,
+    TrustedProjectionInput, OUT_OF_ORDER_INPUT,
 };
 
 use super::super::dependencies::CausalProjectionRouteDependencies;
 use super::super::HandlerError;
 use super::context::{unavailable_workspace, CausalProjectorContext};
 use super::errors::{
-    canonical_message_fingerprint, handle_projector_error, preflight_runtime_state,
-    projection_error_is_retryable, record_terminal_protocol_failure, terminal_recorded,
+    handle_projector_error, projection_error_is_retryable, record_terminal_protocol_failure,
+    terminal_recorded,
 };
 use super::handle::ProjectionRepairHandle;
 use super::input::ProjectorInput;
@@ -57,12 +58,64 @@ async fn stopped_failures<S: ProjectionProtocolStore>(
         .collect())
 }
 
+/// Whether the projector runs on `input`: not when it is applied already. A
+/// late input runs in a snapshot program, whose rows prove it superseded; in
+/// a stream-ordered one it is the recorded failure `out_of_order_input`.
+async fn runs_on<S: ProjectionProtocolStore>(
+    store: &S,
+    input: &TrustedProjectionInput,
+    order: InputOrder,
+    final_attempt: bool,
+) -> Result<bool, HandlerError> {
+    match store.projection_input_disposition(input).await? {
+        ProjectionInputDisposition::Pending => Ok(true),
+        ProjectionInputDisposition::Duplicate(_) => Ok(false),
+        ProjectionInputDisposition::Late { .. } if order == InputOrder::Snapshot => Ok(true),
+        ProjectionInputDisposition::Late { head } => Err(record_terminal_protocol_failure(
+            store,
+            input.clone(),
+            OUT_OF_ORDER_INPUT,
+            out_of_order(input, head),
+            final_attempt,
+        )
+        .await),
+    }
+}
+
+/// Commit `batch`, recording a terminal failure of `failure_input` under
+/// `code` when the commit cannot apply and redelivery will not change that.
+async fn commit<S: ProjectionProtocolStore>(
+    store: &S,
+    batch: ProjectionCommitBatch,
+    failure_input: TrustedProjectionInput,
+    code: &'static str,
+    final_attempt: bool,
+) -> Result<(), HandlerError> {
+    match store.commit_projection(batch).await {
+        Ok(_) => Ok(()),
+        Err(ProjectionProtocolError::PartitionStopped { failure_id }) => {
+            Err(terminal_recorded(&failure_input.topology, failure_id))
+        }
+        Err(error) if projection_error_is_retryable(&error) => Err(error.into()),
+        Err(error) => {
+            let code = if matches!(error, ProjectionProtocolError::OutOfOrderInput { .. }) {
+                OUT_OF_ORDER_INPUT
+            } else {
+                code
+            };
+            Err(
+                record_terminal_protocol_failure(store, failure_input, code, error, final_attempt)
+                    .await,
+            )
+        }
+    }
+}
+
 pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
     fn dispatch<'a>(
         &'a self,
         dependencies: &'a D,
         message: &'a Message,
-        ordered: Option<&'a OrderedDelivery>,
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a>;
 
@@ -178,58 +231,39 @@ where
         &'a self,
         dependencies: &'a D,
         message: &'a Message,
-        ordered: Option<&'a OrderedDelivery>,
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let store = dependencies.__causal_projection_store();
             let input =
-                ProjectorInput::admit(store, &self.compiled, message, ordered, final_attempt)
-                    .await?;
-            let (ordered, message_id, causation_id, occurrence) = (
-                input.ordered,
-                input.message_id,
-                input.causation_id,
-                &input.occurrence,
-            );
-            let lowered = if self.executor.matches(occurrence) {
-                match self.executor.plan(occurrence) {
-                    Ok(lowered) => Some(lowered),
-                    Err(error) => {
-                        return Err(input
-                            .refuse(
-                                store,
-                                &self.compiled,
-                                HandlerError::Other(Box::new(error)),
-                                final_attempt,
-                            )
-                            .await)
-                    }
-                }
-            } else if self.executor.has_unit_partition() {
+                ProjectorInput::admit(store, &self.compiled, message, final_attempt).await?;
+            let occurrence = &input.occurrence;
+            if !self.executor.matches(occurrence) {
                 // Name-based transports may fan one event name to descriptors
                 // with distinct versions/schemas. A well-formed occurrence
-                // outside this exact selector set is not a projector failure.
-                // Unit partitions still seal an empty checkpoint so gap-free
-                // source ordering remains contiguous for the next match.
-                None
-            } else {
-                // A dynamic partition cannot be derived from an occurrence
-                // outside the program's body contract. Dynamic modeled
-                // projectors never claim source-wide gap-free ordering, so the
-                // broker ACK is sufficient and no false partition cursor is
-                // invented.
+                // outside this exact selector set is not this projector's.
                 return Ok(());
+            }
+            let lowered = match self.executor.plan(occurrence) {
+                Ok(lowered) => lowered,
+                Err(error) => {
+                    return Err(input
+                        .refuse(
+                            store,
+                            &self.compiled,
+                            HandlerError::Other(Box::new(error)),
+                            final_attempt,
+                        )
+                        .await)
+                }
             };
-            let partition_value = lowered
-                .as_ref()
-                .map(|lowered| {
-                    crate::projection::executor::resolved_partition_json(
-                        lowered.resolved.partition(),
-                    )
-                })
-                .transpose()?
-                .flatten();
+            let order = if lowered.resolved.source_snapshots() {
+                InputOrder::Snapshot
+            } else {
+                InputOrder::Stream
+            };
+            let partition_value =
+                crate::projection::executor::resolved_partition_json(lowered.resolved.partition())?;
             let projection_partition = self
                 .compiled
                 .codec()
@@ -239,55 +273,11 @@ where
                         "modeled causal projector partition could not be encoded: {error}"
                     ))
                 })?;
-            let cursor = ProjectionInputCursor::new(
-                self.compiled.topology().clone(),
-                projection_partition.clone(),
-                ordered.source().clone(),
-                ordered.epoch().clone(),
-                ordered.position(),
-            )
-            .map_err(ProjectionProtocolError::from)?;
-            let fingerprint = canonical_message_fingerprint(message);
-            let gap_free = ordered.is_gap_free() && partition_value.is_none();
-
-            store
-                .register_projection_models(self.compiled.topology(), self.compiled.ownership())
+            let trusted = input
+                .trusted(store, &self.compiled, projection_partition)
                 .await?;
-            let runtime_state = store
-                .projection_partition_runtime_state(self.compiled.topology(), &projection_partition)
-                .await?;
-            let generation = preflight_runtime_state(
-                runtime_state.as_ref(),
-                &cursor,
-                fingerprint,
-                message_id,
-                causation_id,
-                gap_free,
-            )?;
-            let trusted = TrustedProjectionInput::mint(
-                cursor,
-                fingerprint,
-                message_id,
-                causation_id,
-                generation,
-                gap_free,
-            )?;
-            match store.projection_input_disposition(&trusted).await? {
-                ProjectionInputDisposition::Pending => {}
-                ProjectionInputDisposition::Redelivery => {
-                    store
-                        .commit_projection(crate::projection_protocol::ProjectionCommitBatch {
-                            input: trusted,
-                            ownership: self.compiled.ownership().to_vec(),
-                            mutations: Vec::new(),
-                            observations: Vec::new(),
-                        })
-                        .await?;
-                    return Ok(());
-                }
-                ProjectionInputDisposition::Duplicate(_) | ProjectionInputDisposition::Stale(_) => {
-                    return Ok(())
-                }
+            if !runs_on(store, &trusted, order, final_attempt).await? {
+                return Ok(());
             }
             let failure_input = trusted.clone();
             let workspace = ProjectionWorkspace::new_with_program_id(
@@ -295,7 +285,8 @@ where
                 partition_value,
                 trusted,
                 Some(self.executor.program_id),
-            )?;
+            )?
+            .with_order(order);
             let (context, workspace) =
                 CausalProjectorContext::new(message, D::Store::clone(store), workspace);
             if let Some(handle) = &self.handle {
@@ -324,17 +315,15 @@ where
                     )
                     .await);
                 }
-            } else if let Some(lowered) = lowered {
-                if let Err(error) = context.apply_portable(lowered).await {
-                    return Err(handle_projector_error(
-                        store,
-                        failure_input,
-                        "modeled_apply",
-                        error,
-                        final_attempt,
-                    )
-                    .await);
-                }
+            } else if let Err(error) = context.apply_portable(lowered).await {
+                return Err(handle_projector_error(
+                    store,
+                    failure_input,
+                    "modeled_apply",
+                    error,
+                    final_attempt,
+                )
+                .await);
             }
             let workspace = workspace
                 .lock()
@@ -354,21 +343,14 @@ where
                     .await)
                 }
             };
-            match store.commit_projection(batch).await {
-                Ok(_) => Ok(()),
-                Err(ProjectionProtocolError::PartitionStopped { failure_id }) => {
-                    Err(terminal_recorded(self.compiled.topology(), failure_id))
-                }
-                Err(error) if projection_error_is_retryable(&error) => Err(error.into()),
-                Err(error) => Err(record_terminal_protocol_failure(
-                    store,
-                    failure_input,
-                    "modeled_commit_projection",
-                    error,
-                    final_attempt,
-                )
-                .await),
-            }
+            commit(
+                store,
+                batch,
+                failure_input,
+                "modeled_commit_projection",
+                final_attempt,
+            )
+            .await
         })
     }
 }
@@ -445,16 +427,12 @@ where
         &'a self,
         dependencies: &'a D,
         message: &'a Message,
-        ordered: Option<&'a OrderedDelivery>,
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let store = dependencies.__causal_projection_store();
             let input =
-                ProjectorInput::admit(store, &self.compiled, message, ordered, final_attempt)
-                    .await?;
-            let (ordered, message_id, causation_id) =
-                (input.ordered, input.message_id, input.causation_id);
+                ProjectorInput::admit(store, &self.compiled, message, final_attempt).await?;
             // The handler's input is the occurrence's body; a partition path
             // reads the body too.
             let body = match input.occurrence.decode_body::<Value>() {
@@ -487,63 +465,12 @@ where
                         "causal projector partition could not be encoded: {error}"
                     ))
                 })?;
-            let cursor = ProjectionInputCursor::new(
-                self.compiled.topology().clone(),
-                projection_partition.clone(),
-                ordered.source().clone(),
-                ordered.epoch().clone(),
-                ordered.position(),
-            )
-            .map_err(ProjectionProtocolError::from)?;
-            let fingerprint = canonical_message_fingerprint(message);
-            // Adapter gap-free evidence is scoped to its source partition.
-            // A dynamic input-path partition splits that sequence, so it can
-            // preserve ordering but cannot prove gap-free progress for any one
-            // derived projection partition.
-            let gap_free =
-                ordered.is_gap_free() && self.compiled.partition().preserves_source_sequence();
-
-            // Idempotent global ownership bootstrap deliberately precedes every
-            // partition read/handler invocation. Adapters make repeated exact
-            // registration cheap and reject any conflicting owner.
-            store
-                .register_projection_models(self.compiled.topology(), self.compiled.ownership())
+            let trusted = input
+                .trusted(store, &self.compiled, projection_partition)
                 .await?;
-            let runtime_state = store
-                .projection_partition_runtime_state(self.compiled.topology(), &projection_partition)
-                .await?;
-            let generation = preflight_runtime_state(
-                runtime_state.as_ref(),
-                &cursor,
-                fingerprint,
-                message_id,
-                causation_id,
-                gap_free,
-            )?;
-            let trusted = TrustedProjectionInput::mint(
-                cursor,
-                fingerprint,
-                message_id,
-                causation_id,
-                generation,
-                gap_free,
-            )?;
-            match store.projection_input_disposition(&trusted).await? {
-                ProjectionInputDisposition::Pending => {}
-                ProjectionInputDisposition::Redelivery => {
-                    store
-                        .commit_projection(crate::projection_protocol::ProjectionCommitBatch {
-                            input: trusted,
-                            ownership: self.compiled.ownership().to_vec(),
-                            mutations: Vec::new(),
-                            observations: Vec::new(),
-                        })
-                        .await?;
-                    return Ok(());
-                }
-                ProjectionInputDisposition::Duplicate(_) | ProjectionInputDisposition::Stale(_) => {
-                    return Ok(())
-                }
+            // A closure handler folds its inputs in stream order.
+            if !runs_on(store, &trusted, InputOrder::Stream, final_attempt).await? {
+                return Ok(());
             }
             let failure_input = trusted.clone();
             let typed = match serde_json::from_value::<I>(body) {
@@ -591,21 +518,14 @@ where
                     .await)
                 }
             };
-            match store.commit_projection(batch).await {
-                Ok(_) => Ok(()),
-                Err(ProjectionProtocolError::PartitionStopped { failure_id }) => {
-                    Err(terminal_recorded(self.compiled.topology(), failure_id))
-                }
-                Err(error) if projection_error_is_retryable(&error) => Err(error.into()),
-                Err(error) => Err(record_terminal_protocol_failure(
-                    store,
-                    failure_input,
-                    "commit_projection",
-                    error,
-                    final_attempt,
-                )
-                .await),
-            }
+            commit(
+                store,
+                batch,
+                failure_input,
+                "commit_projection",
+                final_attempt,
+            )
+            .await
         })
     }
 }

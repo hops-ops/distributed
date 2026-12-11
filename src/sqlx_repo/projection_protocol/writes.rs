@@ -601,7 +601,7 @@ where
 
 pub(super) fn decode_source_snapshot(
     value: Option<String>,
-) -> Result<Option<crate::projection_protocol::SourceSnapshotVersion>, ProjectionProtocolError> {
+) -> Result<Option<crate::projection_protocol::StreamVersion>, ProjectionProtocolError> {
     value
         .map(|value| {
             if value.len() > 16384 {
@@ -609,9 +609,8 @@ pub(super) fn decode_source_snapshot(
                     "source snapshot exceeds bounded metadata size",
                 ));
             }
-            let snapshot: crate::projection_protocol::SourceSnapshotVersion =
-                serde_json::from_str(&value)
-                    .map_err(|error| corrupt_storage(format!("decode source snapshot: {error}")))?;
+            let snapshot: crate::projection_protocol::StreamVersion = serde_json::from_str(&value)
+                .map_err(|error| corrupt_storage(format!("decode source snapshot: {error}")))?;
             snapshot
                 .validate_stored()
                 .map_err(|error| corrupt_storage(error.to_string()))?;
@@ -901,344 +900,6 @@ where
     Ok(())
 }
 
-pub(super) async fn store_input_cursor_in_tx<DB>(
-    tx: &mut Transaction<'_, DB>,
-    input: &TrustedProjectionInput,
-    change: &ProjectionChangeCursor,
-) -> Result<(), ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB>,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
-    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
-{
-    let cursor = &input.cursor;
-    let topology_hash = cursor.topology().digest();
-    let partition_hash = cursor.projection_partition().digest();
-    let source = cursor.source();
-    let source_bytes = source.canonical_name_bytes();
-    let source_hash = source.digest();
-    let source_partition_hash = source.partition_digest();
-    let mut builder = QueryBuilder::<DB>::new(
-        "INSERT INTO projection_input_cursors \
-         (topology_hash, partition_hash, source_bytes, source_hash, source_partition_bytes, \
-         source_partition_hash, source_epoch, source_position, input_hash, message_id, \
-         causation_id, gap_free, generation, change_epoch, change_position) VALUES (",
-    );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(source_bytes.as_slice());
-    builder.push(", ");
-    builder.push_bind(source_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(source.canonical_partition_bytes());
-    builder.push(", ");
-    builder.push_bind(source_partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(cursor.epoch().as_str());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        cursor.position(),
-        "projection input position",
-    )?);
-    builder.push(", ");
-    let input_hash = input.fingerprint.digest();
-    builder.push_bind(input_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(input.message_id.as_str());
-    builder.push(", ");
-    builder.push_bind(input.causation_id.as_str());
-    builder.push(", ");
-    builder.push_bind(i64::from(input.gap_free));
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        input.generation.get(),
-        "projection generation",
-    )?);
-    builder.push(", ");
-    builder.push_bind(change.epoch().as_str());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        change.position(),
-        "projection change position",
-    )?);
-    builder.push(
-        ") ON CONFLICT \
-         (topology_hash, partition_hash, source_hash, source_partition_hash, generation) \
-         DO UPDATE SET source_bytes = excluded.source_bytes, \
-         source_partition_bytes = excluded.source_partition_bytes, source_epoch = excluded.source_epoch, \
-         source_position = excluded.source_position, input_hash = excluded.input_hash, \
-         message_id = excluded.message_id, causation_id = excluded.causation_id, \
-         gap_free = excluded.gap_free, change_epoch = excluded.change_epoch, \
-         change_position = excluded.change_position",
-    );
-    builder
-        .build()
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| protocol_storage_error::<DB>("store projection input cursor", error))?;
-    Ok(())
-}
-
-pub(super) async fn insert_input_identity_in_tx<DB>(
-    tx: &mut Transaction<'_, DB>,
-    input: &TrustedProjectionInput,
-) -> Result<(), ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
-    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    let cursor = &input.cursor;
-    let topology_hash = cursor.topology().digest();
-    let partition_hash = cursor.projection_partition().digest();
-    let source = cursor.source();
-    let source_bytes = source.canonical_name_bytes();
-    let source_hash = source.digest();
-    let source_partition_hash = source.partition_digest();
-    let input_hash = input.fingerprint.digest();
-    let mut builder = QueryBuilder::<DB>::new(
-        "INSERT INTO projection_input_identities \
-         (topology_hash, partition_hash, source_bytes, source_hash, source_partition_bytes, \
-         source_partition_hash, source_epoch, source_position, input_hash, message_id, \
-         causation_id, gap_free) VALUES (",
-    );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(source_bytes.as_slice());
-    builder.push(", ");
-    builder.push_bind(source_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(source.canonical_partition_bytes());
-    builder.push(", ");
-    builder.push_bind(source_partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(cursor.epoch().as_str());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        cursor.position(),
-        "projection input identity position",
-    )?);
-    builder.push(", ");
-    builder.push_bind(input_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(input.message_id.as_str());
-    builder.push(", ");
-    builder.push_bind(input.causation_id.as_str());
-    builder.push(", ");
-    builder.push_bind(i64::from(input.gap_free));
-    builder.push(") ON CONFLICT DO NOTHING");
-    let result =
-        builder.build().execute(&mut **tx).await.map_err(|error| {
-            protocol_storage_error::<DB>("insert projection input identity", error)
-        })?;
-    if DB::rows_affected(&result) == 1 {
-        return Ok(());
-    }
-
-    if let Some(existing) = input_identity_by_cursor_in_tx(tx, input).await? {
-        if same_input(&existing, input) {
-            return Ok(());
-        }
-        return Err(ProjectionProtocolError::InputCorruption);
-    }
-    if input_identity_by_message_in_tx(tx, input).await?.is_some() {
-        // The canonical unique binding wins races across projection partitions.
-        // Revalidate against it before retaining a distinct broker delivery.
-        validate_input_identity_in_tx(tx, input).await?;
-        let mut alias = QueryBuilder::<DB>::new(
-            "INSERT INTO projection_input_delivery_aliases \
-             (topology_hash, partition_hash, source_hash, source_partition_hash, \
-             source_epoch, source_position, message_id) VALUES (",
-        );
-        alias.push_bind(topology_hash.as_slice());
-        alias.push(", ").push_bind(partition_hash.as_slice());
-        alias.push(", ").push_bind(source_hash.as_slice());
-        alias.push(", ").push_bind(source_partition_hash.as_slice());
-        alias.push(", ").push_bind(cursor.epoch().as_str());
-        alias.push(", ").push_bind(to_i64::<DB>(
-            cursor.position(),
-            "projection alias position",
-        )?);
-        alias.push(", ").push_bind(input.message_id.as_str());
-        alias.push(") ON CONFLICT DO NOTHING");
-        alias.build().execute(&mut **tx).await.map_err(|error| {
-            protocol_storage_error::<DB>("insert projection delivery alias", error)
-        })?;
-        let stored = input_identity_by_cursor_in_tx(tx, input)
-            .await?
-            .ok_or_else(|| corrupt_storage("projection alias insert has no readable identity"))?;
-        return if same_input(&stored, input) {
-            Ok(())
-        } else {
-            Err(ProjectionProtocolError::InputCorruption)
-        };
-    }
-    Err(corrupt_storage(
-        "projection input identity collided without a readable conflicting row",
-    ))
-}
-
-pub(super) async fn insert_input_receipt_in_tx<DB>(
-    tx: &mut Transaction<'_, DB>,
-    input: &TrustedProjectionInput,
-    outcome_kind: &'static str,
-    failure_id: Option<&str>,
-    change: &ProjectionChangeCursor,
-) -> Result<(), ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB>,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
-    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
-{
-    let cursor = &input.cursor;
-    let topology_hash = cursor.topology().digest();
-    let partition_hash = cursor.projection_partition().digest();
-    let source = cursor.source();
-    let source_bytes = source.canonical_name_bytes();
-    let source_hash = source.digest();
-    let source_partition_hash = source.partition_digest();
-    let input_hash = input.fingerprint.digest();
-    let mut builder = QueryBuilder::<DB>::new(
-        "INSERT INTO projection_input_receipts \
-         (topology_hash, partition_hash, generation, message_id, source_bytes, source_hash, \
-         source_partition_bytes, source_partition_hash, source_epoch, source_position, input_hash, \
-         causation_id, gap_free, outcome_kind, failure_id, change_epoch, change_position) VALUES (",
-    );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        input.generation.get(),
-        "projection generation",
-    )?);
-    builder.push(", ");
-    builder.push_bind(input.message_id.as_str());
-    builder.push(", ");
-    builder.push_bind(source_bytes.as_slice());
-    builder.push(", ");
-    builder.push_bind(source_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(source.canonical_partition_bytes());
-    builder.push(", ");
-    builder.push_bind(source_partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(cursor.epoch().as_str());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        cursor.position(),
-        "projection input position",
-    )?);
-    builder.push(", ");
-    builder.push_bind(input_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(input.causation_id.as_str());
-    builder.push(", ");
-    builder.push_bind(i64::from(input.gap_free));
-    builder.push(", ");
-    builder.push_bind(outcome_kind);
-    builder.push(", ");
-    if let Some(failure_id) = failure_id {
-        builder.push_bind(failure_id);
-    } else {
-        builder.push("NULL");
-    }
-    builder.push(", ");
-    builder.push_bind(change.epoch().as_str());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        change.position(),
-        "projection change position",
-    )?);
-    builder.push(") ON CONFLICT DO NOTHING");
-    let result =
-        builder.build().execute(&mut **tx).await.map_err(|error| {
-            protocol_storage_error::<DB>("insert projection input receipt", error)
-        })?;
-    if DB::rows_affected(&result) != 1 {
-        return Err(corrupt_storage(
-            "projection input receipt collided while its partition lock was held",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) async fn ensure_inbox_available_in_tx<DB>(
-    tx: &mut Transaction<'_, DB>,
-    input: &TrustedProjectionInput,
-) -> Result<(), ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
-{
-    let receipt = input.inbox_receipt();
-    receipt.validate()?;
-    let mut builder = QueryBuilder::<DB>::new("SELECT 1 FROM consumer_inbox WHERE consumer = ");
-    builder.push_bind(receipt.consumer.as_str());
-    builder.push(" AND message_id = ");
-    builder.push_bind(receipt.message_id.as_str());
-    builder.push(" LIMIT 1");
-    if builder
-        .build()
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| protocol_storage_error::<DB>("check projection consumer inbox", error))?
-        .is_some()
-    {
-        return Err(ProjectionProtocolError::MessageIdReuse {
-            message_id: input.message_id.clone(),
-        });
-    }
-    Ok(())
-}
-
-pub(super) async fn insert_inbox_in_tx<DB>(
-    tx: &mut Transaction<'_, DB>,
-    input: &TrustedProjectionInput,
-) -> Result<(), ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
-{
-    let receipt = input.inbox_receipt();
-    let mut builder =
-        QueryBuilder::<DB>::new("INSERT INTO consumer_inbox (consumer, message_id) VALUES (");
-    builder.push_bind(receipt.consumer.as_str());
-    builder.push(", ");
-    builder.push_bind(receipt.message_id.as_str());
-    builder.push(") ON CONFLICT DO NOTHING");
-    let result =
-        builder.build().execute(&mut **tx).await.map_err(|error| {
-            protocol_storage_error::<DB>("insert projection consumer inbox", error)
-        })?;
-    if DB::rows_affected(&result) != 1 {
-        return Err(corrupt_storage(
-            "projection consumer inbox collided while its partition lock was held",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) async fn update_partition_head_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     topology: &ProjectorTopologyId,
@@ -1366,56 +1027,19 @@ where
     DB: SqlxRepoBackend,
     for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> Option<String>: Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let source_bytes: Vec<u8> = row
-        .try_get("source_bytes")
-        .map_err(|error| protocol_storage_error::<DB>("decode failure source bytes", error))?;
-    let source_hash: Vec<u8> = row
-        .try_get("source_hash")
-        .map_err(|error| protocol_storage_error::<DB>("decode failure source hash", error))?;
-    let source_partition_bytes: Vec<u8> =
-        row.try_get("source_partition_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode failure source partition bytes", error)
-        })?;
-    let source_partition_hash: Vec<u8> = row.try_get("source_partition_hash").map_err(|error| {
-        protocol_storage_error::<DB>("decode failure source partition hash", error)
-    })?;
-    let source =
-        ProjectionSource::from_canonical_name_bytes(&source_bytes, source_partition_bytes.clone())?;
-    verify_digest(&source_hash, source.digest(), "projection failure source")?;
-    verify_digest(
-        &source_partition_hash,
-        source.partition_digest(),
-        "projection failure source partition",
-    )?;
-    let source_epoch: String = row
-        .try_get("source_epoch")
-        .map_err(|error| protocol_storage_error::<DB>("decode failure source epoch", error))?;
-    let source_position = from_i64::<DB>(
-        row.try_get("source_position").map_err(|error| {
-            protocol_storage_error::<DB>("decode failure source position", error)
-        })?,
-        "failure source position",
-    )?;
     let input_hash = decode_digest(
         row.try_get("input_hash")
             .map_err(|error| protocol_storage_error::<DB>("decode failure input hash", error))?,
         "projection input",
     )?;
-    let gap_free = match row
-        .try_get::<i64, _>("gap_free")
-        .map_err(|error| protocol_storage_error::<DB>("decode failure gap-free flag", error))?
-    {
-        0 => false,
-        1 => true,
-        value => {
-            return Err(corrupt_storage(format!(
-                "failure gap-free flag contains invalid value {value}"
-            )))
-        }
-    };
+    let version =
+        decode_source_snapshot(row.try_get("stream_version").map_err(|error| {
+            protocol_storage_error::<DB>("decode failure stream version", error)
+        })?)?;
     let failure_bytes: Vec<u8> = row
         .try_get("failure_bytes")
         .map_err(|error| protocol_storage_error::<DB>("decode projection failure bytes", error))?;
@@ -1455,13 +1079,9 @@ where
             failure_id: row.try_get("failure_id").map_err(|error| {
                 protocol_storage_error::<DB>("decode projection failure ID", error)
             })?,
-            input: ProjectionInputCursor::new(
-                topology.clone(),
-                partition.clone(),
-                source,
-                ProjectionEpoch::new(source_epoch)?,
-                source_position,
-            )?,
+            topology: topology.clone(),
+            partition: partition.clone(),
+            version,
             input_fingerprint: ProjectionInputFingerprint::from_digest(input_hash),
             message_id: row.try_get("message_id").map_err(|error| {
                 protocol_storage_error::<DB>("decode failure message ID", error)
@@ -1470,7 +1090,6 @@ where
                 protocol_storage_error::<DB>("decode failure causation ID", error)
             })?,
             generation,
-            gap_free,
             failure_code: row.try_get("failure_code").map_err(|error| {
                 protocol_storage_error::<DB>("decode projection failure code", error)
             })?,
@@ -1486,6 +1105,11 @@ where
     })
 }
 
+/// The columns [`decode_failure_row`] reads.
+pub(super) const FAILURE_COLUMNS: &str = "failure_id, message_id, input_hash, causation_id, \
+     generation, stream_version, failure_code, failure_bytes, failure_hash, change_epoch, \
+     change_position";
+
 pub(super) async fn failure_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     topology: &ProjectorTopologyId,
@@ -1499,6 +1123,7 @@ where
     DB::Arguments: IntoArguments<DB>,
     for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> Option<String>: Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
@@ -1506,12 +1131,9 @@ where
 {
     let topology_hash = topology.digest();
     let partition_hash = partition.digest();
-    let mut builder = QueryBuilder::<DB>::new(
-        "SELECT failure_id, source_bytes, source_hash, source_partition_bytes, \
-         source_partition_hash, source_epoch, source_position, input_hash, message_id, \
-         causation_id, gap_free, generation, failure_code, failure_bytes, failure_hash, \
-         change_epoch, change_position FROM projection_failures WHERE topology_hash = ",
-    );
+    let mut builder = QueryBuilder::<DB>::new(format!(
+        "SELECT {FAILURE_COLUMNS} FROM projection_failures WHERE topology_hash = "
+    ));
     builder.push_bind(topology_hash.as_slice());
     builder.push(" AND partition_hash = ");
     builder.push_bind(partition_hash.as_slice());
@@ -1539,20 +1161,21 @@ where
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
 {
-    let cursor = &batch.input.cursor;
-    let topology_hash = cursor.topology().digest();
-    let partition_hash = cursor.projection_partition().digest();
-    let source = cursor.source();
-    let source_bytes = source.canonical_name_bytes();
-    let source_hash = source.digest();
-    let source_partition_hash = source.partition_digest();
-    let input_hash = batch.input.fingerprint.digest();
+    let input = &batch.input;
+    let topology_hash = input.topology.digest();
+    let partition_hash = input.partition.digest();
+    let input_hash = input.fingerprint.digest();
+    let version = input
+        .version
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| corrupt_storage(format!("encode failure stream version: {error}")))?;
     let mut builder = QueryBuilder::<DB>::new(
         "INSERT INTO projection_failures \
-         (topology_hash, partition_hash, failure_id, source_bytes, source_hash, \
-         source_partition_bytes, source_partition_hash, source_epoch, source_position, \
-         input_hash, message_id, causation_id, gap_free, generation, failure_code, \
-         failure_bytes, failure_hash, change_epoch, change_position) VALUES (",
+         (topology_hash, partition_hash, failure_id, message_id, input_hash, causation_id, \
+         generation, stream_version, failure_code, failure_bytes, failure_hash, change_epoch, \
+         change_position) VALUES (",
     );
     builder.push_bind(topology_hash.as_slice());
     builder.push(", ");
@@ -1560,33 +1183,21 @@ where
     builder.push(", ");
     builder.push_bind(batch.failure_id.as_str());
     builder.push(", ");
-    builder.push_bind(source_bytes.as_slice());
-    builder.push(", ");
-    builder.push_bind(source_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(source.canonical_partition_bytes());
-    builder.push(", ");
-    builder.push_bind(source_partition_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(cursor.epoch().as_str());
-    builder.push(", ");
-    builder.push_bind(to_i64::<DB>(
-        cursor.position(),
-        "projection failure source position",
-    )?);
+    builder.push_bind(input.message_id.as_str());
     builder.push(", ");
     builder.push_bind(input_hash.as_slice());
     builder.push(", ");
-    builder.push_bind(batch.input.message_id.as_str());
-    builder.push(", ");
-    builder.push_bind(batch.input.causation_id.as_str());
-    builder.push(", ");
-    builder.push_bind(i64::from(batch.input.gap_free));
+    builder.push_bind(input.causation_id.as_str());
     builder.push(", ");
     builder.push_bind(to_i64::<DB>(
-        batch.input.generation.get(),
+        input.generation.get(),
         "projection failure generation",
     )?);
+    builder.push(", ");
+    match &version {
+        Some(version) => builder.push_bind(version.as_str()),
+        None => builder.push("NULL"),
+    };
     builder.push(", ");
     builder.push_bind(batch.failure_code.as_str());
     builder.push(", ");
@@ -1627,46 +1238,12 @@ where
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
 {
-    let cursor = &batch.input.cursor;
-    let topology_hash = cursor.topology().digest();
-    let partition_hash = cursor.projection_partition().digest();
-    let source = cursor.source();
-    let source_bytes = source.canonical_name_bytes();
-    let source_hash = source.digest();
-    let source_partition_hash = source.partition_digest();
-    let input_hash = batch.input.fingerprint.digest();
+    let topology_hash = batch.input.topology.digest();
+    let partition_hash = batch.input.partition.digest();
     let mut builder = QueryBuilder::<DB>::new("UPDATE projection_partitions SET change_head = ");
     builder.push_bind(to_i64::<DB>(change_head, "projection change head")?);
-    builder.push(", pending_retry_failure_id = NULL, stopped_failure_id = ");
+    builder.push(", pending_retry_failure_id = NULL, stop_failure_id = ");
     builder.push_bind(batch.failure_id.as_str());
-    builder.push(", stopped_source_bytes = ");
-    builder.push_bind(source_bytes.as_slice());
-    builder.push(", stopped_source_hash = ");
-    builder.push_bind(source_hash.as_slice());
-    builder.push(", stopped_source_partition_bytes = ");
-    builder.push_bind(source.canonical_partition_bytes());
-    builder.push(", stopped_source_partition_hash = ");
-    builder.push_bind(source_partition_hash.as_slice());
-    builder.push(", stopped_source_epoch = ");
-    builder.push_bind(cursor.epoch().as_str());
-    builder.push(", stopped_source_position = ");
-    builder.push_bind(to_i64::<DB>(
-        cursor.position(),
-        "stopped projection source position",
-    )?);
-    builder.push(", stopped_generation = ");
-    builder.push_bind(to_i64::<DB>(
-        batch.input.generation.get(),
-        "stopped projection generation",
-    )?);
-    builder.push(", stopped_input_hash = ");
-    builder.push_bind(input_hash.as_slice());
-    builder.push(", stopped_message_id = ");
-    builder.push_bind(batch.input.message_id.as_str());
-    builder.push(", stopped_causation_id = ");
-    builder.push_bind(batch.input.causation_id.as_str());
-    builder.push(", stopped_gap_free = ");
-    builder.push_bind(i64::from(batch.input.gap_free));
     builder.push(" WHERE topology_hash = ");
     builder.push_bind(topology_hash.as_slice());
     builder.push(" AND partition_hash = ");

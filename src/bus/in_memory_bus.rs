@@ -27,8 +27,7 @@ use super::source::{MessageSource, ReceivedMessage};
 use super::{
     run_source, Bus, BusConsumer, MessageRouter, PublishDeadLetters, RunOptions, TransportError,
 };
-use super::{Message, OrderedDelivery, WireEnvelope};
-use crate::projection_protocol::{ProjectionEpoch, ProjectionSource};
+use super::{Message, WireEnvelope};
 
 /// Counts everything that could make an empty source non-empty, and wakes the
 /// consumers waiting for it.
@@ -80,10 +79,9 @@ fn lock_poisoned() -> TransportError {
     TransportError::permanent("in-memory bus lock poisoned")
 }
 
-/// One event in the log, with its position among the events of its name.
+/// One event in the log.
 struct Entry {
     message: Message,
-    name_position: u64,
 }
 
 /// A consumer group's place in the log.
@@ -104,8 +102,6 @@ struct State {
     log: Vec<Entry>,
     /// Log index of every stable message id.
     ids: HashMap<String, usize>,
-    /// Events appended so far per name.
-    name_counts: HashMap<String, u64>,
     groups: HashMap<String, Group>,
     next_subscriber: u64,
 }
@@ -120,22 +116,10 @@ fn lock(state: &Shared) -> Result<MutexGuard<'_, State>, TransportError> {
 ///
 /// Cheap to clone (shares the same queue and log), so competing listeners and
 /// fan-out subscribers can each hold a clone.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct InMemoryBus {
     state: Shared,
     arrivals: Arc<Arrivals>,
-    source_epoch: ProjectionEpoch,
-}
-
-impl Default for InMemoryBus {
-    fn default() -> Self {
-        Self {
-            state: Shared::default(),
-            arrivals: Arc::default(),
-            source_epoch: ProjectionEpoch::new(format!("instance-{}", uuid::Uuid::now_v7()))
-                .expect("an in-memory bus UUID is a valid projection source epoch"),
-        }
-    }
 }
 
 impl InMemoryBus {
@@ -159,17 +143,11 @@ impl InMemoryBus {
         if let Some(index) = message.id().and_then(|id| state.ids.get(id)) {
             return validate_topic_retry(&state.log[*index].message, &message);
         }
-        let count = state.name_counts.entry(message.name.clone()).or_insert(0);
-        let name_position = *count;
-        *count += 1;
         if let Some(id) = message.id() {
             let index = state.log.len();
             state.ids.insert(id.to_string(), index);
         }
-        state.log.push(Entry {
-            message,
-            name_position,
-        });
+        state.log.push(Entry { message });
         drop(state);
         self.arrivals.notify();
         Ok(())
@@ -185,26 +163,6 @@ impl InMemoryBus {
             .filter_map(|entry| entry.message.id().map(str::to_owned))
             .collect()
     }
-
-    #[cfg(test)]
-    pub(crate) fn ordered_topic_evidence(&self, name: &str, position: u64) -> OrderedDelivery {
-        ordered_evidence(&self.source_epoch, name, position)
-            .expect("an in-memory topic position is valid ordered-delivery evidence")
-    }
-}
-
-/// Ordered-delivery evidence for the `position`th event named `name`. Every
-/// subscriber of a name sees each of its events in order, so the evidence is
-/// gap-free within the name.
-fn ordered_evidence(
-    epoch: &ProjectionEpoch,
-    name: &str,
-    position: u64,
-) -> Result<OrderedDelivery, TransportError> {
-    let source = ProjectionSource::new("in_memory.topic", name.as_bytes().to_vec())
-        .map_err(|error| TransportError::permanent(error.to_string()))?;
-    OrderedDelivery::new(source, epoch.clone(), position, true)
-        .map_err(|error| TransportError::permanent(error.to_string()))
 }
 
 /// Verify that an ambiguous publish retry using an existing stable ID is the
@@ -293,7 +251,6 @@ impl InMemoryBus {
             group,
             private,
             id,
-            source_epoch: self.source_epoch.clone(),
             arrivals: Arc::clone(&self.arrivals),
             seen: 0,
         })
@@ -334,7 +291,6 @@ impl MessageSource for QueueSource {
         Ok(Some(InMemoryReceived {
             message,
             attempts: delivered.saturating_add(1),
-            ordered: None,
             settlement: Settlement::Queue {
                 state: Arc::clone(&self.state),
                 arrivals: Arc::clone(&self.arrivals),
@@ -351,7 +307,6 @@ struct TopicSource {
     /// The group belongs to this subscriber alone and ends with it.
     private: bool,
     id: u64,
-    source_epoch: ProjectionEpoch,
     arrivals: Arc<Arrivals>,
     seen: u64,
 }
@@ -409,11 +364,6 @@ impl MessageSource for TopicSource {
         Ok(Some(InMemoryReceived {
             message: entry.message.clone(),
             attempts: handed_back.saturating_add(1),
-            ordered: Some(ordered_evidence(
-                &self.source_epoch,
-                &entry.message.name,
-                entry.name_position,
-            )?),
             settlement: Settlement::Topic {
                 state: Arc::clone(&self.state),
                 arrivals: Arc::clone(&self.arrivals),
@@ -445,7 +395,6 @@ enum Settlement {
 pub struct InMemoryReceived {
     message: Message,
     attempts: u32,
-    ordered: Option<OrderedDelivery>,
     settlement: Settlement,
 }
 
@@ -455,9 +404,6 @@ impl ReceivedMessage for InMemoryReceived {
     }
     fn attempts(&self) -> u32 {
         self.attempts
-    }
-    fn ordered_delivery(&self) -> Option<&OrderedDelivery> {
-        self.ordered.as_ref()
     }
     async fn ack(self) -> Result<(), TransportError> {
         let Settlement::Topic {
@@ -634,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn topic_nack_redelivers_exact_gap_free_position_and_ack_advances() {
+    fn topic_nack_redelivers_the_same_event_and_ack_advances() {
         let bus = InMemoryBus::new();
         for id in ["e0", "e1"] {
             block_on(bus.publish_message(
@@ -646,18 +592,14 @@ mod tests {
 
         let first = block_on(source.recv()).unwrap().unwrap();
         assert_eq!(first.message().id(), Some("e0"));
-        assert_eq!(first.ordered_delivery().unwrap().position(), 0);
-        assert!(first.ordered_delivery().unwrap().is_gap_free());
         block_on(first.nack(Duration::ZERO)).unwrap();
 
         let replay = block_on(source.recv()).unwrap().unwrap();
         assert_eq!(replay.message().id(), Some("e0"));
-        assert_eq!(replay.ordered_delivery().unwrap().position(), 0);
         block_on(replay.ack()).unwrap();
 
         let second = block_on(source.recv()).unwrap().unwrap();
         assert_eq!(second.message().id(), Some("e1"));
-        assert_eq!(second.ordered_delivery().unwrap().position(), 1);
         block_on(second.ack()).unwrap();
         assert!(block_on(source.recv()).unwrap().is_none());
     }
@@ -684,7 +626,6 @@ mod tests {
         let mut source = bus.topic_source(vec!["evt".into()], None).unwrap();
         let received = block_on(source.recv()).unwrap().unwrap();
         assert_eq!(received.message().id(), Some("e0"));
-        assert_eq!(received.ordered_delivery().unwrap().position(), 0);
         block_on(received.ack()).unwrap();
         assert!(block_on(source.recv()).unwrap().is_none());
     }

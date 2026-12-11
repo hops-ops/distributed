@@ -292,12 +292,14 @@ fn record_completed(&mut self) {
 			samples: [
 				{
 					file: 'projections/todos.rs',
-					caption: 'Each `on` arm names the events and the mutation program.',
+					caption:
+						'Each `on` arm names the events and the mutation program. Every event carries the whole todo, so the newest one stands (`aggregate_snapshot`).',
 					code: `projection! {
   pub const TODOS: ProjectionDescriptor<EventualOnly> = {
     name: "project_todos",
     version: 1,
     model: Todos,
+    source: aggregate_snapshot,
     on {
       events: [
         TodoCreatedDomainEvent,
@@ -1482,13 +1484,14 @@ IdentityConfig::oidc_bearer(oidc)`
 				},
 				{
 					file: 'modules/identity.rs · Zitadel ingress',
-					caption: 'These are typed commands with no aggregate. Each user profile they publish commits with its command ledger receipt. Each command has its own HTTP edge: it checks the shared secret and dispatches as the ingestor. No user role can call them, and every other command path stays closed.',
+					caption: 'These are typed commands with no aggregate. Each user profile or grant they publish commits with its command ledger receipt. Each command has its own HTTP edge: it checks the shared secret and dispatches as the ingestor. No user role can call them, and every other command path stays closed.',
 					code: `Routes::for_stores(stores.events().clone(), stores.read_models().clone())
   .typed_command(zitadel::command())
   .handle(zitadel::handle)
   .typed_command(zitadel_scrape::command())
   .handle(zitadel_scrape::Scrape(stores.read_models().clone()))
   .consume_projection(projections.projector(AUTH_USERS))
+  .consume_projection(projections.projector(AUTH_USER_GRANTS))
 
 // compose.rs
 Service::new()
@@ -1523,16 +1526,15 @@ pub struct AuthUsers {
   pub display_name: String,
   /// human | machine
   pub user_kind: String,
-  /// pending | approved | rejected
-  pub approval_status: String,
   /// active | deactivated
   pub status: String,
-  pub updated_at: String,
+  /// position in the user's stream; only grows
+  pub source_position: i64,
 }`
 				},
 				{
 					file: 'projections/auth_users.rs · AUTH_USERS',
-					caption: 'The ingestor publishes a `ZitadelUserProfile` with `publish_external`, identified by the delivery it came from. The projection writes it to `AuthUsers` as it is.',
+					caption: 'The ingestor publishes a `ZitadelUserProfile` with `publish_external` on the user\'s own stream, at the Zitadel sequence it came from. The projection writes it to `AuthUsers` as it is. A late profile does not overwrite a newer row.',
 					code: `#[derive(Serialize, Deserialize, distributed::DomainEvent)]
 #[domain_event(name = "zitadel.user_profile", version = 1)]
 pub struct ZitadelUserProfile { /* the AuthUsers columns */ }
@@ -1542,6 +1544,7 @@ distributed::projection! {
     name: "project_auth_users",
     version: 1,
     model: AuthUsers,
+    source: external_snapshot,
     on {
       events: [ZitadelUserProfile],
       mutation: SaveAuthUser,

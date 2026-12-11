@@ -22,12 +22,12 @@ pub(in crate::in_memory_repo) fn stage_same_transaction_projection(
     {
         return Err(ProjectionProtocolError::PartitionStopped { failure_id });
     }
-    if protocol
+    if let Some(failure_id) = protocol
         .partitions
         .get(&partition_key)
-        .is_some_and(|partition| partition.pending_retry_failure_id.is_some())
+        .and_then(|partition| partition.pending_retry_failure_id.clone())
     {
-        return Err(ProjectionProtocolError::IncomparableInput);
+        return Err(ProjectionProtocolError::PendingRetry { failure_id });
     }
     protocol.register_same_transaction_ownership(&partition_key, batch)?;
 

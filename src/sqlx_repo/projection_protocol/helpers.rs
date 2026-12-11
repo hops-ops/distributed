@@ -27,10 +27,6 @@ pub(super) fn from_i64<DB: SqlxRepoBackend>(
         .map_err(|_| corrupt_storage(format!("{} {field} value {value} is negative", DB::BACKEND)))
 }
 
-pub(super) fn digest_bytes(value: [u8; 32]) -> Vec<u8> {
-    value.to_vec()
-}
-
 pub(super) fn decode_digest(
     value: Vec<u8>,
     field: &'static str,

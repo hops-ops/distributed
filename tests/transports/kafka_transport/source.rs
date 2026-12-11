@@ -148,6 +148,29 @@ async fn records_waiting_are_read_before_the_source_is_idle() {
     assert_eq!(seen, expected);
 }
 
+/// The fetch timeout bounds one wait on the broker; it is not a reason to
+/// call the source idle. With a timeout far shorter than joining a group
+/// takes, the records waiting are still all read before `recv` says idle
+/// (on a loaded host, a join slower than the default timeout ended a drain
+/// before it had read anything).
+#[tokio::test]
+async fn a_wait_that_runs_out_before_the_end_is_not_idle() {
+    let Some(topic) = Topic::create(3).await else {
+        return;
+    };
+    let expected = ids(12);
+    topic.produce(&expected).await;
+    let mut source = topic.source(Duration::from_millis(1)).await;
+
+    let mut seen = tokio::time::timeout(LONG, drain(&mut source))
+        .await
+        .expect("the drain ended");
+    seen.sort();
+    let mut expected = expected;
+    expected.sort();
+    assert_eq!(seen, expected);
+}
+
 /// A record produced after the source reached the end is delivered: `ready`
 /// waits for it, and the next `recv` hands it over.
 #[tokio::test]

@@ -643,7 +643,7 @@ pub struct ProjectionProgram {
     version: u64,
     partition: ProjectionPartition,
     arms: Vec<ProjectionArm>,
-    #[serde(skip_serializing_if = "SourceOrdering::is_position")]
+    #[serde(skip_serializing_if = "SourceOrdering::is_stream")]
     source_ordering: SourceOrdering,
     #[serde(skip)]
     id: ProjectionProgramId,
@@ -653,9 +653,11 @@ pub struct ProjectionProgram {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceOrdering {
-    /// Delivery position: facts apply in the order they arrive.
+    /// Stream order: facts of one stream apply in their stream's version
+    /// order. A fact older than one already applied from its stream stops the
+    /// partition with `out_of_order_input`.
     #[default]
-    Position,
+    Stream,
     /// Each fact is a full snapshot of a local aggregate; its version fences
     /// older snapshots out.
     AggregateSnapshot,
@@ -665,8 +667,8 @@ pub enum SourceOrdering {
 }
 
 impl SourceOrdering {
-    fn is_position(&self) -> bool {
-        *self == Self::Position
+    fn is_stream(&self) -> bool {
+        *self == Self::Stream
     }
 }
 
@@ -716,7 +718,7 @@ impl ProjectionProgram {
             version,
             partition,
             arms,
-            source_ordering: SourceOrdering::Position,
+            source_ordering: SourceOrdering::Stream,
             id: ProjectionProgramId([0; 32]),
         }
         .identified()
@@ -729,7 +731,7 @@ impl ProjectionProgram {
         Ok(self)
     }
 
-    /// Order this program's facts by `ordering` instead of delivery position.
+    /// Order this program's facts by `ordering` instead of stream order.
     ///
     /// Snapshot ordering drops a fact older than the row it would write, which
     /// loses work for a delta fold. So a snapshot program must use the unit
@@ -750,7 +752,7 @@ impl ProjectionProgram {
                     && op.relationship_effects().is_empty()
                     && op.invalidations().is_empty()
             });
-        if ordering != SourceOrdering::Position && !full_row {
+        if ordering != SourceOrdering::Stream && !full_row {
             return Err(ProjectionProgramError::InvalidOperation {
                 operation: self.name.clone(),
                 reason: "source snapshots require unit-partition full-row upserts/deletes without relationship effects".into(),
@@ -767,7 +769,7 @@ impl ProjectionProgram {
 
     /// Whether facts are full snapshots fenced by their source version.
     pub fn source_snapshots(&self) -> bool {
-        self.source_ordering != SourceOrdering::Position
+        self.source_ordering != SourceOrdering::Stream
     }
 
     /// Return the stable program name.

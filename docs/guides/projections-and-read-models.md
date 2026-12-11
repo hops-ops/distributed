@@ -4,6 +4,95 @@ Read models are the query side; projections are the only thing that writes
 them. For the short version see principles 04 and 06 in the
 [README](../../README.md).
 
+## Input identity and order
+
+A projector takes the order of its inputs from the events, not from the bus.
+Every input is a canonical domain event occurrence. It is identified by its
+projector topology, its projection partition and its message id, and ordered
+by its stream version:
+
+- an aggregate's event belongs to the stream `(aggregate_type, aggregate_id)`
+  and is ordered by `(aggregate_sequence, publication_ordinal)`;
+- an external fact belongs to the stream `(producer, stream, member key)` and
+  is ordered by the producer's position (see
+  [external facts](../external-facts.md#what-a-producer-owes-a-projector)).
+  Its producer owes one stream per entity, a position that only grows, and
+  identical bytes for the same fact at the same position: one immutable fact
+  per `(producer, stream, key, position, variant)`.
+
+Inside the commit transaction the store classifies an input against two
+durable facts of its partition: the receipt of its message id
+(`projection_input_receipts`) and the newest position applied from its stream
+(`projection_stream_heads`):
+
+| Input | Classification | What happens |
+|---|---|---|
+| a receipt holds its message id, same bytes and causation | duplicate | nothing is written; the receipt's change is returned |
+| a receipt holds its message id, other bytes or causation | message-id reuse | refused |
+| no head for its stream, or a newer version | pending | applies, and the head moves to its version |
+| the head's version under another message id | pending | applies; the head stays (in a snapshot program a row already at that version keeps the first arrival) |
+| older than the head, no receipt | late | see below |
+
+The fingerprint a receipt holds covers the occurrence's canonical bytes and
+its causation id, never transport fields: the same event delivered again on
+another broker, partition, offset or delivery id is the same input.
+
+A late input runs in a snapshot program (`source: aggregate_snapshot` or
+`source: external_snapshot`): each row it would write carries a newer stored
+version, which proves it superseded, so it writes nothing, confirms what it
+observes, and records its receipt. That proof holds only for writes fenced by
+the input's own version: a late input whose batch stages any write without
+that fence (an extra `create`, `patch` or `delete` the handler adds) is
+refused whole with `out_of_order_input`. In a stream-ordered program (every
+other program) a late input means its stream was delivered out of order, and
+applying it would fold the stream wrongly. The commit refuses it with
+`out_of_order_input`, naming both versions. The projector records that as the
+partition's terminal failure and stops the partition.
+
+Nothing applies an input older than its stream's head, a retry included. A
+repair of any other failure retries the failed message first, and if a newer
+input of its stream was applied meanwhile, the retry is late like any other.
+An `out_of_order_input` failure cannot be repaired at all: `repair_projection`
+refuses it, since its retry could only be late again. The remedy is to
+rebuild the read model from history (for a snapshot program, the
+[snapshot rebuild](#rebuilding-existing-snapshot-projections)). There is no
+operator action that skips the input, and no in-place rebuild of a
+stream-ordered program yet: until there is, its stopped partition stays
+stopped, which is the honest state of a read model folded from an
+out-of-order stream.
+
+Receipts belong to the partition, not to a generation: after a repair, a
+message the failed generation applied is still a duplicate.
+
+A message id is one input per partition. Another partition of the same
+topology applies the same message on its own.
+
+**Derived occurrences.** A fact derived from an event carries its parent's
+stream version under its own message id. Several facts derived from one
+event, and the event itself, share one version and are unordered among
+themselves: none is late, and they arrive in whatever order the bus delivers
+them. In a stream-ordered program each applies once. In a snapshot program a
+row is a whole-row write, so the first of them to reach a row wins: a later
+one at the row's version writes nothing, confirms the row and records its
+receipt. A program that needs an order between facts derived from one event
+must not rely on the stream version for it. Put the order in the facts
+themselves, or derive one fact.
+
+**Growth.** `projection_stream_heads` holds one row per stream a partition
+has seen: for each projector, the number of distinct aggregates (or external
+entities) whose events reached each partition. It grows with entities, not
+with events. A demo that creates a few hundred todos and games under three
+projectors of a unit partition holds a few hundred to a few thousand rows.
+`projection_input_receipts` holds one row per applied message per partition
+and grows with every event. Nothing prunes it yet. A receipt is needed while
+the bus can deliver its message again, so a pruner may delete receipts older
+than the longest bus retention (plus a margin), with one exception: never
+the receipt of the message at a stream's head. Without it a redelivery of
+that message is the head's version and pending, and would apply again. An
+older pruned message delivered again is late: a snapshot program ignores it,
+and a stream program stops with `out_of_order_input` rather than apply it
+twice.
+
 ## Full-state projections and out-of-order events
 
 Broker delivery order is not necessarily aggregate commit order. For a read
@@ -35,9 +124,9 @@ The framework compares canonical `(aggregate_sequence, publication_ordinal)`
 within the owning `(aggregate_type, aggregate_id)` stream. A late snapshot
 cannot overwrite a newer row or resurrect a deleted one. Even deletion before
 creation leaves a durable tombstone. A newer snapshot can recreate the row.
-Source fences, physical rows, row revisions, broker checkpoints and causal
-observations commit atomically in the memory, SQLite and PostgreSQL adapters.
-A stale input confirms the current row revision without generating a fake row
+Source fences, physical rows, row revisions, input receipts, stream heads and
+causal observations commit atomically in the memory, SQLite and PostgreSQL
+adapters. A late input confirms the current row revision without generating a fake row
 update; a concurrent change makes that confirmation retry through the normal
 projection conflict path.
 
@@ -54,13 +143,15 @@ Migration `0005_projection_source_snapshots` persists the fence alongside each
 record, including tombstones; compaction does not remove it. Enabling this on
 an existing unversioned projection requires an explicit read-model rebuild
 from retained canonical events. Merely changing the projection version does
-not infer a source version for existing rows. The normal ordered-delivery
-contract and transport identity checks still apply; this is not a replacement
-for reliable broker delivery or an incremental-event reorder buffer.
+not infer a source version for existing rows. Input receipts and message-id
+checks still apply; this is not a replacement for reliable broker delivery or
+an incremental-event reorder buffer.
 
 A hand-built `ProjectionProgram` opts in with
-`.with_source_ordering(SourceOrdering::AggregateSnapshot)`; the ordering is
-part of the canonical program identity. Browser optimism uses the same
+`.with_source_ordering(SourceOrdering::AggregateSnapshot)` (or
+`ExternalSnapshot`); the default, `SourceOrdering::Stream`, is the stream
+order described above. The ordering is part of the canonical program
+identity. Browser optimism uses the same
 mutation program, and authoritative confirmation uses committed row revisions
 rather than comparing browser timestamps.
 
@@ -84,7 +175,7 @@ plan.apply(&repository).await?;
 Memory, SQLite and PostgreSQL commit complete rows/tombstones, source fences,
 new record revisions and live-query changes atomically. A concurrent update,
 insertion or deletion invalidates the captured inventory. Failure rolls back the
-whole projection. Broker checkpoints, inbox receipts, command ledgers and prior
+whole projection. Input receipts, stream heads, command ledgers and prior
 causal observations are preserved; maintenance does not claim a domain command
 occurred. No domain handlers, external effects or queue sends run.
 
@@ -216,8 +307,8 @@ Routes::for_aggregate(stores)
 ```
 
 The projector consumes published domain events and commits the row changes,
-row revisions, broker checkpoint and causal observations in one adapter
-transaction, so bus redelivery is idempotent.
+row revisions, input receipt, stream head and causal observations in one
+adapter transaction, so bus redelivery is idempotent.
 
 Each projector consumes through a durable consumer of its own. `Service::run`
 subscribes one per projector, in the consumer group `<group>-<projector>`, so
@@ -238,8 +329,8 @@ A projector's input is never passed while it fails. A retryable failure is
 retried by the consumer itself, which holds the delivery through the backoff
 instead of handing it back to the bus: a bus that does not keep a retried
 message's place (NATS JetStream) would otherwise deliver the next input
-first, and the retried one, now older than what the partition holds, would
-be taken as already projected and never applied. When the attempts run out
+first, and the retried one, now older than its stream's head, would be late:
+a stream-ordered program would stop with `out_of_order_input`. When the attempts run out
 (`RunOptions::max_attempts`) the failure is recorded like a permanent one.
 
 The same holds across processes. On NATS JetStream a projector's durable
@@ -253,7 +344,7 @@ failover, not parallelism. The SQL log gets the same from its group lease.
 Every projector input is a canonical domain event occurrence, as the outbox
 publishes it: an aggregate's event, or an external fact published with
 `publish_external`. Its id is the message id, its event name is the message
-name, and its causation is the message's. A closure projector
+name, and its causation is the message's (for an external fact, its own id). A closure projector
 (`Routes::causal_projector::<I>`) receives the occurrence's body decoded as
 `I`, and a partition path reads that body. A delivery that is not such an
 occurrence (any other payload, or one that disagrees with its envelope) is
@@ -296,9 +387,18 @@ once the delivery can be decoded (a consumer that understands it). It is
 never dead-lettered and passed. A delivery whose name is readable and is not
 one of the projector's events goes the ordinary way.
 
-A projector needs ordered delivery evidence from the bus. The in-memory, SQL
-and NATS JetStream buses provide it. On Kafka, RabbitMQ, Redis Streams and
-the Knative ingress a projector's consumer stops at its first event.
+A projector needs nothing from the bus but the event: it consumes from the
+in-memory, SQL, NATS JetStream, Kafka, RabbitMQ and Redis Streams buses and
+the Knative ingress alike. A snapshot projection runs correctly on every one
+of them. A stream-ordered projection also needs each aggregate's events in
+order, which the in-memory bus, the SQL log, NATS JetStream and Kafka (keyed
+by stream) give today. Redis Streams, RabbitMQ, a default Knative broker
+and a celld Queue relay in front of a native bus do not yet: Redis Streams
+hands out later entries while one is pending and splits a group's entries
+between replicas, RabbitMQ re-queues a retry at the tail, celld Queue retries
+each failed delivery on its own, and a crash, nack or second replica with
+two events of one aggregate in flight then stops the projector with
+`out_of_order_input` (it never folds the stream wrongly). See the [bus contract](../bus-contract.md#where-transports-differ).
 
 ### Changing a projection
 

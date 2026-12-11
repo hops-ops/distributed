@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR.
+# Not a public GraphQL schema field.
+mutation DeleteAuthUserGrant {
+  delete_auth_user_grants_by_pk(grant_id: $input.grant.grant_id)
+}

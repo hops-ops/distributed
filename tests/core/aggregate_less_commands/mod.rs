@@ -10,7 +10,8 @@
 //! - a commit that fails records no receipt;
 //! - a command that stages nothing succeeds;
 //! - an external fact (`publish_external`) is published as a domain-event
-//!   occurrence, identified by its source and caused by the command.
+//!   occurrence, identified by its source and caused by itself, so a second
+//!   command relaying it publishes the same bytes.
 //!
 //! The scenarios run on the in-memory repository and, with `sqlite`, on a
 //! SQLite file.
@@ -60,6 +61,7 @@ fn webhook_source(delivery: &str) -> ExternalEventSource {
         stream: delivery.into(),
         position: 1,
         key: "delivery".into(),
+        variant: None,
     }
 }
 
@@ -109,6 +111,7 @@ async fn receive(
         "external" => ctx
             .publish_external(
                 webhook_source(&input.delivery),
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
                 WebhookReceived {
                     delivery: input.delivery.clone(),
                 },
@@ -247,7 +250,7 @@ macro_rules! scenarios {
         }
 
         #[tokio::test]
-        async fn an_external_fact_is_an_occurrence_of_its_source_caused_by_the_command() {
+        async fn an_external_fact_is_an_occurrence_of_its_source_caused_by_itself() {
             let db = $fresh.await;
             let repo: $repo_ty = db.repo().await;
             let service = service(repo.clone());
@@ -279,7 +282,16 @@ macro_rules! scenarios {
             let (message, occurrence) = &published[0];
             assert_eq!(message.id(), occurrence.id());
             assert_eq!(message.event_type, "webhook.received");
-            assert_eq!(occurrence.causation_id(), Some(result.causation_id()));
+            // The fact is the producer's, not the run's: caused by itself,
+            // dated by the producer, with nothing of the command in it.
+            assert_eq!(occurrence.causation_id(), Some(occurrence.id()));
+            assert_eq!(message.causation_id(), Some(occurrence.id()));
+            assert_ne!(occurrence.causation_id(), Some(result.causation_id()));
+            assert_eq!(occurrence.occurred_at_unix_ms(), 1_700_000_000_000);
+            assert_eq!(
+                occurrence.metadata().keys().collect::<Vec<_>>(),
+                [distributed::trace_context::CAUSATION_ID]
+            );
             assert_eq!(
                 occurrence.decode_body::<WebhookReceived>().unwrap(),
                 WebhookReceived {

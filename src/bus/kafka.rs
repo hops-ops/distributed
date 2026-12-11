@@ -141,8 +141,11 @@ pub(super) const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// another consumer's dispatch, and what that dispatch produced must be
 /// there. The fetch timeout bounds one wait on the broker: for
 /// the group to be joined, for the next record or end of partition, and in
-/// [`ready`](MessageSource::ready) for the next record once caught up. A wait that runs out also returns `Ok(None)`,
-/// so a broker that stops answering does not hang a run.
+/// [`ready`](MessageSource::ready) for the next record once caught up. It is
+/// never a reason to say idle: a wait that runs out before the consumer has
+/// caught up waits again, and after [`MAX_WAIT_FOR_END`] with no record
+/// `recv` fails retryably, so a broker that stops answering does not hang a
+/// run, and a slow group join does not end a drain before it has read.
 pub struct KafkaSource {
     consumer: Arc<SourceConsumer>,
     progress: Progress,
@@ -157,6 +160,11 @@ pub struct KafkaSource {
     /// unread partition starts.
     resets_to_earliest: bool,
 }
+
+/// How long one `recv` waits, with no record, for a consumer that has not
+/// joined its group or read its partitions to their end, before it fails
+/// (retryably) rather than call a source idle that it does not know is.
+const MAX_WAIT_FOR_END: Duration = Duration::from_secs(120);
 
 /// Receive errors in a row after which `recv` stops retrying and fails.
 const MAX_CONSECUTIVE_RECV_ERRORS: u32 = 10;
@@ -448,7 +456,8 @@ impl MessageSource for KafkaSource {
         // Kafka reports transient coordination errors (group bootstrap,
         // rebalances) as receive errors and recovers by itself, so a few are
         // retried. Errors that keep coming (bad credentials) end the run.
-        let deadline = Instant::now() + self.fetch_timeout;
+        let started = Instant::now();
+        let mut deadline = started + self.fetch_timeout;
         loop {
             let event = match self.pending.take() {
                 Some(event) => event,
@@ -457,15 +466,33 @@ impl MessageSource for KafkaSource {
                 }
                 None => match self.next_event(deadline).await {
                     Some(event) => event,
-                    None => {
-                        if !self.progress.joined() {
-                            tracing::warn!(
-                                timeout = ?self.fetch_timeout,
-                                "kafka consumer has not joined its group within the fetch timeout"
-                            );
-                        }
+                    // Caught up, and the record the broker reported unread
+                    // did not come within the wait: idle, as before it.
+                    None if self.progress.caught_up() => {
                         self.consecutive_errors = 0;
                         return Ok(None);
+                    }
+                    // Not joined, or a partition not read to its end: the
+                    // source does not know it is idle, so it keeps waiting.
+                    None if started.elapsed() < MAX_WAIT_FOR_END => {
+                        tracing::debug!(
+                            joined = self.progress.joined(),
+                            "kafka consumer not caught up within the fetch timeout; waiting"
+                        );
+                        deadline = Instant::now() + self.fetch_timeout;
+                        continue;
+                    }
+                    None => {
+                        self.consecutive_errors = 0;
+                        let state = if self.progress.joined() {
+                            "has not read its partitions to their end"
+                        } else {
+                            "has not joined its group"
+                        };
+                        tracing::error!(waited = ?MAX_WAIT_FOR_END, "kafka consumer {state}");
+                        return Err(TransportError::retryable(format!(
+                            "kafka consumer {state} within {MAX_WAIT_FOR_END:?}"
+                        )));
                     }
                 },
             };

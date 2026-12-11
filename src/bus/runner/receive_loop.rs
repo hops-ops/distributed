@@ -10,7 +10,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::bus::source::{MessageSource, ReceivedMessage};
 use crate::bus::{DeadLetter, FailureAction, MessageRouter, RunOptions, RunUntil};
-use crate::bus::{Message, MessageKind, OrderedDelivery, TransportError, TransportErrorKind};
+use crate::bus::{Message, MessageKind, TransportError, TransportErrorKind};
 
 /// Consume `source` with `router` until [`RunOptions::until`] says to stop.
 ///
@@ -103,10 +103,10 @@ where
             continue;
         } else {
             let _dispatching = dispatching(&options.until);
-            let (message, ordered) = (received.message(), received.ordered_delivery());
+            let message = received.message();
             loop {
                 let last = attempt >= options.max_attempts;
-                let result = dispatch(router, message, ordered, last).await;
+                let result = dispatch(router, message, last).await;
                 let error = match &result {
                     Err(error)
                         if router.ordered()
@@ -524,7 +524,6 @@ type RecvFuture<'s, S> = Pin<Box<dyn Future<Output = RecvOutput<S>> + Send + 's>
 struct InFlight<M> {
     received: M,
     message: Arc<Message>,
-    ordered: Option<OrderedDelivery>,
     remaining: usize,
     stop: Option<TransportError>,
     retryable: Option<TransportError>,
@@ -668,12 +667,11 @@ where
             };
             let router = Arc::clone(&self.router);
             let message = Arc::clone(&entry.message);
-            let ordered = entry.ordered.clone();
             let dispatching = dispatching(&self.options.until);
             self.lane_busy[lane] = true;
             self.running.push(Box::pin(async move {
                 let _dispatching = dispatching;
-                let result = dispatch_lane(router.as_ref(), &message, ordered.as_ref(), lane).await;
+                let result = dispatch_lane(router.as_ref(), &message, lane).await;
                 (sequence, lane, result)
             }));
         }
@@ -723,7 +721,6 @@ where
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         let message = Arc::new(received.message().clone());
-        let ordered = received.ordered_delivery().cloned();
         let mut remaining = 0;
         let lane_count = self.queues.len();
         for lane in lanes.iter().filter(|lane| *lane < lane_count) {
@@ -735,7 +732,6 @@ where
             InFlight {
                 received,
                 message,
-                ordered,
                 remaining,
                 stop: None,
                 retryable: None,
@@ -816,7 +812,6 @@ where
 async fn dispatch_lane<R: MessageRouter>(
     router: &R,
     message: &Message,
-    ordered: Option<&OrderedDelivery>,
     lane: usize,
 ) -> Result<(), TransportError> {
     #[cfg(feature = "otel")]
@@ -828,15 +823,12 @@ async fn dispatch_lane<R: MessageRouter>(
             &span,
             &message.metadata,
         );
-        return router
-            .dispatch_lane(message, ordered, lane)
-            .instrument(span)
-            .await;
+        return router.dispatch_lane(message, lane).instrument(span).await;
     }
 
     #[cfg(not(feature = "otel"))]
     {
-        router.dispatch_lane(message, ordered, lane).await
+        router.dispatch_lane(message, lane).await
     }
 }
 
@@ -875,14 +867,13 @@ where
 async fn dispatch<R: MessageRouter>(
     router: &R,
     message: &Message,
-    ordered: Option<&OrderedDelivery>,
     last: bool,
 ) -> Result<(), TransportError> {
     let work = async {
         if last {
-            router.dispatch_final(message, ordered).await
+            router.dispatch_final(message).await
         } else {
-            router.dispatch_ordered(message, ordered).await
+            router.dispatch(message).await
         }
     };
     #[cfg(feature = "otel")]

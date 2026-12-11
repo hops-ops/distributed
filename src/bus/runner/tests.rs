@@ -1033,11 +1033,7 @@ impl MessageRouter for InOrder {
     async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
         self.handle(message, false)
     }
-    async fn dispatch_final(
-        &self,
-        message: &Message,
-        _ordered: Option<&crate::bus::OrderedDelivery>,
-    ) -> Result<(), TransportError> {
+    async fn dispatch_final(&self, message: &Message) -> Result<(), TransportError> {
         self.handle(message, true)
     }
     fn ordered(&self) -> bool {

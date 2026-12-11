@@ -139,58 +139,20 @@ impl InMemoryProjectionProtocolState {
             .or_insert_with(|| PartitionState::new(change_epoch.clone()))
     }
 
-    /// Check an input's durable identities and partition fences, then
-    /// classify it.
+    /// Check an input's partition fences, then classify it.
     pub(super) fn input_disposition(
         &self,
         input: &TrustedProjectionInput,
     ) -> Result<ProjectionInputDisposition, ProjectionProtocolError> {
-        self.require_registered_topology(input.cursor.topology())?;
-        let key = PartitionKey::from_input(&input.cursor);
+        self.require_registered_topology(&input.topology)?;
+        let key = PartitionKey::from_input(input);
         let partition = self.partitions.get(&key);
-        self.validate_input_identity(input)?;
         ensure_active_input(
             input,
             self.active_generation(&key),
             partition.and_then(|partition| partition.stopped_failure_id.as_deref()),
         )?;
-        self.classify_input(input)
-    }
-
-    pub(super) fn active_generation(&self, key: &PartitionKey) -> ProjectionGeneration {
-        self.partitions
-            .get(key)
-            .map_or(ProjectionGeneration::initial(), |partition| {
-                partition.active_generation
-            })
-    }
-
-    pub(super) fn validate_input_identity(
-        &self,
-        input: &TrustedProjectionInput,
-    ) -> Result<(), ProjectionProtocolError> {
-        validate_input_identity(
-            input,
-            self.gap_free_capabilities
-                .get(&SourceCapabilityKey::new(&input.cursor))
-                .copied(),
-            self.input_identities
-                .get(&CursorIdentityKey::new(&input.cursor)),
-            self.messages.get(&MessageKey {
-                topology: input.cursor.topology().clone(),
-                message_id: input.message_id.clone(),
-            }),
-        )
-    }
-
-    /// Classify an input that passed its identity and partition fences. An
-    /// unapplied input must also be the one a pending repair retries.
-    pub(super) fn classify_input(
-        &self,
-        input: &TrustedProjectionInput,
-    ) -> Result<ProjectionInputDisposition, ProjectionProtocolError> {
-        let key = PartitionKey::from_input(&input.cursor);
-        if self.partitions.contains_key(&key)
+        if partition.is_some()
             && !self.generations.contains_key(&GenerationKey {
                 partition: key.clone(),
                 generation: input.generation,
@@ -201,49 +163,34 @@ impl InMemoryProjectionProtocolState {
                 input.generation.get()
             )));
         }
-        let disposition = classify_input(
+        let pending_retry = partition
+            .and_then(|partition| partition.pending_retry_failure_id.as_ref())
+            .map(|failure_id| {
+                self.failures.get(failure_id).ok_or_else(|| {
+                    corrupt_storage(format!(
+                        "pending projection retry failure `{failure_id}` is missing"
+                    ))
+                })
+            })
+            .transpose()?;
+        classify_input(
             input,
-            self.applied_receipts
-                .get(&CursorReceiptKey::new(&input.cursor, input.generation))
-                .map(|(input, change)| (input, change)),
-            self.applied_receipts.iter().any(|(receipt, (applied, _))| {
-                receipt.generation == input.generation
-                    && receipt.partition == key
-                    && applied.message_id == input.message_id
-            }),
-            self.inputs
-                .get(&InputKey::new(&input.cursor, input.generation))
-                .map(|(input, change)| (input, change)),
-        )?;
-        let pending_retry = self
-            .partitions
-            .get(&key)
-            .and_then(|partition| partition.pending_retry_failure_id.as_ref());
-        if let (
-            ProjectionInputDisposition::Pending | ProjectionInputDisposition::Redelivery,
-            Some(failure_id),
-        ) = (&disposition, pending_retry)
-        {
-            let failure = self.failures.get(failure_id).ok_or_else(|| {
-                corrupt_storage(format!(
-                    "pending projection retry failure `{failure_id}` is missing"
-                ))
-            })?;
-            validate_pending_retry(input, self.active_generation(&key), failure)?;
-        }
-        Ok(disposition)
+            self.receipts.get(&ReceiptKey::new(input)),
+            self.stream_head(input),
+            pending_retry,
+        )
     }
 
-    pub(super) fn persist_input_identity(&mut self, input: &TrustedProjectionInput) {
-        self.input_identities
-            .entry(CursorIdentityKey::new(&input.cursor))
-            .or_insert_with(|| input.clone());
-        self.messages
-            .entry(MessageKey {
-                topology: input.cursor.topology().clone(),
-                message_id: input.message_id.clone(),
+    pub(super) fn active_generation(&self, key: &PartitionKey) -> ProjectionGeneration {
+        self.partitions
+            .get(key)
+            .map_or(ProjectionGeneration::initial(), |partition| {
+                partition.active_generation
             })
-            .or_insert_with(|| input.clone());
+    }
+
+    pub(super) fn stream_head(&self, input: &TrustedProjectionInput) -> Option<StreamPosition> {
+        self.heads.get(&HeadKey::new(input)?).copied()
     }
 
     /// Validate a commit's ownership declarations and targets. The caller

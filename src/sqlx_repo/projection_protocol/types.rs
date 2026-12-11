@@ -64,33 +64,6 @@ pub(super) struct PartitionState {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct StoredCursor {
-    pub(super) source_epoch: ProjectionEpoch,
-    pub(super) source_position: u64,
-    pub(super) input_fingerprint: ProjectionInputFingerprint,
-    pub(super) message_id: String,
-    pub(super) causation_id: String,
-    pub(super) gap_free: bool,
-    pub(super) change: ProjectionChangeCursor,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct StoredReceipt {
-    pub(super) source_bytes: Vec<u8>,
-    pub(super) source_hash: Vec<u8>,
-    pub(super) source_partition_bytes: Vec<u8>,
-    pub(super) source_partition_hash: Vec<u8>,
-    pub(super) source_epoch: ProjectionEpoch,
-    pub(super) source_position: u64,
-    pub(super) input_fingerprint: ProjectionInputFingerprint,
-    pub(super) message_id: String,
-    pub(super) causation_id: String,
-    pub(super) gap_free: bool,
-    pub(super) outcome_kind: String,
-    pub(super) change: ProjectionChangeCursor,
-}
-
-#[derive(Clone, Debug)]
 pub(super) struct StoredRecord {
     pub(super) metadata: ProjectionRecordMetadata,
 }

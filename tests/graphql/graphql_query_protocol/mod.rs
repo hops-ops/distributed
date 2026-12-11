@@ -95,6 +95,7 @@ fn fact_message<E: DomainEvent + Serialize>(
             stream: stream.into(),
             position,
             key: "item".into(),
+            variant: None,
         },
         std::time::UNIX_EPOCH,
         [(

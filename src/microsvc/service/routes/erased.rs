@@ -6,7 +6,7 @@ use super::super::causal::{ExternalCausalAttempt, ExternalCausalReservation};
 use super::super::handlers::{HandlerFuture, ProjectorBootstrapFuture};
 use super::outbox_wiring::DynBusPublisher;
 use super::spec::HandlerSpec;
-use crate::bus::{Message, OrderedDelivery};
+use crate::bus::Message;
 #[cfg(feature = "graphql")]
 use crate::command::CommandConsistency;
 use crate::command::TypedCommandContract;
@@ -236,7 +236,6 @@ pub(in crate::microsvc::service) trait ErasedRoutes:
         &'a self,
         projector: &'a str,
         message: &'a Message,
-        ordered: Option<&'a OrderedDelivery>,
         final_attempt: bool,
     ) -> ProjectorDispatchFuture<'a>;
 

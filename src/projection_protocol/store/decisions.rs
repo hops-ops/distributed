@@ -6,16 +6,15 @@
 use std::ops::ControlFlow;
 
 use super::{
-    checked_next, PartitionId, ProjectionCausationEvidenceBatch, ProjectionChange,
-    ProjectionChangeCursor, ProjectionChangeRead, ProjectionCheckpoint, ProjectionCommitBatch,
-    ProjectionCommitOutcome, ProjectionCommitResult, ProjectionEpoch, ProjectionFailure,
-    ProjectionGeneration, ProjectionInputDisposition, ProjectionModelOwnership,
+    checked_next, InputOrder, PartitionId, ProjectionCausationEvidenceBatch, ProjectionChange,
+    ProjectionChangeCursor, ProjectionChangeRead, ProjectionCommitBatch, ProjectionCommitOutcome,
+    ProjectionCommitResult, ProjectionEpoch, ProjectionFailure, ProjectionGeneration,
+    ProjectionInputDisposition, ProjectionInputFingerprint, ProjectionModelOwnership,
     ProjectionObservationTarget, ProjectionProtocolError, ProjectionRecordExpectation,
     ProjectionRecordMetadata, ProjectionRecordScope, ProjectorTopologyId, RecordRevision,
-    RecordTransition, TrustedProjectionInput,
+    RecordTransition, StreamPosition, TrustedProjectionInput,
 };
 use crate::projection::ProjectionProgramId;
-use crate::projection_protocol::RevisionComparison;
 
 /// Stored protocol data that contradicts itself. Never caused by a caller.
 pub(crate) fn corrupt_storage(message: impl Into<String>) -> ProjectionProtocolError {
@@ -32,46 +31,13 @@ pub(crate) fn program_id_for_model(
         .and_then(|declaration| declaration.program_id)
 }
 
-/// Whether two inputs are the same logical input. The repair generation that
-/// delivered an input is not part of its identity.
-pub(crate) fn same_input(left: &TrustedProjectionInput, right: &TrustedProjectionInput) -> bool {
-    left.cursor == right.cursor
-        && left.fingerprint == right.fingerprint
-        && left.message_id == right.message_id
-        && left.causation_id == right.causation_id
-        && left.gap_free == right.gap_free
-}
-
-/// Check an input against the generation-independent identities already
-/// durable for it.
-///
-/// `source_gap_free` is the capability registered for the input's source,
-/// `at_cursor` the input first recorded at this exact cursor, and
-/// `for_message` the input first recorded under this message ID anywhere in
-/// the topology. A changed source capability or cursor content is corruption
-/// and wins over message-ID reuse.
-pub(crate) fn validate_input_identity(
-    input: &TrustedProjectionInput,
-    source_gap_free: Option<bool>,
-    at_cursor: Option<&TrustedProjectionInput>,
-    for_message: Option<&TrustedProjectionInput>,
-) -> Result<(), ProjectionProtocolError> {
-    if source_gap_free.is_some_and(|registered| registered != input.gap_free)
-        || at_cursor.is_some_and(|recorded| !same_input(recorded, input))
-    {
-        return Err(ProjectionProtocolError::InputCorruption);
-    }
-    if for_message.is_some_and(|recorded| {
-        recorded.cursor.compare_position(&input.cursor) == RevisionComparison::Incomparable
-            || recorded.fingerprint != input.fingerprint
-            || recorded.causation_id != input.causation_id
-            || recorded.gap_free != input.gap_free
-    }) {
-        return Err(ProjectionProtocolError::MessageIdReuse {
-            message_id: input.message_id.clone(),
-        });
-    }
-    Ok(())
+/// The receipt a partition holds for one applied message id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoredReceipt {
+    pub(crate) fingerprint: ProjectionInputFingerprint,
+    pub(crate) causation_id: String,
+    /// The last change applying the input produced.
+    pub(crate) change: ProjectionChangeCursor,
 }
 
 /// Fence an input to its partition's active generation and stop state. A
@@ -95,145 +61,138 @@ pub(crate) fn ensure_active_input(
     Ok(())
 }
 
-/// Classify an identity-checked input of the active generation.
+/// Classify an input of the active generation.
 ///
-/// `receipt` is the input applied at this exact cursor in this generation
-/// with the change it produced, `repeated_effect` whether this generation
-/// already applied this message ID in this partition, and `previous` the
-/// newest input this generation holds for the source.
+/// `receipt` is the partition's receipt for the input's message id, `head`
+/// the newest position the partition applied from the input's stream, and
+/// `pending_retry` the failure a repair of this partition retries first.
 ///
-/// A receipt is written once per message, where its effect was applied (see
-/// [`commit_step`]). An alias position of that message behind the head is
-/// therefore `Duplicate`, proven by the message's receipt, never `Stale`.
+/// - a receipt makes it a `Duplicate`, whatever generation applied it;
+/// - while a repair waits for its retried input, any other input is refused
+///   (`PendingRetry`);
+/// - otherwise, the retried input included, it is `Late` when older than the
+///   head, and `Pending` when there is no head, it is newer, or it is the
+///   head's version under another id (a derived occurrence and its parent
+///   share a version). A retry never applies an input out of order.
 pub(crate) fn classify_input(
     input: &TrustedProjectionInput,
-    receipt: Option<(&TrustedProjectionInput, &ProjectionChangeCursor)>,
-    repeated_effect: bool,
-    previous: Option<(&TrustedProjectionInput, &ProjectionChangeCursor)>,
+    receipt: Option<&StoredReceipt>,
+    head: Option<StreamPosition>,
+    pending_retry: Option<&ProjectionFailure>,
 ) -> Result<ProjectionInputDisposition, ProjectionProtocolError> {
-    let checkpoint = |(applied, change): (&TrustedProjectionInput, &ProjectionChangeCursor)| {
-        ProjectionCheckpoint::new(applied.cursor.clone(), change.clone(), applied.gap_free)
-            .map_err(ProjectionProtocolError::from)
-    };
     if let Some(receipt) = receipt {
-        if !same_input(receipt.0, input) {
-            return Err(ProjectionProtocolError::InputCorruption);
+        if receipt.fingerprint != input.fingerprint || receipt.causation_id != input.causation_id {
+            return Err(ProjectionProtocolError::MessageIdReuse {
+                message_id: input.message_id.clone(),
+            });
         }
-        return Ok(ProjectionInputDisposition::Duplicate(checkpoint(receipt)?));
+        return Ok(ProjectionInputDisposition::Duplicate(
+            receipt.change.clone(),
+        ));
     }
-    let unapplied = if repeated_effect {
-        ProjectionInputDisposition::Redelivery
-    } else {
-        ProjectionInputDisposition::Pending
-    };
-    let Some(previous) = previous else {
-        return Ok(unapplied);
-    };
-    if previous.0.gap_free != input.gap_free {
-        return Err(ProjectionProtocolError::InputCorruption);
+    if let Some(failure) = pending_retry {
+        validate_pending_retry(input, failure)?;
     }
-    match input.cursor.compare_position(&previous.0.cursor) {
-        RevisionComparison::Incomparable => Err(ProjectionProtocolError::IncomparableInput),
-        RevisionComparison::Older if repeated_effect => {
-            Ok(ProjectionInputDisposition::Duplicate(checkpoint(previous)?))
+    match (input.version.as_ref(), head) {
+        (Some(version), Some(head)) if version.position() < head => {
+            Ok(ProjectionInputDisposition::Late { head })
         }
-        RevisionComparison::Older => Ok(ProjectionInputDisposition::Stale(checkpoint(previous)?)),
-        RevisionComparison::Equal if !same_input(previous.0, input) => {
-            Err(ProjectionProtocolError::InputCorruption)
-        }
-        RevisionComparison::Equal => {
-            Ok(ProjectionInputDisposition::Duplicate(checkpoint(previous)?))
-        }
-        RevisionComparison::Newer
-            if input.gap_free
-                && input.cursor.position()
-                    != checked_next(previous.0.cursor.position(), "gap-free projection input")? =>
-        {
-            Err(ProjectionProtocolError::IncomparableInput)
-        }
-        RevisionComparison::Newer => Ok(unapplied),
+        _ => Ok(ProjectionInputDisposition::Pending),
     }
 }
 
-/// How a commit proceeds with a classified input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CommitStep {
-    /// Apply the batch's effects and record the input's receipt and inbox
-    /// entry.
-    Apply,
-    /// A redelivery: advance the broker checkpoint only. Its effects were
-    /// applied, and its receipt recorded, where the message was first
-    /// delivered; the store writes neither again.
-    CheckpointOnly,
-}
-
-impl CommitStep {
-    pub(crate) fn outcome(self) -> ProjectionCommitOutcome {
-        match self {
-            Self::Apply => ProjectionCommitOutcome::Applied,
-            Self::CheckpointOnly => ProjectionCommitOutcome::Duplicate,
-        }
-    }
-}
-
-/// Decide how a commit proceeds with its classified input, or the result it
-/// stops with. A redelivery's batch loses its effects here, so even a caller
-/// that supplies them again cannot repeat them.
+/// Decide whether a commit applies its classified input, or the result it
+/// stops with. A late input applies only to a snapshot program, and only
+/// when every write it stages is fenced by its own version, so the stored
+/// row versions prove each one superseded or newer. A late input of a
+/// stream-ordered program, or one that stages an unfenced write, is an error
+/// naming both versions, which the runtime records as `out_of_order_input`.
 pub(crate) fn commit_step(
     disposition: ProjectionInputDisposition,
-    batch: &mut ProjectionCommitBatch,
-) -> ControlFlow<ProjectionCommitResult, CommitStep> {
+    batch: &ProjectionCommitBatch,
+) -> Result<ControlFlow<ProjectionCommitResult>, ProjectionProtocolError> {
     match disposition {
-        ProjectionInputDisposition::Duplicate(checkpoint) => {
-            ControlFlow::Break(ProjectionCommitResult::not_applied(
-                ProjectionCommitOutcome::Duplicate,
-                Some(checkpoint),
-            ))
+        ProjectionInputDisposition::Duplicate(change) => Ok(ControlFlow::Break(
+            ProjectionCommitResult::not_applied(ProjectionCommitOutcome::Duplicate, Some(change)),
+        )),
+        ProjectionInputDisposition::Pending => Ok(ControlFlow::Continue(())),
+        ProjectionInputDisposition::Late { .. }
+            if batch.order == InputOrder::Snapshot
+                && batch.mutations.iter().all(|mutation| {
+                    mutation.source_snapshot.is_some()
+                        && mutation.source_snapshot.as_ref() == batch.input.version.as_ref()
+                }) =>
+        {
+            Ok(ControlFlow::Continue(()))
         }
-        ProjectionInputDisposition::Stale(checkpoint) => {
-            ControlFlow::Break(ProjectionCommitResult::not_applied(
-                ProjectionCommitOutcome::StaleInput,
-                Some(checkpoint),
-            ))
-        }
-        ProjectionInputDisposition::Pending => ControlFlow::Continue(CommitStep::Apply),
-        ProjectionInputDisposition::Redelivery => {
-            batch.mutations.clear();
-            batch.observations.clear();
-            ControlFlow::Continue(CommitStep::CheckpointOnly)
-        }
+        ProjectionInputDisposition::Late { head } => Err(out_of_order(&batch.input, head)),
     }
 }
 
-/// After a repair, the new generation accepts only the exact input whose
-/// failure it retries.
+/// A stream-ordered program's late input.
+pub(crate) fn out_of_order(
+    input: &TrustedProjectionInput,
+    head: StreamPosition,
+) -> ProjectionProtocolError {
+    ProjectionProtocolError::OutOfOrderInput {
+        input: input
+            .version
+            .as_ref()
+            .map_or_else(|| "an unversioned input".to_string(), ToString::to_string),
+        head,
+    }
+}
+
+/// The new head of an input's stream once the input applies: the newer of
+/// the stored head and the input's position. `None` when nothing changes.
+pub(crate) fn advanced_head(
+    input: &TrustedProjectionInput,
+    head: Option<StreamPosition>,
+) -> Option<StreamPosition> {
+    let position = input.version.as_ref()?.position();
+    match head {
+        Some(head) if head >= position => None,
+        _ => Some(position),
+    }
+}
+
+/// After a repair, the new generation accepts first only the input whose
+/// failure it retries, matched by message id.
 pub(crate) fn validate_pending_retry(
     input: &TrustedProjectionInput,
-    active_generation: ProjectionGeneration,
     pending: &ProjectionFailure,
 ) -> Result<(), ProjectionProtocolError> {
-    if pending.generation.checked_next()? != active_generation {
+    if pending.generation.checked_next()? != input.generation {
         return Err(corrupt_storage(format!(
             "pending retry failure generation {} does not precede active generation {}",
             pending.generation.get(),
-            active_generation.get()
+            input.generation.get()
         )));
     }
-    if pending.input != input.cursor {
-        return Err(ProjectionProtocolError::IncomparableInput);
+    if pending.message_id != input.message_id {
+        return Err(ProjectionProtocolError::PendingRetry {
+            failure_id: pending.failure_id.clone(),
+        });
     }
-    if pending.input_fingerprint != input.fingerprint
-        || pending.message_id != input.message_id
-        || pending.causation_id != input.causation_id
-        || pending.gap_free != input.gap_free
+    if pending.input_fingerprint != input.fingerprint || pending.causation_id != input.causation_id
     {
-        return Err(ProjectionProtocolError::InputCorruption);
+        return Err(ProjectionProtocolError::MessageIdReuse {
+            message_id: input.message_id.clone(),
+        });
     }
     Ok(())
 }
 
+/// The code of the failure a stream-ordered projector records for an input
+/// older than its stream's head.
+pub(crate) const OUT_OF_ORDER_INPUT: &str = "out_of_order_input";
+
 /// Decide the repair generation for the failure currently stopping a
 /// partition. `failure` is the stored failure named `failure_id`, if any.
+///
+/// An `out_of_order_input` failure is not repairable: its input is older
+/// than its stream's head, so a retry would still be late. Rebuilding the
+/// read model is the remedy.
 pub(crate) fn plan_repair(
     topology: &ProjectorTopologyId,
     partition: &PartitionId,
@@ -260,10 +219,16 @@ pub(crate) fn plan_repair(
             "stopped projection failure `{failure_id}` is missing"
         ))
     })?;
-    if failure.input.topology() != topology || failure.input.projection_partition() != partition {
+    if &failure.topology != topology || &failure.partition != partition {
         return Err(ProjectionProtocolError::ScopeMismatch {
             field: "projection repair failure",
         });
+    }
+    if failure.failure_code == OUT_OF_ORDER_INPUT {
+        return Err(ProjectionProtocolError::InvalidBatch(format!(
+            "projection failure `{failure_id}` is {OUT_OF_ORDER_INPUT}: its input is older than \
+             its stream's head and can never apply; rebuild the read model instead of repairing"
+        )));
     }
     if failure.generation != active_generation {
         return Err(corrupt_storage(format!(

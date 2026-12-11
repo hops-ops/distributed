@@ -240,6 +240,8 @@ projection! {
         name: "project_todos",
         version: 1,
         model: Todos,
+        // Each event carries the whole todo: the newest one stands.
+        source: aggregate_snapshot,
         on {
             events: [
                 TodoCreatedDomainEvent,

@@ -25,9 +25,7 @@ use crate::application::{
     Application, ApplicationError, ApplicationResult, CommandDefinition, CommandMount,
     CommandMountRegistrar, CommandSpec, Module, SurfaceSpec,
 };
-use crate::bus::{
-    Message, MessageKind, OrderedDelivery, RunOptions, SubscriptionPlan, TransportError,
-};
+use crate::bus::{Message, MessageKind, RunOptions, SubscriptionPlan, TransportError};
 use crate::command::{TypedCommandContract, TypedServiceCommandBinding};
 use crate::command_dispatch::{CommandHost, VerifiedPrincipal};
 use crate::command_ledger::CommandLookup;
@@ -1225,7 +1223,7 @@ impl Service {
     /// Deliver one event to one projector, as that projector's consumer does.
     ///
     /// The projector owns raw parsing, so it can durably record a decode
-    /// failure at the authenticated source cursor. On the delivery's
+    /// failure under the delivery's message id. On the delivery's
     /// `final_attempt` a retryable failure is recorded as terminal too, and
     /// one that cannot be recorded halts the projector: it is never returned
     /// as retryable, so it is never dead-lettered.
@@ -1233,7 +1231,6 @@ impl Service {
         &self,
         projector: usize,
         message: &Message,
-        ordered: Option<&OrderedDelivery>,
         final_attempt: bool,
     ) -> Result<(), HandlerError> {
         #[cfg(feature = "metrics")]
@@ -1244,7 +1241,6 @@ impl Service {
                 let work = self.routes[route.route].dispatch_projector(
                     &route.name,
                     message,
-                    ordered,
                     final_attempt,
                 );
                 #[cfg(feature = "otel")]

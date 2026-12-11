@@ -585,7 +585,7 @@ impl CausalCommandPublicState {
 /// Sanitized evidence state for one durable obligation.
 ///
 /// A terminal failure is intentionally only a semantic marker. Failure IDs,
-/// codes, bytes, digests, source cursors, and repair generations never cross
+/// codes, bytes, digests, stream versions, and repair generations never cross
 /// this service boundary.
 #[cfg(feature = "graphql")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

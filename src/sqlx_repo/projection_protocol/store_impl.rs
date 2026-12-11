@@ -312,12 +312,12 @@ where
 
     fn commit_projection(
         &self,
-        mut batch: ProjectionCommitBatch,
+        batch: ProjectionCommitBatch,
     ) -> impl Future<Output = Result<ProjectionCommitResult, ProjectionProtocolError>> + Send + '_
     {
         async move {
             batch.validate()?;
-            let mut write_plan = TableWritePlan::new(
+            let write_plan = TableWritePlan::new(
                 batch
                     .mutations
                     .iter()
@@ -326,8 +326,8 @@ where
             );
             write_plan.validate()?;
 
-            let topology = batch.input.cursor.topology().clone();
-            let partition = batch.input.cursor.projection_partition().clone();
+            let topology = batch.input.topology.clone();
+            let partition = batch.input.partition.clone();
             // The registered topology is read before the partition lock is
             // written.
             let mut tx = self
@@ -338,25 +338,17 @@ where
             verify_registered_topology_in_tx(&mut tx, self.verified_registrations(), &topology)
                 .await?;
             let mut state = lock_partition_in_tx(&mut tx, &topology, &partition).await?;
-            validate_input_identity_in_tx(&mut tx, &batch.input).await?;
             ensure_active_input(
                 &batch.input,
                 state.active_generation,
                 state.stopped_failure_id.as_deref(),
             )?;
-            let step = match commit_step(
-                classify_validated_input_in_tx(&mut tx, &batch.input, &state).await?,
-                &mut batch,
-            ) {
-                ControlFlow::Break(result) => return Ok(result),
-                ControlFlow::Continue(step) => step,
-            };
-            if step == CommitStep::CheckpointOnly {
-                write_plan = TableWritePlan::new(Vec::new());
+            let (disposition, stored_head) =
+                input_disposition_in_tx(&mut tx, &batch.input, &state).await?;
+            if let ControlFlow::Break(result) = commit_step(disposition, &batch)? {
+                return Ok(result);
             }
-            if step == CommitStep::Apply {
-                ensure_inbox_available_in_tx(&mut tx, &batch.input).await?;
-            }
+            let head = advanced_head(&batch.input, stored_head);
             ensure_partition_ownership_in_tx(
                 &mut tx,
                 self.verified_registrations(),
@@ -538,22 +530,14 @@ where
                 .expect("a successful projection commit always allocates a change")
                 .cursor
                 .clone();
-            let checkpoint = ProjectionCheckpoint::new(
-                batch.input.cursor.clone(),
-                final_change.clone(),
-                batch.input.gap_free,
-            )?;
 
             apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
             insert_changes_in_tx(&mut tx, &changes).await?;
             upsert_records_in_tx(&mut tx, &records).await?;
             insert_observations_in_tx(&mut tx, &observations).await?;
-            store_input_cursor_in_tx(&mut tx, &batch.input, &final_change).await?;
-            insert_input_identity_in_tx(&mut tx, &batch.input).await?;
-            if step == CommitStep::Apply {
-                insert_input_receipt_in_tx(&mut tx, &batch.input, "applied", None, &final_change)
-                    .await?;
-                insert_inbox_in_tx(&mut tx, &batch.input).await?;
+            insert_input_receipt_in_tx(&mut tx, &batch.input, &final_change).await?;
+            if let Some(head) = head {
+                store_stream_head_in_tx(&mut tx, &batch.input, head).await?;
             }
             update_partition_head_in_tx(
                 &mut tx,
@@ -588,8 +572,8 @@ where
                 tables: changed_tables,
             });
             Ok(ProjectionCommitResult {
-                outcome: step.outcome(),
-                checkpoint: Some(checkpoint),
+                outcome: ProjectionCommitOutcome::Applied,
+                change: Some(final_change),
                 records,
                 changes,
             })
@@ -602,8 +586,8 @@ where
     ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + '_ {
         async move {
             batch.validate()?;
-            let topology = batch.input.cursor.topology().clone();
-            let partition = batch.input.cursor.projection_partition().clone();
+            let topology = batch.input.topology.clone();
+            let partition = batch.input.partition.clone();
             let mut tx = self
                 .pool()
                 .begin_with(DB::BEGIN_READ_THEN_WRITE)
@@ -612,7 +596,6 @@ where
             verify_registered_topology_in_tx(&mut tx, self.verified_registrations(), &topology)
                 .await?;
             let mut state = lock_partition_in_tx(&mut tx, &topology, &partition).await?;
-            validate_input_identity_in_tx(&mut tx, &batch.input).await?;
             ensure_active_input(&batch.input, state.active_generation, None)?;
             if let Some(stopped) = &state.stopped_failure_id {
                 let existing =
@@ -650,14 +633,13 @@ where
                 )));
             }
 
-            if classify_validated_input_in_tx(&mut tx, &batch.input, &state).await?
-                != ProjectionInputDisposition::Pending
+            if let (ProjectionInputDisposition::Duplicate(_), _) =
+                input_disposition_in_tx(&mut tx, &batch.input, &state).await?
             {
                 return Err(ProjectionProtocolError::InvalidBatch(
                     "cannot record terminal failure for an already processed input".into(),
                 ));
             }
-            ensure_inbox_available_in_tx(&mut tx, &batch.input).await?;
             let change = allocate_change(
                 &mut state,
                 &topology,
@@ -672,16 +654,6 @@ where
             )?;
             insert_changes_in_tx(&mut tx, std::slice::from_ref(&change)).await?;
             insert_failure_in_tx(&mut tx, &batch, &change.cursor).await?;
-            insert_input_identity_in_tx(&mut tx, &batch.input).await?;
-            insert_input_receipt_in_tx(
-                &mut tx,
-                &batch.input,
-                "failed",
-                Some(&batch.failure_id),
-                &change.cursor,
-            )
-            .await?;
-            insert_inbox_in_tx(&mut tx, &batch.input).await?;
             stop_partition_in_tx(&mut tx, &batch, state.change_head).await?;
             retain_projection_change_suffix_in_tx(
                 &mut tx,
@@ -698,12 +670,13 @@ where
             }
             let failure = ProjectionFailure {
                 failure_id: batch.failure_id,
-                input: batch.input.cursor,
+                topology: batch.input.topology,
+                partition: batch.input.partition,
+                version: batch.input.version,
                 input_fingerprint: batch.input.fingerprint,
                 message_id: batch.input.message_id,
                 causation_id: batch.input.causation_id,
                 generation: batch.input.generation,
-                gap_free: batch.input.gap_free,
                 failure_code: batch.failure_code,
                 failure_bytes: batch.failure_bytes,
                 failure_digest: batch.failure_digest,
@@ -737,18 +710,11 @@ where
                 verify_registered_topology_in_tx(
                     &mut tx,
                     self.verified_registrations(),
-                    input.cursor.topology(),
+                    &input.topology,
                 )
                 .await?;
-                // Durable cursor/message/capability corruption wins over a
-                // generation fence, matching commit/failure validation.
-                validate_input_identity_read_only_in_tx(&mut tx, input).await?;
-                let Some(state) = load_partition_in_tx(
-                    &mut tx,
-                    input.cursor.topology(),
-                    input.cursor.projection_partition(),
-                )
-                .await?
+                let Some(state) =
+                    load_partition_in_tx(&mut tx, &input.topology, &input.partition).await?
                 else {
                     ensure_active_input(input, ProjectionGeneration::initial(), None)?;
                     return Ok(ProjectionInputDisposition::Pending);
@@ -760,12 +726,14 @@ where
                 )?;
                 verify_generation_exists_in_tx(
                     &mut tx,
-                    input.cursor.topology(),
-                    input.cursor.projection_partition(),
+                    &input.topology,
+                    &input.partition,
                     input.generation,
                 )
                 .await?;
-                classify_validated_input_in_tx(&mut tx, input, &state).await
+                input_disposition_in_tx(&mut tx, input, &state)
+                    .await
+                    .map(|(disposition, _)| disposition)
             }
             .await;
 
@@ -959,48 +927,18 @@ where
                     protocol_storage_error::<DB>("insert projection repair generation", error)
                 })?;
 
-            let mut copy = QueryBuilder::<DB>::new(
-                "INSERT INTO projection_input_cursors \
-                 (topology_hash, partition_hash, source_bytes, source_hash, source_partition_bytes, \
-                 source_partition_hash, source_epoch, source_position, input_hash, message_id, \
-                 causation_id, gap_free, generation, change_epoch, change_position) \
-                 SELECT topology_hash, partition_hash, source_bytes, source_hash, \
-                 source_partition_bytes, source_partition_hash, source_epoch, source_position, \
-                 input_hash, message_id, causation_id, gap_free, ",
-            );
-            copy.push_bind(next_generation_value);
-            copy.push(
-                ", change_epoch, change_position FROM projection_input_cursors \
-                 WHERE topology_hash = ",
-            );
-            copy.push_bind(topology_hash.as_slice());
-            copy.push(" AND partition_hash = ");
-            copy.push_bind(partition_hash.as_slice());
-            copy.push(" AND generation = ");
-            copy.push_bind(old_generation);
-            copy.build().execute(&mut *tx).await.map_err(|error| {
-                protocol_storage_error::<DB>("copy projection repair checkpoints", error)
-            })?;
-
             let mut activate =
                 QueryBuilder::<DB>::new("UPDATE projection_partitions SET active_generation = ");
             activate.push_bind(next_generation_value);
             activate.push(", pending_retry_failure_id = ");
             activate.push_bind(failure_id);
-            activate.push(
-                ", stopped_failure_id = NULL, stopped_source_bytes = NULL, \
-                 stopped_source_hash = NULL, stopped_source_partition_bytes = NULL, \
-                 stopped_source_partition_hash = NULL, stopped_source_epoch = NULL, \
-                 stopped_source_position = NULL, stopped_generation = NULL, \
-                 stopped_input_hash = NULL, stopped_message_id = NULL, \
-                 stopped_causation_id = NULL, stopped_gap_free = NULL WHERE topology_hash = ",
-            );
+            activate.push(", stop_failure_id = NULL WHERE topology_hash = ");
             activate.push_bind(topology_hash.as_slice());
             activate.push(" AND partition_hash = ");
             activate.push_bind(partition_hash.as_slice());
             activate.push(" AND active_generation = ");
             activate.push_bind(old_generation);
-            activate.push(" AND stopped_failure_id = ");
+            activate.push(" AND stop_failure_id = ");
             activate.push_bind(failure_id);
             let result = activate.build().execute(&mut *tx).await.map_err(|error| {
                 protocol_storage_error::<DB>("activate projection repair generation", error)
@@ -1088,15 +1026,15 @@ where
             // `projection_partitions_stopped_idx` holds only stopped
             // partitions, so this reads those and nothing else.
             let mut builder = QueryBuilder::<DB>::new(
-                "SELECT partition.stopped_failure_id, failure.failure_code \
+                "SELECT partition.stop_failure_id, failure.failure_code \
                  FROM projection_partitions partition \
                  LEFT JOIN projection_failures failure \
-                 ON failure.failure_id = partition.stopped_failure_id \
-                 WHERE partition.stopped_failure_id IS NOT NULL \
+                 ON failure.failure_id = partition.stop_failure_id \
+                 WHERE partition.stop_failure_id IS NOT NULL \
                  AND partition.topology_hash = ",
             );
             builder.push_bind(topology_hash.as_slice());
-            builder.push(" ORDER BY partition.stopped_failure_id");
+            builder.push(" ORDER BY partition.stop_failure_id");
             builder
                 .build()
                 .fetch_all(self.pool())
@@ -1109,7 +1047,7 @@ where
                     let decode = |error| {
                         protocol_storage_error::<DB>("decode stopped projection failure", error)
                     };
-                    let failure_id: String = row.try_get("stopped_failure_id").map_err(decode)?;
+                    let failure_id: String = row.try_get("stop_failure_id").map_err(decode)?;
                     let failure_code: Option<String> =
                         row.try_get("failure_code").map_err(decode)?;
                     let failure_code = failure_code.ok_or_else(|| {

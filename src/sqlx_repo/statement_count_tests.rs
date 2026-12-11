@@ -29,12 +29,12 @@ use crate::entity::Entity;
 use crate::outbox::OutboxMessage;
 use crate::projection_protocol::scenario_tests::scenario_schema;
 use crate::projection_protocol::{
-    PartitionId, ProjectionCommitBatch, ProjectionEpoch, ProjectionExecutionSnapshotBatchRequest,
-    ProjectionGeneration, ProjectionInputCursor, ProjectionInputFingerprint,
-    ProjectionModelOwnership, ProjectionObservationKind, ProjectionObservationRequest,
-    ProjectionObservationTarget, ProjectionProtocolStore, ProjectionQuerySnapshotRequest,
-    ProjectionRecordExpectation, ProjectionRecordMutation, ProjectionScopeCodec, ProjectionSource,
-    ProjectorTopologyId, RecordTransition, SameTransactionProjectionBatch, TrustedProjectionInput,
+    InputOrder, PartitionId, ProjectionCommitBatch, ProjectionExecutionSnapshotBatchRequest,
+    ProjectionGeneration, ProjectionInputFingerprint, ProjectionModelOwnership,
+    ProjectionObservationKind, ProjectionObservationRequest, ProjectionObservationTarget,
+    ProjectionProtocolStore, ProjectionQuerySnapshotRequest, ProjectionRecordExpectation,
+    ProjectionRecordMutation, ProjectionScopeCodec, ProjectorTopologyId, RecordTransition,
+    SameTransactionProjectionBatch, StreamVersion, TrustedProjectionInput,
 };
 use crate::repository::{CommitBatch, ReadModelWritePlanStore, StreamIdentity, StreamWrite};
 use crate::table::{
@@ -174,17 +174,16 @@ pub(crate) fn assert_at_most(operation: &str, statements: &[String], bound: usiz
 /// read the causal marker as two statements where SQLite needs no lock.
 struct Bounds {
     /// One event projected into one model: one row upsert and one record
-    /// observation. 22 = partition lock upsert, generation check, source
-    /// capability, input identity by cursor and by message, receipt by cursor
-    /// and by message, current cursor, inbox check, partition ownership,
-    /// record read, observation read, physical row version, row upsert,
-    /// change insert, record upsert, observation insert, cursor upsert,
-    /// identity insert, receipt insert, inbox insert, partition head update.
+    /// observation. 15 = partition lock upsert, generation check, receipt by
+    /// message id, stream head, partition ownership, record read, observation
+    /// read, physical row version, row upsert, change insert, record upsert,
+    /// observation insert, receipt insert, stream head upsert, partition head
+    /// update.
     /// More rows add a version read and an upsert each; nothing else grows.
     projection_steady: usize,
-    /// The first event of a store and partition adds five: the registered
-    /// topology and model (each read once per store), the first generation,
-    /// the source capability and the partition's model ownership.
+    /// The first event of a store and partition adds four: the registered
+    /// topology and model (each read once per store), the first generation
+    /// and the partition's model ownership.
     projection_first: usize,
     /// One event, one outbox message and the ledger completion. 7 = ledger
     /// fence, ledger read, ledger clock, stream version, event insert, outbox
@@ -275,23 +274,25 @@ impl Fixture {
             .codec()
             .encode_row_scope_in_partition(&self.owned.model_name, self.partition(), &key(id))
             .unwrap();
+        let message_id = format!("message-{position}");
+        let causation_id = format!("cause-{position}");
         ProjectionCommitBatch {
             input: TrustedProjectionInput::mint(
-                ProjectionInputCursor::new(
-                    self.topology.clone(),
-                    self.partition(),
-                    ProjectionSource::new("todo_stream", b"todo".to_vec()).unwrap(),
-                    ProjectionEpoch::new("source-v1").unwrap(),
-                    position,
-                )
-                .unwrap(),
-                ProjectionInputFingerprint::from_canonical_bytes(&position.to_be_bytes()),
-                format!("message-{position}"),
-                format!("cause-{position}"),
+                self.topology.clone(),
+                self.partition(),
+                Some(StreamVersion::for_test(
+                    false,
+                    ("todo", "todo-1"),
+                    (position, 0),
+                    &message_id,
+                )),
+                ProjectionInputFingerprint::of_input(&position.to_be_bytes(), &causation_id),
+                message_id,
+                causation_id,
                 ProjectionGeneration::initial(),
-                true,
             )
             .unwrap(),
+            order: InputOrder::Stream,
             ownership: vec![self.ownership()],
             mutations: vec![ProjectionRecordMutation::new(
                 scope.clone(),
@@ -316,7 +317,6 @@ impl Fixture {
                         Some(&serde_json::json!("tenant")),
                         &self.owned.model_name,
                         key(id),
-                        Vec::new(),
                     )
                     .unwrap()
                 })
@@ -389,7 +389,7 @@ where
         + ReadModelWritePlanStore,
 {
     // The partition's first event also creates the partition, its first
-    // generation, its model ownership and the source capability.
+    // generation and its model ownership.
     let (first, counted) = statements(
         pool,
         store.commit_projection(fixture.projection_batch(
@@ -596,8 +596,8 @@ async fn sqlite_statements_per_operation_are_pinned() {
         &store,
         &fixture,
         &Bounds {
-            projection_first: 27,
-            projection_steady: 22,
+            projection_first: 19,
+            projection_steady: 15,
             command: 7,
             read_model_plan: 3,
             direct_projection: 15,
@@ -636,8 +636,8 @@ async fn postgres_statements_per_operation_are_pinned() {
         &store,
         &fixture,
         &Bounds {
-            projection_first: 28,
-            projection_steady: 23,
+            projection_first: 20,
+            projection_steady: 16,
             command: 7,
             read_model_plan: 4,
             direct_projection: 16,

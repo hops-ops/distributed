@@ -15,8 +15,8 @@ mod tests {
         PrincipalPartitionId, ReservationOutcome, TerminalCommandState,
     };
     use crate::projection_protocol::{
-        ProjectionLiveRecordRequest, ProjectionObservationRequest, ProjectionProtocolInspect,
-        ProjectionRecordMutation, ProjectionScopeCodec,
+        InputOrder, ProjectionLiveRecordRequest, ProjectionObservationRequest,
+        ProjectionProtocolInspect, ProjectionRecordMutation, ProjectionScopeCodec,
     };
     use crate::repository::{CommitBatch, ReadModelWritePlanStore};
     use crate::table::{
@@ -39,29 +39,6 @@ mod tests {
             .unwrap()
     }
 
-    fn source(name: &str, key: &[u8]) -> ProjectionSource {
-        ProjectionSource::new(name, key.to_vec()).unwrap()
-    }
-
-    fn input_cursor_for(
-        source: ProjectionSource,
-        position: u64,
-        source_epoch: &str,
-    ) -> ProjectionInputCursor {
-        ProjectionInputCursor::new(
-            topology(),
-            partition(),
-            source,
-            ProjectionEpoch::new(source_epoch).unwrap(),
-            position,
-        )
-        .unwrap()
-    }
-
-    fn input_cursor(position: u64) -> ProjectionInputCursor {
-        input_cursor_for(source("todo_stream", b"todo-1"), position, "source-v1")
-    }
-
     fn input(
         position: u64,
         fingerprint: &[u8],
@@ -70,12 +47,18 @@ mod tests {
         generation: ProjectionGeneration,
     ) -> TrustedProjectionInput {
         TrustedProjectionInput::mint(
-            input_cursor(position),
-            ProjectionInputFingerprint::from_canonical_bytes(fingerprint),
+            topology(),
+            partition(),
+            Some(StreamVersion::for_test(
+                false,
+                ("todo", "todo-1"),
+                (position, 0),
+                message_id,
+            )),
+            ProjectionInputFingerprint::of_input(fingerprint, causation_id),
             message_id,
             causation_id,
             generation,
-            true,
         )
         .unwrap()
     }
@@ -535,10 +518,38 @@ mod tests {
     ) -> ProjectionCommitBatch {
         ProjectionCommitBatch {
             input: trusted,
+            order: InputOrder::Stream,
             ownership: vec![ownership()],
             mutations,
             observations,
         }
+    }
+
+    /// The head moves only forward on its own, whatever the caller: an older
+    /// position written after a newer one leaves the newer one in place.
+    #[tokio::test]
+    async fn sqlite_stream_head_write_never_moves_back() {
+        let repository = repository().await;
+        let newer = input(3, b"head-3", "head-3", "head-cause-3", ProjectionGeneration::initial());
+        repository
+            .commit_projection(batch(newer.clone(), Vec::new(), Vec::new()))
+            .await
+            .unwrap();
+        let mut tx = repository.pool().begin().await.unwrap();
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(1, 0))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 0)));
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(3, 1))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 1)));
     }
 
     async fn row_exists(repository: &SqlxRepository<sqlx::Sqlite>) -> bool {
@@ -656,23 +667,18 @@ mod tests {
             .encode_row_scope_in_partition("SqlTodoView", new_partition.clone(), &record_key())
             .unwrap();
         let new_input = TrustedProjectionInput::mint(
-            ProjectionInputCursor::new(
-                topology(),
-                new_partition,
-                source("todo_stream", b"todo-1"),
-                ProjectionEpoch::new("source-v1").unwrap(),
-                1,
-            )
-            .unwrap(),
-            ProjectionInputFingerprint::from_canonical_bytes(b"move-new"),
+            topology(),
+            new_partition,
+            None,
+            ProjectionInputFingerprint::of_input(b"move-new", "move-cause-3"),
             "move-message-3",
             "move-cause-3",
             ProjectionGeneration::initial(),
-            true,
         )
         .unwrap();
         moved_repository
             .commit_projection(ProjectionCommitBatch {
+                order: InputOrder::Stream,
                 input: new_input,
                 ownership: vec![ownership()],
                 mutations: vec![ProjectionRecordMutation::new(
@@ -862,6 +868,7 @@ mod tests {
         let scope = record_scope();
         let result = repository
             .commit_projection(ProjectionCommitBatch {
+                order: InputOrder::Stream,
                 input: input(
                     1,
                     b"semantic-identity-a",

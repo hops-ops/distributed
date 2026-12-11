@@ -1,9 +1,9 @@
 //! Adapter-neutral identities and ordering vocabulary for durable projections.
 //!
-//! These types deliberately separate four different notions of progress:
+//! These types deliberately separate three different notions of progress:
 //!
-//! - [`ProjectionInputCursor`] orders trusted inputs from one exact source;
-//! - [`SourceSnapshotVersion`] fences snapshots from one aggregate stream;
+//! - [`StreamVersion`] orders the occurrences of one stream (an aggregate's
+//!   events, or one external producer's facts about one entity);
 //! - [`RecordRevision`] orders versions of one exact projected record; and
 //! - [`ProjectionChangeCursor`] orders durable changes emitted by a projector.
 //!
@@ -17,11 +17,11 @@ use std::num::{NonZeroU32, NonZeroU64};
 use serde::{Deserialize, Serialize};
 
 mod codec;
-mod source_snapshot;
 mod store;
+mod stream_version;
 mod workspace;
-pub(crate) use source_snapshot::validate_snapshot_write;
-pub use source_snapshot::SourceSnapshotVersion;
+pub(crate) use stream_version::validate_snapshot_write;
+pub use stream_version::{StreamPosition, StreamVersion};
 
 pub(crate) use codec::{
     canonical_projection_topology_bytes, compile_projection_topology, digest_projection_binding,
@@ -33,16 +33,12 @@ pub use workspace::ProjectionWorkspace;
 
 /// Maximum UTF-8 byte length of a projector topology name.
 pub const MAX_PROJECTOR_NAME_BYTES: usize = 128;
-/// Maximum UTF-8 byte length of a projection source name.
-pub const MAX_PROJECTION_SOURCE_NAME_BYTES: usize = 128;
 /// Maximum UTF-8 byte length of a projected model name.
 pub const MAX_PROJECTION_MODEL_NAME_BYTES: usize = 128;
 /// Maximum UTF-8 byte length of an opaque cursor epoch.
 pub const MAX_PROJECTION_EPOCH_BYTES: usize = 128;
 /// Maximum length of one canonical projection-partition encoding.
 pub const MAX_PROJECTION_PARTITION_BYTES: usize = 4 * 1024;
-/// Maximum length of one canonical source-partition encoding.
-pub const MAX_PROJECTION_SOURCE_PARTITION_BYTES: usize = 4 * 1024;
 /// Maximum length of one canonical projected-record key encoding.
 pub const MAX_PROJECTION_RECORD_KEY_BYTES: usize = 4 * 1024;
 /// Largest cursor/revision/generation value representable identically by every
@@ -52,11 +48,6 @@ pub const MAX_PROJECTION_POSITION: u64 = i64::MAX as u64;
 const PROJECTION_PARTITION_DIGEST_DOMAIN: &[u8] = b"distributed.projection.partition.v1\0";
 const PROJECTOR_TOPOLOGY_IDENTITY_ENCODING_DOMAIN: &[u8] =
     b"distributed.projection.topology-identity.v1\0";
-const PROJECTION_SOURCE_NAME_ENCODING_DOMAIN: &[u8] =
-    b"distributed.projection.source-name-encoding.v1\0";
-const PROJECTION_SOURCE_NAME_DIGEST_DOMAIN: &[u8] = b"distributed.projection.source-name.v1\0";
-const PROJECTION_SOURCE_PARTITION_DIGEST_DOMAIN: &[u8] =
-    b"distributed.projection.source-partition.v1\0";
 const PROJECTION_RECORD_KEY_DIGEST_DOMAIN: &[u8] = b"distributed.projection.record-key.v1\0";
 
 /// Complete projection key in declaration order.
@@ -381,125 +372,6 @@ impl<'de> Deserialize<'de> for PartitionId {
     }
 }
 
-/// One ordered projection input source.
-///
-/// `name` identifies the source domain (for example an aggregate type), while
-/// `canonical_partition_bytes` identifies one ordered stream within it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ProjectionSource {
-    name: String,
-    name_digest: [u8; 32],
-    canonical_partition_bytes: Vec<u8>,
-    partition_digest: [u8; 32],
-}
-
-impl ProjectionSource {
-    pub fn new(
-        name: impl Into<String>,
-        canonical_partition_bytes: impl Into<Vec<u8>>,
-    ) -> Result<Self, ProjectionProtocolValidationError> {
-        let name = validate_name(
-            "projection source name",
-            name.into(),
-            MAX_PROJECTION_SOURCE_NAME_BYTES,
-        )?;
-        let canonical_partition_bytes = validate_canonical_bytes(
-            "projection source partition",
-            canonical_partition_bytes.into(),
-            MAX_PROJECTION_SOURCE_PARTITION_BYTES,
-        )?;
-        let name_digest =
-            domain_separated_digest(PROJECTION_SOURCE_NAME_DIGEST_DOMAIN, name.as_bytes());
-        let partition_digest = domain_separated_digest(
-            PROJECTION_SOURCE_PARTITION_DIGEST_DOMAIN,
-            &canonical_partition_bytes,
-        );
-        Ok(Self {
-            name,
-            name_digest,
-            canonical_partition_bytes,
-            partition_digest,
-        })
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Domain/version-tagged canonical bytes for the source name.
-    pub fn canonical_name_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(
-            PROJECTION_SOURCE_NAME_ENCODING_DOMAIN.len()
-                + std::mem::size_of::<u64>()
-                + self.name.len(),
-        );
-        bytes.extend_from_slice(PROJECTION_SOURCE_NAME_ENCODING_DOMAIN);
-        append_length_prefixed(&mut bytes, self.name.as_bytes());
-        bytes
-    }
-
-    /// Reconstruct a source identity from the exact bytes stored by adapters.
-    ///
-    /// This is crate-private because source adapters mint trusted identities;
-    /// public callers cannot turn arbitrary database-shaped bytes into cursor
-    /// authority.
-    #[cfg(any(feature = "graphql", feature = "sqlite", feature = "postgres", test))]
-    pub(crate) fn from_canonical_name_bytes(
-        canonical_name_bytes: &[u8],
-        canonical_partition_bytes: impl Into<Vec<u8>>,
-    ) -> Result<Self, ProjectionProtocolValidationError> {
-        let encoded_name = canonical_name_bytes
-            .strip_prefix(PROJECTION_SOURCE_NAME_ENCODING_DOMAIN)
-            .ok_or(
-                ProjectionProtocolValidationError::MalformedCanonicalEncoding {
-                    field: "projection source name",
-                },
-            )?;
-        let (name, trailing) = take_length_prefixed(encoded_name).ok_or(
-            ProjectionProtocolValidationError::MalformedCanonicalEncoding {
-                field: "projection source name",
-            },
-        )?;
-        if !trailing.is_empty() {
-            return Err(
-                ProjectionProtocolValidationError::MalformedCanonicalEncoding {
-                    field: "projection source name",
-                },
-            );
-        }
-        let name = std::str::from_utf8(name).map_err(|_| {
-            ProjectionProtocolValidationError::MalformedCanonicalEncoding {
-                field: "projection source name",
-            }
-        })?;
-        let source = Self::new(name, canonical_partition_bytes)?;
-        if source.canonical_name_bytes() != canonical_name_bytes {
-            return Err(
-                ProjectionProtocolValidationError::MalformedCanonicalEncoding {
-                    field: "projection source name",
-                },
-            );
-        }
-        Ok(source)
-    }
-
-    /// Domain-separated digest of the source name.
-    ///
-    /// This is distinct from [`partition_digest`](Self::partition_digest);
-    /// neither digest implies input ordering.
-    pub fn digest(&self) -> [u8; 32] {
-        self.name_digest
-    }
-
-    pub fn canonical_partition_bytes(&self) -> &[u8] {
-        &self.canonical_partition_bytes
-    }
-
-    pub fn partition_digest(&self) -> [u8; 32] {
-        self.partition_digest
-    }
-}
-
 /// Opaque generation identifier for a cursor domain.
 ///
 /// Epochs are compared only for exact equality. Their contents never imply
@@ -546,71 +418,6 @@ impl<'de> Deserialize<'de> for ProjectionEpoch {
     {
         let value = String::deserialize(deserializer)?;
         Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Trusted ordered input position for one exact projector/source scope.
-///
-/// There is intentionally no `Ord` or `PartialOrd` implementation: callers
-/// must use [`compare_position`](Self::compare_position), which rejects
-/// cross-scope and cross-epoch comparisons.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ProjectionInputCursor {
-    topology: ProjectorTopologyId,
-    projection_partition: PartitionId,
-    source: ProjectionSource,
-    epoch: ProjectionEpoch,
-    position: u64,
-}
-
-impl ProjectionInputCursor {
-    pub fn new(
-        topology: ProjectorTopologyId,
-        projection_partition: PartitionId,
-        source: ProjectionSource,
-        epoch: ProjectionEpoch,
-        position: u64,
-    ) -> Result<Self, ProjectionProtocolValidationError> {
-        validate_portable_position("projection input position", position)?;
-        Ok(Self {
-            topology,
-            projection_partition,
-            source,
-            epoch,
-            position,
-        })
-    }
-
-    pub fn topology(&self) -> &ProjectorTopologyId {
-        &self.topology
-    }
-
-    pub fn projection_partition(&self) -> &PartitionId {
-        &self.projection_partition
-    }
-
-    pub fn source(&self) -> &ProjectionSource {
-        &self.source
-    }
-
-    pub fn epoch(&self) -> &ProjectionEpoch {
-        &self.epoch
-    }
-
-    pub fn position(&self) -> u64 {
-        self.position
-    }
-
-    #[must_use]
-    pub fn compare_position(&self, other: &Self) -> RevisionComparison {
-        if self.topology != other.topology
-            || self.projection_partition != other.projection_partition
-            || self.source != other.source
-            || self.epoch != other.epoch
-        {
-            return RevisionComparison::Incomparable;
-        }
-        compare_ordering(self.position.cmp(&other.position))
     }
 }
 
@@ -776,8 +583,9 @@ impl RecordRevision {
 
 /// Durable change-log position emitted by one projector partition.
 ///
-/// This is intentionally distinct from [`ProjectionInputCursor`]: accepting an
-/// input and publishing a resumable change are different protocol facts.
+/// It says where a reader resumes the partition's change log. It is not an
+/// input position: an input is identified by its message id and ordered by
+/// its [`StreamVersion`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectionChangeCursor {
     topology: ProjectorTopologyId,
@@ -834,66 +642,11 @@ impl ProjectionChangeCursor {
     }
 }
 
-/// Successful asynchronous advancement from a trusted input to a durable
-/// change-log position.
-///
-/// Same-transaction command projection does not construct this type: it has
-/// direct ledger-fenced record/change evidence and no asynchronous input
-/// checkpoint.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ProjectionCheckpoint {
-    input: ProjectionInputCursor,
-    change: ProjectionChangeCursor,
-    gap_free: bool,
-}
-
-impl ProjectionCheckpoint {
-    pub fn new(
-        input: ProjectionInputCursor,
-        change: ProjectionChangeCursor,
-        gap_free: bool,
-    ) -> Result<Self, ProjectionProtocolValidationError> {
-        if input.topology != change.topology {
-            return Err(ProjectionProtocolValidationError::ScopeMismatch {
-                field: "projection checkpoint topology",
-            });
-        }
-        if input.projection_partition != change.projection_partition {
-            return Err(ProjectionProtocolValidationError::ScopeMismatch {
-                field: "projection checkpoint partition",
-            });
-        }
-        Ok(Self {
-            input,
-            change,
-            gap_free,
-        })
-    }
-
-    pub fn input(&self) -> &ProjectionInputCursor {
-        &self.input
-    }
-
-    pub fn change(&self) -> &ProjectionChangeCursor {
-        &self.change
-    }
-
-    /// Whether the registered ordered source proves there can be no omitted
-    /// input positions before this checkpoint.
-    ///
-    /// Only gap-free checkpoints may imply coverage of earlier causations;
-    /// all other sources require exact stored observations.
-    pub fn is_gap_free(&self) -> bool {
-        self.gap_free
-    }
-}
-
 /// Result of attempting one projection commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProjectionCommitOutcome {
     Applied,
     Duplicate,
-    StaleInput,
 }
 
 /// Explicit comparison result for scoped revisions and cursor positions.
@@ -1028,23 +781,8 @@ mod tests {
         PartitionId::new(value.to_vec()).unwrap()
     }
 
-    fn source(name: &str, value: &[u8]) -> ProjectionSource {
-        ProjectionSource::new(name, value.to_vec()).unwrap()
-    }
-
     fn epoch(value: &str) -> ProjectionEpoch {
         ProjectionEpoch::new(value).unwrap()
-    }
-
-    fn input_cursor(position: u64) -> ProjectionInputCursor {
-        ProjectionInputCursor::new(
-            topology("todos", 1),
-            partition(b"tenant:a"),
-            source("todo", b"todo:1"),
-            epoch("aggregate-stream-v1"),
-            position,
-        )
-        .unwrap()
     }
 
     fn change_cursor(position: u64) -> ProjectionChangeCursor {
@@ -1155,24 +893,6 @@ mod tests {
         );
 
         assert_eq!(
-            ProjectionSource::new("todo", Vec::new()),
-            Err(ProjectionProtocolValidationError::Empty {
-                field: "projection source partition",
-            })
-        );
-        assert!(
-            ProjectionSource::new("todo", vec![1; MAX_PROJECTION_SOURCE_PARTITION_BYTES]).is_ok()
-        );
-        assert_eq!(
-            ProjectionSource::new("todo", vec![1; MAX_PROJECTION_SOURCE_PARTITION_BYTES + 1],),
-            Err(ProjectionProtocolValidationError::TooLong {
-                field: "projection source partition",
-                len: MAX_PROJECTION_SOURCE_PARTITION_BYTES + 1,
-                max: MAX_PROJECTION_SOURCE_PARTITION_BYTES,
-            })
-        );
-
-        assert_eq!(
             ProjectionRecordScope::new(
                 topology("todos", 1),
                 partition(b"tenant:a"),
@@ -1207,31 +927,6 @@ mod tests {
 
     #[test]
     fn names_are_bounded_and_reject_whitespace_or_controls() {
-        assert_eq!(
-            ProjectionSource::new("", b"one".to_vec()),
-            Err(ProjectionProtocolValidationError::Empty {
-                field: "projection source name",
-            })
-        );
-        assert!(matches!(
-            ProjectionSource::new("todo source", b"one".to_vec()),
-            Err(ProjectionProtocolValidationError::InvalidNameCharacter {
-                field: "projection source name",
-                ..
-            })
-        ));
-        assert_eq!(
-            ProjectionSource::new(
-                "a".repeat(MAX_PROJECTION_SOURCE_NAME_BYTES + 1),
-                b"one".to_vec(),
-            ),
-            Err(ProjectionProtocolValidationError::TooLong {
-                field: "projection source name",
-                len: MAX_PROJECTION_SOURCE_NAME_BYTES + 1,
-                max: MAX_PROJECTION_SOURCE_NAME_BYTES,
-            })
-        );
-
         assert!(matches!(
             ProjectionRecordScope::new(
                 topology("todos", 1),
@@ -1264,7 +959,6 @@ mod tests {
         let bytes = b"same-canonical-value".to_vec();
         let first_partition = PartitionId::new(bytes.clone()).unwrap();
         let second_partition = PartitionId::new(bytes.clone()).unwrap();
-        let source = ProjectionSource::new("source", bytes.clone()).unwrap();
         let scope = ProjectionRecordScope::new(
             topology("todos", 1),
             first_partition.clone(),
@@ -1274,44 +968,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(first_partition.digest(), second_partition.digest());
-        assert_eq!(
-            source.digest(),
-            ProjectionSource::new("source", b"different-partition".to_vec())
-                .unwrap()
-                .digest()
-        );
-        assert_ne!(source.digest(), source.partition_digest());
-        assert_ne!(first_partition.digest(), source.partition_digest());
         assert_ne!(first_partition.digest(), scope.key_digest());
-        assert_ne!(source.partition_digest(), scope.key_digest());
-        assert!(source
-            .canonical_name_bytes()
-            .starts_with(PROJECTION_SOURCE_NAME_ENCODING_DOMAIN));
-        assert_ne!(
-            source.canonical_name_bytes(),
-            source.canonical_partition_bytes()
-        );
         assert_eq!(first_partition.canonical_bytes(), b"same-canonical-value");
-        assert_eq!(source.canonical_partition_bytes(), b"same-canonical-value");
         assert_eq!(scope.canonical_key_bytes(), b"same-canonical-value");
-
-        let decoded = ProjectionSource::from_canonical_name_bytes(
-            &source.canonical_name_bytes(),
-            source.canonical_partition_bytes().to_vec(),
-        )
-        .unwrap();
-        assert_eq!(decoded, source);
-        assert_eq!(
-            ProjectionSource::from_canonical_name_bytes(
-                b"not-a-versioned-source",
-                b"partition".to_vec(),
-            ),
-            Err(
-                ProjectionProtocolValidationError::MalformedCanonicalEncoding {
-                    field: "projection source name",
-                }
-            )
-        );
     }
 
     #[test]
@@ -1348,88 +1007,6 @@ mod tests {
                 max: MAX_PROJECTION_EPOCH_BYTES,
             })
         );
-    }
-
-    #[test]
-    fn input_cursor_allows_zero_and_compares_only_exact_scope() {
-        let zero = input_cursor(0);
-        assert_eq!(zero.position(), 0);
-        assert_eq!(
-            ProjectionInputCursor::new(
-                topology("todos", 1),
-                partition(b"tenant:a"),
-                source("todo", b"todo:1"),
-                epoch("aggregate-stream-v1"),
-                MAX_PROJECTION_POSITION + 1,
-            ),
-            Err(ProjectionProtocolValidationError::TooLarge {
-                field: "projection input position",
-                value: MAX_PROJECTION_POSITION + 1,
-                max: MAX_PROJECTION_POSITION,
-            })
-        );
-        assert_eq!(
-            zero.compare_position(&input_cursor(1)),
-            RevisionComparison::Older
-        );
-        let base = input_cursor(10);
-        assert_eq!(
-            input_cursor(9).compare_position(&base),
-            RevisionComparison::Older
-        );
-        assert_eq!(
-            base.compare_position(&input_cursor(10)),
-            RevisionComparison::Equal
-        );
-        assert_eq!(
-            input_cursor(11).compare_position(&base),
-            RevisionComparison::Newer
-        );
-
-        let different_topology = ProjectionInputCursor::new(
-            topology("todos", 2),
-            partition(b"tenant:a"),
-            source("todo", b"todo:1"),
-            epoch("aggregate-stream-v1"),
-            10,
-        )
-        .unwrap();
-        let different_partition = ProjectionInputCursor::new(
-            topology("todos", 1),
-            partition(b"tenant:b"),
-            source("todo", b"todo:1"),
-            epoch("aggregate-stream-v1"),
-            10,
-        )
-        .unwrap();
-        let different_source = ProjectionInputCursor::new(
-            topology("todos", 1),
-            partition(b"tenant:a"),
-            source("todo", b"todo:2"),
-            epoch("aggregate-stream-v1"),
-            10,
-        )
-        .unwrap();
-        let different_epoch = ProjectionInputCursor::new(
-            topology("todos", 1),
-            partition(b"tenant:a"),
-            source("todo", b"todo:1"),
-            epoch("aggregate-stream-v2"),
-            10,
-        )
-        .unwrap();
-
-        for other in [
-            different_topology,
-            different_partition,
-            different_source,
-            different_epoch,
-        ] {
-            assert_eq!(
-                base.compare_position(&other),
-                RevisionComparison::Incomparable
-            );
-        }
     }
 
     #[test]
@@ -1575,55 +1152,10 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_requires_matching_topology_and_projection_partition() {
-        let checkpoint =
-            ProjectionCheckpoint::new(input_cursor(7), change_cursor(11), true).unwrap();
-        assert_eq!(checkpoint.input().position(), 7);
-        assert_eq!(checkpoint.change().position(), 11);
-        assert!(checkpoint.is_gap_free());
-
-        let wrong_topology = ProjectionChangeCursor::new(
-            topology("other", 2),
-            partition(b"tenant:a"),
-            epoch("projection-log-v1"),
-            11,
-        )
-        .unwrap();
-        assert_eq!(
-            ProjectionCheckpoint::new(input_cursor(7), wrong_topology, true),
-            Err(ProjectionProtocolValidationError::ScopeMismatch {
-                field: "projection checkpoint topology",
-            })
-        );
-
-        let wrong_partition = ProjectionChangeCursor::new(
-            topology("todos", 1),
-            partition(b"tenant:b"),
-            epoch("projection-log-v1"),
-            11,
-        )
-        .unwrap();
-        assert_eq!(
-            ProjectionCheckpoint::new(input_cursor(7), wrong_partition, true),
-            Err(ProjectionProtocolValidationError::ScopeMismatch {
-                field: "projection checkpoint partition",
-            })
-        );
-    }
-
-    #[test]
     fn commit_outcomes_are_closed_and_distinct() {
         assert_ne!(
             ProjectionCommitOutcome::Applied,
             ProjectionCommitOutcome::Duplicate
-        );
-        assert_ne!(
-            ProjectionCommitOutcome::Applied,
-            ProjectionCommitOutcome::StaleInput
-        );
-        assert_ne!(
-            ProjectionCommitOutcome::Duplicate,
-            ProjectionCommitOutcome::StaleInput
         );
     }
 }

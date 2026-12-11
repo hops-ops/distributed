@@ -53,7 +53,7 @@ where
 #[cfg(feature = "graphql")]
 pub struct ModeledProjection {
     program_id: ProjectionProgramId,
-    plan: Option<crate::projection::lower::LoweredProjectionPlan>,
+    plan: crate::projection::lower::LoweredProjectionPlan,
     applied: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -61,7 +61,7 @@ pub struct ModeledProjection {
 impl ModeledProjection {
     pub(in crate::microsvc) fn new(
         program_id: ProjectionProgramId,
-        plan: Option<crate::projection::lower::LoweredProjectionPlan>,
+        plan: crate::projection::lower::LoweredProjectionPlan,
     ) -> (Self, Arc<std::sync::atomic::AtomicBool>) {
         let applied = Arc::new(std::sync::atomic::AtomicBool::new(false));
         (
@@ -91,9 +91,7 @@ impl ModeledProjection {
                 declared_program_id, self.program_id
             )));
         }
-        if let Some(plan) = self.plan {
-            context.apply_portable(plan).await?;
-        }
+        context.apply_portable(self.plan).await?;
         self.applied
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())

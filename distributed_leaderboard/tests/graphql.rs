@@ -217,6 +217,7 @@ fn gained(position: u64, player: &str, xp: u32) -> DomainEventOccurrence {
             stream: "zone-1".into(),
             position,
             key: "xp".into(),
+            variant: None,
         },
         UNIX_EPOCH + Duration::from_millis(position),
         Default::default(),

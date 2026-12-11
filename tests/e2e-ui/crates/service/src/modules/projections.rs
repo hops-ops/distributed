@@ -5,7 +5,7 @@
 //! packaging come from [`distributed::projection::LocalProjectionMounts`].
 
 use distributed::projection::LocalProjectionMounts;
-use e2e_projections::{AUTH_USERS, BLOB_GAMES, CHAT_MESSAGES, TODOS};
+use e2e_projections::{AUTH_USERS, AUTH_USER_GRANTS, BLOB_GAMES, CHAT_MESSAGES, TODOS};
 
 /// Every projection of the application, mounted for one local process.
 pub fn projections() -> LocalProjectionMounts {
@@ -14,6 +14,7 @@ pub fn projections() -> LocalProjectionMounts {
         .eventual(CHAT_MESSAGES)
         .direct(BLOB_GAMES)
         .eventual(AUTH_USERS)
+        .eventual(AUTH_USER_GRANTS)
         .build()
         .expect("e2e-ui projection catalog")
 }

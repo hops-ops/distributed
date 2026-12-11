@@ -68,19 +68,13 @@ fn same_transaction_evidence() -> SameTransactionProjectionEvidence {
 
 fn failure_batch() -> ProjectionFailureBatch {
     let input = TrustedProjectionInput::mint(
-        ProjectionInputCursor::new(
-            topology(),
-            partition(),
-            ProjectionSource::new("todo_stream", b"todo-1".to_vec()).unwrap(),
-            ProjectionEpoch::new("source-v1").unwrap(),
-            1,
-        )
-        .unwrap(),
-        ProjectionInputFingerprint::from_canonical_bytes(b"input-1"),
+        topology(),
+        partition(),
+        None,
+        ProjectionInputFingerprint::of_input(b"input-1", "cause-1"),
         "message-1",
         "cause-1",
         ProjectionGeneration::initial(),
-        true,
     )
     .unwrap();
     ProjectionFailureBatch::new(input, "failure-1", "decode_error", b"bad payload".to_vec())
@@ -145,30 +139,42 @@ fn generations_are_nonzero_and_checked() {
     ));
 }
 
+/// The fingerprint covers the payload and the causation, nothing else; the
+/// ids an input carries are bounded.
 #[test]
 fn trusted_input_identity_is_bounded_and_deterministic() {
-    let cursor = ProjectionInputCursor::new(
-        topology(),
-        partition(),
-        super::super::ProjectionSource::new("aggregate", b"todo:1".to_vec()).unwrap(),
-        ProjectionEpoch::new("source-v1").unwrap(),
-        0,
-    )
-    .unwrap();
-    let left = ProjectionInputFingerprint::from_canonical_bytes(b"same");
-    let right = ProjectionInputFingerprint::from_canonical_bytes(b"same");
-    assert_eq!(left, right);
-    let input = TrustedProjectionInput::mint(
-        cursor,
+    let left = ProjectionInputFingerprint::of_input(b"same", "cause-1");
+    assert_eq!(
         left,
-        "message-1",
-        "cause-1",
-        ProjectionGeneration::initial(),
-        false,
-    )
-    .unwrap();
-    assert!(input.inbox_receipt().validate().is_ok());
-    assert!(input.consumer_name().starts_with("projection:v1:"));
+        ProjectionInputFingerprint::of_input(b"same", "cause-1")
+    );
+    assert_ne!(
+        left,
+        ProjectionInputFingerprint::of_input(b"same", "cause-2")
+    );
+    assert_ne!(
+        left,
+        ProjectionInputFingerprint::of_input(b"other", "cause-1")
+    );
+    // The boundary between payload and causation is part of the identity.
+    assert_ne!(
+        ProjectionInputFingerprint::of_input(b"ab", "c"),
+        ProjectionInputFingerprint::of_input(b"a", "bc")
+    );
+    let mint = |message_id: String| {
+        TrustedProjectionInput::mint(
+            topology(),
+            partition(),
+            None,
+            left,
+            message_id,
+            "cause-1",
+            ProjectionGeneration::initial(),
+        )
+    };
+    assert!(mint("message-1".into()).is_ok());
+    assert!(mint(String::new()).is_err());
+    assert!(mint("m".repeat(10_000)).is_err());
 }
 
 #[test]

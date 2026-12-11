@@ -10,7 +10,7 @@ mod postgres_tests {
         CommandReservation, PrincipalPartitionId, ReservationOutcome, TerminalCommandState,
     };
     use crate::projection_protocol::{
-        ProjectionCheckpointProbe, ProjectionCommitOutcome, ProjectionProtocolInspect,
+        InputOrder, ProjectionCommitOutcome, ProjectionProtocolInspect,
         ProjectionQuerySnapshotRequest, ProjectionRecordMutation, ProjectionScopeCodec,
     };
     use crate::repository::{CommitBatch, ReadModelWritePlanStore};
@@ -57,12 +57,14 @@ mod postgres_tests {
         }
     }
 
+    /// Racing commits of one partition: one message applies once, and
+    /// messages of one stream leave its head at the newest of them.
     #[tokio::test]
-    async fn postgres_redelivery_identity_is_atomic_across_partition_and_cursor_races() {
+    async fn postgres_receipts_and_stream_heads_are_atomic_under_races() {
         let Some((_schema, url)) = postgres_test_schema(
             "DISTRIBUTED_TEST_POSTGRES_URL",
             "Postgres projection protocol test",
-            "redelivery_identity",
+            "receipt_races",
         )
         .await
         else {
@@ -83,82 +85,57 @@ mod postgres_tests {
             .await
             .unwrap();
         let unique = uuid::Uuid::now_v7().to_string();
-        let topology = topology();
-        let input = |partition: &str, position: u64, id: &str, bytes: &[u8]| {
+        let partition = PartitionId::new(unique.clone().into_bytes()).unwrap();
+        let input = |sequence: u64, id: &str| {
+            let message_id = format!("{unique}-{id}");
             TrustedProjectionInput::mint(
-                ProjectionInputCursor::new(
-                    topology.clone(),
-                    PartitionId::new(format!("{unique}-{partition}").into_bytes()).unwrap(),
-                    ProjectionSource::new("broker", b"retained-stream".to_vec()).unwrap(),
-                    ProjectionEpoch::new("broker-v1").unwrap(),
-                    position,
-                )
-                .unwrap(),
-                ProjectionInputFingerprint::from_canonical_bytes(bytes),
-                format!("{unique}-{id}"),
+                topology(),
+                partition.clone(),
+                Some(StreamVersion::for_test(
+                    false,
+                    ("race", "race-1"),
+                    (sequence, 0),
+                    &message_id,
+                )),
+                ProjectionInputFingerprint::of_input(id.as_bytes(), "cause"),
+                message_id,
                 "cause",
                 ProjectionGeneration::initial(),
-                false,
             )
             .unwrap()
         };
-        let batch = |input| ProjectionCommitBatch {
-            input,
-            ownership: vec![ownership()],
-            mutations: Vec::new(),
-            observations: Vec::new(),
+        let commit = |input| {
+            let repository = &repository;
+            async move { repository.commit_projection(batch(input, Vec::new())).await }
         };
-        // The canonical unique topology/message binding arbitrates different
-        // partition locks: only one scope/content may ever claim this identity.
-        let (a, b) = tokio::join!(
-            repository.commit_projection(batch(input("a", 1, "shared", b"one"))),
-            repository.commit_projection(batch(input("b", 1, "shared", b"two"))),
-        );
+
+        let (a, b) = tokio::join!(commit(input(1, "shared")), commit(input(1, "shared")));
+        let mut outcomes = [a.unwrap().outcome, b.unwrap().outcome];
+        outcomes.sort_by_key(|outcome| *outcome == ProjectionCommitOutcome::Duplicate);
         assert_eq!(
-            usize::from(a.is_ok()) + usize::from(b.is_ok()),
-            1,
-            "a={a:?}, b={b:?}"
+            outcomes,
+            [
+                ProjectionCommitOutcome::Applied,
+                ProjectionCommitOutcome::Duplicate
+            ]
         );
-        let (partition, bytes) = if a.is_ok() {
-            ("a", b"one".as_slice())
-        } else {
-            ("b", b"two".as_slice())
-        };
-        let duplicate = input(partition, 2, "shared", bytes);
+
+        let (newer, older) = tokio::join!(commit(input(3, "three")), commit(input(2, "two")));
+        newer.unwrap();
+        // The older one applies when it wins the partition lock, and is out
+        // of order when it loses; the head is the newest either way.
+        assert!(matches!(
+            older,
+            Ok(_) | Err(ProjectionProtocolError::OutOfOrderInput { .. })
+        ));
         assert_eq!(
             repository
-                .projection_input_disposition(&duplicate)
+                .projection_stream_head(&topology(), &partition, &input(1, "any").version.unwrap())
                 .await
-                .unwrap(),
-            ProjectionInputDisposition::Redelivery
+                .unwrap()
+                .map(|head| head.sequence()),
+            Some(3)
         );
-        // Alias and new canonical input race for exactly the same broker cursor.
-        // Partition serialization must forbid a cross-table double binding.
-        let (alias, canonical) = tokio::join!(
-            repository.commit_projection(batch(duplicate.clone())),
-            repository.commit_projection(batch(input(partition, 2, "different", b"different"))),
-        );
-        assert_eq!(
-            usize::from(alias.is_ok()) + usize::from(canonical.is_ok()),
-            1
-        );
-        let loser = if alias.is_ok() {
-            input(partition, 2, "different", b"different")
-        } else {
-            duplicate
-        };
-        assert!(matches!(
-            repository.projection_input_disposition(&loser).await,
-            Err(ProjectionProtocolError::InputCorruption)
-        ));
-        let repeated = repository
-            .commit_projection(batch(input(partition, 3, "shared", bytes)))
-            .await
-            .unwrap();
-        assert_eq!(repeated.outcome, ProjectionCommitOutcome::Duplicate);
-        assert_eq!(repeated.checkpoint.unwrap().input().position(), 3);
-        assert_eq!(repeated.changes.len(), 1);
-        assert_eq!(repeated.changes[0].kind, ProjectionChangeKind::Checkpoint);
     }
 
     /// The next notification naming this module's table, or `None` if none
@@ -257,23 +234,12 @@ mod postgres_tests {
             .unwrap()
     }
 
-    fn source() -> ProjectionSource {
-        ProjectionSource::new("postgres_runtime_source", b"runtime-row".to_vec()).unwrap()
-    }
-
-    fn snapshot_request(generation: ProjectionGeneration) -> ProjectionQuerySnapshotRequest {
+    fn snapshot_request() -> ProjectionQuerySnapshotRequest {
         ProjectionQuerySnapshotRequest::new(
             &scope_codec(),
             Some(&serde_json::json!("postgres-runtime-tenant")),
             "PostgresProjectionView",
             record_key(),
-            vec![ProjectionCheckpointProbe::new(
-                topology(),
-                partition(),
-                source(),
-                ProjectionEpoch::new("postgres-source-v1").unwrap(),
-                generation,
-            )],
         )
         .unwrap()
     }
@@ -286,19 +252,18 @@ mod postgres_tests {
         generation: ProjectionGeneration,
     ) -> TrustedProjectionInput {
         TrustedProjectionInput::mint(
-            ProjectionInputCursor::new(
-                topology(),
-                partition(),
-                source(),
-                ProjectionEpoch::new("postgres-source-v1").unwrap(),
-                position,
-            )
-            .unwrap(),
-            ProjectionInputFingerprint::from_canonical_bytes(fingerprint),
+            topology(),
+            partition(),
+            Some(StreamVersion::for_test(
+                false,
+                ("postgres_runtime", "runtime-row"),
+                (position, 0),
+                message_id,
+            )),
+            ProjectionInputFingerprint::of_input(fingerprint, causation_id),
             message_id,
             causation_id,
             generation,
-            false,
         )
         .unwrap()
     }
@@ -345,6 +310,7 @@ mod postgres_tests {
     ) -> ProjectionCommitBatch {
         ProjectionCommitBatch {
             input,
+            order: InputOrder::Stream,
             ownership: vec![ownership()],
             mutations,
             observations: Vec::new(),
@@ -356,7 +322,6 @@ mod postgres_tests {
         value: &str,
         incarnation: u64,
         revision: u64,
-        source_position: u64,
     ) {
         assert_eq!(
             snapshot.row.as_ref().and_then(|row| row.get("value")),
@@ -366,13 +331,71 @@ mod postgres_tests {
         assert!(!record.tombstone);
         assert_eq!(record.revision.incarnation(), incarnation);
         assert_eq!(record.revision.revision(), revision);
-        let checkpoint = snapshot.checkpoints[0]
-            .checkpoint
-            .as_ref()
-            .expect("explicit source checkpoint");
-        assert_eq!(checkpoint.input().position(), source_position);
-        assert_eq!(checkpoint.change(), &record.change);
         assert_eq!(snapshot.change_head.as_ref(), Some(&record.change));
+    }
+
+    /// The head moves only forward on its own, whatever the caller: an older
+    /// position written after a newer one leaves the newer one in place.
+    #[tokio::test]
+    async fn postgres_stream_head_write_never_moves_back() {
+        let Some(url) = crate::test_env::require_service(
+            "DISTRIBUTED_TEST_POSTGRES_URL",
+            "Postgres projection protocol test",
+        ) else {
+            return;
+        };
+        let _test_guard = POSTGRES_PROJECTION_TEST_LOCK.lock().await;
+        let repository = SqlxRepository::<sqlx::Postgres>::connect_and_migrate(&url)
+            .await
+            .unwrap();
+        let mut registry = TableSchemaRegistry::new();
+        registry.register_schema(schema().clone()).unwrap();
+        repository
+            .bootstrap_table_schema_for_dev(&registry)
+            .await
+            .unwrap();
+        repository
+            .register_projection_models(&topology(), &[ownership()])
+            .await
+            .unwrap();
+        // A stream of its own, so runs against one database never meet.
+        let stream = uuid::Uuid::now_v7().to_string();
+        let message_id = format!("head-{stream}");
+        let newer = TrustedProjectionInput::mint(
+            topology(),
+            partition(),
+            Some(StreamVersion::for_test(
+                false,
+                ("postgres_head", &stream),
+                (3, 0),
+                &message_id,
+            )),
+            ProjectionInputFingerprint::of_input(b"head-3", "head-cause-3"),
+            &message_id,
+            "head-cause-3",
+            ProjectionGeneration::initial(),
+        )
+        .unwrap();
+        repository
+            .commit_projection(batch(newer.clone(), Vec::new()))
+            .await
+            .unwrap();
+        let mut tx = repository.pool().begin().await.unwrap();
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(1, 0))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 0)));
+        store_stream_head_in_tx(&mut tx, &newer, StreamPosition::new(3, 1))
+            .await
+            .unwrap();
+        let head = stream_head_in_tx(&mut tx, &topology(), &partition(), newer.version.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(head, Some(StreamPosition::new(3, 1)));
+        tx.rollback().await.unwrap();
     }
 
     /// Raw writers of one table hold its ownership fence together; causal
@@ -614,8 +637,7 @@ mod postgres_tests {
                 .projection_input_disposition(&initial_input)
                 .await
                 .unwrap(),
-            ProjectionInputDisposition::Duplicate(checkpoint)
-                if checkpoint.input().position() == 5
+            ProjectionInputDisposition::Duplicate(_)
         ));
         let local_change = tokio::time::timeout(Duration::from_secs(2), local_changes.recv())
             .await
@@ -627,13 +649,12 @@ mod postgres_tests {
             .expect("PostgreSQL notifies only after the projection transaction commits");
         assert_live_snapshot(
             &repository
-                .projection_query_snapshot(&snapshot_request(ProjectionGeneration::initial()))
+                .projection_query_snapshot(&snapshot_request())
                 .await
                 .unwrap(),
             "5",
             1,
             1,
-            5,
         );
         assert_eq!(
             repository
@@ -669,34 +690,31 @@ mod postgres_tests {
                     Vec::new(),
                 ))
                 .await,
-            Err(ProjectionProtocolError::InputCorruption)
+            Err(ProjectionProtocolError::MessageIdReuse { .. })
         ));
         let remapped_partition = ProjectionScopeCodec::new(topology())
             .encode_partition(Some(&serde_json::json!("postgres-other-tenant")))
             .unwrap();
         let remapped_message = TrustedProjectionInput::mint(
-            ProjectionInputCursor::new(
-                topology(),
-                remapped_partition,
-                source(),
-                ProjectionEpoch::new("postgres-source-v1").unwrap(),
-                5,
-            )
-            .unwrap(),
-            ProjectionInputFingerprint::from_canonical_bytes(b"postgres-checkpoint-5"),
+            topology(),
+            remapped_partition,
+            None,
+            ProjectionInputFingerprint::of_input(b"postgres-checkpoint-5", "postgres-cause-5"),
             "postgres-message-5",
             "postgres-cause-5",
             ProjectionGeneration::initial(),
-            false,
         )
         .unwrap();
-        assert!(matches!(
+        // A message id is one input per partition: another partition applies
+        // the same message on its own.
+        assert_eq!(
             repository
                 .commit_projection(batch(remapped_message, Vec::new()))
-                .await,
-            Err(ProjectionProtocolError::MessageIdReuse { message_id })
-                if message_id == "postgres-message-5"
-        ));
+                .await
+                .unwrap()
+                .outcome,
+            ProjectionCommitOutcome::Applied
+        );
         let stale_input = input(
             4,
             b"postgres-stale-4",
@@ -704,21 +722,18 @@ mod postgres_tests {
             "postgres-cause-4",
             ProjectionGeneration::initial(),
         );
-        assert_eq!(
+        assert!(matches!(
             repository
                 .commit_projection(batch(stale_input.clone(), Vec::new()))
-                .await
-                .unwrap()
-                .outcome,
-            ProjectionCommitOutcome::StaleInput
-        );
+                .await,
+            Err(ProjectionProtocolError::OutOfOrderInput { .. })
+        ));
         assert!(matches!(
             repository
                 .projection_input_disposition(&stale_input)
                 .await
                 .unwrap(),
-            ProjectionInputDisposition::Stale(checkpoint)
-                if checkpoint.input().position() == 5
+            ProjectionInputDisposition::Late { head } if head.sequence() == 5
         ));
 
         let created = repository
@@ -741,7 +756,7 @@ mod postgres_tests {
             .unwrap();
         assert!(deleted.records[0].tombstone);
         assert!(repository
-            .projection_query_snapshot(&snapshot_request(ProjectionGeneration::initial()))
+            .projection_query_snapshot(&snapshot_request())
             .await
             .unwrap()
             .row
@@ -792,7 +807,6 @@ mod postgres_tests {
             Err(ProjectionProtocolError::PartitionStopped { failure_id })
                 if failure_id == "postgres-failure-9"
         ));
-        assert!(!failure.gap_free);
         let stopped = repository
             .projection_partition_runtime_state(&topology(), &partition())
             .await
@@ -831,12 +845,10 @@ mod postgres_tests {
         assert_eq!(repaired.stopped_failure_id, None);
         let pending_retry = repaired.pending_retry.unwrap();
         assert_eq!(pending_retry.failure_id, failure.failure_id);
-        assert_eq!(pending_retry.input, failure.input);
         assert_eq!(pending_retry.input_fingerprint, failure.input_fingerprint);
         assert_eq!(pending_retry.message_id, failure.message_id);
         assert_eq!(pending_retry.causation_id, failure.causation_id);
         assert_eq!(pending_retry.failed_generation, failure.generation);
-        assert_eq!(pending_retry.gap_free, failure.gap_free);
         assert!(matches!(
             repository
                 .commit_projection(batch(
@@ -854,7 +866,7 @@ mod postgres_tests {
                     )],
                 ))
                 .await,
-            Err(ProjectionProtocolError::IncomparableInput)
+            Err(ProjectionProtocolError::PendingRetry { .. })
         ));
         assert_eq!(
             repository
@@ -887,10 +899,10 @@ mod postgres_tests {
         );
 
         let before_rollback = repository
-            .projection_query_snapshot(&snapshot_request(generation))
+            .projection_query_snapshot(&snapshot_request())
             .await
             .unwrap();
-        assert_live_snapshot(&before_rollback, "10", 2, 2, 10);
+        assert_live_snapshot(&before_rollback, "10", 2, 2);
         let before_rollback_inbox: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM consumer_inbox")
             .fetch_one(repository.pool())
             .await
@@ -950,7 +962,7 @@ mod postgres_tests {
         );
         assert_eq!(
             repository
-                .projection_query_snapshot(&snapshot_request(generation))
+                .projection_query_snapshot(&snapshot_request())
                 .await
                 .unwrap(),
             before_rollback
@@ -1004,12 +1016,12 @@ mod postgres_tests {
             .await
             .expect("PostgreSQL notification is delivered after commit");
         let committed_11 = repository
-            .projection_query_snapshot(&snapshot_request(generation))
+            .projection_query_snapshot(&snapshot_request())
             .await
             .unwrap();
-        assert_live_snapshot(&committed_11, "11", 2, 3, 11);
+        assert_live_snapshot(&committed_11, "11", 2, 3);
 
-        let repeatable_request = snapshot_request(generation);
+        let repeatable_request = snapshot_request();
         let repeatable_live_request = ProjectionLiveRecordBatchRequest::new(vec![
             crate::projection_protocol::ProjectionLiveRecordRequest::new(
                 &scope_codec(),
@@ -1073,12 +1085,12 @@ mod postgres_tests {
             inside_live_before.records[0], inside_before.record,
             "physical query and magic live-record evidence share one repeatable snapshot"
         );
-        assert_live_snapshot(&inside_before, "11", 2, 3, 11);
+        assert_live_snapshot(&inside_before, "11", 2, 3);
         let committed_12 = repository
-            .projection_query_snapshot(&snapshot_request(generation))
+            .projection_query_snapshot(&snapshot_request())
             .await
             .unwrap();
-        assert_live_snapshot(&committed_12, "12", 2, 4, 12);
+        assert_live_snapshot(&committed_12, "12", 2, 4);
         let committed_live = live_records(
             &repository,
             &ProjectionLiveRecordBatchRequest::new(vec![
@@ -1119,7 +1131,7 @@ mod postgres_tests {
             .unwrap();
         assert!(matches!(
             repository
-                .projection_query_snapshot(&snapshot_request(generation))
+                .projection_query_snapshot(&snapshot_request())
                 .await,
             Err(ProjectionProtocolError::RecordMissing { .. })
         ));
@@ -1135,7 +1147,7 @@ mod postgres_tests {
         .unwrap();
         assert_eq!(
             repository
-                .projection_query_snapshot(&snapshot_request(generation))
+                .projection_query_snapshot(&snapshot_request())
                 .await
                 .unwrap(),
             committed_12

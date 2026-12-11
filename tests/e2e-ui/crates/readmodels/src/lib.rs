@@ -5,7 +5,9 @@
 
 pub mod models;
 
-pub use models::{AuthUsers, BlobGames, ChatMessages, Todos};
+pub use models::{
+    approval_status, AuthUserGrants, AuthUsers, BlobGames, ChatMessages, Todos, APPROVED_ROLE,
+};
 
 /// Every read model the application serves, with its permissions: the one
 /// list schema bootstrap, the GraphQL engine and client export read.
@@ -15,6 +17,7 @@ pub fn read_models() -> distributed::graphql::ReadModels {
         .model::<ChatMessages>()
         .model::<BlobGames>()
         .model::<AuthUsers>()
+        .model::<AuthUserGrants>()
 }
 
 #[cfg(test)]
@@ -86,8 +89,8 @@ mod tests {
         let admin = &grants["admin"];
         let anonymous = &grants["anonymous"];
 
-        assert_eq!(user.len(), 4);
-        assert_eq!(admin.len(), 4);
+        assert_eq!(user.len(), 5);
+        assert_eq!(admin.len(), 5);
         // Public surface: lobby chat + directory joins for author names.
         assert!(anonymous.contains_key("ChatMessages"));
         assert!(anonymous.contains_key("AuthUsers"));

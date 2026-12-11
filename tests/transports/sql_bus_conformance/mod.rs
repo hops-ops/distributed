@@ -16,11 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::transport::bus::BusHarness;
+use distributed::bus::SqlLogEpoch;
 use distributed::bus::{
     Bus, BusConsumer, DeadLetter, FailurePolicy, Handlers, Message, MessageKind, MessageRouter,
-    OrderedDelivery, RunOptions, SubscriptionPlan, TransportError, DEAD_LETTER_EVENT,
+    RunOptions, SubscriptionPlan, TransportError, DEAD_LETTER_EVENT,
 };
-use distributed::projection_protocol::ProjectionEpoch;
 use distributed::trace_context::{CAUSATION_ID, TRACEPARENT};
 use tokio::sync::Notify;
 
@@ -45,12 +45,12 @@ pub trait SqlBackend: BusHarness<Bus: Clone + Send + Sync + 'static> + Send + Sy
     fn execute(&self, sql: &str) -> impl Future<Output = Result<(), String>>;
 
     fn ensure_tables(bus: &Self::Bus) -> impl Future<Output = Result<(), TransportError>>;
-    fn with_source_epoch(bus: Self::Bus, epoch: ProjectionEpoch) -> Self::Bus;
+    fn with_log_epoch(bus: Self::Bus, epoch: SqlLogEpoch) -> Self::Bus;
     fn with_lease(bus: Self::Bus, lease: Duration) -> Self::Bus;
-    fn reset_ordered_log(
+    fn reset_log(
         bus: &Self::Bus,
-        expected: &ProjectionEpoch,
-        next: &ProjectionEpoch,
+        expected: &SqlLogEpoch,
+        next: &SqlLogEpoch,
     ) -> impl Future<Output = Result<(), TransportError>>;
 }
 
@@ -132,15 +132,14 @@ async fn dead_letters<B: Bus + BusConsumer>(bus: &B) -> Vec<DeadLetter> {
     stored.clone()
 }
 
-/// The ordering evidence of every event a group handles: id, epoch,
-/// position.
+/// Every event a group handles: id and traceparent, in delivery order.
 #[derive(Default)]
-struct Positions {
+struct Deliveries {
     group: String,
-    seen: Mutex<Vec<(String, String, u64, Option<String>)>>,
+    seen: Mutex<Vec<(String, Option<String>)>>,
 }
 
-impl Positions {
+impl Deliveries {
     fn named(group: &str) -> Arc<Self> {
         Arc::new(Self {
             group: group.to_string(),
@@ -148,18 +147,17 @@ impl Positions {
         })
     }
 
-    /// `(id, epoch, position)` of each delivery.
-    fn positions(&self) -> Vec<(String, String, u64)> {
+    fn ids(&self) -> Vec<String> {
         self.seen
             .lock()
             .unwrap()
             .iter()
-            .map(|(id, epoch, position, _)| (id.clone(), epoch.clone(), *position))
+            .map(|(id, _)| id.clone())
             .collect()
     }
 }
 
-impl MessageRouter for Positions {
+impl MessageRouter for Deliveries {
     fn consumer_group(&self) -> Option<&str> {
         Some(&self.group)
     }
@@ -175,40 +173,31 @@ impl MessageRouter for Positions {
         }
     }
 
-    async fn dispatch(&self, _message: &Message) -> Result<(), TransportError> {
-        Err(TransportError::permanent("missing SQL ordering evidence"))
-    }
-
-    async fn dispatch_ordered(
-        &self,
-        message: &Message,
-        ordered: Option<&OrderedDelivery>,
-    ) -> Result<(), TransportError> {
-        let ordered =
-            ordered.ok_or_else(|| TransportError::permanent("missing SQL ordering evidence"))?;
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
         self.seen.lock().unwrap().push((
             message.id().unwrap_or_default().to_string(),
-            ordered.epoch().as_str().to_string(),
-            ordered.position(),
             message.traceparent().map(str::to_string),
         ));
         Ok(())
     }
 }
 
-async fn positions<B: Bus + BusConsumer>(bus: &B, group: &str) -> Arc<Positions> {
-    let positions = Positions::named(group);
-    bus.subscribe(positions.clone(), RunOptions::until_idle())
+/// What a fresh run of `group` reads from the log.
+async fn deliveries<B: Bus + BusConsumer>(bus: &B, group: &str) -> Arc<Deliveries> {
+    let deliveries = Deliveries::named(group);
+    bus.subscribe(deliveries.clone(), RunOptions::until_idle())
         .await
-        .expect("the ordered reader drains");
-    positions
+        .expect("the log reader drains");
+    deliveries
 }
 
-/// The epoch the log is in now, read from the evidence of a fresh group.
-async fn current_epoch<B: Bus + BusConsumer>(bus: &B, group: &str) -> ProjectionEpoch {
-    let seen = positions(bus, group).await.positions();
-    let (_, epoch, _) = seen.last().expect("the log holds an event");
-    ProjectionEpoch::new(epoch.clone()).unwrap()
+/// A bus whose log, when new, takes `epoch`.
+async fn bus_in_epoch<B: SqlBackend>(backend: &B, epoch: &SqlLogEpoch) -> B::Bus {
+    let bus = B::with_log_epoch(backend.bus().await, epoch.clone());
+    B::ensure_tables(&bus)
+        .await
+        .expect("a configured epoch initializes a new log");
+    bus
 }
 
 /// The schema refuses a message kind other than command or event.
@@ -341,11 +330,11 @@ pub async fn a_stable_id_keeps_its_first_position<B: SqlBackend>(backend: B) {
         "a different causation is refused: {error}"
     );
 
-    let reader = positions(&bus, GROUP).await;
+    let reader = deliveries(&bus, GROUP).await;
     let seen = reader.seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "stored once");
-    let (id, _, position, trace) = &seen[0];
-    assert_eq!((id.as_str(), *position), ("stable", 1));
+    let (id, trace) = &seen[0];
+    assert_eq!(id, "stable");
     assert_eq!(trace.as_deref(), Some("first-attempt"));
 }
 
@@ -364,9 +353,7 @@ pub async fn concurrent_stable_retries_store_once<B: SqlBackend>(backend: B) {
     a.expect("one append wins");
     b.expect("the other is an idempotent retry");
 
-    let seen = positions(&bus, GROUP).await.positions();
-    assert_eq!(seen.len(), 1);
-    assert_eq!((seen[0].0.as_str(), seen[0].2), ("concurrent", 1));
+    assert_eq!(deliveries(&bus, GROUP).await.ids(), vec!["concurrent"]);
 }
 
 /// A log whose identity row is lost is not given a random new epoch; an
@@ -390,36 +377,29 @@ pub async fn a_lost_identity_is_adopted_only_explicitly<B: SqlBackend>(backend: 
         .expect_err("the failed adoption installed nothing");
     assert!(error.is_permanent());
 
-    let adopted = ProjectionEpoch::new("operator-adopted-retained-log").unwrap();
-    let adopting = B::with_source_epoch(backend.bus().await, adopted.clone());
+    let adopted = SqlLogEpoch::new("operator-adopted-retained-log").unwrap();
+    let adopting = B::with_log_epoch(backend.bus().await, adopted.clone());
     B::ensure_tables(&adopting)
         .await
         .expect("explicitly adopt the retained log");
 
-    let seen = positions(&bus, GROUP).await.positions();
     assert_eq!(
-        seen,
-        vec![("retained".to_string(), adopted.as_str().to_string(), 1)],
+        deliveries(&bus, GROUP).await.ids(),
+        vec!["retained"],
         "the group's old position was retired with the old epoch"
     );
 }
 
 /// A configured epoch names a new log; it cannot relabel an existing one.
 pub async fn a_configured_epoch_cannot_relabel_a_log<B: SqlBackend>(backend: B) {
-    let initial = ProjectionEpoch::new("operator-generation-1").unwrap();
-    let bus = B::with_source_epoch(backend.bus().await, initial.clone());
-    B::ensure_tables(&bus)
-        .await
-        .expect("a configured epoch initializes a new log");
+    let initial = SqlLogEpoch::new("operator-generation-1").unwrap();
+    let bus = bus_in_epoch(&backend, &initial).await;
     bus.publish_message(event("first")).await.unwrap();
-    assert_eq!(
-        positions(&bus, GROUP).await.positions(),
-        vec![("first".to_string(), initial.as_str().to_string(), 1)]
-    );
+    assert_eq!(deliveries(&bus, GROUP).await.ids(), vec!["first"]);
 
-    let mismatched = B::with_source_epoch(
+    let mismatched = B::with_log_epoch(
         backend.bus().await,
-        ProjectionEpoch::new("operator-generation-2").unwrap(),
+        SqlLogEpoch::new("operator-generation-2").unwrap(),
     );
     let error = B::ensure_tables(&mismatched).await.unwrap_err();
     assert!(error.is_permanent(), "{error}");
@@ -430,8 +410,8 @@ pub async fn a_configured_epoch_cannot_relabel_a_log<B: SqlBackend>(backend: B) 
     assert!(error.is_permanent(), "{error}");
 
     assert_eq!(
-        positions(&backend.bus().await, "fresh").await.positions(),
-        vec![("first".to_string(), initial.as_str().to_string(), 1)],
+        deliveries(&backend.bus().await, "fresh").await.ids(),
+        vec!["first"],
         "the mismatched producer appended nothing"
     );
 }
@@ -440,10 +420,10 @@ pub async fn a_configured_epoch_cannot_relabel_a_log<B: SqlBackend>(backend: B) 
 /// until an operator resets it, fenced on the epoch it replaces. After the
 /// reset every group reads the new log from its start, under the new epoch.
 pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
-    let bus = backend.bus().await;
+    let before = SqlLogEpoch::new("operator-generation-1").unwrap();
+    let bus = bus_in_epoch(&backend, &before).await;
     bus.publish_message(event("before")).await.unwrap();
     assert_eq!(drain(&bus, MessageKind::Event, GROUP).await, vec!["before"]);
-    let before = current_epoch(&bus, "epoch-reader").await;
 
     inject(&backend, "DROP TABLE bus_log").await;
     let error = B::ensure_tables(&backend.bus().await).await.unwrap_err();
@@ -460,15 +440,13 @@ pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
         "publish cannot reuse positions: {error}"
     );
 
-    let wrong = ProjectionEpoch::new("wrong-current-generation").unwrap();
-    let next = ProjectionEpoch::new("operator-reset-generation-2").unwrap();
-    let error = B::reset_ordered_log(&bus, &wrong, &next).await.unwrap_err();
+    let wrong = SqlLogEpoch::new("wrong-current-generation").unwrap();
+    let next = SqlLogEpoch::new("operator-reset-generation-2").unwrap();
+    let error = B::reset_log(&bus, &wrong, &next).await.unwrap_err();
     assert!(error.is_permanent(), "a stale expected epoch is refused");
-    let error = B::reset_ordered_log(&bus, &before, &before)
-        .await
-        .unwrap_err();
+    let error = B::reset_log(&bus, &before, &before).await.unwrap_err();
     assert!(error.is_permanent(), "the retired epoch cannot be reused");
-    B::reset_ordered_log(&bus, &before, &next)
+    B::reset_log(&bus, &before, &next)
         .await
         .expect("operator-authorized reset");
 
@@ -479,8 +457,8 @@ pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
         .await
         .expect("append in the new generation");
     assert_eq!(
-        positions(&bus, GROUP).await.positions(),
-        vec![("after".to_string(), next.as_str().to_string(), 1)],
+        deliveries(&backend.bus().await, GROUP).await.ids(),
+        vec!["after"],
         "the group starts the new log from its start, under the new epoch"
     );
 }
@@ -489,14 +467,14 @@ pub async fn a_rewound_log_needs_a_fenced_reset<B: SqlBackend>(backend: B) {
 /// dispatches anything else it already read, and settles nothing into the
 /// new epoch.
 pub async fn a_reset_stops_a_running_subscriber<B: SqlBackend>(backend: B) {
-    let producer = backend.bus().await;
+    let epoch = SqlLogEpoch::new("live-reset-generation-1").unwrap();
+    let producer = bus_in_epoch(&backend, &epoch).await;
     for n in 0..17 {
         producer
             .publish_message(event(format!("old-{n}")))
             .await
             .unwrap();
     }
-    let epoch = current_epoch(&producer, "epoch-reader").await;
 
     #[derive(Default)]
     struct Blocking {
@@ -539,11 +517,20 @@ pub async fn a_reset_stops_a_running_subscriber<B: SqlBackend>(backend: B) {
     });
     router.started.notified().await;
 
-    let next = ProjectionEpoch::new("live-reset-generation-2").unwrap();
-    B::reset_ordered_log(&producer, &epoch, &next)
+    let next = SqlLogEpoch::new("live-reset-generation-2").unwrap();
+    B::reset_log(&producer, &epoch, &next)
         .await
         .expect("reset while a handler is in flight");
-    producer.publish_message(event("new-0")).await.unwrap();
+    let error = producer
+        .publish_message(event("retired-producer"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.is_permanent(),
+        "a bus configured with the retired epoch is fenced out: {error}"
+    );
+    let current = backend.bus().await;
+    current.publish_message(event("new-0")).await.unwrap();
     router.release.notify_one();
 
     let error = running
@@ -557,8 +544,8 @@ pub async fn a_reset_stops_a_running_subscriber<B: SqlBackend>(backend: B) {
         "rows read before the reset were never dispatched"
     );
     assert_eq!(
-        positions(&producer, "rotation-observer").await.positions(),
-        vec![("new-0".to_string(), next.as_str().to_string(), 1)],
+        deliveries(&current, "rotation-observer").await.ids(),
+        vec!["new-0"],
         "the retired delivery settled nothing into the new epoch"
     );
 }
@@ -859,8 +846,8 @@ macro_rules! sql_bus_conformance_tests {
             case!(concurrent_stable_retries_store_once, start);
             case!(a_lost_identity_is_adopted_only_explicitly, start);
             case!(a_configured_epoch_cannot_relabel_a_log, start_empty);
-            case!(a_rewound_log_needs_a_fenced_reset, start);
-            case!(a_reset_stops_a_running_subscriber, start);
+            case!(a_rewound_log_needs_a_fenced_reset, start_empty);
+            case!(a_reset_stops_a_running_subscriber, start_empty);
             case!(one_subscriber_reads_for_a_group, start);
             case!(a_restarted_consumer_takes_its_group_back, start);
             case!(a_lost_claim_cannot_settle_the_new_one, start);

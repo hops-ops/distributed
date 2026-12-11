@@ -1,9 +1,12 @@
-use crate::bus::{Message, MessageKind, OrderedDelivery};
+use crate::bus::{Message, MessageKind};
 use crate::domain_event::DomainEventOccurrence;
-use crate::projection_protocol::{CompiledProjectionTopology, ProjectionProtocolStore};
+use crate::projection_protocol::{
+    CompiledProjectionTopology, PartitionId, ProjectionInputFingerprint, ProjectionProtocolStore,
+    StreamVersion, TrustedProjectionInput,
+};
 
 use super::super::HandlerError;
-use super::errors::record_ingress_failure;
+use super::errors::{preflight_runtime_state, record_ingress_failure};
 
 /// One projector input: the canonical domain occurrence a delivery carries,
 /// checked against its transport envelope.
@@ -13,7 +16,6 @@ use super::errors::record_ingress_failure;
 /// message name and its causation is the message's causation.
 pub(super) struct ProjectorInput<'a> {
     pub(super) message: &'a Message,
-    pub(super) ordered: &'a OrderedDelivery,
     pub(super) message_id: &'a str,
     pub(super) causation_id: &'a str,
     pub(super) occurrence: DomainEventOccurrence,
@@ -22,8 +24,8 @@ pub(super) struct ProjectorInput<'a> {
 impl<'a> ProjectorInput<'a> {
     /// Admit `message` as an input of the projector `compiled`.
     ///
-    /// A delivery without the ordering evidence, kind, message id or causation
-    /// id a failure record needs is refused unrecorded
+    /// A delivery without the kind, message id or causation id a failure
+    /// record needs is refused unrecorded
     /// ([`HandlerError::UnqualifiedProjectionDelivery`]): the consumer
     /// retains it and stops. A delivery that can be identified but does not
     /// carry a canonical occurrence agreeing with its envelope is a recorded
@@ -32,7 +34,6 @@ impl<'a> ProjectorInput<'a> {
         store: &S,
         compiled: &CompiledProjectionTopology,
         message: &'a Message,
-        ordered: Option<&'a OrderedDelivery>,
         final_attempt: bool,
     ) -> Result<Self, HandlerError> {
         let unqualified = |reason: &str| {
@@ -41,8 +42,6 @@ impl<'a> ProjectorInput<'a> {
                 compiled.topology().name()
             ))
         };
-        let ordered = ordered
-            .ok_or_else(|| unqualified("requires adapter-authenticated ordered delivery"))?;
         if message.kind != MessageKind::Event {
             return Err(unqualified("accepts only event deliveries"));
         }
@@ -59,7 +58,6 @@ impl<'a> ProjectorInput<'a> {
                     store,
                     compiled,
                     message,
-                    ordered,
                     message_id,
                     causation_id,
                     error,
@@ -70,7 +68,6 @@ impl<'a> ProjectorInput<'a> {
         };
         Ok(Self {
             message,
-            ordered,
             message_id,
             causation_id,
             occurrence,
@@ -90,7 +87,6 @@ impl<'a> ProjectorInput<'a> {
             store,
             compiled,
             self.message,
-            self.ordered,
             self.message_id,
             self.causation_id,
             error,
@@ -126,5 +122,46 @@ pub(super) fn occurrence_of(
         Some(reason) => Err(HandlerError::DecodeFailed(format!(
             "domain occurrence differs from its transport envelope: {reason}"
         ))),
+    }
+}
+
+impl ProjectorInput<'_> {
+    /// Mint this input for `partition` of the projector `compiled`, under the
+    /// partition's active generation. Refused with the recorded failure the
+    /// partition waits behind, when it is stopped or retries another input.
+    pub(super) async fn trusted<S: ProjectionProtocolStore>(
+        &self,
+        store: &S,
+        compiled: &CompiledProjectionTopology,
+        partition: PartitionId,
+    ) -> Result<TrustedProjectionInput, HandlerError> {
+        let version = StreamVersion::from_occurrence(&self.occurrence)?;
+        let fingerprint =
+            ProjectionInputFingerprint::of_input(&self.message.payload, self.causation_id);
+        // Idempotent global ownership bootstrap precedes every partition read
+        // and handler invocation. Adapters make repeated exact registration
+        // cheap and reject any conflicting owner.
+        store
+            .register_projection_models(compiled.topology(), compiled.ownership())
+            .await?;
+        let runtime_state = store
+            .projection_partition_runtime_state(compiled.topology(), &partition)
+            .await?;
+        let generation = preflight_runtime_state(
+            runtime_state.as_ref(),
+            compiled.topology(),
+            fingerprint,
+            self.message_id,
+            self.causation_id,
+        )?;
+        Ok(TrustedProjectionInput::mint(
+            compiled.topology().clone(),
+            partition,
+            Some(version),
+            fingerprint,
+            self.message_id,
+            self.causation_id,
+            generation,
+        )?)
     }
 }

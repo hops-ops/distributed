@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[cfg(any(feature = "graphql", test))]
 use super::ProjectionExecutionSnapshotBatchRequest;
 use super::{
-    ProjectionCommitBatch, ProjectionModelOwnership, ProjectionObservationKind,
+    InputOrder, ProjectionCommitBatch, ProjectionModelOwnership, ProjectionObservationKind,
     ProjectionObservationRequest, ProjectionObservationTarget, ProjectionProtocolError,
     ProjectionQuerySnapshotRequest, ProjectionRecordExpectation, ProjectionRecordMutation,
     ProjectionRecordScope, ProjectionScopeCodec, RecordRevision, RecordTransition,
@@ -34,6 +34,7 @@ pub struct ProjectionWorkspace {
     codec: Arc<ProjectionScopeCodec>,
     partition_value: Option<serde_json::Value>,
     input: TrustedProjectionInput,
+    order: InputOrder,
     program_id: Option<ProjectionProgramId>,
     ownership: BTreeMap<String, String>,
     mutations: Vec<ProjectionRecordMutation>,
@@ -56,7 +57,7 @@ impl ProjectionWorkspace {
         input: TrustedProjectionInput,
         program_id: Option<ProjectionProgramId>,
     ) -> Result<Self, ProjectionProtocolError> {
-        if codec.topology() != input.cursor.topology() {
+        if codec.topology() != &input.topology {
             return Err(ProjectionProtocolError::ScopeMismatch {
                 field: "projection workspace topology",
             });
@@ -64,7 +65,7 @@ impl ProjectionWorkspace {
         let partition = codec
             .encode_partition(partition_value.as_ref())
             .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
-        if &partition != input.cursor.projection_partition() {
+        if partition != input.partition {
             return Err(ProjectionProtocolError::ScopeMismatch {
                 field: "projection workspace partition",
             });
@@ -73,6 +74,7 @@ impl ProjectionWorkspace {
             codec,
             partition_value,
             input,
+            order: InputOrder::Stream,
             program_id,
             ownership: BTreeMap::new(),
             mutations: Vec::new(),
@@ -245,7 +247,6 @@ impl ProjectionWorkspace {
             self.partition_value.as_ref(),
             &M::schema().model_name,
             key,
-            Vec::new(),
         )
     }
 
@@ -262,7 +263,6 @@ impl ProjectionWorkspace {
                 self.partition_value.as_ref(),
                 &schema.model_name,
                 key.clone(),
-                Vec::new(),
             )?);
         }
         ProjectionExecutionSnapshotBatchRequest::new(requests)
@@ -296,7 +296,7 @@ impl ProjectionWorkspace {
         mutation: TableMutation,
         expectation: ProjectionRecordExpectation,
         kind: RecordTransition,
-        source: Option<super::SourceSnapshotVersion>,
+        source: Option<super::StreamVersion>,
     ) -> Result<&mut Self, ProjectionProtocolError> {
         validate_execution_mutation_shape(&mutation, &expectation, kind)?;
         let (schema, key) = mutation_schema_key(&mutation);
@@ -356,10 +356,19 @@ impl ProjectionWorkspace {
             .collect()
     }
 
+    /// Declare the program's order guarantee: a snapshot program accepts a
+    /// late input, whose rows prove it superseded.
+    #[cfg_attr(not(feature = "graphql"), allow(dead_code))]
+    pub(crate) fn with_order(mut self, order: InputOrder) -> Self {
+        self.order = order;
+        self
+    }
+
     pub(crate) fn into_batch(self) -> Result<ProjectionCommitBatch, ProjectionProtocolError> {
         let ownership = self.ownership()?;
         let batch = ProjectionCommitBatch {
             input: self.input,
+            order: self.order,
             ownership,
             mutations: self.mutations,
             observations: self.observations,
@@ -512,8 +521,7 @@ fn validate_execution_mutation_shape(
 mod tests {
     use super::*;
     use crate::projection_protocol::{
-        ProjectionEpoch, ProjectionGeneration, ProjectionInputCursor, ProjectionInputFingerprint,
-        ProjectionSource, ProjectorTopologyId,
+        ProjectionGeneration, ProjectionInputFingerprint, ProjectorTopologyId,
     };
     use crate::table::{ColumnType, PrimaryKey, RowValue, RowValues, TableColumn, TableKind};
 
@@ -568,21 +576,14 @@ mod tests {
             .unwrap();
         let partition_value = Some(serde_json::json!({"tenant": "a"}));
         let partition = codec.encode_partition(partition_value.as_ref()).unwrap();
-        let cursor = ProjectionInputCursor::new(
+        let input = TrustedProjectionInput::mint(
             topology,
             partition,
-            ProjectionSource::new("todo-stream", b"todo:7".to_vec()).unwrap(),
-            ProjectionEpoch::new("source-v1").unwrap(),
-            0,
-        )
-        .unwrap();
-        let input = TrustedProjectionInput::mint(
-            cursor,
-            ProjectionInputFingerprint::from_canonical_bytes(b"input"),
+            None,
+            ProjectionInputFingerprint::of_input(b"input", "cause-1"),
             "message-1",
             "cause-1",
             ProjectionGeneration::initial(),
-            true,
         )
         .unwrap();
         ProjectionWorkspace::new(Arc::new(codec), partition_value, input).unwrap()
@@ -611,8 +612,8 @@ mod tests {
     fn workspace_rejects_revision_from_another_canonical_scope() {
         let mut workspace = workspace();
         let wrong_scope = ProjectionRecordScope::new(
-            workspace.input.cursor.topology().clone(),
-            workspace.input.cursor.projection_partition().clone(),
+            workspace.input.topology.clone(),
+            workspace.input.partition.clone(),
             "TodoView",
             b"different-key".to_vec(),
         )

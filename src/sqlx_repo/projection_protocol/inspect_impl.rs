@@ -14,51 +14,18 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    fn projection_checkpoint<'a>(
+    fn projection_stream_head<'a>(
         &'a self,
-        cursor_scope: &'a ProjectionInputCursor,
-        generation: ProjectionGeneration,
-    ) -> impl Future<Output = Result<Option<ProjectionCheckpoint>, ProjectionProtocolError>> + Send + 'a
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        stream: &'a StreamVersion,
+    ) -> impl Future<Output = Result<Option<StreamPosition>, ProjectionProtocolError>> + Send + 'a
     {
         async move {
-            let probe = TrustedProjectionInput {
-                cursor: cursor_scope.clone(),
-                fingerprint: ProjectionInputFingerprint::from_digest([0; 32]),
-                message_id: String::new(),
-                causation_id: String::new(),
-                generation,
-                gap_free: false,
-            };
             let mut tx = self.pool().begin().await.map_err(|error| {
-                protocol_storage_error::<DB>("begin projection checkpoint read", error)
+                protocol_storage_error::<DB>("begin projection stream head read", error)
             })?;
-            let Some(stored) = current_input_cursor_in_tx(&mut tx, &probe).await? else {
-                return Ok(None);
-            };
-            // The head is read after the checkpoint it bounds: a commit landing
-            // between the two reads can only move the head forward.
-            let Some(state) = load_partition_in_tx(
-                &mut tx,
-                cursor_scope.topology(),
-                cursor_scope.projection_partition(),
-            )
-            .await?
-            else {
-                return Err(corrupt_storage(
-                    "projection checkpoint exists without partition state",
-                ));
-            };
-            verify_stored_change(&state, &stored.change)?;
-            if stored.source_epoch != *cursor_scope.epoch() {
-                return Err(ProjectionProtocolError::IncomparableInput);
-            }
-            Ok(Some(checkpoint_from_stored(
-                cursor_scope,
-                stored.source_epoch,
-                stored.source_position,
-                stored.change,
-                stored.gap_free,
-            )?))
+            stream_head_in_tx(&mut tx, topology, partition, Some(stream)).await
         }
     }
 
@@ -252,25 +219,4 @@ where
             .map(|stored| stored.failure))
         }
     }
-}
-
-fn checkpoint_from_stored(
-    cursor_scope: &ProjectionInputCursor,
-    source_epoch: ProjectionEpoch,
-    source_position: u64,
-    change: ProjectionChangeCursor,
-    gap_free: bool,
-) -> Result<ProjectionCheckpoint, ProjectionProtocolError> {
-    ProjectionCheckpoint::new(
-        ProjectionInputCursor::new(
-            cursor_scope.topology().clone(),
-            cursor_scope.projection_partition().clone(),
-            cursor_scope.source().clone(),
-            source_epoch,
-            source_position,
-        )?,
-        change,
-        gap_free,
-    )
-    .map_err(ProjectionProtocolError::from)
 }
