@@ -32,46 +32,57 @@ Declared in each harness and checked by the suite:
 | Capability | In-memory | SQLite / Postgres | NATS | Kafka | RabbitMQ | Redis Streams | Knative (emulated) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Same id produced twice is stored once | events | events | yes, within the dedupe window | no | no | yes, within the dedupe window | events |
-| A message retried at once keeps its place | yes | yes | no | yes | no | yes | yes |
+| A message retried at once keeps its place | yes | yes | no | yes | yes | yes | yes |
 | Delivery count seen by `max_attempts` | yes | yes | yes | yes | yes | yes | yes |
-| A consumer that takes over continues the count | yes | commands; events start again at 1 | yes | no, starts again at 1 | yes | yes | yes |
+| A consumer that takes over continues the count | yes | commands; events start again at 1 | yes | no, starts again at 1 | no, starts again at 2 | yes | yes |
 | Backoff delay honoured | no, redelivered at once | yes | yes | yes, by holding the consumer | yes, by holding the consumer | yes, capped at the lease | no |
 | Order across names (one stream) | yes | yes | yes | yes, keyed by stream | events only | yes | yes |
 | A group member joining or leaving may redeliver | no | no | no | yes (partition rebalance) | no | no | no |
+| Replicas and a crashed replica keep the group's order | yes | yes | yes | yes | yes | yes | not declared (a Knative broker gives none) |
 | Metadata added on delivery | none | none | none | none | none | none | `source` |
 
-Not covered by the suite; do not rely on them across transports:
+Not covered by the suite; do not rely on it across transports:
 
 | Behaviour | In-memory | SQLite / Postgres | NATS | Kafka | RabbitMQ | Redis Streams |
 | --- | --- | --- | --- | --- | --- | --- |
-| Each aggregate's events in order to a stream-ordered projector, through retries, crashes and replicas | yes | yes | yes | yes, keyed by stream | not yet | not yet |
 | Events published before a group first subscribes | delivered | delivered | delivered | delivered | dropped | delivered |
 
 **Projectors.** A projector takes its order from the events (see
 [projections and read models](guides/projections-and-read-models.md#input-identity-and-order)).
-A snapshot projection (`source: aggregate_snapshot` or `external_snapshot`)
-runs on every bus: a late event proves itself superseded and changes
-nothing. A stream-ordered projection (every other projection) needs each
-aggregate's events delivered in order, and stops with `out_of_order_input`
-when one arrives after a later one of its stream was applied. The
-in-memory bus, the SQL log (one subscriber per group, under a lease), NATS
-JetStream (`max_ack_pending` 1 on a projector's durable) and Kafka (keyed by
-stream, one consumer per partition) give that today. These do not yet:
+What each kind of projection needs from a bus, checked on all eight
+harnesses by `tests/common/src/transport/projector.rs`
+(`projector_conformance_tests!`):
 
-- **Redis Streams** hands a consumer later entries while one is pending, and
-  several replicas in one group split a stream's entries between them. A
-  crash, a nack, or a second replica while two events of one aggregate are
-  in flight stops a stream-ordered projector.
-- **RabbitMQ** puts a retried message back at the tail of its queue, behind
-  later events of its stream.
-- **Knative** with a default broker gives no order between deliveries.
-- **celld Queue**, relaying a cell's outbox to a native bus, retries each
-  failed delivery on its own, so a retried event can reach the native bus
-  after a later one of its aggregate. NATS then keeps that wrong order.
+- A **snapshot projection** (`source: aggregate_snapshot` or
+  `external_snapshot`) runs on every bus. A late event proves itself
+  superseded and changes nothing, so it converges however its events are
+  shuffled or repeated.
+- Every projection applies each occurrence once: a redelivered event finds
+  its receipt and writes nothing, and a restarted projector resumes where it
+  stopped.
+- A **stream-ordered projection** (every other projection) needs each
+  aggregate's events in order, through retries, crashes and replicas. Given
+  an event after a later one of its stream it stops with
+  `out_of_order_input`; the operator discards the input
+  (`Service::discard_projection_input`), and that input, redelivered or
+  redriven from its dead letter, is a duplicate.
 
-Running one reader per stream for ordered routers on those buses is
-planned. Until then, run stream-ordered projections on a bus that keeps
-stream order, or make them snapshot projections.
+| Bus | Each aggregate's events in order to a stream-ordered projector |
+| --- | --- |
+| In-memory | yes: one subscriber of a group reads at a time |
+| SQLite / Postgres | yes: one subscriber of a group reads the log, under the group's lease |
+| NATS JetStream | yes: a projector's durable allows one unacknowledged delivery (`max_ack_pending` 1) |
+| Kafka | yes: keyed by stream, one consumer per partition |
+| RabbitMQ | yes: single-active-consumer queues read with a prefetch of one; a retry is requeued in its place |
+| Redis Streams | yes: one reader per group (the group's reader key); the group's oldest pending entry is delivered before any new one |
+| Knative (default broker) | **no**: a broker delivers each event by its own HTTP request, with retries, in no particular order |
+| celld Queue | **no**: relaying a cell's outbox to a native bus, it retries each failed delivery on its own, so a retried event can reach the native bus after a later one of its aggregate, and the native bus keeps that wrong order |
+
+A stream-ordered projection behind Knative or celld Queue stops whenever
+the order breaks. Make such a projection a snapshot projection, or consume
+it from a bus in the table that orders. Nothing partitions a queue by
+aggregate: one reader per group (or per queue) is how these buses keep
+order, so a group's throughput is one consumer's.
 
 The shapes behind the table:
 
@@ -102,20 +113,20 @@ The shapes behind the table:
   answering cannot hang a drain.
 - **RabbitMQ** declares one queue per command name on send, so a command
   sent before any listener is kept; a listener of two names reads two
-  queues. A group's events share one queue. Dead letters are also kept in
-  the durable `{ns}.dead-letters` queue, declared before the first one is
-  published, so none is lost when no group subscribes to them. Every message
-  is published persistent (`delivery_mode` 2), so a durable queue keeps it
-  across a broker restart. AMQP only flags a redelivery, so a retry does not
-  requeue the delivery: after the backoff the consumer queues a persistent
-  copy on the same queue, carrying the failed deliveries so far in the
-  `x-distributed-failed-deliveries` header (and the message name in
-  `x-distributed-name`, since the copy is addressed to the queue), then
-  acknowledges the original. Any consumer that takes the copy continues the
-  count. The copy goes behind the queue's other messages. A delivery the
-  broker requeues because its consumer ended without settling it counts one
-  more. If a consumer stops between storing the copy and acknowledging the
-  original, both are delivered, like any duplicate.
+  queues. A group's events share one queue. Every queue is declared with
+  `x-single-active-consumer`, and a consumer reads it with `basic.consume`
+  and a prefetch of one: one consumer of a queue is active at a time, and
+  when it stops (or its connection dies) the broker hands its unacknowledged
+  delivery back in its place and activates the next. Dead letters are also
+  kept in the durable `{ns}.dead-letters` queue, declared before the first
+  one is published, so none is lost when no group subscribes to them. Every
+  message is published persistent (`delivery_mode` 2), so a durable queue
+  keeps it across a broker restart. A retry holds the delivery for the
+  backoff and then requeues it (`basic.nack`, requeue), in its place, so it
+  is delivered again before the messages behind it. AMQP only flags a
+  redelivery, so the consumer counts the deliveries of a message it hands
+  back itself; a consumer that takes a requeued message over counts it from
+  2.
 - **The SQL log** (SQLite / Postgres events) has no per-entry delivery
   count; the subscriber counts the deliveries of the entry it holds, so a
   restart or a lease handed to another subscriber starts again at 1. Kafka
@@ -123,8 +134,13 @@ The shapes behind the table:
   consumer that restarts more often than its attempts run out never gives
   up on a message.
 - **Redis Streams** sends every message of a kind to one stream
-  (`<prefix>:{<ns>}:cmd`, `…:evt`) read with a consumer group. A nacked or
-  abandoned entry is claimed (`XAUTOCLAIM`) before new ones are read.
+  (`<prefix>:{<ns>}:cmd`, `…:evt`) read with a consumer group. One consumer
+  of a group reads at a time: it holds the group's reader key
+  (`<stream>:reader:<group>`), renewed on every read, which expires a lease
+  after its holder stops; the others wait. The reader delivers the group's
+  oldest pending entry before any new one, waiting until it is claimable: a
+  nacked entry after its backoff, an entry a dead consumer held after the
+  lease.
 - **Knative** delivers by HTTP push through Triggers and has no in-process
   consumer. Its suite runs `KnativeBus` against a broker emulator that
   decodes each CloudEvent with the ingress decoder (`decode_cloud_event`)

@@ -138,12 +138,21 @@ does not cover internal changes.
   durable `{ns}.dead-letters` queue.
 - RabbitMQ: every message is published persistent (`delivery_mode` 2);
   before, messages were transient and a broker restart dropped every queued
-  command, event and dead letter. A retried message is queued again as a
-  copy that carries its failed-delivery count, so the count survives a
-  consumer restart and moves to whichever consumer takes it; the copy goes
-  behind the queue's other messages. Every RabbitMQ channel the bus opens
-  has publisher confirms on; a channel passed to `RabbitSource::new` needs
-  them too.
+  command, event and dead letter. Every RabbitMQ channel the bus opens has
+  publisher confirms on; a channel passed to `RabbitSource::new` needs them
+  too.
+- **Breaking:** RabbitMQ queues are declared with
+  `x-single-active-consumer` and consumed with `basic.consume` and a
+  prefetch of one; `RabbitSource::new` is `async` and consumes. A queue
+  declared by an earlier version, without the argument, is refused by the
+  broker (`PRECONDITION_FAILED`): drain and delete it first. A retry
+  requeues the delivery in its place instead of queueing a copy at the tail.
+- **Breaking:** Redis Streams: one consumer of a group reads at a time,
+  under the group's reader key, and it delivers the group's oldest pending
+  entry before any new one.
+- **Breaking:** an outbox row whose earlier row of the same aggregate failed
+  to publish in the same pass is released unpublished, so an aggregate's
+  events reach the bus in commit order.
 - **Breaking:** `x-distributed-failed-deliveries` is a reserved wire header:
   message metadata may not use it.
 - **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),

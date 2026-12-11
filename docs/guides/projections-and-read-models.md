@@ -92,9 +92,8 @@ game lobby, a lease table) should declare `source: aggregate_snapshot`
 instead. Each row is then fenced on its aggregate's version, a late input
 writes nothing, and the projection cannot stop on a bus that reorders. A
 stream-ordered program on a bus that does not order its deliveries (the
-celld Queue, Knative's default delivery, or several replicas racing on one
-partition) will stop on the first reordering, and each stop needs an
-operator.
+celld Queue or Knative's default delivery) will stop on the first
+reordering, and each stop needs an operator.
 
 Receipts belong to the partition, not to a generation: after a repair, a
 message the failed generation applied is still a duplicate.
@@ -426,14 +425,17 @@ A projector needs nothing from the bus but the event: it consumes from the
 in-memory, SQL, NATS JetStream, Kafka, RabbitMQ and Redis Streams buses and
 the Knative ingress alike. A snapshot projection runs correctly on every one
 of them. A stream-ordered projection also needs each aggregate's events in
-order, which the in-memory bus, the SQL log, NATS JetStream and Kafka (keyed
-by stream) give today. Redis Streams, RabbitMQ, a default Knative broker
-and a celld Queue relay in front of a native bus do not yet: Redis Streams
-hands out later entries while one is pending and splits a group's entries
-between replicas, RabbitMQ re-queues a retry at the tail, celld Queue retries
-each failed delivery on its own, and a crash, nack or second replica with
-two events of one aggregate in flight then stops the projector with
-`out_of_order_input` (it never folds the stream wrongly). See the [bus contract](../bus-contract.md#where-transports-differ).
+order, through retries, crashes and replicas, which the in-memory bus, the
+SQL log, NATS JetStream, Kafka (keyed by stream), RabbitMQ
+(single-active-consumer queues, prefetch one, a retry requeued in its place)
+and Redis Streams (one reader per group, the oldest pending entry first)
+give. A default Knative broker and a celld Queue relay in front of a native
+bus do not: a Knative broker delivers each event by its own request, and
+celld Queue retries each failed delivery on its own, so a reordered pair of
+one aggregate's events stops the projector with `out_of_order_input` (it
+never folds the stream wrongly). Every bus runs the same projector suite
+(`projector_conformance_tests!`); see the
+[bus contract](../bus-contract.md#where-transports-differ).
 
 ### Changing a projection
 
