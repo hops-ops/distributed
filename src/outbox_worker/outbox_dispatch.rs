@@ -10,6 +10,7 @@
 //! [`dispatch_batch`]: OutboxDispatcher::dispatch_batch
 //! [`dispatch_ids`]: OutboxDispatcher::dispatch_ids
 
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 #[cfg(feature = "metrics")]
@@ -17,7 +18,9 @@ use std::time::SystemTime;
 
 use futures_util::stream::{self, StreamExt};
 
-use super::{ClaimOutboxMessages, OutboxClaimRef, OutboxPublishFailureAction, OutboxStore};
+use super::{
+    ClaimOutboxMessages, OutboxClaimRef, OutboxPublishFailureAction, OutboxStore, OUTBOX_RETRY,
+};
 use crate::bus::{Message, MessageKind, MessagePublisher, TransportError, TransportErrorKind};
 use crate::outbox::OutboxMessage;
 use crate::repository::RepositoryError;
@@ -321,10 +324,19 @@ pub(crate) async fn record_backlog_gauges<S: OutboxStore>(store: &S, service: Op
 pub(crate) struct SettleOutcome {
     /// Rows published and completed.
     pub published: usize,
-    /// Rows released for retry after a publish failure.
+    /// Rows released for retry: after a publish failure, or held back
+    /// behind an earlier row of their aggregate that failed.
     pub released: usize,
     /// Rows permanently failed after exhausting attempts.
     pub failed: usize,
+}
+
+/// What became of one claimed row in the publish phase.
+enum Publish {
+    Published,
+    Failed(TransportError),
+    /// Not published: an earlier row of its aggregate failed in this pass.
+    HeldBack,
 }
 
 /// Publish already-claimed outbox rows through `publisher` and settle their
@@ -339,9 +351,14 @@ pub(crate) struct SettleOutcome {
 /// claims — the dispatcher claims first, and a mailbox-less hook is handed
 /// rows the test path spawned after commit.
 ///
-/// `publish_concurrency` bounds how many publishes are in flight at once.
-/// `1` preserves strict claim order; higher values overlap publish round
-/// trips but may deliver out of order.
+/// Rows of one source aggregate are published one after another in claim
+/// order, and its first failure stops them: the rows behind it are released
+/// unpublished, claimable no sooner than the failed one, so the aggregate's
+/// events reach the bus in commit order. Rows without a source aggregate
+/// (external facts) are never held back. With `publish_concurrency` 1 the
+/// whole batch is published in claim order; higher values publish that many
+/// aggregates (or rows without one) at once, so order holds only within an
+/// aggregate.
 ///
 /// Publish failures are not errors — they are settled into the outcome. Only
 /// a store failure returns `Err`. If the batched complete itself fails, the
@@ -361,19 +378,52 @@ where
     S: OutboxStore,
     P: MessagePublisher,
 {
-    let mut work = Vec::with_capacity(claimed.len());
+    // Rows are published in chains, each in claim order. With a concurrency
+    // of one the batch is a single chain; otherwise each source aggregate is
+    // a chain, and so is each row without one.
+    type Aggregate = Option<(String, String)>;
+    let mut chains: Vec<Vec<(Aggregate, OutboxClaimRef, Message)>> = Vec::new();
+    let mut chain_of: HashMap<(String, String), usize> = HashMap::new();
+    let sequential = publish_concurrency.get() == 1;
     for message in claimed {
         let claim = OutboxClaimRef::from_message(&message)?;
-        work.push((claim, Message::from(message)));
+        let aggregate = message
+            .source_aggregate_type
+            .clone()
+            .zip(message.source_aggregate_id.clone());
+        let index = if sequential {
+            0
+        } else {
+            match &aggregate {
+                Some(key) => *chain_of.entry(key.clone()).or_insert(chains.len()),
+                None => chains.len(),
+            }
+        };
+        if index == chains.len() {
+            chains.push(Vec::new());
+        }
+        chains[index].push((aggregate, claim, Message::from(message)));
     }
 
-    // Publish phase: up to `publish_concurrency` publishes in flight. With the
-    // default of 1 this awaits each publish before starting the next, so rows
-    // go out strictly in claim (created-at) order.
-    let results: Vec<(OutboxClaimRef, Result<(), TransportError>)> =
-        stream::iter(work.into_iter().map(|(claim, message)| async move {
-            let result = publish_with_span(publisher, message).await;
-            (claim, result)
+    let results: Vec<Vec<(Aggregate, OutboxClaimRef, Publish)>> =
+        stream::iter(chains.into_iter().map(|chain| async move {
+            let mut results = Vec::with_capacity(chain.len());
+            let mut failed: Vec<(String, String)> = Vec::new();
+            for (aggregate, claim, message) in chain {
+                let result = if aggregate.as_ref().is_some_and(|key| failed.contains(key)) {
+                    Publish::HeldBack
+                } else {
+                    match publish_with_span(publisher, message).await {
+                        Ok(()) => Publish::Published,
+                        Err(error) => {
+                            failed.extend(aggregate.clone());
+                            Publish::Failed(error)
+                        }
+                    }
+                };
+                results.push((aggregate, claim, result));
+            }
+            results
         }))
         .buffer_unordered(publish_concurrency.get())
         .collect()
@@ -382,22 +432,43 @@ where
     // Settle phase: failures are the exception and settle individually;
     // successes settle in one batched complete.
     let mut outcome = SettleOutcome::default();
-    let mut published = Vec::with_capacity(results.len());
-    for (claim, result) in results {
-        match result {
-            Ok(()) => published.push(claim),
-            Err(publish_error) => {
-                match store
-                    .record_failure(
-                        &claim,
-                        &publish_error.to_string(),
-                        publish_error.is_retryable(),
-                        max_attempts,
-                    )
-                    .await?
-                {
-                    OutboxPublishFailureAction::Released => outcome.released += 1,
-                    OutboxPublishFailureAction::Failed => outcome.failed += 1,
+    let mut published = Vec::new();
+    for chain in results {
+        // How long the failed row of each aggregate waits: the rows held
+        // back behind it wait as long, so it is claimed first again.
+        let mut held_until: HashMap<(String, String), Duration> = HashMap::new();
+        for (aggregate, claim, result) in chain {
+            match result {
+                Publish::Published => published.push(claim),
+                Publish::Failed(publish_error) => {
+                    if let Some(key) = aggregate {
+                        held_until.insert(key, OUTBOX_RETRY.delay(claim.attempt));
+                    }
+                    match store
+                        .record_failure(
+                            &claim,
+                            &publish_error.to_string(),
+                            publish_error.is_retryable(),
+                            max_attempts,
+                        )
+                        .await?
+                    {
+                        OutboxPublishFailureAction::Released => outcome.released += 1,
+                        OutboxPublishFailureAction::Failed => outcome.failed += 1,
+                    }
+                }
+                Publish::HeldBack => {
+                    let delay = aggregate
+                        .and_then(|key| held_until.get(&key).copied())
+                        .unwrap_or_default();
+                    store
+                        .release(
+                            &claim,
+                            "an earlier message of its aggregate failed to publish",
+                            delay,
+                        )
+                        .await?;
+                    outcome.released += 1;
                 }
             }
         }
@@ -930,5 +1001,103 @@ mod tests {
             text.contains("distributed_outbox_pending_messages{service=\"orders-refresh\"} 2"),
             "every refresh must observe the current backlog, never a stale snapshot:\n{text}"
         );
+    }
+
+    /// Publisher that fails the ids it is given and records the rest.
+    struct FailingIds {
+        fail: &'static [&'static str],
+        published: Mutex<Vec<String>>,
+    }
+
+    impl MessagePublisher for FailingIds {
+        async fn publish(&self, message: Message) -> Result<(), TransportError> {
+            let id = message.id().unwrap_or_default().to_string();
+            if self.fail.contains(&id.as_str()) {
+                return Err(TransportError::retryable("publish failed"));
+            }
+            self.published.lock().unwrap().push(id);
+            Ok(())
+        }
+    }
+
+    /// Row `id`, the `n`th committed, of aggregate `order/{aggregate}`.
+    fn of_aggregate(id: &str, aggregate: Option<&str>, n: u64) -> OutboxMessage {
+        let mut message = outbox(id);
+        message.source_aggregate_type = aggregate.map(|_| "order".to_string());
+        message.source_aggregate_id = aggregate.map(str::to_string);
+        message.created_at = std::time::UNIX_EPOCH + Duration::from_secs(n);
+        message
+    }
+
+    /// The first failure of an aggregate in a batch stops its later rows:
+    /// they are released unpublished, claimable no sooner than the failed
+    /// row. Other aggregates and rows without one are published, in claim
+    /// order when the concurrency is one.
+    #[test]
+    fn an_aggregates_first_failure_holds_back_its_later_rows() {
+        for concurrency in [1, 4] {
+            let repo = InMemoryRepository::new();
+            for (id, aggregate, n) in [
+                ("a1", Some("a"), 1),
+                ("b1", Some("b"), 2),
+                ("a2", Some("a"), 3),
+                ("x1", None, 4),
+                ("a3", Some("a"), 5),
+            ] {
+                store_message(&repo, of_aggregate(id, aggregate, n));
+            }
+            let store = repo.outbox_store();
+            let claimed = block_on(store.claim(ClaimOutboxMessages::new(
+                "worker",
+                10,
+                Duration::from_secs(30),
+            )))
+            .unwrap();
+            let publisher = FailingIds {
+                fail: &["a1"],
+                published: Mutex::new(Vec::new()),
+            };
+            let outcome = block_on(publish_and_settle(
+                &store,
+                &publisher,
+                claimed,
+                5,
+                NonZeroUsize::new(concurrency).unwrap(),
+            ))
+            .unwrap();
+
+            assert_eq!(
+                outcome,
+                SettleOutcome {
+                    published: 2,
+                    released: 3,
+                    failed: 0
+                },
+                "concurrency {concurrency}"
+            );
+            let mut published = publisher.published.lock().unwrap().clone();
+            if concurrency > 1 {
+                published.sort();
+            }
+            assert_eq!(published, ["b1", "x1"], "concurrency {concurrency}");
+            let mut pending: Vec<String> =
+                block_on(store.messages_by_status(crate::outbox::OutboxMessageStatus::Pending, 10))
+                    .unwrap()
+                    .iter()
+                    .map(|message| message.id().to_string())
+                    .collect();
+            pending.sort();
+            assert_eq!(pending, ["a1", "a2", "a3"], "concurrency {concurrency}");
+            assert!(
+                block_on(store.claim(ClaimOutboxMessages::new(
+                    "worker",
+                    10,
+                    Duration::from_secs(30),
+                )))
+                .unwrap()
+                .is_empty(),
+                "the held rows wait as long as the failed one"
+            );
+        }
     }
 }
