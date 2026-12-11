@@ -526,11 +526,27 @@ async fn late_lease_and_snapshot_events_do_not_roll_rows_back() {
     )
     .await;
 
-    // Newest first: every older event arrives after the one that supersedes it.
-    let mut events = lease.durable_outbox().unwrap();
-    events.extend(state.durable_outbox().unwrap());
-    events.sort_by_key(|m| std::cmp::Reverse(m.created_at));
-    assert_eq!(events.len(), 4, "activated, released, saved ×2");
+    // Newest first, by each aggregate's own sequence: every older event
+    // arrives after the one that supersedes it.
+    let newest_first = |mut events: Vec<distributed::outbox::OutboxMessage>| {
+        events.sort_by_key(|m| std::cmp::Reverse(m.source_sequence.expect("an aggregate event")));
+        events
+    };
+    let leases = newest_first(lease.durable_outbox().unwrap());
+    let saves = newest_first(state.durable_outbox().unwrap());
+    let names = |events: &[distributed::outbox::OutboxMessage]| {
+        events
+            .iter()
+            .map(|m| m.event_type.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&leases), ["zone.released", "zone.activated"]);
+    assert_eq!(names(&saves), ["zone_state.saved", "zone_state.saved"]);
+    assert!(
+        saves[0].source_sequence > saves[1].source_sequence,
+        "the newer save is published first"
+    );
+    let events = leases.into_iter().chain(saves);
 
     let dir = std::env::temp_dir().join(unique::unique("zone-status-late"));
     std::fs::create_dir_all(&dir).unwrap();
