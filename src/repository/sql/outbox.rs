@@ -54,12 +54,12 @@ pub(crate) async fn insert<E: SqlExecutor>(
 }
 
 /// The insert statements of `messages`, each with the messages it writes,
-/// binding at most `max_bind_params` values (nineteen per row).
+/// binding at most `max_bind_params` values (twenty per row).
 fn insert_plans(
     messages: &[OutboxMessage],
     max_bind_params: usize,
 ) -> Result<Vec<(Statement<'_>, &[OutboxMessage])>, RepositoryError> {
-    const COLUMNS: usize = 19;
+    const COLUMNS: usize = 20;
     if max_bind_params < COLUMNS {
         return Err(RepositoryError::Model(
             "SQL executor cannot bind one outbox row".into(),
@@ -114,7 +114,7 @@ async fn confirm_stored<E: SqlExecutor>(
 /// are borrowed; optional NULLs are SQL literals, never stringified values
 /// or untyped driver bindings.
 fn insert_statement(chunk: &[OutboxMessage]) -> Result<Statement<'_>, RepositoryError> {
-    let mut statement = Statement::new("INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, destination, metadata, status, created_at, next_available_at, claimed_by, claimed_until, attempts, last_error, source_aggregate_type, source_aggregate_id, source_sequence, correlation_id, causation_id) VALUES ");
+    let mut statement = Statement::new("INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, destination, metadata, status, created_at, next_available_at, claimed_by, claimed_until, attempts, last_error, source_aggregate_type, source_aggregate_id, source_sequence, source_ordinal, correlation_id, causation_id) VALUES ");
     for (index, message) in chunk.iter().enumerate() {
         if index != 0 {
             statement.push(", ");
@@ -144,6 +144,7 @@ fn insert_statement(chunk: &[OutboxMessage]) -> Result<Statement<'_>, Repository
                 .source_sequence
                 .map(|value| signed(value, "outbox source sequence").map(SqlBind::Integer))
                 .transpose()?,
+            Some(SqlBind::Integer(i64::from(message.source_ordinal))),
             message.correlation_id().map(SqlBind::from),
             message.causation_id().map(SqlBind::from),
         ];
@@ -196,6 +197,8 @@ pub(crate) fn from_row(row: impl SqlRow) -> Result<OutboxMessage, RepositoryErro
             .optional_integer("source_sequence")?
             .map(|value| unsigned(value, "outbox source sequence"))
             .transpose()?,
+        source_ordinal: u32::try_from(row.integer("source_ordinal")?)
+            .map_err(|_| RepositoryError::Model("invalid outbox source ordinal".into()))?,
         available_at,
     })
 }
@@ -228,8 +231,44 @@ fn destination(statement: &mut Statement<'_>, request: &ClaimOutboxMessages) {
     }
 }
 
+/// The claim's stream-order term for the row named `row`: a row of an
+/// aggregate stream is claimable only when no earlier row of its stream (by
+/// source sequence, then ordinal) is left in the outbox, other than rows this
+/// claim already holds (`worker` until `deadline`). Published rows are
+/// deleted, so an earlier row still here is pending, in flight or failed,
+/// and the rows behind it wait for it. Rows of no stream are not held.
+pub(crate) const STREAM_ORDER: &str = "({row}.source_aggregate_type IS NULL OR NOT EXISTS (\
+     SELECT 1 FROM outbox_messages AS earlier \
+     WHERE earlier.source_aggregate_type = {row}.source_aggregate_type \
+     AND earlier.source_aggregate_id = {row}.source_aggregate_id \
+     AND (earlier.source_sequence, earlier.source_ordinal) \
+     < ({row}.source_sequence, {row}.source_ordinal) \
+     AND NOT (earlier.status = 'in_flight' \
+     AND COALESCE(earlier.claimed_by, '') = {worker} \
+     AND COALESCE(earlier.claimed_until, -1) = {deadline})))";
+
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+fn in_stream_order<'a>(statement: &mut Statement<'a>, worker: &'a str, deadline: i64) {
+    let term = STREAM_ORDER.replace("{row}", "outbox_messages");
+    let (head, rest) = term.split_once("{worker}").expect("a worker slot");
+    let (middle, tail) = rest.split_once("{deadline}").expect("a deadline slot");
+    statement.push(format!(" AND {head}"));
+    statement.push_bind(worker);
+    statement.push(middle.to_string());
+    statement.push_bind(deadline);
+    statement.push(tail.to_string());
+}
+
 /// SQLite has no row-lock/SKIP LOCKED claim. Both SQLx SQLite and cells use
 /// this candidate scan plus conditional update in a caller-owned transaction.
+///
+/// A claim runs in rounds: each takes the claimable rows (for a stream, the
+/// first row not yet claimed), so the next round may take the rows behind
+/// the ones it took. It stops when the batch is full or a round takes no
+/// row of a stream.
 #[cfg(any(
     feature = "sqlite",
     all(feature = "cloudflare-workers", target_arch = "wasm32")
@@ -247,56 +286,72 @@ pub(crate) async fn claim_sqlite<E: SqlExecutor>(
         .ok_or_else(|| RepositoryError::Model("failed to compute outbox lease deadline".into()))?;
     let deadline = timestamp_micros(deadline)?;
     let now = timestamp_micros(now)?;
-    let ids = if let Some(ids) = request.message_ids.clone() {
-        ids
-    } else {
-        let mut query = Statement::new("SELECT message_id FROM outbox_messages WHERE ");
-        claimable(&mut query, now);
-        destination(&mut query, &request);
-        query.push(" ORDER BY created_at ASC, message_id ASC LIMIT ");
-        query.push_bind(signed(request.batch_size as u64, "outbox claim limit")?);
-        executor
-            .query(query)
-            .await?
-            .into_iter()
-            .map(|row| row.text("message_id"))
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let mut claimed = Vec::new();
-    for id in ids {
-        if claimed.len() >= request.batch_size {
-            break;
+    let mut claimed: Vec<OutboxMessage> = Vec::new();
+    let mut requested = request.message_ids.clone();
+    loop {
+        let remaining = request.batch_size - claimed.len();
+        let ids = if let Some(ids) = &requested {
+            ids.clone()
+        } else {
+            let mut query = Statement::new("SELECT message_id FROM outbox_messages WHERE ");
+            claimable(&mut query, now);
+            destination(&mut query, &request);
+            in_stream_order(&mut query, &request.worker_id, deadline);
+            query.push(" ORDER BY created_at ASC, message_id ASC LIMIT ");
+            query.push_bind(signed(remaining as u64, "outbox claim limit")?);
+            executor
+                .query(query)
+                .await?
+                .into_iter()
+                .map(|row| row.text("message_id"))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut round = Vec::new();
+        for id in ids {
+            if round.len() >= remaining {
+                break;
+            }
+            let mut update =
+                Statement::new("UPDATE outbox_messages SET status = 'in_flight', claimed_by = ")
+                    .bind(request.worker_id.as_str().into())
+                    .sql(", claimed_until = ")
+                    .bind(deadline.into())
+                    .sql(", attempts = attempts + 1, updated_at = ")
+                    .sql(E::NOW)
+                    .sql(" WHERE message_id = ")
+                    .bind(id.as_str().into())
+                    .sql(" AND ");
+            claimable(&mut update, now);
+            destination(&mut update, &request);
+            in_stream_order(&mut update, &request.worker_id, deadline);
+            if executor.execute(update).await? == 0 {
+                continue;
+            }
+            let rows = executor
+                .query(
+                    Statement::new("SELECT ")
+                        .sql(E::OUTBOX_SELECT)
+                        .sql(" FROM outbox_messages WHERE message_id = ")
+                        .bind(id.as_str().into()),
+                )
+                .await?;
+            let row = rows
+                .into_iter()
+                .next()
+                .ok_or_else(|| RepositoryError::NotFound { id })?;
+            round.push(from_row(row)?);
         }
-        let mut update =
-            Statement::new("UPDATE outbox_messages SET status = 'in_flight', claimed_by = ")
-                .bind(request.worker_id.as_str().into())
-                .sql(", claimed_until = ")
-                .bind(deadline.into())
-                .sql(", attempts = attempts + 1, updated_at = ")
-                .sql(E::NOW)
-                .sql(" WHERE message_id = ")
-                .bind(id.as_str().into())
-                .sql(" AND ");
-        claimable(&mut update, now);
-        destination(&mut update, &request);
-        if executor.execute(update).await? == 0 {
-            continue;
+        let more = round
+            .iter()
+            .any(|message| message.source_aggregate_type.is_some());
+        if let Some(ids) = &mut requested {
+            ids.retain(|id| !round.iter().any(|message| message.id() == id));
         }
-        let rows = executor
-            .query(
-                Statement::new("SELECT ")
-                    .sql(E::OUTBOX_SELECT)
-                    .sql(" FROM outbox_messages WHERE message_id = ")
-                    .bind(id.as_str().into()),
-            )
-            .await?;
-        let row = rows
-            .into_iter()
-            .next()
-            .ok_or_else(|| RepositoryError::NotFound { id })?;
-        claimed.push(from_row(row)?);
+        claimed.extend(round);
+        if !more || claimed.len() >= request.batch_size {
+            return Ok(claimed);
+        }
     }
-    Ok(claimed)
 }
 
 /// Rows of one status, oldest first.
@@ -474,7 +529,7 @@ mod tests {
                 OutboxMessage::create(format!("message-{n}"), "Changed", vec![7; 4096]).unwrap()
             })
             .collect::<Vec<_>>();
-        let plans = insert_plans(&messages, 38).unwrap();
+        let plans = insert_plans(&messages, 40).unwrap();
         assert_eq!(plans.len(), 2);
         let payloads = plans
             .iter()
@@ -496,13 +551,13 @@ mod tests {
                     .iter()
                     .filter(|part| matches!(part, SqlPart::Bind(_)))
                     .count()
-                    <= 38
+                    <= 40
             );
         }
-        assert!(insert_plans(&messages, 18).is_err());
+        assert!(insert_plans(&messages, 19).is_err());
         let mut overflow = messages;
         overflow[0].source_sequence = Some(u64::MAX);
-        assert!(insert_plans(&overflow, 38).is_err());
+        assert!(insert_plans(&overflow, 40).is_err());
     }
 
     #[cfg(feature = "sqlite")]

@@ -98,6 +98,7 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
          source_aggregate_type, \
          source_aggregate_id, \
          source_sequence, \
+         source_ordinal, \
          correlation_id, \
          causation_id, \
          next_available_at";
@@ -174,73 +175,49 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
                 .await
                 .map_err(|err| repository_storage_error("begin outbox claim transaction", err))?;
 
-            let rows = sqlx::query(concat!(
-                r#"
-                WITH candidates AS (
-                  SELECT message_id
-                  FROM outbox_messages
-                  WHERE status IN ('pending', 'in_flight')
-                    AND (
-                      (status = $1 AND next_available_at <= $2)
-                      OR (status = $3 AND (claimed_until IS NULL OR claimed_until <= $2))
-                    )
-                    AND ($4::text IS NULL OR destination = $4)
-                    AND ($9::text[] IS NULL OR message_id = ANY($9::text[]))
-                  ORDER BY created_at ASC, message_id ASC
-                  LIMIT $5
-                  FOR UPDATE SKIP LOCKED
-                )
-                UPDATE outbox_messages AS message
-                SET status = $6,
-                    claimed_by = $7,
-                    claimed_until = $8,
-                    attempts = attempts + 1,
-                    updated_at = "#,
-                crate::repository::sql::postgres_now!(),
-                r#"
-                FROM candidates
-                WHERE message.message_id = candidates.message_id
-                RETURNING message.message_id,
-                          message.event_type,
-                          message.payload,
-                          message.payload_codec,
-                          message.payload_codec_version,
-                          message.metadata::text AS metadata,
-                          message.status,
-                          message.created_at,
-                          message.claimed_by,
-                          message.claimed_until,
-                          message.attempts,
-                          message.last_error,
-                          message.destination,
-                          message.source_aggregate_type,
-                          message.source_aggregate_id,
-                          message.source_sequence,
-                          message.correlation_id,
-                          message.causation_id,
-                          message.next_available_at
-                "#,
-            ))
-            .bind(OutboxMessageStatus::Pending.as_str())
-            .bind(now_epoch)
-            .bind(OutboxMessageStatus::InFlight.as_str())
-            .bind(request.destination.as_deref())
-            .bind(limit)
-            .bind(OutboxMessageStatus::InFlight.as_str())
-            .bind(&request.worker_id)
-            .bind(claimed_until_epoch)
-            .bind(request.message_ids.as_deref())
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|err| repository_storage_error("claim outbox messages", err))?;
+            // In rounds, as `claim_sqlite`: each takes the first unclaimed
+            // row of each stream, so the next may take the rows behind it.
+            static CLAIM: std::sync::LazyLock<String> = std::sync::LazyLock::new(claim_statement);
+            let mut rows = Vec::new();
+            let mut requested = request.message_ids.clone();
+            loop {
+                let remaining = limit - rows.len() as i64;
+                let round = sqlx::query(sqlx::AssertSqlSafe(CLAIM.as_str()))
+                    .bind(OutboxMessageStatus::Pending.as_str())
+                    .bind(now_epoch)
+                    .bind(OutboxMessageStatus::InFlight.as_str())
+                    .bind(request.destination.as_deref())
+                    .bind(remaining)
+                    .bind(OutboxMessageStatus::InFlight.as_str())
+                    .bind(&request.worker_id)
+                    .bind(claimed_until_epoch)
+                    .bind(requested.as_deref())
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|err| repository_storage_error("claim outbox messages", err))?;
+                let round = round
+                    .into_iter()
+                    .map(outbox_message_from_row::<Postgres>)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let more = round
+                    .iter()
+                    .any(|message| message.source_aggregate_type.is_some());
+                if let Some(ids) = &mut requested {
+                    ids.retain(|id| !round.iter().any(|message| message.id() == id));
+                }
+                rows.extend(round);
+                if !more || rows.len() as i64 >= limit {
+                    break;
+                }
+            }
 
             tx.commit()
                 .await
                 .map_err(|err| repository_storage_error("commit outbox claim transaction", err))?;
 
-            rows.into_iter()
-                .map(outbox_message_from_row::<Postgres>)
-                .collect()
+            // A round's rows come back in no order; a stream's are claimed
+            // in its order, round by round.
+            Ok(rows)
         }
     }
 }
@@ -444,4 +421,66 @@ fn repository_storage_error(operation: &str, err: sqlx::Error) -> RepositoryErro
 
 fn read_model_storage_error(operation: &str, err: sqlx::Error) -> TableStoreError {
     sqlx_repo::read_model_storage_error(POSTGRES_BACKEND, operation, err)
+}
+
+/// The Postgres claim: one round of [`claim_outbox`](SqlxRepoBackend::claim_outbox),
+/// with the shared stream-order term.
+fn claim_statement() -> String {
+    let order = crate::repository::sql::outbox::STREAM_ORDER
+        .replace("{row}", "candidate")
+        .replace("{worker}", "$7")
+        .replace("{deadline}", "$8");
+    format!(
+        concat!(
+            r#"
+                WITH candidates AS (
+                  SELECT candidate.message_id
+                  FROM outbox_messages AS candidate
+                  WHERE candidate.status IN ('pending', 'in_flight')
+                    AND (
+                      (candidate.status = $1 AND candidate.next_available_at <= $2)
+                      OR (candidate.status = $3 AND (candidate.claimed_until IS NULL
+                          OR candidate.claimed_until <= $2))
+                    )
+                    AND ($4::text IS NULL OR candidate.destination = $4)
+                    AND ($9::text[] IS NULL OR candidate.message_id = ANY($9::text[]))
+                    AND {order}
+                  ORDER BY candidate.created_at ASC, candidate.message_id ASC
+                  LIMIT $5
+                  FOR UPDATE SKIP LOCKED
+                )
+                UPDATE outbox_messages AS message
+                SET status = $6,
+                    claimed_by = $7,
+                    claimed_until = $8,
+                    attempts = attempts + 1,
+                    updated_at = "#,
+            crate::repository::sql::postgres_now!(),
+            r#"
+                FROM candidates
+                WHERE message.message_id = candidates.message_id
+                RETURNING message.message_id,
+                          message.event_type,
+                          message.payload,
+                          message.payload_codec,
+                          message.payload_codec_version,
+                          message.metadata::text AS metadata,
+                          message.status,
+                          message.created_at,
+                          message.claimed_by,
+                          message.claimed_until,
+                          message.attempts,
+                          message.last_error,
+                          message.destination,
+                          message.source_aggregate_type,
+                          message.source_aggregate_id,
+                          message.source_sequence,
+                          message.source_ordinal,
+                          message.correlation_id,
+                          message.causation_id,
+                          message.next_available_at
+                "#
+        ),
+        order = order
+    )
 }

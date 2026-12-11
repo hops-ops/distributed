@@ -94,28 +94,39 @@ impl OutboxStore for InMemoryOutboxStore {
             }
 
             let now = crate::time::now();
-            let ids = claim_order_ids(storage.values());
-            let mut claimed = Vec::new();
-            for id in ids {
-                if !request.selects(&id) {
-                    continue;
-                }
-
-                let Some(message) = storage.get_mut(&id) else {
-                    continue;
-                };
-
-                if message.is_claimable_at(now) {
-                    if let Some(destination) = request.destination.as_deref() {
-                        if message.destination.as_deref() != Some(destination) {
-                            continue;
-                        }
+            // In rounds, as the SQL stores: a row of a stream is claimable
+            // once every earlier row of its stream has left the outbox or is
+            // held by this claim.
+            let mut claimed: Vec<OutboxMessage> = Vec::new();
+            loop {
+                let mut more = false;
+                for id in claim_order_ids(storage.values()) {
+                    if claimed.len() >= request.batch_size {
+                        break;
                     }
+                    if !request.selects(&id) || claimed.iter().any(|held| held.id() == id) {
+                        continue;
+                    }
+                    let Some(message) = storage.get(&id) else {
+                        continue;
+                    };
+                    if !message.is_claimable_at(now)
+                        || request.destination.as_deref().is_some_and(|destination| {
+                            message.destination.as_deref() != Some(destination)
+                        })
+                        || storage.values().any(|other| {
+                            other.precedes_in_stream(message)
+                                && !claimed.iter().any(|held| held.id() == other.id())
+                        })
+                    {
+                        continue;
+                    }
+                    let message = storage.get_mut(&id).expect("the row was just read");
                     message.claim_at(&request.worker_id, request.lease, now)?;
+                    more |= message.source_aggregate_type.is_some();
                     claimed.push(message.clone());
                 }
-
-                if claimed.len() >= request.batch_size {
+                if !more || claimed.len() >= request.batch_size {
                     break;
                 }
             }

@@ -351,3 +351,56 @@ fn derived_facts_are_not_aggregate_snapshots() {
         .plan(&source)
         .is_ok());
 }
+
+/// An external fact's outbox row is a row of its entity's stream at its
+/// position, the same for every command that relays it, so the outbox claims
+/// one entity's facts in position order whatever order they were enqueued in.
+#[tokio::test]
+async fn the_outbox_claims_an_entitys_external_facts_in_position_order() {
+    use crate::outbox::OutboxMessage;
+    use crate::outbox_worker::{ClaimOutboxMessages, OutboxStore};
+    use crate::{CommitBatch, InMemoryRepository, TransactionalCommit};
+
+    let later = OutboxMessage::from_domain_event_occurrence(&external(8, 1)).unwrap();
+    let earlier = OutboxMessage::from_domain_event_occurrence(&external(7, 1)).unwrap();
+    assert_eq!(
+        (&later.source_aggregate_type, &later.source_aggregate_id),
+        (&earlier.source_aggregate_type, &earlier.source_aggregate_id)
+    );
+    assert_eq!(
+        (later.source_sequence, earlier.source_sequence),
+        (Some(8), Some(7))
+    );
+    assert!(OutboxMessage::from_domain_event_occurrence(&external(8, 1))
+        .unwrap()
+        .is_same_message(&later));
+
+    let repo = InMemoryRepository::new();
+    for message in [&later, &earlier] {
+        let mut batch = CommitBatch::empty();
+        batch.outbox_messages.push(message.clone());
+        repo.commit_batch(batch).await.unwrap();
+    }
+    let store = repo.outbox_store();
+    let head = store
+        .claim(ClaimOutboxMessages::new(
+            "worker",
+            1,
+            std::time::Duration::from_secs(60),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        head.iter().map(OutboxMessage::id).collect::<Vec<_>>(),
+        [earlier.id()]
+    );
+    let behind = store
+        .claim(ClaimOutboxMessages::new(
+            "other",
+            1,
+            std::time::Duration::from_secs(60),
+        ))
+        .await
+        .unwrap();
+    assert!(behind.is_empty(), "a later position waits for the earlier");
+}

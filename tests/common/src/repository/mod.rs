@@ -437,6 +437,15 @@ macro_rules! repository_conformance_tests {
             failed_row_is_requeued_and_delivered(b) =>
                 $crate::repository::outbox::failed_row_is_requeued_and_delivered(b.repository(), b.outbox());
             #[tokio::test]
+            a_released_row_holds_its_stream_across_passes(b) =>
+                $crate::repository::outbox::a_released_row_holds_its_stream_across_passes(b.repository(), b.outbox());
+            #[tokio::test]
+            rows_past_the_claim_limit_wait_for_their_stream(b) =>
+                $crate::repository::outbox::rows_past_the_claim_limit_wait_for_their_stream(b.repository(), b.outbox());
+            #[tokio::test]
+            a_held_or_failed_row_holds_its_stream(b) =>
+                $crate::repository::outbox::a_held_or_failed_row_holds_its_stream(b.repository(), b.outbox());
+            #[tokio::test]
             worker_completes_claims_in_one_batch(b) =>
                 $crate::repository::outbox::worker_completes_claims_in_one_batch(b.repository(), b.outbox());
             #[tokio::test]

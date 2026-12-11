@@ -794,6 +794,210 @@ where
     assert!(find_outbox_by_id(&outbox, &id).await.is_none());
 }
 
+/// A stream's rows reach the bus in its order across passes: a row released
+/// for a retry holds the rows behind it against an after-commit hint and a
+/// poll, and the pass after its backoff publishes it, then them. Rows of
+/// other streams are not held.
+pub async fn a_released_row_holds_its_stream_across_passes<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync + Clone,
+{
+    let stream = unique_id("released-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0)]).await;
+    let other = unique_id("released-other");
+    commit_outbox_for_seat(&repo, unique_id("released-seat"), &other, "seat.added").await;
+    let dispatcher = OutboxDispatcher::new(
+        outbox.clone(),
+        FlakyPublisher::new(1),
+        "immediate:released-stream",
+        Duration::from_secs(60),
+        10,
+    );
+
+    let first = dispatcher
+        .dispatch_ids(&rows[..1])
+        .await
+        .expect("first pass");
+    assert_eq!((first.claimed, first.released), (1, 1));
+    // The after-commit hint of the next row claims nothing while it waits.
+    let hinted = dispatcher.dispatch_ids(&rows[1..]).await.expect("hint");
+    assert_eq!(
+        hinted.claimed, 0,
+        "a hint must not overtake the released row"
+    );
+    let polled = dispatcher.dispatch_batch(10).await.expect("poll");
+    assert_eq!(polled.published, 1, "only the other stream is published");
+    assert_eq!(dispatcher.publisher().delivered(), [other.clone()]);
+
+    tokio::time::sleep(OUTBOX_RETRY.delay(1) + Duration::from_millis(30)).await;
+    let retried = dispatcher.dispatch_batch(10).await.expect("retry pass");
+    assert_eq!(retried.published, 2);
+    assert_eq!(
+        dispatcher.publisher().delivered(),
+        [other, rows[0].clone(), rows[1].clone()]
+    );
+}
+
+/// More rows of a stream than one claim takes: the rows past the limit are
+/// not claimable while the claimed one waits out a failure, and a later claim
+/// takes the stream in its order, publication ordinals included, whatever
+/// order the rows were enqueued in.
+pub async fn rows_past_the_claim_limit_wait_for_their_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("limit-stream");
+    // Enqueued out of order: the claim orders by stream version.
+    let rows = commit_stream_rows(&repo, &stream, &[(2, 1), (1, 0), (2, 0)]).await;
+    let in_order = [rows[1].clone(), rows[2].clone(), rows[0].clone()];
+
+    let head = claim_one(
+        &outbox,
+        ClaimOutboxMessages::new("worker-l", 1, Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(head.id(), in_order[0]);
+    let claim = OutboxClaimRef::from_message(&head).expect("claim");
+    let action = outbox
+        .record_failure(&claim, "broker hiccup", true, 5)
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Released);
+    for batch_size in [1, 10] {
+        let claimed = outbox
+            .claim(ClaimOutboxMessages::new(
+                "worker-l",
+                batch_size,
+                Duration::from_secs(60),
+            ))
+            .await
+            .expect("claim");
+        assert!(
+            claimed.is_empty(),
+            "rows behind a released row are not claimable: {:?}",
+            claimed.iter().map(OutboxMessage::id).collect::<Vec<_>>()
+        );
+    }
+
+    tokio::time::sleep(OUTBOX_RETRY.delay(1) + Duration::from_millis(30)).await;
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-l",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, in_order.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// A worker that dies holding a stream's row holds the stream until its lease
+/// runs out; then another worker takes the row and the rows behind it, in
+/// order. A failed row holds its stream until it is requeued.
+pub async fn a_held_or_failed_row_holds_its_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("held-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0), (3, 0)]).await;
+
+    let lease = Duration::from_secs(1);
+    let dead = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-dead", rows[..1].to_vec(), lease),
+    )
+    .await;
+    assert_eq!(dead.id(), rows[0]);
+    for request in [
+        ClaimOutboxMessages::for_ids("worker-b", rows[1..].to_vec(), Duration::from_secs(60)),
+        ClaimOutboxMessages::new("worker-b", 10, Duration::from_secs(60)),
+    ] {
+        let claimed = outbox.claim(request).await.expect("claim");
+        assert!(
+            claimed.is_empty(),
+            "rows behind a held row are not claimable: {:?}",
+            claimed.iter().map(OutboxMessage::id).collect::<Vec<_>>()
+        );
+    }
+
+    tokio::time::sleep(lease + Duration::from_millis(200)).await;
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-b",
+            2,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim after the lease");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, [rows[0].as_str(), rows[1].as_str()]);
+
+    // The head fails for good; the row behind it is released.
+    let head = OutboxClaimRef::from_message(&claimed[0]).expect("claim");
+    let action = outbox
+        .record_failure(&head, "rejected by the broker", false, 1)
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Failed);
+    let next = OutboxClaimRef::from_message(&claimed[1]).expect("claim");
+    outbox
+        .release(&next, "held back", Duration::ZERO)
+        .await
+        .expect("release");
+    let held = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-b",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim");
+    assert!(held.is_empty(), "a failed row holds its stream");
+
+    outbox.requeue_failed(&rows[0]).await.expect("requeue");
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-b",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim after the requeue");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, rows.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// Commits one outbox row of stream `conformance.stream/{stream}` per
+/// `(sequence, ordinal)`, each in its own commit, in the given order, and
+/// returns their ids.
+async fn commit_stream_rows<R>(repo: &R, stream: &str, versions: &[(u64, u32)]) -> Vec<String>
+where
+    R: TransactionalCommit + Clone + Send + Sync + 'static,
+{
+    let mut ids = Vec::new();
+    for (sequence, ordinal) in versions {
+        let id = unique_id(&format!("{stream}-{sequence}-{ordinal}"));
+        let mut message = outbox_message(&id, "stream.changed");
+        message.source_aggregate_type = Some("conformance.stream".into());
+        message.source_aggregate_id = Some(stream.into());
+        message.source_sequence = Some(*sequence);
+        message.source_ordinal = *ordinal;
+        let mut seat = added_seat(&unique_id("stream-seat"));
+        repo.clone()
+            .aggregate::<Seat>()
+            .outbox(message)
+            .commit(&mut seat)
+            .await
+            .expect("a stream row should commit");
+        ids.push(id);
+    }
+    ids
+}
+
 async fn commit_outbox_for_seat<R>(repo: &R, seat_id: String, message_id: &str, event_type: &str)
 where
     R: TransactionalCommit + Clone + Send + Sync + 'static,

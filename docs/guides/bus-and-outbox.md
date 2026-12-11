@@ -110,6 +110,42 @@ minute). A retryable failure, such as the broker being down, never marks a row
 `max_attempts` times. `OutboxStore::requeue_failed(id)` puts a failed row back
 in the queue.
 
+**A stream's rows reach the bus in its order.** A row carries the stream it
+publishes: an aggregate event's aggregate type and id, sequence and
+publication ordinal, or an external fact's producer entity and position
+(`source_aggregate_type`, `source_aggregate_id`, `source_sequence`,
+`source_ordinal`). The claim takes a row only when no earlier row of its
+stream is left in the outbox, unless the same claim takes that row first; a
+published row is deleted, so an earlier row still there is pending, in flight
+or failed. So:
+
+- a row released for a retry holds the rows behind it until it is published:
+  an after-commit hint for a later row, a poll, or a claim past a batch's
+  limit takes none of them;
+- a worker that dies holding a row holds its stream until the row's lease
+  runs out; the next claim takes the row and the rows behind it, in order;
+- **a failed row holds its stream until it is requeued**: none of its
+  aggregate's later events (or its entity's later facts) is published.
+  `distributed outbox failed` names the stream each failed row holds (`HOLDS`).
+  Fix the cause and requeue the row. There is no discard: a row the broker
+  will never accept keeps its stream held.
+
+Rows with no stream (a message an aggregate commit does not stamp) are never
+held. Rows enqueued at one version (several messages a commit stamps with the
+aggregate's version, or variants of one external position) have no order
+among them. The outbox orders the rows it holds: an external fact enqueued
+after a later fact of its entity was already published (two commands that
+relay them commit in the other order) still reaches the bus late, and a
+stream-ordered projector stops on it; use `source: external_snapshot` for
+facts that can arrive that way.
+
+Each claim checks every candidate for an earlier row of its stream, an index
+search (`outbox_messages_stream_idx`). A claim of 100 rows from a backlog of
+100,000 took the same time with and without the check on Postgres (about
+1-2 ms). Rows held behind an unpublished row are skipped one by one: with
+50,000 rows held behind one failed row and older than every claimable row,
+each claim took about 270 ms, until the row is requeued and published.
+
 The polling worker is the `OutboxDispatcher` primitive composed with your
 runtime's timer. Run it when no bus is attached, or as an extra competing
 drainer beside one, in the service process or as a separate worker against
@@ -466,7 +502,7 @@ distributed dead-letters redrive <id>     # dead -> redrive_requested
 distributed dead-letters discard <id>     # dead | redrive_requested | expired redriving -> discarded
 distributed dead-letters prune --older-than 30d   # delete redriven and discarded rows settled before then
 distributed projections stopped           # projector, failure code, repair handle
-distributed outbox failed [--limit 100]
+distributed outbox failed [--limit 100]  # HOLDS: the stream a failed row holds
 distributed outbox requeue <message-id>   # failed -> pending, attempts reset
 ```
 

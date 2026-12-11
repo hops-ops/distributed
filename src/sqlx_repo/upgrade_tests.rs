@@ -377,7 +377,7 @@ mod sqlite {
     }
 
     #[tokio::test]
-    async fn outbox_claim_scan_uses_the_claim_index() {
+    async fn outbox_claim_scan_uses_the_claim_and_stream_indexes() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -385,12 +385,16 @@ mod sqlite {
             .unwrap();
         crate::SqliteRepository::migrate_pool(&pool).await.unwrap();
         // The candidate scan of `claim_sqlite`, with its binds inlined.
-        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        let order = crate::repository::sql::outbox::STREAM_ORDER
+            .replace("{row}", "outbox_messages")
+            .replace("{worker}", "'worker'")
+            .replace("{deadline}", "2");
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "EXPLAIN QUERY PLAN SELECT message_id FROM outbox_messages WHERE \
              status IN ('pending', 'in_flight') AND ((status = 'pending' AND next_available_at <= 1) \
              OR (status = 'in_flight' AND (claimed_until IS NULL OR claimed_until <= 1))) \
-             ORDER BY created_at ASC, message_id ASC LIMIT 10",
-        )
+             AND {order} ORDER BY created_at ASC, message_id ASC LIMIT 10"
+        )))
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -400,6 +404,13 @@ mod sqlite {
                 .iter()
                 .any(|step| step.contains("USING INDEX outbox_messages_claim_idx")),
             "{detail:?}"
+        );
+        assert!(
+            detail.iter().any(
+                |step| step.contains("USING INDEX outbox_messages_stream_idx")
+                    || step.contains("USING COVERING INDEX outbox_messages_stream_idx")
+            ),
+            "the earlier-row check is an index search: {detail:?}"
         );
         assert!(
             !detail.iter().any(|step| step.contains("TEMP B-TREE")),

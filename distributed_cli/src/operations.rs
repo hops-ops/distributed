@@ -110,7 +110,9 @@ pub struct OutboxArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum OutboxCommands {
-    /// List outbox rows that failed permanently, oldest first
+    /// List outbox rows that failed permanently, oldest first. A failed row
+    /// of an aggregate stream holds the stream's later rows until it is
+    /// requeued: HOLDS names that stream.
     Failed {
         #[arg(long, default_value_t = 100)]
         limit: usize,
@@ -364,14 +366,16 @@ async fn outbox<S: OutboxStore>(store: &S, command: &OutboxCommands, json: bool)
             if failed.is_empty() {
                 return Ok("no failed outbox rows".into());
             }
-            let mut table =
-                vec![["ID", "EVENT", "ATTEMPTS", "CREATED", "LAST ERROR"].map(String::from)];
+            let mut table = vec![
+                ["ID", "EVENT", "ATTEMPTS", "CREATED", "HOLDS", "LAST ERROR"].map(String::from),
+            ];
             table.extend(failed.iter().map(|message| {
                 [
                     message.id.clone(),
                     message.event_type.clone(),
                     message.attempts.to_string(),
                     age(message.created_at, now),
+                    held_stream(message).unwrap_or_else(|| "-".into()),
                     message.last_error.clone().unwrap_or_default(),
                 ]
             }));
@@ -403,7 +407,21 @@ fn outbox_row(message: &OutboxMessage) -> Value {
         "event_type": message.event_type,
         "attempts": message.attempts,
         "created_at_ms": millis(message.created_at),
+        "holds_stream": held_stream(message),
         "last_error": message.last_error,
+    })
+}
+
+/// The aggregate stream a failed row holds: the outbox claims none of the
+/// stream's later rows until this one is requeued and published.
+fn held_stream(message: &OutboxMessage) -> Option<String> {
+    let (kind, id) = message
+        .source_aggregate_type
+        .as_ref()
+        .zip(message.source_aggregate_id.as_ref())?;
+    Some(match message.source_sequence {
+        Some(sequence) => format!("{kind}/{id} from {sequence}.{}", message.source_ordinal),
+        None => format!("{kind}/{id}"),
     })
 }
 
@@ -521,6 +539,19 @@ fn render<const N: usize>(rows: &[[String; N]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_row_of_a_stream_names_the_stream_it_holds() {
+        let mut message = OutboxMessage::create("m-1", "order.placed", Vec::new()).unwrap();
+        assert_eq!(held_stream(&message), None);
+        assert_eq!(outbox_row(&message)["holds_stream"], Value::Null);
+        message.source_aggregate_type = Some("order".into());
+        message.source_aggregate_id = Some("o-1".into());
+        message.source_sequence = Some(3);
+        message.source_ordinal = 1;
+        assert_eq!(held_stream(&message).as_deref(), Some("order/o-1 from 3.1"));
+        assert_eq!(outbox_row(&message)["holds_stream"], "order/o-1 from 3.1");
+    }
 
     #[test]
     fn an_age_is_a_whole_number_and_a_unit() {

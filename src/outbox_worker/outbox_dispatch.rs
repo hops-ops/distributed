@@ -18,9 +18,7 @@ use std::time::SystemTime;
 
 use futures_util::stream::{self, StreamExt};
 
-use super::{
-    ClaimOutboxMessages, OutboxClaimRef, OutboxPublishFailureAction, OutboxStore, OUTBOX_RETRY,
-};
+use super::{ClaimOutboxMessages, OutboxClaimRef, OutboxPublishFailureAction, OutboxStore};
 use crate::bus::{Message, MessageKind, MessagePublisher, TransportError, TransportErrorKind};
 use crate::outbox::OutboxMessage;
 use crate::repository::RepositoryError;
@@ -352,10 +350,10 @@ enum Publish {
 /// rows the test path spawned after commit.
 ///
 /// Rows of one source aggregate are published one after another in claim
-/// order, and its first failure stops them: the rows behind it are released
-/// unpublished, claimable no sooner than the failed one, so the aggregate's
-/// events reach the bus in commit order. Rows without a source aggregate
-/// (external facts) are never held back. With `publish_concurrency` 1 the
+/// order, which the claim makes the stream's order, and its first failure
+/// stops them: the rows behind it are released unpublished, and the claim
+/// takes none of them again before the failed row has been published. Rows
+/// without a source aggregate (external facts) are never held back. With `publish_concurrency` 1 the
 /// whole batch is published in claim order; higher values publish that many
 /// aggregates (or rows without one) at once, so order holds only within an
 /// aggregate.
@@ -434,16 +432,10 @@ where
     let mut outcome = SettleOutcome::default();
     let mut published = Vec::new();
     for chain in results {
-        // How long the failed row of each aggregate waits: the rows held
-        // back behind it wait as long, so it is claimed first again.
-        let mut held_until: HashMap<(String, String), Duration> = HashMap::new();
-        for (aggregate, claim, result) in chain {
+        for (_, claim, result) in chain {
             match result {
                 Publish::Published => published.push(claim),
                 Publish::Failed(publish_error) => {
-                    if let Some(key) = aggregate {
-                        held_until.insert(key, OUTBOX_RETRY.delay(claim.attempt));
-                    }
                     match store
                         .record_failure(
                             &claim,
@@ -457,15 +449,13 @@ where
                         OutboxPublishFailureAction::Failed => outcome.failed += 1,
                     }
                 }
+                // The claim keeps it behind the failed row of its stream.
                 Publish::HeldBack => {
-                    let delay = aggregate
-                        .and_then(|key| held_until.get(&key).copied())
-                        .unwrap_or_default();
                     store
                         .release(
                             &claim,
                             "an earlier message of its aggregate failed to publish",
-                            delay,
+                            Duration::ZERO,
                         )
                         .await?;
                     outcome.released += 1;
@@ -1025,13 +1015,14 @@ mod tests {
         let mut message = outbox(id);
         message.source_aggregate_type = aggregate.map(|_| "order".to_string());
         message.source_aggregate_id = aggregate.map(str::to_string);
+        message.source_sequence = aggregate.map(|_| n);
         message.created_at = std::time::UNIX_EPOCH + Duration::from_secs(n);
         message
     }
 
     /// The first failure of an aggregate in a batch stops its later rows:
-    /// they are released unpublished, claimable no sooner than the failed
-    /// row. Other aggregates and rows without one are published, in claim
+    /// they are released unpublished, and the claim takes none of them while
+    /// the failed row waits. Other aggregates and rows without one are published, in claim
     /// order when the concurrency is one.
     #[test]
     fn an_aggregates_first_failure_holds_back_its_later_rows() {
@@ -1096,7 +1087,7 @@ mod tests {
                 )))
                 .unwrap()
                 .is_empty(),
-                "the held rows wait as long as the failed one"
+                "the held rows wait behind the failed one"
             );
         }
     }
