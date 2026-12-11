@@ -193,30 +193,4 @@ where
             Ok(through.position())
         }
     }
-
-    fn projection_failure<'a>(
-        &'a self,
-        topology: &'a ProjectorTopologyId,
-        partition: &'a PartitionId,
-        failure_id: &'a str,
-    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a
-    {
-        async move {
-            let Some(state) = load_partition(self.pool(), topology, partition).await? else {
-                return Ok(None);
-            };
-            let mut tx = self.pool().begin().await.map_err(|error| {
-                protocol_storage_error::<DB>("begin projection failure read", error)
-            })?;
-            Ok(failure_in_tx(
-                &mut tx,
-                topology,
-                partition,
-                failure_id,
-                &state.change_epoch,
-            )
-            .await?
-            .map(|stored| stored.failure))
-        }
-    }
 }

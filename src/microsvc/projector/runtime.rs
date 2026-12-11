@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::bus::Message;
+use crate::bus::{Message, TransportErrorKind};
+use crate::dead_letters::DeadLetter;
+use crate::microsvc::dead_letters::ErasedDeadLetterStore;
 use crate::projection_protocol::{
     out_of_order, CompiledProjectionTopology, InputOrder, ProjectionCommitBatch,
     ProjectionGeneration, ProjectionInputDisposition, ProjectionModelOwnership,
@@ -39,6 +41,91 @@ pub(in crate::microsvc) type ProjectorStoppedFuture<'a> = Pin<
     >,
 >;
 
+pub(in crate::microsvc) type ProjectorDiscardFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<String>, HandlerError>> + Send + 'a>>;
+
+/// Where a projector records the input an operator discards: the service's
+/// dead-letter store, as a dead letter of the projector's own consumer.
+pub(in crate::microsvc) struct DiscardedInputRecord<'a> {
+    pub(in crate::microsvc) records: &'a dyn ErasedDeadLetterStore,
+    /// The consumer group with the projector's scope, as the runner names
+    /// it in a dead letter.
+    pub(in crate::microsvc) consumer: String,
+    /// The projector's consumer scope.
+    pub(in crate::microsvc) subscriber: String,
+}
+
+/// Discard the input that the failure `handle` names stopped a partition of
+/// `compiled` on, if `store` holds that failure for this topology. Returns
+/// the id of the dead letter the input is recorded as.
+///
+/// No input is passed over unrecorded: the delivered message is written as
+/// a dead letter first, its reason naming the failure (for an
+/// `out_of_order_input`, both versions), and only then does the store record
+/// the input's receipt and resume the partition, in one transaction. The
+/// dead letter is marked discarded last. A failure between the steps leaves
+/// the partition stopped, or the dead letter `dead`, and running the discard
+/// again (its dead letter's id is the failure's) finishes it.
+async fn discard_stopped_input<S: ProjectionProtocolStore>(
+    store: &S,
+    compiled: &CompiledProjectionTopology,
+    handle: &ProjectionRepairHandle,
+    record: &DiscardedInputRecord<'_>,
+) -> Result<Option<String>, HandlerError> {
+    let Some(location) = store
+        .projection_failure_location(handle.failure_id())
+        .await?
+    else {
+        return Ok(None);
+    };
+    if &location.topology != compiled.topology() {
+        return Ok(None);
+    }
+    let failure = store
+        .projection_failure(&location.topology, &location.partition, handle.failure_id())
+        .await?
+        .ok_or_else(|| {
+            ProjectionProtocolError::StorageCorruption(format!(
+                "located projection failure `{handle}` is missing"
+            ))
+        })?;
+    let message = failure.input_message.clone().ok_or_else(|| {
+        ProjectionProtocolError::InvalidBatch(format!(
+            "projection failure `{handle}` was recorded without its message, so its input \
+             cannot be discarded; repair it or rebuild the read model"
+        ))
+    })?;
+    let id = format!("projection-discard:{}", failure.failure_id);
+    let dead = DeadLetter {
+        message,
+        reason: format!(
+            "discarded by an operator: projection `{}` stopped on it with {}: {}",
+            compiled.topology().name(),
+            failure.failure_code,
+            String::from_utf8_lossy(&failure.failure_bytes),
+        ),
+        consumer: record.consumer.clone(),
+        subscriber: Some(record.subscriber.clone()),
+        error_kind: TransportErrorKind::Permanent,
+        // The failure does not count deliveries; it took at least one.
+        attempts: 1,
+        failed_at_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            }),
+    };
+    record.records.record(&id, &dead).await?;
+    store
+        .register_projection_models(compiled.topology(), compiled.ownership())
+        .await?;
+    store
+        .discard_projection_input(&location.topology, &location.partition, handle.failure_id())
+        .await?;
+    record.records.discard(&id).await?;
+    Ok(Some(id))
+}
+
 /// The repair handle and failure code of each failure stopping `topology`
 /// in `store`.
 async fn stopped_failures<S: ProjectionProtocolStore>(
@@ -63,6 +150,7 @@ async fn stopped_failures<S: ProjectionProtocolStore>(
 /// a stream-ordered one it is the recorded failure `out_of_order_input`.
 async fn runs_on<S: ProjectionProtocolStore>(
     store: &S,
+    message: &Message,
     input: &TrustedProjectionInput,
     order: InputOrder,
     final_attempt: bool,
@@ -73,6 +161,7 @@ async fn runs_on<S: ProjectionProtocolStore>(
         ProjectionInputDisposition::Late { .. } if order == InputOrder::Snapshot => Ok(true),
         ProjectionInputDisposition::Late { head } => Err(record_terminal_protocol_failure(
             store,
+            message,
             input.clone(),
             OUT_OF_ORDER_INPUT,
             out_of_order(input, head),
@@ -86,6 +175,7 @@ async fn runs_on<S: ProjectionProtocolStore>(
 /// `code` when the commit cannot apply and redelivery will not change that.
 async fn commit<S: ProjectionProtocolStore>(
     store: &S,
+    message: &Message,
     batch: ProjectionCommitBatch,
     failure_input: TrustedProjectionInput,
     code: &'static str,
@@ -103,10 +193,15 @@ async fn commit<S: ProjectionProtocolStore>(
             } else {
                 code
             };
-            Err(
-                record_terminal_protocol_failure(store, failure_input, code, error, final_attempt)
-                    .await,
+            Err(record_terminal_protocol_failure(
+                store,
+                message,
+                failure_input,
+                code,
+                error,
+                final_attempt,
             )
+            .await)
         }
     }
 }
@@ -134,6 +229,16 @@ pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
         dependencies: &'a D,
         handle: &'a ProjectionRepairHandle,
     ) -> ProjectorRepairLookupFuture<'a>;
+
+    /// Discard the input the failure `handle` names stopped this projector
+    /// on, recording it in `record`; `None` when the failure is not this
+    /// projector's.
+    fn discard<'a>(
+        &'a self,
+        dependencies: &'a D,
+        handle: &'a ProjectionRepairHandle,
+        record: &'a DiscardedInputRecord<'a>,
+    ) -> ProjectorDiscardFuture<'a>;
 
     /// The failures stopping this projector's partitions now.
     fn stopped<'a>(&'a self, dependencies: &'a D) -> ProjectorStoppedFuture<'a>;
@@ -204,6 +309,20 @@ where
         })
     }
 
+    fn discard<'a>(
+        &'a self,
+        dependencies: &'a D,
+        handle: &'a ProjectionRepairHandle,
+        record: &'a DiscardedInputRecord<'a>,
+    ) -> ProjectorDiscardFuture<'a> {
+        Box::pin(discard_stopped_input(
+            dependencies.__causal_projection_store(),
+            &self.compiled,
+            handle,
+            record,
+        ))
+    }
+
     fn locates_failure<'a>(
         &'a self,
         dependencies: &'a D,
@@ -235,8 +354,11 @@ where
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let store = dependencies.__causal_projection_store();
-            let input =
-                ProjectorInput::admit(store, &self.compiled, message, final_attempt).await?;
+            let Some(input) =
+                ProjectorInput::admit(store, &self.compiled, message, final_attempt).await?
+            else {
+                return Ok(());
+            };
             let occurrence = &input.occurrence;
             if !self.executor.matches(occurrence) {
                 // Name-based transports may fan one event name to descriptors
@@ -247,14 +369,14 @@ where
             let lowered = match self.executor.plan(occurrence) {
                 Ok(lowered) => lowered,
                 Err(error) => {
-                    return Err(input
+                    return input
                         .refuse(
                             store,
                             &self.compiled,
                             HandlerError::Other(Box::new(error)),
                             final_attempt,
                         )
-                        .await)
+                        .await
                 }
             };
             let order = if lowered.resolved.source_snapshots() {
@@ -276,7 +398,7 @@ where
             let trusted = input
                 .trusted(store, &self.compiled, projection_partition)
                 .await?;
-            if !runs_on(store, &trusted, order, final_attempt).await? {
+            if !runs_on(store, message, &trusted, order, final_attempt).await? {
                 return Ok(());
             }
             let failure_input = trusted.clone();
@@ -295,6 +417,7 @@ where
                 if let Err(error) = handle(context, projection).await {
                     return Err(handle_projector_error(
                         store,
+                        message,
                         failure_input,
                         "modeled_handler",
                         error,
@@ -305,6 +428,7 @@ where
                 if !applied.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(handle_projector_error(
                         store,
+                        message,
                         failure_input,
                         "modeled_handler",
                         HandlerError::Rejected(
@@ -318,6 +442,7 @@ where
             } else if let Err(error) = context.apply_portable(lowered).await {
                 return Err(handle_projector_error(
                     store,
+                    message,
                     failure_input,
                     "modeled_apply",
                     error,
@@ -335,6 +460,7 @@ where
                 Err(error) => {
                     return Err(record_terminal_protocol_failure(
                         store,
+                        message,
                         failure_input,
                         "modeled_workspace_seal",
                         error,
@@ -345,6 +471,7 @@ where
             };
             commit(
                 store,
+                message,
                 batch,
                 failure_input,
                 "modeled_commit_projection",
@@ -400,6 +527,20 @@ where
         })
     }
 
+    fn discard<'a>(
+        &'a self,
+        dependencies: &'a D,
+        handle: &'a ProjectionRepairHandle,
+        record: &'a DiscardedInputRecord<'a>,
+    ) -> ProjectorDiscardFuture<'a> {
+        Box::pin(discard_stopped_input(
+            dependencies.__causal_projection_store(),
+            &self.compiled,
+            handle,
+            record,
+        ))
+    }
+
     fn locates_failure<'a>(
         &'a self,
         dependencies: &'a D,
@@ -431,29 +572,32 @@ where
     ) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             let store = dependencies.__causal_projection_store();
-            let input =
-                ProjectorInput::admit(store, &self.compiled, message, final_attempt).await?;
+            let Some(input) =
+                ProjectorInput::admit(store, &self.compiled, message, final_attempt).await?
+            else {
+                return Ok(());
+            };
             // The handler's input is the occurrence's body; a partition path
             // reads the body too.
             let body = match input.occurrence.decode_body::<Value>() {
                 Ok(body) => body,
                 Err(error) => {
-                    return Err(input
+                    return input
                         .refuse(
                             store,
                             &self.compiled,
                             HandlerError::DecodeFailed(error.to_string()),
                             final_attempt,
                         )
-                        .await)
+                        .await
                 }
             };
             let partition_value = match self.compiled.partition().resolve(&body) {
                 Ok(partition) => partition,
                 Err(error) => {
-                    return Err(input
+                    return input
                         .refuse(store, &self.compiled, error.into(), final_attempt)
-                        .await)
+                        .await
                 }
             };
             let projection_partition = self
@@ -469,7 +613,7 @@ where
                 .trusted(store, &self.compiled, projection_partition)
                 .await?;
             // A closure handler folds its inputs in stream order.
-            if !runs_on(store, &trusted, InputOrder::Stream, final_attempt).await? {
+            if !runs_on(store, message, &trusted, InputOrder::Stream, final_attempt).await? {
                 return Ok(());
             }
             let failure_input = trusted.clone();
@@ -478,6 +622,7 @@ where
                 Err(error) => {
                     return Err(handle_projector_error(
                         store,
+                        message,
                         failure_input,
                         "typed_decode",
                         HandlerError::from(error),
@@ -493,6 +638,7 @@ where
             if let Err(error) = (self.handle)(context, typed).await {
                 return Err(handle_projector_error(
                     store,
+                    message,
                     failure_input,
                     "handler_error",
                     error,
@@ -510,6 +656,7 @@ where
                 Err(error) => {
                     return Err(record_terminal_protocol_failure(
                         store,
+                        message,
                         failure_input,
                         "workspace_seal",
                         error,
@@ -520,6 +667,7 @@ where
             };
             commit(
                 store,
+                message,
                 batch,
                 failure_input,
                 "commit_projection",

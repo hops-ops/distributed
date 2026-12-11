@@ -40,6 +40,7 @@ pub(crate) trait ErasedDeadLetterStore: Send + Sync {
         worker: &'a str,
         outcome: &'a RedriveOutcome,
     ) -> StoreFuture<'a, bool>;
+    fn discard<'a>(&'a self, id: &'a str) -> StoreFuture<'a, ()>;
 }
 
 impl<S: DeadLetterStore> ErasedDeadLetterStore for S {
@@ -63,6 +64,10 @@ impl<S: DeadLetterStore> ErasedDeadLetterStore for S {
         outcome: &'a RedriveOutcome,
     ) -> StoreFuture<'a, bool> {
         Box::pin(self.settle_redrive(id, worker, outcome))
+    }
+
+    fn discard<'a>(&'a self, id: &'a str) -> StoreFuture<'a, ()> {
+        Box::pin(self.discard_dead_letter(id))
     }
 }
 
@@ -176,10 +181,7 @@ async fn record(ctx: &Context<'_, DeadLetterRecorder>) -> Result<Value, HandlerE
     }
     // The event's id is `DeadLetter::id` when the message has an id; an
     // id-less message's dead letter has only the id the bus gave the event.
-    let id = ctx
-        .message()
-        .id()
-        .map_or_else(|| dead.id(), str::to_owned);
+    let id = ctx.message().id().map_or_else(|| dead.id(), str::to_owned);
     match recorder.record(&id, &dead).await {
         Ok(_) => Ok(Value::Null),
         // The dead letter of a dead letter this handler could not record:

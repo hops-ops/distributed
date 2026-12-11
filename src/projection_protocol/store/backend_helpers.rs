@@ -101,6 +101,7 @@ mod tests {
                 1,
             )
             .unwrap(),
+            input_message: None,
         };
 
         assert!(!failure_matches_batch(&failure, &batch));

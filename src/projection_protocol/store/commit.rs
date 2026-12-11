@@ -241,6 +241,9 @@ pub(crate) struct ProjectionFailureBatch {
     pub(crate) failure_code: String,
     pub(crate) failure_bytes: Vec<u8>,
     pub(crate) failure_digest: [u8; 32],
+    /// The message the projector stopped on, kept so an operator can
+    /// discard it into the dead letters.
+    pub(crate) input_message: Option<crate::bus::Message>,
 }
 
 impl ProjectionFailureBatch {
@@ -266,9 +269,17 @@ impl ProjectionFailureBatch {
             failure_code: failure_code.into(),
             failure_bytes,
             failure_digest,
+            input_message: None,
         };
         batch.validate()?;
         Ok(batch)
+    }
+
+    /// Keep `message`, the delivery the projector stopped on, with the
+    /// failure.
+    pub(crate) fn with_input_message(mut self, message: crate::bus::Message) -> Self {
+        self.input_message = Some(message);
+        self
     }
 
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {

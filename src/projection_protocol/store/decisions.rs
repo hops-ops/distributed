@@ -191,8 +191,8 @@ pub(crate) const OUT_OF_ORDER_INPUT: &str = "out_of_order_input";
 /// partition. `failure` is the stored failure named `failure_id`, if any.
 ///
 /// An `out_of_order_input` failure is not repairable: its input is older
-/// than its stream's head, so a retry would still be late. Rebuilding the
-/// read model is the remedy.
+/// than its stream's head, so a retry would still be late. Discarding the
+/// input ([`plan_discard`]) or rebuilding the read model is the remedy.
 pub(crate) fn plan_repair(
     topology: &ProjectorTopologyId,
     partition: &PartitionId,
@@ -201,6 +201,66 @@ pub(crate) fn plan_repair(
     failure_id: &str,
     failure: Option<&ProjectionFailure>,
 ) -> Result<ProjectionGeneration, ProjectionProtocolError> {
+    let failure = stopping_failure(
+        topology,
+        partition,
+        active_generation,
+        stopped_failure_id,
+        failure_id,
+        failure,
+    )?;
+    if failure.failure_code == OUT_OF_ORDER_INPUT {
+        return Err(ProjectionProtocolError::InvalidBatch(format!(
+            "projection failure `{failure_id}` is {OUT_OF_ORDER_INPUT}: its input is older than \
+             its stream's head and can never apply; discard the input or rebuild the read model \
+             instead of repairing"
+        )));
+    }
+    active_generation.checked_next()
+}
+
+/// Discard the input the stored failure `failure_id` stopped this
+/// partition on: the partition resumes without applying it. Returns the
+/// input to record a receipt for, as an applied input has, so a redelivery
+/// of it is a duplicate. Its change is the failure's own. Refused, like a
+/// repair, unless that failure is the one stopping the partition.
+pub(crate) fn plan_discard(
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+    active_generation: ProjectionGeneration,
+    stopped_failure_id: Option<&str>,
+    failure_id: &str,
+    failure: Option<&ProjectionFailure>,
+) -> Result<TrustedProjectionInput, ProjectionProtocolError> {
+    let failure = stopping_failure(
+        topology,
+        partition,
+        active_generation,
+        stopped_failure_id,
+        failure_id,
+        failure,
+    )?;
+    TrustedProjectionInput::mint(
+        failure.topology.clone(),
+        failure.partition.clone(),
+        failure.version.clone(),
+        failure.input_fingerprint,
+        failure.message_id.clone(),
+        failure.causation_id.clone(),
+        failure.generation,
+    )
+}
+
+/// The stored failure `failure_id`, checked to be the one stopping this
+/// partition under its active generation.
+fn stopping_failure<'f>(
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+    active_generation: ProjectionGeneration,
+    stopped_failure_id: Option<&str>,
+    failure_id: &str,
+    failure: Option<&'f ProjectionFailure>,
+) -> Result<&'f ProjectionFailure, ProjectionProtocolError> {
     match stopped_failure_id {
         Some(stopped) if stopped == failure_id => {}
         Some(stopped) => {
@@ -224,12 +284,6 @@ pub(crate) fn plan_repair(
             field: "projection repair failure",
         });
     }
-    if failure.failure_code == OUT_OF_ORDER_INPUT {
-        return Err(ProjectionProtocolError::InvalidBatch(format!(
-            "projection failure `{failure_id}` is {OUT_OF_ORDER_INPUT}: its input is older than \
-             its stream's head and can never apply; rebuild the read model instead of repairing"
-        )));
-    }
     if failure.generation != active_generation {
         return Err(corrupt_storage(format!(
             "stopped failure generation {} differs from active generation {}",
@@ -237,7 +291,7 @@ pub(crate) fn plan_repair(
             active_generation.get()
         )));
     }
-    active_generation.checked_next()
+    Ok(failure)
 }
 
 /// A record's metadata and its physical row must agree before a mutation:

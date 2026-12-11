@@ -44,7 +44,10 @@ Each projector has its own consumer. One that cannot accept an input records
 a durable failure and stops alone; the others keep projecting. Its error
 names the projection and carries a `ProjectionRepairHandle`. Fix the cause,
 call `Service::repair_projection(&handle)`, and restart: it resumes from the
-failed input.
+failed input. An input that must not apply (an `out_of_order_input`, which
+no repair can apply) is passed over with
+`Service::discard_projection_input(&handle)`: it is recorded as a discarded
+dead letter and the projector resumes after it.
 
 ## Fixture projections
 

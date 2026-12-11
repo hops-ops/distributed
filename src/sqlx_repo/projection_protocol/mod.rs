@@ -22,7 +22,7 @@ use crate::projection::ProjectionProgramId;
 use crate::projection_protocol::{
     advanced_head, change_kind_for_mutation, change_page, change_read_window, checked_next,
     classify_input, commit_step, corrupt_storage, ensure_active_input, failure_matches_batch,
-    next_record, plan_repair, program_id_for_model, resolve_observation, sort_causation_evidence,
+    next_record, plan_discard, plan_repair, program_id_for_model, resolve_observation, sort_causation_evidence,
     table_model_name, validate_physical_row, PartitionId, ProjectionCausationEvidenceBatch,
     ProjectionCausationEvidenceRequest, ProjectionChange, ProjectionChangeCursor,
     ProjectionChangeKind, ProjectionChangeRead, ProjectionChangeRetention, ProjectionCommitBatch,

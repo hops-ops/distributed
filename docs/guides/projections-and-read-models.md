@@ -53,13 +53,48 @@ Nothing applies an input older than its stream's head, a retry included. A
 repair of any other failure retries the failed message first, and if a newer
 input of its stream was applied meanwhile, the retry is late like any other.
 An `out_of_order_input` failure cannot be repaired at all: `repair_projection`
-refuses it, since its retry could only be late again. The remedy is to
-rebuild the read model from history (for a snapshot program, the
-[snapshot rebuild](#rebuilding-existing-snapshot-projections)). There is no
-operator action that skips the input, and no in-place rebuild of a
-stream-ordered program yet: until there is, its stopped partition stays
-stopped, which is the honest state of a read model folded from an
-out-of-order stream.
+refuses it, since its retry could only be late again.
+
+**Recovering a stopped partition.** `distributed projections stopped` (or
+`Service::stopped_projections`) lists each stopped partition's projector,
+failure code and handle. In the service that owns the projector, with that
+handle, the operator does one of two things, then restarts consumption:
+
+- `Service::repair_projection`: after fixing the cause, retry the failed
+  input first under a new generation. Not for `out_of_order_input`.
+- `Service::discard_projection_input`: pass the input over. The delivered
+  message is recorded first as a dead letter of the projector's consumer,
+  its reason naming the failure (for `out_of_order_input`, both versions).
+  Then one store transaction records the input's receipt (so a redelivery
+  is a duplicate) and resumes the partition under the same generation. The
+  dead letter is then marked discarded. `distributed dead-letters show
+  projection-discard:<failure id>` prints it, and it cannot be redriven:
+  the projector has already passed it over. If a step fails, running the
+  discard again finishes it.
+
+A discard is not a silent acknowledgement, but it does leave the read model
+without that input's effect. For a stream-ordered program that means the
+fold skipped an event, so the rows the input touched are suspect until the
+read model is rebuilt from history. For a snapshot program, the
+[snapshot rebuild](#rebuilding-existing-snapshot-projections) restores them.
+There is no in-place rebuild of a stream-ordered program yet. The service
+needs a dead-letter store (routes built from service stores have one), and
+the failure must have been recorded with its message, which every failure
+since migration 21 is.
+
+**When a stream-ordered program is the wrong choice.** A stream-ordered
+program is right only when its bus delivers each aggregate's events in order
+to one consumer at a time, and when the program truly folds the stream (a
+counter, a running total, an append-only log whose order matters). See
+[the bus contract](../bus-contract.md) for which buses give that order. A
+read model whose rows are whole snapshots of one aggregate (a todo list, a
+game lobby, a lease table) should declare `source: aggregate_snapshot`
+instead. Each row is then fenced on its aggregate's version, a late input
+writes nothing, and the projection cannot stop on a bus that reorders. A
+stream-ordered program on a bus that does not order its deliveries (the
+celld Queue, Knative's default delivery, or several replicas racing on one
+partition) will stop on the first reordering, and each stop needs an
+operator.
 
 Receipts belong to the partition, not to a generation: after a repair, a
 message the failed generation applied is still a duplicate.

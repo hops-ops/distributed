@@ -159,7 +159,7 @@ impl MessageRouter for ProjectorConsumer {
 /// A name made of ASCII letters, digits, `-` and `_` is used as it is. Any
 /// other name has its other characters replaced, is cut to a bounded length,
 /// and gets a digest of the whole name so two names cannot share a consumer.
-fn consumer_scope(projector: &str) -> String {
+pub(crate) fn consumer_scope(projector: &str) -> String {
     const MAX_PLAIN_BYTES: usize = 48;
     let portable: String = projector
         .chars()

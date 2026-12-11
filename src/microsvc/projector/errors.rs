@@ -3,15 +3,17 @@ use sha2::{Digest, Sha256};
 use crate::bus::Message;
 use crate::projection_protocol::{
     CompiledProjectionTopology, PartitionId, ProjectionFailureBatch, ProjectionGeneration,
-    ProjectionInputFingerprint, ProjectionPartitionRuntimeState, ProjectionProtocolError,
-    ProjectionProtocolStore, ProjectorTopologyId, TrustedProjectionInput,
+    ProjectionInputDisposition, ProjectionInputFingerprint, ProjectionPartitionRuntimeState,
+    ProjectionProtocolError, ProjectionProtocolStore, ProjectorTopologyId, TrustedProjectionInput,
 };
 
 use super::super::HandlerError;
 use super::handle::ProjectionRepairHandle;
 
 /// Record `error` as the ingress failure of a delivery the projector could
-/// not place in a partition. Always an error: the input was not applied.
+/// not place in a partition. An error, the input not applied, unless an
+/// operator discarded this input already: then the ingress partition holds
+/// its receipt and the delivery is settled (`Ok`), as a duplicate is.
 pub(super) async fn record_ingress_failure<S>(
     store: &S,
     compiled: &CompiledProjectionTopology,
@@ -20,16 +22,25 @@ pub(super) async fn record_ingress_failure<S>(
     causation_id: &str,
     error: HandlerError,
     final_attempt: bool,
-) -> HandlerError
+) -> Result<(), HandlerError>
 where
     S: ProjectionProtocolStore,
 {
-    match ingress_input(store, compiled, message, message_id, causation_id).await {
-        Ok(input) => {
-            handle_projector_error(store, input, "ingress_partition", error, final_attempt).await
-        }
-        Err(error) => error,
+    let input = ingress_input(store, compiled, message, message_id, causation_id).await?;
+    if let ProjectionInputDisposition::Duplicate(_) =
+        store.projection_input_disposition(&input).await?
+    {
+        return Ok(());
     }
+    Err(handle_projector_error(
+        store,
+        message,
+        input,
+        "ingress_partition",
+        error,
+        final_attempt,
+    )
+    .await)
 }
 
 /// The trusted input an ingress failure is recorded against, in the
@@ -107,6 +118,7 @@ pub(super) fn preflight_runtime_state(
 /// instead of the input being given up on and passed.
 pub(super) async fn handle_projector_error<S>(
     store: &S,
+    message: &Message,
     input: TrustedProjectionInput,
     code: &'static str,
     error: HandlerError,
@@ -120,7 +132,7 @@ where
     }
     let detail = error.to_string();
     let topology = input.topology.clone();
-    match record_terminal_failure(store, input, code, detail.as_bytes()).await {
+    match record_terminal_failure(store, message, input, code, detail.as_bytes()).await {
         Ok(failure_id) => terminal_recorded(&topology, failure_id),
         Err(error) => error,
     }
@@ -128,6 +140,7 @@ where
 
 pub(super) async fn record_terminal_protocol_failure<S>(
     store: &S,
+    message: &Message,
     input: TrustedProjectionInput,
     code: &'static str,
     error: ProjectionProtocolError,
@@ -144,7 +157,7 @@ where
     }
     let detail = error.to_string();
     let topology = input.topology.clone();
-    match record_terminal_failure(store, input, code, detail.as_bytes()).await {
+    match record_terminal_failure(store, message, input, code, detail.as_bytes()).await {
         Ok(failure_id) => terminal_recorded(&topology, failure_id),
         Err(error) => error,
     }
@@ -152,6 +165,7 @@ where
 
 async fn record_terminal_failure<S>(
     store: &S,
+    message: &Message,
     input: TrustedProjectionInput,
     code: &'static str,
     detail: &[u8],
@@ -168,7 +182,8 @@ where
     } else {
         detail
     };
-    let batch = ProjectionFailureBatch::new(input, failure_id.clone(), code, detail.to_vec())?;
+    let batch = ProjectionFailureBatch::new(input, failure_id.clone(), code, detail.to_vec())?
+        .with_input_message(message.clone());
     match store.record_projection_failure(batch).await {
         Ok(_) => Ok(failure_id),
         // Another worker can durably stop this partition between our preflight

@@ -47,9 +47,9 @@ use crate::microsvc::dependencies::{
 };
 use crate::microsvc::error::HandlerError;
 use crate::microsvc::projector::{
-    CausalProjectorRouteBuilder, ErasedProjectorHandler, ProjectionRepairHandle,
-    ProjectorDispatchFuture, ProjectorRegistration, ProjectorRepairFuture,
-    ProjectorRepairLookupFuture,
+    CausalProjectorRouteBuilder, DiscardedInputRecord, ErasedProjectorHandler,
+    ProjectionRepairHandle, ProjectorDiscardFuture, ProjectorDispatchFuture, ProjectorRegistration,
+    ProjectorRepairFuture, ProjectorRepairLookupFuture,
 };
 #[cfg(feature = "graphql")]
 use crate::microsvc::projector::{ModeledProjectorHandlerFn, ModeledProjectorRouteBuilder};
@@ -85,6 +85,31 @@ impl<D> RoutedProjector<D> {
     fn name(&self) -> &str {
         self.handler.compiled().topology().name()
     }
+}
+
+/// The one projector of `projectors` whose topology the failure `handle`
+/// names, if any. Two that both claim it are a corrupt deployment.
+async fn projector_of_failure<'p, D>(
+    projectors: &'p [RoutedProjector<D>],
+    dependencies: &D,
+    handle: &ProjectionRepairHandle,
+) -> Result<Option<&'p RoutedProjector<D>>, HandlerError> {
+    let mut owner = None;
+    for projector in projectors {
+        if projector
+            .handler
+            .locates_failure(dependencies, handle)
+            .await?
+            && owner.replace(projector).is_some()
+        {
+            return Err(HandlerError::Projection(
+                crate::projection_protocol::ProjectionProtocolError::InvalidBatch(
+                    "projection failure ID resolved to multiple registered projectors".into(),
+                ),
+            ));
+        }
+    }
+    Ok(owner)
 }
 
 /// A typed bundle of command/event handlers and the dependency value they use.
@@ -738,28 +763,37 @@ where
         handle: &'a ProjectionRepairHandle,
     ) -> ProjectorRepairFuture<'a> {
         Box::pin(async move {
-            let mut owner = None;
-            for (index, projector) in self.projectors.iter().enumerate() {
-                if projector
-                    .handler
-                    .locates_failure(&self.dependencies, handle)
-                    .await?
-                    && owner.replace(index).is_some()
-                {
-                    return Err(HandlerError::Projection(
-                        crate::projection_protocol::ProjectionProtocolError::InvalidBatch(
-                            "projection failure ID resolved to multiple registered projectors"
-                                .into(),
-                        ),
-                    ));
-                }
+            match projector_of_failure(&self.projectors, &self.dependencies, handle).await? {
+                Some(projector) => projector.handler.repair(&self.dependencies, handle).await,
+                None => Ok(None),
             }
-            let Some(owner) = owner else {
+        })
+    }
+
+    fn discard_projection_input<'a>(
+        &'a self,
+        handle: &'a ProjectionRepairHandle,
+        records: &'a dyn crate::microsvc::dead_letters::ErasedDeadLetterStore,
+        service: Option<&'a str>,
+    ) -> ProjectorDiscardFuture<'a> {
+        Box::pin(async move {
+            let Some(projector) =
+                projector_of_failure(&self.projectors, &self.dependencies, handle).await?
+            else {
                 return Ok(None);
             };
-            self.projectors[owner]
+            let subscriber = crate::microsvc::message_router::consumer_scope(projector.name());
+            // As the runner names a projector consumer's dead letter.
+            let consumer =
+                service.map_or_else(String::new, |group| format!("{group}-{subscriber}"));
+            let record = DiscardedInputRecord {
+                records,
+                consumer,
+                subscriber,
+            };
+            projector
                 .handler
-                .repair(&self.dependencies, handle)
+                .discard(&self.dependencies, handle, &record)
                 .await
         })
     }
@@ -785,25 +819,11 @@ where
         handle: &'a ProjectionRepairHandle,
     ) -> ProjectorRepairLookupFuture<'a> {
         Box::pin(async move {
-            let mut found = false;
-            for projector in &self.projectors {
-                if projector
-                    .handler
-                    .locates_failure(&self.dependencies, handle)
+            Ok(
+                projector_of_failure(&self.projectors, &self.dependencies, handle)
                     .await?
-                {
-                    if found {
-                        return Err(HandlerError::Projection(
-                            crate::projection_protocol::ProjectionProtocolError::InvalidBatch(
-                                "projection failure ID resolved to multiple registered projectors"
-                                    .into(),
-                            ),
-                        ));
-                    }
-                    found = true;
-                }
-            }
-            Ok(found)
+                    .is_some(),
+            )
         })
     }
 

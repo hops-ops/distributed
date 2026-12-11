@@ -752,6 +752,35 @@ impl ProjectionProtocolStore for AmbiguousCommitRepository {
             .repair_projection(topology, partition, failure_id)
     }
 
+    fn projection_failure<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<
+        Output = Result<
+            Option<crate::projection_protocol::ProjectionFailure>,
+            ProjectionProtocolError,
+        >,
+    > + Send
+           + 'a {
+        self.inner
+            .projection_failure(topology, partition, failure_id)
+    }
+
+    fn discard_projection_input<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<
+        Output = Result<crate::projection_protocol::ProjectionFailure, ProjectionProtocolError>,
+    > + Send
+           + 'a {
+        self.inner
+            .discard_projection_input(topology, partition, failure_id)
+    }
+
     fn projection_failure_location<'a>(
         &'a self,
         failure_id: &'a str,

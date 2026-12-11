@@ -681,6 +681,7 @@ where
                 failure_bytes: batch.failure_bytes,
                 failure_digest: batch.failure_digest,
                 change: change.cursor,
+                input_message: batch.input_message,
             };
             tx.commit().await.map_err(|error| {
                 protocol_storage_error::<DB>("commit projection failure", error)
@@ -952,6 +953,92 @@ where
                 .await
                 .map_err(|error| protocol_storage_error::<DB>("commit projection repair", error))?;
             Ok(next_generation)
+        }
+    }
+
+    fn projection_failure<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<Option<ProjectionFailure>, ProjectionProtocolError>> + Send + 'a
+    {
+        async move {
+            let Some(state) = load_partition(self.pool(), topology, partition).await? else {
+                return Ok(None);
+            };
+            let mut tx = self.pool().begin().await.map_err(|error| {
+                protocol_storage_error::<DB>("begin projection failure read", error)
+            })?;
+            Ok(failure_in_tx(
+                &mut tx,
+                topology,
+                partition,
+                failure_id,
+                &state.change_epoch,
+            )
+            .await?
+            .map(|stored| stored.failure))
+        }
+    }
+
+    fn discard_projection_input<'a>(
+        &'a self,
+        topology: &'a ProjectorTopologyId,
+        partition: &'a PartitionId,
+        failure_id: &'a str,
+    ) -> impl Future<Output = Result<ProjectionFailure, ProjectionProtocolError>> + Send + 'a {
+        async move {
+            let mut tx =
+                self.pool().begin().await.map_err(|error| {
+                    protocol_storage_error::<DB>("begin projection discard", error)
+                })?;
+            let Some(state) = lock_existing_partition_in_tx(&mut tx, topology, partition).await?
+            else {
+                return Err(ProjectionProtocolError::InvalidBatch(
+                    "cannot discard an input of an unknown projection partition".into(),
+                ));
+            };
+            let failure = failure_in_tx(
+                &mut tx,
+                topology,
+                partition,
+                failure_id,
+                &state.change_epoch,
+            )
+            .await?
+            .map(|stored| stored.failure);
+            let input = plan_discard(
+                topology,
+                partition,
+                state.active_generation,
+                state.stopped_failure_id.as_deref(),
+                failure_id,
+                failure.as_ref(),
+            )?;
+            let failure = failure.expect("plan_discard found the failure");
+            insert_input_receipt_in_tx(&mut tx, &input, &failure.change).await?;
+
+            let mut resume = QueryBuilder::<DB>::new(
+                "UPDATE projection_partitions SET stop_failure_id = NULL WHERE topology_hash = ",
+            );
+            resume.push_bind(topology.digest().as_slice());
+            resume.push(" AND partition_hash = ");
+            resume.push_bind(partition.digest().as_slice());
+            resume.push(" AND stop_failure_id = ");
+            resume.push_bind(failure_id);
+            let result = resume.build().execute(&mut *tx).await.map_err(|error| {
+                protocol_storage_error::<DB>("resume projection partition", error)
+            })?;
+            if DB::rows_affected(&result) != 1 {
+                return Err(corrupt_storage(
+                    "projection stop fence changed while its partition lock was held",
+                ));
+            }
+            tx.commit().await.map_err(|error| {
+                protocol_storage_error::<DB>("commit projection discard", error)
+            })?;
+            Ok(failure)
         }
     }
 

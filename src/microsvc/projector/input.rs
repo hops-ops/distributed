@@ -29,13 +29,14 @@ impl<'a> ProjectorInput<'a> {
     /// ([`HandlerError::UnqualifiedProjectionDelivery`]): the consumer
     /// retains it and stops. A delivery that can be identified but does not
     /// carry a canonical occurrence agreeing with its envelope is a recorded
-    /// ingress failure, and the returned error names its repair handle.
+    /// ingress failure, and the returned error names its repair handle;
+    /// `None` when an operator discarded that input, which settles it.
     pub(super) async fn admit<S: ProjectionProtocolStore>(
         store: &S,
         compiled: &CompiledProjectionTopology,
         message: &'a Message,
         final_attempt: bool,
-    ) -> Result<Self, HandlerError> {
+    ) -> Result<Option<Self>, HandlerError> {
         let unqualified = |reason: &str| {
             HandlerError::UnqualifiedProjectionDelivery(format!(
                 "causal projector `{}` {reason}",
@@ -54,7 +55,7 @@ impl<'a> ProjectorInput<'a> {
         let occurrence = match occurrence_of(message, message_id, causation_id) {
             Ok(occurrence) => occurrence,
             Err(error) => {
-                return Err(record_ingress_failure(
+                record_ingress_failure(
                     store,
                     compiled,
                     message,
@@ -63,26 +64,28 @@ impl<'a> ProjectorInput<'a> {
                     error,
                     final_attempt,
                 )
-                .await)
+                .await?;
+                return Ok(None);
             }
         };
-        Ok(Self {
+        Ok(Some(Self {
             message,
             message_id,
             causation_id,
             occurrence,
-        })
+        }))
     }
 
     /// Record `error` as this input's ingress failure: the input is
-    /// identified, but the projector cannot place it in a partition.
+    /// identified, but the projector cannot place it in a partition. `Ok`
+    /// when an operator discarded the input, which settles it.
     pub(super) async fn refuse<S: ProjectionProtocolStore>(
         &self,
         store: &S,
         compiled: &CompiledProjectionTopology,
         error: HandlerError,
         final_attempt: bool,
-    ) -> HandlerError {
+    ) -> Result<(), HandlerError> {
         record_ingress_failure(
             store,
             compiled,

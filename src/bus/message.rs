@@ -52,7 +52,7 @@ impl std::fmt::Display for PayloadDecodeError {
 impl std::error::Error for PayloadDecodeError {}
 
 /// Serializable transport message used by handlers.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Message {
     pub id: Option<String>,
     pub name: String,

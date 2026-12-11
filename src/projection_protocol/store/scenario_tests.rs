@@ -874,6 +874,100 @@ pub(crate) async fn a_late_input_in_a_stream_program_stops_the_partition(
     ));
 }
 
+/// Discarding the input a stream program stopped on resumes the partition
+/// with the generation unchanged. The input keeps no row but gets a receipt
+/// whose change is its failure's, so a redelivery is a duplicate; the
+/// failure stays stored and inspectable; a discard of anything but the
+/// failure stopping the partition is refused.
+pub(crate) async fn discarding_a_stopped_input_resumes_its_partition(
+    scenario: impl ProjectionProtocolScenario,
+) {
+    let store = scenario.repository().await;
+    store
+        .commit_projection(scenario.batch(
+            empty_input(&scenario, 2, "stream-2", ProjectionGeneration::initial()),
+            Vec::new(),
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    let late = empty_input(&scenario, 1, "stream-1", ProjectionGeneration::initial());
+    let failure_id = scenario.failure_id("discarded");
+    assert!(matches!(
+        store
+            .discard_projection_input(&scenario.topology(), &scenario.partition(), &failure_id)
+            .await,
+        Err(ProjectionProtocolError::InvalidBatch(message)) if message.contains("not stopped")
+    ));
+    let message = crate::bus::Message::new(
+        "stream-1",
+        crate::bus::MessageKind::Event,
+        b"payload".to_vec(),
+    )
+    .with_id("stream-1-message");
+    let recorded = store
+        .record_projection_failure(
+            ProjectionFailureBatch::new(
+                late.clone(),
+                &failure_id,
+                "out_of_order_input",
+                b"stream-1 after stream-2".to_vec(),
+            )
+            .unwrap()
+            .with_input_message(message.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recorded.input_message.as_ref(), Some(&message));
+    assert!(matches!(
+        store
+            .discard_projection_input(&scenario.topology(), &scenario.partition(), "another")
+            .await,
+        Err(ProjectionProtocolError::PartitionStopped { failure_id: stopped })
+            if stopped == failure_id
+    ));
+
+    let discarded = store
+        .discard_projection_input(&scenario.topology(), &scenario.partition(), &failure_id)
+        .await
+        .unwrap();
+    assert_eq!(discarded, recorded);
+    let state = store
+        .projection_partition_runtime_state(&scenario.topology(), &scenario.partition())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.stopped_failure_id, None);
+    assert_eq!(state.active_generation, ProjectionGeneration::initial());
+    assert_eq!(state.pending_retry, None);
+    assert_eq!(
+        store.projection_input_disposition(&late).await.unwrap(),
+        ProjectionInputDisposition::Duplicate(recorded.change.clone())
+    );
+    assert_eq!(
+        store
+            .projection_failure(&scenario.topology(), &scenario.partition(), &failure_id)
+            .await
+            .unwrap(),
+        Some(recorded)
+    );
+    assert!(matches!(
+        store
+            .discard_projection_input(&scenario.topology(), &scenario.partition(), &failure_id)
+            .await,
+        Err(ProjectionProtocolError::InvalidBatch(message)) if message.contains("not stopped")
+    ));
+    store
+        .commit_projection(scenario.batch(
+            empty_input(&scenario, 3, "stream-3", ProjectionGeneration::initial()),
+            Vec::new(),
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(head(&scenario, &store).await, Some(3));
+}
+
 /// A repair retries its failed input first, but a retried input older than
 /// its stream's head is still late: in a stream-ordered program it is
 /// `out_of_order_input` again, and nothing applies it out of order.
@@ -3364,6 +3458,7 @@ macro_rules! projection_protocol_scenario_tests {
             an_equal_version_under_another_id_is_pending,
             a_late_input_in_a_snapshot_program_is_superseded,
             a_late_input_in_a_stream_program_stops_the_partition,
+            discarding_a_stopped_input_resumes_its_partition,
             a_retried_late_input_is_still_late,
             an_external_fact_stream_is_ordered_by_its_position,
             failure_recording_is_idempotent_for_exact_batch,
