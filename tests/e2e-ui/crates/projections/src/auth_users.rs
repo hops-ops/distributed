@@ -109,6 +109,7 @@ mod tests {
                 stream: "user-99".into(),
                 position: 14,
                 key: "user_profile".into(),
+                variant: None,
             },
             std::time::SystemTime::UNIX_EPOCH,
             Default::default(),

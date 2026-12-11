@@ -795,13 +795,23 @@ impl<'a> CausalCommitBatch<'a> {
     ) -> Self {
         // The attempt's stable causation is authoritative at the final boundary:
         // handler metadata cannot accidentally (or deliberately) split the
-        // event/outbox effects from their durable command identity.
+        // event/outbox effects from their durable command identity. An
+        // external fact is the producer's, not the command's: its causation
+        // is its own id, so every relay of it is the same bytes.
         let causation_id = completion.attempt().causation_id().as_str();
         for stream in &mut domain.streams {
             stream.entity.overwrite_new_event_causation_id(causation_id);
         }
         for message in &mut domain.outbox_messages {
-            message.overwrite_causation_id(causation_id);
+            let external_fact = message
+                .domain_event_occurrence()
+                .is_ok_and(|occurrence| occurrence.external_source().is_some());
+            if external_fact {
+                let id = message.id().to_owned();
+                message.overwrite_causation_id(&id);
+            } else {
+                message.overwrite_causation_id(causation_id);
+            }
         }
         Self {
             domain,

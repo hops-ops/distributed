@@ -172,29 +172,50 @@ grant.
   delivery waits for the next scrape.
 - Zitadel's user projection changes the state on some events without moving
   `details.sequence` (an initialisation code added or verified, a password
-  change, an MFA step skipped). A listed `state` can then be newer than its
-  position, and a later event at `2(s + 1)` orders after it. The profile's
+  change, an MFA step skipped). **A Zitadel change that does not advance the
+  user's sequence is not reflected until the sequence next advances**: the
+  scrape publishes only a listing later in the stream than the row, and a
+  listing at the row's position says nothing newer. Two different states
+  listed at one sequence before either is projected are two facts at one
+  version (see below), and the projection keeps the first. The profile's
   columns other than `status` are not affected.
 - A grant removed while no Action reached the ingestor is no longer listed,
   and an absent row has no position: its `auth_user_grants` row stays until a
   removal event arrives. Removing an organisation removes its users and
   grants without a user or grant event.
 - Two scrapes of one unchanged state, before the first is projected, publish
-  the same fact twice (one occurrence id). The outbox refuses the second
-  while the first is still in it, and the SQL log and the in-memory bus keep
-  one message per id. A bus that delivers both hands the projector one
-  message id with different occurrence metadata (capture time, causation),
-  which it refuses as a reused message id, stopping the partition. The
-  scrape loop runs one scrape at a time, far apart.
+  the same fact twice, byte for byte. While the first is still in the outbox
+  the second scrape's commit is refused (a duplicate outbox message: that
+  scrape publishes nothing, and the next one retries); once both reach a
+  bus that delivers both, the projector applies one and takes the other as
+  a duplicate.
+
+### One fact, one set of bytes
+
+A fact at one position is one immutable fact, and every delivery of it must
+be the same bytes, or the projector refuses the second as a reused message
+id and stops. So the ingestor puts nothing of its own run into a fact:
+
+- `occurred_at` is Zitadel's time for it: an Action event's `created_at`, a
+  listed row's `details.changeDate`. A fixture body may send `created_at`;
+  without one the fact is dated the Unix epoch, never the ingestor's clock.
+- The causation is the fact's own id (`publish_external`), not the command
+  that relayed it, and a fact carries no trace context. A scrape or Action
+  command cannot wait for the facts it publishes.
+- A listed fact's identity also names its content and change date (the
+  source's `variant`), because one listed position can show different
+  states. An Action event's position names one event, so it has none.
 
 ### What an external producer owes
 
 A projection takes order from the facts, not from the bus. A producer of
-external facts owes two things: one stream per entity (every fact about one
-user on that user's stream), and a position on it that only grows, taken
-from the system of record. A delivery id, a command id or a list index is
-none of these: each new delivery would start a new stream, and nothing would
-order two facts about one user.
+external facts owes three things: one stream per entity (every fact about
+one user on that user's stream), a position on it that only grows, taken
+from the system of record, and identical bytes for the same fact at the same
+position. A delivery id, a command id or a list index is no position: each
+new delivery would start a new stream, and nothing would order two facts
+about one user. A wall-clock time or a per-run id in a fact makes two
+deliveries of it different bytes.
 
 ## Verify GraphQL joins
 

@@ -35,6 +35,14 @@ pub struct ExternalEventSource {
     pub position: u64,
     /// Stable member identity within a source position, e.g. a ref in a push.
     pub key: String,
+    /// Which of several facts at one position this is, for a source whose
+    /// position does not identify one state: a listing can show different
+    /// content at one position (a digest of the content serves). Part of the
+    /// fact's id, not of its stream or position, so two variants at one
+    /// position are unordered and a whole-row projection keeps the first to
+    /// arrive. `None` when the position identifies the fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 /// Provenance of a typed fact produced while handling an earlier occurrence.
@@ -204,6 +212,22 @@ impl DomainEventOccurrence {
         };
         result.canonical_bytes()?;
         Ok(result)
+    }
+
+    /// Capture an external fact as a command relays it: its bytes are the
+    /// source, the producer's `occurred_at` and the body, and its causation
+    /// is its own id, so every relay of one fact is the same bytes. See
+    /// [`CausalCommitBuilder::publish_external`](crate::microsvc::CausalCommitBuilder::publish_external).
+    pub(crate) fn capture_external_fact<T: super::DomainEvent + Serialize>(
+        source: ExternalEventSource,
+        occurred_at: SystemTime,
+        body: &T,
+    ) -> Result<Self, DomainEventCaptureError> {
+        let mut fact = Self::capture_external(source, occurred_at, BTreeMap::new(), body)?;
+        let id = fact.id.clone();
+        fact.overwrite_causation_id(&id);
+        fact.canonical_bytes()?;
+        Ok(fact)
     }
 
     /// Explicit external provenance, including for derived external facts.
@@ -522,6 +546,9 @@ fn validate_external(source: &ExternalEventSource) -> Result<(), DomainEventCapt
         || source.key.is_empty()
         || source.key.len() > 1024
         || source.key.chars().any(char::is_control)
+        || source.variant.as_ref().is_some_and(|variant| {
+            variant.is_empty() || variant.len() > 1024 || variant.chars().any(char::is_control)
+        })
     {
         return Err(DomainEventCaptureError::InvalidExternalSource);
     }
@@ -535,6 +562,9 @@ fn external_id(source: &ExternalEventSource) -> String {
         hash_component(&mut digest, value.as_bytes());
     }
     digest.update(source.position.to_be_bytes());
+    if let Some(variant) = &source.variant {
+        hash_component(&mut digest, variant.as_bytes());
+    }
     format!("ee1:sha256:{:x}", digest.finalize())
 }
 

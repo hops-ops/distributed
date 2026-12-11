@@ -40,6 +40,7 @@ fn looted(position: u64, player: &str, gold: u32) -> DomainEventOccurrence {
             stream: "zone-7".into(),
             position,
             key: "loot".into(),
+            variant: None,
         },
         UNIX_EPOCH + Duration::from_secs(position),
         Default::default(),

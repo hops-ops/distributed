@@ -39,12 +39,72 @@ fn external(position: u64, bytes: u64) -> DomainEventOccurrence {
             stream: "source:account".into(),
             position,
             key: "balance".into(),
+            variant: None,
         },
         std::time::UNIX_EPOCH,
         Default::default(),
         &Indexed { bytes },
     )
     .unwrap()
+}
+
+fn variant(position: u64, bytes: u64, variant: Option<&str>) -> DomainEventOccurrence {
+    let mut source = external(position, bytes).external_source().unwrap().clone();
+    source.variant = variant.map(str::to_owned);
+    DomainEventOccurrence::capture_external_fact(source, std::time::UNIX_EPOCH, &Indexed { bytes })
+        .unwrap()
+}
+
+/// A variant names one of several facts at one position: a fact of its own
+/// (its own id), in the same stream at the same version.
+#[test]
+fn a_variant_is_another_fact_at_the_same_stream_version() {
+    let plain = variant(7, 10, None);
+    let a = variant(7, 10, Some("a"));
+    let b = variant(7, 11, Some("b"));
+    assert_eq!(
+        plain.id(),
+        external(7, 10).id(),
+        "no variant, the id as before"
+    );
+    assert_ne!(a.id(), plain.id());
+    assert_ne!(a.id(), b.id());
+    let version = |occurrence: &DomainEventOccurrence| {
+        let version =
+            crate::projection_protocol::StreamVersion::from_occurrence(occurrence).unwrap();
+        (version.stream_bytes(), version.position())
+    };
+    assert_eq!(version(&a), version(&b));
+    assert_eq!(version(&a), version(&plain));
+    let wire = serde_json::to_value(&plain).unwrap();
+    assert!(wire["external"].get("variant").is_none());
+    assert_eq!(
+        DomainEventOccurrence::from_canonical_bytes(&a.canonical_bytes().unwrap()).unwrap(),
+        a
+    );
+    for invalid in ["", "line\nbreak"] {
+        let mut source = a.external_source().unwrap().clone();
+        source.variant = Some(invalid.into());
+        assert!(DomainEventOccurrence::capture_external_fact(
+            source,
+            std::time::UNIX_EPOCH,
+            &Indexed { bytes: 10 }
+        )
+        .is_err());
+    }
+}
+
+/// A fact a command relays is the producer's alone: caused by itself, with
+/// no metadata of the run, so two relays are the same bytes.
+#[test]
+fn a_relayed_external_fact_is_caused_by_itself_and_repeats_byte_for_byte() {
+    let first = variant(7, 10, None);
+    assert_eq!(first.causation_id(), Some(first.id()));
+    assert_eq!(first.metadata().len(), 1);
+    assert_eq!(
+        first.canonical_bytes().unwrap(),
+        variant(7, 10, None).canonical_bytes().unwrap()
+    );
 }
 
 #[test]

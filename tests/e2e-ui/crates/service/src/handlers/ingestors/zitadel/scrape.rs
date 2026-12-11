@@ -8,7 +8,7 @@
 
 use std::env;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use distributed::microsvc::Service;
 use serde::Deserialize;
@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use e2e_projections::ZitadelUserGrant;
 
 use super::map::{
-    listed_position, user_profile, MappedDelivery, HUMAN_DEACTIVATED, HUMAN_UPDATED,
-    MACHINE_CREATED,
+    fingerprint, listed_position, provider_time, user_profile, MappedDelivery, HUMAN_DEACTIVATED,
+    HUMAN_UPDATED, MACHINE_CREATED,
 };
 
 /// Env: Management API base (no trailing slash). Falls back to `OIDC_ISSUER`.
@@ -108,7 +108,7 @@ pub async fn list_mapped_users(
 pub async fn list_grants(
     cfg: &ZitadelScrapeConfig,
     user_id: Option<&str>,
-) -> Result<(usize, Vec<ZitadelUserGrant>), String> {
+) -> Result<(usize, Vec<ListedGrant>), String> {
     let queries = match user_id {
         Some(user_id) => json!([{ "userIdQuery": { "userId": user_id } }]),
         None => json!([]),
@@ -123,6 +123,13 @@ pub async fn list_grants(
         grants.len(),
         grants.iter().filter_map(map_management_grant).collect(),
     ))
+}
+
+/// A grant's whole row as listed, and when Zitadel last changed it.
+#[derive(Debug, Clone)]
+pub struct ListedGrant {
+    pub grant: ZitadelUserGrant,
+    pub occurred_at: SystemTime,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -318,12 +325,18 @@ fn map_mgmt_user(user: &MgmtUser) -> Option<MappedDelivery> {
     };
 
     let change = user
-        .change_date
-        .clone()
-        .or_else(|| user.details.as_ref().and_then(|d| d.change_date.clone()))
-        .unwrap_or_else(|| "0".into());
+        .details
+        .as_ref()
+        .and_then(|d| d.change_date.clone())
+        .or_else(|| user.change_date.clone());
     // Stable while the profile is unchanged: consumers can tell a repeat.
-    let fingerprint = simple_fingerprint(&[&email, &display_name, state, &user_kind, &change]);
+    let fingerprint = fingerprint(&[
+        &email,
+        &display_name,
+        state,
+        &user_kind,
+        change.as_deref().unwrap_or("0"),
+    ]);
     let delivery_id = format!("zitadel-scrape:{id}:{fingerprint}");
 
     let profile = user_profile(
@@ -339,6 +352,7 @@ fn map_mgmt_user(user: &MgmtUser) -> Option<MappedDelivery> {
         message_name: message_name.to_string(),
         delivery_id,
         profile,
+        occurred_at: provider_time(change.as_deref()),
     })
 }
 
@@ -360,7 +374,7 @@ struct MgmtGrant {
 
 /// Map one listed user grant to its whole row at the listed position, or
 /// `None` when it has no id, user or `details.sequence`.
-pub fn map_management_grant(raw: &Value) -> Option<ZitadelUserGrant> {
+pub fn map_management_grant(raw: &Value) -> Option<ListedGrant> {
     let grant: MgmtGrant = serde_json::from_value(raw.clone()).ok()?;
     let grant_id = grant.id.filter(|id| !id.trim().is_empty())?;
     let user_id = grant.user_id.filter(|id| !id.trim().is_empty())?;
@@ -373,28 +387,23 @@ pub fn map_management_grant(raw: &Value) -> Option<ZitadelUserGrant> {
         .state
         .as_deref()
         .is_some_and(|state| state.contains("INACTIVE"));
-    Some(ZitadelUserGrant {
-        grant_id,
-        user_id,
-        project_id: grant.project_id.unwrap_or_default(),
-        role_keys: grant.role_keys,
-        status: if inactive { "inactive" } else { "active" }.into(),
-        source_position,
+    let occurred_at = provider_time(
+        grant
+            .details
+            .as_ref()
+            .and_then(|d| d.change_date.as_deref()),
+    );
+    Some(ListedGrant {
+        grant: ZitadelUserGrant {
+            grant_id,
+            user_id,
+            project_id: grant.project_id.unwrap_or_default(),
+            role_keys: grant.role_keys,
+            status: if inactive { "inactive" } else { "active" }.into(),
+            source_position,
+        },
+        occurred_at,
     })
-}
-
-fn simple_fingerprint(parts: &[&str]) -> String {
-    // FNV-1a 64 — stable, no extra deps.
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for p in parts {
-        for b in p.as_bytes() {
-            hash ^= u64::from(*b);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
 }
 
 /// Background loop: optional immediate scrape, then every `cfg.interval`.
@@ -475,6 +484,11 @@ mod tests {
         assert_eq!(m.profile.display_name, "Alice");
         assert_eq!(m.profile.email, "alice@e2e.local");
         assert!(m.delivery_id.starts_with("zitadel-scrape:user-1:"));
+        assert_eq!(
+            m.occurred_at,
+            std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600),
+            "dated by the row's change date"
+        );
     }
 
     #[test]
@@ -532,7 +546,13 @@ mod tests {
             "state": "USER_GRANT_STATE_ACTIVE",
             "details": { "sequence": "3" }
         });
-        let grant = map_management_grant(&raw).unwrap();
+        let listed = map_management_grant(&raw).unwrap();
+        assert_eq!(
+            listed.occurred_at,
+            std::time::UNIX_EPOCH,
+            "listed without a date"
+        );
+        let grant = listed.grant;
         assert_eq!(grant.source_position, 7);
         assert_eq!(grant.status, "active");
         assert_eq!(grant.role_keys, ["user", "approved"]);
@@ -542,7 +562,10 @@ mod tests {
             "state": "USER_GRANT_STATE_INACTIVE",
             "details": { "sequence": 4 }
         });
-        assert_eq!(map_management_grant(&inactive).unwrap().status, "inactive");
+        assert_eq!(
+            map_management_grant(&inactive).unwrap().grant.status,
+            "inactive"
+        );
         assert!(map_management_grant(&json!({ "id": "grant-1", "userId": "u" })).is_none());
     }
 

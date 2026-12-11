@@ -221,17 +221,31 @@ impl<'context, 'route, A, Publication, Projection>
     ///
     /// The fact becomes a [`DomainEventOccurrence`](crate::domain_event::DomainEventOccurrence)
     /// whose identity is `source` alone, so the same source position published
-    /// twice is one outbox message id (the second commit fails with
+    /// twice is one outbox message id (while the first is still in the
+    /// outbox, the second commit fails with
     /// [`RepositoryError::DuplicateOutboxMessage`](crate::RepositoryError::DuplicateOutboxMessage)).
-    /// It commits with the command's ledger receipt and carries its causation,
-    /// so a `projection!` over `E` projects it like an aggregate's event.
+    ///
+    /// A fact is the producer's, not this command's: its bytes are
+    /// `source`, `occurred_at` (the producer's time for it, never the
+    /// host's clock) and `event`, and nothing of the run that relays it. Its
+    /// causation is its own id, not the command's, and it carries no trace
+    /// context or correlation. Two commands relaying one fact therefore
+    /// publish identical bytes, which a projector takes as a duplicate.
+    /// It commits with the command's ledger receipt, and a `projection!`
+    /// over `E` projects it like an aggregate's event; it is not one of the
+    /// command's projection obligations, so a command cannot wait for it.
     pub fn publish_external<E: DomainEvent>(
         mut self,
         source: crate::domain_event::ExternalEventSource,
+        occurred_at: std::time::SystemTime,
         event: E,
     ) -> CausalCommitBuilder<'context, 'route, A, WithPublication, Projection> {
         if self.error.is_none() {
-            match self.context.capture_external(source, &event) {
+            match crate::domain_event::DomainEventOccurrence::capture_external_fact(
+                source,
+                occurred_at,
+                &event,
+            ) {
                 Ok(occurrence) => self.external_events.push(occurrence),
                 Err(error) => self.error = Some(HandlerError::Other(Box::new(error))),
             }
@@ -542,35 +556,10 @@ impl<'a, A> CausalCommandContext<'a, A> {
     pub fn publish_external<E: DomainEvent>(
         &self,
         source: crate::domain_event::ExternalEventSource,
+        occurred_at: std::time::SystemTime,
         event: E,
     ) -> CausalCommitBuilder<'_, 'a, A, WithPublication, NoDirectProjection> {
-        CausalCommitBuilder::empty(self).publish_external(source, event)
-    }
-
-    /// Capture `event` from `source` with this command's correlation and
-    /// trace context. Causation is the ledger's, applied when it commits.
-    fn capture_external<E: DomainEvent>(
-        &self,
-        source: crate::domain_event::ExternalEventSource,
-        event: &E,
-    ) -> Result<
-        crate::domain_event::DomainEventOccurrence,
-        crate::domain_event::DomainEventCaptureError,
-    > {
-        let mut metadata = std::collections::HashMap::new();
-        self.trace_context().inject_map(&mut metadata);
-        if let Some(correlation_id) = self.correlation_id() {
-            metadata.insert(
-                crate::trace_context::CORRELATION_ID.to_string(),
-                correlation_id.to_string(),
-            );
-        }
-        crate::domain_event::DomainEventOccurrence::capture_external(
-            source,
-            crate::time::now(),
-            metadata.into_iter().collect(),
-            event,
-        )
+        CausalCommitBuilder::empty(self).publish_external(source, occurred_at, event)
     }
 
     /// The host clock when this command was dispatched: the Durable Object

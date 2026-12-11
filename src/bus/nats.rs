@@ -439,6 +439,7 @@ mod tests {
                 stream: "account-one".into(),
                 position,
                 key: "balance".into(),
+                variant: None,
             },
             std::time::UNIX_EPOCH,
             Default::default(),

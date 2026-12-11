@@ -64,6 +64,7 @@ fn external_row(stream: &str, key: &str, position: u64, title: &str) -> DomainEv
             stream: stream.into(),
             position,
             key: key.into(),
+            variant: None,
         },
         std::time::UNIX_EPOCH,
         Default::default(),

@@ -620,13 +620,14 @@ impl<A> CausalWorkspace<'_, A> {
 /// construction of the ledger-fenced commit batch.
 pub(crate) struct CausalWorkspaceParts {
     aggregates: Vec<StagedAggregate>,
-    /// External facts staged by the handler, causation not yet applied.
+    /// External facts staged by the handler, each caused by itself.
     external_events: Vec<crate::domain_event::DomainEventOccurrence>,
     outbox_messages: Vec<OutboxMessage>,
     read_model_plans: Vec<TableWritePlan>,
     snapshots: Vec<SnapshotWrite>,
     schedules: Vec<ScheduleWrite>,
-    /// Exact ledger-causation-stamped outward occurrences in publication order.
+    /// Exact ledger-causation-stamped outward occurrences in publication
+    /// order: the command's own transitions, not the external facts it relays.
     domain_event_occurrences: Vec<crate::domain_event::DomainEventOccurrence>,
     /// Captured occurrences consumed only by a direct modeled projection.
     /// Every member must be the one selected occurrence or validation fails;
@@ -701,11 +702,13 @@ impl CausalWorkspaceParts {
                     .push(OutboxMessage::from_domain_event_occurrence(&occurrence)?);
             }
         }
-        for mut occurrence in std::mem::take(&mut self.external_events) {
-            occurrence.overwrite_causation_id(causation_id);
+        // An external fact is the producer's: it keeps its own causation (its
+        // id), so every command relaying it publishes the same bytes, and it
+        // is none of this command's projection obligations or direct
+        // projection, which are keyed by the command's causation.
+        for occurrence in std::mem::take(&mut self.external_events) {
             self.outbox_messages
                 .push(OutboxMessage::from_domain_event_occurrence(&occurrence)?);
-            self.domain_event_occurrences.push(occurrence);
         }
         Ok(())
     }

@@ -7,8 +7,9 @@ the source before calling the typed constructor. Deserializing an occurrence
 alone does not authenticate its origin.
 
 The source identity consists of producer, stream, numeric position and member
-key. Members of one external transaction share its position, with distinct keys.
-The logical occurrence ID depends only on that identity. Changing its descriptor,
+key, and an optional variant. Members of one external transaction share its
+position, with distinct keys. The logical occurrence ID depends only on that
+identity. Changing its descriptor,
 body, timestamp or metadata preserves the ID and must fail the existing durable
 input fingerprint fence. Retries must reproduce the same canonical bytes. When
 the source has no timestamp, an adapter may explicitly use the Unix epoch as an
@@ -33,15 +34,33 @@ silently terminate the message or advance progress past it.
 
 A projector orders an external fact by its source identity, not by the bus.
 Each `(producer, stream, member key)` is one stream, and its position orders
-the facts of that stream. So the producer must:
+the facts of that stream. A fact at one position is one immutable fact. So
+the producer must:
 
-- give every fact about one entity the same producer, stream and member key;
-- give later states of that entity strictly greater positions, and never
-  reuse a position for different content (a retry reproduces the same
-  canonical bytes, and so the same message id);
+- give every fact about one entity the same producer, stream and member key:
+  one stream per entity;
+- give later states of that entity strictly greater positions: a position
+  that only grows, taken from the system of record;
+- publish identical bytes for the same fact, however often and by whatever
+  run it is published: the same source, the same `occurred_at` (the source's
+  time for it, or the Unix epoch, never the time it was read) and the same
+  body. A retry is then the same message id with the same bytes, a
+  duplicate. The same id with other bytes is refused as message-id reuse and
+  stops the partition: a producer defect, loud on purpose;
+- name the content in `variant` when one position can carry different
+  content (a listing whose position is the last event a state reflects, when
+  the source changes state without moving it). Different variants at one
+  position are different facts at one version: unordered, and a whole-row
+  projection keeps the first to arrive;
 - publish a full snapshot of the entity when the projection is
   `external_snapshot`. A late fact then proves itself superseded by the row's
   stored version and changes nothing.
+
+`publish_external(source, occurred_at, event)` on a command builds the fact
+from those three alone: its causation is its own id and it carries no trace
+context or correlation of the command, so two commands that relay one fact
+publish the same bytes. It is not one of the command's projection
+obligations: a command cannot wait for the facts it relays.
 
 A source with no monotonic position per entity (a log without sequence
 numbers, a webhook that only carries a timestamp) cannot be a projector input
@@ -54,7 +73,8 @@ it has passed as `out_of_order_input` and stops its partition (see
 
 A fact delivered again under the same message id is a duplicate: it repeats no
 row change, observation or business effect, in any generation. The same id
-with other bytes or another causation is refused as message-id reuse. Its
+with other bytes or another causation is refused as message-id reuse (a fact
+`publish_external` relays is caused by itself, so every relay agrees). Its
 receipt (`projection_input_receipts`) is the only replay fence, so it must be
 kept for as long as the source may replay. A bounded broker dedup window is
 not such a fence.

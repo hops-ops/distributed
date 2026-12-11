@@ -115,6 +115,7 @@ mod tests {
                 stream: "grant-1".into(),
                 position,
                 key: "user_grant".into(),
+                variant: None,
             },
             std::time::SystemTime::UNIX_EPOCH,
             Default::default(),

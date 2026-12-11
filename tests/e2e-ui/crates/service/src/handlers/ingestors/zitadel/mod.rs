@@ -31,10 +31,11 @@ pub use auth::{
 };
 pub use handle::{command, handle, http_edge, ingress_command_id, ZitadelIngressPayload, COMMAND};
 pub use map::{
-    event_position, grant_source, ingress_fact, listed_position, looks_like_action_event,
-    normalize_ingress_body, profile_source, user_profile, IngressFact, MappedDelivery,
-    ZitadelIngressEmail, ZitadelIngressInput, GRANT_KEY, HUMAN_CREATED, HUMAN_DEACTIVATED,
-    HUMAN_REACTIVATED, HUMAN_UPDATED, MACHINE_CREATED, PRODUCER, PROFILE_KEY,
+    event_position, grant_source, ingress_fact, listed_position, listed_source,
+    looks_like_action_event, normalize_ingress_body, profile_source, provider_time, user_profile,
+    IngressFact, MappedDelivery, ZitadelIngressEmail, ZitadelIngressInput, GRANT_KEY,
+    HUMAN_CREATED, HUMAN_DEACTIVATED, HUMAN_REACTIVATED, HUMAN_UPDATED, MACHINE_CREATED, PRODUCER,
+    PROFILE_KEY,
 };
 pub use scrape::{
     spawn_scrape_from_env, spawn_scrape_loop, ZitadelScrapeConfig, API_URL_ENV, INTERVAL_ENV,

@@ -8,6 +8,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::SystemTime;
 
 use axum::http::HeaderMap;
 use distributed::command::{typed_command, PreparedCommand, Succeeded, TypedCommand};
@@ -25,9 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::zitadel::scrape::{
-    list_grants, list_mapped_users, ZitadelScrapeConfig, API_URL_ENV, TOKEN_ENV,
+    list_grants, list_mapped_users, ListedGrant, ZitadelScrapeConfig, API_URL_ENV, TOKEN_ENV,
 };
-use super::zitadel::{grant_source, profile_source, MappedDelivery};
+use super::zitadel::{grant_source, listed_source, profile_source, MappedDelivery};
 use super::zitadel::{ingestor_principal, ingestor_session, verify_authenticity, INGESTOR_ROLE};
 
 pub const COMMAND: &str = "zitadel.scrape.v1";
@@ -96,24 +97,29 @@ where
     }
 }
 
-/// One listed row to publish.
+/// One listed row to publish, and when Zitadel last changed it.
 enum Changed {
-    Profile(ExternalEventSource, ZitadelUserProfile),
-    Grant(ExternalEventSource, ZitadelUserGrant),
+    Profile(ExternalEventSource, SystemTime, ZitadelUserProfile),
+    Grant(ExternalEventSource, SystemTime, ZitadelUserGrant),
 }
 
 /// Publish the `users` and `grants` (of `listed`) that differ from their row
 /// and sit later in their stream than it.
 ///
 /// Each goes on its own stream (the user's, the grant's) at the position of
-/// the listed state (see [`profile_source`], [`grant_source`]). A row equal
+/// the listed state (see [`profile_source`], [`grant_source`]), as the
+/// variant its content and change date name ([`listed_source`]). A row equal
 /// to the listed one was already published and projected. A row at or past
 /// the listed position came from that state or a later one (the provider's
 /// listing can lag the events it delivered), so the listing has nothing
-/// newer to say. Two scrapes of one unchanged state before the first is
-/// projected publish the same fact (the same bytes at the same position):
-/// the second commit is refused as a duplicate outbox message, and the
-/// next scrape, after the projection caught up, has nothing to publish.
+/// newer to say: a change Zitadel makes without moving the sequence is not
+/// published until the sequence next moves. Two scrapes of one unchanged
+/// state before the first is projected publish the same fact, the same
+/// bytes: while the first is still in the outbox the second commit is
+/// refused as a duplicate outbox message, and once both reach the bus the
+/// projector takes the second as a duplicate. Two different states at one
+/// position, both listed before either is projected, are two facts at one
+/// version: the projection keeps the first.
 ///
 /// A grant removed while no Action reached the ingestor is not listed any
 /// more, and a missing row has no position: its `auth_user_grants` row stays
@@ -123,7 +129,7 @@ async fn reconcile<S>(
     read_models: &S,
     listed: usize,
     users: &[MappedDelivery],
-    grants: &[ZitadelUserGrant],
+    grants: &[ListedGrant],
 ) -> Prepared
 where
     S: ReadModelWritePlanStore + RelationalReadModelQueryStore,
@@ -141,11 +147,17 @@ where
         let stored = stored.as_ref().map(|stored| &stored.data);
         let newer = stored.is_none_or(|row| user.profile.source_position > row.source_position);
         if newer && user.profile.differs_from(stored) {
-            let source = profile_source(&user.profile).map_err(HandlerError::Rejected)?;
-            changed.push(Changed::Profile(source, user.profile.clone()));
+            let source = profile_source(&user.profile)
+                .and_then(|source| listed_source(source, &user.profile, user.occurred_at))
+                .map_err(HandlerError::Rejected)?;
+            changed.push(Changed::Profile(
+                source,
+                user.occurred_at,
+                user.profile.clone(),
+            ));
         }
     }
-    for grant in grants {
+    for ListedGrant { grant, occurred_at } in grants {
         let key = RowKey::new([("grant_id", RowValue::String(grant.grant_id.clone()))]);
         let stored = read_models
             .workspace()
@@ -157,8 +169,9 @@ where
         let newer = stored.is_none_or(|row| grant.source_position > row.source_position);
         if newer && grant.differs_from(stored) {
             let source = grant_source(&grant.grant_id, grant.source_position)
+                .and_then(|source| listed_source(source, grant, *occurred_at))
                 .map_err(HandlerError::Rejected)?;
-            changed.push(Changed::Grant(source, grant.clone()));
+            changed.push(Changed::Grant(source, *occurred_at, grant.clone()));
         }
     }
     let payload = ZitadelScrapePayload {
@@ -172,13 +185,13 @@ where
             return PreparedCommand::prepare(payload)
                 .map_err(|error| HandlerError::Other(Box::new(error)))
         }
-        Some(Changed::Profile(source, profile)) => ctx.publish_external(source, profile),
-        Some(Changed::Grant(source, grant)) => ctx.publish_external(source, grant),
+        Some(Changed::Profile(source, at, profile)) => ctx.publish_external(source, at, profile),
+        Some(Changed::Grant(source, at, grant)) => ctx.publish_external(source, at, grant),
     };
     changed
         .fold(unit, |unit, changed| match changed {
-            Changed::Profile(source, profile) => unit.publish_external(source, profile),
-            Changed::Grant(source, grant) => unit.publish_external(source, grant),
+            Changed::Profile(source, at, profile) => unit.publish_external(source, at, profile),
+            Changed::Grant(source, at, grant) => unit.publish_external(source, at, grant),
         })
         .commit()?
         .succeeded(payload)
@@ -225,6 +238,11 @@ mod tests {
     use distributed::InMemoryRepository;
     use e2e_projections::{ZitadelUserProfile, AUTH_USERS};
 
+    /// When the listings below say Zitadel last changed a row.
+    fn changed_at(sequence: i64) -> SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600 + sequence as u64)
+    }
+
     /// `subject` listed with the state after its event at `sequence`.
     fn listed_user(subject: &str, sequence: i64, display_name: &str) -> MappedDelivery {
         MappedDelivery {
@@ -238,18 +256,17 @@ mod tests {
                 format!("{subject}@example.com"),
                 Some(display_name.into()),
             ),
+            occurred_at: changed_at(sequence),
         }
     }
 
     /// [`Scrape`] with the listing given, not fetched from Zitadel.
-    struct Listed(
-        InMemoryRepository,
-        Vec<MappedDelivery>,
-        Vec<ZitadelUserGrant>,
-    );
+    struct Listed<S>(S, Vec<MappedDelivery>, Vec<ListedGrant>);
 
-    impl<'a> PreparedCommandHandler<'a, (), ZitadelScrapeInput, Succeeded<ZitadelScrapePayload>>
-        for Listed
+    impl<'a, S> PreparedCommandHandler<'a, (), ZitadelScrapeInput, Succeeded<ZitadelScrapePayload>>
+        for Listed<S>
+    where
+        S: ReadModelWritePlanStore + RelationalReadModelQueryStore + Clone + Send + Sync + 'static,
     {
         type Future = Pin<Box<dyn Future<Output = Prepared> + Send + 'a>>;
 
@@ -374,15 +391,18 @@ mod tests {
     async fn a_scrape_publishes_a_listed_grant_until_its_row_holds_it() {
         use e2e_projections::AUTH_USER_GRANTS;
         let repo = InMemoryRepository::new();
-        let grant = |sequence: i64, roles: &[&str]| ZitadelUserGrant {
-            grant_id: "grant-1".into(),
-            user_id: "ada".into(),
-            project_id: "project-1".into(),
-            role_keys: roles.iter().map(|role| role.to_string()).collect(),
-            status: "active".into(),
-            source_position: 2 * sequence + 1,
+        let grant = |sequence: i64, roles: &[&str]| ListedGrant {
+            grant: ZitadelUserGrant {
+                grant_id: "grant-1".into(),
+                user_id: "ada".into(),
+                project_id: "project-1".into(),
+                role_keys: roles.iter().map(|role| role.to_string()).collect(),
+                status: "active".into(),
+                source_position: 2 * sequence + 1,
+            },
+            occurred_at: changed_at(sequence),
         };
-        let scrape_listing = |grants: Vec<ZitadelUserGrant>| {
+        let scrape_listing = |grants: Vec<ListedGrant>| {
             let service = Service::new().named("identity").routes(
                 Routes::for_stores(repo.clone(), repo.clone())
                     .typed_command(command())
@@ -426,5 +446,152 @@ mod tests {
             repo.outbox_store().pending(usize::MAX).await.unwrap().len(),
             2
         );
+    }
+
+    /// The identity routes with `users` listed by [`Listed`], over SQLite,
+    /// projecting `auth_users`. No bus: what a scrape publishes stays in the
+    /// outbox until [`relayed`] takes it.
+    fn identity_service(
+        stores: &distributed::microsvc::SqliteStores,
+        users: Vec<MappedDelivery>,
+    ) -> Service {
+        use distributed::microsvc::ServiceStores;
+        Service::new().named(crate::E2E_UI_APPLICATION).routes(
+            Routes::for_stores(stores.events().clone(), stores.read_models().clone())
+                .typed_command(command())
+                .handle(Listed(stores.read_models().clone(), users, Vec::new()))
+                .consume_projection(
+                    crate::modules::projections::projections().projector(AUTH_USERS),
+                ),
+        )
+    }
+
+    async fn identity_stores() -> distributed::microsvc::SqliteStores {
+        use distributed::microsvc::SqlStores;
+        let stores = distributed::microsvc::SqliteStores::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        stores
+            .bootstrap_read_models(e2e_readmodels::read_models().catalog())
+            .await
+            .unwrap();
+        stores
+    }
+
+    /// Scrape `users` once, and take what it published out of the outbox, as
+    /// a relay does once the bus accepted it.
+    async fn scrape_and_relay(
+        stores: &distributed::microsvc::SqliteStores,
+        users: Vec<MappedDelivery>,
+    ) -> Vec<distributed::bus::Message> {
+        use distributed::microsvc::{HasOutboxStore, ServiceStores};
+        use distributed::outbox_worker::{ClaimOutboxMessages, OutboxClaimRef};
+        let result = scrape(&identity_service(stores, users), "interval")
+            .await
+            .unwrap();
+        let outbox = stores.events().outbox_store();
+        let claimed = outbox
+            .claim(ClaimOutboxMessages::new(
+                "test-relay",
+                100,
+                std::time::Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(result["published"], claimed.len());
+        let mut relayed = Vec::new();
+        for message in claimed {
+            outbox
+                .complete(&OutboxClaimRef::from_message(&message).unwrap())
+                .await
+                .unwrap();
+            relayed.push(message.into());
+        }
+        relayed
+    }
+
+    /// Deliver each of `messages` to the `auth_users` projector, each on a
+    /// bus of its own (a bus that does not drop a repeated id), and assert
+    /// that no projection stopped.
+    async fn project(
+        stores: &distributed::microsvc::SqliteStores,
+        messages: Vec<distributed::bus::Message>,
+    ) {
+        use distributed::bus::Bus;
+        for message in messages {
+            let bus = distributed::bus::InMemoryBus::new();
+            bus.publish_message(message).await.unwrap();
+            identity_service(stores, Vec::new())
+                .with_bus(bus)
+                .run(distributed::bus::RunOptions::until_idle())
+                .await
+                .unwrap();
+        }
+        let stopped = identity_service(stores, Vec::new())
+            .stopped_projections()
+            .await
+            .unwrap();
+        assert!(stopped.is_empty(), "{stopped:?}");
+    }
+
+    async fn auth_user(stores: &distributed::microsvc::SqliteStores, subject: &str) -> AuthUsers {
+        stores
+            .read_models
+            .workspace()
+            .load::<AuthUsers>(RowKey::new([("user_id", RowValue::String(subject.into()))]))
+            .one()
+            .await
+            .unwrap()
+            .expect("the projection wrote the profile")
+            .data
+    }
+
+    /// Two scrapes of one unchanged user before the first is projected
+    /// publish one fact twice, byte for byte. On a bus that delivers both,
+    /// the projector applies one, takes the other as a duplicate, and keeps
+    /// projecting.
+    #[tokio::test]
+    async fn two_scrapes_of_an_unchanged_user_before_projection_are_one_fact() {
+        let stores = identity_stores().await;
+        let ada = vec![listed_user("ada", 3, "Ada")];
+
+        let first = scrape_and_relay(&stores, ada.clone()).await;
+        let second = scrape_and_relay(&stores, ada).await;
+        assert_eq!(first.len(), 1, "no row yet");
+        assert_eq!(second.len(), 1, "still no row");
+        assert_eq!(first[0].id(), second[0].id());
+        assert_eq!(first[0].payload, second[0].payload, "the same bytes");
+        assert_eq!(first[0].causation_id(), second[0].causation_id());
+        project(&stores, [first, second].concat()).await;
+        assert_eq!(auth_user(&stores, "ada").await.display_name, "Ada");
+
+        // Still projecting: the user's next state reaches the row.
+        let renamed = scrape_and_relay(&stores, vec![listed_user("ada", 4, "Ada L.")]).await;
+        project(&stores, renamed).await;
+        assert_eq!(auth_user(&stores, "ada").await.display_name, "Ada L.");
+    }
+
+    /// Zitadel can change a user's state without moving its sequence, so two
+    /// scrapes can list two states at one position. They are two facts at
+    /// one version, not one id reused: the projection keeps the first and
+    /// keeps projecting. The state shows once the sequence moves.
+    #[tokio::test]
+    async fn two_states_listed_at_one_sequence_do_not_stop_the_projection() {
+        let stores = identity_stores().await;
+        let active = listed_user("ada", 3, "Ada");
+        let mut deactivated = active.clone();
+        deactivated.profile.status = "deactivated".into();
+
+        let first = scrape_and_relay(&stores, vec![active]).await;
+        let second = scrape_and_relay(&stores, vec![deactivated]).await;
+        assert_ne!(first[0].id(), second[0].id());
+        project(&stores, [first, second].concat()).await;
+        assert_eq!(auth_user(&stores, "ada").await.status, "active");
+
+        let mut later = listed_user("ada", 4, "Ada");
+        later.profile.status = "deactivated".into();
+        let later = scrape_and_relay(&stores, vec![later]).await;
+        project(&stores, later).await;
+        assert_eq!(auth_user(&stores, "ada").await.status, "deactivated");
     }
 }

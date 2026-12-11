@@ -37,6 +37,7 @@ fn external_balance(position: u64, value: u64) -> distributed::domain_event::Dom
             stream: "account-one".into(),
             position,
             key: "balance".into(),
+            variant: None,
         },
         std::time::UNIX_EPOCH,
         Default::default(),

@@ -16,6 +16,9 @@ by its stream version:
 - an external fact belongs to the stream `(producer, stream, member key)` and
   is ordered by the producer's position (see
   [external facts](../external-facts.md#what-a-producer-owes-a-projector)).
+  Its producer owes one stream per entity, a position that only grows, and
+  identical bytes for the same fact at the same position: one immutable fact
+  per `(producer, stream, key, position, variant)`.
 
 Inside the commit transaction the store classifies an input against two
 durable facts of its partition: the receipt of its message id
@@ -341,7 +344,7 @@ failover, not parallelism. The SQL log gets the same from its group lease.
 Every projector input is a canonical domain event occurrence, as the outbox
 publishes it: an aggregate's event, or an external fact published with
 `publish_external`. Its id is the message id, its event name is the message
-name, and its causation is the message's. A closure projector
+name, and its causation is the message's (for an external fact, its own id). A closure projector
 (`Routes::causal_projector::<I>`) receives the occurrence's body decoded as
 `I`, and a partition path reads that body. A delivery that is not such an
 occurrence (any other payload, or one that disagrees with its envelope) is

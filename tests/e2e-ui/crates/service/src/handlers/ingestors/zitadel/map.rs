@@ -3,6 +3,8 @@
 
 use distributed::domain_event::ExternalEventSource;
 use e2e_projections::{ZitadelUserGrant, ZitadelUserGrantRemoved, ZitadelUserProfile};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -52,7 +54,99 @@ fn source(stream: &str, source_position: i64, key: &str) -> Result<ExternalEvent
         stream: stream.to_string(),
         position,
         key: key.into(),
+        variant: None,
     })
+}
+
+/// `source` for a fact a listing showed: one variant per content.
+///
+/// A listed position is the state after the last event Zitadel's projection
+/// reduced, and some reducers change a user's state without moving its
+/// sequence. One position can then list different content, so a listed
+/// fact's identity also names its content and time: two listings of one
+/// state are the same fact (the same bytes, a duplicate), and two different
+/// states at one position are two facts at one version, of which a
+/// projection keeps the first.
+pub fn listed_source(
+    mut source: ExternalEventSource,
+    fact: &impl Serialize,
+    occurred_at: SystemTime,
+) -> Result<ExternalEventSource, String> {
+    let body = serde_json::to_string(fact).map_err(|error| error.to_string())?;
+    let millis = occurred_at
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string();
+    source.variant = Some(fingerprint(&[&body, &millis]));
+    Ok(source)
+}
+
+/// FNV-1a 64 of `parts`: stable, and enough to tell one user's states apart.
+pub(super) fn fingerprint(parts: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// When Zitadel says a fact happened: an Action event's `created_at`, a
+/// listed row's change date (RFC 3339). A fact without one (a fixture body)
+/// is dated the Unix epoch, never the host's clock, so every delivery of
+/// one fact is the same bytes.
+pub fn provider_time(text: Option<&str>) -> SystemTime {
+    text.and_then(parse_rfc3339).unwrap_or(UNIX_EPOCH)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`, or `None`.
+fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+    let text = text.trim();
+    let (date, time) = text.split_once(['T', 't', ' '])?;
+    let mut date = date.splitn(3, '-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (time, offset) = if let Some(time) = time.strip_suffix(['Z', 'z']) {
+        (time, 0)
+    } else {
+        let at = time.rfind(['+', '-'])?;
+        let (time, zone) = time.split_at(at);
+        let sign = if zone.starts_with('-') { -1 } else { 1 };
+        let (hours, minutes) = zone[1..].split_once(':')?;
+        (
+            time,
+            sign * (hours.parse::<i64>().ok()? * 3600 + minutes.parse::<i64>().ok()? * 60),
+        )
+    };
+    let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
+    let mut clock = clock.splitn(3, ':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let nanos = if fraction.is_empty() {
+        0
+    } else if fraction.len() <= 9 && fraction.bytes().all(|b| b.is_ascii_digit()) {
+        fraction.parse::<u32>().ok()? * 10u32.pow(9 - fraction.len() as u32)
+    } else {
+        return None;
+    };
+    // Days since 1970-01-01 of a proleptic Gregorian date.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    Some(UNIX_EPOCH + Duration::new(u64::try_from(seconds).ok()?, nanos))
 }
 
 /// Position of the Action event at aggregate `sequence`.
@@ -83,6 +177,9 @@ pub struct ZitadelIngressInput {
     pub aggregate_id: Option<String>,
     /// The event's `sequence` on its own aggregate (a fixture: the user's).
     pub sequence: Option<u64>,
+    /// When Zitadel recorded the event (an Action event's `created_at`; a
+    /// fixture may send one): the fact's `occurred_at`, see [`provider_time`].
+    pub created_at: Option<String>,
     pub provider_subject: Option<String>,
     pub user_kind: Option<String>,
     pub email: Option<String>,
@@ -111,6 +208,8 @@ pub struct MappedDelivery {
     /// The profile; its `source_position` is `0` when the delivery has no
     /// position on the user's stream, and [`profile_source`] refuses it.
     pub profile: ZitadelUserProfile,
+    /// When Zitadel says the profile became this ([`provider_time`]).
+    pub occurred_at: SystemTime,
 }
 
 /// What one delivery carries. A fact is published only when the delivery
@@ -185,6 +284,7 @@ pub fn normalize_ingress_body(raw: &Value) -> ZitadelIngressInput {
         delivery_id: text(&["delivery_id", "event_id", "id"]),
         event_type: text(&["event_type", "action_event", "type"]),
         sequence: sequence_of(raw),
+        created_at: text(&["created_at", "createdAt"]),
         provider_subject: text(&["provider_subject", "user_id", "userId"]),
         user_kind: text(&["user_kind", "kind"]),
         email: text(&["email"]),
@@ -241,6 +341,7 @@ fn action_event_to_delivery(raw: &Value) -> ZitadelIngressInput {
         aggregate_type,
         aggregate_id,
         sequence,
+        created_at: text(raw, &["created_at", "createdAt", "creationDate"]),
         provider_subject: subject,
         user_kind: Some(if machine { "machine" } else { "human" }.into()),
         email: text(&payload, &["emailAddress", "email"])
@@ -367,6 +468,7 @@ fn map_profile(input: &ZitadelIngressInput) -> Option<MappedDelivery> {
         message_name: message_name.to_string(),
         delivery_id,
         profile,
+        occurred_at: provider_time(input.created_at.as_deref()),
     })
 }
 
@@ -471,6 +573,68 @@ mod tests {
         assert_eq!(m.profile.display_name, "Ada");
         assert_eq!(m.profile.status, "active");
         assert_eq!(m.profile.source_position, 2);
+    }
+
+    #[test]
+    fn a_provider_time_is_its_rfc3339_instant_or_the_epoch() {
+        let at = |text| {
+            provider_time(Some(text))
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+        assert_eq!(at("2026-01-01T00:00:00Z"), 1_767_225_600_000);
+        assert_eq!(at("2026-01-01T01:00:00.5+01:00"), 1_767_225_600_500);
+        assert_eq!(at("2025-12-31T19:00:00.123456789-05:00"), 1_767_225_600_123);
+        assert_eq!(at("2024-02-29T12:00:00Z"), 1_709_208_000_000);
+        for unusable in ["", "t1", "2026-13-01T00:00:00Z", "2026-01-01T00:00:00"] {
+            assert_eq!(provider_time(Some(unusable)), UNIX_EPOCH, "{unusable}");
+        }
+        assert_eq!(provider_time(None), UNIX_EPOCH);
+    }
+
+    #[test]
+    fn an_action_event_is_dated_by_its_created_at() {
+        let raw = json!({
+            "aggregateID": "user-99",
+            "aggregateType": "user",
+            "sequence": 7,
+            "type": "user.human.added",
+            "created_at": "2026-01-01T00:00:00Z",
+            "event_payload": { "userName": "ada@example.com" }
+        });
+        let m = profile(&normalize_ingress_body(&raw));
+        assert_eq!(
+            m.occurred_at,
+            UNIX_EPOCH + Duration::from_secs(1_767_225_600)
+        );
+        // A fixture without a time is dated the epoch, not the host's clock.
+        assert_eq!(
+            profile(&fixture("user.human.created", 1)).occurred_at,
+            UNIX_EPOCH
+        );
+    }
+
+    #[test]
+    fn a_listed_fact_is_named_by_its_content_and_time_not_its_stream() {
+        let ada = user_profile(HUMAN_UPDATED, "ada", 7, "human".into(), "a@x".into(), None);
+        let deactivated = ZitadelUserProfile {
+            status: "deactivated".into(),
+            ..ada.clone()
+        };
+        let at = UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+        let listed = |profile: &ZitadelUserProfile, at| {
+            listed_source(profile_source(profile).unwrap(), profile, at).unwrap()
+        };
+        assert_eq!(listed(&ada, at), listed(&ada, at), "a repeat is one fact");
+        let other = listed(&deactivated, at);
+        assert_ne!(other.variant, listed(&ada, at).variant);
+        assert_ne!(listed(&ada, UNIX_EPOCH).variant, listed(&ada, at).variant);
+        // The same stream and position: one version, two facts.
+        assert_eq!(
+            (other.stream.as_str(), other.key.as_str(), other.position),
+            ("ada", PROFILE_KEY, 7)
+        );
     }
 
     #[test]

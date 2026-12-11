@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::auth::{ingestor_principal, ingestor_session, verify_authenticity, INGESTOR_ROLE};
 use super::map::{
     grant_source, ingress_fact, looks_like_action_event, normalize_ingress_body, profile_source,
-    IngressFact, ZitadelIngressInput,
+    provider_time, IngressFact, ZitadelIngressInput,
 };
 
 /// Command name, and the path of its HTTP edge (POST `/{COMMAND}`).
@@ -64,6 +64,7 @@ pub async fn handle(ctx: &CausalCommandContext<'_, ()>, input: ZitadelIngressInp
             "{reason}: a Zitadel delivery needs the `sequence` of its event on its own aggregate"
         ))
     };
+    let occurred_at = provider_time(input.created_at.as_deref());
     let skip = match ingress_fact(&input) {
         None => "unmapped_event_type",
         Some(IngressFact::Partial) => "partial_event",
@@ -74,7 +75,7 @@ pub async fn handle(ctx: &CausalCommandContext<'_, ()>, input: ZitadelIngressInp
             payload.provider_subject = Some(mapped.profile.user_id.clone());
             payload.user_kind = Some(mapped.profile.user_kind.clone());
             return ctx
-                .publish_external(source, mapped.profile)
+                .publish_external(source, mapped.occurred_at, mapped.profile)
                 .commit()?
                 .succeeded(payload);
         }
@@ -82,7 +83,7 @@ pub async fn handle(ctx: &CausalCommandContext<'_, ()>, input: ZitadelIngressInp
             let source = grant_source(&grant.grant_id, grant.source_position).map_err(refused)?;
             payload.published = Some(ZitadelUserGrant::DESCRIPTOR.name.to_string());
             return ctx
-                .publish_external(source, grant)
+                .publish_external(source, occurred_at, grant)
                 .commit()?
                 .succeeded(payload);
         }
@@ -91,7 +92,7 @@ pub async fn handle(ctx: &CausalCommandContext<'_, ()>, input: ZitadelIngressInp
                 grant_source(&removed.grant_id, removed.source_position).map_err(refused)?;
             payload.published = Some(ZitadelUserGrantRemoved::DESCRIPTOR.name.to_string());
             return ctx
-                .publish_external(source, removed)
+                .publish_external(source, occurred_at, removed)
                 .commit()?
                 .succeeded(payload);
         }
