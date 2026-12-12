@@ -381,6 +381,9 @@ impl OutboxStore for CellSqlOutboxStore {
     ) -> Result<(), RepositoryError> {
         self.settle(claim, outbox::Transition::Release(error, retry_after))
     }
+    async fn hand_back(&self, claim: &OutboxClaimRef) -> Result<(), RepositoryError> {
+        self.settle(claim, outbox::Transition::HandBack)
+    }
     async fn requeue_failed(&self, message_id: &str) -> Result<(), RepositoryError> {
         self.connection.transaction(|executor| {
             finish_sql(outbox::requeue_failed(

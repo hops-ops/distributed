@@ -189,6 +189,20 @@ impl OutboxStore for InMemoryOutboxStore {
         }
     }
 
+    fn hand_back<'a>(
+        &'a self,
+        claim: &'a OutboxClaimRef,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+        async move {
+            self.update_outbox_message(&claim.message_id, |message| {
+                let now = crate::time::now();
+                ensure_active_claim(message, Some(claim), now)?;
+                message.hand_back(now)?;
+                Ok(())
+            })
+        }
+    }
+
     fn requeue_failed<'a>(
         &'a self,
         message_id: &'a str,

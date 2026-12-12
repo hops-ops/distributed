@@ -387,8 +387,7 @@ mod sqlite {
         // The candidate scan of `claim_sqlite`, with its binds inlined.
         let order = crate::repository::sql::outbox::STREAM_ORDER
             .replace("{row}", "outbox_messages")
-            .replace("{worker}", "'worker'")
-            .replace("{deadline}", "2");
+            .replace("{except}", " AND earlier.message_id NOT IN ('held-1')");
         let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "EXPLAIN QUERY PLAN SELECT message_id FROM outbox_messages WHERE \
              status IN ('pending', 'in_flight') AND ((status = 'pending' AND next_available_at <= 1) \

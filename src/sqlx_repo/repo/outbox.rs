@@ -107,6 +107,13 @@ where
         }
     }
 
+    fn hand_back<'a>(
+        &'a self,
+        claim: &'a OutboxClaimRef,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+        transition_claimed_outbox_message(&self.pool, claim, OutboxTransition::HandBack)
+    }
+
     fn fail<'a>(
         &'a self,
         claim: &'a OutboxClaimRef,

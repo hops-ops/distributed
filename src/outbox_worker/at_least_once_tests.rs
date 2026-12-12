@@ -65,6 +65,10 @@ impl OutboxStore for CompleteOnceFailingStore {
         self.inner.release(claim, error, retry_after).await
     }
 
+    async fn hand_back<'a>(&'a self, claim: &'a OutboxClaimRef) -> Result<(), RepositoryError> {
+        self.inner.hand_back(claim).await
+    }
+
     async fn requeue_failed<'a>(&'a self, message_id: &'a str) -> Result<(), RepositoryError> {
         self.inner.requeue_failed(message_id).await
     }

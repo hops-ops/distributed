@@ -114,20 +114,29 @@ in the queue.
 publishes: an aggregate event's aggregate type and id, sequence and
 publication ordinal, or an external fact's producer entity and position
 (`source_aggregate_type`, `source_aggregate_id`, `source_sequence`,
-`source_ordinal`). The claim takes a row only when no earlier row of its
-stream is left in the outbox, unless the same claim takes that row first; a
-published row is deleted, so an earlier row still there is pending, in flight
-or failed. So:
+`source_ordinal`). A stream is the rows of one source **and one
+destination**: a point-to-point send an aggregate commit stamps with its
+source is ordered among the sends to the same queue, never against the
+source's events or its sends to other queues, so a send that fails holds
+only the later sends to its queue, and a worker of one destination
+(`OutboxSource::with_destination`) is never held by a row bound elsewhere. A
+row with no source sequence is in no stream. The claim takes a row only when
+no earlier row of its stream is left in the outbox, unless the same claim has
+already taken that row; a published row is deleted, so an earlier row still
+there is pending, in flight or failed. So:
 
 - a row released for a retry holds the rows behind it until it is published:
   an after-commit hint for a later row, a poll, or a claim past a batch's
-  limit takes none of them;
+  limit takes none of them. A row a pass claimed behind the failing one is
+  handed back unpublished and that claim is not counted as an attempt, so it
+  goes out on its first attempt once the head is published;
 - a worker that dies holding a row holds its stream until the row's lease
   runs out; the next claim takes the row and the rows behind it, in order;
 - **a failed row holds its stream until it is requeued or discarded**: none
   of its aggregate's later events (or its entity's later facts) is
-  published. `distributed outbox failed` names the stream each failed row
-  holds (`HOLDS`). Fix the cause and requeue the row; for a row the broker
+  published (for a failed send, none of the later sends to its queue).
+  `distributed outbox failed` names the stream each failed row holds
+  (`HOLDS`: `type/id from sequence.ordinal`, then `to <queue>` for a send). Fix the cause and requeue the row; for a row the broker
   will never accept, discard it.
 
 **Discarding a failed row** (`distributed outbox discard <id>`, or
@@ -143,8 +152,8 @@ and is applied over the gap. If the discarded event matters to a read model,
 rebuild it from the event store. A cell keeps no dead letters and refuses
 the discard.
 
-Rows with no stream (a message an aggregate commit does not stamp) are never
-held. Rows enqueued at one version (several messages a commit stamps with the
+Rows with no stream (a message an aggregate commit does not stamp, or one
+without a source sequence) are never held. Rows enqueued at one version (several messages a commit stamps with the
 aggregate's version, or variants of one external position) have no order
 among them. The outbox orders the rows it holds: an external fact enqueued
 after a later fact of its entity was already published (two commands that
@@ -153,12 +162,12 @@ stream-ordered projector stops on it; use `source: external_snapshot` for
 facts that can arrive that way.
 
 Each claim checks every candidate for an earlier row of its stream, an index
-search (`outbox_messages_stream_idx`). A claim of 100 rows from a backlog of
-100,000 took the same time with and without the check on Postgres (about
-1-2 ms). Rows held behind an unpublished row are skipped one by one: with
-50,000 rows held behind one failed row and older than every claimable row,
-each claim took about 270 ms, until the row is requeued and published (or
-discarded).
+search (`outbox_messages_stream_idx`, on source, destination, sequence and
+ordinal). A claim of 100 rows from a backlog of 100,000 took the same time
+with and without the check on Postgres (about 1.5 ms). Rows held behind an
+unpublished row are skipped one by one: with 50,000 rows held behind one
+failed row and older than every claimable row, each claim took about 440 ms
+on Postgres, until the row is requeued and published (or discarded).
 
 The polling worker is the `OutboxDispatcher` primitive composed with your
 runtime's timer. Run it when no bus is attached, or as an extra competing

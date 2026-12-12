@@ -165,14 +165,16 @@ does not cover internal changes.
   dead-lettered.
 - **Breaking:** the outbox claims a row only when no earlier row of its
   stream (an aggregate by sequence and publication ordinal, an external
-  fact's entity by position) is left, unless the same claim takes it first,
+  fact's entity by position; a point-to-point send only among the sends to
+  its queue) is left, unless the same claim has already taken it,
   so a stream's rows reach the bus in its order across passes, retries,
   hints and workers. A row waiting out a retry, held by a worker, or failed
   holds the rows behind it: **a failed row holds its stream until it is
   requeued or discarded** (`distributed outbox failed` shows the stream
   under `HOLDS`; `distributed outbox discard <id>` records the row as a
-  discarded dead letter and deletes it). `OutboxStore` has a new required
-  method, `discard_failed`.
+  discarded dead letter and deletes it). A row a pass claimed but held back
+  behind a failure is handed back without counting an attempt.
+  `OutboxStore` has new required methods, `discard_failed` and `hand_back`.
   Migration 22 adds `outbox_messages.source_ordinal` and the
   `outbox_messages_stream_idx` index. External facts' rows now carry their
   entity as their source (`x-distributed-source-aggregate-*` headers; Kafka

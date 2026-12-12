@@ -111,8 +111,9 @@ pub struct OutboxArgs {
 #[derive(Subcommand, Debug)]
 pub enum OutboxCommands {
     /// List outbox rows that failed permanently, oldest first. A failed row
-    /// of an aggregate stream holds the stream's later rows until it is
-    /// requeued: HOLDS names that stream.
+    /// of a stream holds the stream's later rows until it is requeued or
+    /// discarded: HOLDS names that stream (its source, and its queue for a
+    /// point-to-point send).
     Failed {
         #[arg(long, default_value_t = 100)]
         limit: usize,
@@ -570,6 +571,17 @@ mod tests {
         message.source_ordinal = 1;
         assert_eq!(held_stream(&message).as_deref(), Some("order/o-1 from 3.1"));
         assert_eq!(outbox_row(&message)["holds_stream"], "order/o-1 from 3.1");
+        message.destination = Some("billing".into());
+        assert_eq!(
+            held_stream(&message).as_deref(),
+            Some("order/o-1 from 3.1 to billing")
+        );
+        message.source_sequence = None;
+        assert_eq!(
+            held_stream(&message),
+            None,
+            "an unsequenced row holds nothing"
+        );
     }
 
     #[test]

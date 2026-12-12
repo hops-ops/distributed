@@ -258,11 +258,11 @@
       "description": "outbox stream order",
       "sqlite": {
         "path": "migrations/sqlite/0022_outbox_stream_order.sql",
-        "sha256": "0e543d8b919310e2a6811cca59aca3c47a8c5ca904a1a42d1a82d6b1c9d5ec7c"
+        "sha256": "648ab1cd0cd2bf0dcd12b5a89733be8694a7d9c30f6d9c6a009d0a1a2d418b76"
       },
       "postgres": {
         "path": "migrations/postgres/0022_outbox_stream_order.sql",
-        "sha256": "41e87af064982b22bb3ca13dbec82801c7ee2ad19a206104b3600bed3d37b69a"
+        "sha256": "98f00b71284e89b5148200315ae8feeeccb162772ed59ff78d21195f9cdd0b88"
       }
     }
   ]

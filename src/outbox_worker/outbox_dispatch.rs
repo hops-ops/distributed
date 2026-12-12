@@ -333,7 +333,7 @@ pub(crate) struct SettleOutcome {
 enum Publish {
     Published,
     Failed(TransportError),
-    /// Not published: an earlier row of its aggregate failed in this pass.
+    /// Not published: an earlier row of its stream failed in this pass.
     HeldBack,
 }
 
@@ -349,14 +349,15 @@ enum Publish {
 /// claims — the dispatcher claims first, and a mailbox-less hook is handed
 /// rows the test path spawned after commit.
 ///
-/// Rows of one source aggregate are published one after another in claim
-/// order, which the claim makes the stream's order, and its first failure
-/// stops them: the rows behind it are released unpublished, and the claim
-/// takes none of them again before the failed row has been published. Rows
-/// without a source aggregate (external facts) are never held back. With `publish_concurrency` 1 the
-/// whole batch is published in claim order; higher values publish that many
-/// aggregates (or rows without one) at once, so order holds only within an
-/// aggregate.
+/// Rows of one stream (a source with a destination, or none; see
+/// [`OutboxMessage::source_stream`]) are published one after another in
+/// claim order, which the claim makes the stream's order, and its first
+/// failure stops them: the rows behind it are handed back unpublished,
+/// without counting an attempt, and the claim takes none of them again
+/// before the failed row has left the outbox. Rows of no stream are never
+/// held back. With `publish_concurrency` 1 the whole batch is published in
+/// claim order; higher values publish that many streams (or rows of none) at
+/// once, so order holds only within a stream.
 ///
 /// Publish failures are not errors — they are settled into the outcome. Only
 /// a store failure returns `Err`. If the batched complete itself fails, the
@@ -377,18 +378,20 @@ where
     P: MessagePublisher,
 {
     // Rows are published in chains, each in claim order. With a concurrency
-    // of one the batch is a single chain; otherwise each source aggregate is
-    // a chain, and so is each row without one.
-    type Aggregate = Option<(String, String)>;
-    let mut chains: Vec<Vec<(Aggregate, OutboxClaimRef, Message)>> = Vec::new();
-    let mut chain_of: HashMap<(String, String), usize> = HashMap::new();
+    // of one the batch is a single chain; otherwise each stream is a chain,
+    // and so is each row of none.
+    type Stream = Option<(String, String, String)>;
+    let mut chains: Vec<Vec<(Stream, OutboxClaimRef, Message)>> = Vec::new();
+    let mut chain_of: HashMap<(String, String, String), usize> = HashMap::new();
     let sequential = publish_concurrency.get() == 1;
     for message in claimed {
         let claim = OutboxClaimRef::from_message(&message)?;
         let aggregate = message
             .source_aggregate_type
             .clone()
-            .zip(message.source_aggregate_id.clone());
+            .zip(message.source_aggregate_id.clone())
+            .filter(|_| message.source_sequence.is_some())
+            .map(|(kind, id)| (kind, id, message.destination.clone().unwrap_or_default()));
         let index = if sequential {
             0
         } else {
@@ -403,10 +406,10 @@ where
         chains[index].push((aggregate, claim, Message::from(message)));
     }
 
-    let results: Vec<Vec<(Aggregate, OutboxClaimRef, Publish)>> =
+    let results: Vec<Vec<(Stream, OutboxClaimRef, Publish)>> =
         stream::iter(chains.into_iter().map(|chain| async move {
             let mut results = Vec::with_capacity(chain.len());
-            let mut failed: Vec<(String, String)> = Vec::new();
+            let mut failed: Vec<(String, String, String)> = Vec::new();
             for (aggregate, claim, message) in chain {
                 let result = if aggregate.as_ref().is_some_and(|key| failed.contains(key)) {
                     Publish::HeldBack
@@ -449,15 +452,10 @@ where
                         OutboxPublishFailureAction::Failed => outcome.failed += 1,
                     }
                 }
-                // The claim keeps it behind the failed row of its stream.
+                // Never offered to the bus, so not an attempt; the claim
+                // keeps it behind the failed row of its stream.
                 Publish::HeldBack => {
-                    store
-                        .release(
-                            &claim,
-                            "an earlier message of its aggregate failed to publish",
-                            Duration::ZERO,
-                        )
-                        .await?;
+                    store.hand_back(&claim).await?;
                     outcome.released += 1;
                 }
             }

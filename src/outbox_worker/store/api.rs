@@ -200,6 +200,14 @@ pub trait OutboxStore: Send + Sync {
         retry_after: Duration,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
 
+    /// Hand a claimed row back without counting the claim as an attempt:
+    /// it was never offered to the bus (an earlier row of its stream failed
+    /// first). It is claimable again at once, its last error kept.
+    fn hand_back<'a>(
+        &'a self,
+        claim: &'a OutboxClaimRef,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
+
     fn fail<'a>(
         &'a self,
         claim: &'a OutboxClaimRef,

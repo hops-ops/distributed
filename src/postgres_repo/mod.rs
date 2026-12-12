@@ -192,6 +192,7 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
                     .bind(&request.worker_id)
                     .bind(claimed_until_epoch)
                     .bind(requested.as_deref())
+                    .bind(rows.iter().map(OutboxMessage::id).collect::<Vec<_>>())
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(|err| repository_storage_error("claim outbox messages", err))?;
@@ -424,12 +425,12 @@ fn read_model_storage_error(operation: &str, err: sqlx::Error) -> TableStoreErro
 }
 
 /// The Postgres claim: one round of [`claim_outbox`](SqlxRepoBackend::claim_outbox),
-/// with the shared stream-order term.
+/// with the shared stream-order term. `$10` is the ids of the rows the
+/// earlier rounds took, which hold their streams for this claim only.
 fn claim_statement() -> String {
     let order = crate::repository::sql::outbox::STREAM_ORDER
         .replace("{row}", "candidate")
-        .replace("{worker}", "$7")
-        .replace("{deadline}", "$8");
+        .replace("{except}", " AND earlier.message_id <> ALL($10::text[])");
     format!(
         concat!(
             r#"

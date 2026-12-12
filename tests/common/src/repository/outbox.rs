@@ -1047,6 +1047,134 @@ where
     );
 }
 
+/// A stream is the rows of one source with one destination. A worker of
+/// one destination is never held by a row bound for another, and a send
+/// that fails for good holds only the later rows to its own queue: the
+/// source's events and its sends elsewhere go on.
+pub async fn a_send_holds_only_rows_to_its_own_destination<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("destination-stream");
+    let (x, y) = (unique_id("queue-x"), unique_id("queue-y"));
+    let send_x = commit_stream_row(&repo, &stream, Some(1), 0, Some(&x)).await;
+    let event = commit_stream_row(&repo, &stream, Some(2), 0, None).await;
+    let send_y = commit_stream_row(&repo, &stream, Some(3), 0, Some(&y)).await;
+    let later_x = commit_stream_row(&repo, &stream, Some(4), 0, Some(&x)).await;
+
+    // A worker of queue y, with the earlier send to x pending.
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new("worker-y", 10, Duration::from_secs(60)).to_destination(&y))
+        .await
+        .expect("claim for queue y");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, [send_y.as_str()], "a row to x holds no row to y");
+    outbox
+        .complete(&OutboxClaimRef::from_message(&claimed[0]).expect("claim"))
+        .await
+        .expect("complete");
+
+    // The send to x fails for good.
+    let head = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-x", vec![send_x.clone()], Duration::from_secs(60)),
+    )
+    .await;
+    let action = outbox
+        .record_failure(
+            &OutboxClaimRef::from_message(&head).expect("claim"),
+            "no such queue",
+            false,
+            1,
+        )
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Failed);
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(
+        ids,
+        [event.as_str()],
+        "the failed send holds the later send to x ({later_x}), not the event"
+    );
+}
+
+/// A row handed back behind a head that is retrying was never offered to
+/// the bus, so it is not an attempt: when the head publishes, the row behind
+/// it goes out on its first attempt.
+pub async fn a_row_behind_a_retrying_head_is_not_attempted<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync + Clone,
+{
+    let stream = unique_id("attempts-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0)]).await;
+    let dispatcher = OutboxDispatcher::new(
+        outbox.clone(),
+        FlakyPublisher::new(2),
+        "immediate:attempts-stream",
+        Duration::from_secs(60),
+        10,
+    );
+    for attempt in 1..=2 {
+        let pass = dispatcher.dispatch_batch(10).await.expect("failing pass");
+        assert_eq!(
+            (pass.claimed, pass.released, pass.published),
+            (2, 2, 0),
+            "pass {attempt}"
+        );
+        let head = find_outbox_by_id(&outbox, &rows[0]).await.expect("head");
+        let behind = find_outbox_by_id(&outbox, &rows[1])
+            .await
+            .expect("row behind");
+        assert_eq!((head.attempts, behind.attempts), (attempt, 0));
+        tokio::time::sleep(OUTBOX_RETRY.delay(attempt) + Duration::from_millis(30)).await;
+    }
+    let pass = dispatcher
+        .dispatch_batch(10)
+        .await
+        .expect("publishing pass");
+    assert_eq!(pass.published, 2);
+    assert_eq!(dispatcher.publisher().delivered(), rows);
+}
+
+/// A row with no source sequence is in no stream, as in the SQL stores: it
+/// neither holds nor waits for the rows of its source.
+pub async fn a_row_without_a_source_sequence_is_in_no_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("unsequenced-stream");
+    let unsequenced = commit_stream_row(&repo, &stream, None, 0, None).await;
+    let first = commit_stream_row(&repo, &stream, Some(1), 0, None).await;
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-u", vec![first.clone()], Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(claimed.id(), first, "an unsequenced row holds nothing");
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::new("worker-u", 10, Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(
+        claimed.id(),
+        unsequenced,
+        "an unsequenced row waits for nothing"
+    );
+    assert_eq!(claimed.source_stream(), None);
+}
+
 /// Commits one outbox row of stream `conformance.stream/{stream}` per
 /// `(sequence, ordinal)`, each in its own commit, in the given order, and
 /// returns their ids.
@@ -1056,22 +1184,39 @@ where
 {
     let mut ids = Vec::new();
     for (sequence, ordinal) in versions {
-        let id = unique_id(&format!("{stream}-{sequence}-{ordinal}"));
-        let mut message = outbox_message(&id, "stream.changed");
-        message.source_aggregate_type = Some("conformance.stream".into());
-        message.source_aggregate_id = Some(stream.into());
-        message.source_sequence = Some(*sequence);
-        message.source_ordinal = *ordinal;
-        let mut seat = added_seat(&unique_id("stream-seat"));
-        repo.clone()
-            .aggregate::<Seat>()
-            .outbox(message)
-            .commit(&mut seat)
-            .await
-            .expect("a stream row should commit");
-        ids.push(id);
+        ids.push(commit_stream_row(repo, stream, Some(*sequence), *ordinal, None).await);
     }
     ids
+}
+
+/// Commits one outbox row of source `conformance.stream/{stream}` at
+/// `sequence` and `ordinal`, bound for `destination`, and returns its id.
+async fn commit_stream_row<R>(
+    repo: &R,
+    stream: &str,
+    sequence: Option<u64>,
+    ordinal: u32,
+    destination: Option<&str>,
+) -> String
+where
+    R: TransactionalCommit + Clone + Send + Sync + 'static,
+{
+    let place = sequence.map_or_else(|| "none".to_string(), |sequence| sequence.to_string());
+    let id = unique_id(&format!("{stream}-{place}-{ordinal}"));
+    let mut message = outbox_message(&id, "stream.changed");
+    message.source_aggregate_type = Some("conformance.stream".into());
+    message.source_aggregate_id = Some(stream.into());
+    message.source_sequence = sequence;
+    message.source_ordinal = ordinal;
+    message.destination = destination.map(str::to_string);
+    let mut seat = added_seat(&unique_id("stream-seat"));
+    repo.clone()
+        .aggregate::<Seat>()
+        .outbox(message)
+        .commit(&mut seat)
+        .await
+        .expect("a stream row should commit");
+    id
 }
 
 async fn commit_outbox_for_seat<R>(repo: &R, seat_id: String, message_id: &str, event_type: &str)

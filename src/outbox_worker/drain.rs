@@ -579,6 +579,13 @@ mod tests {
             self.inner.release(claim, error, retry_after)
         }
 
+        fn hand_back<'a>(
+            &'a self,
+            claim: &'a OutboxClaimRef,
+        ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+            self.inner.hand_back(claim)
+        }
+
         fn requeue_failed<'a>(
             &'a self,
             message_id: &'a str,
