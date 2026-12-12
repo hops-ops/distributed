@@ -16,6 +16,9 @@
 //! - [`TITLES`] (stream-ordered) needs each note's events in order and stops
 //!   with `out_of_order_input` on one that arrives after a later one.
 //!
+//! A third, [`LABELS`] (`source: aggregate_snapshot`), is fed facts derived
+//! from those events, two rows per event, each at its event's version.
+//!
 //! The read models and the projection protocol live in one SQLite file per
 //! scenario, so what differs between runs is the bus alone.
 
@@ -29,14 +32,14 @@ use distributed::bus::{
     SubscriptionPlan, TransportError,
 };
 use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
-use distributed::domain_event::DomainState;
+use distributed::domain_event::{DomainEventOccurrence, DomainState};
 use distributed::graphql::{AuthorizedReadModel, ModelPermissions, ReadModels};
 use distributed::microsvc::{
     AggregateDependencies, Routes, Service, ServiceStores, Session, SqlStores, SqliteStores,
     StoppedProjection, USER_ID_KEY,
 };
 use distributed::mutation::Mutation;
-use distributed::outbox::OutboxMessageStatus;
+use distributed::outbox::{OutboxMessage, OutboxMessageStatus};
 use distributed::outbox_worker::OutboxStore;
 use distributed::projection::lower::{EventualOnly, ProjectionDescriptor};
 use distributed::projection::LocalProjectionMounts;
@@ -148,6 +151,15 @@ impl Sheet {
     }
 }
 
+/// A fact derived from a `sheet.*` event: one label's whole state as of the
+/// event.
+#[derive(Clone, Debug, Serialize, Deserialize, distributed::domain_event::DomainEvent)]
+#[domain_event(name = "sheet.labeled", version = 1)]
+pub struct SheetLabeled {
+    pub label_id: String,
+    pub text: String,
+}
+
 /// [`SNAPSHOTS`]' read model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
 #[readmodel(table = "conformance_sheet_snapshots", primary_key = ["sheet_id"])]
@@ -164,6 +176,21 @@ pub struct SheetTitles {
     #[readmodel(id)]
     pub sheet_id: String,
     pub title: String,
+}
+
+/// [`LABELS`]' read model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[readmodel(table = "conformance_sheet_labels", primary_key = ["label_id"])]
+pub struct SheetLabels {
+    #[readmodel(id)]
+    pub label_id: String,
+    pub text: String,
+}
+
+impl AuthorizedReadModel for SheetLabels {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+    }
 }
 
 impl AuthorizedReadModel for SheetSnapshots {
@@ -210,6 +237,29 @@ distributed::projection! {
     };
 }
 
+#[allow(non_snake_case)]
+pub fn SaveLabel() -> Mutation<()> {
+    distributed::mutation! {
+        mutation SaveLabel {
+            upsert_sheet_labels(object: $input.label)
+        }
+    }
+}
+
+distributed::projection! {
+    pub const LABELS: ProjectionDescriptor<EventualOnly> = {
+        name: "conformance_sheet_labels",
+        version: 1,
+        model: SheetLabels,
+        source: aggregate_snapshot,
+        on {
+            events: [SheetLabeled],
+            mutation: SaveLabel,
+            input: { label: body },
+        },
+    };
+}
+
 distributed::projection! {
     pub const TITLES: ProjectionDescriptor<EventualOnly> = {
         name: "conformance_sheet_titles",
@@ -228,12 +278,14 @@ distributed::projection! {
 enum Consumes {
     Snapshots,
     Titles,
+    Labels,
 }
 
 fn projections() -> LocalProjectionMounts {
     LocalProjectionMounts::builder(APPLICATION, "domain-events")
         .eventual(SNAPSHOTS)
         .eventual(TITLES)
+        .eventual(LABELS)
         .build()
         .expect("projection catalog")
 }
@@ -264,6 +316,7 @@ impl Database {
                 ReadModels::new(APPLICATION)
                     .model::<SheetSnapshots>()
                     .model::<SheetTitles>()
+                    .model::<SheetLabels>()
                     .catalog(),
             )
             .await
@@ -314,6 +367,7 @@ impl<'h, H: BusHarness> Fixture<'h, H> {
         match consumes {
             Consumes::Snapshots => routes.consume_projection(projections().projector(SNAPSHOTS)),
             Consumes::Titles => routes.consume_projection(projections().projector(TITLES)),
+            Consumes::Labels => routes.consume_projection(projections().projector(LABELS)),
         }
     }
 
@@ -386,6 +440,9 @@ impl<'h, H: BusHarness> Fixture<'h, H> {
             Consumes::Titles => {
                 "SELECT sheet_id, title FROM conformance_sheet_titles ORDER BY sheet_id"
             }
+            Consumes::Labels => {
+                "SELECT label_id, text FROM conformance_sheet_labels ORDER BY label_id"
+            }
         };
         sqlx::query_as(query)
             .fetch_all(self.read.stores.events.pool())
@@ -451,6 +508,78 @@ pub async fn a_snapshot_projection_converges_under_shuffle_and_republish<H: BusH
         .expect("a late snapshot never stops its projection");
     assert_eq!(fixture.rows(Consumes::Snapshots).await, final_rows());
     assert_eq!(fixture.stopped(Consumes::Snapshots).await, []);
+}
+
+/// The facts a host derives from `events`: for each event, its sheet's title
+/// label and shouted label, whole, at the event's version.
+fn labels(events: &[Message]) -> Vec<Message> {
+    events
+        .iter()
+        .flat_map(|event| {
+            let parent = DomainEventOccurrence::from_canonical_bytes(event.payload())
+                .expect("a canonical occurrence");
+            let sheet: SheetState = parent.decode_body().expect("a sheet's state");
+            [
+                ("title", sheet.title.clone()),
+                ("shout", sheet.title.to_uppercase()),
+            ]
+            .map(|(label, text)| {
+                let fact = parent
+                    .derive(
+                        "sheet-labeler",
+                        label,
+                        &SheetLabeled {
+                            label_id: format!("{}/{label}", sheet.sheet_id),
+                            text,
+                        },
+                    )
+                    .expect("derive a label");
+                Message::from(
+                    OutboxMessage::from_domain_event_occurrence(&fact).expect("a label message"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// A snapshot projection fed by derived facts converges whatever the order
+/// and however often a fact arrives. Every fact is received once: a late one
+/// is superseded by its row, not dropped, and a fact older than its stream's
+/// head still writes a row nothing newer holds.
+pub async fn a_derived_fact_snapshot_projection_converges_under_shuffle_and_republish<
+    H: BusHarness,
+>(
+    harness: &H,
+) {
+    let fixture = Fixture::start(harness).await;
+    fixture
+        .drain(Consumes::Labels)
+        .await
+        .expect("an empty group drains");
+    let facts = labels(&fixture.record(HISTORY).await);
+    // Newest first, then every fact again in another order.
+    let shuffled = facts
+        .iter()
+        .rev()
+        .chain([3, 8, 0, 6, 1, 9, 4, 2, 7, 5].map(|n| &facts[n]));
+    fixture.publish(shuffled).await;
+
+    fixture
+        .drain(Consumes::Labels)
+        .await
+        .expect("a late derived fact never stops its projection");
+    assert_eq!(
+        fixture.rows(Consumes::Labels).await,
+        [
+            ("s1/shout", "ONE, LAST"),
+            ("s1/title", "one, last"),
+            ("s2/shout", "TWO, AGAIN"),
+            ("s2/title", "two, again"),
+        ]
+        .map(|(label, text)| (label.to_string(), text.to_string()))
+    );
+    assert_eq!(fixture.receipts().await, facts.len() as i64);
+    assert_eq!(fixture.stopped(Consumes::Labels).await, []);
 }
 
 /// Each occurrence takes effect once, however often it is delivered: a
@@ -812,6 +941,7 @@ macro_rules! projector_conformance_tests {
             }
 
             scenario!(a_snapshot_projection_converges_under_shuffle_and_republish);
+            scenario!(a_derived_fact_snapshot_projection_converges_under_shuffle_and_republish);
             scenario!(each_occurrence_takes_effect_once_under_redelivery);
             scenario!(a_restarted_projector_resumes_without_loss);
             scenario!(a_late_input_stops_a_stream_projection_until_it_is_discarded);

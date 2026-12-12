@@ -67,7 +67,10 @@ harnesses by `tests/common/src/transport/projector.rs`
 - A **snapshot projection** (`source: aggregate_snapshot` or
   `external_snapshot`) runs on every bus. A late event proves itself
   superseded and changes nothing, so it converges however its events are
-  shuffled or repeated.
+  shuffled or repeated. The same holds for one fed by facts derived from
+  events (`DomainEventOccurrence::derive`), each fenced on its parent's
+  version row by row, given the deriver's promises in
+  [derived occurrences](guides/projections-and-read-models.md#input-identity-and-order).
 - Every projection applies each occurrence once: a redelivered event finds
   its receipt and writes nothing, and a restarted projector resumes where it
   stopped.

@@ -112,16 +112,53 @@ message the failed generation applied is still a duplicate.
 A message id is one input per partition. Another partition of the same
 topology applies the same message on its own.
 
-**Derived occurrences.** A fact derived from an event carries its parent's
-stream version under its own message id. Several facts derived from one
-event, and the event itself, share one version and are unordered among
-themselves: none is late, and they arrive in whatever order the bus delivers
-them. In a stream-ordered program each applies once. In a snapshot program a
-row is a whole-row write, so the first of them to reach a row wins: a later
-one at the row's version writes nothing, confirms the row and records its
-receipt. A program that needs an order between facts derived from one event
-must not rely on the stream version for it. Put the order in the facts
-themselves, or derive one fact.
+**Derived occurrences.** A fact derived from an event
+(`DomainEventOccurrence::derive`) carries its parent's stream version under
+its own message id, and its parent's origin: a fact derived from an
+aggregate's event belongs to that aggregate's stream, one derived from an
+external fact to that fact's stream. Several facts derived from one event,
+and the event itself, share one version and are unordered among themselves:
+none is late against another, and they arrive in whatever order the bus
+delivers them. Facts derived from different events of one stream are
+ordered by their parents, so a bus that reorders the parents' facts makes
+one late. In a stream-ordered program that stops the partition with
+`out_of_order_input`, as a late event does.
+
+On a bus that does not order (the celld Queue, Knative's default delivery),
+declare the program fed by derived facts a snapshot program of its parents'
+origin: `source: aggregate_snapshot` for facts derived from aggregates'
+events, `source: external_snapshot` for facts derived from external facts.
+The program refuses a fact of the other origin. Each row a derived fact
+writes is then fenced on its parent's version, row by row: a fact older than
+its stream's head still writes a row that no newer fact has written, and a
+fact older than its row's version writes nothing, observes the row and
+records its receipt (superseded, not dropped). A fact delivered again is a
+duplicate. Rows are owned by one stream: a fact derived from another
+aggregate's event cannot take over a row; it is refused and its partition
+stops with a `modeled_apply` failure.
+
+The framework cannot see how a fact was derived. Declaring snapshot order is
+the deriver's promise that:
+
+1. a fact is a function of its parent alone: deriving again from the same
+   event gives the same facts with the same bytes, whatever has happened
+   since;
+2. each fact carries the whole state of every row it writes as of its
+   parent's version, never a change to apply to the row's current state;
+3. where a later parent must remove a row an earlier parent wrote, the
+   removal is a fact of its own: the deriver publishes a fact that deletes
+   the row (a tombstone at the later parent's version), because a fact that
+   is not published removes nothing. A program whose later parents write
+   other rows instead (keys that carry the parent's revision, say) and
+   leave earlier rows as they are needs no removal facts;
+4. facts of one parent, the parent itself included, never write one row with
+   different content. They share a version, so the first to reach the row
+   keeps it, and which one is first is up to the bus.
+
+Break one and nothing fails: the read model quietly holds wrong rows.
+A program that needs an order between facts derived from one event must not
+rely on the stream version for it. Put the order in the facts themselves, or
+derive one fact.
 
 **Growth.** `projection_stream_heads` holds one row per stream a partition
 has seen: for each projector, the number of distinct aggregates (or external
@@ -243,6 +280,18 @@ retained stream without creating consumers or acknowledging messages, but cannot
 prove that unpublished events or earlier deleted streams never existed.
 `from_complete_history_with_coverage` additionally checks the history against
 `AggregateRebuildCoverage` captured from the original event store.
+
+A program fed by [derived facts](#input-identity-and-order) rebuilds from a
+history of those facts, as one fed by external facts does from theirs. No
+sequence prefix can be checked for them (a parent may derive nothing, and
+the aggregate's event store never holds them), so the caller vouches that the
+history holds every fact the deriver published. The other checks hold: every
+existing row must be covered, its stored fact present and not newer than the
+history's, so a rebuild from a partial history fails closed rather than take
+a row back. When no such archive exists, re-derive instead: run the deriver
+again over the parents' history and publish what it gives. By promise 1 each
+fact has its old id, so one already applied is a duplicate, and a missing
+one applies or is superseded by its row.
 
 Rebuild is bounded offline maintenance for one active local, unit-partition
 snapshot binding: at most 10,000 records and 100,000 occurrences / 64 MiB of
