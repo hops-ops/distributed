@@ -250,25 +250,25 @@ pub(crate) const STREAM_ORDER: &str = "({row}.source_aggregate_type IS NULL OR N
      < ({row}.source_sequence, {row}.source_ordinal){except}))";
 
 /// [`STREAM_ORDER`] for SQLite, excepting the rows `held` by this claim.
+/// The ids go in as one JSON array bind, since a cell's SQLite takes at most
+/// 100 bound values per statement.
 #[cfg(any(
     feature = "sqlite",
     all(feature = "cloudflare-workers", target_arch = "wasm32")
 ))]
-fn in_stream_order<'a>(statement: &mut Statement<'a>, held: &[&'a str]) {
+fn in_stream_order(statement: &mut Statement<'_>, held: &[&str]) -> Result<(), RepositoryError> {
     let term = STREAM_ORDER.replace("{row}", "outbox_messages");
     let (head, tail) = term.split_once("{except}").expect("an except slot");
     statement.push(format!(" AND {head}"));
     if !held.is_empty() {
-        statement.push(" AND earlier.message_id NOT IN (");
-        for (index, id) in held.iter().enumerate() {
-            if index > 0 {
-                statement.push(", ");
-            }
-            statement.push_bind(*id);
-        }
-        statement.push(")");
+        statement.push(" AND earlier.message_id NOT IN (SELECT value FROM json_each(");
+        let held = serde_json::to_string(held)
+            .map_err(|error| RepositoryError::Model(error.to_string()))?;
+        statement.push_bind(SqlBind::Text(held));
+        statement.push("))");
     }
     statement.push(tail.to_string());
+    Ok(())
 }
 
 /// SQLite has no row-lock/SKIP LOCKED claim. Both SQLx SQLite and cells use
@@ -306,7 +306,7 @@ pub(crate) async fn claim_sqlite<E: SqlExecutor>(
             let mut query = Statement::new("SELECT message_id FROM outbox_messages WHERE ");
             claimable(&mut query, now);
             destination(&mut query, &request);
-            in_stream_order(&mut query, &held);
+            in_stream_order(&mut query, &held)?;
             query.push(" ORDER BY created_at ASC, message_id ASC LIMIT ");
             query.push_bind(signed(remaining as u64, "outbox claim limit")?);
             executor
@@ -338,7 +338,7 @@ pub(crate) async fn claim_sqlite<E: SqlExecutor>(
                 .collect();
             claimable(&mut update, now);
             destination(&mut update, &request);
-            in_stream_order(&mut update, &held);
+            in_stream_order(&mut update, &held)?;
             if executor.execute(update).await? == 0 {
                 continue;
             }
