@@ -286,7 +286,7 @@ A zone is in one of three **tiers**:
 - **Hot**: someone is connected; full `tick_rate` (30 Hz).
 - **Idle**: empty; ticks at `idle_tick_rate` (1 Hz) so timers and
   respawns keep going. Return `true` from `Zone::wants_background` to stay
-  Idle forever (a city clock, say) or from `has_pending_work` to stay Hot.
+  Idle forever (a city clock, say) or some `pending_work` to stay Hot.
 - **Dormant**: idle for `dormant_after` (30 s); no ticks. With
   hibernation on, a Dormant zone is saved and unloaded (see
   [Scaling out](#scaling-out-zones-as-celld-objects)).

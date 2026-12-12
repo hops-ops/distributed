@@ -184,8 +184,8 @@ impl Zone for Swarm {
         }
     }
 
-    fn has_pending_work(&self) -> bool {
-        true
+    fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
+        Some("always")
     }
 }
 

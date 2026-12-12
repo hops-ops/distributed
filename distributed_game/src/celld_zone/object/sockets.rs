@@ -175,43 +175,59 @@ impl<Z: CelldZone> ZoneObject<Z> {
             Err(e) => {
                 reject(ws, e.code, &e.message);
                 if woke {
+                    // Woken for a join it then refused: it ticks, so it
+                    // goes dormant and hibernates (and drives what its
+                    // snapshot left in flight) like any emptied zone.
                     self.store_status().await;
+                    self.start_loop();
                 }
             }
         }
         Ok(())
     }
 
-    /// A near watcher arrived on an awake zone that is not ticking
-    /// (dormant): it is active again and ticks.
-    pub(super) async fn keep_awake(&self) {
-        {
+    /// After something reached the zone between ticks (a near watcher, a
+    /// zone message, a world view, a service message): a zone that is not
+    /// ticking (dormant) but now occupied (a near watcher, pending work
+    /// such as a mob that came in) is active again and ticks, so the work
+    /// is driven and the zone goes dormant and hibernates after it. One
+    /// that stays unoccupied sends the mail and writes the facts the
+    /// delivery made now (no tick would).
+    pub(super) async fn after_delivery(&self) {
+        let (start, mail) = {
             let mut inner = self.inner.borrow_mut();
-            if inner.host.is_none() {
+            if inner.ticking || inner.host.is_none() {
                 return;
             }
-            if inner.state != RoomState::Active {
+            let start = inner.occupied();
+            if start && inner.state != RoomState::Active {
                 inner.state = RoomState::Active;
                 inner.report(ACTIVITY_ACTIVE);
             }
+            let mail = inner
+                .host
+                .as_mut()
+                .map(ZoneHost::take_zone_messages)
+                .unwrap_or_default();
+            (start, mail)
+        };
+        self.send_zone_messages(mail);
+        if start {
+            self.store_status().await;
+            self.start_loop();
+        } else {
+            self.spool().await;
         }
-        self.store_status().await;
-        self.start_loop();
     }
 
     pub(super) fn after_join(&self, principal: String) {
         let Some(work) = Z::after_join(&self.env, &principal) else {
             return;
         };
-        let inner = self.inner.clone();
+        let this = self.handle();
         wasm_bindgen_futures::spawn_local(async move {
             if let Some(message) = work.await {
-                let mut inner = inner.borrow_mut();
-                if let Some(host) = inner.host.as_mut() {
-                    host.deliver(ZoneInbound::Message(message));
-                    inner.flush();
-                }
-                // Facts the message produced are written on the next tick.
+                this.deliver_message(message).await;
             }
         });
     }

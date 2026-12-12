@@ -53,7 +53,7 @@ impl<Z: Zone> ZoneHost<Z> {
 
     pub(super) fn evaluate_tier(&mut self, now: Duration) {
         let present = !self.core.players.is_empty() || !self.core.clients.is_empty();
-        if present || self.zone.has_pending_work() {
+        if present || self.zone.pending_work().is_some() {
             self.set_tier(Tier::Hot, now);
             return;
         }

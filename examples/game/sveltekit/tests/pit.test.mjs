@@ -515,10 +515,14 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 				const dead = await p.evaluate(() => document.querySelector('canvas')?.dataset.dead);
 				console.error(`${who}: at ${await here(p)}, dead ${dead}, near [${await nearRooms(p)}], sees pit.0.0 ${await roomStatus(p, 'pit.0.0')}`);
 			}
-			// The room's own account of what keeps it awake.
-			const info = await fetch(`${celld.url}/zones/pit.0.0/info`).then((r) => r.json()).catch((e) => ({ error: String(e) }));
-			const { status, ticking, players, near, pendingWork, observers, factsInFlight, error: failed } = info;
-			console.error(`pit.0.0: ${JSON.stringify({ status, ticking, players, near, pendingWork, observers, factsInFlight, failed })}`);
+			// Each room's own account of what keeps it awake: the entrance and
+			// the rooms next door (a mob of one visiting another keeps both
+			// awake; `pendingWork` says which mob, where, after whom).
+			for (const zone of ['pit.0.0', 'pit.1.0', 'pit.0.1']) {
+				const info = await fetch(`${celld.url}/zones/${zone}/info`).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+				const { status, ticking, tick, activation, node, restored, droppedTicks, players, near, observers, pendingWork, factsInFlight, error: failed } = info;
+				console.error(`${zone}: ${JSON.stringify({ status, ticking, tick, activation, node, restored, droppedTicks, players, near, observers, pendingWork, factsInFlight, failed })}`);
+			}
 			throw error;
 		});
 		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { timeout: 10_000 });

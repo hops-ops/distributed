@@ -122,8 +122,8 @@ impl Zone for Hall {
     }
 
     /// Keep ticking at the Hot rate with nobody connected.
-    fn has_pending_work(&self) -> bool {
-        true
+    fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
+        Some("always")
     }
 
     fn replicate(&self, _out: &mut WorldView) {}

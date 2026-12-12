@@ -26,6 +26,7 @@
 //! room's id and life, so the reward settles once wherever it died.
 //! Bosses never cross.
 
+use std::fmt;
 use std::time::Duration;
 
 use distributed_game::collide::{bounce, Trace};
@@ -55,6 +56,15 @@ const AGGRO_TICKS: u64 = 300;
 const FIND_TICKS: u64 = 60;
 /// Visitors a room holds at once.
 const MAX_GUESTS: usize = 4;
+/// A visitor that gets nowhere this long (ticks, 3 s: it neither moved a
+/// metre nor struck) gives up: chasing, it walks back to where it came in;
+/// walking back, it goes home from where it stands. A player who stays
+/// next door out of its reach (behind a pillar) would otherwise keep it,
+/// and its empty home room, awake for good; one kiting it keeps it.
+const STALL_TICKS: u64 = 90;
+/// ... and no visit lasts longer than this (ticks, 60 s): then it goes
+/// home from where it stands, so its home room can always sleep.
+const VISIT_TICKS: u64 = 1800;
 
 /// A player who left through a side this activation (recent ones only).
 pub(super) struct Departed {
@@ -94,6 +104,9 @@ pub(super) struct Visit {
     pub side: u8,
     chase: String,
     arrived: u64,
+    /// Where it last got somewhere, and when ([`STALL_TICKS`]).
+    mark: (f32, f32),
+    busy: u64,
 }
 
 /// The side of this room facing the room next door at `step` (that room
@@ -333,14 +346,30 @@ impl MobPit {
         );
     }
 
-    /// Each tick: visitors beat and lapse, away slots past their grace come
-    /// back, old departures are forgotten.
+    /// Each tick: visitors beat and lapse, and are sent back when their
+    /// visit is over; away slots past their grace come back, old
+    /// departures are forgotten.
     pub(super) fn keep_crossings(&mut self, ctx: &mut Ctx<'_, Self>) {
         let tick = ctx.tick();
         self.departed.retain(|d| tick <= d.tick + FOLLOW_TICKS);
         let mut beats = Vec::new();
-        for m in &mut self.mobs {
+        let mut over = Vec::new();
+        for (i, m) in self.mobs.iter_mut().enumerate() {
             if let Some(v) = &mut m.visit {
+                if dist((m.x, m.y), v.mark) > 1.0 || m.state == MobState::Windup {
+                    (v.mark, v.busy) = ((m.x, m.y), tick);
+                }
+                let stalled = tick.saturating_sub(v.busy);
+                if tick.saturating_sub(v.arrived) > VISIT_TICKS
+                    || (stalled > STALL_TICKS && m.state == MobState::Return)
+                {
+                    over.push(i);
+                } else if stalled > STALL_TICKS && m.state != MobState::Dead {
+                    // Chasing (or waiting) and getting nowhere: back.
+                    m.state = MobState::Return;
+                    m.target = None;
+                    v.busy = tick;
+                }
                 match v.held.poll(tick) {
                     Hold::Held => {}
                     Hold::Beat => beats.push((v.held.from().to_string(), v.held.transfer())),
@@ -359,6 +388,19 @@ impl MobPit {
         for (to, transfer) in beats {
             ctx.send_zone(&to, &PitMessage::MobBeat { transfer });
         }
+        for i in over {
+            self.visitor_home(ctx, i);
+        }
+    }
+
+    /// The crossings in flight, if any ([`Zone::pending_work`](distributed_game::Zone::pending_work)).
+    pub(super) fn crossings(&self) -> Option<Crossings<'_>> {
+        let busy = !self.departed.is_empty()
+            || self
+                .mobs
+                .iter()
+                .any(|m| m.follow.is_some() || m.away.is_some() || m.visit.is_some());
+        busy.then_some(Crossings(self))
     }
 
     /// A message from a room next door (anything else is ignored).
@@ -477,6 +519,8 @@ impl MobPit {
                     side: home_side((fx - rx, fy - ry)),
                     chase,
                     arrived: tick,
+                    mark: (x, y),
+                    busy: tick,
                 });
             }
             PitMessage::MobBeat { transfer } => {
@@ -690,6 +734,69 @@ impl MobPit {
         m.state = MobState::Chase;
         m.target = None;
         m.timer = 0;
+    }
+}
+
+/// A room's crossings in flight, described mob by mob (what keeps it
+/// ticking with nobody there): who each follows and into which room, where
+/// each away mob is, where each visitor is from, whom it chases and how
+/// long it has stayed, and the recent departures with their age (ticks).
+pub(super) struct Crossings<'a>(&'a MobPit);
+
+impl fmt::Display for Crossings<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pit = self.0;
+        let tick = pit.tick;
+        let (rx, ry) = pit.room.room;
+        let mut sep = "";
+        let mut item = |f: &mut fmt::Formatter<'_>, args: fmt::Arguments<'_>| {
+            let r = write!(f, "{sep}{args}");
+            sep = "; ";
+            r
+        };
+        for m in &pit.mobs {
+            let id = m.id.get();
+            if let Some(o) = &m.follow {
+                let to = room_zone((rx + o.step.0, ry + o.step.1));
+                let left = o.until.saturating_sub(tick);
+                item(
+                    f,
+                    format_args!(
+                        "mob {id} follows {} to {to} ({left} ticks left)",
+                        o.principal
+                    ),
+                )?;
+            }
+            if let Some(a) = &m.away {
+                item(f, format_args!("mob {id} away in {}", a.lent.to()))?;
+            }
+            if let Some(v) = &m.visit {
+                let here = m
+                    .target
+                    .and_then(|t| pit.players.get(&t))
+                    .map(|p| p.principal.as_str());
+                item(
+                    f,
+                    format_args!(
+                        "mob {id} visits from {} chasing {} ({:?}, target {}, {} ticks)",
+                        v.held.from(),
+                        v.chase,
+                        m.state,
+                        here.unwrap_or("none"),
+                        tick.saturating_sub(v.arrived),
+                    ),
+                )?;
+            }
+        }
+        for d in &pit.departed {
+            let to = room_zone((rx + d.step.0, ry + d.step.1));
+            let age = tick.saturating_sub(d.tick);
+            item(
+                f,
+                format_args!("{} left to {to} {age} ticks ago", d.principal),
+            )?;
+        }
+        Ok(())
     }
 }
 

@@ -4,9 +4,11 @@
 //! - `GET /zones/{zone}` (WebSocket): `TallyRoom`, one object per zone
 //!   `room-*`. Input `[1, n]` counts `n` hits, each a `tally.hit` fact for
 //!   the player's `Tally` cell; `[2, c]` walks through a door into
-//!   `room-{c}` (handoff). On join the player gets event 1 with the zone's
-//!   total hits (u64 LE); after a hits input, event 2 with the new total.
-//!   The zone's snapshot is its total.
+//!   `room-{c}` (handoff); `[3, c]` sends `room-{c}` a zone message with
+//!   work for it: it has pending work for its next [`WORK_TICKS`] ticks.
+//!   On join the player gets event 1 with the zone's total hits (u64 LE);
+//!   after a hits input, event 2 with the new total. The zone's snapshot
+//!   is its total.
 //! - `GET /zones/{zone}/info`: the object's debug info.
 //! - `GET|POST /tally/{principal}[/command]`, `/zone-activity/{zone}[/command]`:
 //!   the cells (internal secret).
@@ -23,7 +25,7 @@ use distributed_game::celld_zone::{
     serve_cell, CelldZone, ObjectEnv, ObjectFactSink, ZoneActivityCell,
 };
 use distributed_game::command_sink::FactRoute;
-use distributed_game::{ConsumePolicy, Ctx, EntitySchema, PlayerId, Zone};
+use distributed_game::{ConsumePolicy, Ctx, EntitySchema, PlayerId, Zone, ZoneSender};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use worker::*;
@@ -40,28 +42,42 @@ pub struct TallyHit {
     pub zone: String,
 }
 
+/// Ticks of work a [`TallyMessage::Work`] leaves its room.
+pub const WORK_TICKS: u32 = 90;
+
 /// The test zone.
 pub struct TallyZone {
     total: u64,
+    /// Ticks of work left (pending work: the zone ticks until it is done).
+    work: u32,
 }
 
 pub enum TallyInput {
     Hits(u8),
     Door(u8),
+    Send(u8),
+}
+
+/// A message from another tally room.
+#[derive(Debug, Clone, PartialEq, distributed_game::GameEvent)]
+pub enum TallyMessage {
+    /// Work for [`WORK_TICKS`] ticks.
+    #[game_event(id = 1)]
+    Work,
 }
 
 impl Zone for TallyZone {
     type Config = ();
     type Input = TallyInput;
     type Timer = ();
-    type Message = distributed_game::NoMessages;
+    type Message = TallyMessage;
 
     fn schema() -> EntitySchema {
         EntitySchema::new()
     }
 
     fn on_create(_ctx: &mut Ctx<'_, Self>, _config: ()) -> Self {
-        Self { total: 0 }
+        Self { total: 0, work: 0 }
     }
 
     fn on_join(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
@@ -72,11 +88,13 @@ impl Zone for TallyZone {
         match payload {
             [1, n] => Some(TallyInput::Hits(*n)),
             [2, c] if c.is_ascii_lowercase() => Some(TallyInput::Door(*c)),
+            [3, c] if c.is_ascii_lowercase() => Some(TallyInput::Send(*c)),
             _ => None,
         }
     }
 
     fn on_tick(&mut self, ctx: &mut Ctx<'_, Self>) {
+        self.work = self.work.saturating_sub(1);
         let players: Vec<PlayerId> = ctx.players().map(|p| p.id).collect();
         for player in players {
             for input in ctx.take_inputs(player, ConsumePolicy::Drain) {
@@ -97,9 +115,27 @@ impl Zone for TallyZone {
                         let target = format!("room-{}", c as char);
                         let _ = ctx.handoff(player, &target, &Vec::<u8>::new());
                     }
+                    TallyInput::Send(c) => {
+                        ctx.send_zone(&format!("room-{}", c as char), &TallyMessage::Work);
+                    }
                 }
             }
         }
+    }
+
+    fn on_zone_message(
+        &mut self,
+        _ctx: &mut Ctx<'_, Self>,
+        _from: &ZoneSender,
+        message: TallyMessage,
+    ) {
+        match message {
+            TallyMessage::Work => self.work = WORK_TICKS,
+        }
+    }
+
+    fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
+        (self.work > 0).then(|| format!("{} ticks of work", self.work))
     }
 
     fn hibernate(&self) -> Option<Vec<u8>> {
@@ -262,7 +298,7 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         return Response::ok("ok");
     }
     if path.starts_with("/zones/") {
-        return match forward_to_zone(req, &env, "ROOM", "/zones/").await? {
+        return match forward_to_zone(req, &env, "TALLY_ROOM", "/zones/").await? {
             Some(response) => Ok(response),
             None => Response::error("bad zone", 400),
         };
