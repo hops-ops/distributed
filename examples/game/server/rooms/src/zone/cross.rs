@@ -56,12 +56,15 @@ const AGGRO_TICKS: u64 = 300;
 const FIND_TICKS: u64 = 60;
 /// Visitors a room holds at once.
 const MAX_GUESTS: usize = 4;
-/// A visitor chases at most this long (ticks, 10 s), then walks back to
-/// where it came in; one not back by twice this goes home from where it
-/// stands. A visit always ends, so its home room can sleep: a player who
-/// stays next door, out of the visitor's reach (behind a pillar), or who
-/// stands and takes its blows, would otherwise keep it there.
-const VISIT_TICKS: u64 = 300;
+/// A visitor that gets nowhere this long (ticks, 3 s: it neither moved a
+/// metre nor struck) gives up: chasing, it walks back to where it came in;
+/// walking back, it goes home from where it stands. A player who stays
+/// next door out of its reach (behind a pillar) would otherwise keep it,
+/// and its empty home room, awake for good; one kiting it keeps it.
+const STALL_TICKS: u64 = 90;
+/// ... and no visit lasts longer than this (ticks, 60 s): then it goes
+/// home from where it stands, so its home room can always sleep.
+const VISIT_TICKS: u64 = 1800;
 
 /// A player who left through a side this activation (recent ones only).
 pub(super) struct Departed {
@@ -101,6 +104,9 @@ pub(super) struct Visit {
     pub side: u8,
     chase: String,
     arrived: u64,
+    /// Where it last got somewhere, and when ([`STALL_TICKS`]).
+    mark: (f32, f32),
+    busy: u64,
 }
 
 /// The side of this room facing the room next door at `step` (that room
@@ -350,14 +356,19 @@ impl MobPit {
         let mut over = Vec::new();
         for (i, m) in self.mobs.iter_mut().enumerate() {
             if let Some(v) = &mut m.visit {
-                let stayed = tick.saturating_sub(v.arrived);
-                if stayed > 2 * VISIT_TICKS {
-                    over.push(i);
-                } else if stayed > VISIT_TICKS
-                    && !matches!(m.state, MobState::Return | MobState::Dead)
+                if dist((m.x, m.y), v.mark) > 1.0 || m.state == MobState::Windup {
+                    (v.mark, v.busy) = ((m.x, m.y), tick);
+                }
+                let stalled = tick.saturating_sub(v.busy);
+                if tick.saturating_sub(v.arrived) > VISIT_TICKS
+                    || (stalled > STALL_TICKS && m.state == MobState::Return)
                 {
+                    over.push(i);
+                } else if stalled > STALL_TICKS && m.state != MobState::Dead {
+                    // Chasing (or waiting) and getting nowhere: back.
                     m.state = MobState::Return;
                     m.target = None;
+                    v.busy = tick;
                 }
                 match v.held.poll(tick) {
                     Hold::Held => {}
@@ -508,6 +519,8 @@ impl MobPit {
                     side: home_side((fx - rx, fy - ry)),
                     chase,
                     arrived: tick,
+                    mark: (x, y),
+                    busy: tick,
                 });
             }
             PitMessage::MobBeat { transfer } => {
