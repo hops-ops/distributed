@@ -2354,14 +2354,10 @@ impl Zone for MobPit {
         }
     }
 
-    fn has_pending_work(&self) -> bool {
+    fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
         // A crossing in flight (a mob following, away or visiting) keeps the
         // room ticking: beats, leases and graces run on its clock.
-        !self.departed.is_empty()
-            || self
-                .mobs
-                .iter()
-                .any(|m| m.follow.is_some() || m.away.is_some() || m.visit.is_some())
+        self.crossings()
     }
 
     fn hibernate(&self) -> Option<Vec<u8>> {
@@ -2578,6 +2574,16 @@ impl MobPit {
                 z,
                 ..MoveState::default()
             };
+        }
+    }
+
+    /// Test hook: set a living player's hit points (one blow kills at 1).
+    #[doc(hidden)]
+    pub fn set_player_hp(&mut self, player: PlayerId, hp: i32) {
+        if let Some(p) = self.players.get_mut(&player) {
+            if p.dead_until.is_none() {
+                p.hp = hp;
+            }
         }
     }
 

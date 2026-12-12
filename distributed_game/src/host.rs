@@ -24,7 +24,7 @@
 //! independent of the tick rate.
 //!
 //! **Tiers.** Hot while any client is connected, any player is inside its
-//! reconnect grace window, or [`Zone::has_pending_work`] is true. Otherwise
+//! reconnect grace window, or [`Zone::pending_work`] has some. Otherwise
 //! Idle: ticks at `idle_tick_rate` (or not at all when `None`). After
 //! `dormant_after` in Idle with no unsettled facts and
 //! [`Zone::wants_background`] false the zone becomes Dormant: no ticks,
