@@ -387,15 +387,16 @@ impl ResolvedProjectionPlan {
         program: &ProjectionProgram,
         occurrence: &DomainEventOccurrence,
     ) -> Result<Self, ProjectionProgramError> {
+        // A derived fact keeps its parent's origin and version, so a snapshot
+        // program of that origin takes it as a whole-row snapshot at its
+        // parent's version. That it is one is the deriver's promise
+        // (docs/guides/projections-and-read-models.md, "Derived occurrences").
         let external = occurrence.external_source().is_some();
         let origin_matches = match program.source_ordering() {
             SourceOrdering::Stream => true,
             SourceOrdering::AggregateSnapshot => !external,
             SourceOrdering::ExternalSnapshot => external,
         };
-        if program.source_snapshots() && occurrence.derivation().is_some() {
-            return Err(ProjectionProgramError::DerivedSourceSnapshot);
-        }
         if !origin_matches {
             return Err(ProjectionProgramError::InvalidOperation {
                 operation: program.name().into(),

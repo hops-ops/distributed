@@ -18,8 +18,11 @@ unknown-time sentinel; it must not present adapter receipt time as source time.
 An `external_snapshot` projection applies full-row source snapshots. It orders
 each external stream/member independently of actual broker delivery positions;
 it does not invent an aggregate sequence. Aggregate projections and commands
-keep their own authority and fencing rules. Derived external facts
-retain their source provenance, but are not accepted as direct source snapshots.
+keep their own authority and fencing rules. A fact derived from an external
+fact keeps its source provenance and version, and an `external_snapshot`
+projection takes it as a full-row snapshot at that version (see
+[derived occurrences](guides/projections-and-read-models.md#input-identity-and-order)
+for what its deriver owes).
 
 NATS publishes external facts with a content-bound broker dedup key and a
 separate reserved logical occurrence ID header. Thus identical retries within
@@ -91,8 +94,9 @@ Aggregate projections still require a complete original aggregate sequence
 prefix. External positions may be sparse or shared by different members, so
 the source adapter must certify the complete retained source range instead of
 inventing a contiguous aggregate history. Rebuild still rejects omitted stored
-source versions, changed content at one source position, a different source
-claiming an existing row, and derived facts used as snapshot authority. It does
+source versions, changed content at one source position, and a different
+source claiming an existing row. Derived facts rebuild like external ones:
+the caller certifies the history holds every one. It does
 not run business handlers, republish events, or reset delivery cursors.
 
 Some original aggregate records are intentionally private and therefore absent

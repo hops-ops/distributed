@@ -147,6 +147,52 @@ fn occurrence(
     occurrence
 }
 
+/// A whole row as of its parent's version, derived from an aggregate's event.
+#[derive(serde::Serialize, crate::domain_event::DomainEvent)]
+#[domain_event(name = "snapshot.row_derived", version = 1)]
+struct RowDerived {
+    id: String,
+    title: String,
+}
+/// A row's removal as of its parent's version: a fact, not an absence.
+#[derive(serde::Serialize, crate::domain_event::DomainEvent)]
+#[domain_event(name = "snapshot.row_removal_derived", version = 1)]
+struct RowRemovalDerived {
+    id: String,
+}
+#[allow(non_snake_case)]
+fn DeleteDerivedSnapshot() -> crate::mutation::Mutation<()> {
+    crate::mutation_file!("tests/fixtures/source_snapshot_delete_derived.graphql")
+}
+crate::projection! {
+    const DERIVED_SNAPSHOTS: ProjectionDescriptor<EventualOnly> = {
+        name: "derived-source-snapshot-test",
+        version: 1,
+        model: SnapshotRow,
+        source: aggregate_snapshot,
+        on { events: [RowDerived], mutation: SaveSnapshot, input: { row: body }, },
+        on { events: [RowRemovalDerived], mutation: DeleteDerivedSnapshot, input: { row: body }, },
+    };
+}
+
+/// The fact the deriver makes for `row` from the `parent` aggregate's event
+/// at `sequence`: the row's whole state, or its removal.
+fn derived(sequence: u64, row: &str, title: Option<&str>) -> DomainEventOccurrence {
+    let parent = occurrence("parent", sequence, 0, "parent", "parent", false);
+    match title {
+        Some(title) => parent.derive(
+            "row-deriver",
+            row,
+            &RowDerived {
+                id: row.into(),
+                title: title.into(),
+            },
+        ),
+        None => parent.derive("row-deriver", row, &RowRemovalDerived { id: row.into() }),
+    }
+    .unwrap()
+}
+
 struct Harness {
     codec: Arc<ProjectionScopeCodec>,
 }
@@ -193,11 +239,12 @@ impl Harness {
         let mut workspace = ProjectionWorkspace::new(self.codec.clone(), None, input)
             .unwrap()
             .with_order(InputOrder::Snapshot);
-        let lowered = SNAPSHOTS
-            .server_executor()
-            .unwrap()
-            .plan(occurrence)
-            .unwrap();
+        let program = if occurrence.derivation().is_some() {
+            DERIVED_SNAPSHOTS
+        } else {
+            SNAPSHOTS
+        };
+        let lowered = program.server_executor().unwrap().plan(occurrence).unwrap();
         let prepared = prepare_portable_projection(&workspace, lowered)?;
         let snapshots = store
             .projection_execution_snapshot_batch(prepared.snapshot_request())
@@ -214,6 +261,13 @@ impl Harness {
         store
             .commit_projection(self.prepare(store, occurrence).await?)
             .await
+    }
+
+    async fn title(&self, store: &impl ProjectionProtocolStore, id: &str) -> Option<String> {
+        self.read(store, id)
+            .await
+            .row
+            .map(|row| row.get_serde::<String>("title").unwrap())
     }
 
     async fn read(
@@ -440,9 +494,132 @@ async fn matrix(store: &impl ProjectionProtocolStore) {
         .is_err());
 }
 
+/// A snapshot program fed by facts derived from one aggregate's events. Each
+/// fact is a whole-row write fenced on its parent's version, per row: a fact
+/// late against the stream's head still writes a row no newer fact has
+/// written, and one late against its row is superseded, with the same proof
+/// (an observation of the current revision and a receipt) a late event gets.
+async fn derived_matrix(store: &impl ProjectionProtocolStore) {
+    let h = Harness::new(store).await;
+
+    // Parent 5's facts for two rows, with parent 6's fact for a third
+    // between them. After parent 6 the stream's head is 6, so the second of
+    // parent 5's facts is late against it, but no newer fact holds its row:
+    // every fact is written.
+    let mut written = Vec::new();
+    for (sequence, row) in [(5, "dy"), (6, "dz"), (5, "dx")] {
+        let title = if sequence == 5 { "five" } else { "six" };
+        let applied = h
+            .apply(store, &derived(sequence, row, Some(title)))
+            .await
+            .unwrap();
+        assert_eq!(applied.outcome, ProjectionCommitOutcome::Applied);
+        assert_eq!(applied.records.len(), 1, "{row} is written");
+        written.push(applied);
+    }
+    // `dx` holds parent 5's fact: parent 4's is superseded.
+    let late = h
+        .apply(store, &derived(4, "dx", Some("four")))
+        .await
+        .unwrap();
+    assert_eq!(late.outcome, ProjectionCommitOutcome::Applied);
+    assert!(late.records.is_empty(), "a superseded fact writes nothing");
+    let observed: Vec<_> = late
+        .changes
+        .iter()
+        .filter(|change| change.kind == ProjectionChangeKind::Observation)
+        .collect();
+    assert_eq!(observed.len(), 1, "it observes the row that supersedes it");
+    assert_eq!(
+        observed[0].revision,
+        Some(written[2].records[0].revision.clone())
+    );
+    for (row, title) in [("dx", "five"), ("dy", "five"), ("dz", "six")] {
+        assert_eq!(h.title(store, row).await.as_deref(), Some(title));
+    }
+
+    // Each fact again: received, a duplicate, the superseded one included.
+    for (sequence, row, title) in [
+        (6, "dz", "six"),
+        (5, "dy", "five"),
+        (5, "dx", "five"),
+        (4, "dx", "four"),
+    ] {
+        let again = h
+            .apply(store, &derived(sequence, row, Some(title)))
+            .await
+            .unwrap();
+        assert_eq!(again.outcome, ProjectionCommitOutcome::Duplicate);
+        assert!(again.records.is_empty() && again.changes.is_empty());
+    }
+
+    // Another fact of parent 5 for `dx`: at the row's version, the first to
+    // arrive keeps the row. Different content here breaks the deriver's
+    // promise; the projection stays as the first fact left it.
+    let current = h.read(store, "dx").await.record.unwrap().revision;
+    let sibling = h
+        .apply(
+            store,
+            &occurrence("parent", 5, 0, "parent", "parent", false)
+                .derive(
+                    "row-deriver",
+                    "dx-again",
+                    &RowDerived {
+                        id: "dx".into(),
+                        title: "five, again".into(),
+                    },
+                )
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sibling.outcome, ProjectionCommitOutcome::Applied);
+    assert!(sibling.records.is_empty());
+    assert_eq!(h.read(store, "dx").await.record.unwrap().revision, current);
+    assert_eq!(h.title(store, "dx").await.as_deref(), Some("five"));
+
+    // A removal is a fact: it leaves a tombstone at its version, and a late
+    // fact for the row cannot resurrect it.
+    h.apply(store, &derived(7, "dy", None)).await.unwrap();
+    let resurrect = h
+        .apply(store, &derived(6, "dy", Some("resurrected")))
+        .await
+        .unwrap();
+    assert!(resurrect.records.is_empty());
+    let removed = h.read(store, "dy").await;
+    assert!(removed.row.is_none());
+    assert!(removed.record.unwrap().tombstone);
+    // A newer fact recreates it.
+    h.apply(store, &derived(8, "dy", Some("eight")))
+        .await
+        .unwrap();
+    assert_eq!(h.title(store, "dy").await.as_deref(), Some("eight"));
+
+    // A row a derived fact holds belongs to its parent's stream: another
+    // aggregate's fact cannot take it over.
+    assert!(h
+        .prepare(
+            store,
+            &occurrence("intruder", 99, 0, "intruder", "", false)
+                .derive(
+                    "row-deriver",
+                    "dx",
+                    &RowDerived {
+                        id: "dx".into(),
+                        title: "takeover".into(),
+                    },
+                )
+                .unwrap()
+        )
+        .await
+        .is_err());
+}
+
 #[tokio::test]
 async fn source_snapshots_memory_reordering_and_atomic_confirmation() {
-    matrix(&crate::InMemoryRepository::new()).await;
+    let store = crate::InMemoryRepository::new();
+    matrix(&store).await;
+    derived_matrix(&store).await;
 }
 
 #[cfg(feature = "sqlite")]
@@ -466,6 +643,7 @@ async fn source_snapshots_sqlite_reordering_and_restart() {
         .await
         .unwrap();
     matrix(&store).await;
+    derived_matrix(&store).await;
     store.pool().close().await;
     let restarted = crate::SqliteRepository::connect_and_migrate(&url)
         .await
@@ -503,6 +681,7 @@ async fn source_snapshots_postgres_reordering_and_restart() {
         .await
         .unwrap();
     matrix(&store).await;
+    derived_matrix(&store).await;
     store.pool().close().await;
     let restarted = crate::PostgresRepository::connect_and_migrate(&url)
         .await
@@ -902,6 +1081,89 @@ async fn snapshot_rebuild_original_private_log_coverage() {
     bad(3, &reordered, &private, &history);
 }
 
+/// Register `projector`'s models in `store` under its physical topology, and
+/// a harness writing that topology as the projector would.
+async fn register(
+    store: &impl ProjectionProtocolStore,
+    projector: &crate::graphql::SurfaceProjector,
+) -> Harness {
+    let (_, binding) = projector.modeled[0].raw().unwrap();
+    let physical = binding.physical_topology().unwrap();
+    let compiled = CompiledProjectionTopology::from_modeled_binding(
+        ProjectorTopologyId::new(physical.version(), physical.name(), physical.digest()).unwrap(),
+        binding
+            .outputs()
+            .iter()
+            .map(|output| (output.model(), output.storage(), output.schema())),
+    )
+    .unwrap();
+    store
+        .register_projection_models(compiled.topology(), compiled.ownership())
+        .await
+        .unwrap();
+    Harness {
+        codec: compiled.codec(),
+    }
+}
+
+/// A snapshot program fed by derived facts rebuilds from a history of them
+/// like one fed by external facts: no sequence prefix can be checked (a
+/// parent may derive nothing), so the caller vouches the history is complete;
+/// every existing row must still be covered, its stored fact present and not
+/// newer than the history's. The rebuilt rows fence later deliveries.
+#[tokio::test]
+async fn snapshot_rebuild_from_derived_facts() {
+    let store = crate::InMemoryRepository::new();
+    let projector = crate::projection::LocalProjectionMounts::builder("derived-test", "events")
+        .eventual(DERIVED_SNAPSHOTS)
+        .build()
+        .unwrap()
+        .projector(DERIVED_SNAPSHOTS);
+    let h = register(&store, &projector).await;
+    let five_x = derived(5, "dx", Some("five"));
+    let five_y = derived(5, "dy", Some("five"));
+    let six_x = derived(6, "dx", Some("six"));
+    let removed_y = derived(7, "dy", None);
+    // The parents themselves are in the archive too; this program ignores them.
+    let parent = occurrence("parent", 6, 0, "parent", "parent", false);
+    let history = [
+        removed_y.clone(),
+        six_x.clone(),
+        parent,
+        five_y.clone(),
+        five_x.clone(),
+        six_x.clone(),
+    ];
+    let plan = projector
+        .begin_snapshot_rebuild(&store)
+        .await
+        .unwrap()
+        .from_complete_history(&history)
+        .unwrap();
+    assert_eq!(plan.record_count(), 2, "dx's row and dy's tombstone");
+    plan.apply(&store).await.unwrap();
+    assert_eq!(h.title(&store, "dx").await.as_deref(), Some("six"));
+    let tombstone = h.read(&store, "dy").await;
+    assert!(tombstone.row.is_none() && tombstone.record.unwrap().tombstone);
+
+    // Delivered after the rebuild, an older fact is superseded by the row.
+    let late = h.apply(&store, &five_x).await.unwrap();
+    assert!(late.records.is_empty());
+    assert_eq!(h.title(&store, "dx").await.as_deref(), Some("six"));
+
+    // A history without a stored row's fact, or ending before it, fails
+    // closed: the rebuild never takes a row back.
+    for partial in [vec![five_x.clone(), five_y.clone()], vec![six_x, five_y]] {
+        assert!(projector
+            .begin_snapshot_rebuild(&store)
+            .await
+            .unwrap()
+            .from_complete_history(&partial)
+            .is_err());
+    }
+    assert_eq!(h.title(&store, "dx").await.as_deref(), Some("six"));
+}
+
 #[tokio::test]
 async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
     let store = crate::InMemoryRepository::new();
@@ -910,27 +1172,7 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
         .build()
         .unwrap()
         .projector(EXTERNAL_SNAPSHOTS);
-    async fn bootstrap(
-        store: &crate::InMemoryRepository,
-        projector: &crate::graphql::SurfaceProjector,
-    ) {
-        let (_, binding) = projector.modeled[0].raw().unwrap();
-        let physical = binding.physical_topology().unwrap();
-        let compiled = CompiledProjectionTopology::from_modeled_binding(
-            ProjectorTopologyId::new(physical.version(), physical.name(), physical.digest())
-                .unwrap(),
-            binding
-                .outputs()
-                .iter()
-                .map(|output| (output.model(), output.storage(), output.schema())),
-        )
-        .unwrap();
-        store
-            .register_projection_models(compiled.topology(), compiled.ownership())
-            .await
-            .unwrap();
-    }
-    bootstrap(&store, &projector).await;
+    register(&store, &projector).await;
     let capture = projector.begin_snapshot_rebuild(&store).await.unwrap();
     let a = external_row("ledger-a", "a", 7, "old");
     let b = external_row("ledger-a", "b", 7, "same transaction, different member");
@@ -946,8 +1188,8 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
             },
         )
         .unwrap();
-    // Derived facts which match a snapshot arm remain invalid, not silently
-    // converted into source versions.
+    // A fact derived from an aggregate's event is not an external fact: an
+    // external snapshot program refuses it, as it refuses its parent.
     assert!(projector
         .begin_snapshot_rebuild(&store)
         .await
@@ -986,7 +1228,7 @@ async fn snapshot_rebuild_external_sparse_members_and_mixed_origins() {
     // events, but still requires its own complete aggregate prefix.
     let aggregate_store = crate::InMemoryRepository::new();
     let aggregate_projector = rebuild_projector();
-    bootstrap(&aggregate_store, &aggregate_projector).await;
+    register(&aggregate_store, &aggregate_projector).await;
     let mixed = [aggregate.clone(), a, b, newer, derived];
     assert_eq!(
         aggregate_projector

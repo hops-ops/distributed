@@ -317,6 +317,9 @@ impl SnapshotProjectionRebuild {
     /// members of one source transaction). Their completeness must be certified
     /// by the source adapter/archive; no aggregate prefix is invented for them.
     /// Stored external row versions must still occur in the supplied history.
+    /// Facts derived from events are the same: a parent may derive nothing,
+    /// so no prefix is checked for them, and the caller vouches that the
+    /// history holds every fact the deriver published.
     pub fn from_complete_history(
         self,
         history: &[DomainEventOccurrence],

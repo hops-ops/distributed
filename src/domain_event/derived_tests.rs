@@ -19,7 +19,7 @@ crate::projection! {
 }
 crate::projection! {
     const SNAPSHOT_ROWS: ProjectionDescriptor<EventualOnly> = {
-        name: "derived-snapshot-rejection", version: 1, model: DerivedRows,
+        name: "derived-snapshot-rows", version: 1, model: DerivedRows,
         source: aggregate_snapshot,
         on { events: [Indexed], mutation: SaveDerived, input: { row: body }, },
     };
@@ -180,14 +180,6 @@ fn external_source_snapshots_fence_positions_conflicts_and_origin() {
         .plan(&first)
         .is_err());
     assert!(DERIVED_ROWS.server_executor().unwrap().plan(&first).is_ok());
-    let derived = first
-        .derive("indexer", "summary", &Indexed { bytes: 12 })
-        .unwrap();
-    assert!(EXTERNAL_ROWS
-        .server_executor()
-        .unwrap()
-        .plan(&derived)
-        .is_err());
 }
 
 #[derive(Serialize)]
@@ -318,38 +310,54 @@ fn derived_keys_and_canonical_tampering_fail_closed() {
     }
 }
 
+/// A derived fact orders at its parent's version under its own id, and keeps
+/// its parent's origin. A snapshot program declaring that origin takes it as a
+/// whole-row snapshot at that version; one declaring the other origin refuses
+/// it, as it refuses the parent.
 #[test]
-fn derived_facts_are_not_aggregate_snapshots() {
+fn a_derived_fact_is_a_snapshot_of_its_parents_origin_and_version() {
+    use crate::projection_protocol::StreamVersion;
     let source = source();
     let derived = source
         .derive("indexer", "one", &Indexed { bytes: 10 })
         .unwrap();
-    // A derived fact orders at its parent's version under its own id; only
-    // a snapshot program refuses it.
-    let parent = crate::projection_protocol::StreamVersion::from_occurrence(&source).unwrap();
-    let child = crate::projection_protocol::StreamVersion::from_occurrence(&derived).unwrap();
+    let parent = StreamVersion::from_occurrence(&source).unwrap();
+    let child = StreamVersion::from_occurrence(&derived).unwrap();
     assert_eq!(child.position(), parent.position());
     assert_eq!(child.stream_bytes(), parent.stream_bytes());
-    assert_eq!(
-        DERIVED_ROWS
-            .server_executor()
-            .unwrap()
-            .plan(&derived)
-            .unwrap()
-            .records()
-            .count(),
-        1
+    assert_ne!(child.occurrence_id(), parent.occurrence_id());
+    let plan = |program: ProjectionDescriptor<EventualOnly>, event: &DomainEventOccurrence| {
+        program.server_executor().unwrap().plan(event)
+    };
+    assert_eq!(plan(DERIVED_ROWS, &derived).unwrap().records().count(), 1);
+    let snapshot = plan(SNAPSHOT_ROWS, &derived).unwrap();
+    assert!(snapshot.resolved.source_snapshots());
+    assert_eq!(snapshot.records().count(), 1);
+    assert!(
+        plan(EXTERNAL_ROWS, &derived).is_err(),
+        "not an external fact"
     );
-    assert!(SNAPSHOT_ROWS
-        .server_executor()
+
+    let external_parent = external(7, 10);
+    let external_derived = external_parent
+        .derive("indexer", "summary", &Indexed { bytes: 12 })
+        .unwrap();
+    assert_eq!(
+        StreamVersion::from_occurrence(&external_derived)
+            .unwrap()
+            .stream_bytes(),
+        StreamVersion::from_occurrence(&external_parent)
+            .unwrap()
+            .stream_bytes()
+    );
+    assert!(plan(EXTERNAL_ROWS, &external_derived)
         .unwrap()
-        .plan(&derived)
-        .is_err());
-    assert!(SNAPSHOT_ROWS
-        .server_executor()
-        .unwrap()
-        .plan(&source)
-        .is_ok());
+        .resolved
+        .source_snapshots());
+    assert!(
+        plan(SNAPSHOT_ROWS, &external_derived).is_err(),
+        "not an aggregate's"
+    );
 }
 
 /// An external fact's outbox row is a row of its entity's stream at its

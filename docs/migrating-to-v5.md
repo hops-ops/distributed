@@ -105,6 +105,15 @@ does not cover internal changes.
   a default Knative broker and a celld Queue relay do not give (see
   the [bus contract](bus-contract.md#where-transports-differ)); snapshot
   projections run on every bus.
+- **Breaking:** a snapshot program (`aggregate_snapshot` /
+  `external_snapshot`) accepts facts derived from events of its declared
+  origin, fencing each row on the parent's version, and
+  `ProjectionProgramError::DerivedSourceSnapshot` is removed. A program fed
+  by derived facts on a bus that does not order can now declare snapshot
+  order instead of stopping on each reordering; its deriver then owes whole
+  rows, a removal fact wherever a later parent removes a row an earlier one
+  wrote, and one content per row per parent (see
+  [derived occurrences](guides/projections-and-read-models.md#input-identity-and-order)).
 - **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`
   renders the Triggers. Each Trigger now has a `delivery` block (5
   exponential retries, then a `deadLetterSink` at the service's
