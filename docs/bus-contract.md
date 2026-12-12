@@ -138,8 +138,11 @@ The shapes behind the table:
   keeps it across a broker restart. Every declaration runs on a channel of
   its own: a queue that exists with other arguments is refused by the
   broker (`PRECONDITION_FAILED`, 406), which closes only that channel, and
-  the consumer fails with a permanent error that names the queue; drain and
-  delete the queue, then start the consumer again. Publishing goes on.
+  the consumer fails with a permanent error that names the queue. Publishing
+  goes on. The bus never declares one name with two sets of arguments (an
+  ordered group has a queue name of its own), so this means another
+  program declared the queue: it can be read once it is deleted and
+  declared again.
   - An unordered consumer (handlers, commands, snapshot projectors) polls
     its queues with `basic.get`, so replicas compete for a queue's
     messages. A retry holds the delivery for the backoff, then queues a
@@ -148,7 +151,8 @@ The shapes behind the table:
     original: the messages behind it go first, and whichever consumer
     takes the copy continues the count. Command and dead-letter queues are
     always of this kind.
-  - A stream-ordered projector's group queue is declared with
+  - A stream-ordered projector's group queue, `{ns}.evt.{group}.ordered`
+    (other groups read `{ns}.evt.{group}`), is declared with
     `x-single-active-consumer` and read with `basic.consume` and a prefetch
     of one: one consumer of the queue is active at a time, and when it
     stops (or its connection dies) the broker hands its unacknowledged
@@ -210,6 +214,54 @@ The shapes behind the table:
   decodes each CloudEvent with the ingress decoder (`decode_cloud_event`)
   and keeps it in an in-memory bus: it proves the produce path and the
   CloudEvent round trip, and its delivery semantics are the in-memory bus's.
+
+## Switching a group between ordered and unordered
+
+A projector's consumer group is ordered when the projector is
+stream-ordered, and unordered when it is a snapshot projector
+(`aggregate_snapshot` / `external_snapshot`). Switching a projector between
+the two is a projection change: the read model it wrote must first be
+rebuilt or reset as
+[Full-state projections and out-of-order events](guides/projections-and-read-models.md#full-state-projections-and-out-of-order-events)
+describes. On every bus, the replicas of the old mode and of the new one
+must not run at the same time: both would apply the same events to one
+read model under two programs. On the buses below, the group's delivery
+changes as well.
+
+**RabbitMQ.** The two modes read different queues: `{ns}.evt.{group}`
+unordered, `{ns}.evt.{group}.ordered` ordered (the arguments differ, and a
+queue's arguments cannot change). The new mode's queue is declared and
+bound to the events exchange when its first consumer starts, or when
+`RabbitBus::ensure_subscription` runs with the new router, and from then on
+it receives every event published; it holds none published before. So:
+
+1. Declare the new queue (`ensure_subscription` with the new router) before
+   the rebuild or reset takes its cut, so every event is either in the
+   history the rebuild reads or in the new queue.
+2. Stop every replica of the old mode.
+3. Rebuild or reset the read model.
+4. Start the replicas of the new mode.
+5. Delete the old queue once no replica of the old mode runs. It stays
+   bound and collects every event until it is deleted, and nothing reads
+   it; what is left in it is covered by the rebuild, so it need not be
+   drained first.
+
+**Redis Streams.** Both modes read the same consumer group, so the group
+keeps its position and its pending entries: the first reader of the new
+mode starts with the group's pending entries (oldest first when ordered),
+then reads new ones, and no entry is lost or skipped. But an unordered
+replica does not take the group's reader key: left running beside an
+ordered reader, it reads new entries and claims idle ones side by side with
+it, so an aggregate's events can be projected out of order and stop the
+projector with `out_of_order_input`. So stop every replica of the old mode,
+rebuild or reset the read model, then start the replicas of the new mode.
+An old ordered reader's key is given up when it stops (or expires a lease
+after a crash); unordered replicas ignore it.
+
+On the other buses the group keeps its position, and the rule above is the
+whole procedure. NATS JetStream updates the durable of a group that becomes
+ordered in place to one unacknowledged delivery (`max_ack_pending` 1), and
+leaves it so when the group becomes unordered again.
 
 ## Adding a transport
 

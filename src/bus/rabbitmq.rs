@@ -227,8 +227,9 @@ pub(super) async fn declare_queue(
                 };
                 TransportError::permanent(format!(
                     "amqp queue_declare `{queue}`: this consumer needs {wanted}, and the queue \
-                     exists {has} (or with other arguments); drain the queue, delete it, and \
-                     start the consumer again: {err}"
+                     exists {has} (or with other arguments), declared by another program or \
+                     version; this consumer cannot read it until it is deleted (once nothing \
+                     reads it and it is drained) and declared again: {err}"
                 ))
             } else {
                 retryable("amqp queue_declare", err)

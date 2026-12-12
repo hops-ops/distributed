@@ -178,7 +178,7 @@ async fn declare_plain(url: &str, queue: &str) {
         .expect("declare");
 }
 
-/// Queues an earlier version declared without `x-single-active-consumer`:
+/// Queues declared by something else without `x-single-active-consumer`:
 /// the dead-letter queue (never single-active) keeps taking dead letters,
 /// and an ordered group's queue is refused with a permanent error that says
 /// what to do. The broker closes the channel of a refused declaration, and
@@ -196,7 +196,7 @@ async fn a_queue_declared_with_other_arguments_is_refused_and_publishing_goes_on
     };
     let ns = &harness.namespace;
     declare_plain(&harness.url, &format!("{ns}.dead-letters")).await;
-    declare_plain(&harness.url, &format!("{ns}.evt.rabbit-ordered")).await;
+    declare_plain(&harness.url, &format!("{ns}.evt.rabbit-ordered.ordered")).await;
     let bus = harness.bus().await;
     let dead_letter = || {
         let dead = DeadLetter {
@@ -236,8 +236,11 @@ async fn a_queue_declared_with_other_arguments_is_refused_and_publishing_goes_on
     .expect_err("the plain queue is refused to an ordered group");
     assert!(error.is_permanent(), "{error}");
     let text = error.to_string();
-    assert!(text.contains(&format!("{ns}.evt.rabbit-ordered")), "{text}");
-    assert!(text.contains("delete it"), "{text}");
+    assert!(
+        text.contains(&format!("{ns}.evt.rabbit-ordered.ordered")),
+        "{text}"
+    );
+    assert!(text.contains("deleted"), "{text}");
 
     bus.publish_message(
         Message::new("conformance.shipped", MessageKind::Event, b"{}".to_vec()).with_id("after"),
@@ -252,6 +255,62 @@ async fn a_queue_declared_with_other_arguments_is_refused_and_publishing_goes_on
     bus.publish_message(dead_letter())
         .await
         .expect("a dead letter is published after the refusal");
+}
+
+/// A group switching between unordered and ordered gets a queue of its own
+/// for the new mode (`{ns}.evt.{group}.ordered` when ordered), declared and
+/// bound beside the old one instead of refused: both queues take every
+/// event published once both are bound, so the old queue can be retired
+/// after the new one is in place.
+#[tokio::test]
+async fn a_group_switching_mode_gets_a_queue_beside_the_old_one() {
+    use distributed::bus::{Bus as _, Handlers, Message, MessageKind, TransportError};
+    use lapin::options::{BasicGetOptions, QueueDeleteOptions};
+
+    let Some(harness) = <Rabbit as BusHarness>::start().await else {
+        return;
+    };
+    let ns = &harness.namespace;
+    let handlers = || {
+        Handlers::new()
+            .named("rabbit-switch")
+            .on_event("conformance.shipped", |_: &Message| async {
+                Ok::<(), TransportError>(())
+            })
+    };
+    let bus = harness.bus().await;
+    bus.ensure_subscription(&handlers())
+        .await
+        .expect("the unordered group's queue");
+    bus.ensure_subscription(&Ordered(handlers()))
+        .await
+        .expect("the ordered group's queue is declared beside the unordered one");
+    bus.publish_message(
+        Message::new("conformance.shipped", MessageKind::Event, b"{}".to_vec()).with_id("both"),
+    )
+    .await
+    .expect("publish");
+
+    let connection =
+        lapin::Connection::connect(&harness.url, lapin::ConnectionProperties::default())
+            .await
+            .expect("connect");
+    let channel = connection.create_channel().await.expect("channel");
+    for queue in [
+        format!("{ns}.evt.rabbit-switch"),
+        format!("{ns}.evt.rabbit-switch.ordered"),
+    ] {
+        let got = channel
+            .basic_get(queue.as_str().into(), BasicGetOptions { no_ack: true })
+            .await
+            .expect("the queue exists")
+            .unwrap_or_else(|| panic!("`{queue}` holds the event"));
+        assert_eq!(got.delivery.routing_key.as_str(), "conformance.shipped");
+        channel
+            .queue_delete(queue.as_str().into(), QueueDeleteOptions::default())
+            .await
+            .expect("delete");
+    }
 }
 
 /// An ordered consumer of several queues whose consumer of one queue the

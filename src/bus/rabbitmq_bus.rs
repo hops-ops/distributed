@@ -15,9 +15,9 @@
 //!   group still compete on that group's queue).
 //!
 //! A group whose router is [ordered](MessageRouter::ordered) (a
-//! stream-ordered projector) has a single-active-consumer queue instead: one
-//! replica reads it at a time, in order (see [`RabbitSource`]). Command and
-//! dead-letter queues never are.
+//! stream-ordered projector) has the single-active-consumer queue
+//! `{ns}.evt.{group}.ordered` instead: one replica reads it at a time, in
+//! order (see [`RabbitSource`]). Command and dead-letter queues never are.
 //!
 //! Every declaration runs on a channel of its own: the broker closes the
 //! channel of a declaration it refuses (a queue that exists with other
@@ -197,8 +197,18 @@ impl RabbitBus {
         Ok(format!("{}.events", self.validated_namespace()?))
     }
 
-    fn group_queue(&self, group: &str) -> Result<String, TransportError> {
-        Ok(format!("{}.evt.{group}", self.validated_namespace()?))
+    /// `{ns}.evt.{group}`, or `{ns}.evt.{group}.ordered` for an
+    /// [ordered](MessageRouter::ordered) router. The two modes need queues
+    /// with different arguments, so a group switching mode gets a queue of
+    /// its own, declared and bound beside the old one, instead of being
+    /// refused. A group name has no dot, so no other group's queue has
+    /// either name.
+    fn group_queue(&self, group: &str, ordered: bool) -> Result<String, TransportError> {
+        let suffix = if ordered { ".ordered" } else { "" };
+        Ok(format!(
+            "{}.evt.{group}{suffix}",
+            self.validated_namespace()?
+        ))
     }
 
     /// The durable queue every dead letter of the namespace lands in, bound
@@ -295,9 +305,9 @@ impl RabbitBus {
     /// producer can ensure all subscriber bindings exist *before* publishing
     /// (RabbitMQ drops events with no matching binding).
     ///
-    /// The queue of an [ordered](MessageRouter::ordered) router is a
-    /// single-active-consumer queue. A queue that exists with the other
-    /// arguments is refused with a permanent error: drain and delete it.
+    /// The queue of an [ordered](MessageRouter::ordered) router is the
+    /// single-active-consumer queue `{ns}.evt.{group}.ordered`. A queue that
+    /// exists with other arguments is refused with a permanent error.
     pub async fn ensure_subscription<R: MessageRouter>(
         &self,
         router: &R,
@@ -309,7 +319,7 @@ impl RabbitBus {
         let group = self.topology.resolve_consumer_group(router, "rabbitmq")?;
         let exchange = self.events_exchange()?;
         self.ensure_events_exchange(&exchange).await?;
-        let queue = self.group_queue(&group)?;
+        let queue = self.group_queue(&group, router.ordered())?;
         for name in &plan.events {
             checked_name(name)?;
         }
@@ -420,7 +430,7 @@ impl BusConsumer for RabbitBus {
         // Events are published with routing key == the bare event name.
         let source = RabbitSource::consume(
             channel,
-            vec![self.group_queue(&group)?],
+            vec![self.group_queue(&group, router.ordered())?],
             None,
             router.ordered(),
         )

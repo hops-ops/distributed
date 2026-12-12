@@ -139,16 +139,22 @@ does not cover internal changes.
   before, messages were transient and a broker restart dropped every queued
   command, event and dead letter. Every RabbitMQ channel the bus publishes
   on has publisher confirms on.
-- **Breaking:** RabbitMQ: only a stream-ordered projector's group queue is
-  declared with `x-single-active-consumer` and read with `basic.consume` and
-  a prefetch of one, its retries requeued in place. Command queues, the
-  dead-letter queue, handler groups and snapshot-projector groups are
+- **Breaking:** RabbitMQ: only a stream-ordered projector's group reads
+  the queue `{ns}.evt.{group}.ordered`, declared with
+  `x-single-active-consumer` and read with `basic.consume` and a prefetch of
+  one, its retries requeued in place. Command queues, the dead-letter queue,
+  handler groups and snapshot-projector groups (`{ns}.evt.{group}`) are
   declared without it and keep competing consumers and the copy-at-the-tail
-  retry. A queue that already exists with other arguments is refused with a
-  permanent error (`PRECONDITION_FAILED`), declared on a channel of its own
-  so publishing goes on: drain the queue, delete it, and start the consumer
-  again. `RabbitSource::new` is `async`, consumes, and with
-  `RabbitSource::connect` takes an `ordered: bool`.
+  retry. A stream-ordered projector's group from an earlier version moves
+  to the `.ordered` queue, which receives only the events published after
+  it is bound; switching a projector between stream and snapshot order
+  moves its group between the two queues. Follow the
+  [mode switch procedure](bus-contract.md#switching-a-group-between-ordered-and-unordered).
+  A queue that already exists with other arguments (declared by another
+  program) is refused with a permanent error (`PRECONDITION_FAILED`),
+  declared on a channel of its own so publishing goes on.
+  `RabbitSource::new` is `async`, consumes, and with `RabbitSource::connect`
+  takes an `ordered: bool`.
   `x-distributed-failed-deliveries` stays a reserved header: it carries the
   failed-delivery count of a retried copy.
 - **Breaking:** Redis Streams: a stream-ordered projector's group is read by
@@ -157,7 +163,11 @@ does not cover internal changes.
   replicas read side by side, and an entry idle for the lease is claimed
   before new ones are read. A consumer renews, acknowledges and hands back
   only entries it still owns, so after a stall past the lease it leaves a
-  claimed entry to the consumer that claimed it.
+  claimed entry to the consumer that claimed it. A group keeps its name
+  and position when its projector switches between stream and snapshot
+  order, so every replica of the old mode must be stopped before the first
+  replica of the new mode starts (see the
+  [mode switch procedure](bus-contract.md#switching-a-group-between-ordered-and-unordered)).
 - **Breaking:** a snapshot projector (`aggregate_snapshot` /
   `external_snapshot`) is no longer an ordered consumer: its replicas share
   the work, and a failed input is handed back to the bus with the backoff

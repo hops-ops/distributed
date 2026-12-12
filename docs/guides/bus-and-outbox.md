@@ -263,7 +263,7 @@ are rejected before broker topology is created.
 | `PostgresBus` | `postgres` | `bus_queue`, `FOR UPDATE SKIP LOCKED` | `bus_log` + `bus_offset` per group, one reader per group (Kafka-style) |
 | `SqliteBus` | `sqlite` | `bus_queue`, atomic `UPDATE ... RETURNING` lease claim | `bus_log` + `bus_offset` per group, one reader per group |
 | `NatsBus` | `nats` | shared durable `{group}_cmd` on the stream | durable `{group}_evt` per group |
-| `RabbitBus` | `rabbitmq` | default exchange → durable queue `{ns}.cmd.{name}` | topic exchange → queue `{ns}.evt.{group}` per group |
+| `RabbitBus` | `rabbitmq` | default exchange → durable queue `{ns}.cmd.{name}` | topic exchange → queue `{ns}.evt.{group}` per group (`{ns}.evt.{group}.ordered` for a stream-ordered projector) |
 | `KafkaBus` | `kafka` | topic `{ns}.cmd` keyed by stream, shared consumer group `{ns}.{group}.cmd` | topic `{ns}.evt` keyed by stream, consumer group per service `{ns}.{group}.evt` |
 | `RedisStreamBus` | `redis-streams` | stream `<prefix>:{ns}:cmd`, Redis consumer group per service | stream `<prefix>:{ns}:evt`, Redis consumer group per service |
 | `KnativeBus` | `knative` | POST CloudEvent → `{target}-commands` broker ingress | POST → `{source}-events` broker; consume via generated Triggers |
