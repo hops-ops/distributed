@@ -358,9 +358,13 @@ pub trait Zone: Sized + Send + 'static {
     /// The activity tier changed.
     fn on_tier_changed(&mut self, _ctx: &mut Ctx<'_, Self>, _from: Tier, _to: Tier) {}
 
-    /// True keeps the zone Hot even with nobody connected.
-    fn has_pending_work(&self) -> bool {
-        false
+    /// Work that must finish before the zone may rest with nobody connected
+    /// (a crossing between zones in flight, say): while there is some, the
+    /// zone stays Hot. Described for diagnostics (the celld object's
+    /// `info`); `None` when there is none. Asked every tick: describe
+    /// lazily ([`Display`](std::fmt::Display)), do not build a string.
+    fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
+        None::<&str>
     }
 
     /// True keeps an empty zone Idle (background clock) instead of Dormant.

@@ -16,6 +16,10 @@
 //!   `Near { near: false }` lets it go dormant, `Near { near: true }` makes
 //!   it active again, and when it lets go for good the zone hibernates.
 //!   Without the grant, or without saying near, a watcher stays passive.
+//! - `pending_work`: `celld dev`. A zone message reaching a dormant zone
+//!   (in memory, not ticking) that leaves it work to finish makes it
+//!   active again: it ticks, says what the work is, finishes it, goes
+//!   dormant and hibernates.
 //! - `admission`: `celld dev`. The admission conformance suite
 //!   (`tests/support/admission.rs`), as the `net` server runs it.
 //! - `fleet`: three celld nodes in production mode on one RustFS bucket
@@ -393,6 +397,65 @@ async fn single_node() {
     ana_b.input(&[1, 3]).await;
     assert_eq!(ana_b.total(2).await, 3);
     until(&base, "/tally/ana", long, |v| exactly_once(v, 8)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
+async fn pending_work() {
+    let _serial = serial();
+    let celld = celld_support::Celld::start_worker(&worker());
+    let base = celld.base();
+    let long = Duration::from_secs(30);
+
+    // room-q ran and emptied: dormant, still in memory (it hibernates
+    // 2 s later unless something keeps it).
+    let mut bo = Player::connect(&base, "room-q").await;
+    bo.hello(&ticket("bo", "room-q")).await;
+    bo.welcome().await;
+    bo.send(ClientMessage::Leave).await;
+    until(&base, "/zones/room-q/info", long, |v| {
+        v["status"] == "dormant" && v["ticking"] == false && v["awake"] == true
+    })
+    .await;
+
+    // From room-p next door, a zone message with work for it.
+    let mut ana = Player::connect(&base, "room-p").await;
+    ana.hello(&ticket("ana", "room-p")).await;
+    ana.welcome().await;
+    ana.input(&[3, b'q']).await;
+
+    // room-q takes it and ticks again to finish it, saying what it is.
+    let info = until(&base, "/zones/room-q/info", long, |v| {
+        v["pendingWork"].is_string()
+    })
+    .await;
+    assert!(
+        info["pendingWork"]
+            .as_str()
+            .is_some_and(|w| w.ends_with(" ticks of work")),
+        "{info}"
+    );
+    let info = until(&base, "/zones/room-q/info", long, |v| {
+        v["ticking"] == true || v["pendingWork"].is_null()
+    })
+    .await;
+    assert_eq!(
+        info["ticking"], true,
+        "a dormant zone left with work ticks: {info}"
+    );
+    assert_eq!(info["status"], "active", "{info}");
+    // Done: dormant, then hibernated like any emptied zone.
+    until(&base, "/zones/room-q/info", long, |v| {
+        v["pendingWork"].is_null()
+    })
+    .await;
+    until(&base, "/zone-activity/room-q", long, |v| {
+        status(v) == "hibernated"
+    })
+    .await;
+    let info = get(&base, "/zones/room-q/info").await;
+    assert_eq!(info["awake"], false, "{info}");
+    assert_eq!(info["wakes"], 1, "never woken again: {info}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

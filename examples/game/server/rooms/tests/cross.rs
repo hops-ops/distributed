@@ -11,7 +11,7 @@ use distributed_game::collide::layer;
 use distributed_game::protocol::ServerMessage;
 use distributed_game::{
     ClientId, FactQueue, GameEvent, GameInput, HandoffRequest, HostConfig, ManualClock, Outbound,
-    PlayerId, Role, TicketClaims, Viewer, ZoneHost,
+    PlayerId, Role, TicketClaims, Viewer, Zone, ZoneHost,
 };
 use game_sim::mobpit::room_ground;
 use mobpit_rooms::{MobPit, PitEvent, PitInput, RoomConfig, DEFAULT_SEED, EYE_HEIGHT};
@@ -201,12 +201,12 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
 }
 
 /// A grunt of `a` (pit.0.0) chases ana east through the doorway into `b`
-/// (pit.1.0): returns its id and `b`'s own mob count.
+/// (pit.1.0): returns its id, `b`'s own mob count and ana in `b`.
 fn follow_across(
     a: &mut ZoneHost<MobPit>,
     b: &mut ZoneHost<MobPit>,
     clock: &ManualClock,
-) -> (u32, usize) {
+) -> (u32, usize, PlayerId) {
     let own_b = b.zone().mob_positions().len();
     let (client, ana) = join(a, "ana");
     for _ in 0..3 {
@@ -225,7 +225,7 @@ fn follow_across(
         tick(a, b, clock);
     }
     // Ana walks east through the doorway; her client would rejoin next door.
-    let mut in_b = false;
+    let mut in_b = None;
     for seq in 1..=200u32 {
         if a.zone().player_position(ana).is_some() {
             a.push_input(
@@ -238,10 +238,10 @@ fn follow_across(
                 }
                 .to_payload(),
             );
-        } else if !in_b {
+        } else if in_b.is_none() {
             let (_, bo) = join(b, "ana");
             b.zone_mut().place_player(bo, -15.0, 0.0);
-            in_b = true;
+            in_b = Some(bo);
         }
         tick(a, b, clock);
         pump(a, b);
@@ -253,7 +253,7 @@ fn follow_across(
     }
     assert_eq!(visitors(b, own_b), 1, "the grunt followed ana into pit.1.0");
     assert!(!alive(a, id), "away from pit.0.0");
-    (id, own_b)
+    (id, own_b, in_b.expect("ana in pit.1.0"))
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_chasing_mob_follows_through_a_doorway_and_is_never_in_two_rooms() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);
     let mut b = host("pit.1.0", &clock);
-    let (id, own_b) = follow_across(&mut a, &mut b, &clock);
+    let (id, own_b, _) = follow_across(&mut a, &mut b, &clock);
     // The lease holds while both rooms talk.
     for _ in 0..200 {
         tick(&mut a, &mut b, &clock);
@@ -303,7 +303,7 @@ fn the_home_room_restarts_while_its_mob_is_away_and_keeps_the_lease() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);
     let mut b = host("pit.1.0", &clock);
-    let (id, own_b) = follow_across(&mut a, &mut b, &clock);
+    let (id, own_b, _) = follow_across(&mut a, &mut b, &clock);
     for _ in 0..10 {
         tick(&mut a, &mut b, &clock);
         pump(&mut a, &mut b);
@@ -321,8 +321,9 @@ fn the_home_room_restarts_while_its_mob_is_away_and_keeps_the_lease() {
     let mut a = host_at("pit.0.0", &clock, BOOT + 1);
     a.restore(&snapshot, "");
     assert!(!alive(&a, id), "still away after the restart");
-    // The visitor's next beat finds the restored lease and renews it.
-    for t in 0..300u32 {
+    // The visitor's next beat finds the restored lease and renews it (two
+    // graces long; inside the visit's own 10 s).
+    for t in 0..240u32 {
         tick(&mut a, &mut b, &clock);
         pump(&mut a, &mut b);
         assert!(
@@ -339,7 +340,7 @@ fn the_room_holding_a_visitor_restarts_and_the_mob_goes_home() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);
     let mut b = host("pit.1.0", &clock);
-    let (id, own_b) = follow_across(&mut a, &mut b, &clock);
+    let (id, own_b, _) = follow_across(&mut a, &mut b, &clock);
     for _ in 0..10 {
         tick(&mut a, &mut b, &clock);
         pump(&mut a, &mut b);
@@ -470,4 +471,115 @@ fn a_mob_shot_from_next_door_comes_after_the_shooter() {
     let t = arrived.expect("the grunt came into pit.0.0");
     eprintln!("shot grunt came through after {t} ticks; closest {closest:.2} m");
     assert!(closest < 2.0, "it reached ana: {closest} m");
+}
+
+/// What keeps a room ticking with nobody there, as its info says.
+fn pending(room: &ZoneHost<MobPit>) -> Option<String> {
+    room.zone().pending_work().map(|w| w.to_string())
+}
+
+/// Tick both rooms until neither has a crossing in flight (`None` within
+/// `max` ticks); the mob is never live in both meanwhile.
+fn until_settled(
+    a: &mut ZoneHost<MobPit>,
+    b: &mut ZoneHost<MobPit>,
+    clock: &ManualClock,
+    (id, own_b): (u32, usize),
+    max: u32,
+    mut each: impl FnMut(&mut ZoneHost<MobPit>),
+) -> (Option<u32>, usize) {
+    let mut died = 0;
+    for t in 0..max {
+        each(b);
+        died += tick(a, b, clock)
+            .iter()
+            .filter(|e| matches!(e, PitEvent::Died { .. }))
+            .count();
+        pump(a, b);
+        assert!(
+            !(alive(a, id) && visitors(b, own_b) > 0),
+            "tick {t}: in both rooms"
+        );
+        if pending(a).is_none() && pending(b).is_none() {
+            return (Some(t), died);
+        }
+    }
+    (None, died)
+}
+
+#[test]
+fn a_visitor_that_cannot_reach_the_player_who_stays_goes_home() {
+    let clock = ManualClock::new();
+    let mut a = host("pit.0.0", &clock);
+    let mut b = host("pit.1.0", &clock);
+    let (id, own_b, ana) = follow_across(&mut a, &mut b, &clock);
+    // Ana stays next door, within the grunt's leash but where it cannot
+    // get to her (it stalls against an obstacle of pit.1.0).
+    b.zone_mut().place_player(ana, -10.0, -12.0);
+    for _ in 0..60 {
+        tick(&mut a, &mut b, &clock);
+        pump(&mut a, &mut b);
+    }
+    // Both rooms say what keeps them ticking: pit.0.0 has nobody.
+    let home = pending(&a).expect("pit.0.0 waits for its grunt");
+    assert!(
+        home.contains(&format!("mob {id} away in pit.1.0")),
+        "{home}"
+    );
+    let next = pending(&b).expect("pit.1.0 holds a visitor");
+    assert!(
+        next.contains("visits from pit.0.0 chasing ana (Chase, target ana"),
+        "{next}"
+    );
+    // The visit ends all the same: the grunt is home, and pit.0.0 may sleep.
+    let (settled, _) = until_settled(&mut a, &mut b, &clock, (id, own_b), 700, |_| {});
+    let t = settled.unwrap_or_else(|| {
+        panic!(
+            "still in flight: pit.0.0 {:?}, pit.1.0 {:?}",
+            pending(&a),
+            pending(&b)
+        )
+    });
+    eprintln!("visit over {t} ticks after the stall");
+    assert!(alive(&a, id), "the grunt is home");
+    assert_eq!(visitors(&b, own_b), 0);
+    assert!(
+        b.zone().player_position(ana).is_some(),
+        "ana is still next door"
+    );
+}
+
+#[test]
+fn a_visitor_whose_player_dies_next_door_and_respawns_in_reach_goes_home() {
+    let clock = ManualClock::new();
+    let mut a = host("pit.0.0", &clock);
+    let mut b = host("pit.1.0", &clock);
+    let (id, own_b, ana) = follow_across(&mut a, &mut b, &clock);
+    // Ana and Bo stand still in the grunt's reach next door, one blow from
+    // death whenever alive (after a respawn too, mid-room, inside its
+    // leash). A dead target is lost, and a visitor looks only for the
+    // player it came after, and only at first: her death ends the chase,
+    // a respawn does not bring it back, Bo is not its business.
+    let (_, bo) = join(&mut b, "bo");
+    b.zone_mut().place_player(ana, -15.0, 0.0);
+    b.zone_mut().place_player(bo, -15.0, 1.5);
+    let (settled, died) = until_settled(&mut a, &mut b, &clock, (id, own_b), 700, |b| {
+        b.zone_mut().set_player_hp(ana, 1);
+        b.zone_mut().set_player_hp(bo, 1);
+    });
+    let t = settled.unwrap_or_else(|| {
+        panic!(
+            "still in flight after {died} deaths: pit.0.0 {:?}, pit.1.0 {:?}",
+            pending(&a),
+            pending(&b)
+        )
+    });
+    eprintln!("visit over after {t} ticks, {died} deaths next door");
+    assert!(died >= 1, "the grunt killed ana");
+    assert!(
+        t < 300,
+        "her death ended the visit, not its time limit: {t}"
+    );
+    assert!(alive(&a, id), "the grunt is home");
+    assert_eq!(visitors(&b, own_b), 0);
 }

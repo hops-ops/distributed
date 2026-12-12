@@ -15,16 +15,25 @@ impl<Z: CelldZone> ZoneObject<Z> {
         let Some(work) = Z::refresh(&self.env, &zone_id, round) else {
             return;
         };
-        let inner = self.inner.clone();
+        let this = self.handle();
         wasm_bindgen_futures::spawn_local(async move {
             if let Some(message) = work.await {
-                let mut inner = inner.borrow_mut();
-                if let Some(host) = inner.host.as_mut() {
-                    host.deliver(ZoneInbound::Message(message));
-                    inner.flush();
-                }
+                this.deliver_message(message).await;
             }
         });
+    }
+
+    /// Deliver a service message ([`Zone::on_message`]) between ticks.
+    pub(super) async fn deliver_message(&self, message: Z::Message) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            let Some(host) = inner.host.as_mut() else {
+                return;
+            };
+            host.deliver(ZoneInbound::Message(message));
+            inner.flush();
+        }
+        self.after_delivery().await;
     }
 
     /// [`refresh`](Self::refresh) when [`CelldZone::refresh_every`] is due.
@@ -121,7 +130,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
             .read_cell_watching(kind, shard, watcher.as_deref())
             .await
         {
-            Ok(view) => self.apply_view(topic, view),
+            Ok(view) => self.apply_view(topic, view).await,
             Err(e) => worker::console_warn!("world view {topic}: {e}"),
         }
     }
@@ -130,8 +139,10 @@ impl<Z: CelldZone> ZoneObject<Z> {
     /// the zone is in memory and watches the topic; a sleeping zone
     /// hydrates on wake instead (a push never wakes it).
     /// A message from another zone object ([`crate::zone_message`]):
-    /// internal secret only; refused (409) while the zone is not running,
-    /// so it never wakes one.
+    /// internal secret only; refused (409) while the zone is not in memory,
+    /// so it never wakes a sleeping one. A dormant one (in memory, not
+    /// ticking) takes it and ticks again if it left work to finish
+    /// ([`after_delivery`](Self::after_delivery)).
     pub(super) async fn take_zone_message(&self, mut req: Request) -> Result<Response> {
         if let Err(error) = super::super::cells::authenticate(&req, self.env.env()) {
             return super::super::cells::error_response(error);
@@ -139,12 +150,16 @@ impl<Z: CelldZone> ZoneObject<Z> {
         let Ok(envelope) = req.json::<crate::zone_message::ZoneEnvelope>().await else {
             return Response::error("a zone message is required", 400);
         };
-        let mut inner = self.inner.borrow_mut();
-        let Some(host) = inner.host.as_mut() else {
-            return Response::error("zone asleep", 409);
+        let delivered = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(host) = inner.host.as_mut() else {
+                return Response::error("zone asleep", 409);
+            };
+            let delivered = host.deliver_zone(envelope);
+            inner.flush();
+            delivered
         };
-        let delivered = host.deliver_zone(envelope);
-        inner.flush();
+        self.after_delivery().await;
         match delivered {
             Ok(()) => Response::empty().map(|r| r.with_status(204)),
             Err(crate::zone_message::ZoneMessageError::Duplicate) => {
@@ -195,13 +210,13 @@ impl<Z: CelldZone> ZoneObject<Z> {
             inner.host.is_some()
         };
         if awake && self.world_topics().contains(&update.topic) {
-            self.apply_view(&update.topic, update.view);
+            self.apply_view(&update.topic, update.view).await;
         }
         Response::empty().map(|r| r.with_status(204))
     }
 
     /// Apply `view` of `topic` if it is newer than what the zone has.
-    pub(super) fn apply_view(&self, topic: &str, view: Value) {
+    pub(super) async fn apply_view(&self, topic: &str, view: Value) {
         let version = view_version(&view);
         if !self.inner.borrow_mut().world.accept(topic, version) {
             return;
@@ -232,11 +247,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
         else {
             return;
         };
-        let mut inner = self.inner.borrow_mut();
-        if let Some(host) = inner.host.as_mut() {
-            host.deliver(ZoneInbound::Message(message));
-            inner.flush();
-        }
+        self.deliver_message(message).await;
     }
 
     pub(super) fn apply_content(&self, state: &ContentState) {

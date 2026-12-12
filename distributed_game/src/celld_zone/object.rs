@@ -559,23 +559,21 @@ impl<Z: CelldZone> Inner<Z> {
     /// Players keep a zone awake (also inside their reconnect grace), and
     /// so do near observers; other observers are passive watchers.
     /// Players here or near, or work the zone says must finish first
-    /// ([`Zone::has_pending_work`], e.g. a crossing between zones), keep it
+    /// ([`Zone::pending_work`], e.g. a crossing between zones), keep it
     /// ticking (as the native host's tiers do).
     fn occupied(&self) -> bool {
         self.host.as_ref().is_some_and(|h| {
             h.player_count() > 0
                 || self.near.iter().any(|c| self.sockets.contains_key(c))
-                || h.zone().has_pending_work()
+                || h.zone().pending_work().is_some()
         })
     }
 
     /// An observer declares itself near (or not). Only an observer whose
-    /// ticket grants `wake` can be near (others are told `WAKE_DENIED`);
-    /// returns whether the zone must start ticking (it was not and is
-    /// occupied now).
-    fn set_near(&mut self, client: u32, near: bool) -> bool {
+    /// ticket grants `wake` can be near (others are told `WAKE_DENIED`).
+    fn set_near(&mut self, client: u32, near: bool) {
         if !self.sockets.contains_key(&client) {
-            return false;
+            return;
         }
         if near && self.may_wake.contains(&client) {
             self.near.insert(client);
@@ -592,7 +590,6 @@ impl<Z: CelldZone> Inner<Z> {
                 }
             }
         }
-        self.occupied() && !self.ticking
     }
 
     fn flush(&mut self) {
@@ -963,10 +960,8 @@ impl<Z: CelldZone> ZoneObject<Z> {
                     .receive(client, InItem::Ping(client_time));
             }
             (Some(client), ClientMessage::Near { near }) => {
-                let start = self.inner.borrow_mut().set_near(client, near);
-                if start {
-                    self.keep_awake().await;
-                }
+                self.inner.borrow_mut().set_near(client, near);
+                self.after_delivery().await;
             }
             (Some(client), ClientMessage::Focus { x, y }) => {
                 let mut inner = self.inner.borrow_mut();
@@ -1367,7 +1362,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
             "players": host.map_or(0, |h| h.player_count()),
             "observers": host.map_or(0, |h| h.observer_count()),
             "near": inner.near.len(),
-            "pendingWork": host.is_some_and(|h| h.zone().has_pending_work()),
+            "pendingWork": host.and_then(|h| h.zone().pending_work().map(|w| w.to_string())),
             "tick": host.map_or(0, |h| h.tick()),
             "hz": inner.options.as_ref().map_or(0, |o| o.tick_hz),
             "ticking": inner.ticking,
