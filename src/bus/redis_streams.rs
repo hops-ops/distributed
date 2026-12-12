@@ -46,7 +46,9 @@
 //!   of a group read side by side. A consumer claims an entry that has been
 //!   idle for the lease (`XAUTOCLAIM`) before it reads new ones, so a
 //!   handed-back entry is delivered once its delay has passed, and the
-//!   entries behind it are not held up meanwhile.
+//!   entries behind it are not held up meanwhile. Each claim scans a few
+//!   pending entries from where the consumer's last one stopped, wrapping
+//!   at the end, so an idle entry behind many held ones is reached too.
 //! - **[Ordered](super::MessageRouter::ordered)** (a stream-ordered
 //!   projector): one consumer of the group reads at a time. It holds the
 //!   group's reader key (`<stream>:reader:<group>`, renewed on every read
@@ -387,6 +389,7 @@ impl RedisStreamBus {
                 lease: self.lease,
                 block: self.block,
                 ordered: router.ordered(),
+                claim_cursor: Default::default(),
             },
             read: None,
         };
@@ -456,6 +459,12 @@ struct RedisReader {
     block: Duration,
     /// Read as the group's one reader, oldest pending entry first.
     ordered: bool,
+    /// Where an unordered consumer's next `XAUTOCLAIM` starts (`None`: at
+    /// the group's first pending entry). One call scans a bounded part of
+    /// the pending entries, so each call goes on where the last one
+    /// stopped, back at the start after the end: an idle entry behind many
+    /// held ones is reached.
+    claim_cursor: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl RedisReader {
@@ -505,20 +514,27 @@ impl RedisReader {
     /// An entry of the group that has been idle for the lease (handed back,
     /// or held by a consumer that stopped), with its attempt.
     async fn claim_stale(&mut self) -> Result<Option<(Entry, u32)>, TransportError> {
+        let start = self.cursor().clone().unwrap_or_else(|| "0-0".to_owned());
         let reply: Value = redis::cmd("XAUTOCLAIM")
             .arg(&self.stream)
             .arg(&self.group)
             .arg(&self.consumer)
             .arg(millis(self.lease))
-            .arg("0-0")
+            .arg(&start)
             .arg("COUNT")
             .arg(1)
             .query_async(&mut self.conn)
             .await
             .map_err(|err| retryable("XAUTOCLAIM", err))?;
+        // [next cursor, [entries], (Redis 7) [deleted ids]]; the next cursor
+        // is `0-0` once the scan reached the end.
         let Value::Array(parts) = &reply else {
             return Err(unexpected("XAUTOCLAIM", &reply));
         };
+        let Some(next) = parts.first().and_then(text) else {
+            return Err(unexpected("XAUTOCLAIM", &reply));
+        };
+        *self.cursor() = (next != "0-0").then_some(next);
         let Some(entry) = (match parts.get(1) {
             Some(Value::Array(entries)) => entries.iter().find_map(Entry::parse),
             _ => None,
@@ -550,6 +566,12 @@ impl RedisReader {
             entry,
             u32::try_from(deliveries.max(1)).unwrap_or(u32::MAX),
         )))
+    }
+
+    fn cursor(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.claim_cursor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Whether this consumer is the group's reader. It holds the key for
@@ -977,6 +999,7 @@ mod tests {
                 lease: Duration::from_secs(30),
                 block: Duration::from_secs(2),
                 ordered: true,
+                claim_cursor: Default::default(),
             },
             read: None,
         };
@@ -1080,6 +1103,7 @@ mod tests {
                 lease,
                 block: Duration::from_millis(100),
                 ordered: false,
+                claim_cursor: Default::default(),
             },
             read: None,
         };
@@ -1149,5 +1173,119 @@ mod tests {
             "a nack leaves another consumer's entry with it"
         );
         a.finish().await.unwrap();
+    }
+
+    /// One `XAUTOCLAIM` scans at most ten pending entries per entry asked
+    /// for. An unordered consumer goes on from where its last claim stopped,
+    /// so an orphaned entry behind more than ten entries other consumers
+    /// still hold (read recently, not idle) is claimed in a few reads.
+    #[tokio::test]
+    async fn an_orphan_behind_many_held_entries_is_claimed() {
+        let Some(url) = crate::test_env::require_service("REDIS_URL", "redis claim cursor test")
+        else {
+            return;
+        };
+        let stream = format!("test:claim-cursor-{}", uuid::Uuid::now_v7().simple());
+        let group = "handlers".to_string();
+        let mut conn = lazy_connection(&url, Duration::from_secs(5)).unwrap();
+        let _: Value = redis::cmd("XGROUP")
+            .arg("CREATE")
+            .arg(&stream)
+            .arg(&group)
+            .arg("0")
+            .arg("MKSTREAM")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        let publisher = RedisStreamPublisher::new(conn.clone()).with_stream(stream.clone());
+        let held = 25;
+        for index in 0..=held {
+            let message = Message::new("sheet.renamed", MessageKind::Event, vec![])
+                .with_id(format!("m-{index}"));
+            publisher.publish_entry(message).await.unwrap();
+        }
+        // A live consumer holds the first entries, read just now; a stopped
+        // one holds the last, idle for twice the lease.
+        let lease = Duration::from_secs(60);
+        let read = |consumer: &'static str, count: usize| {
+            let (mut conn, stream, group) = (conn.clone(), stream.clone(), group.clone());
+            async move {
+                let _: Value = redis::cmd("XREADGROUP")
+                    .arg("GROUP")
+                    .arg(&group)
+                    .arg(consumer)
+                    .arg("COUNT")
+                    .arg(count)
+                    .arg("STREAMS")
+                    .arg(&stream)
+                    .arg(">")
+                    .query_async(&mut conn)
+                    .await
+                    .unwrap();
+            }
+        };
+        read("live", held).await;
+        read("stopped", 1).await;
+        let reply: Value = redis::cmd("XPENDING")
+            .arg(&stream)
+            .arg(&group)
+            .arg("-")
+            .arg("+")
+            .arg(1)
+            .arg("stopped")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        let orphan = match &reply {
+            Value::Array(rows) => match rows.first() {
+                Some(Value::Array(row)) => row.first().and_then(text).unwrap(),
+                _ => panic!("XPENDING {reply:?}"),
+            },
+            _ => panic!("XPENDING {reply:?}"),
+        };
+        let _: Value = redis::cmd("XCLAIM")
+            .arg(&stream)
+            .arg(&group)
+            .arg("stopped")
+            .arg(0)
+            .arg(&orphan)
+            .arg("IDLE")
+            .arg(millis(lease * 2))
+            .arg("JUSTID")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+
+        let mut source = RedisStreamSource {
+            reader: RedisReader {
+                conn: lazy_connection(&url, Duration::from_secs(5)).unwrap(),
+                reader: format!("{stream}:reader:{group}"),
+                stream: stream.clone(),
+                group: group.clone(),
+                consumer: "replica".to_string(),
+                lease,
+                block: Duration::from_millis(10),
+                ordered: false,
+                claim_cursor: Default::default(),
+            },
+            read: None,
+        };
+        // Each read scans ten entries; the orphan is the 26th.
+        let mut claimed = None;
+        for _ in 0..10 {
+            if let Some(received) = source.recv().await.unwrap() {
+                claimed = Some(received);
+                break;
+            }
+        }
+        let claimed = claimed.expect("the orphan is claimed");
+        assert_eq!(claimed.message().id(), Some(format!("m-{held}").as_str()));
+        claimed.ack().await.unwrap();
+        source.finish().await.unwrap();
+        let _: Value = redis::cmd("DEL")
+            .arg(&stream)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
     }
 }

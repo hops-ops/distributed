@@ -186,8 +186,12 @@ The shapes behind the table:
   which delivers it again (a duplicate its inbox removes).
   - An unordered consumer (handlers, commands, snapshot projectors) claims
     an entry idle for the lease (`XAUTOCLAIM`) before it reads new ones.
-    Replicas read side by side, and the entries behind a nacked one are
-    delivered while it waits out its backoff.
+    One claim scans at most ten pending entries, starting where the
+    consumer's previous claim stopped and wrapping at the end of the
+    group's pending entries, so an idle entry behind many entries other
+    consumers still hold is claimed within a few reads. Replicas read side
+    by side, and the entries behind a nacked one are delivered while it
+    waits out its backoff.
   - A stream-ordered projector's group has one reader at a time: it holds
     the group's reader key (`<stream>:reader:<group>`), renewed on every
     read, which expires a lease after its holder stops; the others wait.
