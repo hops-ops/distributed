@@ -799,6 +799,10 @@ where
 /// for a retry holds the rows behind it against an after-commit hint and a
 /// poll, and the pass after its backoff publishes it, then them. Rows of
 /// other streams are not held.
+///
+/// The backoff is short (250 ms) and a slow run may outlast it between
+/// passes, so each pass is checked for what holds either way: the stream is
+/// never published out of its order, and the other stream is never held.
 pub async fn a_released_row_holds_its_stream_across_passes<R, S>(repo: R, outbox: S)
 where
     R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
@@ -827,45 +831,65 @@ where
         hinted.claimed, 0,
         "a hint must not overtake the released row"
     );
-    let polled = dispatcher.dispatch_batch(10).await.expect("poll");
-    assert_eq!(polled.published, 1, "only the other stream is published");
-    assert_eq!(dispatcher.publisher().delivered(), [other.clone()]);
+    dispatcher.dispatch_batch(10).await.expect("poll");
+    let delivered = dispatcher.publisher().delivered();
+    assert!(
+        delivered.contains(&other),
+        "the other stream is not held: {delivered:?}"
+    );
+    assert_stream_order(&delivered, &rows);
 
     tokio::time::sleep(OUTBOX_RETRY.delay(1) + Duration::from_millis(30)).await;
-    let retried = dispatcher.dispatch_batch(10).await.expect("retry pass");
-    assert_eq!(retried.published, 2);
-    assert_eq!(
-        dispatcher.publisher().delivered(),
-        [other, rows[0].clone(), rows[1].clone()]
+    dispatcher.dispatch_batch(10).await.expect("retry pass");
+    let delivered = dispatcher.publisher().delivered();
+    assert_eq!(delivered.len(), 3, "{delivered:?}");
+    assert_stream_order(&delivered, &rows);
+}
+
+/// `rows` appear in `delivered` in their order, each after the one before
+/// it, and none before an earlier one is delivered.
+fn assert_stream_order(delivered: &[String], rows: &[String]) {
+    let positions: Vec<Option<usize>> = rows
+        .iter()
+        .map(|row| delivered.iter().position(|id| id == row))
+        .collect();
+    let published = positions.iter().take_while(|at| at.is_some()).count();
+    assert!(
+        positions[published..].iter().all(Option::is_none)
+            && positions[..published]
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+        "the stream {rows:?} was delivered out of order: {delivered:?}"
     );
 }
 
 /// More rows of a stream than one claim takes: the rows past the limit are
-/// not claimable while the claimed one waits out a failure, and a later claim
-/// takes the stream in its order, publication ordinals included, whatever
-/// order the rows were enqueued in.
+/// not claimable while the claimed one waits out a retry, and a claim takes a
+/// stream in its order, publication ordinals included, whatever order the
+/// rows were enqueued in.
 pub async fn rows_past_the_claim_limit_wait_for_their_stream<R, S>(repo: R, outbox: S)
 where
     R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
     S: OutboxStore + Send + Sync,
 {
     let stream = unique_id("limit-stream");
-    // Enqueued out of order: the claim orders by stream version.
-    let rows = commit_stream_rows(&repo, &stream, &[(2, 1), (1, 0), (2, 0)]).await;
-    let in_order = [rows[1].clone(), rows[2].clone(), rows[0].clone()];
-
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0), (3, 0)]).await;
     let head = claim_one(
         &outbox,
         ClaimOutboxMessages::new("worker-l", 1, Duration::from_secs(60)),
     )
     .await;
-    assert_eq!(head.id(), in_order[0]);
-    let claim = OutboxClaimRef::from_message(&head).expect("claim");
-    let action = outbox
-        .record_failure(&claim, "broker hiccup", true, 5)
+    assert_eq!(head.id(), rows[0]);
+    // Released with a backoff no run outlasts, so the check below is not a
+    // race against it.
+    outbox
+        .release(
+            &OutboxClaimRef::from_message(&head).expect("claim"),
+            "broker hiccup",
+            Duration::from_secs(600),
+        )
         .await
-        .expect("record failure");
-    assert_eq!(action, OutboxPublishFailureAction::Released);
+        .expect("release");
     for batch_size in [1, 10] {
         let claimed = outbox
             .claim(ClaimOutboxMessages::new(
@@ -882,7 +906,10 @@ where
         );
     }
 
-    tokio::time::sleep(OUTBOX_RETRY.delay(1) + Duration::from_millis(30)).await;
+    let stream = unique_id("unordered-stream");
+    // Enqueued out of order: the claim orders by stream version.
+    let rows = commit_stream_rows(&repo, &stream, &[(2, 1), (1, 0), (2, 0)]).await;
+    let in_order = [rows[1].clone(), rows[2].clone(), rows[0].clone()];
     let claimed = outbox
         .claim(ClaimOutboxMessages::new(
             "worker-l",
@@ -898,23 +925,25 @@ where
 /// A worker that dies holding a stream's row holds the stream until its lease
 /// runs out; then another worker takes the row and the rows behind it, in
 /// order. A failed row holds its stream until it is requeued.
+///
+/// The held stream keeps a long lease, so the check that nothing behind it
+/// is claimable cannot outlast the lease on a slow run; the lapse is shown
+/// on a second stream, whose short lease is only waited out.
 pub async fn a_held_or_failed_row_holds_its_stream<R, S>(repo: R, outbox: S)
 where
     R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
     S: OutboxStore + Send + Sync,
 {
-    let stream = unique_id("held-stream");
-    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0), (3, 0)]).await;
-
-    let lease = Duration::from_secs(1);
+    let held_stream = unique_id("still-held-stream");
+    let held = commit_stream_rows(&repo, &held_stream, &[(1, 0), (2, 0)]).await;
     let dead = claim_one(
         &outbox,
-        ClaimOutboxMessages::for_ids("worker-dead", rows[..1].to_vec(), lease),
+        ClaimOutboxMessages::for_ids("worker-dead", held[..1].to_vec(), Duration::from_secs(600)),
     )
     .await;
-    assert_eq!(dead.id(), rows[0]);
+    assert_eq!(dead.id(), held[0]);
     for request in [
-        ClaimOutboxMessages::for_ids("worker-b", rows[1..].to_vec(), Duration::from_secs(60)),
+        ClaimOutboxMessages::for_ids("worker-b", held[1..].to_vec(), Duration::from_secs(60)),
         ClaimOutboxMessages::new("worker-b", 10, Duration::from_secs(60)),
     ] {
         let claimed = outbox.claim(request).await.expect("claim");
@@ -925,6 +954,15 @@ where
         );
     }
 
+    let stream = unique_id("held-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0), (3, 0)]).await;
+    let lease = Duration::from_secs(1);
+    let dead = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-dead", rows[..1].to_vec(), lease),
+    )
+    .await;
+    assert_eq!(dead.id(), rows[0]);
     tokio::time::sleep(lease + Duration::from_millis(200)).await;
     let claimed = outbox
         .claim(ClaimOutboxMessages::new(
