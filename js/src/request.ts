@@ -1,6 +1,5 @@
 /** Isomorphic HTTP GraphQL request helper with injectable URL and authentication. */
 import { buildAuthHeaders } from './auth-headers.js';
-import { documentToString, type GqlDocument } from './document.js';
 import {
 	DistributedProtocolError,
 	parseGraphqlResponseExtensions
@@ -99,7 +98,7 @@ export async function requestGraphql<
 	TVariables extends GraphqlVariables = GraphqlVariables
 >(
 	url: string,
-	document: GqlDocument<TData, TVariables>,
+	document: string,
 	auth: GqlAuth = {},
 	variables: TVariables = {} as TVariables,
 	options: RequestGraphqlOptions = {}
@@ -116,7 +115,7 @@ export async function requestGraphql<
 		method: 'POST',
 		headers: buildAuthHeaders(auth),
 		body: JSON.stringify({
-			query: documentToString(document),
+			query: document,
 			variables,
 			...(options.extensions === undefined
 				? {}
@@ -126,6 +125,31 @@ export async function requestGraphql<
 	});
 
 	const { body, rawText } = await readResponseBody<TData>(response);
+	const status = response.status;
+	// A refusal or failure is classified by its status: it carries no protocol
+	// envelope, so its body is only read for messages, never for extensions.
+	if (status < 200 || status >= 300) {
+		const code = graphqlHttpErrorCode(status);
+		const errors: GqlError[] = body.errors?.length
+			? body.errors.map((error) => ({
+					...error,
+					extensions: { ...error.extensions, code: error.extensions?.code ?? code }
+				}))
+			: [
+					{
+						message:
+							status === 401
+								? (body.error ??
+									(token
+										? 'Bearer rejected (audience/issuer/expiry) — sign out and back in'
+										: 'no access token — re-login; check OIDC scopes include the project audience'))
+								: httpFailureMessage(response, body, rawText),
+						extensions: { code }
+					}
+				];
+		return { data: body.data, errors, status };
+	}
+
 	let extensions;
 	try {
 		extensions = parseGraphqlResponseExtensions(body.extensions);
@@ -140,49 +164,57 @@ export async function requestGraphql<
 						extensions: { code: error.code }
 					}
 				],
-				status: response.status
+				status
 			};
 		}
 		throw error;
-	}
-
-	if (response.status === 401) {
-		const detail =
-			body.errors?.[0]?.message ??
-			body.error ??
-			(token
-				? 'Bearer rejected (audience/issuer/expiry) — sign out and back in'
-				: 'no access token — re-login; check OIDC scopes include the project audience');
-
-		return {
-			data: body.data,
-			errors: [{ message: detail }],
-			...(extensions === undefined ? {} : { extensions }),
-			status: response.status
-		};
-	}
-
-	if (
-		response.status >= 400 &&
-		response.status < 600 &&
-		!body.errors?.length
-	) {
-		return {
-			data: body.data,
-			errors: [{ message: httpFailureMessage(response, body, rawText) }],
-			...(extensions === undefined ? {} : { extensions }),
-			status: response.status
-		};
 	}
 
 	return {
 		data: body.data,
 		errors: body.errors,
 		...(extensions === undefined ? {} : { extensions }),
-		status: response.status
+		status
 	};
 }
 
-export type { GqlDocument } from './document.js';
-export { documentToString } from './document.js';
+/**
+ * `extensions.code` of a non-2xx GraphQL HTTP answer: `UNAUTHENTICATED` (401:
+ * no credential, or one refused), `FORBIDDEN` (403: a valid credential without
+ * access), `RATE_LIMITED` (429), `UNAVAILABLE` (5xx) or `HTTP_ERROR`.
+ */
+export type GraphqlHttpErrorCode =
+	| 'UNAUTHENTICATED'
+	| 'FORBIDDEN'
+	| 'RATE_LIMITED'
+	| 'UNAVAILABLE'
+	| 'HTTP_ERROR';
+
+export function graphqlHttpErrorCode(status: number): GraphqlHttpErrorCode {
+	if (status === 401) return 'UNAUTHENTICATED';
+	if (status === 403) return 'FORBIDDEN';
+	if (status === 429) return 'RATE_LIMITED';
+	if (status >= 500 && status < 600) return 'UNAVAILABLE';
+	return 'HTTP_ERROR';
+}
+
+/**
+ * A GraphQL request the server answered with a non-2xx status: nothing was
+ * executed and no result exists. `status` is the HTTP status, `code` its
+ * classification and `errors` what the body said.
+ */
+export class GraphqlHttpError extends Error {
+	readonly status: number;
+	readonly code: GraphqlHttpErrorCode;
+	readonly errors: readonly GqlError[];
+
+	constructor(status: number, errors: readonly GqlError[] = []) {
+		super(errors.map(({ message }) => message).join('; ') || `HTTP ${status}`);
+		this.name = 'GraphqlHttpError';
+		this.status = status;
+		this.code = graphqlHttpErrorCode(status);
+		this.errors = Object.freeze([...errors]);
+	}
+}
+
 export { buildAuthHeaders } from './auth-headers.js';

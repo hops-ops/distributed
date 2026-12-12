@@ -5,57 +5,53 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::sync::Arc;
+use std::ops::ControlFlow;
 
 use super::InMemoryRepository;
 use crate::projection_protocol::{
-    change_kind_for_mutation, checked_next, checked_projection_graph_materialization,
-    failure_matches_batch, projection_has_many_columns, table_model_name,
-    validate_projection_graph_snapshot_request, ProjectionCausationEvidenceBatch,
-    ProjectionCausationEvidenceRequest, ProjectionChange, ProjectionChangeCursor,
-    ProjectionChangeKind, ProjectionChangeRead, ProjectionChangeRetention, ProjectionCheckpoint,
-    ProjectionCommitBatch, ProjectionCommitOutcome, ProjectionCommitResult, ProjectionEpoch,
+    advanced_head, change_kind_for_mutation, classify_input, commit_step, corrupt_storage,
+    discarded_input, ensure_active_input, failure_matches_batch, next_record, plan_discard,
+    plan_repair, program_id_for_model, resolve_observation, sort_causation_evidence,
+    table_model_name, validate_physical_row, DiscardPlan, PartitionId,
+    ProjectionCausationEvidenceBatch, ProjectionCausationEvidenceRequest, ProjectionChange,
+    ProjectionChangeCursor, ProjectionChangeKind, ProjectionChangeRetention, ProjectionCommitBatch,
+    ProjectionCommitOutcome, ProjectionCommitResult, ProjectionEpoch,
     ProjectionExecutionSnapshotBatch, ProjectionExecutionSnapshotBatchRequest, ProjectionFailure,
     ProjectionFailureBatch, ProjectionFailureLocation, ProjectionGeneration,
-    ProjectionGraphIncludeSnapshot, ProjectionGraphSnapshot, ProjectionGraphSnapshotRequest,
-    ProjectionInputCursor, ProjectionInputDisposition, ProjectionInputFingerprint,
-    ProjectionLiveRecordBatch, ProjectionLiveRecordBatchRequest, ProjectionMutationKind,
-    ProjectionObligationEvidence, ProjectionObligationEvidenceBatch,
-    ProjectionObligationEvidenceBatchRequest, ProjectionObligationEvidenceRequest,
-    ProjectionObservation, ProjectionObservationKind, ProjectionObservationTarget,
-    ProjectionPartition, ProjectionPartitionRuntimeState, ProjectionPendingRetry,
+    ProjectionInputDisposition, ProjectionObligationEvidenceRequest, ProjectionObservation,
+    ProjectionObservationKind, ProjectionPartitionRuntimeState, ProjectionPendingRetry,
     ProjectionProtocolError, ProjectionProtocolStore, ProjectionQuerySnapshot,
-    ProjectionQuerySnapshotBatch, ProjectionQuerySnapshotBatchRequest,
     ProjectionQuerySnapshotRequest, ProjectionRecordExpectation, ProjectionRecordMetadata,
-    ProjectionRecordScope, ProjectionScopeCodec, ProjectionScopedRowSnapshot, ProjectionSource,
-    ProjectorTopologyId, RecordRevision, RevisionComparison, SameTransactionProjectionBatch,
-    SameTransactionProjectionEvidence, TrustedProjectionInput, MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
+    ProjectionRecordScope, ProjectionScopedRowSnapshot, ProjectorTopologyId, RecordRevision,
+    RecordTransition, SameTransactionProjectionBatch, SameTransactionProjectionEvidence,
+    StoppedProjectionFailure, StoredReceipt, StreamPosition, TrustedProjectionInput,
+    MAX_PROJECTION_EVIDENCE_BATCH_ITEMS,
 };
 use crate::read_model::in_memory::{
     apply_read_model_write_plan, relational_storage_key, StoredRow,
 };
 use crate::repository::RepositoryError;
-use crate::table::{
-    column_name_for, key_from_row, RelationshipKind, RowKey, RowValues, TableMutation, TableSchema,
-    TableStoreError, TableWritePlan,
-};
+use crate::table::TableWritePlan;
 
 mod direct_projection;
+#[cfg(test)]
+mod inspect_impl;
 mod read_helpers;
+mod rebuild;
 mod state;
 mod state_impl;
 mod store_impl;
 mod util;
 
 pub(super) use direct_projection::stage_same_transaction_projection;
-pub(super) use state::{reject_causal_owned_plans, InMemoryProjectionProtocolState};
+pub(super) use state::InMemoryProjectionProtocolState;
 
 use read_helpers::{
-    read_projection_execution_snapshot_batch_from_state, read_projection_graph_snapshot_from_state,
-    read_projection_live_record_from_state, read_projection_obligation_evidence_from_state,
-    read_projection_query_snapshot_from_state, validate_observation_from_state,
+    read_projection_execution_snapshot_batch_from_state, read_projection_query_snapshot_from_state,
+    validate_observation_from_state,
 };
 use state::*;
+use state_impl::{ensure_live_record_identity_available, next_change, retained_through};
 use util::storage_key_belongs_to_table;
 
 #[cfg(test)]

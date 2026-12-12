@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
 	createReplicaGraphqlTransport
 } from '../dist/replica/index.js';
+import { GraphqlHttpError, requestGraphql } from '../dist/index.js';
+import { FakeScheduler } from './fixtures/game-harness.mjs';
 
 function jsonResponse(body, status = 200) {
 	return {
@@ -133,10 +135,12 @@ test('replica GraphQL live work merges surface binding with resume and closes on
 	const next = [];
 	const errors = [];
 	let completions = 0;
+	const scheduler = new FakeScheduler();
 	const transport = createReplicaGraphqlTransport({
 		getUrl: () => '/graphql',
 		getAuth: () => ({ userId: 'alice', role: 'user' }),
-		webSocket: FakeWebSocket
+		webSocket: FakeWebSocket,
+		scheduler
 	});
 	const extensions = {
 		distributed: {
@@ -176,7 +180,7 @@ test('replica GraphQL live work merges surface binding with resume and closes on
 	const socket = FakeWebSocket.instances[0];
 	assert.equal(socket.protocol, 'graphql-transport-ws');
 	assert.match(socket.url, /graphql\/ws/);
-	assert.match(socket.url, /x-user-id=alice/);
+	assert.doesNotMatch(socket.url, /x-user-id|x-roles/, 'identity never travels in the URL');
 	socket.open();
 	assert.deepEqual(socket.sent[0], {
 		type: 'connection_init',
@@ -197,19 +201,34 @@ test('replica GraphQL live work merges surface binding with resume and closes on
 			}
 		}
 	});
-	socket.message({ type: 'next', payload: { data: { todos: [{ id: '1' }] } } });
+	const credit = { gatewayOperation: '1', gatewayDeliveryAck: 'opaque-credit' };
+	socket.message({ type: 'ping', payload: credit });
+	assert.deepEqual(socket.sent.at(-1), { type: 'pong', payload: credit });
+	socket.message({ type: 'ping' });
+	assert.deepEqual(socket.sent.at(-1), { type: 'pong' });
+	socket.message({ type: 'next', id: '1', payload: { data: { todos: [{ id: '1' }] } } });
 	assert.deepEqual(next, [{ data: { todos: [{ id: '1' }] } }]);
 	assert.deepEqual(errors, []);
 	socket.message({ type: 'complete', id: '1' });
 	assert.equal(completions, 1);
-	assert.equal(socket.closed, true);
+	assert.equal(socket.closed, false);
+	await scheduler.advance(1_000);
+	assert.equal(socket.closed, true, 'a socket without subscriptions closes');
 
 	const stopError = transport.subscribe(liveRequest, observer);
 	await tick();
 	const errorSocket = FakeWebSocket.instances[1];
 	errorSocket.open();
-	errorSocket.message({ type: 'error', id: '1', payload: 'terminal error' });
-	assert.deepEqual(errors, ['terminal error']);
+	errorSocket.message({ type: 'connection_ack' });
+	// Operation ids are never reused, so a stale frame matches nothing.
+	assert.equal(errorSocket.sent[1].id, '2');
+	errorSocket.message({ type: 'error', id: '1', payload: [{ message: 'stale' }] });
+	assert.deepEqual(errors, []);
+	errorSocket.message({ type: 'error', id: '2', payload: [{ message: 'terminal error' }] });
+	assert.equal(errors.length, 1);
+	assert.equal(errors[0].message, 'terminal error');
+	assert.equal(errors[0].retryable, false);
+	await scheduler.advance(1_000);
 	assert.equal(errorSocket.closed, true);
 	assert.equal(completions, 1);
 
@@ -254,4 +273,119 @@ test('canceling a live request before async auth resolves prevents a socket', as
 	stop();
 	release({});
 	await tick();
+});
+
+test('a request refused 401 is sent once more after its credential is renewed, and only then', async () => {
+	const request = {
+		operation: 'query',
+		operationId: 'query:todos',
+		document: 'query Todos { todos { id } }',
+		variables: {},
+		artifact: { id: 'query:todos', document: '', roots: [] }
+	};
+	const run = async ({ renews, refuse }) => {
+		let token = 'expired';
+		const sent = [];
+		const renewed = [];
+		const transport = createReplicaGraphqlTransport({
+			getUrl: () => '/graphql',
+			getAuth: () => ({ accessToken: token }),
+			renewAuth: async (refused) => {
+				renewed.push(refused.accessToken);
+				if (renews) token = 'fresh';
+				return renews;
+			},
+			fetch: async (_url, init) => {
+				const bearer = init.headers.authorization;
+				sent.push(bearer);
+				return refuse(bearer)
+					? jsonResponse({ errors: [{ message: 'unauthorized' }] }, 401)
+					: jsonResponse({ data: { todos: [] } });
+			}
+		});
+		const result = await transport.fetch(request).catch((error) => error);
+		return { result, sent, renewed };
+	};
+
+	const renewedOnce = await run({ renews: true, refuse: (bearer) => bearer === 'Bearer expired' });
+	assert.deepEqual(renewedOnce.sent, ['Bearer expired', 'Bearer fresh']);
+	assert.deepEqual(renewedOnce.renewed, ['expired']);
+	assert.deepEqual(renewedOnce.result.data, { todos: [] });
+
+	// A renewed credential refused again is the answer: no second renewal.
+	const refusedAgain = await run({ renews: true, refuse: () => true });
+	assert.deepEqual(refusedAgain.sent, ['Bearer expired', 'Bearer fresh']);
+	assert.deepEqual(refusedAgain.renewed, ['expired']);
+	assert.ok(refusedAgain.result instanceof GraphqlHttpError);
+	assert.equal(refusedAgain.result.status, 401);
+	assert.equal(refusedAgain.result.code, 'UNAUTHENTICATED');
+	assert.equal(refusedAgain.result.message, 'unauthorized');
+
+	// A session that cannot be renewed is not asked again.
+	const ended = await run({ renews: false, refuse: () => true });
+	assert.deepEqual(ended.sent, ['Bearer expired']);
+	assert.equal(ended.result.code, 'UNAUTHENTICATED');
+});
+
+test('a non-2xx answer is classified by its status, never parsed as a protocol envelope', async () => {
+	const answer = (status, statusText, text) => async () => ({
+		status,
+		statusText,
+		text: async () => text
+	});
+	const cases = [
+		// The gateway's refusals have empty bodies.
+		[answer(401, 'Unauthorized', ''), 401, 'UNAUTHENTICATED', /^no access token/],
+		[answer(403, 'Forbidden', ''), 403, 'FORBIDDEN', /^HTTP 403 Forbidden$/],
+		[answer(429, 'Too Many Requests', 'slow down'), 429, 'RATE_LIMITED', /^HTTP 429 Too Many Requests: slow down$/],
+		[answer(502, 'Bad Gateway', '<html><body>upstream</body></html>'), 502, 'UNAVAILABLE', /^HTTP 502 Bad Gateway$/],
+		[answer(413, 'Payload Too Large', ''), 413, 'HTTP_ERROR', /^HTTP 413 Payload Too Large$/],
+		// A body that looks like a malformed envelope is still only a refusal.
+		[
+			answer(401, 'Unauthorized', JSON.stringify({ extensions: { distributed: { protocolVersion: 'bogus' } } })),
+			401,
+			'UNAUTHENTICATED',
+			/^no access token/
+		]
+	];
+	for (const [fetch, status, code, message] of cases) {
+		const transport = createReplicaGraphqlTransport({
+			getUrl: () => '/graphql',
+			getAuth: () => ({}),
+			fetch
+		});
+		const error = await transport.query('query Todos { todos { id } }', {}).then(
+			() => assert.fail(`HTTP ${status} must reject`),
+			(error) => error
+		);
+		assert.ok(error instanceof GraphqlHttpError, `HTTP ${status}`);
+		assert.equal(error.status, status);
+		assert.equal(error.code, code);
+		assert.match(error.message, message);
+		assert.doesNotMatch(error.message, /protocol envelope/);
+
+		const result = await requestGraphql('/graphql', 'query { ok }', {}, {}, { fetch });
+		assert.equal(result.status, status);
+		assert.equal(result.extensions, undefined);
+		assert.equal(result.errors.length, 1);
+		assert.equal(result.errors[0].extensions.code, code);
+	}
+
+	// The server's own errors are kept, with their codes; a missing code is the status's.
+	const reloading = await requestGraphql('/graphql', 'mutation { m }', {}, {}, {
+		fetch: answer(
+			503,
+			'Service Unavailable',
+			JSON.stringify({
+				errors: [
+					{ message: 'application generation is reloading', extensions: { code: 'APPLICATION_RELOADING' } },
+					{ message: 'and something else' }
+				]
+			})
+		)
+	});
+	assert.deepEqual(
+		reloading.errors.map(({ extensions }) => extensions.code),
+		['APPLICATION_RELOADING', 'UNAVAILABLE']
+	);
 });

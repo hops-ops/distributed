@@ -320,7 +320,7 @@ test.describe('todos (alice)', () => {
 		await expect(openItem.locator('.pending-state')).toHaveText('Saving…');
 		expect(
 			await openItem.locator('button:disabled').count(),
-			'a newly created optimistic Todo must not expose actions before its receipt'
+			'a pending optimistic Todo must not expose actions before the server row replaces it'
 		).toBe(3);
 		await expectTodoCommandSuccess(await createResponse, 'ordered todos_create');
 		await expect(openItem).toBeVisible();
@@ -328,7 +328,7 @@ test.describe('todos (alice)', () => {
 		await expect(openItem.locator('.pending-state')).toHaveCount(0);
 		expect(
 			await page.locator('.board button:disabled').count(),
-			'Todo controls must unlock after its durable create receipt'
+			'Todo controls must unlock once the projected row replaces the preview'
 		).toBe(0);
 		expectBinarySorted(await visibleTodoOrders(page));
 		const todoId = await openItem.getAttribute('data-todo-id');
@@ -481,7 +481,19 @@ test.describe('todos (alice)', () => {
 			expect(todoId).not.toBeNull();
 			todoIds.push(todoId!);
 		}
-		await page.waitForLoadState('networkidle');
+		// Setup is over only when every created row is the server's. `Todos` is
+		// `@load` without `@live`, so a create whose projection is still pending
+		// ends with the replica fetching `query Todos` once status proves the
+		// projection: that fetch is the only way its row reaches the replica.
+		// `networkidle` cannot wait for it: status polls back off to 800ms,
+		// longer than its 500ms idle window. A row stops being pending exactly
+		// when the server row arrives, after which no create needs a fetch.
+		for (const title of titles) {
+			await expect(page.locator('.item', { hasText: title })).toHaveAttribute(
+				'aria-busy',
+				'false'
+			);
+		}
 
 		let transitionQueries = 0;
 		let transitionResponses = 0;

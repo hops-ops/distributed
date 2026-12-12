@@ -6,12 +6,24 @@ pub enum ProjectionProtocolError {
     Validation(ProjectionProtocolValidationError),
     Repository(RepositoryError),
     Table(TableStoreError),
+    /// The caller's batch or request is not acceptable.
     InvalidBatch(String),
+    /// Stored protocol data contradicts itself. Never caused by a caller.
+    StorageCorruption(String),
     ScopeMismatch {
         field: &'static str,
     },
-    IncomparableInput,
-    InputCorruption,
+    /// A repaired partition retries its failed input first; another input
+    /// waits until it applies.
+    PendingRetry {
+        failure_id: String,
+    },
+    /// A stream-ordered projector received an input older than its stream's
+    /// head. `input` describes the input's version.
+    OutOfOrderInput {
+        input: String,
+        head: StreamPosition,
+    },
     MessageIdReuse {
         message_id: String,
     },
@@ -56,9 +68,10 @@ impl fmt::Display for ProjectionProtocolError {
             Self::Repository(error) => write!(formatter, "projection repository error: {error}"),
             Self::Table(error) => write!(formatter, "projection table error: {error}"),
             Self::InvalidBatch(message) => write!(formatter, "invalid projection batch: {message}"),
+            Self::StorageCorruption(message) => write!(formatter, "corrupt projection protocol storage: {message}"),
             Self::ScopeMismatch { field } => write!(formatter, "{field} does not match the projection input scope"),
-            Self::IncomparableInput => formatter.write_str("projection input is incomparable with the durable checkpoint"),
-            Self::InputCorruption => formatter.write_str("the same projection input cursor was reused with different content"),
+            Self::PendingRetry { failure_id } => write!(formatter, "projection partition retries the input of failure `{failure_id}` first"),
+            Self::OutOfOrderInput { input, head } => write!(formatter, "projection input {input} is older than its stream's head {head}; this projector needs its inputs in stream order"),
             Self::MessageIdReuse { message_id } => write!(formatter, "projection message ID `{message_id}` was reused for a different input"),
             Self::GenerationFenced { expected, actual } => write!(formatter, "projection generation {actual} is fenced; active generation is {expected}"),
             Self::PartitionStopped { failure_id } => write!(formatter, "projection partition is stopped by terminal failure `{failure_id}`"),

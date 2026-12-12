@@ -4,9 +4,15 @@
 //!
 //! ## Routes
 //!
-//! - `POST /{command}` — dispatch a command when [`Service::with_http_command_routes`]
-//!   is set. Body = JSON input, request headers → Session.
-//! - `GET /health` — health check returning `{ "ok": true, "commands": [...] }`.
+//! - `POST /{command}` for a command exposed with
+//!   [`Service::with_http_command`]: its edge authenticates the request and
+//!   says what to dispatch. No other command path is answered.
+//! - `POST /{command}` for every command when
+//!   [`Service::with_http_command_routes`] is set (trusted-proxy ingress).
+//!   Body = `{ "commandId", "input" }`, request headers → Session. A body
+//!   without a `commandId` is a 400.
+//! - `GET /health` — always `200` with `{ "ok": true, "status": "ok" | "degraded",
+//!   "commands": [...], "stoppedProjections": [...] }`; see [`health_body`].
 //! - `GET /metrics` — Prometheus text metrics (requires the `metrics` feature);
 //!   unauthenticated by design and intended for private scrape networks only.
 //!
@@ -18,12 +24,13 @@
 //!
 //! let service = Arc::new(
 //!     microsvc::Service::new()
+//!         .named("counters")
 //!         .with_http_command_routes()
 //!         .routes(
 //!             microsvc::Routes::new()
 //!                 .with_repo(InMemoryRepository::new().queued().aggregate::<Counter>())
-//!                 .command("counter.create")
-//!                 .handle(|ctx| { /* ... */ })
+//!                 .typed_command(counter_create::command())
+//!                 .handle(counter_create::handle)
 //!         )
 //! );
 //!
@@ -36,27 +43,49 @@
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::error::HandlerError;
-use super::service::Service;
+use super::service::{CausalDispatchError, CausalDispatchResult, Service};
 use super::session::Session;
 use super::MAX_HTTP_BODY_BYTES;
+use crate::command_dispatch::VerifiedPrincipal;
+
+/// What a command's HTTP edge ([`Service::with_http_command`]) dispatches
+/// for one authenticated request.
+#[derive(Debug)]
+pub struct HttpCommandDispatch {
+    /// The ledger command ID. A redelivery with the same ID replays the
+    /// stored receipt.
+    pub command_id: String,
+    /// The command input.
+    pub input: Value,
+    /// The session the command runs with. Request headers reach the command
+    /// only through what the edge puts here.
+    pub session: Session,
+    /// The principal the edge verified.
+    pub principal: VerifiedPrincipal,
+}
+
+/// A command's HTTP edge: request headers and JSON body in, dispatch out.
+pub(crate) type HttpCommandEdge = Arc<
+    dyn Fn(&HeaderMap, Value) -> Result<HttpCommandDispatch, CausalDispatchError> + Send + Sync,
+>;
 
 /// Build an axum `Router` that dispatches commands via the given service.
 ///
-/// Does not mount `POST /{command}` unless [`Service::with_http_command_routes`]
-/// was called. Health, metrics, and GraphQL stay available either way.
+/// Mounts [`command_router`], `GET /health`, metrics, and GraphQL when the
+/// service has an engine.
 pub fn router(service: Arc<Service>) -> Router {
-    let mut router = Router::new().route("/health", get(health_handler));
-    if service.http_command_routes_enabled() {
-        router = router.route("/{command}", axum::routing::post(command_handler));
-    }
+    // Only metrics and GraphQL add routes after this.
+    #[cfg_attr(not(any(feature = "metrics", feature = "graphql")), allow(unused_mut))]
+    let mut router = command_router(Arc::clone(&service)).route("/health", get(health_handler));
     #[cfg(feature = "metrics")]
     {
         router = router.route("/metrics", get(metrics_handler));
@@ -83,9 +112,76 @@ pub fn router(service: Arc<Service>) -> Router {
 
     router
         // Pin the body limit explicitly rather than relying on axum's default;
-        // the command handler buffers the JSON body into memory.
+        // the command handlers buffer the JSON body into memory.
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .with_state(service)
+}
+
+/// The command paths of `service`, and nothing else: `POST /{command}` for
+/// each command exposed with [`Service::with_http_command`], and for every
+/// command when [`Service::with_http_command_routes`] is set. A command path
+/// it does not expose is not mounted, so it is a 404.
+///
+/// [`router`] includes it; mount it alone to compose the command paths into
+/// another router (with that router's own health route or middleware). It
+/// needs its state, so finish it with `.with_state(service)` there, or call
+/// [`router`].
+///
+/// # Panics
+/// When an edge names a command the service does not register.
+pub fn command_router(service: Arc<Service>) -> Router<Arc<Service>> {
+    let mut router = Router::new();
+    if service.http_command_routes_enabled() {
+        router = router.route("/{command}", post(command_handler));
+    }
+    let registered = service.command_names();
+    for (command, edge) in service.http_commands() {
+        assert!(
+            registered.contains(&command),
+            "HTTP edge for `{command}`, which the service does not register"
+        );
+        let command = command.to_string();
+        let edge = Arc::clone(edge);
+        router = router.route(
+            &format!("/{command}"),
+            post(
+                move |State(service): State<Arc<Service>>, headers: HeaderMap, body: Bytes| {
+                    let command = command.clone();
+                    let edge = Arc::clone(&edge);
+                    async move {
+                        let result = match request_json(&body) {
+                            Ok(body) => match edge(&headers, body) {
+                                Ok(dispatch) => {
+                                    service
+                                        .dispatch_causal_with_receipt(
+                                            &command,
+                                            &dispatch.command_id,
+                                            dispatch.input,
+                                            dispatch.session,
+                                            dispatch.principal,
+                                        )
+                                        .await
+                                }
+                                Err(error) => Err(error),
+                            },
+                            Err(error) => Err(error),
+                        };
+                        command_response(&command, result)
+                    }
+                },
+            ),
+        );
+    }
+    router
+}
+
+/// The JSON of a request body; `null` when it is empty.
+fn request_json(body: &[u8]) -> Result<Value, CausalDispatchError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(body)
+        .map_err(|_| CausalDispatchError::BadRequest("request body is not JSON".into()))
 }
 
 /// Serve the service over HTTP at the given address (e.g. `"0.0.0.0:3000"`).
@@ -95,22 +191,62 @@ pub async fn serve(service: Arc<Service>, addr: &str) -> Result<(), std::io::Err
     axum::serve(listener, app).await
 }
 
-/// `GET /health` — returns `{ "ok": true, "commands": [...] }`.
+/// `GET /health` — the service answers, and what it runs without.
+///
+/// Always `200`: liveness and readiness probes look at the status code, and
+/// a stopped projection must fail neither (see [`Service::health`]). The
+/// body says `"status": "degraded"` and lists the stopped projections.
 async fn health_handler(State(service): State<Arc<Service>>) -> impl IntoResponse {
-    let commands: Vec<&str> = service.command_names();
+    Json(health_body(&service, &service.health().await))
+}
+
+/// The `/health` body:
+///
+/// ```json
+/// {
+///   "ok": true,
+///   "status": "degraded",
+///   "commands": ["counter.initialize"],
+///   "graphql": true,
+///   "stoppedProjections": [
+///     { "projection": "counter_totals", "failure": "handler_error",
+///       "repair": "distributed-repair-v1:<failure id>" }
+///   ]
+/// }
+/// ```
+///
+/// `ok` says the process answers. `status` is `degraded` when a projection
+/// is stopped, or when the projection store did not answer in time, in
+/// which case `stoppedProjections` is `null`. `graphql` is present only when the
+/// service has a GraphQL engine. Each stopped partition is one entry:
+/// `failure` is the framework's code for the failing stage, never the
+/// error text, and `repair` is the handle
+/// [`Service::repair_projection`] takes, which names no partition.
+fn health_body(service: &Service, health: &super::ServiceHealth) -> Value {
+    let stopped = health.stopped_projections.as_ref().map(|stopped| {
+        stopped
+            .iter()
+            .map(|stopped| {
+                json!({
+                    "projection": stopped.projection,
+                    "failure": stopped.failure,
+                    "repair": stopped.repair.to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    #[cfg_attr(not(feature = "graphql"), allow(unused_mut))]
+    let mut body = json!({
+        "ok": true,
+        "status": health.status(),
+        "commands": service.command_names(),
+        "stoppedProjections": stopped,
+    });
     #[cfg(feature = "graphql")]
-    let body = {
-        let mut v = json!({ "ok": true, "commands": commands });
-        if service.graphql_engine().is_some() {
-            v.as_object_mut()
-                .unwrap()
-                .insert("graphql".into(), json!(true));
-        }
-        v
-    };
-    #[cfg(not(feature = "graphql"))]
-    let body = json!({ "ok": true, "commands": commands });
-    Json(body)
+    if service.graphql_engine().is_some() {
+        body["graphql"] = json!(true);
+    }
+    body
 }
 
 /// `GET /metrics` — returns Prometheus text metrics.
@@ -125,27 +261,16 @@ async fn metrics_handler(State(service): State<Arc<Service>>) -> impl IntoRespon
 
 /// `POST /{command}` — dispatch a command with JSON body and headers as session.
 ///
-/// `{ "commandId", "input" }` is the causal wait-path. Other JSON is legacy
-/// fire-and-forget `dispatch`. Identity is taken from headers, never the body.
+/// The body is `{ "commandId", "input" }`; anything else is a 400. Identity
+/// is taken from headers, never the body.
 async fn command_handler(
     State(service): State<Arc<Service>>,
     Path(command): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if !super::lifecycle_mutations_open() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": "APPLICATION_RELOADING",
-                "error": "application generation is not active"
-            })),
-        )
-            .into_response();
-    }
     let session = session_from_headers(&headers);
-    #[cfg(feature = "graphql")]
-    let wait_path = match super::wait_path::parse_wait_path_body(&body) {
+    let (command_id, input) = match super::wait_path::parse_wait_path_body(&body) {
         Ok(wait_path) => wait_path,
         Err(error) => {
             return (
@@ -155,60 +280,55 @@ async fn command_handler(
                 .into_response();
         }
     };
-    #[cfg(feature = "graphql")]
-    if let Some((command_id, input)) = wait_path {
-        return match super::wait_path::dispatch_wait_path(
-            service.as_ref(),
-            &command,
-            &command_id,
-            input,
-            session,
+    let result = super::wait_path::dispatch_wait_path(
+        service.as_ref(),
+        &command,
+        &command_id,
+        input,
+        session,
+    )
+    .await;
+    command_response(&command, result)
+}
+
+/// The HTTP answer of one dispatched command: the wait-path response, or its
+/// error with the error's status.
+fn command_response(
+    command: &str,
+    result: Result<CausalDispatchResult, CausalDispatchError>,
+) -> Response {
+    match result {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(super::wait_path::wait_path_response(&result)),
         )
-        .await
-        {
-            Ok(result) => (
-                StatusCode::OK,
-                Json(super::wait_path::wait_path_response(&result)),
-            )
-                .into_response(),
-            Err(err) => {
-                let status = StatusCode::from_u16(err.status_code())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                if status.is_server_error() {
-                    eprintln!("microsvc command `{command}` failed: {err}");
-                }
-                let body = json!({ "error": err.client_message() });
-                (status, Json(body)).into_response()
-            }
-        };
-    }
-    match service.dispatch(&command, body, session).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+            .into_response(),
+        Err(CausalDispatchError::Handler(HandlerError::ApplicationReloading)) => {
+            reloading_response()
+        }
         Err(err) => {
-            let status = status_for_error(&err);
+            let status = StatusCode::from_u16(err.status_code())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             if status.is_server_error() {
-                eprintln!("microsvc command `{command}` failed: {err}");
+                tracing::error!(%command, error = %err, "microsvc command failed");
             }
-            let body = json!({ "error": err.client_facing_message() });
+            let body = super::wait_path::wait_path_error_response(&err);
             (status, Json(body)).into_response()
         }
     }
 }
 
-fn status_for_error(error: &HandlerError) -> StatusCode {
-    match error {
-        HandlerError::UnknownCommand(_) | HandlerError::NotFound(_) => StatusCode::NOT_FOUND,
-        HandlerError::DecodeFailed(_) | HandlerError::GuardRejected(_) => StatusCode::BAD_REQUEST,
-        HandlerError::Rejected(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        HandlerError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-        HandlerError::Repository(_)
-        | HandlerError::Projection(_)
-        | HandlerError::UnqualifiedProjectionDelivery(_)
-        | HandlerError::ProjectionRepairPending { .. }
-        | HandlerError::ProjectionTerminalRecorded { .. }
-        | HandlerError::ProjectionDeliveryHalted { .. }
-        | HandlerError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+/// The response to a command refused by the service's
+/// [`LifecycleGate`](super::LifecycleGate).
+fn reloading_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "code": "APPLICATION_RELOADING",
+            "error": "application generation is not active"
+        })),
+    )
+        .into_response()
 }
 
 /// Extract session variables from HTTP headers.
@@ -236,7 +356,7 @@ mod tests {
     use crate::repository::RepositoryError;
 
     #[test]
-    fn status_for_error_maps_all_handler_errors() {
+    fn handler_errors_map_to_http_statuses() {
         let cases = vec![
             (
                 HandlerError::UnknownCommand("missing".into()),
@@ -273,9 +393,8 @@ mod tests {
         ];
 
         for (error, expected) in cases {
-            let status = status_for_error(&error);
+            let status = StatusCode::from_u16(error.status_code()).unwrap();
             assert_eq!(status, expected);
-            assert_eq!(status.as_u16(), error.status_code());
             assert!(!status.is_success());
         }
     }

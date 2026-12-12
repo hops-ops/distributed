@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::OutboxMessage;
+use crate::outbox::OutboxMessage;
 
 pub const MAX_CELL_PROJECTION_EVENTS: usize = 256;
 pub const MAX_CELL_PROJECTION_EVENT_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -18,7 +18,7 @@ const MAX_METADATA_VALUE_BYTES: usize = 1024;
 ///
 /// This is not a delivery record. Delivery status, leases, attempts, and
 /// settlement belong exclusively to the cell's durable outbox and Queue.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CellProjectionEventWireItem {
     pub id: String,
@@ -31,6 +31,8 @@ pub struct CellProjectionEventWireItem {
     pub source_aggregate_type: Option<String>,
     pub source_aggregate_id: Option<String>,
     pub source_sequence: Option<u64>,
+    #[serde(default)]
+    pub source_ordinal: u32,
 }
 
 impl CellProjectionEventWireItem {
@@ -45,6 +47,7 @@ impl CellProjectionEventWireItem {
             source_aggregate_type: message.source_aggregate_type.clone(),
             source_aggregate_id: message.source_aggregate_id.clone(),
             source_sequence: message.source_sequence,
+            source_ordinal: message.source_ordinal,
         }
     }
 
@@ -92,6 +95,7 @@ impl CellProjectionEventWireItem {
         message.source_aggregate_type = self.source_aggregate_type;
         message.source_aggregate_id = self.source_aggregate_id;
         message.source_sequence = self.source_sequence;
+        message.source_ordinal = self.source_ordinal;
         Ok(message)
     }
 }
@@ -149,8 +153,8 @@ pub fn parse_cell_projection_events(
 }
 
 /// Select the exact events committed by one causal command and encode them as
-/// delivery-neutral projection evidence. Published rows remain valid evidence;
-/// Queue settlement must not erase the data needed by optimistic replicas.
+/// delivery-neutral projection evidence before commit. Store the result with
+/// the command receipt; never recover it by retaining delivered outbox rows.
 pub fn cell_projection_event_evidence(
     messages: &[OutboxMessage],
     causation_id: &str,
@@ -269,7 +273,7 @@ mod tests {
         )
         .expect("selected");
         selected.set_causation_id("causation-1");
-        selected.status = crate::OutboxMessageStatus::Published;
+        selected.status = crate::outbox::OutboxMessageStatus::InFlight;
         selected.attempts = 7;
         selected.worker_id = Some("queue-worker".into());
 

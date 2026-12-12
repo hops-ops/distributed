@@ -1,15 +1,13 @@
 use super::*;
 
-pub(super) const INPUT_FINGERPRINT_DOMAIN: &[u8] = b"distributed.projection.input.v1\0";
+pub(super) const INPUT_FINGERPRINT_DOMAIN: &[u8] = b"distributed.projection.input.v2\0";
 pub(super) const FAILURE_FINGERPRINT_DOMAIN: &[u8] = b"distributed.projection.failure.v1\0";
 pub(super) const MAX_MESSAGE_ID_BYTES: usize = 255;
 pub(super) const MAX_CAUSATION_ID_BYTES: usize = 128;
 pub(super) const MAX_FAILURE_ID_BYTES: usize = 255;
 pub(super) const MAX_FAILURE_CODE_BYTES: usize = 255;
 pub(super) const MAX_FAILURE_DETAIL_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_PROJECTION_QUERY_CHECKPOINT_PROBES: usize = 128;
 pub(crate) const MAX_PROJECTION_QUERY_BATCH_ROWS: usize = 4_096;
-pub(crate) const MAX_PROJECTION_QUERY_BATCH_CHECKPOINT_PROBES: usize = 4_096;
 pub(crate) const MAX_PROJECTION_EVIDENCE_BATCH_ITEMS: usize = 128;
 
 /// Default maximum number of durable changes retained per projector partition.
@@ -104,12 +102,19 @@ impl ProjectionGeneration {
 pub struct ProjectionInputFingerprint([u8; 32]);
 
 impl ProjectionInputFingerprint {
-    /// Fingerprint bytes emitted by a registered source adapter after it has
-    /// canonicalized every semantic part of the input envelope.
-    pub fn from_canonical_bytes(bytes: &[u8]) -> Self {
-        Self(domain_separated_digest(INPUT_FINGERPRINT_DOMAIN, bytes))
+    /// Fingerprint the input whose payload is `payload` (a canonical domain
+    /// occurrence) under `causation_id`. Transport fields (delivery id, name,
+    /// content type, broker position) are not part of it.
+    pub(crate) fn of_input(payload: &[u8], causation_id: &str) -> Self {
+        let mut bytes = Vec::with_capacity(16 + payload.len() + causation_id.len());
+        for part in [payload, causation_id.as_bytes()] {
+            bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(part);
+        }
+        Self(domain_separated_digest(INPUT_FINGERPRINT_DOMAIN, &bytes))
     }
 
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub(crate) fn from_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
@@ -121,27 +126,33 @@ impl ProjectionInputFingerprint {
 
 /// Framework-authenticated input used by the sealed asynchronous commit path.
 ///
-/// Its constructor is crate-private by design. A public `Message` and its
-/// metadata cannot mint ordering evidence; only a registered transport/source
-/// adapter may do so after authenticating its cursor scope.
+/// Its identity is `(topology, partition, message id)` plus its fingerprint;
+/// its order is its stream version. The broker that delivered it contributes
+/// neither: the bus guarantees no order and may deliver an input again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrustedProjectionInput {
-    pub(crate) cursor: ProjectionInputCursor,
+    pub(crate) topology: ProjectorTopologyId,
+    pub(crate) partition: PartitionId,
+    /// The input's place in its stream. `None` only for an ingress failure:
+    /// a delivery whose occurrence could not be read has no stream.
+    pub(crate) version: Option<StreamVersion>,
     pub(crate) fingerprint: ProjectionInputFingerprint,
     pub(crate) message_id: String,
     pub(crate) causation_id: String,
+    /// The repair generation the input runs in. A fence on writes, not part
+    /// of the input's identity.
     pub(crate) generation: ProjectionGeneration,
-    pub(crate) gap_free: bool,
 }
 
 impl TrustedProjectionInput {
     pub(crate) fn mint(
-        cursor: ProjectionInputCursor,
+        topology: ProjectorTopologyId,
+        partition: PartitionId,
+        version: Option<StreamVersion>,
         fingerprint: ProjectionInputFingerprint,
         message_id: impl Into<String>,
         causation_id: impl Into<String>,
         generation: ProjectionGeneration,
-        gap_free: bool,
     ) -> Result<Self, ProjectionProtocolError> {
         let message_id = bounded_opaque("projection message ID", message_id, MAX_MESSAGE_ID_BYTES)?;
         let causation_id = bounded_opaque(
@@ -150,40 +161,42 @@ impl TrustedProjectionInput {
             MAX_CAUSATION_ID_BYTES,
         )?;
         Ok(Self {
-            cursor,
+            topology,
+            partition,
+            version,
             fingerprint,
             message_id,
             causation_id,
             generation,
-            gap_free,
         })
-    }
-
-    pub(crate) fn inbox_receipt(&self) -> InboxReceipt {
-        InboxReceipt::new(self.consumer_name(), self.message_id.clone())
-    }
-
-    pub(super) fn consumer_name(&self) -> String {
-        format!(
-            "projection:v1:{}:{}:{}",
-            digest_hex(&self.cursor.topology().digest()),
-            digest_hex(&self.cursor.projection_partition().digest()),
-            self.generation.get(),
-        )
     }
 }
 
-/// Read-only disposition of one exact framework-authenticated input.
-///
-/// Projector runtimes use this before typed decoding and handler invocation so
-/// fan-out redelivery of an already committed sibling cannot rerun application
-/// projection logic. `Pending` is only returned after exact immutable identity,
-/// active generation, stop, source-capability, and repair fences pass.
+/// How a projector partition stands toward one input, decided from its
+/// receipts and stream heads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionInputDisposition {
+    /// Not applied yet, and not older than its stream's head: no head, a
+    /// newer version, or the head's version under another id.
     Pending,
-    Duplicate(ProjectionCheckpoint),
-    Stale(ProjectionCheckpoint),
+    /// Applied already: a receipt holds its message id. The change cursor is
+    /// the one applying it produced.
+    Duplicate(ProjectionChangeCursor),
+    /// Not applied, and older than its stream's head.
+    Late { head: StreamPosition },
+}
+
+/// What a commit may do with a [`Late`](ProjectionInputDisposition::Late)
+/// input: the projector's order guarantee.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InputOrder {
+    /// The program needs its inputs in stream order. A late input is the
+    /// terminal failure `out_of_order_input`.
+    #[default]
+    Stream,
+    /// The program writes full-state snapshots fenced by stored stream
+    /// versions, so the rows prove a late input superseded and it applies.
+    Snapshot,
 }
 
 /// Fail-closed ownership registration for one projection model/table.
@@ -191,6 +204,13 @@ pub(crate) enum ProjectionInputDisposition {
 pub(crate) struct ProjectionModelOwnership {
     pub(crate) model: String,
     pub(crate) table: String,
+    /// Semantic author identity for a commit carrying this ownership.
+    ///
+    /// Bootstrap declarations leave this unset. A modeled projector attaches
+    /// its immutable program identity when sealing a commit; the adapter
+    /// persists that identity on each change/observation rather than changing
+    /// an existing ownership row retroactively.
+    pub(crate) program_id: Option<ProjectionProgramId>,
 }
 
 impl ProjectionModelOwnership {
@@ -201,7 +221,13 @@ impl ProjectionModelOwnership {
         Ok(Self {
             model: bounded_name("projection model", model, 255)?,
             table: bounded_name("projection table", table, 255)?,
+            program_id: None,
         })
+    }
+
+    pub(crate) fn with_program_id(mut self, program_id: ProjectionProgramId) -> Self {
+        self.program_id = Some(program_id);
+        self
     }
 }
 
@@ -218,7 +244,7 @@ pub(crate) enum ProjectionRecordExpectation {
 
 /// Protocol meaning of a staged table mutation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectionMutationKind {
+pub(crate) enum RecordTransition {
     Upsert,
     Delete,
     Recreate,
@@ -230,7 +256,8 @@ pub(crate) struct ProjectionRecordMutation {
     pub(crate) scope: ProjectionRecordScope,
     pub(crate) mutation: TableMutation,
     pub(crate) expectation: ProjectionRecordExpectation,
-    pub(crate) kind: ProjectionMutationKind,
+    pub(crate) kind: RecordTransition,
+    pub(crate) source_snapshot: Option<StreamVersion>,
 }
 
 impl ProjectionRecordMutation {
@@ -238,7 +265,17 @@ impl ProjectionRecordMutation {
         scope: ProjectionRecordScope,
         mutation: TableMutation,
         expectation: ProjectionRecordExpectation,
-        kind: ProjectionMutationKind,
+        kind: RecordTransition,
+    ) -> Result<Self, ProjectionProtocolError> {
+        Self::with_source_snapshot(scope, mutation, expectation, kind, None)
+    }
+
+    pub(crate) fn with_source_snapshot(
+        scope: ProjectionRecordScope,
+        mutation: TableMutation,
+        expectation: ProjectionRecordExpectation,
+        kind: RecordTransition,
+        source_snapshot: Option<StreamVersion>,
     ) -> Result<Self, ProjectionProtocolError> {
         if let ProjectionRecordExpectation::Exact(revision) = &expectation {
             if revision.scope() != &scope {
@@ -248,15 +285,14 @@ impl ProjectionRecordMutation {
             }
         }
         let is_delete = matches!(mutation, TableMutation::DeleteRow(_));
-        if is_delete != matches!(kind, ProjectionMutationKind::Delete) {
+        if is_delete != matches!(kind, RecordTransition::Delete) {
             return Err(ProjectionProtocolError::InvalidBatch(
                 "projection delete kind and table mutation disagree".into(),
             ));
         }
-        if matches!(
-            kind,
-            ProjectionMutationKind::Delete | ProjectionMutationKind::Recreate
-        ) && !matches!(expectation, ProjectionRecordExpectation::Exact(_))
+        if (kind == RecordTransition::Recreate
+            || (kind == RecordTransition::Delete && source_snapshot.is_none()))
+            && !matches!(expectation, ProjectionRecordExpectation::Exact(_))
         {
             return Err(ProjectionProtocolError::InvalidBatch(
                 "projection delete/recreate requires an exact record revision".into(),
@@ -267,6 +303,7 @@ impl ProjectionRecordMutation {
             mutation,
             expectation,
             kind,
+            source_snapshot,
         })
     }
 }

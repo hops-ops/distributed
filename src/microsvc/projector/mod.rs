@@ -10,11 +10,12 @@
 mod context;
 mod errors;
 mod handle;
+mod input;
 mod registration;
 mod runtime;
 
 pub use context::{CausalProjectorContext, LoadedProjection};
-pub use handle::{ProjectionRepairHandle, ProjectionRepairHandleParseError};
+pub use handle::{ProjectionRepairHandle, ProjectionRepairHandleParseError, StoppedProjection};
 pub use registration::CausalProjectorRouteBuilder;
 #[cfg(feature = "graphql")]
 pub(super) use registration::ModeledProjectorHandlerFn;
@@ -25,8 +26,8 @@ pub(super) use errors::projection_error_is_retryable;
 #[cfg(feature = "graphql")]
 pub(super) use runtime::RegisteredModeledProjector;
 pub(super) use runtime::{
-    ErasedProjectorHandler, ProjectorRegistration, ProjectorRepairFuture,
-    ProjectorRepairLookupFuture,
+    DiscardedInputRecord, ErasedProjectorHandler, ProjectorDiscardFuture, ProjectorDispatchFuture,
+    ProjectorRegistration, ProjectorRepairFuture, ProjectorRepairLookupFuture,
 };
 
 #[cfg(test)]

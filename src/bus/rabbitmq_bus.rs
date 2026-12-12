@@ -6,8 +6,7 @@
 //! - **`send` / `listen` (point-to-point, competing):** the **default exchange**
 //!   routes a message to the queue named by its routing key. `send(name)`
 //!   declares a durable queue `{ns}.cmd.{name}` and publishes to it; `listen`
-//!   consumes those queues. Replicas sharing a queue compete (AMQP round-robins
-//!   across consumers) — point-to-point.
+//!   consumes those queues. Replicas sharing a queue compete — point-to-point.
 //! - **`publish` / `subscribe` (fan-out):** a durable **topic exchange**
 //!   `{ns}.events`. `publish(name)` publishes to it with routing key `name`; each
 //!   `subscribe`r (keyed by `group`) declares its **own** queue `{ns}.evt.{group}`
@@ -15,29 +14,38 @@
 //!   queues, so every group receives every event — fan-out (replicas within a
 //!   group still compete on that group's queue).
 //!
+//! A group whose router is [ordered](MessageRouter::ordered) (a
+//! stream-ordered projector) has the single-active-consumer queue
+//! `{ns}.evt.{group}.ordered` instead: one replica reads it at a time, in
+//! order (see [`RabbitSource`]). Command and dead-letter queues never are.
+//!
+//! Every declaration runs on a channel of its own: the broker closes the
+//! channel of a declaration it refuses (a queue that exists with other
+//! arguments), and that must not close the channel the bus publishes on.
+//!
 //! The `group` is the logical consumer identity for event subscriptions. Command
 //! queues are keyed by command name; replicas compete by consuming the same command
 //! queues. `{ns}` (namespace) scopes queue and exchange names so multiple apps can
 //! share a broker.
 //!
-//! Requires the `rabbitmq` feature. Integration-tested in `tests/rabbitmq_transport`.
+//! Requires the `rabbitmq` feature. Integration-tested in `tests/transports/rabbitmq_transport`.
 
 use std::collections::HashSet;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use lapin::options::{
-    BasicPublishOptions, ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions,
-    QueueDeclareOptions,
-};
+use lapin::options::{ExchangeDeclareOptions, QueueBindOptions};
+use lapin::protocol::constants::REPLY_SUCCESS;
 use lapin::types::{FieldTable, ShortString};
-use lapin::{Channel, ExchangeKind};
+use lapin::{Channel, Connection, ExchangeKind};
 
-use super::rabbitmq::{connect_channel, message_properties, RabbitSource};
+use super::rabbitmq::{
+    confirmed_channel, connect, connect_channel, declare_queue, publish_confirmed, RabbitSource,
+};
 use super::{
-    retryable, run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, RunOptions,
-    TransportError,
+    retryable, run_source, Bus, BusConsumer, BusTopologyConfig, MessageRouter, PublishDeadLetters,
+    RunOptions, TransportError, DEAD_LETTER_EVENT,
 };
 use super::{validate_message_name, Message};
 
@@ -50,9 +58,26 @@ fn checked_name(name: &str) -> Result<(), TransportError> {
         .map_err(|e| TransportError::permanent(format!("rabbitmq message name {e}")))
 }
 
+impl Clone for RabbitBus {
+    /// The clone shares the channel and starts with an empty declaration
+    /// cache, so it re-declares each name once.
+    fn clone(&self) -> Self {
+        Self {
+            uri: self.uri.clone(),
+            connection: self.connection.clone(),
+            channel: self.channel.clone(),
+            topology: self.topology.clone(),
+            declared: Mutex::new(HashSet::new()),
+        }
+    }
+}
+
 /// RabbitMQ [`Bus`] + [`BusConsumer`].
 pub struct RabbitBus {
     uri: String,
+    /// Opens the channels declarations run on.
+    connection: Arc<Connection>,
+    /// Publishes; nothing is declared on it.
     channel: Channel,
     topology: BusTopologyConfig,
     /// Queue/exchange names this process has already declared. Declarations are
@@ -128,13 +153,11 @@ impl RabbitBus {
         topology: BusTopologyConfig,
     ) -> Result<Self, TransportError> {
         let topology = topology.validate_for("rabbitmq")?;
-        let channel = connect_channel(&uri).await?;
-        channel
-            .confirm_select(ConfirmSelectOptions::default())
-            .await
-            .map_err(|err| retryable("amqp confirm_select", err))?;
+        let connection = connect(&uri).await?;
+        let channel = confirmed_channel(&connection).await?;
         let bus = Self {
             uri,
+            connection: Arc::new(connection),
             channel,
             topology,
             declared: Mutex::new(HashSet::new()),
@@ -142,8 +165,7 @@ impl RabbitBus {
         // Declare the events exchange once up front so the common publish path
         // never pays a declare round-trip.
         let exchange = bus.events_exchange()?;
-        bus.declare_events_exchange(&bus.channel, &exchange).await?;
-        bus.mark_declared(&exchange);
+        bus.ensure_events_exchange(&exchange).await?;
         Ok(bus)
     }
 
@@ -175,8 +197,46 @@ impl RabbitBus {
         Ok(format!("{}.events", self.validated_namespace()?))
     }
 
-    fn group_queue(&self, group: &str) -> Result<String, TransportError> {
-        Ok(format!("{}.evt.{group}", self.validated_namespace()?))
+    /// `{ns}.evt.{group}`, or `{ns}.evt.{group}.ordered` for an
+    /// [ordered](MessageRouter::ordered) router. The two modes need queues
+    /// with different arguments, so a group switching mode gets a queue of
+    /// its own, declared and bound beside the old one, instead of being
+    /// refused. A group name has no dot, so no other group's queue has
+    /// either name.
+    fn group_queue(&self, group: &str, ordered: bool) -> Result<String, TransportError> {
+        let suffix = if ordered { ".ordered" } else { "" };
+        Ok(format!(
+            "{}.evt.{group}{suffix}",
+            self.validated_namespace()?
+        ))
+    }
+
+    /// The durable queue every dead letter of the namespace lands in, bound
+    /// to the events exchange for [`DEAD_LETTER_EVENT`]. A topic exchange
+    /// drops an event no queue is bound for, so without it a dead letter
+    /// with no subscriber would be lost.
+    fn dead_letter_queue(&self) -> Result<String, TransportError> {
+        Ok(format!("{}.dead-letters", self.validated_namespace()?))
+    }
+
+    /// Declare and bind the dead-letter queue, once per process.
+    async fn ensure_dead_letter_queue(&self) -> Result<(), TransportError> {
+        let queue = self.dead_letter_queue()?;
+        if self.already_declared(&queue) {
+            return Ok(());
+        }
+        let exchange = self.events_exchange()?;
+        self.ensure_events_exchange(&exchange).await?;
+        let channel = self.declaring().await?;
+        let declared = async {
+            declare_queue(&channel, &queue, false).await?;
+            bind(&channel, &queue, &exchange, DEAD_LETTER_EVENT).await
+        }
+        .await;
+        close(channel).await;
+        declared?;
+        self.mark_declared(&queue);
+        Ok(())
     }
 
     /// Whether this process already declared `name`. Never poisoned in
@@ -199,7 +259,10 @@ impl RabbitBus {
     /// broker round-trip.
     async fn ensure_command_queue(&self, queue: &str) -> Result<(), TransportError> {
         if !self.already_declared(queue) {
-            self.declare_queue(&self.channel, queue).await?;
+            let channel = self.declaring().await?;
+            let declared = declare_queue(&channel, queue, false).await;
+            close(channel).await;
+            declared?;
             self.mark_declared(queue);
         }
         Ok(())
@@ -209,79 +272,42 @@ impl RabbitBus {
     /// [`namespace`](Self::namespace) changes the exchange name after connect).
     async fn ensure_events_exchange(&self, exchange: &str) -> Result<(), TransportError> {
         if !self.already_declared(exchange) {
-            self.declare_events_exchange(&self.channel, exchange)
-                .await?;
+            let channel = self.declaring().await?;
+            let declared = channel
+                .exchange_declare(
+                    ShortString::from(exchange),
+                    ExchangeKind::Topic,
+                    ExchangeDeclareOptions {
+                        durable: true,
+                        ..Default::default()
+                    },
+                    FieldTable::default(),
+                )
+                .await
+                .map_err(|err| retryable("amqp exchange_declare", err));
+            close(channel).await;
+            declared?;
             self.mark_declared(exchange);
         }
         Ok(())
     }
 
-    async fn declare_queue(&self, channel: &Channel, queue: &str) -> Result<(), TransportError> {
-        channel
-            .queue_declare(
-                ShortString::from(queue),
-                QueueDeclareOptions {
-                    durable: true,
-                    ..Default::default()
-                },
-                FieldTable::default(),
-            )
+    /// A channel for declarations, closed after them (see the module docs).
+    async fn declaring(&self) -> Result<Channel, TransportError> {
+        self.connection
+            .create_channel()
             .await
-            .map_err(|err| retryable("amqp queue_declare", err))?;
-        Ok(())
-    }
-
-    async fn declare_events_exchange(
-        &self,
-        channel: &Channel,
-        exchange: &str,
-    ) -> Result<(), TransportError> {
-        channel
-            .exchange_declare(
-                ShortString::from(exchange),
-                ExchangeKind::Topic,
-                ExchangeDeclareOptions {
-                    durable: true,
-                    ..Default::default()
-                },
-                FieldTable::default(),
-            )
-            .await
-            .map_err(|err| retryable("amqp exchange_declare", err))?;
-        Ok(())
-    }
-
-    async fn publish_confirmed(
-        &self,
-        exchange: &str,
-        routing_key: &str,
-        message: &Message,
-    ) -> Result<(), TransportError> {
-        let confirm = self
-            .channel
-            .basic_publish(
-                ShortString::from(exchange),
-                ShortString::from(routing_key),
-                BasicPublishOptions::default(),
-                &message.payload,
-                message_properties(message),
-            )
-            .await
-            .map_err(|err| retryable("amqp publish", err))?;
-        if confirm
-            .await
-            .map_err(|err| retryable("amqp publisher confirm", err))?
-            .is_nack()
-        {
-            return Err(TransportError::retryable("amqp publisher confirm: nack"));
-        }
-        Ok(())
+            .map_err(|err| retryable("amqp channel", err))
     }
 
     /// Declare the topic exchange, this group's queue, and bind it to the
     /// service's event names — the durable setup `subscribe` needs. Exposed so a
     /// producer can ensure all subscriber bindings exist *before* publishing
     /// (RabbitMQ drops events with no matching binding).
+    ///
+    /// The queue of an [ordered](MessageRouter::ordered) router is the
+    /// single-active-consumer queue `{ns}.evt.{group}.ordered`. A queue that
+    /// exists with other arguments is refused with a permanent error.
     pub async fn ensure_subscription<R: MessageRouter>(
         &self,
         router: &R,
@@ -293,23 +319,48 @@ impl RabbitBus {
         let group = self.topology.resolve_consumer_group(router, "rabbitmq")?;
         let exchange = self.events_exchange()?;
         self.ensure_events_exchange(&exchange).await?;
-        let queue = self.group_queue(&group)?;
-        self.declare_queue(&self.channel, &queue).await?;
+        let queue = self.group_queue(&group, router.ordered())?;
         for name in &plan.events {
             checked_name(name)?;
-            self.channel
-                .queue_bind(
-                    ShortString::from(queue.as_str()),
-                    ShortString::from(exchange.as_str()),
-                    ShortString::from(name.as_str()),
-                    QueueBindOptions::default(),
-                    FieldTable::default(),
-                )
-                .await
-                .map_err(|err| retryable("amqp queue_bind", err))?;
         }
-        Ok(())
+        let channel = self.declaring().await?;
+        let declared = async {
+            declare_queue(&channel, &queue, router.ordered()).await?;
+            for name in &plan.events {
+                bind(&channel, &queue, &exchange, name).await?;
+            }
+            Ok(())
+        }
+        .await;
+        close(channel).await;
+        declared
     }
+}
+
+async fn bind(
+    channel: &Channel,
+    queue: &str,
+    exchange: &str,
+    routing_key: &str,
+) -> Result<(), TransportError> {
+    channel
+        .queue_bind(
+            ShortString::from(queue),
+            ShortString::from(exchange),
+            ShortString::from(routing_key),
+            QueueBindOptions::default(),
+            FieldTable::default(),
+        )
+        .await
+        .map_err(|err| retryable("amqp queue_bind", err))
+}
+
+/// Close a declaring channel. One the broker closed already (a refused
+/// declaration) has nothing to close.
+async fn close(channel: Channel) {
+    let _ = channel
+        .close(REPLY_SUCCESS, ShortString::from("declared"))
+        .await;
 }
 
 impl Bus for RabbitBus {
@@ -320,16 +371,18 @@ impl Bus for RabbitBus {
         let queue = self.command_queue(message.name())?;
         self.ensure_command_queue(&queue).await?;
         message.name = queue.clone();
-        self.publish_confirmed("", &queue, &message).await
+        publish_confirmed(&self.channel, "", &queue, message).await
     }
 
     async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
         checked_name(message.name())?;
+        if message.name() == DEAD_LETTER_EVENT {
+            self.ensure_dead_letter_queue().await?;
+        }
         let exchange = self.events_exchange()?;
         self.ensure_events_exchange(&exchange).await?;
         let routing_key = message.name().to_string();
-        self.publish_confirmed(&exchange, &routing_key, &message)
-            .await
+        publish_confirmed(&self.channel, &exchange, &routing_key, message).await
     }
 }
 
@@ -343,14 +396,21 @@ impl BusConsumer for RabbitBus {
         if plan.commands.is_empty() {
             return Ok(());
         }
-        let channel = connect_channel(&self.uri).await?;
         let mut queues = Vec::new();
         for name in &plan.commands {
             let queue = self.command_queue(name)?;
-            self.declare_queue(&channel, &queue).await?;
+            self.ensure_command_queue(&queue).await?;
             queues.push(queue);
         }
-        let source = RabbitSource::multi(channel, queues, Some(self.command_prefix()?));
+        let channel = connect_channel(&self.uri).await?;
+        let source = RabbitSource::consume(
+            channel,
+            queues,
+            Some(self.command_prefix()?),
+            router.ordered(),
+        )
+        .await?;
+        let options = options.or_dead_letters(|| Arc::new(PublishDeadLetters(self.clone())));
         run_source(router, source, options).await
     }
 
@@ -368,7 +428,14 @@ impl BusConsumer for RabbitBus {
             .resolve_consumer_group(router.as_ref(), "rabbitmq")?;
         let channel = connect_channel(&self.uri).await?;
         // Events are published with routing key == the bare event name.
-        let source = RabbitSource::multi(channel, vec![self.group_queue(&group)?], None);
+        let source = RabbitSource::consume(
+            channel,
+            vec![self.group_queue(&group, router.ordered())?],
+            None,
+            router.ordered(),
+        )
+        .await?;
+        let options = options.or_dead_letters(|| Arc::new(PublishDeadLetters(self.clone())));
         run_source(router, source, options).await
     }
 }

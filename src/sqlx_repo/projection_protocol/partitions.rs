@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn decode_partition_row<DB>(
     row: &DB::Row,
     topology: &ProjectorTopologyId,
-    partition: &crate::projection_protocol::ProjectionPartition,
+    partition: &crate::projection_protocol::PartitionId,
 ) -> Result<PartitionState, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -56,7 +56,7 @@ where
             "projection compaction watermark exceeds change head",
         ));
     }
-    let stopped_failure_id = row.try_get("stopped_failure_id").map_err(|error| {
+    let stopped_failure_id = row.try_get("stop_failure_id").map_err(|error| {
         protocol_storage_error::<DB>("decode stopped projection failure", error)
     })?;
     let pending_retry_failure_id = row
@@ -72,11 +72,13 @@ where
     })
 }
 
+/// Lock a partition and return its stored state, creating it with a newly
+/// minted change epoch when it does not exist yet. An existing partition
+/// keeps the epoch it was created with.
 pub(super) async fn lock_partition_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     topology: &ProjectorTopologyId,
-    partition: &crate::projection_protocol::ProjectionPartition,
-    change_epoch: &ProjectionEpoch,
+    partition: &crate::projection_protocol::PartitionId,
 ) -> Result<PartitionState, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -92,6 +94,9 @@ where
     let topology_hash = topology.digest();
     let partition_hash = partition.digest();
     let topology_bytes = topology.canonical_bytes();
+    // Only a partition this statement creates takes the minted epoch. An
+    // existing partition keeps the epoch it has and returns it.
+    let minted_epoch = ProjectionEpoch::mint();
     let mut builder = QueryBuilder::<DB>::new(
         "INSERT INTO projection_partitions \
          (topology_bytes, topology_hash, partition_bytes, partition_hash, active_generation, change_epoch) \
@@ -105,12 +110,12 @@ where
     builder.push(", ");
     builder.push_bind(partition_hash.as_slice());
     builder.push(", 1, ");
-    builder.push_bind(change_epoch.as_str());
+    builder.push_bind(minted_epoch.as_str());
     builder.push(
         ") ON CONFLICT (topology_hash, partition_hash) DO UPDATE \
          SET topology_hash = excluded.topology_hash \
          RETURNING topology_bytes, partition_bytes, active_generation, change_epoch, \
-         change_head, compacted_through, pending_retry_failure_id, stopped_failure_id",
+         change_head, compacted_through, pending_retry_failure_id, stop_failure_id",
     );
     let row = builder
         .build()
@@ -118,10 +123,14 @@ where
         .await
         .map_err(|error| protocol_storage_error::<DB>("lock projection partition", error))?;
     let state = decode_partition_row::<DB>(&row, topology, partition)?;
-    if state.change_epoch != *change_epoch {
-        return Err(ProjectionProtocolError::IncomparableInput);
-    }
 
+    if generation_exists_in_tx::<DB>(tx, topology, partition, state.active_generation).await? {
+        return Ok(state);
+    }
+    // Only a partition this statement just created has no generation yet.
+    if state.active_generation != ProjectionGeneration::initial() {
+        return Err(missing_generation(state.active_generation));
+    }
     let mut generation = QueryBuilder::<DB>::new(
         "INSERT INTO projection_generations \
          (topology_hash, partition_hash, generation, retry_of_generation, retry_of_failure_id) \
@@ -140,14 +149,13 @@ where
         .map_err(|error| {
             protocol_storage_error::<DB>("ensure initial projection generation", error)
         })?;
-    verify_generation_exists_in_tx::<DB>(tx, topology, partition, state.active_generation).await?;
     Ok(state)
 }
 
 pub(super) async fn lock_existing_partition_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     topology: &ProjectorTopologyId,
-    partition: &crate::projection_protocol::ProjectionPartition,
+    partition: &crate::projection_protocol::PartitionId,
 ) -> Result<Option<PartitionState>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -169,7 +177,7 @@ where
     builder.push_bind(partition_hash.as_slice());
     builder.push(
         " RETURNING topology_bytes, partition_bytes, active_generation, change_epoch, \
-         change_head, compacted_through, pending_retry_failure_id, stopped_failure_id",
+         change_head, compacted_through, pending_retry_failure_id, stop_failure_id",
     );
     let row = builder
         .build()
@@ -184,7 +192,7 @@ where
 pub(super) async fn load_partition<DB>(
     pool: &Pool<DB>,
     topology: &ProjectorTopologyId,
-    partition: &crate::projection_protocol::ProjectionPartition,
+    partition: &crate::projection_protocol::PartitionId,
 ) -> Result<Option<PartitionState>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -200,7 +208,7 @@ where
     let partition_hash = partition.digest();
     let mut builder = QueryBuilder::<DB>::new(
         "SELECT topology_bytes, partition_bytes, active_generation, change_epoch, \
-         change_head, compacted_through, pending_retry_failure_id, stopped_failure_id \
+         change_head, compacted_through, pending_retry_failure_id, stop_failure_id \
          FROM projection_partitions WHERE topology_hash = ",
     );
     builder.push_bind(topology_hash.as_slice());
@@ -218,7 +226,7 @@ where
 pub(super) async fn load_partition_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     topology: &ProjectorTopologyId,
-    partition: &ProjectionPartition,
+    partition: &PartitionId,
 ) -> Result<Option<PartitionState>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -236,7 +244,7 @@ where
 pub(super) async fn load_partition_in_connection<DB>(
     connection: &mut DB::Connection,
     topology: &ProjectorTopologyId,
-    partition: &ProjectionPartition,
+    partition: &PartitionId,
 ) -> Result<Option<PartitionState>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -252,7 +260,7 @@ where
     let partition_hash = partition.digest();
     let mut builder = QueryBuilder::<DB>::new(
         "SELECT topology_bytes, partition_bytes, active_generation, change_epoch, \
-         change_head, compacted_through, pending_retry_failure_id, stopped_failure_id \
+         change_head, compacted_through, pending_retry_failure_id, stop_failure_id \
          FROM projection_partitions WHERE topology_hash = ",
     );
     builder.push_bind(topology_hash.as_slice());
@@ -271,8 +279,7 @@ where
 pub(crate) async fn read_projection_partition_snapshot_in_executor<DB>(
     connection: &mut DB::Connection,
     topology: &ProjectorTopologyId,
-    partition: &ProjectionPartition,
-    declared_epoch: &ProjectionEpoch,
+    partition: &PartitionId,
 ) -> Result<ProjectionPartitionSnapshot, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -286,24 +293,23 @@ where
 {
     let Some(state) = load_partition_in_connection(connection, topology, partition).await? else {
         return Ok(ProjectionPartitionSnapshot {
+            epoch: None,
             head: None,
             compacted_through: 0,
         });
     };
-    if &state.change_epoch != declared_epoch {
-        return Err(ProjectionProtocolError::IncomparableInput);
-    }
     let head = (state.change_head != 0)
         .then(|| {
             ProjectionChangeCursor::new(
                 topology.clone(),
                 partition.clone(),
-                state.change_epoch,
+                state.change_epoch.clone(),
                 state.change_head,
             )
         })
         .transpose()?;
     Ok(ProjectionPartitionSnapshot {
+        epoch: Some(state.change_epoch),
         head,
         compacted_through: state.compacted_through,
     })
@@ -316,7 +322,7 @@ where
 pub(super) async fn load_partition_runtime_state<DB>(
     pool: &Pool<DB>,
     topology: &ProjectorTopologyId,
-    partition: &ProjectionPartition,
+    partition: &PartitionId,
 ) -> Result<Option<ProjectionPartitionRuntimeState>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
@@ -334,14 +340,9 @@ where
         "SELECT partition.topology_bytes, partition.partition_bytes, \
          partition.active_generation, partition.change_epoch, partition.change_head, \
          partition.compacted_through, partition.pending_retry_failure_id, \
-         partition.stopped_failure_id, failure.failure_id AS retry_failure_id, \
-         failure.source_bytes AS retry_source_bytes, failure.source_hash AS retry_source_hash, \
-         failure.source_partition_bytes AS retry_source_partition_bytes, \
-         failure.source_partition_hash AS retry_source_partition_hash, \
-         failure.source_epoch AS retry_source_epoch, \
-         failure.source_position AS retry_source_position, \
+         partition.stop_failure_id, failure.failure_id AS retry_failure_id, \
          failure.input_hash AS retry_input_hash, failure.message_id AS retry_message_id, \
-         failure.causation_id AS retry_causation_id, failure.gap_free AS retry_gap_free, \
+         failure.causation_id AS retry_causation_id, \
          failure.generation AS retry_failed_generation \
          FROM projection_partitions partition LEFT JOIN projection_failures failure \
          ON failure.topology_hash = partition.topology_hash \
@@ -386,64 +387,6 @@ where
                     "pending retry join returned the wrong failure",
                 ));
             }
-            let source_bytes = row
-                .try_get::<Option<Vec<u8>>, _>("retry_source_bytes")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry source bytes", error)
-                })?
-                .ok_or_else(|| corrupt_storage("pending retry source bytes are missing"))?;
-            let source_hash = row
-                .try_get::<Option<Vec<u8>>, _>("retry_source_hash")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry source hash", error)
-                })?
-                .ok_or_else(|| corrupt_storage("pending retry source hash is missing"))?;
-            let source_partition_bytes = row
-                .try_get::<Option<Vec<u8>>, _>("retry_source_partition_bytes")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>(
-                        "decode pending retry source partition bytes",
-                        error,
-                    )
-                })?
-                .ok_or_else(|| {
-                    corrupt_storage("pending retry source partition bytes are missing")
-                })?;
-            let source_partition_hash = row
-                .try_get::<Option<Vec<u8>>, _>("retry_source_partition_hash")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>(
-                        "decode pending retry source partition hash",
-                        error,
-                    )
-                })?
-                .ok_or_else(|| corrupt_storage("pending retry source partition hash is missing"))?;
-            let source =
-                ProjectionSource::from_canonical_name_bytes(&source_bytes, source_partition_bytes)?;
-            verify_digest(
-                &source_hash,
-                source.digest(),
-                "pending retry projection source",
-            )?;
-            verify_digest(
-                &source_partition_hash,
-                source.partition_digest(),
-                "pending retry projection source partition",
-            )?;
-            let source_epoch = row
-                .try_get::<Option<String>, _>("retry_source_epoch")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry source epoch", error)
-                })?
-                .ok_or_else(|| corrupt_storage("pending retry source epoch is missing"))?;
-            let source_position = from_i64::<DB>(
-                row.try_get::<Option<i64>, _>("retry_source_position")
-                    .map_err(|error| {
-                        protocol_storage_error::<DB>("decode pending retry source position", error)
-                    })?
-                    .ok_or_else(|| corrupt_storage("pending retry source position is missing"))?,
-                "pending retry source position",
-            )?;
             let input_fingerprint = ProjectionInputFingerprint::from_digest(decode_digest(
                 row.try_get::<Option<Vec<u8>>, _>("retry_input_hash")
                     .map_err(|error| {
@@ -464,21 +407,6 @@ where
                     protocol_storage_error::<DB>("decode pending retry causation ID", error)
                 })?
                 .ok_or_else(|| corrupt_storage("pending retry causation ID is missing"))?;
-            let gap_free = match row
-                .try_get::<Option<i64>, _>("retry_gap_free")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry gap-free flag", error)
-                })?
-                .ok_or_else(|| corrupt_storage("pending retry gap-free flag is missing"))?
-            {
-                0 => false,
-                1 => true,
-                value => {
-                    return Err(corrupt_storage(format!(
-                        "pending retry gap-free flag contains invalid value {value}"
-                    )))
-                }
-            };
             let failed_generation = ProjectionGeneration::new(from_i64::<DB>(
                 row.try_get::<Option<i64>, _>("retry_failed_generation")
                     .map_err(|error| {
@@ -499,18 +427,10 @@ where
             }
             Some(ProjectionPendingRetry {
                 failure_id,
-                input: ProjectionInputCursor::new(
-                    topology.clone(),
-                    partition.clone(),
-                    source,
-                    ProjectionEpoch::new(source_epoch)?,
-                    source_position,
-                )?,
                 input_fingerprint,
                 message_id,
                 causation_id,
                 failed_generation,
-                gap_free,
             })
         }
         None => None,
@@ -526,9 +446,37 @@ where
 pub(super) async fn verify_generation_exists_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     topology: &ProjectorTopologyId,
-    partition: &crate::projection_protocol::ProjectionPartition,
+    partition: &crate::projection_protocol::PartitionId,
     generation: ProjectionGeneration,
 ) -> Result<(), ProjectionProtocolError>
+where
+    DB: SqlxRepoBackend,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+{
+    if generation_exists_in_tx::<DB>(tx, topology, partition, generation).await? {
+        Ok(())
+    } else {
+        Err(missing_generation(generation))
+    }
+}
+
+fn missing_generation(generation: ProjectionGeneration) -> ProjectionProtocolError {
+    corrupt_storage(format!(
+        "active projection generation {} is missing",
+        generation.get()
+    ))
+}
+
+async fn generation_exists_in_tx<DB>(
+    tx: &mut Transaction<'_, DB>,
+    topology: &ProjectorTopologyId,
+    partition: &crate::projection_protocol::PartitionId,
+    generation: ProjectionGeneration,
+) -> Result<bool, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -548,17 +496,10 @@ where
     builder.push(" AND generation = ");
     builder.push_bind(generation_value);
     builder.push(" LIMIT 1");
-    if builder
+    Ok(builder
         .build()
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| protocol_storage_error::<DB>("verify projection generation", error))?
-        .is_none()
-    {
-        return Err(corrupt_storage(format!(
-            "active projection generation {} is missing",
-            generation.get()
-        )));
-    }
-    Ok(())
+        .is_some())
 }

@@ -26,6 +26,10 @@ const TRANSPORT_FAILURES_TOTAL_FAMILY: MetricFamily = MetricFamily::counter(
     metric_names::TRANSPORT_FAILURES_TOTAL,
     "Total transport failures by class and chosen action.",
 );
+const DEAD_LETTERS_RECORDED_TOTAL_FAMILY: MetricFamily = MetricFamily::counter(
+    metric_names::DEAD_LETTERS_RECORDED_TOTAL,
+    "Dead letters recorded in the service database, by message and failure class.",
+);
 const OUTBOX_MESSAGES_TOTAL_FAMILY: MetricFamily = MetricFamily::counter(
     metric_names::OUTBOX_MESSAGES_TOTAL,
     "Total outbox publish outcomes.",
@@ -196,6 +200,7 @@ pub(super) struct MetricsRegistry {
     dispatch_duration: Mutex<BTreeMap<DispatchHistogramKey, Histogram>>,
     transport_messages_total: Mutex<BTreeMap<TransportMessageKey, u64>>,
     transport_failures_total: Mutex<BTreeMap<TransportFailureKey, u64>>,
+    dead_letters_recorded_total: Mutex<BTreeMap<DeadLetterKey, u64>>,
     outbox_messages_total: Mutex<BTreeMap<OutboxMessageKey, u64>>,
     outbox_pending_messages: Mutex<BTreeMap<String, f64>>,
     outbox_oldest_pending_age_seconds: Mutex<BTreeMap<String, f64>>,
@@ -224,6 +229,15 @@ impl MetricsRegistry {
     pub(super) fn record_transport_message(&self, key: TransportMessageKey) {
         let service = key.service.clone();
         self.lock(&self.transport_messages_total)
+            .entry(key)
+            .and_modify(|value| *value += 1)
+            .or_insert(1);
+        self.note_service(service);
+    }
+
+    pub(super) fn record_dead_letter(&self, key: DeadLetterKey) {
+        let service = key.service.clone();
+        self.lock(&self.dead_letters_recorded_total)
             .entry(key)
             .and_modify(|value| *value += 1)
             .or_insert(1);
@@ -285,6 +299,7 @@ impl MetricsRegistry {
         let dispatch_duration = self.clone_locked(&self.dispatch_duration);
         let transport_messages_total = self.clone_locked(&self.transport_messages_total);
         let transport_failures_total = self.clone_locked(&self.transport_failures_total);
+        let dead_letters_recorded_total = self.clone_locked(&self.dead_letters_recorded_total);
         let outbox_messages_total = self.clone_locked(&self.outbox_messages_total);
         let outbox_pending_messages = self.clone_locked(&self.outbox_pending_messages);
         let outbox_oldest_pending_age_seconds =
@@ -335,6 +350,12 @@ impl MetricsRegistry {
                         .map(|(key, value)| MetricSample::counter(key.labels(), *value))
                         .collect(),
                 ),
+                DEAD_LETTERS_RECORDED_TOTAL_FAMILY.snapshot(
+                    dead_letters_recorded_total
+                        .iter()
+                        .map(|(key, value)| MetricSample::counter(key.labels(), *value))
+                        .collect(),
+                ),
                 OUTBOX_MESSAGES_TOTAL_FAMILY.snapshot(
                     outbox_messages_total
                         .iter()
@@ -380,6 +401,7 @@ impl MetricsRegistry {
         self.lock(&self.dispatch_duration).clear();
         self.lock(&self.transport_messages_total).clear();
         self.lock(&self.transport_failures_total).clear();
+        self.lock(&self.dead_letters_recorded_total).clear();
         self.lock(&self.outbox_messages_total).clear();
         self.lock(&self.outbox_pending_messages).clear();
         self.lock(&self.outbox_oldest_pending_age_seconds).clear();
@@ -499,6 +521,7 @@ impl TransportMessageKey {
 pub(super) struct TransportFailureKey {
     pub(super) service: String,
     pub(super) transport: String,
+    pub(super) message: String,
     pub(super) failure_class: String,
     pub(super) action: String,
 }
@@ -508,11 +531,32 @@ impl TransportFailureKey {
         vec![
             (metric_labels::SERVICE.to_string(), self.service.clone()),
             (metric_labels::TRANSPORT.to_string(), self.transport.clone()),
+            (metric_labels::MESSAGE.to_string(), self.message.clone()),
             (
                 metric_labels::FAILURE_CLASS.to_string(),
                 self.failure_class.clone(),
             ),
             (metric_labels::ACTION.to_string(), self.action.clone()),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DeadLetterKey {
+    pub(super) service: String,
+    pub(super) message: String,
+    pub(super) failure_class: String,
+}
+
+impl DeadLetterKey {
+    fn labels(&self) -> Vec<(String, String)> {
+        vec![
+            (metric_labels::SERVICE.to_string(), self.service.clone()),
+            (metric_labels::MESSAGE.to_string(), self.message.clone()),
+            (
+                metric_labels::FAILURE_CLASS.to_string(),
+                self.failure_class.clone(),
+            ),
         ]
     }
 }

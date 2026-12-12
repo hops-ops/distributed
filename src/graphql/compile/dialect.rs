@@ -10,18 +10,14 @@ pub enum SqlDialect {
 /// Dialect-specific SQL fragment table (dedup-4).
 ///
 /// Prefer `dialect.ops()` over ad-hoc match arms for JSON aggregate / object /
-/// empty-array / ILIKE strings.
+/// empty-array strings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DialectOps {
     pub json_agg: &'static str,
     pub empty_array: &'static str,
     pub build_object: &'static str,
-    /// Deterministic UTF-8 byte order shared with the generated client replica.
-    pub binary_collation: &'static str,
     /// SQLite wraps list roots with `json(...)`; Postgres leaves this empty.
     pub json_cast_fn: Option<&'static str>,
-    /// Case-insensitive LIKE operator (`ILIKE` on PG; `LIKE` on SQLite).
-    pub ilike_op: &'static str,
 }
 
 impl SqlDialect {
@@ -31,21 +27,95 @@ impl SqlDialect {
                 json_agg: "jsonb_agg",
                 empty_array: "'[]'::jsonb",
                 build_object: "jsonb_build_object",
-                binary_collation: r#""C""#,
                 json_cast_fn: None,
-                ilike_op: "ILIKE",
             },
             SqlDialect::Sqlite => DialectOps {
                 json_agg: "json_group_array",
                 empty_array: "'[]'",
                 build_object: "json_object",
-                binary_collation: "BINARY",
                 // Ensures json_object TEXT is treated as JSON, not a JSON string.
                 json_cast_fn: Some("json"),
-                ilike_op: "LIKE",
             },
         }
     }
+}
+
+impl DialectOps {
+    /// A JSON-valued subquery embedded as a member of an enclosing object.
+    ///
+    /// SQLite marks JSON with a value subtype that a scalar subquery does not
+    /// reliably carry out (it depends on the SQLite version and on how the
+    /// subquery is evaluated). Without the subtype the enclosing
+    /// `json_object` stores the nested JSON as a string. `json()` restores
+    /// it, and maps SQL NULL to NULL, so an absent row stays `null`.
+    pub(super) fn nested_json(&self, subquery: String) -> String {
+        match self.json_cast_fn {
+            None => subquery,
+            Some(cast) => format!("{cast}({subquery})"),
+        }
+    }
+}
+
+/// `column` matched against a text `pattern`, with one meaning on both
+/// dialects:
+///
+/// - `%` matches any run of characters and `_` exactly one;
+/// - `escape` makes the character after it literal, and may not end the pattern;
+/// - `case_sensitive` compares characters exactly; otherwise ASCII letters
+///   fold and every other character still compares exactly.
+///
+/// Returns the predicate and the value to bind at `placeholder`.
+///
+/// The dialects' own operators disagree, which is why none is used bare:
+/// SQLite `LIKE` folds ASCII and has no default escape, Postgres `LIKE` is
+/// exact with `\` as its default escape, and Postgres `ILIKE` folds by the
+/// column's collation. So the case-sensitive form is `GLOB` on SQLite, with
+/// the pattern translated, and the folding form relies on generated Postgres
+/// text columns being `COLLATE "C"`, under which `ILIKE` folds ASCII only.
+pub(super) fn text_pattern(
+    dialect: SqlDialect,
+    column: &str,
+    placeholder: &str,
+    pattern: &str,
+    escape: char,
+    case_sensitive: bool,
+) -> Result<(String, String), String> {
+    let mut glob = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        let literal = if ch == escape {
+            chars
+                .next()
+                .ok_or("a pattern must not end with its escape character")?
+        } else if ch == '%' {
+            glob.push('*');
+            continue;
+        } else if ch == '_' {
+            glob.push('?');
+            continue;
+        } else {
+            ch
+        };
+        match literal {
+            '*' | '?' | '[' => {
+                glob.push('[');
+                glob.push(literal);
+                glob.push(']');
+            }
+            other => glob.push(other),
+        }
+    }
+    Ok(match (dialect, case_sensitive) {
+        (SqlDialect::Sqlite, true) => (format!("{column} GLOB {placeholder}"), glob),
+        (SqlDialect::Sqlite, false) | (SqlDialect::Postgres, true) => (
+            format!("{column} LIKE {placeholder} ESCAPE '{escape}'"),
+            pattern.to_string(),
+        ),
+        (SqlDialect::Postgres, false) => (
+            format!("{column} ILIKE {placeholder} ESCAPE '{escape}'"),
+            pattern.to_string(),
+        ),
+    })
 }
 
 pub(super) fn placeholder(dialect: SqlDialect, n: usize) -> String {
@@ -124,7 +194,6 @@ mod dialect_ops_tests {
         assert_eq!(ops.empty_array, "'[]'::jsonb");
         assert_eq!(ops.build_object, "jsonb_build_object");
         assert_eq!(ops.json_cast_fn, None);
-        assert_eq!(ops.ilike_op, "ILIKE");
         assert_eq!(placeholder(SqlDialect::Postgres, 3), "$3");
     }
 
@@ -135,8 +204,23 @@ mod dialect_ops_tests {
         assert_eq!(ops.empty_array, "'[]'");
         assert_eq!(ops.build_object, "json_object");
         assert_eq!(ops.json_cast_fn, Some("json"));
-        assert_eq!(ops.ilike_op, "LIKE");
         assert_eq!(placeholder(SqlDialect::Sqlite, 1), "?");
+    }
+
+    #[test]
+    fn case_sensitive_sqlite_patterns_become_glob() {
+        let glob = |pattern| {
+            text_pattern(SqlDialect::Sqlite, "c", "?", pattern, '\\', true)
+                .unwrap()
+                .1
+        };
+        assert_eq!(glob("a%b_c"), "a*b?c");
+        assert_eq!(glob(r"100\%"), "100%");
+        assert_eq!(glob(r"a\_b"), "a_b");
+        assert_eq!(glob("a*b?c[d]"), "a[*]b[?]c[[]d]");
+        assert_eq!(glob(r"a\\b"), r"a\b");
+        assert!(text_pattern(SqlDialect::Sqlite, "c", "?", r"a\", '\\', true).is_err());
+        assert!(text_pattern(SqlDialect::Postgres, "c", "$1", r"a\", '\\', false).is_err());
     }
 }
 
@@ -145,15 +229,34 @@ mod join_predicate_tests {
     use super::*;
 
     #[test]
-    fn has_many_join() {
-        let sql = join_predicate_direct(
-            RelationshipKind::HasMany,
-            "t0",
-            "t1",
-            &[DirectJoinPair::new("order_id", "order_id")],
-        )
-        .unwrap();
-        assert_eq!(sql, r#"t1."order_id" = t0."order_id""#);
+    fn has_many_join_equates_every_key_pair() {
+        struct Case {
+            name: &'static str,
+            pairs: &'static [(&'static str, &'static str)],
+            expected: &'static str,
+        }
+        const CASES: &[Case] = &[
+            Case {
+                name: "one key",
+                pairs: &[("order_id", "order_id")],
+                expected: r#"t1."order_id" = t0."order_id""#,
+            },
+            Case {
+                name: "a composite key ands the equalities",
+                pairs: &[("workspace_id", "workspace_id"), ("path", "path")],
+                expected: r#"t1."workspace_id" = t0."workspace_id" AND t1."path" = t0."path""#,
+            },
+        ];
+        for case in CASES {
+            let pairs: Vec<_> = case
+                .pairs
+                .iter()
+                .map(|&(foreign_key, primary_key)| DirectJoinPair::new(foreign_key, primary_key))
+                .collect();
+            let sql = join_predicate_direct(RelationshipKind::HasMany, "t0", "t1", &pairs)
+                .unwrap_or_else(|err| panic!("{}: {err}", case.name));
+            assert_eq!(sql, case.expected, "{}", case.name);
+        }
     }
 
     #[test]
@@ -166,24 +269,6 @@ mod join_predicate_tests {
         )
         .unwrap();
         assert_eq!(sql, r#"t1."customer_id" = t0."customer_id""#);
-    }
-
-    #[test]
-    fn direct_composite_join_ands_equalities() {
-        let sql = join_predicate_direct(
-            RelationshipKind::HasMany,
-            "t0",
-            "t1",
-            &[
-                DirectJoinPair::new("workspace_id", "workspace_id"),
-                DirectJoinPair::new("path", "path"),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            sql,
-            r#"t1."workspace_id" = t0."workspace_id" AND t1."path" = t0."path""#
-        );
     }
 
     #[test]

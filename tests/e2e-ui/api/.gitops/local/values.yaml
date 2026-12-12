@@ -27,13 +27,15 @@ service:
 uiService:
   name: e2e-ui-ui
   port: 5180
-  targetPort: 5180
+  targetPort: 8791
 
 env:
   CARGO_TARGET_DIR: "/workspace/tests/e2e-ui/target"
   BIND: "0.0.0.0:8791"
   UI_BIND: "0.0.0.0"
   UI_PORT: "5180"
+  UI_INTERNAL_ORIGIN: "http://127.0.0.1:5180"
+  PUBLIC_ORIGIN: "http://e2e-ui-ui.default.svc.cluster.local:5180"
   UI_URL: "http://e2e-ui-ui.default.svc.cluster.local:5180"
   AUTH_URL: "http://e2e-ui-ui.default.svc.cluster.local:5180"
   AUTH_TRUST_HOST: "true"
@@ -59,10 +61,28 @@ secretEnv:
     secretName: e2e-ui-oidc
     key: ZITADEL_SERVICE_USER_TOKEN
 
+# Off in CI (kind; the browser uses the service names through port-forwards).
+# On the hops machine cluster (OrbStack): serve the UI at
+# http://ui.<namespace>.<localDomain> through the shared Gateway, and let the pod
+# reach HTTPS hosts behind that Gateway (Zitadel's issuer) by name, trusting
+# the Gateway certificate's CA from caConfigMap (key ca.crt).
+browserIngress:
+  enabled: false
+  gateway:
+    name: platform
+    namespace: istio-ingress
+  gatewayService: platform-istio.istio-ingress.svc.cluster.local
+  gatewayHostnames: []
+  caConfigMap: ""
+
 sourceDelivery:
-  # Hops local gitops replaces this sentinel with the Cluster mountRoot
-  # hostPath before applying the Deployment. The chart is intentionally not a
-  # standalone Helm checkout; its command expects the mounted workspace.
+  # Hops injects `mode` and `hostPath`. Since hops-cli v0.48.0, hostPath is
+  # the Environment root: this fixture's directory, never above it. The
+  # application builds against the repository's crates and js/ above that
+  # directory, so the chart mounts the checkout that contains it (hostPath
+  # without `checkoutSubpath`) at mountPath; clusterDev.workingDir must be
+  # mountPath/checkoutSubpath. The chart is not a standalone Helm checkout.
   mode: none
   hostPath: ""
+  checkoutSubpath: tests/e2e-ui
   mountPath: /workspace

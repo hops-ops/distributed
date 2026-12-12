@@ -76,6 +76,7 @@ fn snapshot_exposes_bounded_family_shape() {
     record_transport_failure(
         Some("orders"),
         "nats",
+        "orders.created",
         failure_class::RETRYABLE,
         failure_action::NACK,
     );
@@ -97,6 +98,7 @@ fn snapshot_exposes_bounded_family_shape() {
             metric_names::MICROSVC_DISPATCH_DURATION_SECONDS,
             metric_names::TRANSPORT_MESSAGES_TOTAL,
             metric_names::TRANSPORT_FAILURES_TOTAL,
+            metric_names::DEAD_LETTERS_RECORDED_TOTAL,
             metric_names::OUTBOX_MESSAGES_TOTAL,
             metric_names::OUTBOX_PENDING_MESSAGES,
             metric_names::OUTBOX_OLDEST_PENDING_AGE_SECONDS,
@@ -155,6 +157,7 @@ fn rendered_metrics_use_only_allowed_low_cardinality_labels() {
     record_transport_failure(
         Some("orders"),
         "rabbitmq",
+        "orders.create",
         failure_class::PERMANENT,
         failure_action::DEAD_LETTER,
     );

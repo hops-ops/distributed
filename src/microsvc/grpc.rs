@@ -5,8 +5,12 @@
 //!
 //! ## RPCs
 //!
-//! - `Dispatch` — dispatch a command. Input = `GrpcRequest`, output = `GrpcResponse`.
-//! - `Health` — health check returning available commands.
+//! - `Dispatch` — dispatch a typed command. Input = `GrpcRequest` whose `input`
+//!   is the JSON `{ "commandId", "input" }`, output = `GrpcResponse`. An input
+//!   without a `commandId` is a 400.
+//! - `Health` — `ok`, the registered commands, and the stopped projections;
+//!   `status` is `"degraded"` while a projection is stopped (see
+//!   [`Service::health`]).
 //!
 //! ## Example
 //!
@@ -15,19 +19,19 @@
 //! use distributed::{microsvc, InMemoryRepository};
 //!
 //! let service = Arc::new(
-//!     microsvc::Service::new().routes(
+//!     microsvc::Service::new().named("counters").routes(
 //!         microsvc::Routes::new()
 //!             .with_repo(InMemoryRepository::new().queued().aggregate::<Counter>())
-//!             .command("counter.create")
-//!             .handle(|ctx| { /* ... */ })
+//!             .typed_command(counter_create::command())
+//!             .handle(counter_create::handle)
 //!     )
 //! );
 //!
 //! // Get the server to compose with other tonic routes
-//! let grpc_svc = microsvc::grpc_server(service.clone());
+//! let grpc_svc = microsvc::grpc::grpc_server(service.clone());
 //!
 //! // Or serve directly
-//! microsvc::serve_grpc(service, "[::1]:50051").await?;
+//! microsvc::grpc::serve_grpc(service, "[::1]:50051").await?;
 //! ```
 
 use std::collections::HashMap;
@@ -69,10 +73,37 @@ pub struct HealthRequest {}
 
 #[derive(Clone, prost::Message)]
 pub struct HealthResponse {
+    /// The process answers.
     #[prost(bool, tag = "1")]
     pub ok: bool,
     #[prost(string, repeated, tag = "2")]
     pub commands: Vec<String>,
+    /// `"ok"`, or `"degraded"` while a projection is stopped or the
+    /// projection store did not answer in time.
+    #[prost(string, tag = "3")]
+    pub status: String,
+    /// One entry per stopped partition. Empty and not authoritative when
+    /// `stopped_projections_known` is false.
+    #[prost(message, repeated, tag = "4")]
+    pub stopped_projections: Vec<HealthStoppedProjection>,
+    /// Whether the projection store answered, so `stopped_projections` is
+    /// the full list.
+    #[prost(bool, tag = "5")]
+    pub stopped_projections_known: bool,
+}
+
+/// A stopped projection partition, as `Health` reports it.
+#[derive(Clone, prost::Message)]
+pub struct HealthStoppedProjection {
+    /// The projector's topology name.
+    #[prost(string, tag = "1")]
+    pub projection: String,
+    /// The framework's code for the failing stage; never the error text.
+    #[prost(string, tag = "2")]
+    pub failure: String,
+    /// The handle `Service::repair_projection` takes.
+    #[prost(string, tag = "3")]
+    pub repair: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -84,8 +115,7 @@ include!(concat!(
     "/sourced.microsvc.CommandService.rs"
 ));
 
-pub use command_service_client::CommandServiceClient;
-pub use command_service_server::{CommandService, CommandServiceServer};
+use command_service_server::{CommandService, CommandServiceServer};
 
 /// Error returned when serving the gRPC transport fails.
 #[derive(Debug)]
@@ -169,8 +199,7 @@ impl CommandService for GrpcHandler {
         // [`build_session`] and the `Session` trust-boundary docs.
         let session = build_session(&metadata, req.session_variables);
 
-        #[cfg(feature = "graphql")]
-        let wait_path = match super::wait_path::parse_wait_path_body(&input) {
+        let (command_id, input) = match super::wait_path::parse_wait_path_body(&input) {
             Ok(wait_path) => wait_path,
             Err(error) => {
                 return Ok(Response::new(GrpcResponse {
@@ -179,50 +208,29 @@ impl CommandService for GrpcHandler {
                 }));
             }
         };
-        #[cfg(feature = "graphql")]
-        if let Some((command_id, wait_input)) = wait_path {
-            return match super::wait_path::dispatch_wait_path(
-                self.service.as_ref(),
-                &req.command,
-                &command_id,
-                wait_input,
-                session,
-            )
-            .await
-            {
-                Ok(result) => Ok(Response::new(GrpcResponse {
-                    status: 200,
-                    body: super::wait_path::wait_path_response(&result).to_string(),
-                })),
-                Err(e) => {
-                    let status = e.status_code();
-                    if status >= 500 {
-                        eprintln!("microsvc command `{}` failed: {e}", req.command);
-                    }
-                    Ok(Response::new(GrpcResponse {
-                        status: status as u32,
-                        body: json!({ "error": e.client_message() }).to_string(),
-                    }))
-                }
-            };
-        }
-
-        match self.service.dispatch(&req.command, input, session).await {
-            Ok(value) => Ok(Response::new(GrpcResponse {
+        match super::wait_path::dispatch_wait_path(
+            self.service.as_ref(),
+            &req.command,
+            &command_id,
+            input,
+            session,
+        )
+        .await
+        {
+            Ok(result) => Ok(Response::new(GrpcResponse {
                 status: 200,
-                body: value.to_string(),
+                body: super::wait_path::wait_path_response(&result).to_string(),
             })),
             Err(e) => {
-                // Mirror the HTTP transport: never leak internal error detail
-                // (SQL/driver text) to clients. Server-internal failures are
-                // masked; client-fault errors keep their descriptive message.
+                // Mirror the HTTP transport: the error body never carries
+                // internal error detail (SQL/driver text).
                 let status = e.status_code();
                 if status >= 500 {
-                    eprintln!("microsvc command `{}` failed: {e}", req.command);
+                    tracing::error!(command = %req.command, error = %e, "microsvc command failed");
                 }
                 Ok(Response::new(GrpcResponse {
                     status: status as u32,
-                    body: json!({ "error": e.client_facing_message() }).to_string(),
+                    body: super::wait_path::wait_path_error_response(&e).to_string(),
                 }))
             }
         }
@@ -239,7 +247,23 @@ impl CommandService for GrpcHandler {
             .map(|s| s.to_string())
             .collect();
 
-        Ok(Response::new(HealthResponse { ok: true, commands }))
+        let health = self.service.health().await;
+        Ok(Response::new(HealthResponse {
+            ok: true,
+            commands,
+            status: health.status().to_owned(),
+            stopped_projections_known: health.stopped_projections.is_some(),
+            stopped_projections: health
+                .stopped_projections
+                .unwrap_or_default()
+                .into_iter()
+                .map(|stopped| HealthStoppedProjection {
+                    projection: stopped.projection,
+                    failure: stopped.failure,
+                    repair: stopped.repair.to_string(),
+                })
+                .collect(),
+        }))
     }
 }
 
