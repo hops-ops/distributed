@@ -437,6 +437,27 @@ macro_rules! repository_conformance_tests {
             failed_row_is_requeued_and_delivered(b) =>
                 $crate::repository::outbox::failed_row_is_requeued_and_delivered(b.repository(), b.outbox());
             #[tokio::test]
+            a_released_row_holds_its_stream_across_passes(b) =>
+                $crate::repository::outbox::a_released_row_holds_its_stream_across_passes(b.repository(), b.outbox());
+            #[tokio::test]
+            rows_past_the_claim_limit_wait_for_their_stream(b) =>
+                $crate::repository::outbox::rows_past_the_claim_limit_wait_for_their_stream(b.repository(), b.outbox());
+            #[tokio::test]
+            a_held_or_failed_row_holds_its_stream(b) =>
+                $crate::repository::outbox::a_held_or_failed_row_holds_its_stream(b.repository(), b.outbox());
+            #[tokio::test]
+            a_send_holds_only_rows_to_its_own_destination(b) =>
+                $crate::repository::outbox::a_send_holds_only_rows_to_its_own_destination(b.repository(), b.outbox());
+            #[tokio::test]
+            a_row_behind_a_retrying_head_is_not_attempted(b) =>
+                $crate::repository::outbox::a_row_behind_a_retrying_head_is_not_attempted(b.repository(), b.outbox());
+            #[tokio::test]
+            a_row_without_a_source_sequence_is_in_no_stream(b) =>
+                $crate::repository::outbox::a_row_without_a_source_sequence_is_in_no_stream(b.repository(), b.outbox());
+            #[tokio::test]
+            a_discarded_failed_row_is_recorded_and_frees_its_stream(b) =>
+                $crate::repository::outbox::a_discarded_failed_row_is_recorded_and_frees_its_stream(b.repository(), b.outbox());
+            #[tokio::test]
             worker_completes_claims_in_one_batch(b) =>
                 $crate::repository::outbox::worker_completes_claims_in_one_batch(b.repository(), b.outbox());
             #[tokio::test]

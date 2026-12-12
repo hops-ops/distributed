@@ -737,6 +737,7 @@ where
                     topology: compiled.topology().clone(),
                     ownership: compiled.ownership().to_vec(),
                     events: projector.events.clone(),
+                    stream_ordered: projector.handler.stream_ordered(),
                 }
             })
             .collect()

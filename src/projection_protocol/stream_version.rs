@@ -143,6 +143,12 @@ impl StreamVersion {
         &self.occurrence_id
     }
 
+    /// The stream: an aggregate's type and id, or for an external fact its
+    /// producer and an id derived from its source stream and key.
+    pub(crate) fn stream(&self) -> (&str, &str) {
+        (&self.aggregate_type, &self.aggregate_id)
+    }
+
     /// Canonical bytes naming this version's stream, without its position.
     pub(crate) fn stream_bytes(&self) -> Vec<u8> {
         let mut bytes = STREAM_IDENTITY_DOMAIN.to_vec();

@@ -102,8 +102,7 @@ does not cover internal changes.
   `with_source_epoch(ProjectionEpoch)` is `with_log_epoch(SqlLogEpoch)` and
   `reset_ordered_log` is `reset_log`.
 - A stream-ordered projection needs each aggregate's events in order, which
-  Redis Streams, RabbitMQ, a default Knative broker and a celld Queue relay
-  do not give yet (see
+  a default Knative broker and a celld Queue relay do not give (see
   the [bus contract](bus-contract.md#where-transports-differ)); snapshot
   projections run on every bus.
 - **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`
@@ -138,14 +137,59 @@ does not cover internal changes.
   durable `{ns}.dead-letters` queue.
 - RabbitMQ: every message is published persistent (`delivery_mode` 2);
   before, messages were transient and a broker restart dropped every queued
-  command, event and dead letter. A retried message is queued again as a
-  copy that carries its failed-delivery count, so the count survives a
-  consumer restart and moves to whichever consumer takes it; the copy goes
-  behind the queue's other messages. Every RabbitMQ channel the bus opens
-  has publisher confirms on; a channel passed to `RabbitSource::new` needs
-  them too.
-- **Breaking:** `x-distributed-failed-deliveries` is a reserved wire header:
-  message metadata may not use it.
+  command, event and dead letter. Every RabbitMQ channel the bus publishes
+  on has publisher confirms on.
+- **Breaking:** RabbitMQ: only a stream-ordered projector's group reads
+  the queue `{ns}.evt.{group}.ordered`, declared with
+  `x-single-active-consumer` and read with `basic.consume` and a prefetch of
+  one, its retries requeued in place. Command queues, the dead-letter queue,
+  handler groups and snapshot-projector groups (`{ns}.evt.{group}`) are
+  declared without it and keep competing consumers and the copy-at-the-tail
+  retry. A stream-ordered projector's group from an earlier version moves
+  to the `.ordered` queue, which receives only the events published after
+  it is bound; switching a projector between stream and snapshot order
+  moves its group between the two queues. Follow the
+  [mode switch procedure](bus-contract.md#switching-a-group-between-ordered-and-unordered).
+  A queue that already exists with other arguments (declared by another
+  program) is refused with a permanent error (`PRECONDITION_FAILED`),
+  declared on a channel of its own so publishing goes on.
+  `RabbitSource::new` is `async`, consumes, and with `RabbitSource::connect`
+  takes an `ordered: bool`.
+  `x-distributed-failed-deliveries` stays a reserved header: it carries the
+  failed-delivery count of a retried copy.
+- **Breaking:** Redis Streams: a stream-ordered projector's group is read by
+  one consumer at a time, under the group's reader key, which delivers the
+  group's oldest pending entry before any new one. Every other group's
+  replicas read side by side, and an entry idle for the lease is claimed
+  before new ones are read. A consumer renews, acknowledges and hands back
+  only entries it still owns, so after a stall past the lease it leaves a
+  claimed entry to the consumer that claimed it. A group keeps its name
+  and position when its projector switches between stream and snapshot
+  order, so every replica of the old mode must be stopped before the first
+  replica of the new mode starts (see the
+  [mode switch procedure](bus-contract.md#switching-a-group-between-ordered-and-unordered)).
+- **Breaking:** a snapshot projector (`aggregate_snapshot` /
+  `external_snapshot`) is no longer an ordered consumer: its replicas share
+  the work, and a failed input is handed back to the bus with the backoff
+  instead of holding the group; its last failure is still recorded, never
+  dead-lettered.
+- **Breaking:** the outbox claims a row only when no earlier row of its
+  stream (an aggregate by sequence and publication ordinal, an external
+  fact's entity by position; a point-to-point send only among the sends to
+  its queue) is left, unless the same claim has already taken it,
+  so a stream's rows reach the bus in its order across passes, retries,
+  hints and workers. A row waiting out a retry, held by a worker, or failed
+  holds the rows behind it: **a failed row holds its stream until it is
+  requeued or discarded** (`distributed outbox failed` shows the stream
+  under `HOLDS`; `distributed outbox discard <id>` records the row as a
+  discarded dead letter and deletes it). A row a pass claimed but held back
+  behind a failure is handed back without counting an attempt.
+  `OutboxStore` has new required methods, `discard_failed` and `hand_back`.
+  Migration 22 adds `outbox_messages.source_ordinal` and the
+  `outbox_messages_stream_idx` index. External facts' rows now carry their
+  entity as their source (`x-distributed-source-aggregate-*` headers; Kafka
+  keys them by it). See the
+  [bus guide](guides/bus-and-outbox.md#publishing-the-outbox).
 - **Breaking:** `DeadLetter` has `subscriber` (the projector, if any),
   `error_kind` and `failed_at_ms`, and a published dead letter's id ends in
   `:{failed_at_ms}`, so a message that dies twice is stored twice. Code that
@@ -174,8 +218,9 @@ does not cover internal changes.
   `MessageRouter` whose deliveries must stay in order overrides
   `MessageRouter::ordered`; it always runs on the sequential runner,
   whatever delivery lanes it reports.
-- On NATS, a projector's durable consumer is created, or updated in place,
-  with `max_ack_pending` 1, so no replica or restarted process receives a
+- On NATS, a stream-ordered projector's durable consumer is created, or
+  updated in place, with `max_ack_pending` 1 (a durable created that way is
+  not relaxed back: delete it when its projection becomes a snapshot one), so no replica or restarted process receives a
   later input while one is held or unacknowledged. Before, another replica
   (or the next process after a crash) projected it first and the held input
   was later skipped as already covered.

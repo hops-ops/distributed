@@ -252,6 +252,18 @@
         "path": "migrations/postgres/0021_projection_failure_input.sql",
         "sha256": "ff1c79f56cd48f0f60bb476179b0a8268325bf25c43882c1d14e72bbd33050dd"
       }
+    },
+    {
+      "version": 22,
+      "description": "outbox stream order",
+      "sqlite": {
+        "path": "migrations/sqlite/0022_outbox_stream_order.sql",
+        "sha256": "648ab1cd0cd2bf0dcd12b5a89733be8694a7d9c30f6d9c6a009d0a1a2d418b76"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0022_outbox_stream_order.sql",
+        "sha256": "98f00b71284e89b5148200315ae8feeeccb162772ed59ff78d21195f9cdd0b88"
+      }
     }
   ]
 }

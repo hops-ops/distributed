@@ -200,6 +200,14 @@ pub trait OutboxStore: Send + Sync {
         retry_after: Duration,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
 
+    /// Hand a claimed row back without counting the claim as an attempt:
+    /// it was never offered to the bus (an earlier row of its stream failed
+    /// first). It is claimable again at once, its last error kept.
+    fn hand_back<'a>(
+        &'a self,
+        claim: &'a OutboxClaimRef,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
+
     fn fail<'a>(
         &'a self,
         claim: &'a OutboxClaimRef,
@@ -214,6 +222,18 @@ pub trait OutboxStore: Send + Sync {
         &'a self,
         message_id: &'a str,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a;
+
+    /// Give up on a failed row: record it as a discarded dead letter and
+    /// delete it, in one step, so the rows of its stream behind it are
+    /// claimed again. The message is never published. This is the operator's
+    /// action for a row the broker will never accept. Returns the dead
+    /// letter's id (see [`discarded_dead_letter`]). `NotFound` when there is
+    /// no such row, `InvalidState` when it is not failed; a store that keeps
+    /// no dead letters refuses.
+    fn discard_failed<'a>(
+        &'a self,
+        message_id: &'a str,
+    ) -> impl Future<Output = Result<String, RepositoryError>> + Send + 'a;
 
     /// Settle a publish that did not succeed.
     ///
@@ -309,4 +329,36 @@ pub(crate) fn claim_order_ids<'a>(
         .into_iter()
         .map(|message| message.id().to_string())
         .collect()
+}
+
+/// The dead letter a discarded failed row is recorded as: id
+/// `outbox-discard:<message id>`, consumer `outbox`, the message as the
+/// outbox would have published it, and as its reason the row's last error
+/// and the stream it held.
+pub fn discarded_dead_letter(
+    message: &OutboxMessage,
+    now: SystemTime,
+) -> (String, crate::dead_letters::DeadLetter) {
+    let mut reason = format!(
+        "discarded by an operator: the outbox failed to publish it after {} attempts: {}",
+        message.attempts,
+        message.last_error.as_deref().unwrap_or("no error recorded"),
+    );
+    if let Some(stream) = message.source_stream() {
+        reason.push_str(&format!("; it held stream {stream}"));
+    }
+    let dead = crate::dead_letters::DeadLetter {
+        message: crate::bus::Message::from(message.clone()),
+        reason,
+        consumer: "outbox".into(),
+        subscriber: None,
+        error_kind: crate::bus::TransportErrorKind::Permanent,
+        attempts: message.attempts,
+        failed_at_ms: now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            }),
+    };
+    (format!("outbox-discard:{}", message.id()), dead)
 }

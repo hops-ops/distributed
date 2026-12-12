@@ -120,12 +120,14 @@ impl MessageRouter for ProjectorConsumer {
             .map_err(TransportError::from)
     }
 
-    /// A projector's consumer keeps the bus's order where the bus has one:
-    /// it retries a failed input itself rather than letting a later input of
-    /// the same stream pass it, which a stream-ordered projector would have
-    /// to refuse as `out_of_order_input`.
+    /// A stream-ordered projector's consumer keeps the bus's order where the
+    /// bus has one: it retries a failed input itself rather than letting a
+    /// later input of the same stream pass it, which the projector would
+    /// have to refuse as `out_of_order_input`. A snapshot projector takes
+    /// any order, so its consumer is unordered and its replicas share the
+    /// work.
     fn ordered(&self) -> bool {
-        true
+        self.service.projector_route(self.projector).stream_ordered
     }
 
     /// A delivery this projector consumes, or whose name could not be read,

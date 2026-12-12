@@ -161,8 +161,12 @@ impl BusHarness for Postgres {
 
     const CAPABILITIES: BusCapabilities = BusCapabilities {
         // The queue keeps every send; the log stores a stable id once.
+        // Listeners claim commands side by side, and a command waiting out
+        // its backoff is not claimable, so the next one goes first.
         commands: KindCapabilities {
             dedupes_ids: false,
+            backoff_holds_position: false,
+            replicas_work_side_by_side: true,
             ..KindCapabilities::LOG
         },
         // The log's attempt count is kept by the consumer reading it.
@@ -171,6 +175,7 @@ impl BusHarness for Postgres {
             ..KindCapabilities::LOG
         },
         rebalance_may_redeliver: false,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -271,6 +276,8 @@ impl SqlBackend for Postgres {
 }
 
 common::bus_conformance_tests!(Postgres);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Postgres);
 sql_bus_conformance_tests!(Postgres);
 
 /// Starting a consumer does not wait behind a write in flight. Every

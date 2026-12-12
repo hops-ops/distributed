@@ -110,13 +110,19 @@ pub struct OutboxArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum OutboxCommands {
-    /// List outbox rows that failed permanently, oldest first
+    /// List outbox rows that failed permanently, oldest first. A failed row
+    /// of a stream holds the stream's later rows until it is requeued or
+    /// discarded: HOLDS names that stream (its source, and its queue for a
+    /// point-to-point send).
     Failed {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
     /// Put a failed row back in the queue with a fresh attempt count
     Requeue { message_id: String },
+    /// Give up on a failed row: record it as a discarded dead letter and
+    /// delete it, so the stream it held goes on without it
+    Discard { message_id: String },
 }
 
 type Outcome = Result<String, Box<dyn Error>>;
@@ -364,14 +370,16 @@ async fn outbox<S: OutboxStore>(store: &S, command: &OutboxCommands, json: bool)
             if failed.is_empty() {
                 return Ok("no failed outbox rows".into());
             }
-            let mut table =
-                vec![["ID", "EVENT", "ATTEMPTS", "CREATED", "LAST ERROR"].map(String::from)];
+            let mut table = vec![
+                ["ID", "EVENT", "ATTEMPTS", "CREATED", "HOLDS", "LAST ERROR"].map(String::from),
+            ];
             table.extend(failed.iter().map(|message| {
                 [
                     message.id.clone(),
                     message.event_type.clone(),
                     message.attempts.to_string(),
                     age(message.created_at, now),
+                    held_stream(message).unwrap_or_else(|| "-".into()),
                     message.last_error.clone().unwrap_or_default(),
                 ]
             }));
@@ -394,6 +402,28 @@ async fn outbox<S: OutboxStore>(store: &S, command: &OutboxCommands, json: bool)
                 "{message_id} is pending again; the service's outbox worker publishes it"
             ))
         }
+        OutboxCommands::Discard { message_id } => {
+            let id = store
+                .discard_failed(message_id)
+                .await
+                .map_err(|error| match error {
+                    RepositoryError::InvalidState { actual, .. } => {
+                        format!("cannot discard {message_id}: it is {actual}, not failed").into()
+                    }
+                    RepositoryError::NotFound { .. } => {
+                        format!("no outbox row `{message_id}`").into()
+                    }
+                    other => Box::<dyn Error>::from(other),
+                })?;
+            if json {
+                return Ok(serde_json::to_string_pretty(
+                    &json!({ "message_id": message_id, "dead_letter": id }),
+                )?);
+            }
+            Ok(format!(
+                "{message_id} is discarded, recorded as dead letter {id}; its stream goes on"
+            ))
+        }
     }
 }
 
@@ -403,8 +433,16 @@ fn outbox_row(message: &OutboxMessage) -> Value {
         "event_type": message.event_type,
         "attempts": message.attempts,
         "created_at_ms": millis(message.created_at),
+        "holds_stream": held_stream(message),
         "last_error": message.last_error,
     })
+}
+
+/// The aggregate stream a failed row holds: the outbox claims none of the
+/// stream's later rows until this one is requeued and published, or
+/// discarded.
+fn held_stream(message: &OutboxMessage) -> Option<String> {
+    message.source_stream()
 }
 
 fn failed_at(record: &DeadLetterRecord) -> SystemTime {
@@ -521,6 +559,30 @@ fn render<const N: usize>(rows: &[[String; N]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_row_of_a_stream_names_the_stream_it_holds() {
+        let mut message = OutboxMessage::create("m-1", "order.placed", Vec::new()).unwrap();
+        assert_eq!(held_stream(&message), None);
+        assert_eq!(outbox_row(&message)["holds_stream"], Value::Null);
+        message.source_aggregate_type = Some("order".into());
+        message.source_aggregate_id = Some("o-1".into());
+        message.source_sequence = Some(3);
+        message.source_ordinal = 1;
+        assert_eq!(held_stream(&message).as_deref(), Some("order/o-1 from 3.1"));
+        assert_eq!(outbox_row(&message)["holds_stream"], "order/o-1 from 3.1");
+        message.destination = Some("billing".into());
+        assert_eq!(
+            held_stream(&message).as_deref(),
+            Some("order/o-1 from 3.1 to billing")
+        );
+        message.source_sequence = None;
+        assert_eq!(
+            held_stream(&message),
+            None,
+            "an unsequenced row holds nothing"
+        );
+    }
 
     #[test]
     fn an_age_is_a_whole_number_and_a_unit() {

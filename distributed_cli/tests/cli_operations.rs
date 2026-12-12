@@ -179,6 +179,11 @@ async fn exercise<S: DeadLetterStore>(url: &str, store: S) {
         &["outbox", "requeue", &format!("missing-{run}")],
     ));
     assert!(requeue.contains("no outbox row"), "{requeue}");
+    let discard = refused(distributed(
+        url,
+        &["outbox", "discard", &format!("missing-{run}")],
+    ));
+    assert!(discard.contains("no outbox row"), "{discard}");
     let stopped: serde_json::Value =
         serde_json::from_str(&ok(distributed(url, &["projections", "--json", "stopped"]))).unwrap();
     assert!(stopped.is_array(), "{stopped}");

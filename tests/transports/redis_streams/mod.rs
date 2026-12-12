@@ -112,6 +112,16 @@ async fn unreachable_redis_fails_fast_as_retryable() {
     assert!(err.is_retryable());
 }
 
+/// One stream per kind and a publish script that stores an id once. The
+/// replicas of an unordered group read side by side; a consumer claims an
+/// entry handed back at once before it reads new ones, and reads new ones
+/// while an entry waits out its backoff. An ordered group has one reader.
+const REDIS: KindCapabilities = KindCapabilities {
+    backoff_holds_position: false,
+    replicas_work_side_by_side: true,
+    ..KindCapabilities::LOG
+};
+
 /// One namespace (stream pair) per test.
 struct Redis {
     url: String,
@@ -124,9 +134,10 @@ impl BusHarness for Redis {
     // One stream per kind, a publish script that stores an id once, and a
     // consumer that claims a handed-back entry before it reads new ones.
     const CAPABILITIES: BusCapabilities = BusCapabilities {
-        commands: KindCapabilities::LOG,
-        events: KindCapabilities::LOG,
+        commands: REDIS,
+        events: REDIS,
         rebalance_may_redeliver: false,
+        orders_a_group_across_replicas: true,
         added_metadata: &[],
     };
 
@@ -145,3 +156,5 @@ impl BusHarness for Redis {
 }
 
 common::bus_conformance_tests!(Redis);
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+common::projector_conformance_tests!(Redis);

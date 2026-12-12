@@ -1157,6 +1157,53 @@ async fn a_projector_exhausting_its_retries_on_a_sql_bus_stops_on_its_input() {
     projector_stops_alone_on_a_sql_bus(Primary::FailsRetryably).await;
 }
 
+/// On Redis Streams: a retained input is the group's oldest pending entry,
+/// so after the repair it is delivered again before the inputs behind it,
+/// which the repaired partition would refuse.
+#[cfg(feature = "redis-streams")]
+#[tokio::test]
+async fn a_projector_on_redis_resumes_from_its_failed_input_after_repair() {
+    let Some(url) = crate::test_env::require_service("REDIS_URL", "projector repair on Redis")
+    else {
+        return;
+    };
+    for failing in [Primary::Rejects, Primary::FailsRetryably] {
+        let bus = crate::bus::RedisStreamBus::connect(&url)
+            .unwrap()
+            .namespace(format!(
+                "projector-repair-{}",
+                uuid::Uuid::now_v7().simple()
+            ))
+            // A retained input is handed back with no delay; the lease only
+            // bounds how long a dead consumer holds one.
+            .with_lease(std::time::Duration::from_secs(1));
+        failing_projector_stops_alone_and_resumes_after_repair(bus, failing, Placement::Routes)
+            .await;
+    }
+}
+
+/// On RabbitMQ: a retained input is requeued in its place, so after the
+/// repair it is delivered again before the inputs behind it.
+#[cfg(feature = "rabbitmq")]
+#[tokio::test]
+async fn a_projector_on_rabbitmq_resumes_from_its_failed_input_after_repair() {
+    let Some(url) = crate::test_env::require_service("AMQP_URL", "projector repair on RabbitMQ")
+    else {
+        return;
+    };
+    for failing in [Primary::Rejects, Primary::FailsRetryably] {
+        let bus = crate::bus::RabbitBus::connect(&url)
+            .namespace(format!(
+                "projector-repair-{}",
+                uuid::Uuid::now_v7().simple()
+            ))
+            .await
+            .unwrap();
+        failing_projector_stops_alone_and_resumes_after_repair(bus, failing, Placement::Routes)
+            .await;
+    }
+}
+
 /// On NATS JetStream, which counts deliveries on the broker.
 #[cfg(feature = "nats")]
 #[tokio::test]
@@ -1347,10 +1394,17 @@ async fn failing_projector_stops_alone_and_resumes_after_repair<B>(
             .collect()
     };
 
+    let options = || RunOptions::until_idle().with_max_attempts(PROJECTOR_ATTEMPTS);
+    // Each projector's group exists before anything is published (RabbitMQ
+    // drops an event no queue is bound for).
+    two_projector_service(&repository, Primary::Projects, &applied)
+        .with_bus(bus.clone())
+        .run(options())
+        .await
+        .unwrap();
     bus.publish_message(fact_message("a", "before the rollout"))
         .await
         .unwrap();
-    let options = || RunOptions::until_idle().with_max_attempts(PROJECTOR_ATTEMPTS);
     two_projector_service(&repository, Primary::Projects, &applied)
         .with_bus(bus.clone())
         .run(options())

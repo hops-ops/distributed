@@ -31,6 +31,8 @@ pub struct CellProjectionEventWireItem {
     pub source_aggregate_type: Option<String>,
     pub source_aggregate_id: Option<String>,
     pub source_sequence: Option<u64>,
+    #[serde(default)]
+    pub source_ordinal: u32,
 }
 
 impl CellProjectionEventWireItem {
@@ -45,6 +47,7 @@ impl CellProjectionEventWireItem {
             source_aggregate_type: message.source_aggregate_type.clone(),
             source_aggregate_id: message.source_aggregate_id.clone(),
             source_sequence: message.source_sequence,
+            source_ordinal: message.source_ordinal,
         }
     }
 
@@ -92,6 +95,7 @@ impl CellProjectionEventWireItem {
         message.source_aggregate_type = self.source_aggregate_type;
         message.source_aggregate_id = self.source_aggregate_id;
         message.source_sequence = self.source_sequence;
+        message.source_ordinal = self.source_ordinal;
         Ok(message)
     }
 }

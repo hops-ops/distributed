@@ -54,12 +54,12 @@ pub(crate) async fn insert<E: SqlExecutor>(
 }
 
 /// The insert statements of `messages`, each with the messages it writes,
-/// binding at most `max_bind_params` values (nineteen per row).
+/// binding at most `max_bind_params` values (twenty per row).
 fn insert_plans(
     messages: &[OutboxMessage],
     max_bind_params: usize,
 ) -> Result<Vec<(Statement<'_>, &[OutboxMessage])>, RepositoryError> {
-    const COLUMNS: usize = 19;
+    const COLUMNS: usize = 20;
     if max_bind_params < COLUMNS {
         return Err(RepositoryError::Model(
             "SQL executor cannot bind one outbox row".into(),
@@ -114,7 +114,7 @@ async fn confirm_stored<E: SqlExecutor>(
 /// are borrowed; optional NULLs are SQL literals, never stringified values
 /// or untyped driver bindings.
 fn insert_statement(chunk: &[OutboxMessage]) -> Result<Statement<'_>, RepositoryError> {
-    let mut statement = Statement::new("INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, destination, metadata, status, created_at, next_available_at, claimed_by, claimed_until, attempts, last_error, source_aggregate_type, source_aggregate_id, source_sequence, correlation_id, causation_id) VALUES ");
+    let mut statement = Statement::new("INSERT INTO outbox_messages (message_id, event_type, payload, payload_codec, payload_codec_version, destination, metadata, status, created_at, next_available_at, claimed_by, claimed_until, attempts, last_error, source_aggregate_type, source_aggregate_id, source_sequence, source_ordinal, correlation_id, causation_id) VALUES ");
     for (index, message) in chunk.iter().enumerate() {
         if index != 0 {
             statement.push(", ");
@@ -144,6 +144,7 @@ fn insert_statement(chunk: &[OutboxMessage]) -> Result<Statement<'_>, Repository
                 .source_sequence
                 .map(|value| signed(value, "outbox source sequence").map(SqlBind::Integer))
                 .transpose()?,
+            Some(SqlBind::Integer(i64::from(message.source_ordinal))),
             message.correlation_id().map(SqlBind::from),
             message.causation_id().map(SqlBind::from),
         ];
@@ -196,6 +197,8 @@ pub(crate) fn from_row(row: impl SqlRow) -> Result<OutboxMessage, RepositoryErro
             .optional_integer("source_sequence")?
             .map(|value| unsigned(value, "outbox source sequence"))
             .transpose()?,
+        source_ordinal: u32::try_from(row.integer("source_ordinal")?)
+            .map_err(|_| RepositoryError::Model("invalid outbox source ordinal".into()))?,
         available_at,
     })
 }
@@ -228,8 +231,53 @@ fn destination(statement: &mut Statement<'_>, request: &ClaimOutboxMessages) {
     }
 }
 
+/// The claim's stream-order term for the row named `row`: a row of a stream
+/// is claimable only when no earlier row of its stream (by source sequence,
+/// then ordinal) is left in the outbox, other than the rows this claim has
+/// already taken (`{except}`, a condition on `earlier.message_id` that each
+/// store fills in, or nothing). A stream is the rows of one source with one
+/// destination, so a send to one queue never waits for a row bound
+/// elsewhere (`COALESCE` makes no destination one value, as the stream index
+/// has it). Published rows are deleted, so an earlier row still here is
+/// pending, in flight or failed, and the rows behind it wait for it. Rows of
+/// no stream, or with no source sequence, are not held.
+pub(crate) const STREAM_ORDER: &str = "({row}.source_aggregate_type IS NULL OR NOT EXISTS (\
+     SELECT 1 FROM outbox_messages AS earlier \
+     WHERE earlier.source_aggregate_type = {row}.source_aggregate_type \
+     AND earlier.source_aggregate_id = {row}.source_aggregate_id \
+     AND COALESCE(earlier.destination, '') = COALESCE({row}.destination, '') \
+     AND (earlier.source_sequence, earlier.source_ordinal) \
+     < ({row}.source_sequence, {row}.source_ordinal){except}))";
+
+/// [`STREAM_ORDER`] for SQLite, excepting the rows `held` by this claim.
+/// The ids go in as one JSON array bind, since a cell's SQLite takes at most
+/// 100 bound values per statement.
+#[cfg(any(
+    feature = "sqlite",
+    all(feature = "cloudflare-workers", target_arch = "wasm32")
+))]
+fn in_stream_order(statement: &mut Statement<'_>, held: &[&str]) -> Result<(), RepositoryError> {
+    let term = STREAM_ORDER.replace("{row}", "outbox_messages");
+    let (head, tail) = term.split_once("{except}").expect("an except slot");
+    statement.push(format!(" AND {head}"));
+    if !held.is_empty() {
+        statement.push(" AND earlier.message_id NOT IN (SELECT value FROM json_each(");
+        let held = serde_json::to_string(held)
+            .map_err(|error| RepositoryError::Model(error.to_string()))?;
+        statement.push_bind(SqlBind::Text(held));
+        statement.push("))");
+    }
+    statement.push(tail.to_string());
+    Ok(())
+}
+
 /// SQLite has no row-lock/SKIP LOCKED claim. Both SQLx SQLite and cells use
 /// this candidate scan plus conditional update in a caller-owned transaction.
+///
+/// A claim runs in rounds: each takes the claimable rows (for a stream, the
+/// first row not yet claimed), so the next round may take the rows behind
+/// the ones it took. It stops when the batch is full or a round takes no
+/// row of a stream.
 #[cfg(any(
     feature = "sqlite",
     all(feature = "cloudflare-workers", target_arch = "wasm32")
@@ -247,56 +295,78 @@ pub(crate) async fn claim_sqlite<E: SqlExecutor>(
         .ok_or_else(|| RepositoryError::Model("failed to compute outbox lease deadline".into()))?;
     let deadline = timestamp_micros(deadline)?;
     let now = timestamp_micros(now)?;
-    let ids = if let Some(ids) = request.message_ids.clone() {
-        ids
-    } else {
-        let mut query = Statement::new("SELECT message_id FROM outbox_messages WHERE ");
-        claimable(&mut query, now);
-        destination(&mut query, &request);
-        query.push(" ORDER BY created_at ASC, message_id ASC LIMIT ");
-        query.push_bind(signed(request.batch_size as u64, "outbox claim limit")?);
-        executor
-            .query(query)
-            .await?
-            .into_iter()
-            .map(|row| row.text("message_id"))
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let mut claimed = Vec::new();
-    for id in ids {
-        if claimed.len() >= request.batch_size {
-            break;
+    let mut claimed: Vec<OutboxMessage> = Vec::new();
+    let mut requested = request.message_ids.clone();
+    loop {
+        let remaining = request.batch_size - claimed.len();
+        let ids = if let Some(ids) = &requested {
+            ids.clone()
+        } else {
+            let held: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+            let mut query = Statement::new("SELECT message_id FROM outbox_messages WHERE ");
+            claimable(&mut query, now);
+            destination(&mut query, &request);
+            in_stream_order(&mut query, &held)?;
+            query.push(" ORDER BY created_at ASC, message_id ASC LIMIT ");
+            query.push_bind(signed(remaining as u64, "outbox claim limit")?);
+            executor
+                .query(query)
+                .await?
+                .into_iter()
+                .map(|row| row.text("message_id"))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut round = Vec::new();
+        for id in ids {
+            if round.len() >= remaining {
+                break;
+            }
+            let mut update =
+                Statement::new("UPDATE outbox_messages SET status = 'in_flight', claimed_by = ")
+                    .bind(request.worker_id.as_str().into())
+                    .sql(", claimed_until = ")
+                    .bind(deadline.into())
+                    .sql(", attempts = attempts + 1, updated_at = ")
+                    .sql(E::NOW)
+                    .sql(" WHERE message_id = ")
+                    .bind(id.as_str().into())
+                    .sql(" AND ");
+            let held: Vec<&str> = claimed
+                .iter()
+                .chain(&round)
+                .map(OutboxMessage::id)
+                .collect();
+            claimable(&mut update, now);
+            destination(&mut update, &request);
+            in_stream_order(&mut update, &held)?;
+            if executor.execute(update).await? == 0 {
+                continue;
+            }
+            let rows = executor
+                .query(
+                    Statement::new("SELECT ")
+                        .sql(E::OUTBOX_SELECT)
+                        .sql(" FROM outbox_messages WHERE message_id = ")
+                        .bind(id.as_str().into()),
+                )
+                .await?;
+            let row = rows
+                .into_iter()
+                .next()
+                .ok_or_else(|| RepositoryError::NotFound { id })?;
+            round.push(from_row(row)?);
         }
-        let mut update =
-            Statement::new("UPDATE outbox_messages SET status = 'in_flight', claimed_by = ")
-                .bind(request.worker_id.as_str().into())
-                .sql(", claimed_until = ")
-                .bind(deadline.into())
-                .sql(", attempts = attempts + 1, updated_at = ")
-                .sql(E::NOW)
-                .sql(" WHERE message_id = ")
-                .bind(id.as_str().into())
-                .sql(" AND ");
-        claimable(&mut update, now);
-        destination(&mut update, &request);
-        if executor.execute(update).await? == 0 {
-            continue;
+        let more = round
+            .iter()
+            .any(|message| message.source_aggregate_type.is_some());
+        if let Some(ids) = &mut requested {
+            ids.retain(|id| !round.iter().any(|message| message.id() == id));
         }
-        let rows = executor
-            .query(
-                Statement::new("SELECT ")
-                    .sql(E::OUTBOX_SELECT)
-                    .sql(" FROM outbox_messages WHERE message_id = ")
-                    .bind(id.as_str().into()),
-            )
-            .await?;
-        let row = rows
-            .into_iter()
-            .next()
-            .ok_or_else(|| RepositoryError::NotFound { id })?;
-        claimed.push(from_row(row)?);
+        claimed.extend(round);
+        if !more || claimed.len() >= request.batch_size {
+            return Ok(claimed);
+        }
     }
-    Ok(claimed)
 }
 
 /// Rows of one status, oldest first.
@@ -344,6 +414,9 @@ pub(crate) enum Transition<'a> {
     Complete,
     /// Back to pending, claimable again after the delay.
     Release(&'a str, Duration),
+    /// Back to pending, claimable at once, unattempted: the claim's attempt
+    /// is taken back and the last error is kept.
+    HandBack,
     Fail(&'a str),
 }
 
@@ -357,6 +430,16 @@ pub(crate) async fn transition<E: SqlExecutor>(
 ) -> Result<(), RepositoryError> {
     let mut statement = match transition {
         Transition::Complete => Statement::new("DELETE FROM outbox_messages"),
+        Transition::HandBack => {
+            let mut statement = Statement::new(
+                "UPDATE outbox_messages SET status = 'pending', claimed_by = NULL, \
+                 claimed_until = NULL, attempts = attempts - 1, next_available_at = ",
+            );
+            statement.push_bind(SqlBind::timestamp(now)?);
+            statement.push(", updated_at = ");
+            statement.push(E::NOW);
+            statement
+        }
         Transition::Release(error, _) | Transition::Fail(error) => {
             let released = matches!(transition, Transition::Release(..));
             let mut statement = Statement::new("UPDATE outbox_messages SET status = ")
@@ -463,6 +546,54 @@ pub(crate) async fn requeue_failed<E: SqlExecutor>(
     })
 }
 
+/// Delete a failed row and record it as a discarded dead letter, in the
+/// caller's transaction. See [`OutboxStore::discard_failed`].
+///
+/// The delete comes first and is conditional on the row being failed, so a
+/// requeue that wins the race leaves nothing deleted and nothing recorded:
+/// the row is either discarded or requeued, never both.
+///
+/// [`OutboxStore::discard_failed`]: crate::outbox_worker::OutboxStore::discard_failed
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) async fn discard_failed<E: SqlExecutor>(
+    executor: &mut E,
+    message_id: &str,
+    now: SystemTime,
+) -> Result<String, RepositoryError> {
+    let deleted = executor
+        .query(
+            Statement::new("DELETE FROM outbox_messages WHERE status = 'failed' AND message_id = ")
+                .bind(message_id.into())
+                .sql(" RETURNING ")
+                .sql(E::OUTBOX_SELECT),
+        )
+        .await?;
+    let Some(row) = deleted.into_iter().next() else {
+        let row = executor
+            .query(
+                Statement::new("SELECT ")
+                    .sql(E::OUTBOX_SELECT)
+                    .sql(" FROM outbox_messages WHERE message_id = ")
+                    .bind(message_id.into()),
+            )
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| RepositoryError::NotFound {
+                id: message_id.to_string(),
+            })?;
+        return Err(RepositoryError::InvalidState {
+            id: message_id.to_string(),
+            expected: "failed",
+            actual: format!("{:?}", from_row(row)?.status),
+        });
+    };
+    let (id, dead) = crate::outbox_worker::discarded_dead_letter(&from_row(row)?, now);
+    super::dead_letters::record(executor, &id, &dead, now).await?;
+    super::dead_letters::discard(executor, &id, now).await?;
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,7 +605,7 @@ mod tests {
                 OutboxMessage::create(format!("message-{n}"), "Changed", vec![7; 4096]).unwrap()
             })
             .collect::<Vec<_>>();
-        let plans = insert_plans(&messages, 38).unwrap();
+        let plans = insert_plans(&messages, 40).unwrap();
         assert_eq!(plans.len(), 2);
         let payloads = plans
             .iter()
@@ -496,13 +627,13 @@ mod tests {
                     .iter()
                     .filter(|part| matches!(part, SqlPart::Bind(_)))
                     .count()
-                    <= 38
+                    <= 40
             );
         }
-        assert!(insert_plans(&messages, 18).is_err());
+        assert!(insert_plans(&messages, 19).is_err());
         let mut overflow = messages;
         overflow[0].source_sequence = Some(u64::MAX);
-        assert!(insert_plans(&overflow, 38).is_err());
+        assert!(insert_plans(&overflow, 40).is_err());
     }
 
     #[cfg(feature = "sqlite")]
@@ -709,6 +840,152 @@ mod tests {
             }
         };
         while_another_connection_writes(&pool, claim).await;
+    }
+
+    /// Two claims with the same worker id and the same lease deadline (two
+    /// replicas that are both pid 1 in their containers, claiming in the same
+    /// microsecond) are still two claims: a row the first holds holds its
+    /// stream against the second.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn claims_sharing_a_worker_id_and_deadline_hold_each_others_streams() {
+        use crate::sqlx_repo::repo::ConnectionExecutor;
+        use crate::{CommitBatch, SqliteRepository, TransactionalCommit};
+        use std::time::Duration;
+        let repo = SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut batch = CommitBatch::empty();
+        for sequence in [1, 2] {
+            let mut message =
+                OutboxMessage::create(format!("event-{sequence}"), "Changed", vec![]).unwrap();
+            message.source_aggregate_type = Some("order".into());
+            message.source_aggregate_id = Some("o-1".into());
+            message.source_sequence = Some(sequence);
+            batch.outbox_messages.push(message);
+        }
+        repo.commit_batch(batch).await.unwrap();
+        let now = SystemTime::now();
+        let lease = Duration::from_secs(60);
+        let mut tx = repo.pool().begin().await.unwrap();
+        let mut executor = ConnectionExecutor::<sqlx::Sqlite>(&mut tx);
+        let first = claim_sqlite(
+            &mut executor,
+            ClaimOutboxMessages::for_ids("drain:1", vec!["event-1".into()], lease),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.len(), 1);
+        let second = claim_sqlite(
+            &mut executor,
+            ClaimOutboxMessages::new("drain:1", 10, lease),
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(
+            second.is_empty(),
+            "another claim took a row behind a held one: {:?}",
+            second.iter().map(OutboxMessage::id).collect::<Vec<_>>()
+        );
+    }
+
+    /// A requeue and a discard of one failed row race on Postgres: the
+    /// requeue updates the row and has not committed when the discard runs.
+    /// Exactly one wins: the row is pending and nothing is recorded, never
+    /// both requeued and recorded as discarded.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_requeue_racing_a_discard_wins_whole_on_postgres() {
+        use crate::dead_letters::DeadLetterStore;
+        use crate::outbox_worker::OutboxStore;
+        use crate::{CommitBatch, PostgresRepository, TransactionalCommit};
+        use std::time::Duration;
+        let Some((_schema, url)) = crate::sqlx_repo::postgres_test_schema::postgres_test_schema(
+            "DATABASE_URL",
+            "Postgres outbox discard race",
+            "outbox_discard_race",
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&url)
+            .await
+            .unwrap();
+        PostgresRepository::migrate_pool(&pool).await.unwrap();
+        let repo = PostgresRepository::new(pool.clone());
+        let mut batch = CommitBatch::empty();
+        batch
+            .outbox_messages
+            .push(OutboxMessage::create("race-1", "Changed", vec![]).unwrap());
+        repo.commit_batch(batch).await.unwrap();
+        let store = repo.outbox_store();
+        let claimed = store
+            .claim(ClaimOutboxMessages::new(
+                "worker",
+                1,
+                Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        store
+            .fail(
+                &OutboxClaimRef::from_message(&claimed[0]).unwrap(),
+                "rejected",
+            )
+            .await
+            .unwrap();
+
+        let mut requeue = pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE outbox_messages SET status = 'pending', attempts = 0, failed_at = NULL \
+             WHERE status = 'failed' AND message_id = 'race-1'",
+        )
+        .execute(&mut *requeue)
+        .await
+        .unwrap();
+        let discard = tokio::spawn({
+            let store = repo.outbox_store();
+            async move { store.discard_failed("race-1").await }
+        });
+        // The discard reaches the row the requeue holds and waits on it.
+        let mut waiting = false;
+        for _ in 0..500 {
+            waiting = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' \
+                 AND query LIKE '%outbox_messages%' AND query NOT LIKE '%pg_stat_activity%')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting || discard.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        requeue.commit().await.unwrap();
+        let outcome = discard.await.unwrap();
+
+        let row = store
+            .messages_by_status(OutboxMessageStatus::Pending, 10)
+            .await
+            .unwrap();
+        let recorded = store.dead_letter("outbox-discard:race-1").await.unwrap();
+        assert!(
+            waiting,
+            "the discard never waited for the requeue: {outcome:?}"
+        );
+        assert!(
+            matches!(outcome, Err(RepositoryError::InvalidState { .. })),
+            "the requeue won, so the discard must fail: {outcome:?}"
+        );
+        assert_eq!(row.len(), 1, "the requeued row is pending");
+        assert!(recorded.is_none(), "no discard was recorded: {recorded:?}");
     }
 
     /// Run `operation` while another connection holds the write lock: it must

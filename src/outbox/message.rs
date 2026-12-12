@@ -119,9 +119,15 @@ pub struct OutboxMessage {
     pub destination: Option<String>,
     /// Metadata propagated to the publisher (correlation IDs, trace context, etc.).
     pub metadata: HashMap<String, String>,
+    /// The aggregate stream this message publishes an event of, and its
+    /// place in it: the event's sequence and, among the messages of one
+    /// event, its publication ordinal. A row is claimed only after every
+    /// earlier row of its stream has left the outbox, so a stream reaches
+    /// the bus in order. `None` (and ordinal 0) for a message of no stream.
     pub source_aggregate_type: Option<String>,
     pub source_aggregate_id: Option<String>,
     pub source_sequence: Option<u64>,
+    pub source_ordinal: u32,
     /// Earliest time a worker may claim this message again after a failed
     /// publish was released with a backoff (`next_available_at` in SQL).
     /// Worker-owned delivery state: a new message is always claimable at
@@ -149,6 +155,7 @@ impl Default for OutboxMessage {
             source_aggregate_type: None,
             source_aggregate_id: None,
             source_sequence: None,
+            source_ordinal: 0,
             available_at: None,
         }
     }
@@ -182,6 +189,45 @@ impl OutboxMessage {
             && self.source_aggregate_type == other.source_aggregate_type
             && self.source_aggregate_id == other.source_aggregate_id
             && self.source_sequence == other.source_sequence
+            && self.source_ordinal == other.source_ordinal
+    }
+
+    /// The stream this row is a row of, as `type/id from sequence.ordinal`,
+    /// followed by `to <destination>` for a point-to-point row; `None` for a
+    /// row of no stream. A failed row holds this stream.
+    ///
+    /// A stream is the rows of one source with one destination (or none):
+    /// a send to one queue never waits for a row bound elsewhere. A row
+    /// without a source sequence is in no stream.
+    pub fn source_stream(&self) -> Option<String> {
+        let (kind, id) = self
+            .source_aggregate_type
+            .as_ref()
+            .zip(self.source_aggregate_id.as_ref())?;
+        let sequence = self.source_sequence?;
+        let mut stream = format!("{kind}/{id} from {sequence}.{}", self.source_ordinal);
+        if let Some(destination) = &self.destination {
+            stream.push_str(&format!(" to {destination}"));
+        }
+        Some(stream)
+    }
+
+    /// Whether this row comes before `other` in the same stream (see
+    /// [`source_stream`](Self::source_stream)): a lower source sequence, or
+    /// the same one and a lower ordinal. An empty destination counts as none,
+    /// as in the SQL stores.
+    pub(crate) fn precedes_in_stream(&self, other: &Self) -> bool {
+        let destination = |message: &Self| message.destination.clone().unwrap_or_default();
+        let (Some(sequence), Some(other_sequence)) = (self.source_sequence, other.source_sequence)
+        else {
+            return false;
+        };
+        self.source_aggregate_type.is_some()
+            && self.source_aggregate_id.is_some()
+            && self.source_aggregate_type == other.source_aggregate_type
+            && self.source_aggregate_id == other.source_aggregate_id
+            && destination(self) == destination(other)
+            && (sequence, self.source_ordinal) < (other_sequence, other.source_ordinal)
     }
 
     /// Create a new outbox message with raw bytes payload.
@@ -319,11 +365,16 @@ impl OutboxMessage {
                 ),
             )
             .map_err(|error| DomainEventCaptureError::BodyEncoding(error.to_string()))?;
-        if occurrence.external_source().is_none() {
-            message.source_aggregate_type = Some(occurrence.aggregate_type().to_string());
-            message.source_aggregate_id = Some(occurrence.aggregate_id().to_string());
-            message.source_sequence = Some(occurrence.aggregate_sequence());
-        }
+        // The occurrence's stream and place in it, as projectors order it:
+        // an external fact's is its producer's entity and position, the same
+        // for every command that relays it.
+        let version = crate::projection_protocol::StreamVersion::from_occurrence(occurrence)
+            .map_err(|error| DomainEventCaptureError::BodyEncoding(error.to_string()))?;
+        let (aggregate_type, aggregate_id) = version.stream();
+        message.source_aggregate_type = Some(aggregate_type.to_string());
+        message.source_aggregate_id = Some(aggregate_id.to_string());
+        message.source_sequence = Some(version.position().sequence());
+        message.source_ordinal = version.position().publication_ordinal();
         Ok(message)
     }
 
@@ -469,6 +520,7 @@ impl OutboxMessage {
         self.source_aggregate_type = None;
         self.source_aggregate_id = None;
         self.source_sequence = None;
+        self.source_ordinal = 0;
         self.available_at = None;
         Ok(())
     }
@@ -560,6 +612,16 @@ impl OutboxMessage {
         self.last_error = if error.is_empty() { None } else { Some(error) };
         self.worker_id = None;
         self.leased_until = None;
+        Ok(())
+    }
+
+    /// Hand an in-flight message back unattempted, claimable from
+    /// `available_at` on: the claim's attempt is taken back and the last
+    /// error is kept.
+    pub fn hand_back(&mut self, available_at: SystemTime) -> SourcedResult {
+        let last_error = self.last_error.take().unwrap_or_default();
+        self.release(last_error, available_at)?;
+        self.attempts = self.attempts.saturating_sub(1);
         Ok(())
     }
 
@@ -656,6 +718,7 @@ impl OutboxMessage {
         self.source_aggregate_type = Some(A::aggregate_type().to_string());
         self.source_aggregate_id = Some(aggregate.entity().id().to_string());
         self.source_sequence = Some(aggregate.entity().version());
+        self.source_ordinal = 0;
     }
 }
 

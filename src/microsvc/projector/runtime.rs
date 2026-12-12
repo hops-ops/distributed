@@ -235,6 +235,13 @@ pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
 
     fn compiled(&self) -> &CompiledProjectionTopology;
 
+    /// Whether the projector folds each stream in its order: it then needs
+    /// a bus that delivers in order ([`MessageRouter::ordered`]). A snapshot
+    /// projector takes any order.
+    ///
+    /// [`MessageRouter::ordered`]: crate::bus::MessageRouter::ordered
+    fn stream_ordered(&self) -> bool;
+
     fn bootstrap<'a>(&'a self, dependencies: &'a D) -> ProjectorDispatchFuture<'a>;
 
     fn repair<'a>(
@@ -269,6 +276,8 @@ pub(in crate::microsvc) struct ProjectorRegistration {
     pub(in crate::microsvc) ownership: Vec<ProjectionModelOwnership>,
     /// The event names the projector consumes.
     pub(in crate::microsvc) events: Vec<String>,
+    /// See [`ErasedProjectorHandler::stream_ordered`].
+    pub(in crate::microsvc) stream_ordered: bool,
 }
 
 pub(super) struct RegisteredProjector<I> {
@@ -290,6 +299,10 @@ where
 {
     fn compiled(&self) -> &CompiledProjectionTopology {
         &self.compiled
+    }
+
+    fn stream_ordered(&self) -> bool {
+        !self.executor.source_snapshots()
     }
 
     fn bootstrap<'a>(&'a self, dependencies: &'a D) -> ProjectorDispatchFuture<'a> {
@@ -508,6 +521,11 @@ where
 {
     fn compiled(&self) -> &CompiledProjectionTopology {
         &self.compiled
+    }
+
+    /// A closure projector's inputs are stream-ordered.
+    fn stream_ordered(&self) -> bool {
+        true
     }
 
     fn bootstrap<'a>(&'a self, dependencies: &'a D) -> ProjectorDispatchFuture<'a> {

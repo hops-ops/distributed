@@ -4,3 +4,6 @@
 //! tests next to their code (`src/bus/runner`, `src/outbox_worker`).
 
 pub mod bus;
+
+#[cfg(all(feature = "sqlite", feature = "graphql"))]
+pub mod projector;

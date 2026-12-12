@@ -94,28 +94,39 @@ impl OutboxStore for InMemoryOutboxStore {
             }
 
             let now = crate::time::now();
-            let ids = claim_order_ids(storage.values());
-            let mut claimed = Vec::new();
-            for id in ids {
-                if !request.selects(&id) {
-                    continue;
-                }
-
-                let Some(message) = storage.get_mut(&id) else {
-                    continue;
-                };
-
-                if message.is_claimable_at(now) {
-                    if let Some(destination) = request.destination.as_deref() {
-                        if message.destination.as_deref() != Some(destination) {
-                            continue;
-                        }
+            // In rounds, as the SQL stores: a row of a stream is claimable
+            // once every earlier row of its stream has left the outbox or is
+            // held by this claim.
+            let mut claimed: Vec<OutboxMessage> = Vec::new();
+            loop {
+                let mut more = false;
+                for id in claim_order_ids(storage.values()) {
+                    if claimed.len() >= request.batch_size {
+                        break;
                     }
+                    if !request.selects(&id) || claimed.iter().any(|held| held.id() == id) {
+                        continue;
+                    }
+                    let Some(message) = storage.get(&id) else {
+                        continue;
+                    };
+                    if !message.is_claimable_at(now)
+                        || request.destination.as_deref().is_some_and(|destination| {
+                            message.destination.as_deref() != Some(destination)
+                        })
+                        || storage.values().any(|other| {
+                            other.precedes_in_stream(message)
+                                && !claimed.iter().any(|held| held.id() == other.id())
+                        })
+                    {
+                        continue;
+                    }
+                    let message = storage.get_mut(&id).expect("the row was just read");
                     message.claim_at(&request.worker_id, request.lease, now)?;
+                    more |= message.source_aggregate_type.is_some();
                     claimed.push(message.clone());
                 }
-
-                if claimed.len() >= request.batch_size {
+                if !more || claimed.len() >= request.batch_size {
                     break;
                 }
             }
@@ -178,6 +189,20 @@ impl OutboxStore for InMemoryOutboxStore {
         }
     }
 
+    fn hand_back<'a>(
+        &'a self,
+        claim: &'a OutboxClaimRef,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send + 'a {
+        async move {
+            self.update_outbox_message(&claim.message_id, |message| {
+                let now = crate::time::now();
+                ensure_active_claim(message, Some(claim), now)?;
+                message.hand_back(now)?;
+                Ok(())
+            })
+        }
+    }
+
     fn requeue_failed<'a>(
         &'a self,
         message_id: &'a str,
@@ -195,6 +220,13 @@ impl OutboxStore for InMemoryOutboxStore {
                 Ok(())
             })
         }
+    }
+
+    fn discard_failed<'a>(
+        &'a self,
+        message_id: &'a str,
+    ) -> impl Future<Output = Result<String, RepositoryError>> + Send + 'a {
+        async move { self.discard_failed_row(message_id) }
     }
 
     fn fail<'a>(
@@ -239,6 +271,58 @@ pub(crate) mod dead_letters {
             self.dead_letters
                 .write()
                 .map_err(|_| RepositoryError::LockPoisoned("dead letters"))
+        }
+
+        /// [`OutboxStore::discard_failed`] under both locks, outbox first.
+        ///
+        /// [`OutboxStore::discard_failed`]: crate::outbox_worker::OutboxStore::discard_failed
+        pub(super) fn discard_failed_row(
+            &self,
+            message_id: &str,
+        ) -> Result<String, RepositoryError> {
+            let mut storage = self
+                .storage
+                .write()
+                .map_err(|_| RepositoryError::LockPoisoned("outbox write"))?;
+            let message = storage
+                .get(message_id)
+                .ok_or_else(|| RepositoryError::NotFound {
+                    id: message_id.to_string(),
+                })?;
+            if message.status != crate::outbox::OutboxMessageStatus::Failed {
+                return Err(RepositoryError::InvalidState {
+                    id: message_id.to_string(),
+                    expected: "failed",
+                    actual: format!("{:?}", message.status),
+                });
+            }
+            let now = crate::time::now();
+            let (id, dead) = crate::outbox_worker::discarded_dead_letter(message, now);
+            let mut rows = self.rows()?;
+            let row = rows.entry(id.clone()).or_insert_with(|| StoredDeadLetter {
+                record: DeadLetterRecord {
+                    id: id.clone(),
+                    dead_letter: dead,
+                    status: DeadLetterStatus::Dead,
+                    recorded_at: now,
+                    redrive_requested_at: None,
+                    redrives: 0,
+                    redriven_at: None,
+                    discarded_at: None,
+                },
+                claim: None,
+            });
+            let expired = row.claim.as_ref().is_some_and(|(_, until)| *until < now);
+            if let Some(refusal) = discard_refusal(&row.record, expired) {
+                return Err(refusal);
+            }
+            if row.record.status != DeadLetterStatus::Discarded {
+                row.claim = None;
+                row.record.status = DeadLetterStatus::Discarded;
+                row.record.discarded_at = Some(now);
+            }
+            storage.remove(message_id);
+            Ok(id)
         }
     }
 

@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use distributed::bus::{Message, MessagePublisher, TransportError};
+use distributed::dead_letters::{DeadLetterStatus, DeadLetterStore};
 use distributed::outbox::{OutboxMessage, OutboxMessageStatus};
 use distributed::outbox_worker::{
     ClaimOutboxMessages, OutboxClaimRef, OutboxDispatcher, OutboxPublishFailureAction, OutboxStore,
@@ -792,6 +793,468 @@ where
         .expect("dispatch");
     assert_eq!(pass.published, 1);
     assert!(find_outbox_by_id(&outbox, &id).await.is_none());
+}
+
+/// A stream's rows reach the bus in its order across passes: a row released
+/// for a retry holds the rows behind it against an after-commit hint and a
+/// poll, and the pass after its backoff publishes it, then them. Rows of
+/// other streams are not held.
+///
+/// The backoff is short (250 ms) and a slow run may outlast it between
+/// passes, so each pass is checked for what holds either way: the stream is
+/// never published out of its order, and the other stream is never held.
+pub async fn a_released_row_holds_its_stream_across_passes<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync + Clone,
+{
+    let stream = unique_id("released-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0)]).await;
+    let other = unique_id("released-other");
+    commit_outbox_for_seat(&repo, unique_id("released-seat"), &other, "seat.added").await;
+    let dispatcher = OutboxDispatcher::new(
+        outbox.clone(),
+        FlakyPublisher::new(1),
+        "immediate:released-stream",
+        Duration::from_secs(60),
+        10,
+    );
+
+    let first = dispatcher
+        .dispatch_ids(&rows[..1])
+        .await
+        .expect("first pass");
+    assert_eq!((first.claimed, first.released), (1, 1));
+    // The after-commit hint of the next row claims nothing while it waits.
+    let hinted = dispatcher.dispatch_ids(&rows[1..]).await.expect("hint");
+    assert_eq!(
+        hinted.claimed, 0,
+        "a hint must not overtake the released row"
+    );
+    dispatcher.dispatch_batch(10).await.expect("poll");
+    let delivered = dispatcher.publisher().delivered();
+    assert!(
+        delivered.contains(&other),
+        "the other stream is not held: {delivered:?}"
+    );
+    assert_stream_order(&delivered, &rows);
+
+    tokio::time::sleep(OUTBOX_RETRY.delay(1) + Duration::from_millis(30)).await;
+    dispatcher.dispatch_batch(10).await.expect("retry pass");
+    let delivered = dispatcher.publisher().delivered();
+    assert_eq!(delivered.len(), 3, "{delivered:?}");
+    assert_stream_order(&delivered, &rows);
+}
+
+/// `rows` appear in `delivered` in their order, each after the one before
+/// it, and none before an earlier one is delivered.
+fn assert_stream_order(delivered: &[String], rows: &[String]) {
+    let positions: Vec<Option<usize>> = rows
+        .iter()
+        .map(|row| delivered.iter().position(|id| id == row))
+        .collect();
+    let published = positions.iter().take_while(|at| at.is_some()).count();
+    assert!(
+        positions[published..].iter().all(Option::is_none)
+            && positions[..published]
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+        "the stream {rows:?} was delivered out of order: {delivered:?}"
+    );
+}
+
+/// More rows of a stream than one claim takes: the rows past the limit are
+/// not claimable while the claimed one waits out a retry, and a claim takes a
+/// stream in its order, publication ordinals included, whatever order the
+/// rows were enqueued in.
+pub async fn rows_past_the_claim_limit_wait_for_their_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("limit-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0), (3, 0)]).await;
+    let head = claim_one(
+        &outbox,
+        ClaimOutboxMessages::new("worker-l", 1, Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(head.id(), rows[0]);
+    // Released with a backoff no run outlasts, so the check below is not a
+    // race against it.
+    outbox
+        .release(
+            &OutboxClaimRef::from_message(&head).expect("claim"),
+            "broker hiccup",
+            Duration::from_secs(600),
+        )
+        .await
+        .expect("release");
+    for batch_size in [1, 10] {
+        let claimed = outbox
+            .claim(ClaimOutboxMessages::new(
+                "worker-l",
+                batch_size,
+                Duration::from_secs(60),
+            ))
+            .await
+            .expect("claim");
+        assert!(
+            claimed.is_empty(),
+            "rows behind a released row are not claimable: {:?}",
+            claimed.iter().map(OutboxMessage::id).collect::<Vec<_>>()
+        );
+    }
+
+    let stream = unique_id("unordered-stream");
+    // Enqueued out of order: the claim orders by stream version.
+    let rows = commit_stream_rows(&repo, &stream, &[(2, 1), (1, 0), (2, 0)]).await;
+    let in_order = [rows[1].clone(), rows[2].clone(), rows[0].clone()];
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-l",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, in_order.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// A worker that dies holding a stream's row holds the stream until its lease
+/// runs out; then another worker takes the row and the rows behind it, in
+/// order. A failed row holds its stream until it is requeued.
+///
+/// The held stream keeps a long lease, so the check that nothing behind it
+/// is claimable cannot outlast the lease on a slow run; the lapse is shown
+/// on a second stream, whose short lease is only waited out.
+pub async fn a_held_or_failed_row_holds_its_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let held_stream = unique_id("still-held-stream");
+    let held = commit_stream_rows(&repo, &held_stream, &[(1, 0), (2, 0)]).await;
+    let dead = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-dead", held[..1].to_vec(), Duration::from_secs(600)),
+    )
+    .await;
+    assert_eq!(dead.id(), held[0]);
+    for request in [
+        ClaimOutboxMessages::for_ids("worker-b", held[1..].to_vec(), Duration::from_secs(60)),
+        ClaimOutboxMessages::new("worker-b", 10, Duration::from_secs(60)),
+    ] {
+        let claimed = outbox.claim(request).await.expect("claim");
+        assert!(
+            claimed.is_empty(),
+            "rows behind a held row are not claimable: {:?}",
+            claimed.iter().map(OutboxMessage::id).collect::<Vec<_>>()
+        );
+    }
+
+    let stream = unique_id("held-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0), (3, 0)]).await;
+    let lease = Duration::from_secs(1);
+    let dead = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-dead", rows[..1].to_vec(), lease),
+    )
+    .await;
+    assert_eq!(dead.id(), rows[0]);
+    tokio::time::sleep(lease + Duration::from_millis(200)).await;
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-b",
+            2,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim after the lease");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, [rows[0].as_str(), rows[1].as_str()]);
+
+    // The head fails for good; the row behind it is released.
+    let head = OutboxClaimRef::from_message(&claimed[0]).expect("claim");
+    let action = outbox
+        .record_failure(&head, "rejected by the broker", false, 1)
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Failed);
+    let next = OutboxClaimRef::from_message(&claimed[1]).expect("claim");
+    outbox
+        .release(&next, "held back", Duration::ZERO)
+        .await
+        .expect("release");
+    let held = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-b",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim");
+    assert!(held.is_empty(), "a failed row holds its stream");
+
+    outbox.requeue_failed(&rows[0]).await.expect("requeue");
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker-b",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim after the requeue");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, rows.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// A failed row that will never publish is discarded: recorded as a
+/// discarded dead letter naming the stream it held, and removed, so the
+/// stream's later rows are claimed. Only a failed row is discarded.
+pub async fn a_discarded_failed_row_is_recorded_and_frees_its_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + DeadLetterStore + Send + Sync,
+{
+    let stream = unique_id("discard-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0)]).await;
+    let head = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-d", rows[..1].to_vec(), Duration::from_secs(60)),
+    )
+    .await;
+    let claim = OutboxClaimRef::from_message(&head).expect("claim");
+    let action = outbox
+        .record_failure(&claim, "message too large", false, 1)
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Failed);
+
+    let pending = outbox
+        .discard_failed(&rows[1])
+        .await
+        .expect_err("a pending row is not discarded");
+    assert!(
+        matches!(pending, RepositoryError::InvalidState { .. }),
+        "{pending:?}"
+    );
+    let missing = outbox
+        .discard_failed("no-such-outbox-row")
+        .await
+        .expect_err("a missing row is reported");
+    assert!(
+        matches!(missing, RepositoryError::NotFound { .. }),
+        "{missing:?}"
+    );
+
+    let id = outbox.discard_failed(&rows[0]).await.expect("discard");
+    assert_eq!(id, format!("outbox-discard:{}", rows[0]));
+    assert!(find_outbox_by_id(&outbox, &rows[0]).await.is_none());
+    let record = outbox
+        .dead_letter(&id)
+        .await
+        .expect("read the dead letter")
+        .expect("the discarded row is a dead letter");
+    assert_eq!(record.status, DeadLetterStatus::Discarded);
+    assert_eq!(record.dead_letter.consumer, "outbox");
+    assert_eq!(record.dead_letter.message.id(), Some(rows[0].as_str()));
+    assert!(
+        record.dead_letter.reason.contains("message too large")
+            && record.dead_letter.reason.contains(&format!(
+                "it held stream conformance.stream/{stream} from 1.0"
+            )),
+        "{}",
+        record.dead_letter.reason
+    );
+
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::new("worker-d", 10, Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(claimed.id(), rows[1], "the stream goes on without the row");
+    let again = outbox
+        .discard_failed(&rows[0])
+        .await
+        .expect_err("a discarded row is gone");
+    assert!(
+        matches!(again, RepositoryError::NotFound { .. }),
+        "{again:?}"
+    );
+}
+
+/// A stream is the rows of one source with one destination. A worker of
+/// one destination is never held by a row bound for another, and a send
+/// that fails for good holds only the later rows to its own queue: the
+/// source's events and its sends elsewhere go on.
+pub async fn a_send_holds_only_rows_to_its_own_destination<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("destination-stream");
+    let (x, y) = (unique_id("queue-x"), unique_id("queue-y"));
+    let send_x = commit_stream_row(&repo, &stream, Some(1), 0, Some(&x)).await;
+    let event = commit_stream_row(&repo, &stream, Some(2), 0, None).await;
+    let send_y = commit_stream_row(&repo, &stream, Some(3), 0, Some(&y)).await;
+    let later_x = commit_stream_row(&repo, &stream, Some(4), 0, Some(&x)).await;
+
+    // A worker of queue y, with the earlier send to x pending.
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new("worker-y", 10, Duration::from_secs(60)).to_destination(&y))
+        .await
+        .expect("claim for queue y");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(ids, [send_y.as_str()], "a row to x holds no row to y");
+    outbox
+        .complete(&OutboxClaimRef::from_message(&claimed[0]).expect("claim"))
+        .await
+        .expect("complete");
+
+    // The send to x fails for good.
+    let head = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-x", vec![send_x.clone()], Duration::from_secs(60)),
+    )
+    .await;
+    let action = outbox
+        .record_failure(
+            &OutboxClaimRef::from_message(&head).expect("claim"),
+            "no such queue",
+            false,
+            1,
+        )
+        .await
+        .expect("record failure");
+    assert_eq!(action, OutboxPublishFailureAction::Failed);
+    let claimed = outbox
+        .claim(ClaimOutboxMessages::new(
+            "worker",
+            10,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("claim");
+    let ids: Vec<&str> = claimed.iter().map(OutboxMessage::id).collect();
+    assert_eq!(
+        ids,
+        [event.as_str()],
+        "the failed send holds the later send to x ({later_x}), not the event"
+    );
+}
+
+/// A row handed back behind a head that is retrying was never offered to
+/// the bus, so it is not an attempt: when the head publishes, the row behind
+/// it goes out on its first attempt.
+pub async fn a_row_behind_a_retrying_head_is_not_attempted<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync + Clone,
+{
+    let stream = unique_id("attempts-stream");
+    let rows = commit_stream_rows(&repo, &stream, &[(1, 0), (2, 0)]).await;
+    let dispatcher = OutboxDispatcher::new(
+        outbox.clone(),
+        FlakyPublisher::new(2),
+        "immediate:attempts-stream",
+        Duration::from_secs(60),
+        10,
+    );
+    for attempt in 1..=2 {
+        let pass = dispatcher.dispatch_batch(10).await.expect("failing pass");
+        assert_eq!(
+            (pass.claimed, pass.released, pass.published),
+            (2, 2, 0),
+            "pass {attempt}"
+        );
+        let head = find_outbox_by_id(&outbox, &rows[0]).await.expect("head");
+        let behind = find_outbox_by_id(&outbox, &rows[1])
+            .await
+            .expect("row behind");
+        assert_eq!((head.attempts, behind.attempts), (attempt, 0));
+        tokio::time::sleep(OUTBOX_RETRY.delay(attempt) + Duration::from_millis(30)).await;
+    }
+    let pass = dispatcher
+        .dispatch_batch(10)
+        .await
+        .expect("publishing pass");
+    assert_eq!(pass.published, 2);
+    assert_eq!(dispatcher.publisher().delivered(), rows);
+}
+
+/// A row with no source sequence is in no stream, as in the SQL stores: it
+/// neither holds nor waits for the rows of its source.
+pub async fn a_row_without_a_source_sequence_is_in_no_stream<R, S>(repo: R, outbox: S)
+where
+    R: GetStream + TransactionalCommit + Clone + Send + Sync + 'static,
+    S: OutboxStore + Send + Sync,
+{
+    let stream = unique_id("unsequenced-stream");
+    let unsequenced = commit_stream_row(&repo, &stream, None, 0, None).await;
+    let first = commit_stream_row(&repo, &stream, Some(1), 0, None).await;
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::for_ids("worker-u", vec![first.clone()], Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(claimed.id(), first, "an unsequenced row holds nothing");
+    let claimed = claim_one(
+        &outbox,
+        ClaimOutboxMessages::new("worker-u", 10, Duration::from_secs(60)),
+    )
+    .await;
+    assert_eq!(
+        claimed.id(),
+        unsequenced,
+        "an unsequenced row waits for nothing"
+    );
+    assert_eq!(claimed.source_stream(), None);
+}
+
+/// Commits one outbox row of stream `conformance.stream/{stream}` per
+/// `(sequence, ordinal)`, each in its own commit, in the given order, and
+/// returns their ids.
+async fn commit_stream_rows<R>(repo: &R, stream: &str, versions: &[(u64, u32)]) -> Vec<String>
+where
+    R: TransactionalCommit + Clone + Send + Sync + 'static,
+{
+    let mut ids = Vec::new();
+    for (sequence, ordinal) in versions {
+        ids.push(commit_stream_row(repo, stream, Some(*sequence), *ordinal, None).await);
+    }
+    ids
+}
+
+/// Commits one outbox row of source `conformance.stream/{stream}` at
+/// `sequence` and `ordinal`, bound for `destination`, and returns its id.
+async fn commit_stream_row<R>(
+    repo: &R,
+    stream: &str,
+    sequence: Option<u64>,
+    ordinal: u32,
+    destination: Option<&str>,
+) -> String
+where
+    R: TransactionalCommit + Clone + Send + Sync + 'static,
+{
+    let place = sequence.map_or_else(|| "none".to_string(), |sequence| sequence.to_string());
+    let id = unique_id(&format!("{stream}-{place}-{ordinal}"));
+    let mut message = outbox_message(&id, "stream.changed");
+    message.source_aggregate_type = Some("conformance.stream".into());
+    message.source_aggregate_id = Some(stream.into());
+    message.source_sequence = sequence;
+    message.source_ordinal = ordinal;
+    message.destination = destination.map(str::to_string);
+    let mut seat = added_seat(&unique_id("stream-seat"));
+    repo.clone()
+        .aggregate::<Seat>()
+        .outbox(message)
+        .commit(&mut seat)
+        .await
+        .expect("a stream row should commit");
+    id
 }
 
 async fn commit_outbox_for_seat<R>(repo: &R, seat_id: String, message_id: &str, event_type: &str)

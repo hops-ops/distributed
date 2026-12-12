@@ -10,8 +10,8 @@ pub(crate) mod in_memory;
 mod tests;
 
 pub use api::{
-    ClaimOutboxMessages, OutboxBacklogStats, OutboxClaimRef, OutboxPublishFailureAction,
-    OutboxStore, OUTBOX_RETRY,
+    discarded_dead_letter, ClaimOutboxMessages, OutboxBacklogStats, OutboxClaimRef,
+    OutboxPublishFailureAction, OutboxStore, OUTBOX_RETRY,
 };
 
 pub(crate) use api::{claim_order_ids, ensure_active_claim, sort_by_claim_order};

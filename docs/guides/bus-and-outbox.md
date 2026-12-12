@@ -110,6 +110,65 @@ minute). A retryable failure, such as the broker being down, never marks a row
 `max_attempts` times. `OutboxStore::requeue_failed(id)` puts a failed row back
 in the queue.
 
+**A stream's rows reach the bus in its order.** A row carries the stream it
+publishes: an aggregate event's aggregate type and id, sequence and
+publication ordinal, or an external fact's producer entity and position
+(`source_aggregate_type`, `source_aggregate_id`, `source_sequence`,
+`source_ordinal`). A stream is the rows of one source **and one
+destination**: a point-to-point send an aggregate commit stamps with its
+source is ordered among the sends to the same queue, never against the
+source's events or its sends to other queues, so a send that fails holds
+only the later sends to its queue, and a worker of one destination
+(`OutboxSource::with_destination`) is never held by a row bound elsewhere. A
+row with no source sequence is in no stream. The claim takes a row only when
+no earlier row of its stream is left in the outbox, unless the same claim has
+already taken that row; a published row is deleted, so an earlier row still
+there is pending, in flight or failed. So:
+
+- a row released for a retry holds the rows behind it until it is published:
+  an after-commit hint for a later row, a poll, or a claim past a batch's
+  limit takes none of them. A row a pass claimed behind the failing one is
+  handed back unpublished and that claim is not counted as an attempt, so it
+  goes out on its first attempt once the head is published;
+- a worker that dies holding a row holds its stream until the row's lease
+  runs out; the next claim takes the row and the rows behind it, in order;
+- **a failed row holds its stream until it is requeued or discarded**: none
+  of its aggregate's later events (or its entity's later facts) is
+  published (for a failed send, none of the later sends to its queue).
+  `distributed outbox failed` names the stream each failed row holds
+  (`HOLDS`: `type/id from sequence.ordinal`, then `to <queue>` for a send). Fix the cause and requeue the row; for a row the broker
+  will never accept, discard it.
+
+**Discarding a failed row** (`distributed outbox discard <id>`, or
+`OutboxStore::discard_failed` on the service's outbox store) records it as a
+dead letter, already `discarded`, with id `outbox-discard:<message id>`,
+consumer `outbox`, and as its reason the row's last error and the stream it
+held; then it deletes the row, in one transaction. Only a `failed` row is
+discarded. The message is never published, so downstream it never happened:
+no subscriber receives that event, a snapshot projection keeps the state of
+the events it did receive, and a stream-ordered projection never sees it, so
+the next event of the stream is not late (nothing later arrived before it)
+and is applied over the gap. If the discarded event matters to a read model,
+rebuild it from the event store. A cell keeps no dead letters and refuses
+the discard.
+
+Rows with no stream (a message an aggregate commit does not stamp, or one
+without a source sequence) are never held. Rows enqueued at one version (several messages a commit stamps with the
+aggregate's version, or variants of one external position) have no order
+among them. The outbox orders the rows it holds: an external fact enqueued
+after a later fact of its entity was already published (two commands that
+relay them commit in the other order) still reaches the bus late, and a
+stream-ordered projector stops on it; use `source: external_snapshot` for
+facts that can arrive that way.
+
+Each claim checks every candidate for an earlier row of its stream, an index
+search (`outbox_messages_stream_idx`, on source, destination, sequence and
+ordinal). A claim of 100 rows from a backlog of 100,000 took the same time
+with and without the check on Postgres (about 1.5 ms). Rows held behind an
+unpublished row are skipped one by one: with 50,000 rows held behind one
+failed row and older than every claimable row, each claim took about 440 ms
+on Postgres, until the row is requeued and published (or discarded).
+
 The polling worker is the `OutboxDispatcher` primitive composed with your
 runtime's timer. Run it when no bus is attached, or as an extra competing
 drainer beside one, in the service process or as a separate worker against
@@ -204,7 +263,7 @@ are rejected before broker topology is created.
 | `PostgresBus` | `postgres` | `bus_queue`, `FOR UPDATE SKIP LOCKED` | `bus_log` + `bus_offset` per group, one reader per group (Kafka-style) |
 | `SqliteBus` | `sqlite` | `bus_queue`, atomic `UPDATE ... RETURNING` lease claim | `bus_log` + `bus_offset` per group, one reader per group |
 | `NatsBus` | `nats` | shared durable `{group}_cmd` on the stream | durable `{group}_evt` per group |
-| `RabbitBus` | `rabbitmq` | default exchange → durable queue `{ns}.cmd.{name}` | topic exchange → queue `{ns}.evt.{group}` per group |
+| `RabbitBus` | `rabbitmq` | default exchange → durable queue `{ns}.cmd.{name}` | topic exchange → queue `{ns}.evt.{group}` per group (`{ns}.evt.{group}.ordered` for a stream-ordered projector) |
 | `KafkaBus` | `kafka` | topic `{ns}.cmd` keyed by stream, shared consumer group `{ns}.{group}.cmd` | topic `{ns}.evt` keyed by stream, consumer group per service `{ns}.{group}.evt` |
 | `RedisStreamBus` | `redis-streams` | stream `<prefix>:{ns}:cmd`, Redis consumer group per service | stream `<prefix>:{ns}:evt`, Redis consumer group per service |
 | `KnativeBus` | `knative` | POST CloudEvent → `{target}-commands` broker ingress | POST → `{source}-events` broker; consume via generated Triggers |
@@ -466,8 +525,9 @@ distributed dead-letters redrive <id>     # dead -> redrive_requested
 distributed dead-letters discard <id>     # dead | redrive_requested | expired redriving -> discarded
 distributed dead-letters prune --older-than 30d   # delete redriven and discarded rows settled before then
 distributed projections stopped           # projector, failure code, repair handle
-distributed outbox failed [--limit 100]
+distributed outbox failed [--limit 100]  # HOLDS: the stream a failed row holds
 distributed outbox requeue <message-id>   # failed -> pending, attempts reset
+distributed outbox discard <message-id>   # failed -> a discarded dead letter; the stream goes on
 ```
 
 Each takes `--json`. `list` ages a redrive that has not finished

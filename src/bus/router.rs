@@ -80,8 +80,9 @@ pub trait MessageRouter: Send + Sync {
 
     /// Whether this router's deliveries must be handled in the order they
     /// arrive, so no delivery may be handled before one that came earlier
-    /// has succeeded or been given up on (a projector: an earlier input
-    /// arriving after a later one is taken as already covered).
+    /// has succeeded or been given up on (a stream-ordered projector: an
+    /// earlier input arriving after a later one is taken as already
+    /// covered).
     ///
     /// The runner then retries a failed delivery itself: it waits for the
     /// backoff holding the delivery and dispatches it again, instead of
@@ -89,7 +90,10 @@ pub trait MessageRouter: Send + Sync {
     /// The default is `false`: a handler's failed delivery is handed back.
     ///
     /// An ordered router always runs on the sequential runner, whatever
-    /// [`delivery_lanes`](Self::delivery_lanes) reports.
+    /// [`delivery_lanes`](Self::delivery_lanes) reports. A transport may
+    /// also deliver its group in order only for an ordered router (one
+    /// reader or active consumer at a time, the oldest delivery first), and
+    /// let an unordered router's replicas share the group.
     fn ordered(&self) -> bool {
         false
     }

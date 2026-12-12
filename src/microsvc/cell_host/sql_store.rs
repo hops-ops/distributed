@@ -65,7 +65,7 @@ fn cell_migrations(
 ) -> impl Iterator<Item = &'static crate::repository::migrations::EmbeddedMigration> {
     crate::repository::migrations::SQLITE_MIGRATIONS
         .iter()
-        .filter(|migration| matches!(migration.version, 1 | 2 | 4 | 8 | 11 | 15 | 16))
+        .filter(|migration| matches!(migration.version, 1 | 2 | 4 | 8 | 11 | 15 | 16 | 22))
 }
 
 #[derive(Clone)]
@@ -381,6 +381,9 @@ impl OutboxStore for CellSqlOutboxStore {
     ) -> Result<(), RepositoryError> {
         self.settle(claim, outbox::Transition::Release(error, retry_after))
     }
+    async fn hand_back(&self, claim: &OutboxClaimRef) -> Result<(), RepositoryError> {
+        self.settle(claim, outbox::Transition::HandBack)
+    }
     async fn requeue_failed(&self, message_id: &str) -> Result<(), RepositoryError> {
         self.connection.transaction(|executor| {
             finish_sql(outbox::requeue_failed(
@@ -389,6 +392,11 @@ impl OutboxStore for CellSqlOutboxStore {
                 crate::time::now(),
             ))
         })
+    }
+    async fn discard_failed(&self, _message_id: &str) -> Result<String, RepositoryError> {
+        Err(RepositoryError::Model(
+            "a cell keeps no dead letters to record a discarded outbox row in".into(),
+        ))
     }
     async fn fail(&self, claim: &OutboxClaimRef, error: &str) -> Result<(), RepositoryError> {
         self.settle(claim, outbox::Transition::Fail(error))
