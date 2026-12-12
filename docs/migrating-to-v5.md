@@ -102,8 +102,7 @@ does not cover internal changes.
   `with_source_epoch(ProjectionEpoch)` is `with_log_epoch(SqlLogEpoch)` and
   `reset_ordered_log` is `reset_log`.
 - A stream-ordered projection needs each aggregate's events in order, which
-  Redis Streams, RabbitMQ, a default Knative broker and a celld Queue relay
-  do not give yet (see
+  a default Knative broker and a celld Queue relay do not give (see
   the [bus contract](bus-contract.md#where-transports-differ)); snapshot
   projections run on every bus.
 - **Breaking:** `bus::knative_triggers` is removed; `KnativeBus::manifests`
@@ -140,15 +139,30 @@ does not cover internal changes.
   before, messages were transient and a broker restart dropped every queued
   command, event and dead letter. Every RabbitMQ channel the bus publishes
   on has publisher confirms on.
-- **Breaking:** RabbitMQ queues are declared with
-  `x-single-active-consumer` and consumed with `basic.consume` and a
-  prefetch of one; `RabbitSource::new` is `async` and consumes. A queue
-  declared by an earlier version, without the argument, is refused by the
-  broker (`PRECONDITION_FAILED`): drain and delete it first. A retry
-  requeues the delivery in its place instead of queueing a copy at the tail.
-- **Breaking:** Redis Streams: one consumer of a group reads at a time,
-  under the group's reader key, and it delivers the group's oldest pending
-  entry before any new one.
+- **Breaking:** RabbitMQ: only a stream-ordered projector's group queue is
+  declared with `x-single-active-consumer` and read with `basic.consume` and
+  a prefetch of one, its retries requeued in place. Command queues, the
+  dead-letter queue, handler groups and snapshot-projector groups are
+  declared without it and keep competing consumers and the copy-at-the-tail
+  retry. A queue that already exists with other arguments is refused with a
+  permanent error (`PRECONDITION_FAILED`), declared on a channel of its own
+  so publishing goes on: drain the queue, delete it, and start the consumer
+  again. `RabbitSource::new` is `async`, consumes, and with
+  `RabbitSource::connect` takes an `ordered: bool`.
+  `x-distributed-failed-deliveries` stays a reserved header: it carries the
+  failed-delivery count of a retried copy.
+- **Breaking:** Redis Streams: a stream-ordered projector's group is read by
+  one consumer at a time, under the group's reader key, which delivers the
+  group's oldest pending entry before any new one. Every other group's
+  replicas read side by side, and an entry idle for the lease is claimed
+  before new ones are read. A consumer renews, acknowledges and hands back
+  only entries it still owns, so after a stall past the lease it leaves a
+  claimed entry to the consumer that claimed it.
+- **Breaking:** a snapshot projector (`aggregate_snapshot` /
+  `external_snapshot`) is no longer an ordered consumer: its replicas share
+  the work, and a failed input is handed back to the bus with the backoff
+  instead of holding the group; its last failure is still recorded, never
+  dead-lettered.
 - **Breaking:** the outbox claims a row only when no earlier row of its
   stream (an aggregate by sequence and publication ordinal, an external
   fact's entity by position) is left, unless the same claim takes it first,
@@ -192,8 +206,9 @@ does not cover internal changes.
   `MessageRouter` whose deliveries must stay in order overrides
   `MessageRouter::ordered`; it always runs on the sequential runner,
   whatever delivery lanes it reports.
-- On NATS, a projector's durable consumer is created, or updated in place,
-  with `max_ack_pending` 1, so no replica or restarted process receives a
+- On NATS, a stream-ordered projector's durable consumer is created, or
+  updated in place, with `max_ack_pending` 1 (a durable created that way is
+  not relaxed back: delete it when its projection becomes a snapshot one), so no replica or restarted process receives a
   later input while one is held or unacknowledged. Before, another replica
   (or the next process after a crash) projected it first and the held input
   was later skipped as already covered.
