@@ -81,7 +81,7 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		controlledEntity?: ControlledEntityResolver;
 		/**
 		 * Continue the controlled entity's prediction through a handoff: its
-		 * last drawn fields re-expressed in the target zone's frame (e.g. a
+		 * fields re-expressed in the target zone's frame (e.g. a
 		 * cell offset when positions are zone-local), or undefined to hold
 		 * it still as before. When given, inputs sampled while the handoff
 		 * is in flight are predicted (with the target's frame) and sent to
@@ -90,6 +90,8 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		 * latency is hidden.
 		 */
 		handoffFrame?: (fields: EntityFields, from: string, to: string) => EntityFields | undefined;
+		/** Choose the last drawn pose (default) or the latest simulation endpoint for handoffFrame. */
+		handoffPose?: 'drawn' | 'predicted';
 		/**
 		 * Draw each predicted step as motion over its input interval
 		 * (fixed-timestep interpolation; default true). The controlled
@@ -143,6 +145,8 @@ export type GameClientOptions<TInput> = Readonly<{
 	prediction?: GamePredictionOptions<TInput>;
 	/** Give up on a handoff target without a Welcome after this long (default 10000 ms). */
 	handoffTimeoutMs?: number;
+	/** On refusal, return the transfer ticket (native default) or request fresh admission to the source (celld). */
+	handoffRecovery?: 'return' | 'rejoin-source';
 	/** Called on content reload requests from any zone (see GameConnection). */
 	reloadContent?: GameConnectionOptions['reloadContent'];
 	/** After a handoff, keep the previous zone rendered this long once the target delivered its first Delta. Default 500 ms. */
@@ -152,7 +156,20 @@ export type GameClientOptions<TInput> = Readonly<{
 	onListenerError?: (error: unknown) => void;
 }>;
 
+/** One transfer attempt. Durations are local, measured from starting the connection. */
+export type HandoffMetrics = Readonly<{
+	from: string;
+	to: string;
+	stage: 'target' | 'return';
+	outcome: 'complete' | 'forwarded' | 'failed';
+	welcomeMs?: number;
+	durationMs: number;
+	replayedInputs: number;
+	reason?: string;
+}>;
+
 export type GameClientEvents = {
+	handoffMetrics: [HandoffMetrics];
 	authority: [string, WelcomeMessage];
 	welcome: [string, WelcomeMessage];
 	delta: [string, DeltaMessage];
@@ -177,6 +194,14 @@ type Zone = {
 	offs: (() => void)[];
 	firstDeltaSeen: boolean;
 	dropTimer?: unknown;
+	handoff?: {
+		from: string;
+		to: string;
+		stage: HandoffMetrics['stage'];
+		started: number;
+		welcomeMs?: number;
+		replayedInputs: number;
+	};
 };
 
 export class GameClient<TInput = unknown> {
@@ -198,14 +223,11 @@ export class GameClient<TInput = unknown> {
 	 * zone's interpolated (older) copy.
 	 */
 	#handoffBridge: RenderedEntity | undefined;
-	/** The source zone's copy of the handed-off entity: never drawn again. */
-	#handedOff: Readonly<{ zoneId: string; id: number }> | undefined;
-	/**
-	 * Handoff in flight with `handoffFrame`: the controlled entity predicted
-	 * on in the target's frame, and the inputs not yet sent to the target.
-	 */
+	/** Several source replicas can still be visible during a fast crossing. */
+	readonly #handedOff = new WeakMap<EntityReplica, number>();
+	/** Inputs cross independently of whether an avatar is available to draw. */
 	#carry:
-		| { zoneId: string; base: RenderedEntity; fields: EntityFields; unsent: { input: TInput; dtMs: number }[] }
+		| { zoneId: string; pose?: RenderedEntity; unsent: { input: TInput; dtMs: number }[] }
 		| undefined;
 	#closed = false;
 	/** The player's world position (`setPosition`): observed zones focus on it. */
@@ -278,6 +300,11 @@ export class GameClient<TInput = unknown> {
 		return this.#predictor;
 	}
 
+	/** Simulation pose in the authority's frame, including while awaiting its first Delta. */
+	predicted(): EntityFields | undefined {
+		return this.#predictor?.predicted() ?? this.#carry?.pose?.fields;
+	}
+
 	/** Every zone currently rendered (authority, observers, retired). */
 	zones(): GameZoneView[] {
 		return [...this.#zones.values(), ...this.#retired.values()];
@@ -292,6 +319,10 @@ export class GameClient<TInput = unknown> {
 		this.#assertOpen();
 		const previous = this.#authority;
 		if (previous?.zoneId === zoneId) return previous.connection.connect();
+		this.#carry = undefined;
+		this.#handoffBridge = undefined;
+		this.#lastControlled = undefined;
+		this.#predictor?.bind(undefined);
 		const zone = this.#adopt(zoneId, 'authority', initialTicket);
 		this.#authority = zone;
 		if (previous !== undefined) this.#retire(previous, false);
@@ -380,6 +411,7 @@ export class GameClient<TInput = unknown> {
 	setControlledEntity(id: number | undefined): void {
 		this.#controlledOverride = id;
 		this.#bindControlled(true);
+		this.#settleBridge();
 	}
 
 	/**
@@ -396,7 +428,10 @@ export class GameClient<TInput = unknown> {
 		const carry = this.#carry;
 		if (carry !== undefined) {
 			// Handoff in flight: keep predicting what is drawn.
-			carry.fields = this.#predictor!.step(carry.fields, input, dt);
+			if (carry.pose !== undefined) {
+				const fields = this.#predictor!.step(carry.pose.fields, input, dt);
+				carry.pose = { ...carry.pose, fields };
+			}
 			if (!connection.canSendInput()) {
 				carry.unsent.push({ input, dtMs: dt });
 				return undefined;
@@ -471,26 +506,6 @@ export class GameClient<TInput = unknown> {
 			this.#predictionEnabled && predictor?.active === true && this.#authority !== undefined
 				? predictor.entityId
 				: undefined;
-		let carry = this.#carry;
-		if (controlled !== undefined) {
-			this.#handoffBridge = undefined;
-			if (carry !== undefined && carry.zoneId === this.#authority?.zoneId) {
-				// The target bound the entity: ease from what was drawn.
-				predictor!.easeFrom(carry.fields, now);
-				this.#carry = carry = undefined;
-			}
-		}
-		if (carry !== undefined) {
-			this.#handoffBridge = {
-				...carry.base,
-				key: `${carry.zoneId}:${carry.base.id}`,
-				zoneId: carry.zoneId,
-				fields: { ...carry.base.fields, ...carry.fields },
-				stale: false
-			};
-		}
-		const gone = this.#handedOff;
-		let goneSeen = false;
 		let mine: RenderedEntity | undefined;
 		for (const zone of this.zones()) {
 			const delay = this.interpolationDelay(zone);
@@ -498,16 +513,7 @@ export class GameClient<TInput = unknown> {
 			const renderTime = zone.connection.serverNow() - delay;
 			const authoritative = zone === this.#authority;
 			for (const entity of zone.replica.sample(renderTime)) {
-				// (Unless a failed handoff returned control to the source zone.)
-				if (
-					gone !== undefined &&
-					zone.zoneId === gone.zoneId &&
-					entity.id === gone.id &&
-					!(authoritative && entity.id === controlled)
-				) {
-					goneSeen = true;
-					continue;
-				}
+				if (this.#predictionEnabled && entity.id === this.#handedOff.get(zone.replica)) continue;
 				const isControlled = authoritative && entity.id === controlled && !entity.stale;
 				const item = rendered(
 					zone.zoneId,
@@ -520,8 +526,8 @@ export class GameClient<TInput = unknown> {
 				out.push(item);
 			}
 		}
-		if (gone !== undefined && !goneSeen) this.#handedOff = undefined;
-		if (this.#handoffBridge !== undefined) out.push(this.#handoffBridge);
+		const bridge = this.#carry?.pose ?? this.#handoffBridge;
+		if (this.#predictionEnabled && bridge !== undefined) out.push(bridge);
 		this.#lastControlled = mine;
 		return out;
 	}
@@ -534,6 +540,9 @@ export class GameClient<TInput = unknown> {
 			this.#drop(zone);
 		}
 		this.#authority = undefined;
+		this.#predictor?.bind(undefined);
+		this.#carry = undefined;
+		this.#handoffBridge = undefined;
 	}
 
 	#assertOpen(): void {
@@ -610,12 +619,25 @@ export class GameClient<TInput = unknown> {
 				if (zone === this.#authority && c.contentVersion !== this.#contentVersion) {
 					this.setContentVersion(c.contentVersion);
 				}
+				// Welcome leaves stale entities visible. A fast round trip
+				// must keep hiding the old avatar until it is recreated.
+				if (zone === this.#authority && this.#handoffBridge === undefined) this.#handedOff.delete(zone.replica);
 				zone.replica.reset(welcome.schema, c.serverNow());
 				zone.replica.interpolationDelayMs = this.interpolationDelay(zone);
 				zone.firstDeltaSeen = false;
 				if (zone === this.#authority) {
 					this.#predictor?.resetSession();
 					this.#bindControlled(true);
+					// Replay before authority listeners can submit newer inputs.
+					const attempt = zone.handoff;
+					if (attempt !== undefined && attempt.welcomeMs === undefined) {
+						attempt.welcomeMs = this.#scheduler.now() - attempt.started;
+						if (this.#carry?.zoneId === zone.zoneId) {
+							for (const { input, dtMs } of this.#carry.unsent.splice(0)) {
+								if (this.#send(zone, input, dtMs) !== undefined) attempt.replayedInputs++;
+							}
+						}
+					}
 					this.#emitter.emit('authority', zone.zoneId, welcome);
 				}
 				this.#focus(zone);
@@ -630,6 +652,14 @@ export class GameClient<TInput = unknown> {
 			c.on('handoff', (m) => this.#onHandoff(zone, m)),
 			c.on('reloadRequired', (r) => this.#emitter.emit('reloadRequired', zone.zoneId, r)),
 			c.on('close', (info) => {
+				if (zone === this.#authority) {
+					this.#carry = undefined;
+					this.#handoffBridge = undefined;
+					this.#predictor?.bind(undefined);
+				}
+				if (zone === this.#authority && zone.handoff?.welcomeMs !== undefined) {
+					this.#finishHandoff(zone, 'failed', `closed before first delta: ${info.reason}`);
+				}
 				this.#emitter.emit('zoneClosed', zone.zoneId, info);
 			})
 		);
@@ -637,6 +667,10 @@ export class GameClient<TInput = unknown> {
 
 	#onDelta(zone: Zone, delta: DeltaMessage): void {
 		zone.replica.applyDelta(delta, zone.connection.tickTime(delta.serverTick));
+		const prior = this.#handedOff.get(zone.replica);
+		if (zone.role !== 'retired' && prior !== undefined && zone.replica.has(prior)) {
+			this.#handedOff.delete(zone.replica);
+		}
 		if (!zone.firstDeltaSeen) {
 			zone.firstDeltaSeen = true;
 			if (zone === this.#authority) this.#scheduleRetiredDrop();
@@ -644,22 +678,28 @@ export class GameClient<TInput = unknown> {
 		if (zone === this.#authority && this.#predictor !== undefined) {
 			this.#bindControlled(false);
 			const id = this.#predictor.entityId;
-			if (id !== undefined) {
-				const entity = zone.replica.get(id);
-				if (entity !== undefined && !this.#predictor.active) {
-					this.#predictor.bind(id, zone.replica.schema?.byId.get(entity.kind), entity.fields, delta.ackSeq);
-				}
-				const correction = this.#predictor.reconcile(
-					delta.ackSeq,
-					entity?.fields,
-					this.#scheduler.now()
-				);
-				if (correction !== undefined && Object.keys(correction.resolved).length > 0) {
-					this.#emitter.emit('correction', correction);
-				}
+			const entity = id === undefined ? undefined : zone.replica.get(id);
+			if (entity !== undefined && !this.#predictor.active) {
+				this.#predictor.bind(id, zone.replica.schema?.byId.get(entity.kind), entity.fields, delta.ackSeq);
+			}
+			// Ack even before an Event tells us which avatar to bind.
+			const correction = this.#predictor.reconcile(delta.ackSeq, entity?.fields, this.#scheduler.now());
+			this.#settleBridge();
+			if (correction !== undefined && Object.keys(correction.resolved).length > 0) {
+				this.#emitter.emit('correction', correction);
 			}
 		}
 		this.#emitter.emit('delta', zone.zoneId, delta);
+		if (zone === this.#authority) this.#finishHandoff(zone, 'complete');
+	}
+
+	/** The first usable pose may arrive via either a Delta or setControlledEntity. */
+	#settleBridge(): void {
+		if (!this.#predictor?.active) return;
+		const pose = this.#carry?.pose;
+		if (pose !== undefined) this.#predictor.easeFrom(pose.fields, this.#scheduler.now());
+		this.#carry = undefined;
+		this.#handoffBridge = undefined;
 	}
 
 	#bindControlled(force: boolean): void {
@@ -686,25 +726,39 @@ export class GameClient<TInput = unknown> {
 
 	#onHandoff(zone: Zone, message: HandoffMessage): void {
 		if (zone !== this.#authority) return;
+		this.#finishHandoff(zone, 'forwarded');
 		const from = zone.zoneId;
 		const to = message.targetZone;
 		this.#emitter.emit('handoff', { from, to, message });
-		const last = this.#lastControlled;
+		if (this.#authority !== zone) return;
+		const prediction = this.#options.prediction;
+		const id = this.#predictor?.entityId;
+		const entity = id === undefined ? undefined : zone.replica.get(id);
+		const fields = this.#predictor?.predicted();
+		// A second handoff can arrive before a frame, or even before this
+		// zone's first Delta. In that case rebase the previous bridge again.
+		const simulated = entity !== undefined && fields !== undefined
+			? rendered(from, entity, true, true, fields)
+			: this.#carry?.pose;
+		const drawn = this.#lastControlled?.id === id ? this.#lastControlled : undefined;
+		const last = prediction?.handoffPose === 'predicted' ? simulated ?? drawn : drawn ?? simulated;
+		this.#lastControlled = undefined;
+		if (id !== undefined) this.#handedOff.set(zone.replica, id);
+		if (last !== undefined) this.#handoffBridge = { ...last, stale: false };
 		this.#carry = undefined;
-		if (last !== undefined && last.zoneId === from) {
-			this.#handoffBridge = { ...last, stale: false };
-			this.#handedOff = { zoneId: from, id: last.id };
-			// The bridge goes on from what was drawn (the step blend and any
-			// running correction included), not from the undrawn prediction:
-			// after a stalled frame the pacer records several inputs at once
-			// and the prediction runs steps ahead of the drawing. The target's
-			// bind eases the rest (`easeFrom`).
-			const fields = this.#options.prediction?.handoffFrame?.(last.fields, from, to);
-			// The prediction includes the inputs sent after the last one the
-			// source applied (`ackSeq`); the source never will, so they go to
-			// the target first, or the target's state lags what was drawn.
-			const unapplied = (this.#predictor?.pending ?? []).filter((p) => p.seq > message.ackSeq).map(({ input, dtMs }) => ({ input, dtMs }));
-			if (fields !== undefined) this.#carry = { zoneId: to, base: last, fields, unsent: unapplied };
+		if (prediction?.handoffFrame !== undefined) {
+			const next = last && prediction.handoffFrame(last.fields, from, to);
+			// Returning undefined explicitly opts out for this crossing.
+			if (last === undefined || next !== undefined) {
+				const pose = last && {
+					...last, key: `${to}:${last.id}`, zoneId: to, stale: false,
+					fields: { ...last.fields, ...next }
+				};
+				const unsent = (this.#predictor?.pending ?? [])
+					.filter((p) => p.seq > message.ackSeq)
+					.map(({ input, dtMs }) => ({ input, dtMs }));
+				this.#carry = { zoneId: to, pose, unsent };
+			}
 		}
 		this.#controlledOverride = undefined;
 		this.#predictor?.bind(undefined);
@@ -713,15 +767,23 @@ export class GameClient<TInput = unknown> {
 		this.#attemptHandoff(from, to, message.transferTicket, 'target');
 	}
 
-	/**
-	 * Connect to `zoneId` as authority presenting the transfer ticket. If the
-	 * target refuses (Error before Welcome, close, or timeout) send the same
-	 * Hello back to the source zone (§8.1 return path); if that fails too,
-	 * rejoin the source with a fresh ticket from the app.
-	 */
+	#finishHandoff(zone: Zone, outcome: HandoffMetrics['outcome'], reason?: string): void {
+		if (zone.handoff === undefined) return;
+		const { started, ...attempt } = zone.handoff;
+		zone.handoff = undefined;
+		const durationMs = this.#scheduler.now() - started;
+		this.#emitter.emit('handoffMetrics', { ...attempt, outcome, durationMs, reason });
+		if (outcome === 'complete') {
+			this.#emitter.emit('handoffComplete', { from: attempt.from, to: zone.zoneId });
+		}
+	}
+
+	/** Native servers accept a return ticket. celld only redeems it at the destination. */
 	#attemptHandoff(from: string, to: string, ticket: string, stage: 'target' | 'return'): void {
 		const zoneId = stage === 'target' ? to : from;
+		const started = this.#scheduler.now();
 		const target = this.#adopt(zoneId, 'authority', ticket);
+		target.handoff = { from, to, stage, started, replayedInputs: 0 };
 		this.#authority = target;
 		const connection = target.connection;
 		let done = false;
@@ -735,13 +797,16 @@ export class GameClient<TInput = unknown> {
 			if (done) return;
 			finish();
 			if (this.#closed || this.#authority !== target) return;
+			this.#finishHandoff(target, 'failed', reason);
 			this.#emitter.emit('handoffFailed', { from, to, stage, reason });
+			if (this.#closed || this.#authority !== target) return;
 			this.#handoffBridge = undefined;
 			this.#carry = undefined;
 			connection.close({ leave: false });
+			if (this.#closed || this.#authority !== target) return;
 			// Keep the zone's replica rendering while the next attempt runs.
 			this.#retire(target, true);
-			if (stage === 'target') {
+			if (stage === 'target' && this.#options.handoffRecovery !== 'rejoin-source') {
 				this.#attemptHandoff(from, to, ticket, 'return');
 			} else {
 				this.#authority = this.#adopt(from, 'authority');
@@ -752,21 +817,9 @@ export class GameClient<TInput = unknown> {
 			() => fail('timeout'),
 			this.#options.handoffTimeoutMs ?? 10_000
 		);
+		target.offs.push(finish);
 		offs.push(
-			connection.on('welcome', () => {
-				if (done) return;
-				finish();
-				// Inputs predicted while the handoff was in flight go to the
-				// target (recorded, so the target's state replays them).
-				const carry = this.#carry;
-				if (carry !== undefined && carry.zoneId === zoneId) {
-					for (const { input, dtMs } of carry.unsent.splice(0)) this.#send(target, input, dtMs);
-				}
-				const off = connection.on('delta', () => {
-					off();
-					this.#emitter.emit('handoffComplete', { from, to: zoneId });
-				});
-			}),
+			connection.on('welcome', finish),
 			connection.on('error', (error) => {
 				if (connection.welcome === undefined) fail(`error ${error.code}: ${error.message}`);
 			}),

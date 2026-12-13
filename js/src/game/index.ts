@@ -183,6 +183,7 @@ export {
 	type GameInputContext,
 	type GamePredictionOptions,
 	type GameZoneView,
+	type HandoffMetrics,
 	type RenderedEntity,
 	type ZoneRole
 } from './client.js';

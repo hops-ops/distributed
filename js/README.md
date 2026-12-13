@@ -884,20 +884,38 @@ function of the zone) is still accepted. `client.setPredictionEnabled(false)`
 renders the controlled entity like any other (interpolated, one RTT behind
 the keys) while inputs keep being recorded, so switching back is seamless. Reconciliation rebases on
 every Delta's `ack_seq`; per-field `ease`, `snap` or `replace` resolves the
-divergence. A server Handoff connects to the target zone with the transfer
-ticket (following `Redirect`s) and swaps authority while the previous world
-keeps rendering; if the target refuses or stays silent the same Hello goes
-back to the source zone, then a fresh ticket. Meanwhile the controlled
-entity is held at its last predicted state; with `prediction.handoffFrame`
-(its last drawn fields re-expressed in the target zone's frame, e.g. a cell
-offset for zone-local positions) it is predicted on from where it was drawn
-instead (not from the undrawn prediction, which runs steps ahead after a
-stalled frame), the inputs of
-the transfer go to the target once it welcomes the player (first those the
-source never applied: after the Handoff's `ack_seq`), and the switch to the
-target's state is eased, so a border crossing shows no hold or jump.
-Inputs recorded before the controlled entity is known are replayed when it
-binds. `Kick(RELOAD)` and handshake
+divergence.
+
+A Handoff connects to the destination with the transfer ticket, follows
+redirects and keeps drawing the source while the new room loads. If the
+target refuses or misses the Welcome timeout, native servers support
+returning the ticket to the source. If that also fails, the SDK requests a
+fresh ticket. Set `handoffRecovery: 'rejoin-source'` on celld clients.
+Only the destination can redeem a celld transfer, so the SDK asks the app
+for fresh source admission immediately on failure. This follows normal join
+rules. A fresh join does not restore the carried payload or establish
+whether a timed-out destination consumed it.
+
+With `prediction.handoffFrame`, return the pose in the next zone's local
+coordinates. Returning `undefined` holds the avatar still for that passage.
+The default starts from the last drawn pose when available. Set
+`prediction.handoffPose: 'predicted'` to start at the latest simulation
+step even during a long frame. Read `client.predicted()` for the simulation
+pose, including during the crossing. At Welcome the client sends retained
+inputs after the source's `ack_seq`, followed by those sampled in transit,
+before notifying authority listeners. This works across successive
+handoffs without calling `render()`. A new avatar replays the remaining
+inputs when bound, then eases from the pose shown during the crossing.
+
+`client.on('handoffMetrics', callback)` reports each target or return
+attempt. The route (`from`, `to`) names the original crossing. The
+`stage` distinguishes the two directions. `welcomeMs` measures time to
+admission when available, and `durationMs` measures time to the first
+Delta (`complete`), a subsequent transfer before that Delta (`forwarded`),
+or failure (`failed`, with a reason). Both times use the local scheduler.
+`replayedInputs` counts commands resent or flushed at Welcome.
+
+`Kick(RELOAD)` and handshake
 `VERSION_MISMATCH` emit `reloadRequired`; supply `reloadContent` (or call
 `connection.resumeAfterReload(version)`) to rejoin with the new content.
 `client.contentVersion` follows the reload, so later handoff targets and
