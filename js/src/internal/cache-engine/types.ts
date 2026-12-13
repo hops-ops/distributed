@@ -264,6 +264,8 @@ export interface CacheEngine {
 		context?: OptimisticLayerContext
 	): boolean;
 	setDerivedIndexReconciler(reconciler: DerivedIndexReconciler | undefined): void;
+	/** The index writes the reconciler currently derives from the layers. */
+	derivedIndexWrites(): readonly OptimisticIndexWrite[];
 	markOptimisticLayerAccepted(id: string): boolean;
 	confirmOptimisticLayer<T>(id: string, update: (writer: BaseCacheWriter) => T): T;
 	confirmOptimisticLayers<T>(

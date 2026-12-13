@@ -20,7 +20,7 @@
         "./src/sveltekit/index.ts"
       ],
       "@hops-ops/distributed/sveltekit/vite": [
-        "./src/sveltekit/vite.ts"
+        "./src/sveltekit/public-vite.ts"
       ],
       "@hops-ops/distributed/game": [
         "./src/game/index.ts"

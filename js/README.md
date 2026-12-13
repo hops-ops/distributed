@@ -574,8 +574,9 @@ runs (`svelte-check`, `tsc`) generates first with
 `@hops-ops/distributed/sveltekit/vite` (the full pipeline once), e.g. a
 `scripts/games.mjs` run by your `check` script. `checkDistributedGames`
 (`game-client --check`, never writes) after a generation verifies it is
-deterministic. `command` / `commandArgs` choose the CLI exactly as for
-GraphQL clients.
+deterministic. `command` / `commandArgs` choose the CLI (default
+`distributed`); under `distributed dev|build` the lifecycle's own executable
+runs instead.
 
 Outside SvelteKit, any Vite app uses `@hops-ops/distributed/game/vite`:
 `distributedGames({ cwd, command, commandArgs, games })` is the same

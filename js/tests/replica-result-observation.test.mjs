@@ -274,6 +274,43 @@ test('post-commit observations cover explicit, network, and live writes and igno
 	watch.destroy();
 });
 
+test('a throwing observer is isolated: the next observer and the command still see the commit', async () => {
+	const reported = [];
+	const replica = createDistributedReplica({
+		onObserverError: (error) => reported.push(error)
+	});
+	replica.writeResult(Query, {}, frame(1, 'base'), 'network');
+	const { run, runtime } = itemRuntime(replica);
+	const pending = await acceptedCommand(run, 1);
+	const watch = replica.watch(Query, {}, { live: false });
+	const seen = [];
+	// A listener that throws on its first delivery is dropped; this one
+	// throws on every later delivery.
+	let subscribed = false;
+	watch.subscribe(() => {
+		if (subscribed) throw new Error('observer failed');
+	});
+	subscribed = true;
+	watch.subscribe((snapshot) => seen.push(snapshot.data.items?.[0]?.value));
+	seen.length = 0;
+	assert.deepEqual(reported, []);
+
+	replica.writeResult(
+		Query,
+		{},
+		frame(2, 'committed', Query.id, [pending.observation]),
+		'network'
+	);
+	assert.deepEqual(seen, ['committed'], 'the second observer received the result');
+	await tick();
+	assert.equal(pending.outcome.settled, 'atomic', 'the command still settles');
+	assert.equal(itemValue(replica), 'committed');
+	assert.equal(reported.length, 1);
+	assert.match(reported[0].message, /replica observer delivery failed/);
+	watch.destroy();
+	runtime.dispose();
+});
+
 test('every registered runtime observes a commit and invalid or scope-fenced work is never observed', async () => {
 	const response = deferred();
 	const reported = [];

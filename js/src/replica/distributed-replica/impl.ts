@@ -710,7 +710,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			this.#live.clearStates();
 			this.#operations.restore(parsed);
 			this.#clocks.restore(parsed);
-			this.#optimistic.clearReceipts();
+			this.#optimistic.clear();
 			this.#diagnostics.clearLayers();
 			this.#authority.hydrate(parsed.scope, parsed.trustedPresets);
 			this.#engine.restore(parsed.cache);
@@ -1561,6 +1561,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			dropped = true;
 		}
 		if (dropped) {
+			// A collected list no longer fences the layers it held back.
+			this.#optimistic.flushDeferredConfirms();
 			const collected = this.#engine.gc();
 			if (collected.length > 0) this.#clocks.forget(collected);
 			if (this.#diagnostics.enabled) {

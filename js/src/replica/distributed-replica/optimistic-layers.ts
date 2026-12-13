@@ -8,7 +8,6 @@ import {
 	type DistributedObservedRecord,
 	type DistributedProjectionObservation
 } from '../../protocol.js';
-import { replicaRecordKey } from '../identity/keys.js';
 import type { ReplicaIndexSemanticChange } from '../index-maintenance/types.js';
 import type {
 	ReplicaBaseWriter,
@@ -17,7 +16,7 @@ import type {
 } from '../types.js';
 import { protocolInvalid } from './clocks.js';
 import type { DiagnosticsReporter } from './diagnostics.js';
-import { baseWriter, indexKeyFromTarget } from './helpers.js';
+import { baseWriter } from './helpers.js';
 import {
 	assertReplicaOptimisticLayerId,
 	captureReplicaOptimisticUpdate,
@@ -33,7 +32,10 @@ import type { OptimisticReceiptState } from './types.js';
 
 type OptimisticReceiptPlan = {
 	readonly updates: Map<string, OptimisticReceiptState>;
+	/** Proven layers this result's transaction confirms. */
 	readonly satisfied: string[];
+	/** Proven layers whose memberships are still fenced: retired later. */
+	readonly deferred: string[];
 };
 
 /**
@@ -49,7 +51,8 @@ export class OptimisticLayers {
 	readonly #holds: (revision: DistributedObservedRecord) => boolean;
 	readonly #receipts = new Map<string, OptimisticReceiptState>();
 	/**
-	 * Record keys inserted by Eventual projection-delta. A later complete
+	 * Record keys an Eventual projection delta holds in an index only through
+	 * its layer (index maintenance inserted them). A later complete
 	 * query/live index that omits them is behind command confirmation and
 	 * must not shrink the visible list. Atomic rows use projected-record
 	 * fences only — they have no @live that would otherwise clear this map.
@@ -113,8 +116,8 @@ export class OptimisticLayers {
 
 	/**
 	 * Atomically replace a layer's record operations and semantic index
-	 * context with a command's projection delta, remembering the index
-	 * memberships it inserts.
+	 * context with a command's projection delta, fencing each index
+	 * membership the delta's records hold only through the layer.
 	 */
 	replace(
 		id: string,
@@ -122,30 +125,35 @@ export class OptimisticLayers {
 		semanticChanges: readonly ReplicaIndexSemanticChange[]
 	): boolean {
 		assertReplicaOptimisticLayerId(id);
-		const captured = captureReplicaOptimisticUpdate(
-			id,
-			(writer) => update(this.#capturingWriter(id, writer)),
-			semanticChanges
-		);
-		return this.#engine.replaceOptimisticLayer(
+		const captured = captureReplicaOptimisticUpdate(id, update, semanticChanges);
+		const replaced = this.#engine.replaceOptimisticLayer(
 			id,
 			(_reader, writer) =>
 				replayReplicaOptimisticUpdate(writer, captured.operations),
 			captured.context
 		);
+		// An unchanged replacement (the delta equals the preview) still fences.
+		this.#fenceMemberships(
+			id,
+			captured.operations.flatMap((operation) =>
+				operation.kind === 'write-record' ? [operation.write.key] : []
+			)
+		);
+		return replaced;
 	}
 
 	/**
 	 * Accept a command's layer and fold in its receipt or status. Returns
-	 * whether the layer remains: one whose every observed row revision the
-	 * base already holds is proven, and retires here.
+	 * whether the command still awaits proof here: a layer whose every
+	 * observed row revision the base already holds is proven, and retires
+	 * (or, while its memberships are fenced, waits only on those fences).
 	 */
 	markAccepted(id: string, receipt?: DistributedCommandMetadata): boolean {
 		if (receipt !== undefined && receipt.commandId !== id) {
 			throw new TypeError('optimistic layer id must equal the causal command id');
 		}
 		const accepted = this.#engine.markOptimisticLayerAccepted(id);
-		if (!accepted) return false;
+		if (!accepted || this.#deferredConfirms.has(id)) return false;
 		this.#diagnostics.layerAccepted(id, true);
 		if (receipt === undefined) {
 			this.#diagnostics.receiptAccepted(id, undefined);
@@ -165,7 +173,10 @@ export class OptimisticLayers {
 		this.#diagnostics.receiptAccepted(id, next);
 		this.#diagnostics.sync();
 		this.#retireIfHeld(id, next);
-		return this.#engine.optimisticLayerState(id) !== undefined;
+		return (
+			this.#engine.optimisticLayerState(id) !== undefined &&
+			!this.#deferredConfirms.has(id)
+		);
 	}
 
 	/**
@@ -223,7 +234,6 @@ export class OptimisticLayers {
 	}
 
 	reject(id: string): boolean {
-		this.#clearMembershipFences(id);
 		const rejected = this.#engine.rejectOptimisticLayer(id);
 		if (rejected) {
 			this.#diagnostics.retireLayer(
@@ -273,7 +283,7 @@ export class OptimisticLayers {
 		 * therefore left to `retireHeld`, which compares that revision with
 		 * the row the base holds once this result committed.
 		 */
-		const satisfied = satisfactionAdmissible
+		const proven = satisfactionAdmissible
 			? [...updates]
 					.filter(([, receipt]) => {
 						const keys = [...receipt.expectations.keys()];
@@ -285,12 +295,17 @@ export class OptimisticLayers {
 					})
 					.map(([id]) => id)
 			: [];
-		return { updates, satisfied };
+		return {
+			updates,
+			satisfied: proven.filter((id) => !this.#hasMembershipFence(id)),
+			deferred: proven.filter((id) => this.#hasMembershipFence(id))
+		};
 	}
 
 	/**
 	 * Keep the receipt progress of a committed result. Layers in
-	 * `plan.satisfied` were confirmed by that transaction and retire here.
+	 * `plan.satisfied` were confirmed by that transaction and retire here;
+	 * those in `plan.deferred` wait for `flushDeferredConfirms`.
 	 */
 	commitReceipts(plan: OptimisticReceiptPlan): void {
 		for (const [id, receipt] of plan.updates) {
@@ -299,6 +314,7 @@ export class OptimisticLayers {
 				this.#forget(id);
 			} else {
 				this.#accept(id, receipt);
+				if (plan.deferred.includes(id)) this.#deferredConfirms.add(id);
 			}
 		}
 	}
@@ -364,13 +380,23 @@ export class OptimisticLayers {
 			},
 			markIndexStale: (key, reason, revision) =>
 				!skip(key) && writer.markIndexStale(key, reason, revision),
+			/*
+			 * A handoff may discard and rewrite an index within one result, so
+			 * a deletion keeps its fences; `flushDeferredConfirms` drops them
+			 * once the base no longer holds the index.
+			 */
 			deleteIndex: (key, revision) =>
 				!skip(key) && writer.deleteIndex(key, revision)
 		};
 	}
 
-	/** Retire the layers whose deferred confirmation is no longer fenced. */
+	/**
+	 * Retire the layers whose deferred confirmation is no longer fenced. Call
+	 * after any change that may release a fence: a result, or a collection
+	 * that removed fenced indexes.
+	 */
 	flushDeferredConfirms(): void {
+		this.#pruneMembershipFences();
 		for (const commandId of [...this.#deferredConfirms]) {
 			if (this.#hasMembershipFence(commandId)) continue;
 			this.#deferredConfirms.delete(commandId);
@@ -410,12 +436,10 @@ export class OptimisticLayers {
 		}
 	}
 
-	/** Forget receipts only: a cold hydration replaces the cache under them. */
-	clearReceipts(): void {
-		this.#receipts.clear();
-	}
-
-	/** Forget everything scoped to the authorization generation. */
+	/**
+	 * Forget everything scoped to the authorization generation, or to a cache
+	 * a cold hydration replaced (with its layers).
+	 */
 	clear(): void {
 		this.#receipts.clear();
 		this.#membershipFences.clear();
@@ -425,65 +449,50 @@ export class OptimisticLayers {
 
 	/**
 	 * A layer left the cache (confirmed, proven or rejected): drop its
-	 * receipt, any confirmation deferred behind its memberships, and its
-	 * freshness plan. The memberships themselves stay until a complete index
-	 * echoes them, since that index is what they fence.
+	 * membership fences, receipt, deferred confirmation and freshness plan.
+	 * A fenced layer is confirmed only once its fences released, so no
+	 * membership it inserted is left unprotected.
 	 */
 	#forget(id: string): void {
+		this.#clearMembershipFences(id);
 		this.#receipts.delete(id);
 		this.#deferredConfirms.delete(id);
 		this.#freshnessPlans.delete(id);
 	}
 
-	#capturingWriter(
-		commandId: string,
-		writer: ReplicaOptimisticWriter
-	): ReplicaOptimisticWriter {
-		const touchedRecords = new Set<string>();
-		return {
-			writeRecord: (model, identity, patch) => {
-				touchedRecords.add(replicaRecordKey(model, identity));
-				writer.writeRecord(model, identity, patch);
-			},
-			tombstoneRecord: (model, identity) => {
-				const recordKey = replicaRecordKey(model, identity);
-				touchedRecords.delete(recordKey);
-				this.#clearMembershipFences(commandId, recordKey);
-				writer.tombstoneRecord(model, identity);
-			},
-			writeIndex: (target, records) => {
-				const indexKey = indexKeyFromTarget(target);
-				for (const recordKey of records) {
-					if (!touchedRecords.has(recordKey)) continue;
-					let recordsForIndex = this.#membershipFences.get(indexKey);
-					if (recordsForIndex === undefined) {
-						recordsForIndex = new Map();
-						this.#membershipFences.set(indexKey, recordsForIndex);
-					}
-					let owners = recordsForIndex.get(recordKey);
-					if (owners === undefined) {
-						owners = new Set();
-						recordsForIndex.set(recordKey, owners);
-					}
-					owners.add(commandId);
+	/**
+	 * Fence every membership of `records` that index maintenance derives from
+	 * the layers and the confirmed base lacks: only a complete index that
+	 * echoes it may release it. Reads only the derived indexes, so the work
+	 * follows the pending changes, not the cache.
+	 */
+	#fenceMemberships(commandId: string, records: readonly string[]): void {
+		this.#clearMembershipFences(commandId);
+		if (records.length === 0) return;
+		for (const write of this.#engine.derivedIndexWrites()) {
+			const inserted = records.filter((recordKey) =>
+				write.records.includes(recordKey)
+			);
+			if (inserted.length === 0) continue;
+			const confirmed = new Set(
+				this.#engine.readConfirmed((base) => base.index(write.key)?.records) ??
+					[]
+			);
+			for (const recordKey of inserted) {
+				if (confirmed.has(recordKey)) continue;
+				let recordsForIndex = this.#membershipFences.get(write.key);
+				if (recordsForIndex === undefined) {
+					recordsForIndex = new Map();
+					this.#membershipFences.set(write.key, recordsForIndex);
 				}
-				writer.writeIndex(target, records);
-			},
-			deleteIndex: (target) => {
-				const indexKey = indexKeyFromTarget(target);
-				const recordsForIndex = this.#membershipFences.get(indexKey);
-				if (recordsForIndex !== undefined) {
-					for (const [recordKey, owners] of recordsForIndex) {
-						owners.delete(commandId);
-						if (owners.size === 0) recordsForIndex.delete(recordKey);
-					}
-					if (recordsForIndex.size === 0) {
-						this.#membershipFences.delete(indexKey);
-					}
+				let owners = recordsForIndex.get(recordKey);
+				if (owners === undefined) {
+					owners = new Set();
+					recordsForIndex.set(recordKey, owners);
 				}
-				writer.deleteIndex(target);
+				owners.add(commandId);
 			}
-		};
+		}
 	}
 
 	#hasMembershipFence(commandId: string): boolean {
@@ -495,11 +504,25 @@ export class OptimisticLayers {
 		return false;
 	}
 
-	/** Release a command's memberships: all of them, or those of one record. */
-	#clearMembershipFences(commandId: string, onlyRecord?: string): void {
+	/**
+	 * Drop the fences on indexes the base no longer holds (collected,
+	 * discarded or deleted): nothing is left for them to protect.
+	 */
+	#pruneMembershipFences(): void {
+		for (const indexKey of [...this.#membershipFences.keys()]) {
+			if (
+				this.#engine.readConfirmed((base) => base.index(indexKey)) ===
+				undefined
+			) {
+				this.#membershipFences.delete(indexKey);
+			}
+		}
+	}
+
+	/** Release every membership a command fences. */
+	#clearMembershipFences(commandId: string): void {
 		for (const [indexKey, recordsForIndex] of this.#membershipFences) {
 			for (const [recordKey, owners] of recordsForIndex) {
-				if (onlyRecord !== undefined && recordKey !== onlyRecord) continue;
 				owners.delete(commandId);
 				if (owners.size === 0) recordsForIndex.delete(recordKey);
 			}
