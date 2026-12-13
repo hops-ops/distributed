@@ -4,20 +4,22 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
     command: &SurfaceCommand,
     expression: &EffectExpression,
     expected: &ColumnField,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     match expression {
         EffectExpression::Input { path } => {
             let SurfaceCommandShape::Typed(input) = &command.input else {
                 return Err(format!(
                     "typed command `{}` effect uses input on an untyped command",
                     command.command_name
-                ));
+                )
+                .into());
             };
             if path.is_empty() {
                 return Err(format!(
                     "typed command `{}` effect input path must not be empty",
                     command.command_name
-                ));
+                )
+                .into());
             }
             let mut definition = input;
             let mut inherited_nullable = false;
@@ -32,7 +34,8 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                         "typed command `{}` effect references unknown input path `{}`",
                         command.command_name,
                         path.join(".")
-                    ));
+                    )
+                    .into());
                 };
                 let last = index + 1 == path.len();
                 if last {
@@ -45,7 +48,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                         command.command_name,
                         path.join("."),
                         segment
-                    ));
+                    ).into());
                 }
                 inherited_nullable |= field.nullable;
                 let Some(nested) = field.nested.as_deref() else {
@@ -54,7 +57,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                         command.command_name,
                         path.join("."),
                         segment
-                    ));
+                    ).into());
                 };
                 definition = nested;
             }
@@ -69,7 +72,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                     field.type_name,
                     expected.name,
                     expected.scalar
-                ));
+                ).into());
             }
             if (inherited_nullable || field.nullable) && !expected.nullable {
                 return Err(format!(
@@ -77,7 +80,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                     command.command_name,
                     path.join("."),
                     expected.name
-                ));
+                ).into());
             }
         }
         EffectExpression::TrustedPreset { name } => {
@@ -89,7 +92,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                 return Err(format!(
                     "typed command `{}` trusted preset name must be 1..=128 bytes, have no surrounding whitespace, and contain no control characters",
                     command.command_name
-                ));
+                ).into());
             }
         }
         EffectExpression::Constant { value } => {
@@ -98,7 +101,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                 return Err(format!(
                     "typed command `{}` constant effect value is incompatible with model field `{}` (`{}`)",
                     command.command_name, expected.name, expected.scalar
-                ));
+                ).into());
             }
         }
         EffectExpression::Null => {
@@ -106,7 +109,7 @@ pub(in crate::graphql::surface) fn validate_effect_expression(
                 return Err(format!(
                     "typed command `{}` null effect value cannot populate non-null model field `{}`",
                     command.command_name, expected.name
-                ));
+                ).into());
             }
         }
     }
@@ -219,12 +222,13 @@ pub(in crate::graphql::surface) fn is_rfc3339_timestamp(value: &str) -> bool {
 pub(in crate::graphql::surface) fn reject_occupied_command_types(
     definition: &SurfaceTypeDef,
     occupied_types: &BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     if occupied_types.contains(&definition.name) {
         return Err(format!(
             "command type `{}` collides with a Surface GraphQL type",
             definition.name
-        ));
+        )
+        .into());
     }
     for field in &definition.fields {
         if let Some(nested) = &field.nested {
@@ -236,18 +240,20 @@ pub(in crate::graphql::surface) fn reject_occupied_command_types(
 
 pub(in crate::graphql::surface) fn canonicalize_type_def(
     definition: &mut SurfaceTypeDef,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     if !is_valid_graphql_name(&definition.name) {
         return Err(format!(
             "command type `{}` is not a valid GraphQL name",
             definition.name
-        ));
+        )
+        .into());
     }
     if definition.fields.is_empty() {
         return Err(format!(
             "command type `{}` must declare at least one field",
             definition.name
-        ));
+        )
+        .into());
     }
     let mut fields = BTreeSet::new();
     for field in &mut definition.fields {
@@ -255,19 +261,22 @@ pub(in crate::graphql::surface) fn canonicalize_type_def(
             return Err(format!(
                 "command type `{}` field `{}` is not a valid GraphQL name",
                 definition.name, field.name
-            ));
+            )
+            .into());
         }
         if !fields.insert(field.name.clone()) {
             return Err(format!(
                 "command type `{}` declares duplicate field `{}`",
                 definition.name, field.name
-            ));
+            )
+            .into());
         }
         if !field.list && field.item_nullable {
             return Err(format!(
                 "command type `{}` field `{}` marks non-list items nullable",
                 definition.name, field.name
-            ));
+            )
+            .into());
         }
         if field.unsigned_integer.is_some()
             && (field.type_name != "BigInt" || field.nested.is_some())
@@ -275,7 +284,8 @@ pub(in crate::graphql::surface) fn canonicalize_type_def(
             return Err(format!(
                 "command type `{}` field `{}` has an invalid unsigned refinement",
                 definition.name, field.name
-            ));
+            )
+            .into());
         }
         if let Some(nested) = &mut field.nested {
             canonicalize_type_def(nested)?;
@@ -283,13 +293,14 @@ pub(in crate::graphql::surface) fn canonicalize_type_def(
                 return Err(format!(
                     "command type `{}` field `{}` names `{}` but embeds `{}`",
                     definition.name, field.name, field.type_name, nested.name
-                ));
+                )
+                .into());
             }
         } else if !is_command_scalar(&field.type_name) {
             return Err(format!(
                 "command type `{}` field `{}` references unknown type `{}` without a structural definition",
                 definition.name, field.name, field.type_name
-            ));
+            ).into());
         }
     }
     definition.fields.sort_by(|a, b| a.name.cmp(&b.name));
@@ -300,13 +311,12 @@ pub(in crate::graphql::surface) fn register_type_def(
     definition: &SurfaceTypeDef,
     input: bool,
     type_defs: &mut BTreeMap<String, (bool, SurfaceTypeDef)>,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     if let Some((existing_input, existing)) = type_defs.get(&definition.name) {
         if *existing_input != input || existing != definition {
-            return Err(format!(
-                "ambiguous duplicate command type id `{}`",
-                definition.name
-            ));
+            return Err(
+                format!("ambiguous duplicate command type id `{}`", definition.name).into(),
+            );
         }
     } else {
         type_defs.insert(definition.name.clone(), (input, definition.clone()));

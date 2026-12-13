@@ -222,6 +222,7 @@ impl LocalProjectionMountsBuilder {
                     active,
                     binding.id(),
                 )
+                .map_err(|error| error.to_string())
             }),
         })
     }

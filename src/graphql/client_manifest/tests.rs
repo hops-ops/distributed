@@ -623,7 +623,7 @@ fn projected_command_export_rejects_absent_or_wrong_direct_target() {
     )
     .expect_err("projected command cannot omit direct target");
     assert!(error
-        .0
+        .to_string()
         .contains("missing its bound direct projection target"));
 
     let mut selected = surface_for_role(
@@ -646,7 +646,7 @@ fn projected_command_export_rejects_absent_or_wrong_direct_target() {
         &selected,
     )
     .expect_err("direct target cannot name a different retained model");
-    assert!(error.0.contains("differs from retained model"));
+    assert!(error.to_string().contains("differs from retained model"));
 }
 
 fn grants() -> BTreeMap<String, BTreeMap<String, ReadPermission>> {

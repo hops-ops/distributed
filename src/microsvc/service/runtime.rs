@@ -297,7 +297,7 @@ impl Service {
         if !self.typed_command_contracts().is_empty() {
             let contracts = engine
                 .typed_command_contracts_for_service()
-                .map_err(GraphqlServiceBindError::InvalidInventory)?
+                .map_err(|error| GraphqlServiceBindError::InvalidInventory(error.into()))?
                 .into_iter()
                 .map(|contract| (contract.name.clone(), contract))
                 .collect::<BTreeMap<_, _>>();
@@ -875,10 +875,12 @@ impl Service {
             .await
     }
 
-    pub(crate) fn typed_command_binding(&self) -> Result<TypedServiceCommandBinding, String> {
+    pub(crate) fn typed_command_binding(
+        &self,
+    ) -> Result<TypedServiceCommandBinding, crate::command::TypedCommandError> {
         let service_id = self
             .name()
-            .ok_or_else(|| "typed command inventory requires Service::named".to_string())?;
+            .ok_or("typed command inventory requires Service::named")?;
         TypedServiceCommandBinding::from_contracts(service_id, &self.typed_command_contracts())
     }
 

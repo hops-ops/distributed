@@ -33,7 +33,7 @@ pub(super) fn filter_input(
                 .models
                 .get(&relationship.target_model)
                 .ok_or_else(|| {
-                    ClientManifestError(format!(
+                    ClientManifestError::Invalid(format!(
                         "model `{}` filter relationship `{}` targets absent model `{}`",
                         model.model_name, relationship.name, relationship.target_model
                     ))
@@ -183,7 +183,7 @@ fn client_type(definition: &SurfaceTypeDef) -> Result<ClientTypeDef, ClientManif
     let mut fields = Vec::new();
     for field in &definition.fields {
         if !field.list && field.item_nullable {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "command type `{}` field `{}` marks non-list items nullable",
                 definition.name, field.name
             )));
@@ -195,7 +195,7 @@ fn client_type(definition: &SurfaceTypeDef) -> Result<ClientTypeDef, ClientManif
             .transpose()?
             .map(Box::new);
         if field.unsigned_integer.is_some() && (field.type_name != "BigInt" || nested.is_some()) {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "command type `{}` field `{}` has an invalid unsigned refinement",
                 definition.name, field.name
             )));
@@ -206,13 +206,13 @@ fn client_type(definition: &SurfaceTypeDef) -> Result<ClientTypeDef, ClientManif
             .or_else(|| scalar_codec(&field.type_name))
             .map(str::to_string);
         if field.json_type.is_some() && (field.type_name != "JSON" || nested.is_some()) {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "command type `{}` field `{}` has a JSON shape but is not a JSON scalar",
                 definition.name, field.name
             )));
         }
         if codec.is_none() && nested.is_none() {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "command type `{}` field `{}` uses unknown scalar/object `{}`",
                 definition.name, field.name, field.type_name
             )));

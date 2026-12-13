@@ -12,17 +12,19 @@ use axum::http::Request as HttpRequest;
 use distributed::command::{
     typed_command, Atomic, CommandInputType, CommandOutputType, CommandTypeDef, CommandTypeField,
     EffectInputFieldMarker, EffectModelFieldMarker, Eventual, PreparedCommand, Succeeded,
+    TypedCommandError,
 };
 use distributed::command::{CommandInput, CommandOutput};
 use distributed::domain_event::DomainEventContract;
 use distributed::domain_event::DomainEventDescriptor;
 use distributed::graphql::http::graphql_router_with_service;
 use distributed::graphql::{
-    build_surface, read, surface_for_role, ClientProjectionAssignment, ClientProjectionExpression,
-    ClientProjectionFallback, ClientProjectionInvalidation, ClientProjectionMutationKind,
-    ClientProjectionPartition, ClientProjectionPreviewSource, DistributedClientSurfaceExport,
-    GraphqlEngine, ModelPermissions, SurfaceDirectProjection, SurfaceModeledProjection,
-    SurfaceOptions, SurfaceProjector,
+    build_surface, read, surface_for_role, ClientManifestError, ClientProjectionAssignment,
+    ClientProjectionExpression, ClientProjectionFallback, ClientProjectionInvalidation,
+    ClientProjectionMutationKind, ClientProjectionPartition, ClientProjectionPreviewSource,
+    DistributedClientSurfaceExport, GraphqlBuildError, GraphqlEngine, ModelPermissions,
+    SurfaceDirectProjection, SurfaceError, SurfaceModeledProjection, SurfaceOptions,
+    SurfaceProjector,
 };
 use distributed::microsvc::Session;
 use distributed::microsvc::{
@@ -995,9 +997,13 @@ async fn service_id_mismatch_fails_in_both_builder_call_orders() {
         .build()
         .err()
         .expect("service ID mismatch must fail");
-    assert!(before
-        .to_string()
-        .contains("does not match executable service ID"));
+    assert_eq!(
+        before,
+        GraphqlBuildError::ServiceIdMismatch {
+            configured: "wrong".into(),
+            executable: "todos".into(),
+        }
+    );
 
     let after = GraphqlEngine::builder(pool())
         .identity(IdentityConfig::dev_headers())
@@ -1006,9 +1012,13 @@ async fn service_id_mismatch_fails_in_both_builder_call_orders() {
         .build()
         .err()
         .expect("service ID overwrite must fail");
-    assert!(after
-        .to_string()
-        .contains("does not match bound executable service ID"));
+    assert_eq!(
+        after,
+        GraphqlBuildError::ServiceIdMismatch {
+            configured: "wrong".into(),
+            executable: "todos".into(),
+        }
+    );
 }
 
 #[tokio::test]
@@ -1360,9 +1370,13 @@ fn pool_free_typed_export_preserves_service_provenance_and_rejects_relabeling() 
     assert_eq!(manifest.commands[0].name, "plan.create");
 
     let error = DistributedClientSurfaceExport::from_selected("other-plans", selected).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("does not match typed Surface provenance"));
+    assert_eq!(
+        error,
+        ClientManifestError::ServiceProvenanceMismatch {
+            requested: "other-plans".into(),
+            provenance: "plans".into(),
+        }
+    );
 }
 
 #[tokio::test]
@@ -1590,9 +1604,13 @@ async fn forged_input_default_marker_is_revalidated_against_wire_shape() {
         .build()
         .err()
         .expect("forged default markers must not bypass Surface validation");
-    assert!(error
-        .to_string()
-        .contains("references unknown field `missing`"));
+    assert_eq!(
+        error,
+        GraphqlBuildError::Surface(SurfaceError::UnknownInputDefaultField {
+            command: "plan.create".into(),
+            field: "missing".into(),
+        })
+    );
 }
 
 #[tokio::test]
@@ -1699,13 +1717,12 @@ async fn embedded_primary_keys_reject_keyed_effects_while_composite_keys_remain_
     let schema_error = NullableKeyView::schema()
         .validate()
         .expect_err("relational primary keys cannot be nullable");
-    assert!(
-        matches!(
-            &schema_error,
-            distributed::table::TableStoreError::Metadata(message)
-                if message.contains("primary-key column `key` must be non-null")
-        ),
-        "{schema_error:?}"
+    assert_eq!(
+        schema_error,
+        distributed::table::TableStoreError::NullablePrimaryKey {
+            model: "NullableKeyView".into(),
+            column: "key".into(),
+        }
     );
 
     let composite_service = Service::new().named("composite").routes(
@@ -2013,9 +2030,12 @@ async fn consistency_confirmation_matrix_fails_closed() {
         .build()
         .err()
         .expect("fact without emits/modeled selectors must fail");
-    assert!(error
-        .to_string()
-        .contains("must declare at least one expected projector confirmation"));
+    assert_eq!(
+        error,
+        GraphqlBuildError::Command(TypedCommandError::MissingProjectorConfirmation {
+            command: "plan.fact".into(),
+        })
+    );
 }
 
 #[tokio::test]

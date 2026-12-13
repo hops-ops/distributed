@@ -637,7 +637,7 @@ impl Surface {
     pub(crate) fn with_typed_commands(
         mut self,
         commands: &crate::graphql::commands::TypedCommandInventory,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SurfaceError> {
         if !matches!(self.selection, SurfaceSelection::Catalog) {
             return Err(
                 "commands can only be attached to the unselected catalog Surface before authorization selection"
@@ -670,13 +670,13 @@ impl Surface {
     /// this unselected catalog Surface without constructing executable runtime
     /// state. The module definitions are the authoritative source; public
     /// command JSON is never used to reconstruct typed shapes or effects.
-    pub fn with_module(self, module: &crate::application::Module) -> Result<Self, String> {
+    pub fn with_module(self, module: &crate::application::Module) -> Result<Self, SurfaceError> {
         self.with_modules(std::iter::once(module))
     }
 
     /// Bind several explicit logical modules before role/application
     /// authorization selection.
-    pub fn with_modules<'a, I>(mut self, modules: I) -> Result<Self, String>
+    pub fn with_modules<'a, I>(mut self, modules: I) -> Result<Self, SurfaceError>
     where
         I: IntoIterator<Item = &'a crate::application::Module>,
     {
@@ -702,7 +702,10 @@ impl Surface {
     /// Pool-free authoritative typed command path. The executable Routes
     /// inventory supplies both GraphQL declarations and non-forgeable service
     /// provenance used by static client export.
-    pub fn with_service(mut self, service: &crate::microsvc::Service) -> Result<Self, String> {
+    pub fn with_service(
+        mut self,
+        service: &crate::microsvc::Service,
+    ) -> Result<Self, SurfaceError> {
         if !matches!(self.selection, SurfaceSelection::Catalog) {
             return Err(
                 "service commands can only be attached to the unselected catalog Surface before authorization selection"
@@ -736,7 +739,7 @@ impl Surface {
     pub fn with_projectors(
         self,
         projectors: impl IntoIterator<Item = SurfaceProjector>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SurfaceError> {
         self.with_projection_owners(projectors.into_iter().map(Into::into))
     }
 
@@ -747,7 +750,7 @@ impl Surface {
     pub fn with_external_sources(
         mut self,
         sources: impl IntoIterator<Item = std::sync::Arc<dyn super::ExternalReadSource>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SurfaceError> {
         if !matches!(self.selection, SurfaceSelection::Catalog) {
             return Err(
                 "external read sources can only be attached to the unselected catalog Surface before authorization selection"
@@ -784,7 +787,7 @@ impl Surface {
     pub fn with_projection_owners(
         mut self,
         projectors: impl IntoIterator<Item = SurfaceProjectionOwner>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SurfaceError> {
         if !matches!(self.selection, SurfaceSelection::Catalog) {
             return Err(
                 "projection owners can only be attached to the unselected catalog Surface before authorization selection"
@@ -803,14 +806,14 @@ impl Surface {
                 return Err("projector name must not be empty".into());
             }
             if !names.insert(projector.name.clone()) {
-                return Err(format!("duplicate projector name `{}`", projector.name));
+                return Err(format!("duplicate projector name `{}`", projector.name).into());
             }
             if !projector.modeled.is_empty() {
                 if !projector.facts.is_empty() || !projector.models.is_empty() {
                     return Err(format!(
                         "modeled projection owner `{}` must derive event and model inventory from its exact bindings",
                         projector.name
-                    ));
+                    ).into());
                 }
                 for modeled in &projector.modeled {
                     modeled.validate_for_surface(&projector.name, projector.kind, &self.models)?;
@@ -818,7 +821,8 @@ impl Surface {
                         return Err(format!(
                             "projection binding `{}` is registered more than once on the Surface",
                             modeled.binding_id()
-                        ));
+                        )
+                        .into());
                     }
                     if modeled.state()
                         == crate::projection::placement::ProjectionBindingState::Active
@@ -827,7 +831,8 @@ impl Surface {
                             return Err(format!(
                                 "projection program `{}` has more than one active Surface binding",
                                 modeled.program_id()
-                            ));
+                            )
+                            .into());
                         }
                         for model in modeled.output_models() {
                             if let Some(previous) =
@@ -836,7 +841,7 @@ impl Surface {
                                 return Err(format!(
                                     "active projection programs `{previous}` and `{}` both own model `{model}`",
                                     modeled.program_id()
-                                ));
+                                ).into());
                             }
                         }
                     }
@@ -850,13 +855,15 @@ impl Surface {
                     return Err(format!(
                         "projector `{}` must declare at least one fact",
                         projector.name
-                    ));
+                    )
+                    .into());
                 }
                 SurfaceProjectionOwnerKind::Direct if !projector.facts.is_empty() => {
                     return Err(format!(
                         "direct projection owner `{}` cannot declare asynchronous facts",
                         projector.name
-                    ));
+                    )
+                    .into());
                 }
                 SurfaceProjectionOwnerKind::Direct | SurfaceProjectionOwnerKind::Async => {}
             }
@@ -868,7 +875,8 @@ impl Surface {
                 return Err(format!(
                     "projector `{}` must declare at least one model",
                     projector.name
-                ));
+                )
+                .into());
             }
             validate_nonempty_unique_ids(
                 &projector.models,
@@ -888,7 +896,8 @@ impl Surface {
                     return Err(format!(
                         "projector `{}` targets unknown surface model `{model}`",
                         projector.name
-                    ));
+                    )
+                    .into());
                 };
                 dependencies.insert(surface_model.table_name.clone());
             }

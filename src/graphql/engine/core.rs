@@ -141,26 +141,71 @@ mod graphql_pool_source_identity_tests {
     }
 }
 
-#[derive(Debug)]
-pub struct GraphqlBuildError(pub String);
+/// Why [`GraphqlEngineBuilder::build`] refused an engine configuration. The
+/// builder reports the first invalid setting it met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphqlBuildError {
+    /// The engine's service ID and the executable service's ID differ, in
+    /// either call order of [`GraphqlEngineBuilder::service_id`] and
+    /// [`GraphqlEngineBuilder::service`].
+    ServiceIdMismatch {
+        configured: String,
+        executable: String,
+    },
+    /// The service's typed command inventory is invalid.
+    Command(crate::command::TypedCommandError),
+    /// The read-model catalog or command inventory does not form a valid
+    /// [`Surface`](crate::graphql::Surface).
+    Surface(crate::graphql::SurfaceError),
+    /// Any other invalid configuration; the message names it.
+    Invalid(String),
+}
 
 impl std::fmt::Display for GraphqlBuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        match self {
+            Self::ServiceIdMismatch {
+                configured,
+                executable,
+            } => write!(
+                f,
+                "GraphQL service ID `{configured}` does not match executable service ID `{executable}`"
+            ),
+            Self::Command(error) => write!(f, "{error}"),
+            Self::Surface(error) => write!(f, "{error}"),
+            Self::Invalid(message) => f.write_str(message),
+        }
     }
 }
 
 impl std::error::Error for GraphqlBuildError {}
 
+impl From<crate::command::TypedCommandError> for GraphqlBuildError {
+    fn from(error: crate::command::TypedCommandError) -> Self {
+        Self::Command(error)
+    }
+}
+
+/// A command inventory failure keeps one shape whether the service binding
+/// or the Surface found it.
+impl From<crate::graphql::SurfaceError> for GraphqlBuildError {
+    fn from(error: crate::graphql::SurfaceError) -> Self {
+        match error {
+            crate::graphql::SurfaceError::Command(error) => Self::Command(error),
+            error => Self::Surface(error),
+        }
+    }
+}
+
 impl From<String> for GraphqlBuildError {
-    fn from(s: String) -> Self {
-        Self(s)
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
     }
 }
 
 impl From<&str> for GraphqlBuildError {
-    fn from(s: &str) -> Self {
-        Self(s.to_string())
+    fn from(message: &str) -> Self {
+        Self::Invalid(message.to_string())
     }
 }
 
@@ -355,7 +400,7 @@ pub struct GraphqlEngineBuilder {
     pub(crate) typed_commands: TypedCommandInventory,
     pub(crate) projectors: Vec<SurfaceProjectionOwner>,
     pub(crate) change_rx: Option<tokio::sync::broadcast::Receiver<ReadModelChange>>,
-    pub(crate) pending_errors: Vec<String>,
+    pub(crate) pending_error: Option<GraphqlBuildError>,
     pub(crate) identity: Option<IdentityConfig>,
     pub(crate) websocket: WebsocketLimits,
     pub(crate) live_concurrency: usize,

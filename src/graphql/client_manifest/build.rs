@@ -23,12 +23,14 @@ pub(super) fn client_manifest_from_surface_with_execution(
     execution: ClientExecutionLimits,
 ) -> Result<DistributedClientManifest, ClientManifestError> {
     if service_id.trim().is_empty() {
-        return Err(ClientManifestError("service_id must not be empty".into()));
+        return Err(ClientManifestError::Invalid(
+            "service_id must not be empty".into(),
+        ));
     }
     let identity = identity.canonicalized()?;
     match (&surface.selection, &identity) {
         (SurfaceSelection::Catalog, _) => {
-            return Err(ClientManifestError(
+            return Err(ClientManifestError::Invalid(
                 "client manifests require an explicitly role- or application-selected Surface"
                     .into(),
             ));
@@ -50,7 +52,7 @@ pub(super) fn client_manifest_from_surface_with_execution(
             && selected_eligible_roles == eligible_roles
             && selected_schema_roles == schema_roles => {}
         _ => {
-            return Err(ClientManifestError(
+            return Err(ClientManifestError::Invalid(
                 "client Surface identity does not match its authorization selection provenance"
                     .into(),
             ));
@@ -71,7 +73,7 @@ pub(super) fn client_manifest_from_surface_with_execution(
             .iter()
             .map(|field| {
                 let codec = scalar_codec(&field.scalar).ok_or_else(|| {
-                    ClientManifestError(format!(
+                    ClientManifestError::Invalid(format!(
                         "model `{}` field `{}` uses unsupported scalar `{}`",
                         model.model_name, field.name, field.scalar
                     ))
@@ -115,7 +117,7 @@ pub(super) fn client_manifest_from_surface_with_execution(
         let mut relationships = Vec::new();
         for relationship in &model.relationships {
             let Some(target) = surface.models.get(&relationship.target_model) else {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "surface relationship `{}` targets absent model `{}`",
                     relationship.name, relationship.target_model
                 )));
@@ -257,7 +259,7 @@ pub(super) fn client_manifest_from_surface_with_execution(
     ] {
         for root in fields {
             let model = surface.models.get(&root.model_name).ok_or_else(|| {
-                ClientManifestError(format!(
+                ClientManifestError::Invalid(format!(
                     "root `{}` references absent model `{}`",
                     root.name, root.model_name
                 ))
@@ -353,7 +355,7 @@ pub(super) fn client_manifest_from_surface_with_execution(
                     {
                         Some(descriptor) if descriptor.codec == *codec => {}
                         Some(descriptor) => {
-                            return Err(ClientManifestError(format!(
+                            return Err(ClientManifestError::Invalid(format!(
                                 "command `{}` trusted preset `{name}` is used with incompatible codecs `{}` and `{codec}`",
                                 command.command_name,
                                 descriptor.codec

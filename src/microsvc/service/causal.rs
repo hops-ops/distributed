@@ -684,7 +684,7 @@ pub enum GraphqlServiceBindError {
     /// storages.
     AtomicStorageIdentityMismatch,
     /// A typed command inventory could not be derived.
-    InvalidInventory(String),
+    InvalidInventory(crate::command::TypedCommandError),
 }
 
 #[cfg(feature = "graphql")]
@@ -728,7 +728,7 @@ impl std::fmt::Display for GraphqlServiceBindError {
             Self::AtomicStorageIdentityMismatch => formatter.write_str(
                 "Atomic command repository and GraphQL query pool storage identities differ",
             ),
-            Self::InvalidInventory(detail) => formatter.write_str(detail),
+            Self::InvalidInventory(error) => write!(formatter, "{error}"),
         }
     }
 }
