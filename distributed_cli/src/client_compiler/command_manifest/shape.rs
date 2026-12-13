@@ -173,6 +173,15 @@ fn validate_type_def(
                 ),
             ));
         }
+        if field.json_type.is_some() && field.codec.as_deref() != Some("json") {
+            return Err(invalid(
+                "client.manifest.command_type_codec",
+                format!(
+                    "{label} field `{}` declares a JSON shape without the json codec",
+                    field.name
+                ),
+            ));
+        }
         match (&field.codec, &field.nested) {
             (Some(codec), None) => {
                 validate_codec(&field.type_name, codec, scalar_codecs, label)?;

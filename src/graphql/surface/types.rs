@@ -186,6 +186,8 @@ pub struct SurfaceTypeField {
     pub item_nullable: bool,
     pub unsigned_integer: Option<crate::command::CommandUnsignedInteger>,
     pub nested: Option<Box<SurfaceTypeDef>>,
+    /// The exact value shape of a `JSON` field; `None` means any JSON value.
+    pub json_type: Option<crate::table::JsonShape>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

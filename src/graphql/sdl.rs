@@ -670,6 +670,7 @@ mod causal_command_sdl_tests {
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     }],
                 }),
                 output: SurfaceCommandShape::Typed(SurfaceTypeDef {
@@ -682,6 +683,7 @@ mod causal_command_sdl_tests {
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     }],
                 }),
                 consistency: CommandConsistency::Succeeded,

@@ -22,6 +22,9 @@ pub struct CommandTypeField {
     pub unsigned_integer: Option<crate::command::CommandUnsignedInteger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested: Option<Box<CommandTypeSpec>>,
+    /// The exact value shape of a `JSON` field; absent means any JSON value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_type: Option<crate::table::JsonShape>,
 }
 
 /// Serializable command input/output type used by a portable command contract.
@@ -49,6 +52,7 @@ impl From<&CommandTypeDef> for CommandTypeSpec {
                     list: field.list,
                     item_nullable: field.item_nullable,
                     nested: field.nested.as_deref().map(Self::from).map(Box::new),
+                    json_type: field.json_type.clone(),
                 })
                 .collect(),
         }
@@ -716,6 +720,7 @@ mod tests {
             item_nullable: false,
             unsigned_integer: None,
             nested: nested.map(Box::new),
+            json_type: None,
         }
     }
 

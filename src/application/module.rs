@@ -586,6 +586,7 @@ mod tests {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         };
         CommandSpec::try_new(
             id,

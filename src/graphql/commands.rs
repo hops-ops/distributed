@@ -38,6 +38,7 @@ fn surface_type(definition: &CommandTypeDef) -> SurfaceTypeDef {
                 list: field.list,
                 item_nullable: field.item_nullable,
                 nested: field.nested.as_deref().map(surface_type).map(Box::new),
+                json_type: field.json_type.clone(),
             })
             .collect(),
     }

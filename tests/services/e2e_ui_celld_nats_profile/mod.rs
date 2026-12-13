@@ -87,6 +87,7 @@ mod live {
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     },
                 ],
             )
@@ -103,6 +104,7 @@ mod live {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         }
     }
 

@@ -53,6 +53,7 @@ impl CommandInputType for Input {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(TypeId::of::<Self>())
@@ -81,6 +82,14 @@ struct ProjectedRow {
     owner_id: String,
     #[readmodel(belongs_to = "ProjectedOwner", foreign_key = "owner_id")]
     owner: Option<ProjectedOwner>,
+}
+
+#[derive(Clone, Serialize, Deserialize, crate::read_model::ReadModel)]
+#[readmodel(table = "shaped_rows", primary_key = ["id"])]
+struct ShapedRow {
+    #[readmodel(id)]
+    id: String,
+    tags: Vec<String>,
 }
 
 #[derive(Serialize, crate::domain_event::DomainEvent)]
@@ -165,6 +174,7 @@ impl CommandOutputType for Payload {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(TypeId::of::<Self>())
@@ -206,6 +216,31 @@ fn projected_output_is_generated_from_relational_schema_without_graphql_output_d
         ]
     );
     assert_eq!(contract.output.type_id, Some(TypeId::of::<ProjectedRow>()));
+}
+
+#[test]
+fn projected_output_json_columns_carry_their_rust_shape() {
+    let contract = typed_command::<Input, Atomic<ShapedRow>>("row.shape").into_contract();
+    let tags = contract
+        .output
+        .fields
+        .iter()
+        .find(|field| field.name == "tags")
+        .expect("tags column");
+
+    assert_eq!(tags.type_name, "JSON");
+    assert_eq!(
+        tags.json_type,
+        Some(crate::table::JsonShape::Array {
+            items: Box::new(crate::table::JsonShape::String),
+        })
+    );
+    let id = contract
+        .output
+        .fields
+        .iter()
+        .find(|field| field.name == "id");
+    assert_eq!(id.and_then(|field| field.json_type.clone()), None);
 }
 
 #[test]
@@ -616,6 +651,7 @@ fn binding_canonicalizes_fields_and_roles() {
         list: false,
         item_nullable: false,
         nested: None,
+        json_type: None,
     });
 
     let mut second = first.clone();

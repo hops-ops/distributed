@@ -44,6 +44,7 @@ fn generated_causal_command_operation_requires_framework_command_id() {
                     item_nullable: false,
                     codec: Some("string".into()),
                     nested: None,
+                    json_type: None,
                 }],
             },
         },
@@ -193,6 +194,7 @@ impl CommandInputType for CompleteInput {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(TypeId::of::<Self>())
@@ -213,6 +215,7 @@ impl CommandOutputType for CompletePayload {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(TypeId::of::<Self>())
@@ -495,6 +498,7 @@ fn projected_surface() -> Surface {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         })
         .collect::<Vec<_>>();
     output_fields.sort_by(|left, right| left.name.cmp(&right.name));
@@ -512,6 +516,7 @@ fn projected_surface() -> Surface {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         }),
         output: SurfaceCommandShape::Typed(SurfaceTypeDef {

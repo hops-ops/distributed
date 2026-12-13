@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value as JsonValue;
 
+use super::super::graphql::typescript_json;
 use super::super::manifest::{
     canonical_json_value, ClientCommand, ClientCommandShape, ClientManifest, ClientTypeDef,
     ClientTypeField, CommandConsistency, CommandDirectProjectionExtension, EffectExpression,
@@ -393,6 +394,10 @@ fn render_command_type_definition(
         let optional = input && (field.nullable || defaults.contains(&path));
         let mut value = render_command_field_type(field, input, defaults, &path, indent + 2)?;
         if field.list {
+            // A JSON shape may be a union or a readonly array.
+            if field.json_type.is_some() && value.contains(' ') && !value.starts_with('{') {
+                value = format!("({value})");
+            }
             if field.item_nullable {
                 value = format!("({value} | null)");
             }
@@ -433,7 +438,12 @@ fn render_command_field_type(
             | "uint64_safe_integer",
         ) => Ok("number".into()),
         Some("string" | "base64" | "string_unvalidated_timestamp") => Ok("string".into()),
-        Some("json") => Ok("ReplicaValue".into()),
+        // A JSON field whose Rust type states its shape is typed exactly, as
+        // query rows are; any other JSON field accepts any replica value.
+        Some("json") => Ok(field
+            .json_type
+            .as_ref()
+            .map_or_else(|| "ReplicaValue".into(), typescript_json)),
         Some(codec) => Err(ClientCompileError::manifest(
             "client.scalar.codec_unsupported",
             format!(

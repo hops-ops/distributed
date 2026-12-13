@@ -80,6 +80,11 @@ does not cover internal changes.
   while a projection is stopped; alert on `status`. A client that builds
   `HealthResponse` or `StoppedProjection` with a struct literal must set
   the new fields.
+- `CommandTypeField`, the portable `application::CommandTypeField`,
+  `SurfaceTypeField` and `ClientTypeField` have a `json_type` field (the
+  exact shape of a `JSON` field). Struct literals set it, usually to `None`.
+  `Atomic<M>` outputs fill it from `M`'s JSON columns, so generated command
+  output types use the column's type instead of `ReplicaValue`.
 
 ## Outbox, sagas and schedules
 

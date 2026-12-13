@@ -256,6 +256,7 @@ fn test_command(
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(input_type_id),
@@ -289,6 +290,7 @@ fn causal_surface_commands_accept_modeled_event_selectors_but_not_empty_authorit
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
     };
@@ -875,6 +877,7 @@ fn command_surface_rejects_duplicate_mutation_field_ids() {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         }],
     );
     let commands = test_inventory([
@@ -921,6 +924,7 @@ fn command_surface_rejects_empty_nested_and_surface_colliding_types() {
                 list: false,
                 item_nullable: false,
                 nested: Some(Box::new(CommandTypeDef::new("InnerPayload", Vec::new()))),
+                json_type: None,
             }],
         ),
     )]);
@@ -945,6 +949,7 @@ fn command_surface_rejects_empty_nested_and_surface_colliding_types() {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         ),
     )]);
@@ -989,6 +994,7 @@ fn projected_output_reuse_and_sdl_emission_use_the_same_exact_predicate() {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         }],
     };
 
@@ -1753,6 +1759,7 @@ fn constant_validation_uses_exact_wire_scalar_domains() {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         }),
         consistency: CommandConsistency::Succeeded,

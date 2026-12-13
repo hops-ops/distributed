@@ -15,6 +15,7 @@ fn graphql_type_def_mapping_golden() {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             },
             CommandTypeField {
                 unsigned_integer: None,
@@ -24,6 +25,7 @@ fn graphql_type_def_mapping_golden() {
                 list: true,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             },
         ],
     );

@@ -8,7 +8,7 @@ import { COMMAND_STATUS } from './protocol.js';
 const COMMAND_CATALOG = {
   "todo.import": {
     "hasInput": true,
-    "operationHash": "sha256:e8e54238fd7618fa94e90ae60b1dfac8833943027d04e71be84cb03702f1cebf"
+    "operationHash": "sha256:a414f5caccb978b93d50668baf3a88be78a7ab1b72a9d029cb7634601306737f"
   },
   "todo.ping": {
     "hasInput": false,
