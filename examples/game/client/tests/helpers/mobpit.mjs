@@ -310,9 +310,16 @@ async function doorTimeout(pit, from, [dx, dy], events, trace) {
 /** How long the SDK eases a position correction (the player's `x`/`y` policy). */
 const SWITCH_EASE_MS = Math.max(CORRECTIONS.player.x.durationMs, CORRECTIONS.player.y.durationMs);
 
+/** The interval `walkThroughDoor` asks for between samples. */
+const FRAME_MS = 1000 / 30;
+
 /**
- * Largest move (m) between consecutive samples of a `walkThroughDoor`
- * trace. Not steps: a death's respawn, and the switch from the handoff
+ * Largest move (m) per 30 Hz frame between consecutive samples of a
+ * `walkThroughDoor` trace. The position is the one rendered at the moment
+ * of the sample and the sampler sleeps on the wall clock, so a sample taken
+ * late has walked further at the same speed: a move over a longer gap
+ * counts in proportion (a jump is still a jump: it is not walked in time).
+ * Not steps: a death's respawn, and the switch from the handoff
  * bridge to the target's state (from each sample a room bound the player
  * again, for the correction's ease).
  *
@@ -333,7 +340,8 @@ export function largestStep(trace) {
 		// Any step that overlaps the ease (it may end a frame past it).
 		if (switched !== undefined && trace[i - 1].t - switched < SWITCH_EASE_MS) continue;
 		if (trace[i].dead || trace[i - 1].dead) continue;
-		max = Math.max(max, Math.hypot(trace[i].x - trace[i - 1].x, trace[i].y - trace[i - 1].y));
+		const frames = Math.max(1, (trace[i].t - trace[i - 1].t) / FRAME_MS);
+		max = Math.max(max, Math.hypot(trace[i].x - trace[i - 1].x, trace[i].y - trace[i - 1].y) / frames);
 	}
 	return max;
 }
