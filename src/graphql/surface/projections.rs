@@ -635,7 +635,7 @@ pub(crate) fn compile_projection_owner_topology<'a>(
         crate::projection_protocol::ProjectorTopologyId,
         Vec<crate::projection_protocol::ProjectionModelOwnership>,
     ),
-    String,
+    SurfaceError,
 > {
     let schemas = schemas.into_iter().collect::<Vec<_>>();
     if owner.modeled.is_empty() {
@@ -646,7 +646,7 @@ pub(crate) fn compile_projection_owner_topology<'a>(
             &owner.partition,
             schemas,
         )
-        .map_err(|error| error.to_string());
+        .map_err(|error| error.to_string().into());
     }
 
     let live = owner
