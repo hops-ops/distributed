@@ -1715,6 +1715,7 @@ mod tests {
                             item_nullable: false,
                             codec: Some("string".into()),
                             nested: None,
+                            json_type: None,
                         })
                         .collect(),
                 },

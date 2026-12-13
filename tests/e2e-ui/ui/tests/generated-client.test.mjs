@@ -37,6 +37,20 @@ test('normal and elevated command inventories cannot be mixed', () => {
 	assert.match(admin, /"schema_roles": \[\s*"admin"\s*\]/);
 });
 
+test('an Atomic command output types its JSON columns from the Rust row', () => {
+	const user = readGenerated('user', 'commands.ts');
+	for (const field of ['blob_games_start', 'blob_games_move', 'blob_games_start_level']) {
+		const match = new RegExp(
+			`export type Command_${field}_Output = (\\{[\\s\\S]*?\\n\\});`
+		).exec(user);
+		assert.ok(match, `${field} must emit an output type`);
+		const output = match[1];
+		assert.doesNotMatch(output, /ReplicaValue|unknown/, `${field} output is untyped`);
+		assert.match(output, /readonly "map": readonly \(readonly \(.*"player".*\)\[\]\)\[\];/);
+		assert.match(output, /readonly "moves": readonly \(.*"up".*\)\[\];/);
+	}
+});
+
 test('generated clients use one island boundary plan with no route registry', () => {
 	for (const surface of ['user', 'public', 'admin']) {
 		assert.equal(

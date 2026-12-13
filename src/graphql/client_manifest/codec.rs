@@ -205,6 +205,12 @@ fn client_type(definition: &SurfaceTypeDef) -> Result<ClientTypeDef, ClientManif
             .map(|unsigned| unsigned.client_codec())
             .or_else(|| scalar_codec(&field.type_name))
             .map(str::to_string);
+        if field.json_type.is_some() && (field.type_name != "JSON" || nested.is_some()) {
+            return Err(ClientManifestError(format!(
+                "command type `{}` field `{}` has a JSON shape but is not a JSON scalar",
+                definition.name, field.name
+            )));
+        }
         if codec.is_none() && nested.is_none() {
             return Err(ClientManifestError(format!(
                 "command type `{}` field `{}` uses unknown scalar/object `{}`",
@@ -219,6 +225,7 @@ fn client_type(definition: &SurfaceTypeDef) -> Result<ClientTypeDef, ClientManif
             item_nullable: field.item_nullable,
             codec,
             nested,
+            json_type: field.json_type.clone(),
         });
     }
     fields.sort_by(|a, b| a.name.cmp(&b.name));

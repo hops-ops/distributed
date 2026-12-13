@@ -1321,6 +1321,7 @@ mod tests {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 }],
             }),
             output: SurfaceCommandShape::Typed(SurfaceTypeDef {
@@ -1633,6 +1634,7 @@ mod tests {
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     },
                     SurfaceTypeField {
                         unsigned_integer: None,
@@ -1642,6 +1644,7 @@ mod tests {
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     },
                 ],
             }),

@@ -349,6 +349,11 @@ The derive covers named-field structs and unit-only enums, and follows
 (`flatten`, `skip*`, `with`, `tag`, `untagged`, …) is a compile error. A
 `serde_json::Value` column states that its shape is unknown.
 
+The same shape types an `Atomic<M>` command's output, which is `M`'s stored
+row: the generated `Command_<field>_Output` has the column's exact type, as a
+query row does. A `serde_json::Value` field of a derived `CommandInput` or
+`CommandOutput` stays `ReplicaValue`.
+
 A generated client's contract (and its schema hash) does not depend on the
 database. Its JSON-column filters are the dialect-neutral operators (`_eq`,
 `_in`, `_is_null`, …); Postgres's `jsonb` operators (`_contains`,

@@ -1643,6 +1643,7 @@ mod client_surface_parity_tests {
             list,
             item_nullable: false,
             nested: nested.map(Box::new),
+            json_type: None,
         }
     }
 

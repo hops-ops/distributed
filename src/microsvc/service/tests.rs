@@ -77,6 +77,7 @@ fn one_string_field(name: &str, field: &str) -> CommandTypeDef {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         }],
     )
 }
@@ -112,6 +113,7 @@ impl CommandInputType for CausalTestInput {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
                 CommandTypeField {
                     unsigned_integer: None,
@@ -121,6 +123,7 @@ impl CommandInputType for CausalTestInput {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
             ],
         )
@@ -458,6 +461,7 @@ impl CommandOutputType for CausalLifecycleView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
                 CommandTypeField {
                     unsigned_integer: None,
@@ -467,6 +471,7 @@ impl CommandOutputType for CausalLifecycleView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
             ],
         )
