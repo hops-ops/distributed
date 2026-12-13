@@ -41,25 +41,25 @@ impl ClientSurfaceIdentity {
 
     pub(super) fn canonicalized(self) -> Result<Self, ClientManifestError> {
         match self {
-            Self::Role { name } if name.trim().is_empty() => Err(ClientManifestError(
+            Self::Role { name } if name.trim().is_empty() => Err(ClientManifestError::Invalid(
                 "role surface name must not be empty".into(),
             )),
             Self::Role { name } => Ok(Self::Role { name }),
-            Self::Application { name, .. } if name.trim().is_empty() => Err(ClientManifestError(
-                "application surface name must not be empty".into(),
-            )),
+            Self::Application { name, .. } if name.trim().is_empty() => Err(
+                ClientManifestError::Invalid("application surface name must not be empty".into()),
+            ),
             Self::Application {
                 name,
                 mut eligible_roles,
                 mut schema_roles,
             } => {
                 if eligible_roles.iter().any(|role| role.trim().is_empty()) {
-                    return Err(ClientManifestError(format!(
+                    return Err(ClientManifestError::Invalid(format!(
                         "application surface `{name}` contains an empty role id"
                     )));
                 }
                 if schema_roles.iter().any(|role| role.trim().is_empty()) {
-                    return Err(ClientManifestError(format!(
+                    return Err(ClientManifestError::Invalid(format!(
                         "application surface `{name}` contains an empty schema role id"
                     )));
                 }
@@ -68,12 +68,12 @@ impl ClientSurfaceIdentity {
                 schema_roles.sort();
                 schema_roles.dedup();
                 if eligible_roles.is_empty() {
-                    return Err(ClientManifestError(format!(
+                    return Err(ClientManifestError::Invalid(format!(
                         "application surface `{name}` must declare at least one eligible role"
                     )));
                 }
                 if schema_roles.is_empty() {
-                    return Err(ClientManifestError(format!(
+                    return Err(ClientManifestError::Invalid(format!(
                         "application surface `{name}` must declare at least one schema role"
                     )));
                 }
@@ -81,7 +81,7 @@ impl ClientSurfaceIdentity {
                     .iter()
                     .any(|role| !eligible_roles.iter().any(|eligible| eligible == role))
                 {
-                    return Err(ClientManifestError(format!(
+                    return Err(ClientManifestError::Invalid(format!(
                         "application surface `{name}` schema roles must be a subset of eligible roles"
                     )));
                 }

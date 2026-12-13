@@ -74,7 +74,7 @@ fn collect_row_policy_trusted_presets(
                 .iter()
                 .find(|relationship| relationship.name == *field)
                 .ok_or_else(|| {
-                    ClientManifestError(format!(
+                    ClientManifestError::Invalid(format!(
                         "model `{}` client-visible row policy references absent relationship `{field}`",
                         model.id
                     ))
@@ -83,7 +83,7 @@ fn collect_row_policy_trusted_presets(
                 .get(relationship.target_model.as_str())
                 .copied()
                 .ok_or_else(|| {
-                    ClientManifestError(format!(
+                    ClientManifestError::Invalid(format!(
                         "model `{}` client-visible row policy relationship `{field}` targets absent model `{}`",
                         model.id, relationship.target_model
                     ))
@@ -106,13 +106,13 @@ fn insert_row_policy_trusted_preset(
         .iter()
         .find(|field| field.name == column)
         .ok_or_else(|| {
-            ClientManifestError(format!(
+            ClientManifestError::Invalid(format!(
                 "model `{}` client-visible row policy references absent field `{column}`",
                 model.id
             ))
         })?;
     if matches!(field.codec.as_str(), "base64" | "json") {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "model `{}` row-policy claim `{name}` targets `{column}` with non-local codec `{}`",
             model.id, field.codec
         )));
@@ -137,7 +137,7 @@ fn insert_trusted_preset_descriptor(
         || descriptor.name.trim() != descriptor.name
         || descriptor.name.chars().any(char::is_control)
     {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "{owner} has an invalid trusted preset name"
         )));
     }
@@ -148,7 +148,7 @@ fn insert_trusted_preset_descriptor(
         std::collections::btree_map::Entry::Occupied(entry) if entry.get() == &descriptor.codec => {
         }
         std::collections::btree_map::Entry::Occupied(entry) => {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "trusted preset `{}` uses incompatible codecs `{}` and `{}` across the selected client surface ({owner})",
                 descriptor.name,
                 entry.get(),
@@ -166,10 +166,12 @@ pub(super) fn validate_surface_structure(surface: &Surface) -> Result<(), Client
         let mut seen = BTreeSet::new();
         for value in values {
             if value.trim().is_empty() {
-                return Err(ClientManifestError(format!("{label} id must not be empty")));
+                return Err(ClientManifestError::Invalid(format!(
+                    "{label} id must not be empty"
+                )));
             }
             if !seen.insert(value) {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "duplicate {label} id `{value}`"
                 )));
             }
@@ -200,7 +202,7 @@ pub(super) fn validate_surface_structure(surface: &Surface) -> Result<(), Client
     )?;
     for (key, model) in &surface.models {
         if key != &model.model_name {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "surface model map key `{key}` does not match model id `{}`",
                 model.model_name
             )));
@@ -216,9 +218,9 @@ pub(super) fn validate_surface_structure(surface: &Surface) -> Result<(), Client
         if let SurfaceRowPolicy::Predicate(predicate) = &model.row_policy {
             predicate
                 .validate_row_policy_literals()
-                .map_err(ClientManifestError)?;
+                .map_err(ClientManifestError::Invalid)?;
             if !predicate.is_client_portable() {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "model `{}` exposes a row policy with a JavaScript-unsafe integer; select it through surface_for_role so it becomes server-only",
                     model.model_name
                 )));
@@ -226,7 +228,7 @@ pub(super) fn validate_surface_structure(surface: &Surface) -> Result<(), Client
         }
         for relationship in &model.relationships {
             if !surface.models.contains_key(&relationship.target_model) {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "model `{}` relationship `{}` targets absent model `{}`",
                     model.model_name, relationship.name, relationship.target_model
                 )));
@@ -289,7 +291,7 @@ pub(super) fn validate_surface_structure(surface: &Surface) -> Result<(), Client
         )?;
         for model in &projector.models {
             if !surface.models.contains_key(model) {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "projector `{}` targets absent model `{model}`",
                     projector.name
                 )));

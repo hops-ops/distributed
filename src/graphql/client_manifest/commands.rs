@@ -7,7 +7,7 @@ pub(super) fn command_direct_projection_extension(
     let projected = command.consistency == CommandConsistency::Atomic;
     let Some(target) = command.direct_projection.as_ref() else {
         return if projected {
-            Err(ClientManifestError(format!(
+            Err(ClientManifestError::Invalid(format!(
                 "typed projected command `{}` is missing its bound direct projection target",
                 command.command_name
             )))
@@ -16,43 +16,43 @@ pub(super) fn command_direct_projection_extension(
         };
     };
     if !projected {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "typed non-projected command `{}` cannot export a direct projection target",
             command.command_name
         )));
     }
     let retained = command.projected_model.as_ref().ok_or_else(|| {
-        ClientManifestError(format!(
+        ClientManifestError::Invalid(format!(
             "typed projected command `{}` is missing its retained relational model",
             command.command_name
         ))
     })?;
     if target.model != retained.model {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "typed projected command `{}` direct target model `{}` differs from retained model `{}`",
             command.command_name, target.model, retained.model
         )));
     }
     let model = surface.models.get(&target.model).ok_or_else(|| {
-        ClientManifestError(format!(
+        ClientManifestError::Invalid(format!(
             "typed projected command `{}` direct target model `{}` is not authorized on this client surface",
             command.command_name, target.model
         ))
     })?;
     if !model_has_client_normalized_identity(model) {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "typed projected command `{}` direct target model `{}` has no complete authorized client identity",
             command.command_name, target.model
         )));
     }
     let SurfaceCommandShape::Typed(output) = &command.output else {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "typed projected command `{}` must return its exact relational model object",
             command.command_name
         )));
     };
     if output.name != model.object_name || output.fields.len() != model.columns.len() {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "typed projected command `{}` output does not match authorized model `{}`",
             command.command_name, target.model
         )));
@@ -67,7 +67,7 @@ pub(super) fn command_direct_projection_extension(
                 && field.nested.is_none()
         });
         if !matches {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "typed projected command `{}` output field `{}.{}` differs from authorized model `{}`",
                 command.command_name, output.name, field.name, target.model
             )));
@@ -75,13 +75,13 @@ pub(super) fn command_direct_projection_extension(
     }
 
     let topology = target.protocol_topology().ok_or_else(|| {
-        ClientManifestError(format!(
+        ClientManifestError::Invalid(format!(
             "typed projected command `{}` direct target is not bound to its compiled protocol topology",
             command.command_name
         ))
     })?;
     if topology.name() != target.projector {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "typed projected command `{}` direct target projector `{}` differs from bound topology `{}`",
             command.command_name,
             target.projector,
@@ -101,7 +101,7 @@ pub(super) fn command_direct_projection_extension(
                 .iter()
                 .any(|projector| projector.name == topology.name())
             {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "typed projected command `{}` topology `{}` does not own model `{}` on this client surface",
                     command.command_name,
                     topology.name(),
@@ -116,14 +116,14 @@ pub(super) fn command_direct_projection_extension(
             if !target.topology_matches(&owner.name, &owner.facts, &owner.models, &owner.partition)
                 || !target.protocol_topology_matches(topology)
             {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "typed projected command `{}` direct target differs from visible owner `{}`",
                     command.command_name, owner.name
                 )));
             }
         }
         [owner] => {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "typed projected command `{}` names topology `{}` but visible owner `{}` owns model `{}`",
                 command.command_name,
                 topology.name(),
@@ -132,7 +132,7 @@ pub(super) fn command_direct_projection_extension(
             )));
         }
         owners => {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "typed projected command `{}` model `{}` has ambiguous visible ownership: {}",
                 command.command_name,
                 target.model,
@@ -185,7 +185,7 @@ pub(super) fn command_trusted_preset_descriptors(
             }
             std::collections::btree_map::Entry::Occupied(entry) if entry.get() == codec => {}
             std::collections::btree_map::Entry::Occupied(entry) => {
-                return Err(ClientManifestError(format!(
+                return Err(ClientManifestError::Invalid(format!(
                     "command `{}` trusted preset `{name}` is used with incompatible codecs `{}` and `{codec}`",
                     command.command_name,
                     entry.get()

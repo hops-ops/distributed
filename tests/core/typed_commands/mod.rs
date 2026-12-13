@@ -18,11 +18,11 @@ use distributed::domain_event::DomainEventContract;
 use distributed::domain_event::DomainEventDescriptor;
 use distributed::graphql::http::graphql_router_with_service;
 use distributed::graphql::{
-    build_surface, read, surface_for_role, ClientProjectionAssignment, ClientProjectionExpression,
-    ClientProjectionFallback, ClientProjectionInvalidation, ClientProjectionMutationKind,
-    ClientProjectionPartition, ClientProjectionPreviewSource, DistributedClientSurfaceExport,
-    GraphqlEngine, ModelPermissions, SurfaceDirectProjection, SurfaceModeledProjection,
-    SurfaceOptions, SurfaceProjector,
+    build_surface, read, surface_for_role, ClientManifestError, ClientProjectionAssignment,
+    ClientProjectionExpression, ClientProjectionFallback, ClientProjectionInvalidation,
+    ClientProjectionMutationKind, ClientProjectionPartition, ClientProjectionPreviewSource,
+    DistributedClientSurfaceExport, GraphqlBuildError, GraphqlEngine, ModelPermissions,
+    SurfaceDirectProjection, SurfaceModeledProjection, SurfaceOptions, SurfaceProjector,
 };
 use distributed::microsvc::Session;
 use distributed::microsvc::{
@@ -990,9 +990,13 @@ async fn service_id_mismatch_fails_in_both_builder_call_orders() {
         .build()
         .err()
         .expect("service ID mismatch must fail");
-    assert!(before
-        .to_string()
-        .contains("does not match executable service ID"));
+    assert_eq!(
+        before,
+        GraphqlBuildError::ServiceIdMismatch {
+            configured: "wrong".into(),
+            executable: "todos".into(),
+        }
+    );
 
     let after = GraphqlEngine::builder(pool())
         .identity(IdentityConfig::dev_headers())
@@ -1001,9 +1005,13 @@ async fn service_id_mismatch_fails_in_both_builder_call_orders() {
         .build()
         .err()
         .expect("service ID overwrite must fail");
-    assert!(after
-        .to_string()
-        .contains("does not match bound executable service ID"));
+    assert_eq!(
+        after,
+        GraphqlBuildError::ServiceIdMismatch {
+            configured: "wrong".into(),
+            executable: "todos".into(),
+        }
+    );
 }
 
 #[tokio::test]
@@ -1355,9 +1363,13 @@ fn pool_free_typed_export_preserves_service_provenance_and_rejects_relabeling() 
     assert_eq!(manifest.commands[0].name, "plan.create");
 
     let error = DistributedClientSurfaceExport::from_selected("other-plans", selected).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("does not match typed Surface provenance"));
+    assert_eq!(
+        error,
+        ClientManifestError::ServiceProvenanceMismatch {
+            requested: "other-plans".into(),
+            provenance: "plans".into(),
+        }
+    );
 }
 
 #[tokio::test]

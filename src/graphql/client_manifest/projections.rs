@@ -62,7 +62,7 @@ pub(super) fn projection_manifest(
                     entry.insert(program);
                 }
                 std::collections::btree_map::Entry::Occupied(entry) if entry.get() != &program => {
-                    return Err(ClientManifestError(format!(
+                    return Err(ClientManifestError::Invalid(format!(
                         "selected projection program `{}` has divergent authorized descriptors",
                         modeled.program_id()
                     )));
@@ -205,7 +205,7 @@ pub(super) fn command_projection_extension(
             values.sort_by(|left, right| left.slot.cmp(&right.slot));
             values.dedup_by(|left, right| left.slot == right.slot);
             let ordinal = u32::try_from(preview_occurrences.len()).map_err(|_| {
-                ClientManifestError(format!(
+                ClientManifestError::Invalid(format!(
                     "command `{}` declares too many projection preview occurrences",
                     command.command_name
                 ))
@@ -269,7 +269,7 @@ pub(super) fn command_projection_extension(
             values.sort_by(|left, right| left.slot.cmp(&right.slot));
             values.dedup_by(|left, right| left.slot == right.slot);
             let ordinal = u32::try_from(preview_occurrences.len()).map_err(|_| {
-                ClientManifestError(format!(
+                ClientManifestError::Invalid(format!(
                     "command `{}` declares too many projection preview occurrences",
                     command.command_name
                 ))
@@ -300,7 +300,7 @@ pub(super) fn command_projection_extension(
                         codec: codec.clone(),
                     },
                     other => {
-                        return Err(ClientManifestError(format!(
+                        return Err(ClientManifestError::Invalid(format!(
                             "command `{}` pure reduce uses unsupported source {other:?}",
                             command.command_name
                         )));
@@ -646,7 +646,7 @@ fn lower_operation(
     slots: &mut Vec<SlotOrigin>,
 ) -> Result<ClientProjectionOperation, ClientManifestError> {
     let model = surface.models.get(&operation.model).ok_or_else(|| {
-        ClientManifestError(format!(
+        ClientManifestError::Invalid(format!(
             "selected projection references hidden model `{}`",
             operation.model
         ))
@@ -725,11 +725,15 @@ fn lower_operation(
             let source = surface
                 .models
                 .get(relationship.source_model())
-                .ok_or_else(|| ClientManifestError("hidden relationship source model".into()))?;
+                .ok_or_else(|| {
+                    ClientManifestError::Invalid("hidden relationship source model".into())
+                })?;
             let target = surface
                 .models
                 .get(relationship.target_model())
-                .ok_or_else(|| ClientManifestError("hidden relationship target model".into()))?;
+                .ok_or_else(|| {
+                    ClientManifestError::Invalid("hidden relationship target model".into())
+                })?;
             let source_key = effect
                 .source_key()
                 .iter()
@@ -989,7 +993,7 @@ fn opaque_ref(
     prefix: &str,
 ) -> Result<String, ClientManifestError> {
     let bytes = serde_json::to_vec(value)
-        .map_err(|error| ClientManifestError(format!("projection identity: {error}")))?;
+        .map_err(|error| ClientManifestError::Invalid(format!("projection identity: {error}")))?;
     let mut digest = Sha256::new();
     digest.update(domain);
     digest.update([0]);
@@ -1008,7 +1012,7 @@ fn physical_field(
         .filter(|column| !column.skipped && column.field_name == logical)
         .collect::<Vec<_>>();
     let [column] = matches.as_slice() else {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "selected projection logical field `{logical}` does not map to one authorized physical column on `{}`",
             model.model_name
         )));
@@ -1018,7 +1022,7 @@ fn physical_field(
         .iter()
         .any(|selected| selected.name == column.column_name)
     {
-        return Err(ClientManifestError(format!(
+        return Err(ClientManifestError::Invalid(format!(
             "selected projection field `{logical}` maps to a hidden physical column"
         )));
     }
@@ -1122,7 +1126,7 @@ fn client_preview_source(
         }
         CommandProjectionPreviewSource::Unknown => ClientProjectionPreviewSource::Unknown,
         CommandProjectionPreviewSource::ServerOnly => {
-            return Err(ClientManifestError(
+            return Err(ClientManifestError::Invalid(
                 "server-only projection preview source reached client manifest lowering".into(),
             ));
         }

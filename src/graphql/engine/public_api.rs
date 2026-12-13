@@ -85,7 +85,7 @@ impl GraphqlEngine {
     ) -> Result<DistributedClientSurfaceExport, ClientManifestError> {
         let service_id = self.client_export_service_id()?;
         let surface = self.surface_for_role(role).ok_or_else(|| {
-            ClientManifestError(format!("role `{role}` is not configured for GraphQL"))
+            ClientManifestError::Invalid(format!("role `{role}` is not configured for GraphQL"))
         })?;
         DistributedClientSurfaceExport::from_selected_with_execution(
             service_id,
@@ -114,7 +114,7 @@ impl GraphqlEngine {
             .get(application)
             .cloned()
             .ok_or_else(|| {
-                ClientManifestError(format!(
+                ClientManifestError::Invalid(format!(
                     "application surface `{application}` is not registered"
                 ))
             })?;
@@ -134,14 +134,14 @@ impl GraphqlEngine {
             ..
         } = &surface.selection
         else {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "registered application surface `{application}` has invalid identity"
             )));
         };
         if requested_eligible_roles != *registered_roles
             || requested_schema_roles != *registered_schema_roles
         {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "application surface `{application}` is registered for eligible roles [{}] and schema roles [{}], not eligible [{}] and schema [{}]",
                 registered_roles.join(", "),
                 registered_schema_roles.join(", "),
@@ -168,7 +168,7 @@ impl GraphqlEngine {
 
     fn client_export_service_id(&self) -> Result<String, ClientManifestError> {
         self.inner.service_id.clone().ok_or_else(|| {
-            ClientManifestError(
+            ClientManifestError::Invalid(
                 "client export requires a service ID; construct the engine with GraphqlEngine::from_schema_catalog or GraphqlEngineBuilder::service_id"
                     .into(),
             )

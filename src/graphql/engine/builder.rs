@@ -37,13 +37,19 @@ impl GraphqlEngineBuilder {
             typed_commands: TypedCommandInventory::empty(),
             projectors: Vec::new(),
             change_rx: None,
-            pending_errors: Vec::new(),
+            pending_error: None,
             identity: None,
             websocket: WebsocketLimits::default(),
             live_concurrency: crate::graphql::subscribe::DEFAULT_LIVE_CONCURRENCY,
             read_stores: BTreeMap::new(),
             external: Vec::new(),
         }
+    }
+
+    /// Record an invalid setting for [`Self::build`] to report. The first one
+    /// wins: later settings are often invalid only because of it.
+    fn reject(&mut self, error: impl Into<GraphqlBuildError>) {
+        self.pending_error.get_or_insert(error.into());
     }
 
     /// Include live roots in the runtime schema and generated client surface.
@@ -58,8 +64,7 @@ impl GraphqlEngineBuilder {
     #[cfg(feature = "gateway")]
     pub fn read_routing(mut self, routing: ReadRouting) -> Self {
         if std::mem::discriminant(&self.pool) != std::mem::discriminant(&routing.replica) {
-            self.pending_errors
-                .push("read replica must use the primary SQL dialect".into());
+            self.reject("read replica must use the primary SQL dialect");
         }
         self.read_routing = Some(routing);
         self
@@ -84,7 +89,7 @@ impl GraphqlEngineBuilder {
     pub fn model<M: RelationalReadModelIncludes>(mut self, perms: ModelPermissions<M>) -> Self {
         let schema = M::schema().clone();
         if let Err(e) = self.insert_catalog(schema.clone(), true) {
-            self.pending_errors.push(e.0);
+            self.reject(e);
             return self;
         }
         // Shadow-register one-hop relationship targets.
@@ -93,11 +98,11 @@ impl GraphqlEngineBuilder {
                 Ok(target) => {
                     if let Err(e) = self.insert_catalog(target.clone(), false) {
                         // Shadow insert conflict only if different schema.
-                        self.pending_errors.push(e.0);
+                        self.reject(e);
                     }
                 }
                 Err(err) => {
-                    self.pending_errors.push(format!(
+                    self.reject(format!(
                         "include_target_schema for `{}`.`{}`: {err}",
                         schema.model_name, rel.field_name
                     ));
@@ -115,7 +120,7 @@ impl GraphqlEngineBuilder {
                     entry.insert(perm);
                 }
                 Entry::Occupied(_) => {
-                    self.pending_errors.push(format!(
+                    self.reject(format!(
                         "duplicate permission for model `{}` role `{role}`",
                         schema.model_name
                     ));
@@ -137,14 +142,14 @@ impl GraphqlEngineBuilder {
         perms: ModelPermissions<M>,
     ) -> Self {
         if !schema.has_same_storage_contract(M::schema()) {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "deployment schema for model `{}` changes its canonical storage contract",
                 M::schema().model_name
             ));
             return self;
         }
         if let Err(error) = self.insert_catalog(schema.clone(), true) {
-            self.pending_errors.push(error.0);
+            self.reject(error);
             return self;
         }
         for (role, permission) in perms.entries {
@@ -158,7 +163,7 @@ impl GraphqlEngineBuilder {
                     entry.insert(permission);
                 }
                 Entry::Occupied(_) => {
-                    self.pending_errors.push(format!(
+                    self.reject(format!(
                         "duplicate permission for model `{}` role `{role}`",
                         schema.model_name
                     ));
@@ -170,7 +175,7 @@ impl GraphqlEngineBuilder {
 
     pub fn table_schema(mut self, schema: TableSchema) -> Self {
         if let Err(e) = self.insert_catalog(schema, false) {
-            self.pending_errors.push(e.0);
+            self.reject(e);
         }
         self
     }
@@ -190,10 +195,10 @@ impl GraphqlEngineBuilder {
     ) -> Result<(), GraphqlBuildError> {
         schema
             .validate()
-            .map_err(|e| GraphqlBuildError(e.to_string()))?;
+            .map_err(|e| GraphqlBuildError::Invalid(e.to_string()))?;
         if let Some(existing) = self.by_table.get(&schema.table_name) {
             if existing != &schema.model_name {
-                return Err(GraphqlBuildError(format!(
+                return Err(GraphqlBuildError::Invalid(format!(
                     "duplicate table_name `{}` for models `{existing}` and `{}`",
                     schema.table_name, schema.model_name
                 )));
@@ -201,7 +206,7 @@ impl GraphqlEngineBuilder {
         }
         match self.catalog.get(&schema.model_name) {
             Some(entry) if entry.schema != schema => {
-                return Err(GraphqlBuildError(format!(
+                return Err(GraphqlBuildError::Invalid(format!(
                     "conflicting schemas for model `{}`",
                     schema.model_name
                 )));
@@ -247,7 +252,7 @@ impl GraphqlEngineBuilder {
                     entry.insert(read().all_columns().aggregations());
                 }
                 Entry::Occupied(_) => {
-                    self.pending_errors.push(format!(
+                    self.reject(format!(
                         "duplicate permission for model `{model}` role `{role}`"
                     ));
                 }
@@ -263,7 +268,7 @@ impl GraphqlEngineBuilder {
     ) -> Self {
         let model = M::schema().model_name.clone();
         if !self.catalog.contains_key(&model) {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "permission for unregistered model `{model}` (role `{role}`)"
             ));
             return self;
@@ -278,7 +283,7 @@ impl GraphqlEngineBuilder {
                 entry.insert(p);
             }
             Entry::Occupied(_) => {
-                self.pending_errors.push(format!(
+                self.reject(format!(
                     "duplicate permission for model `{model}` role `{role}`"
                 ));
             }
@@ -298,22 +303,21 @@ impl GraphqlEngineBuilder {
     pub fn service_id(mut self, service_id: impl Into<String>) -> Self {
         let service_id = service_id.into();
         if service_id.trim().is_empty() {
-            self.pending_errors
-                .push("GraphQL client service ID must not be empty".into());
+            self.reject("GraphQL client service ID must not be empty");
             return self;
         }
         if let Some(binding) = &self.command_binding {
             if binding.service_id != service_id {
-                self.pending_errors.push(format!(
-                    "GraphQL service ID `{service_id}` does not match bound executable service ID `{}`",
-                    binding.service_id
-                ));
+                self.reject(GraphqlBuildError::ServiceIdMismatch {
+                    configured: service_id,
+                    executable: binding.service_id.clone(),
+                });
                 return self;
             }
         }
         if let Some(existing) = self.service_id.as_deref() {
             if existing != service_id {
-                self.pending_errors.push(format!(
+                self.reject(format!(
                     "GraphQL service ID was already configured as `{existing}` and cannot be changed to `{service_id}`"
                 ));
                 return self;
@@ -331,8 +335,7 @@ impl GraphqlEngineBuilder {
     /// The key is never exposed to resolvers or serialized to clients.
     pub fn protocol_token_key(mut self, key: [u8; 32]) -> Self {
         if key.iter().all(|byte| *byte == 0) {
-            self.pending_errors
-                .push("GraphQL protocol token key must not be all zero".into());
+            self.reject("GraphQL protocol token key must not be all zero");
             return self;
         }
         self.protocol_token_key = Some(key);
@@ -346,14 +349,12 @@ impl GraphqlEngineBuilder {
     pub fn protocol_namespace(mut self, namespace: impl Into<String>) -> Self {
         let namespace = namespace.into();
         if namespace.trim().is_empty() {
-            self.pending_errors
-                .push("GraphQL protocol namespace must not be empty".into());
+            self.reject("GraphQL protocol namespace must not be empty");
             return self;
         }
         if namespace.len() > 255 || namespace.chars().any(char::is_control) {
-            self.pending_errors.push(
-                "GraphQL protocol namespace must be at most 255 bytes and contain no control characters"
-                    .into(),
+            self.reject(
+                "GraphQL protocol namespace must be at most 255 bytes and contain no control characters",
             );
             return self;
         }
@@ -403,9 +404,8 @@ impl GraphqlEngineBuilder {
             || application.trim() != application
             || application.chars().any(char::is_control)
         {
-            self.pending_errors.push(
-                "GraphQL client application name must be 1..=128 bytes, have no surrounding whitespace, and contain no control characters"
-                    .into(),
+            self.reject(
+                "GraphQL client application name must be 1..=128 bytes, have no surrounding whitespace, and contain no control characters",
             );
             return self;
         }
@@ -416,25 +416,25 @@ impl GraphqlEngineBuilder {
                 || role.chars().any(char::is_control)
         };
         if eligible_roles.is_empty() || eligible_roles.iter().any(invalid_role) {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "GraphQL client application `{application}` must declare one or more bounded non-empty eligible roles"
             ));
             return self;
         }
         if !eligible_roles_were_unique {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "GraphQL client application `{application}` eligible roles must be unique"
             ));
             return self;
         }
         if schema_roles.is_empty() || schema_roles.iter().any(invalid_role) {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "GraphQL client application `{application}` must declare one or more bounded non-empty schema roles"
             ));
             return self;
         }
         if !schema_roles_were_unique {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "GraphQL client application `{application}` schema roles must be unique"
             ));
             return self;
@@ -443,7 +443,7 @@ impl GraphqlEngineBuilder {
             .iter()
             .any(|role| !eligible_roles.iter().any(|eligible| eligible == role))
         {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "GraphQL client application `{application}` schema roles must be a subset of eligible roles"
             ));
             return self;
@@ -457,7 +457,7 @@ impl GraphqlEngineBuilder {
             .insert(application.clone(), registration)
             .is_some()
         {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "GraphQL client application `{application}` was registered more than once"
             ));
         }
@@ -474,23 +474,22 @@ impl GraphqlEngineBuilder {
     /// mutations while it is closed.
     pub fn service(mut self, service: &Service) -> Self {
         if self.command_binding.is_some() {
-            self.pending_errors
-                .push("GraphQL service command inventory was configured more than once".into());
+            self.reject("GraphQL service command inventory was configured more than once");
             return self;
         }
         let binding = match service.typed_command_binding() {
             Ok(binding) => binding,
             Err(error) => {
-                self.pending_errors.push(error);
+                self.reject(error);
                 return self;
             }
         };
         if let Some(configured) = self.service_id.as_deref() {
             if configured != binding.service_id {
-                self.pending_errors.push(format!(
-                    "GraphQL service ID `{configured}` does not match executable service ID `{}`",
-                    binding.service_id
-                ));
+                self.reject(GraphqlBuildError::ServiceIdMismatch {
+                    configured: configured.to_string(),
+                    executable: binding.service_id,
+                });
                 return self;
             }
         }
@@ -498,7 +497,7 @@ impl GraphqlEngineBuilder {
         match TypedCommandInventory::from_contracts(&contracts) {
             Ok(commands) => self.typed_commands = commands,
             Err(error) => {
-                self.pending_errors.push(error);
+                self.reject(error);
                 return self;
             }
         }
@@ -517,13 +516,13 @@ impl GraphqlEngineBuilder {
     ) -> Self {
         let name = M::schema().model_name.clone();
         if !self.catalog.contains_key(&name) {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "read_store for unregistered model `{name}` (call `.model` first)"
             ));
             return self;
         }
         if self.read_stores.contains_key(&name) {
-            self.pending_errors.push(format!(
+            self.reject(format!(
                 "read_store for model `{name}` was configured more than once"
             ));
             return self;
@@ -642,8 +641,7 @@ impl GraphqlEngineBuilder {
     /// starve one-shot queries. Must be at least 1.
     pub fn live_concurrency(mut self, n: usize) -> Self {
         if n == 0 {
-            self.pending_errors
-                .push("live_concurrency must be at least 1".into());
+            self.reject("live_concurrency must be at least 1");
         }
         self.live_concurrency = n;
         self
@@ -667,11 +665,11 @@ impl GraphqlEngineBuilder {
     }
 
     pub fn build(mut self) -> Result<GraphqlEngine, GraphqlBuildError> {
-        if !self.pending_errors.is_empty() {
-            return Err(GraphqlBuildError(self.pending_errors.join("; ")));
+        if let Some(error) = self.pending_error.take() {
+            return Err(error);
         }
         let identity = self.identity.take().ok_or_else(|| {
-            GraphqlBuildError(
+            GraphqlBuildError::Invalid(
                 "GraphQL engine has no identity mode; call .identity(..) with IdentityConfig::oidc_bearer, ::gateway or ::dev_headers"
                     .into(),
             )
@@ -680,17 +678,17 @@ impl GraphqlEngineBuilder {
             || self.websocket.idle_timeout.is_zero()
             || self.websocket.max_live_queries == 0
         {
-            return Err(GraphqlBuildError(
+            return Err(GraphqlBuildError::Invalid(
                 "GraphQL WebSocket limits must all be greater than zero".into(),
             ));
         }
         if self.protocol_namespace.is_some() && self.protocol_token_key.is_none() {
-            return Err(GraphqlBuildError(
+            return Err(GraphqlBuildError::Invalid(
                 "GraphQL protocol namespace requires a protocol token key".into(),
             ));
         }
         if self.protocol_token_key.is_some() && self.service_id.is_none() {
-            return Err(GraphqlBuildError(
+            return Err(GraphqlBuildError::Invalid(
                 "GraphQL protocol tokens require a stable service ID; construct the engine with GraphqlEngine::from_schema_catalog or GraphqlEngineBuilder::service_id"
                     .into(),
             ));
@@ -703,24 +701,24 @@ impl GraphqlEngineBuilder {
             .collect::<BTreeMap<_, _>>();
         self.typed_commands
             .bind_direct_projection_targets(&self.projectors, &model_schemas)
-            .map_err(GraphqlBuildError)?;
+            .map_err(GraphqlBuildError::Invalid)?;
 
         if let Some(expected) = self.command_binding.as_ref() {
             let service_id = self.service_id.as_deref().ok_or_else(|| {
-                GraphqlBuildError(
+                GraphqlBuildError::Invalid(
                     "bound typed command inventory is missing its GraphQL service ID".into(),
                 )
             })?;
             let contracts = self.typed_commands.contracts_for_binding();
             let actual = TypedServiceCommandBinding::from_contracts(service_id, &contracts)
-                .map_err(GraphqlBuildError)?;
+                .map_err(GraphqlBuildError::Invalid)?;
             // The builder copied this exact private command inventory from the
             // service and prevents later replacement. Its only intentional
             // structural change is the framework-owned direct-owner binding
             // above, so retain the pre-bind exact Rust type proof and publish
             // the final bound fingerprint for Service attachment.
             if actual.service_id != expected.service_id || actual.types != expected.types {
-                return Err(GraphqlBuildError(
+                return Err(GraphqlBuildError::Invalid(
                     "final GraphQL command inventory differs from the bound executable service inventory"
                         .into(),
                 ));
@@ -739,7 +737,7 @@ impl GraphqlEngineBuilder {
             for role in source.roles() {
                 if let Some(roles) = &declared_roles {
                     if !roles.contains(&role) && role != self.anonymous_role {
-                        return Err(GraphqlBuildError(format!(
+                        return Err(GraphqlBuildError::Invalid(format!(
                             "{} `{}` grants undeclared role `{role}`",
                             source.section(),
                             source.name()
@@ -753,7 +751,7 @@ impl GraphqlEngineBuilder {
             if let Some(roles) = &declared_roles {
                 if !roles.contains(role) && role != &anonymous {
                     let model = grants.keys().next().map(String::as_str).unwrap_or("");
-                    return Err(GraphqlBuildError(format!(
+                    return Err(GraphqlBuildError::Invalid(format!(
                         "permission for undeclared role `{role}` (model `{model}`)"
                     )));
                 }
@@ -770,7 +768,7 @@ impl GraphqlEngineBuilder {
                     filter.visit_claims(|claim| claims.push(claim.to_string()));
                 }
                 if !claims.is_empty() {
-                    return Err(GraphqlBuildError(format!(
+                    return Err(GraphqlBuildError::Invalid(format!(
                         "claim() is not allowed in anonymous role filters (model `{model}`, claims: {})",
                         claims.join(", ")
                     )));
@@ -790,11 +788,11 @@ impl GraphqlEngineBuilder {
                 match rel.kind {
                     RelationshipKind::HasMany | RelationshipKind::BelongsTo => {
                         resolve_direct_join_keys(&entry.schema, rel, &target.schema)
-                            .map_err(|e| GraphqlBuildError(e.to_string()))?;
+                            .map_err(|e| GraphqlBuildError::Invalid(e.to_string()))?;
                     }
                     RelationshipKind::ManyToMany => {
                         if rel.through.is_none() {
-                            return Err(GraphqlBuildError(format!(
+                            return Err(GraphqlBuildError::Invalid(format!(
                                 "model `{}` relationship `{}` many-to-many must declare `through`",
                                 entry.schema.model_name, rel.field_name
                             )));
@@ -808,7 +806,7 @@ impl GraphqlEngineBuilder {
                                         &through.schema,
                                         &target.schema,
                                     )
-                                    .map_err(|e| GraphqlBuildError(e.to_string()))?;
+                                    .map_err(|e| GraphqlBuildError::Invalid(e.to_string()))?;
                                 }
                             }
                         }
@@ -824,7 +822,7 @@ impl GraphqlEngineBuilder {
             GraphqlPool::Sqlite(_) => SqlDialect::Sqlite,
             #[allow(unreachable_patterns)]
             _ => {
-                return Err(GraphqlBuildError(
+                return Err(GraphqlBuildError::Invalid(
                     "GraphqlPool has no store feature enabled".into(),
                 ));
             }
@@ -837,7 +835,7 @@ impl GraphqlEngineBuilder {
             self.max_bool_width,
             self.max_in_list,
         )
-        .map_err(|error| GraphqlBuildError(error.to_string()))?;
+        .map_err(|error| GraphqlBuildError::Invalid(error.to_string()))?;
         let tables: Vec<TableSchema> = self
             .catalog
             .values()
@@ -855,17 +853,17 @@ impl GraphqlEngineBuilder {
         };
         let full_surface = Arc::new(
             build_surface(&tables, &surface_options)
-                .map_err(GraphqlBuildError)?
+                .map_err(GraphqlBuildError::Invalid)?
                 .with_typed_commands(&self.typed_commands)
-                .map_err(GraphqlBuildError)?
+                .map_err(GraphqlBuildError::Invalid)?
                 .with_service_binding(self.command_binding.clone())
                 .with_projection_owners(self.projectors.clone())
-                .map_err(GraphqlBuildError)?
+                .map_err(GraphqlBuildError::Invalid)?
                 .with_external_sources(external_sources.iter().cloned())
-                .map_err(GraphqlBuildError)?,
+                .map_err(GraphqlBuildError::Invalid)?,
         );
         let query_protocol = if self.protocol_token_key.is_some() {
-            QueryProtocolRuntime::compile(&full_surface).map_err(GraphqlBuildError)?
+            QueryProtocolRuntime::compile(&full_surface).map_err(GraphqlBuildError::Invalid)?
         } else {
             QueryProtocolRuntime::default()
         };
@@ -877,7 +875,7 @@ impl GraphqlEngineBuilder {
                     &full_surface,
                 )
                 .map(Arc::new)
-                .map_err(|error| GraphqlBuildError(error.to_string()))
+                .map_err(|error| GraphqlBuildError::Invalid(error.to_string()))
             })
             .transpose()?;
 
@@ -896,15 +894,17 @@ impl GraphqlEngineBuilder {
         for role in &roles {
             let no_grants = BTreeMap::new();
             let grants = self.permissions.get(role).unwrap_or(&no_grants);
-            let role_surface =
-                Arc::new(surface_for_role(&full_surface, role, grants).map_err(GraphqlBuildError)?);
+            let role_surface = Arc::new(
+                surface_for_role(&full_surface, role, grants)
+                    .map_err(GraphqlBuildError::Invalid)?,
+            );
             let schema = dyn_schema::build_role_schema(
                 &role_surface,
                 self.max_depth,
                 self.max_fields,
                 role == &anonymous && !self.introspection_for_anonymous,
             )
-            .map_err(GraphqlBuildError)?;
+            .map_err(GraphqlBuildError::Invalid)?;
             if self.graphiql {
                 let graphiql_schema = dyn_schema::build_role_schema(
                     &role_surface,
@@ -912,7 +912,7 @@ impl GraphqlEngineBuilder {
                     self.max_fields.max(GRAPHIQL_INTROSPECTION_MAX_FIELDS_FLOOR),
                     role == &anonymous && !self.introspection_for_anonymous,
                 )
-                .map_err(GraphqlBuildError)?;
+                .map_err(GraphqlBuildError::Invalid)?;
                 graphiql_schemas.insert(role.clone(), graphiql_schema);
             }
             if self.protocol_token_key.is_some() {
@@ -928,12 +928,12 @@ impl GraphqlEngineBuilder {
                     client_execution.clone(),
                 )
                 .map_err(|error| {
-                    GraphqlBuildError(format!(
+                    GraphqlBuildError::Invalid(format!(
                         "failed to derive GraphQL protocol surface for role `{role}`: {error}"
                     ))
                 })?;
                 let manifest = export.manifest().map_err(|error| {
-                    GraphqlBuildError(format!(
+                    GraphqlBuildError::Invalid(format!(
                         "failed to derive GraphQL protocol surface for role `{role}`: {error}"
                     ))
                 })?;
@@ -963,7 +963,7 @@ impl GraphqlEngineBuilder {
             // Eligible set is stamped on the surface identity for protocol open.
             for role in &registration.schema_roles {
                 if !role_surfaces.contains_key(role) {
-                    return Err(GraphqlBuildError(format!(
+                    return Err(GraphqlBuildError::Invalid(format!(
                         "client application surface `{application}` schema role `{role}` is not configured"
                     )));
                 }
@@ -971,7 +971,7 @@ impl GraphqlEngineBuilder {
             }
             for role in &registration.eligible_roles {
                 if !role_surfaces.contains_key(role) {
-                    return Err(GraphqlBuildError(format!(
+                    return Err(GraphqlBuildError::Invalid(format!(
                         "client application surface `{application}` eligible role `{role}` is not configured"
                     )));
                 }
@@ -984,7 +984,7 @@ impl GraphqlEngineBuilder {
                     &registration.schema_roles,
                     &self.permissions,
                 )
-                .map_err(GraphqlBuildError)?,
+                .map_err(GraphqlBuildError::Invalid)?,
             );
             if self.protocol_token_key.is_some() {
                 let service_id = self
@@ -996,12 +996,12 @@ impl GraphqlEngineBuilder {
                     Arc::clone(&application_surface),
                     client_execution.clone(),
                 )
-                .map_err(|error| GraphqlBuildError(format!(
+                .map_err(|error| GraphqlBuildError::Invalid(format!(
                     "failed to derive GraphQL protocol surface for application `{application}`: {error}"
                 )))?;
                 let manifest = export.manifest()
                 .map_err(|error| {
-                    GraphqlBuildError(format!(
+                    GraphqlBuildError::Invalid(format!(
                         "failed to derive GraphQL protocol surface for application `{application}`: {error}"
                     ))
                 })?;
@@ -1039,7 +1039,7 @@ impl GraphqlEngineBuilder {
                         self.max_fields,
                         false,
                     )
-                    .map_err(GraphqlBuildError)?;
+                    .map_err(GraphqlBuildError::Invalid)?;
                     schemas.insert(privilege_key.clone(), app_schema);
                     if self.graphiql {
                         let graphiql_schema = dyn_schema::build_role_schema(
@@ -1048,7 +1048,7 @@ impl GraphqlEngineBuilder {
                             self.max_fields.max(GRAPHIQL_INTROSPECTION_MAX_FIELDS_FLOOR),
                             false,
                         )
-                        .map_err(GraphqlBuildError)?;
+                        .map_err(GraphqlBuildError::Invalid)?;
                         graphiql_schemas.insert(privilege_key.clone(), graphiql_schema);
                     }
                     role_surfaces.insert(privilege_key.clone(), Arc::clone(&application_surface));

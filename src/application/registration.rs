@@ -251,14 +251,18 @@ impl ContractCompiler {
     /// Compile the selected client artifact from the same Surface identity.
     pub fn client_manifest(&self) -> Result<DistributedClientManifest, ClientManifestError> {
         let surface = self.surface.clone().ok_or_else(|| {
-            ClientManifestError("ContractCompiler requires one bound Surface contract".into())
+            ClientManifestError::Invalid(
+                "ContractCompiler requires one bound Surface contract".into(),
+            )
         })?;
-        let expected = self.bound_surface_spec().map_err(ClientManifestError)?;
+        let expected = self
+            .bound_surface_spec()
+            .map_err(ClientManifestError::Invalid)?;
         let export = DistributedClientSurfaceExport::from_contract(self.name.clone(), surface)?;
         let actual = SurfaceSpec::from_surface(expected.id.clone(), export.surface().as_ref())
-            .map_err(|error| ClientManifestError(error.to_string()))?;
+            .map_err(|error| ClientManifestError::Invalid(error.to_string()))?;
         if actual.id != expected.id || actual.fingerprint != expected.fingerprint {
-            return Err(ClientManifestError(
+            return Err(ClientManifestError::Invalid(
                 "client manifest Surface identity diverges from the compiler contract".into(),
             ));
         }
@@ -355,7 +359,10 @@ mod tests {
         let compiler = ContractCompiler::new("contracts");
         assert_eq!(compiler.surface().unwrap_err(), UNBOUND);
         assert_eq!(compiler.graphql_sdl().unwrap_err(), UNBOUND);
-        assert_eq!(compiler.client_manifest().unwrap_err().0, UNBOUND);
+        assert_eq!(
+            compiler.client_manifest().unwrap_err(),
+            ClientManifestError::Invalid(UNBOUND.into())
+        );
         assert_eq!(
             compiler.manifest().unwrap_err(),
             crate::application::ApplicationError::InvalidSpec(UNBOUND.into())
