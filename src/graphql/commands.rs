@@ -103,7 +103,7 @@ impl TypedCommandInventory {
         &mut self,
         projectors: &[SurfaceProjectionOwner],
         model_schemas: &BTreeMap<String, crate::table::TableSchema>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::graphql::SurfaceError> {
         validate_direct_modeled_owner_compatibility(projectors)?;
         let mut compiled_projectors = BTreeMap::new();
         for projector in projectors {
@@ -154,7 +154,7 @@ impl TypedCommandInventory {
                     return Err(format!(
                         "typed projected command `{name}` output model `{}` has no registered SurfaceProjector owner",
                         projected.model
-                    ));
+                    ).into());
                 }
                 _ => {
                     return Err(format!(
@@ -165,7 +165,7 @@ impl TypedCommandInventory {
                             .map(|owner| owner.name.as_str())
                             .collect::<Vec<_>>()
                             .join(", ")
-                    ));
+                    ).into());
                 }
             };
             let registered_schema = model_schemas
@@ -178,13 +178,13 @@ impl TypedCommandInventory {
                 return Err(format!(
                     "typed projected command `{name}` retained schema for `{}` differs from the registered full table schema",
                     projected.model
-                ));
+                ).into());
             }
             if !projected.partition_matches(&projector.partition) {
                 return Err(format!(
                     "typed projected command `{name}` does not provide the partition mapping required by projector `{}`",
                     projector.name
-                ));
+                ).into());
             }
             let (protocol_topology, ownership) = compiled_projectors
                 .get(&projector.name)

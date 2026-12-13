@@ -152,6 +152,11 @@ pub enum GraphqlBuildError {
         configured: String,
         executable: String,
     },
+    /// The service's typed command inventory is invalid.
+    Command(crate::command::TypedCommandError),
+    /// The read-model catalog or command inventory does not form a valid
+    /// [`Surface`](crate::graphql::Surface).
+    Surface(crate::graphql::SurfaceError),
     /// Any other invalid configuration; the message names it.
     Invalid(String),
 }
@@ -166,12 +171,31 @@ impl std::fmt::Display for GraphqlBuildError {
                 f,
                 "GraphQL service ID `{configured}` does not match executable service ID `{executable}`"
             ),
+            Self::Command(error) => write!(f, "{error}"),
+            Self::Surface(error) => write!(f, "{error}"),
             Self::Invalid(message) => f.write_str(message),
         }
     }
 }
 
 impl std::error::Error for GraphqlBuildError {}
+
+impl From<crate::command::TypedCommandError> for GraphqlBuildError {
+    fn from(error: crate::command::TypedCommandError) -> Self {
+        Self::Command(error)
+    }
+}
+
+/// A command inventory failure keeps one shape whether the service binding
+/// or the Surface found it.
+impl From<crate::graphql::SurfaceError> for GraphqlBuildError {
+    fn from(error: crate::graphql::SurfaceError) -> Self {
+        match error {
+            crate::graphql::SurfaceError::Command(error) => Self::Command(error),
+            error => Self::Surface(error),
+        }
+    }
+}
 
 impl From<String> for GraphqlBuildError {
     fn from(message: String) -> Self {

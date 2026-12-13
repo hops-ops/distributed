@@ -93,7 +93,7 @@ fn full_surface(service: &Service) -> Result<Surface, ApplicationError> {
     build_surface(&read_models().catalog().tables, &SurfaceOptions::sqlite())
         .and_then(|surface| surface.with_projection_owners(projections().all_owners()))
         .and_then(|surface| surface.with_service(service))
-        .map_err(ApplicationError::InvalidSpec)
+        .map_err(|error| ApplicationError::InvalidSpec(error.to_string()))
 }
 
 /// The logical application: the Service's command namespaces as modules,

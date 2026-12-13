@@ -344,6 +344,7 @@ fn authenticated_flat_event_field_preserves_wire_name_and_rejects_invalid_bindin
     assert!(
         TypedServiceCommandBinding::from_contracts("members", &[mismatched])
             .unwrap_err()
+            .to_string()
             .contains("differs from its exact typed body descriptor")
     );
     let mismatched_flat = typed_command::<Input, Succeeded<Payload>>("todo.bad-flat-body")
@@ -353,6 +354,7 @@ fn authenticated_flat_event_field_preserves_wire_name_and_rejects_invalid_bindin
     assert!(
         TypedServiceCommandBinding::from_contracts("members", &[mismatched_flat])
             .unwrap_err()
+            .to_string()
             .contains("differs from its exact typed body descriptor")
     );
     let undeclared = typed_command::<Input, Succeeded<Payload>>("member.undeclared")
@@ -361,6 +363,7 @@ fn authenticated_flat_event_field_preserves_wire_name_and_rejects_invalid_bindin
     assert!(
         TypedServiceCommandBinding::from_contracts("members", &[undeclared])
             .unwrap_err()
+            .to_string()
             .contains("outside its exact emitted event set")
     );
 }
@@ -397,7 +400,9 @@ fn authenticated_user_field_merges_with_known_values_and_rejects_unknown_fields(
     .authenticated_user_field::<TodoStateChanged, TodoState>("missing")
     .into_contract();
     let error = TypedServiceCommandBinding::from_contracts("todos", &[invalid]).unwrap_err();
-    assert!(error.contains("is not one exact emitted-event body field"));
+    assert!(error
+        .to_string()
+        .contains("is not one exact emitted-event body field"));
 }
 
 #[test]
@@ -409,6 +414,7 @@ fn command_event_registration_rejects_duplicates_and_conflicting_schemas() {
     assert!(
         TypedServiceCommandBinding::from_contracts("todos", &[duplicate])
             .unwrap_err()
+            .to_string()
             .contains("repeats an exact emitted")
     );
 
@@ -418,6 +424,7 @@ fn command_event_registration_rejects_duplicates_and_conflicting_schemas() {
     assert!(
         TypedServiceCommandBinding::from_contracts("todos", &[conflicting])
             .unwrap_err()
+            .to_string()
             .contains("conflicting schemas")
     );
 }
@@ -430,6 +437,7 @@ fn command_registration_distrusts_manual_event_contracts() {
     assert!(
         TypedServiceCommandBinding::from_contracts("todos", &[mismatched_name])
             .unwrap_err()
+            .to_string()
             .contains("differs from descriptor name")
     );
 
@@ -445,6 +453,7 @@ fn command_registration_distrusts_manual_event_contracts() {
     assert!(
         TypedServiceCommandBinding::from_contracts("todos", &[mismatched_state])
             .unwrap_err()
+            .to_string()
             .contains("does not exactly describe")
     );
 }
@@ -463,6 +472,7 @@ fn command_preview_requires_membership_and_rejects_server_only_sources() {
     assert!(
         TypedServiceCommandBinding::from_contracts("todos", &[outside])
             .unwrap_err()
+            .to_string()
             .contains("outside its exact emitted event set")
     );
 
@@ -477,6 +487,7 @@ fn command_preview_requires_membership_and_rejects_server_only_sources() {
     assert!(
         TypedServiceCommandBinding::from_contracts("todos", &[server_only])
             .unwrap_err()
+            .to_string()
             .contains("server-only preview provenance")
     );
 }
@@ -587,7 +598,9 @@ fn binding_rejects_missing_command_type_ids() {
     let mut contract = typed_command::<Input, Succeeded<Payload>>("todo.create").into_contract();
     contract.input.type_id = None;
     let error = TypedServiceCommandBinding::from_contracts("todos", &[contract]).unwrap_err();
-    assert!(error.contains("input command metadata is missing"));
+    assert!(error
+        .to_string()
+        .contains("input command metadata is missing"));
 }
 
 #[test]
@@ -1133,11 +1146,12 @@ mod commit_evidence {
             let mut contracts = vec![succeeded(), atomic.clone()];
             edit(&mut contracts);
             let error = TypedServiceCommandBinding::from_contracts("rows", &contracts).unwrap_err();
-            assert!(error.contains(expected), "{name}: {error}");
+            assert!(error.to_string().contains(expected), "{name}: {error}");
         }
         assert!(
             TypedServiceCommandBinding::from_contracts(" ", &[succeeded()])
                 .unwrap_err()
+                .to_string()
                 .contains("non-empty service ID")
         );
     }

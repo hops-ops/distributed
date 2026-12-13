@@ -894,10 +894,10 @@ where
                 }
                 let current_canonical = current_without_owner
                     .canonical_value()
-                    .map_err(GraphqlServiceBindError::InvalidInventory)?;
+                    .map_err(|error| GraphqlServiceBindError::InvalidInventory(error.into()))?;
                 let bound_canonical = bound_without_owner
                     .canonical_value()
-                    .map_err(GraphqlServiceBindError::InvalidInventory)?;
+                    .map_err(|error| GraphqlServiceBindError::InvalidInventory(error.into()))?;
                 if current.consistency != bound.consistency
                     || current.projected_model != bound.projected_model
                     || current_canonical != bound_canonical
@@ -908,7 +908,7 @@ where
                 }
                 handler
                     .bind_direct_projection(bound.direct_projection.clone())
-                    .map_err(GraphqlServiceBindError::InvalidInventory)?;
+                    .map_err(|error| GraphqlServiceBindError::InvalidInventory(error.into()))?;
             }
         }
         Ok(())

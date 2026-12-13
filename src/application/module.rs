@@ -174,7 +174,7 @@ impl ProjectionSpec {
                 .iter()
                 .map(|modeled| modeled.canonical_contract_value())
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(ApplicationError::InvalidSpec)?,
+                .map_err(|error| ApplicationError::InvalidSpec(error.to_string()))?,
             partition: serde_json::to_value(&owner.partition)?,
             fingerprint: String::new(),
         };

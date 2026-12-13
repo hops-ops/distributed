@@ -37,7 +37,7 @@ impl GraphqlEngine {
             .role_surfaces
             .get(role)
             .ok_or_else(|| format!("role `{role}` is not configured for GraphQL"))?;
-        graphql_sdl_from_surface(surface)
+        graphql_sdl_from_surface(surface).map_err(|error| error.to_string())
     }
 
     /// Return the exact role Surface instance used to construct the runtime

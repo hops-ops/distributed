@@ -323,7 +323,9 @@ fn causal_surface_commands_accept_modeled_event_selectors_but_not_empty_authorit
         .unwrap()
         .with_typed_commands(&test_inventory([empty]))
         .unwrap_err();
-    assert!(error.contains("must declare at least one expected projector confirmation"));
+    assert!(error
+        .to_string()
+        .contains("must declare at least one expected projector confirmation"));
 }
 
 #[test]
@@ -364,7 +366,9 @@ fn postgres_surface_includes_pg_json_comparison_ops() {
 fn surface_rejects_duplicate_stable_model_ids() {
     let error = build_surface(&[orders(), orders()], &SurfaceOptions::sqlite()).unwrap_err();
     assert!(
-        error.contains("duplicate table model id `OrderView`"),
+        error
+            .to_string()
+            .contains("duplicate table model id `OrderView`"),
         "{error}"
     );
 }
@@ -376,7 +380,9 @@ fn surface_rejects_model_and_generated_auxiliary_type_collision() {
     colliding.table_name = "other_orders".into();
     let error = build_surface(&[orders(), colliding], &SurfaceOptions::sqlite()).unwrap_err();
     assert!(
-        error.contains("`orders_bool_exp` collides with another Surface type"),
+        error
+            .to_string()
+            .contains("`orders_bool_exp` collides with another Surface type"),
         "{error}"
     );
 }
@@ -395,7 +401,9 @@ fn projector_topology_rejects_duplicate_and_empty_ids() {
                 .models(["OrderView"]),
         ])
         .unwrap_err();
-    assert!(duplicate.contains("duplicate projector name `orders`"));
+    assert!(duplicate
+        .to_string()
+        .contains("duplicate projector name `orders`"));
 
     let empty_fact = surface
         .clone()
@@ -403,7 +411,7 @@ fn projector_topology_rejects_duplicate_and_empty_ids() {
             .facts([""])
             .models(["OrderView"])])
         .unwrap_err();
-    assert!(empty_fact.contains("fact id must not be empty"));
+    assert!(empty_fact.to_string().contains("fact id must not be empty"));
 
     let empty_model = surface
         .clone()
@@ -411,17 +419,23 @@ fn projector_topology_rejects_duplicate_and_empty_ids() {
             .facts(["order.changed"])
             .models([""])])
         .unwrap_err();
-    assert!(empty_model.contains("model id must not be empty"));
+    assert!(empty_model
+        .to_string()
+        .contains("model id must not be empty"));
 
     let no_facts = surface
         .clone()
         .with_projectors([SurfaceProjector::new("orders").models(["OrderView"])])
         .unwrap_err();
-    assert!(no_facts.contains("must declare at least one fact"));
+    assert!(no_facts
+        .to_string()
+        .contains("must declare at least one fact"));
     let no_models = surface
         .with_projectors([SurfaceProjector::new("orders").facts(["order.changed"])])
         .unwrap_err();
-    assert!(no_models.contains("must declare at least one model"));
+    assert!(no_models
+        .to_string()
+        .contains("must declare at least one model"));
 }
 
 #[test]
@@ -443,7 +457,9 @@ fn direct_projection_owner_requires_models_but_not_facts() {
         .unwrap()
         .with_projection_owners([SurfaceDirectProjection::new("orders").into()])
         .unwrap_err();
-    assert!(error.contains("must declare at least one model"));
+    assert!(error
+        .to_string()
+        .contains("must declare at least one model"));
 }
 
 #[test]
@@ -511,7 +527,9 @@ fn direct_modeled_owner_rejects_incompatible_physical_topology() {
         .unwrap_err();
 
     assert!(
-        error.contains("incompatible active physical topologies"),
+        error
+            .to_string()
+            .contains("incompatible active physical topologies"),
         "{error}"
     );
 }
@@ -545,7 +563,9 @@ fn direct_modeled_owner_rejects_incompatible_partition_protocol() {
         .unwrap_err();
 
     assert!(
-        error.contains("incompatible active partition protocols"),
+        error
+            .to_string()
+            .contains("incompatible active partition protocols"),
         "{error}"
     );
 }
@@ -649,7 +669,9 @@ fn query_protocol_rejects_modeled_binding_without_physical_topology() {
             .into()])
         .unwrap_err();
     assert!(
-        error.contains("has no physical observation topology"),
+        error
+            .to_string()
+            .contains("has no physical observation topology"),
         "{error}"
     );
 }
@@ -686,7 +708,9 @@ fn query_protocol_rejects_multiple_active_modeled_physical_topologies() {
             .modeled(second_modeled)])
         .unwrap_err();
     assert!(
-        error.contains("incompatible live physical topologies"),
+        error
+            .to_string()
+            .contains("incompatible live physical topologies"),
         "{error}"
     );
 }
@@ -773,10 +797,12 @@ fn selected_surfaces_reject_command_and_projector_reattachment() {
         .clone()
         .with_typed_commands(&TypedCommandInventory::empty())
         .unwrap_err()
+        .to_string()
         .contains("before authorization selection"));
     assert!(selected
         .with_projectors(Vec::<SurfaceProjector>::new())
         .unwrap_err()
+        .to_string()
         .contains("before authorization selection"));
 
     let grants_by_role = BTreeMap::from([("user".into(), grants)]);
@@ -792,10 +818,12 @@ fn selected_surfaces_reject_command_and_projector_reattachment() {
         .clone()
         .with_typed_commands(&TypedCommandInventory::empty())
         .unwrap_err()
+        .to_string()
         .contains("before authorization selection"));
     assert!(application
         .with_projectors(Vec::<SurfaceProjector>::new())
         .unwrap_err()
+        .to_string()
         .contains("before authorization selection"));
 }
 
@@ -811,6 +839,7 @@ fn role_policy_rejects_non_finite_and_hides_js_unsafe_integers() {
         )]);
         assert!(surface_for_role(&full, "user", &grants)
             .unwrap_err()
+            .to_string()
             .contains("must be finite"));
     }
 
@@ -856,7 +885,9 @@ fn command_surface_rejects_duplicate_mutation_field_ids() {
         .unwrap()
         .with_typed_commands(&commands)
         .unwrap_err();
-    assert!(error.contains("duplicate command mutation field `orders_write`"));
+    assert!(error
+        .to_string()
+        .contains("duplicate command mutation field `orders_write`"));
 }
 
 #[test]
@@ -870,7 +901,12 @@ fn command_surface_rejects_empty_nested_and_surface_colliding_types() {
         .unwrap()
         .with_typed_commands(&empty)
         .unwrap_err();
-    assert!(error.contains("must declare at least one field"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("must declare at least one field"),
+        "{error}"
+    );
 
     let nested = test_inventory([test_command(
         "order.nested_empty",
@@ -892,7 +928,9 @@ fn command_surface_rejects_empty_nested_and_surface_colliding_types() {
         .unwrap()
         .with_typed_commands(&nested)
         .unwrap_err();
-    assert!(error.contains("`InnerPayload` must declare at least one field"));
+    assert!(error
+        .to_string()
+        .contains("`InnerPayload` must declare at least one field"));
 
     let collision = test_inventory([test_command(
         "order.collision",
@@ -914,7 +952,9 @@ fn command_surface_rejects_empty_nested_and_surface_colliding_types() {
         .unwrap()
         .with_typed_commands(&collision)
         .unwrap_err();
-    assert!(error.contains("collides with a Surface GraphQL type"));
+    assert!(error
+        .to_string()
+        .contains("collides with a Surface GraphQL type"));
 }
 
 #[test]
@@ -977,7 +1017,9 @@ fn projected_output_reuse_and_sdl_emission_use_the_same_exact_predicate() {
     )
     .unwrap_err();
     assert!(
-        error.contains("does not match the normalized Surface model columns"),
+        error
+            .to_string()
+            .contains("does not match the normalized Surface model columns"),
         "{error}"
     );
 }
@@ -1012,7 +1054,9 @@ fn pool_free_role_selection_rejects_invalid_grants_and_policy_references() {
         &BTreeMap::from([("TypoView".into(), read().all_columns())]),
     )
     .unwrap_err();
-    assert!(unknown_model.contains("unknown model `TypoView`"));
+    assert!(unknown_model
+        .to_string()
+        .contains("unknown model `TypoView`"));
 
     let unknown_column = surface_for_role(
         &full,
@@ -1020,7 +1064,9 @@ fn pool_free_role_selection_rejects_invalid_grants_and_policy_references() {
         &BTreeMap::from([("OrderView".into(), read().columns(["order_id", "statuz"]))]),
     )
     .unwrap_err();
-    assert!(unknown_column.contains("unknown column `statuz` in permission"));
+    assert!(unknown_column
+        .to_string()
+        .contains("unknown column `statuz` in permission"));
 
     let unknown_filter_column = surface_for_role(
         &full,
@@ -1033,7 +1079,9 @@ fn pool_free_role_selection_rejects_invalid_grants_and_policy_references() {
         )]),
     )
     .unwrap_err();
-    assert!(unknown_filter_column.contains("unknown column `statuz` in filter"));
+    assert!(unknown_filter_column
+        .to_string()
+        .contains("unknown column `statuz` in filter"));
 
     let unknown_relationship = surface_for_role(
         &full,
@@ -1047,7 +1095,9 @@ fn pool_free_role_selection_rejects_invalid_grants_and_policy_references() {
         )]),
     )
     .unwrap_err();
-    assert!(unknown_relationship.contains("is not a relationship on model `OrderView`"));
+    assert!(unknown_relationship
+        .to_string()
+        .contains("is not a relationship on model `OrderView`"));
 }
 
 #[test]
@@ -1066,8 +1116,14 @@ fn pool_free_role_selection_rejects_mistyped_row_policy_literals() {
         )]),
     )
     .unwrap_err();
-    assert!(cmp_error.contains("literal kind `json`"), "{cmp_error}");
-    assert!(cmp_error.contains("column `status`"), "{cmp_error}");
+    assert!(
+        cmp_error.to_string().contains("literal kind `json`"),
+        "{cmp_error}"
+    );
+    assert!(
+        cmp_error.to_string().contains("column `status`"),
+        "{cmp_error}"
+    );
 
     let in_error = surface_for_role(
         &full,
@@ -1085,7 +1141,7 @@ fn pool_free_role_selection_rejects_mistyped_row_policy_literals() {
         )]),
     )
     .unwrap_err();
-    assert!(in_error.contains("IN operand 1"), "{in_error}");
+    assert!(in_error.to_string().contains("IN operand 1"), "{in_error}");
 }
 
 #[test]
@@ -1222,7 +1278,9 @@ fn surface_rejects_relationship_and_generated_aggregate_field_collisions() {
         kind: TableKind::ReadModel,
     };
     let error = build_surface(&[parent, child], &SurfaceOptions::sqlite()).unwrap_err();
-    assert!(error.contains("relationship aggregate `children_aggregate` collides"));
+    assert!(error
+        .to_string()
+        .contains("relationship aggregate `children_aggregate` collides"));
 }
 
 #[test]
@@ -1322,7 +1380,8 @@ fn pool_free_surface_rejects_a_partial_composite_belongs_to_key() {
     };
     let error = build_surface(&[simple, composite], &SurfaceOptions::sqlite()).unwrap_err();
     assert!(
-        error.contains("lists 1 column") && error.contains("primary key has 2"),
+        error.to_string().contains("lists 1 column")
+            && error.to_string().contains("primary key has 2"),
         "{error}"
     );
 }
@@ -1406,7 +1465,8 @@ fn row_policy_rejects_a_partial_composite_m2m_mapping() {
     )
     .unwrap_err();
     assert!(
-        error.contains("lists 1 through column") && error.contains("primary key has 2"),
+        error.to_string().contains("lists 1 through column")
+            && error.to_string().contains("primary key has 2"),
         "{error}"
     );
 }

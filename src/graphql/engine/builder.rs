@@ -700,8 +700,7 @@ impl GraphqlEngineBuilder {
             .map(|(model, entry)| (model.clone(), entry.schema.clone()))
             .collect::<BTreeMap<_, _>>();
         self.typed_commands
-            .bind_direct_projection_targets(&self.projectors, &model_schemas)
-            .map_err(GraphqlBuildError::Invalid)?;
+            .bind_direct_projection_targets(&self.projectors, &model_schemas)?;
 
         if let Some(expected) = self.command_binding.as_ref() {
             let service_id = self.service_id.as_deref().ok_or_else(|| {
@@ -711,7 +710,7 @@ impl GraphqlEngineBuilder {
             })?;
             let contracts = self.typed_commands.contracts_for_binding();
             let actual = TypedServiceCommandBinding::from_contracts(service_id, &contracts)
-                .map_err(GraphqlBuildError::Invalid)?;
+                .map_err(GraphqlBuildError::from)?;
             // The builder copied this exact private command inventory from the
             // service and prevents later replacement. Its only intentional
             // structural change is the framework-owned direct-owner binding
@@ -853,14 +852,14 @@ impl GraphqlEngineBuilder {
         };
         let full_surface = Arc::new(
             build_surface(&tables, &surface_options)
-                .map_err(GraphqlBuildError::Invalid)?
+                .map_err(GraphqlBuildError::from)?
                 .with_typed_commands(&self.typed_commands)
-                .map_err(GraphqlBuildError::Invalid)?
+                .map_err(GraphqlBuildError::from)?
                 .with_service_binding(self.command_binding.clone())
                 .with_projection_owners(self.projectors.clone())
-                .map_err(GraphqlBuildError::Invalid)?
+                .map_err(GraphqlBuildError::from)?
                 .with_external_sources(external_sources.iter().cloned())
-                .map_err(GraphqlBuildError::Invalid)?,
+                .map_err(GraphqlBuildError::from)?,
         );
         let query_protocol = if self.protocol_token_key.is_some() {
             QueryProtocolRuntime::compile(&full_surface).map_err(GraphqlBuildError::Invalid)?
@@ -895,8 +894,7 @@ impl GraphqlEngineBuilder {
             let no_grants = BTreeMap::new();
             let grants = self.permissions.get(role).unwrap_or(&no_grants);
             let role_surface = Arc::new(
-                surface_for_role(&full_surface, role, grants)
-                    .map_err(GraphqlBuildError::Invalid)?,
+                surface_for_role(&full_surface, role, grants).map_err(GraphqlBuildError::from)?,
             );
             let schema = dyn_schema::build_role_schema(
                 &role_surface,
@@ -984,7 +982,7 @@ impl GraphqlEngineBuilder {
                     &registration.schema_roles,
                     &self.permissions,
                 )
-                .map_err(GraphqlBuildError::Invalid)?,
+                .map_err(GraphqlBuildError::from)?,
             );
             if self.protocol_token_key.is_some() {
                 let service_id = self

@@ -77,7 +77,7 @@ fn graphql_representability_is_checked_only_when_exposing_the_command() {
     let result = build_surface(&[], &SurfaceOptions::sqlite())
         .unwrap()
         .with_module(&module);
-    assert!(result.unwrap_err().contains("record-id"));
+    assert!(result.unwrap_err().to_string().contains("record-id"));
 }
 
 #[derive(Deserialize, distributed::command::CommandInput)]

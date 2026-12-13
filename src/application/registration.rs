@@ -246,6 +246,7 @@ impl ContractCompiler {
                 .as_deref()
                 .ok_or_else(|| "ContractCompiler requires one bound Surface contract".to_owned())?,
         )
+        .map_err(|error| error.to_string())
     }
 
     /// Compile the selected client artifact from the same Surface identity.

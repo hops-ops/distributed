@@ -160,7 +160,7 @@ fn m2m_requires_through_error() {
         kind: TableKind::ReadModel,
     };
     let err = graphql_sdl_for_tables(&[posts]).unwrap_err();
-    assert!(err.contains("through"), "{err}");
+    assert!(err.to_string().contains("through"), "{err}");
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn invalid_name_errors() {
         kind: TableKind::ReadModel,
     };
     let err = graphql_sdl_for_tables(&[bad]).unwrap_err();
-    assert!(err.contains("valid GraphQL name"), "{err}");
+    assert!(err.to_string().contains("valid GraphQL name"), "{err}");
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn collision_errors() {
         kind: TableKind::ReadModel,
     };
     let err = graphql_sdl_for_tables(&[a, b]).unwrap_err();
-    assert!(err.contains("collides"), "{err}");
+    assert!(err.to_string().contains("collides"), "{err}");
 }
 
 #[test]

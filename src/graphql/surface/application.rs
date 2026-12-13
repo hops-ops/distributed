@@ -11,7 +11,7 @@ pub fn surface_for_role(
     surface: &Surface,
     role: &str,
     grants: &BTreeMap<String, ReadPermission>,
-) -> Result<Surface, String> {
+) -> Result<Surface, SurfaceError> {
     // Validate the complete declared topology before authorization filtering.
     validate_command_projection_topology(&surface.commands, &surface.projectors, &surface.models)?;
     validate_role_grants(surface, role, grants)?;
@@ -294,7 +294,7 @@ pub fn surface_for_role(
 /// column per remote column. Join SQL ANDs those equalities.
 pub(in crate::graphql::surface) fn validate_selected_composite_relationships(
     models: &BTreeMap<String, SurfaceModel>,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     for source in models.values() {
         for relationship in &source.relationships {
             let unpaired = match &relationship.keys {
@@ -309,7 +309,8 @@ pub(in crate::graphql::surface) fn validate_selected_composite_relationships(
                 return Err(format!(
                     "model `{}` relationship `{}` join keys must be non-empty and paired",
                     source.model_name, relationship.name
-                ));
+                )
+                .into());
             }
         }
     }
@@ -320,7 +321,7 @@ pub(in crate::graphql::surface) fn validate_role_grants(
     surface: &Surface,
     role: &str,
     grants: &BTreeMap<String, ReadPermission>,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     for (model, grant) in grants {
         let selected_model = surface
             .models
@@ -337,7 +338,8 @@ pub(in crate::graphql::surface) fn validate_role_grants(
                 {
                     return Err(format!(
                         "unknown column `{column}` in permission for `{model}` surface `{role}`"
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -368,7 +370,7 @@ pub(in crate::graphql::surface) fn validate_surface_filter(
     catalog: &BTreeMap<String, TableSchema>,
     model: &str,
     role: &str,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     match filter {
         FilterExpr::And(items) | FilterExpr::Or(items) => {
             for item in items {
@@ -391,7 +393,8 @@ pub(in crate::graphql::surface) fn validate_surface_filter(
             {
                 return Err(format!(
                     "claims cannot compare to Json columns (`{column}` on `{model}`)"
-                ));
+                )
+                .into());
             }
             validate_row_policy_operand_literal(column, &column_schema.column_type, Some(*op), rhs)
                 .map_err(|error| {
@@ -428,7 +431,8 @@ pub(in crate::graphql::surface) fn validate_surface_filter(
             {
                 return Err(format!(
                     "unknown column `{column}` in filter for `{model}` surface `{role}`"
-                ));
+                )
+                .into());
             }
         }
         FilterExpr::Rel { field, predicate } => {
@@ -501,21 +505,21 @@ pub fn surface_for_application(
     eligible_roles: &[String],
     schema_roles: &[String],
     grants_by_role: &BTreeMap<String, BTreeMap<String, ReadPermission>>,
-) -> Result<Surface, String> {
+) -> Result<Surface, SurfaceError> {
     if application.trim().is_empty() {
         return Err("application surface name must not be empty".into());
     }
     let mut eligible_roles = eligible_roles.to_vec();
     let mut schema_roles = schema_roles.to_vec();
     if eligible_roles.iter().any(|role| role.trim().is_empty()) {
-        return Err(format!(
-            "application surface `{application}` eligible roles must be nonempty"
-        ));
+        return Err(
+            format!("application surface `{application}` eligible roles must be nonempty").into(),
+        );
     }
     if schema_roles.iter().any(|role| role.trim().is_empty()) {
-        return Err(format!(
-            "application surface `{application}` schema roles must be nonempty"
-        ));
+        return Err(
+            format!("application surface `{application}` schema roles must be nonempty").into(),
+        );
     }
     let eligible_roles_were_unique = {
         let mut sorted = eligible_roles.clone();
@@ -532,22 +536,24 @@ pub fn surface_for_application(
     if eligible_roles.is_empty() {
         return Err(format!(
             "application surface `{application}` must declare at least one eligible role"
-        ));
+        )
+        .into());
     }
     if !eligible_roles_were_unique {
-        return Err(format!(
-            "application surface `{application}` eligible roles must be unique"
-        ));
+        return Err(
+            format!("application surface `{application}` eligible roles must be unique").into(),
+        );
     }
     if schema_roles.is_empty() {
         return Err(format!(
             "application surface `{application}` must declare at least one schema role"
-        ));
+        )
+        .into());
     }
     if !schema_roles_were_unique {
-        return Err(format!(
-            "application surface `{application}` schema roles must be unique"
-        ));
+        return Err(
+            format!("application surface `{application}` schema roles must be unique").into(),
+        );
     }
     if schema_roles
         .iter()
@@ -555,13 +561,15 @@ pub fn surface_for_application(
     {
         return Err(format!(
             "application surface `{application}` schema roles must be a subset of eligible roles"
-        ));
+        )
+        .into());
     }
     for role in &schema_roles {
         let Some(grants) = grants_by_role.get(role) else {
             return Err(format!(
                 "application surface `{application}` references undeclared schema role `{role}`"
-            ));
+            )
+            .into());
         };
         // Validate every schema role before intersecting. Differing predicates
         // collapse to ServerOnly below, but that must not hide a malformed

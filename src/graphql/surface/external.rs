@@ -14,6 +14,7 @@
 //! (debounced, hash-gated) whenever one of its read's change keys is
 //! published on the engine's `ChangeHub`.
 
+use super::SurfaceError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -200,7 +201,7 @@ pub(crate) fn validate_external_sources(
     sources: &[Arc<dyn ExternalReadSource>],
     existing_roots: &[&str],
     existing_types: &[&str],
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     let mut names = BTreeSet::new();
     let mut roots = existing_roots
         .iter()
@@ -213,7 +214,7 @@ pub(crate) fn validate_external_sources(
         if source.section().is_empty()
             || !names.insert((source.section().to_string(), source.name().to_string()))
         {
-            return Err(format!("duplicate or unnamed external read source {id}"));
+            return Err(format!("duplicate or unnamed external read source {id}").into());
         }
         for ty in source.types() {
             if !crate::graphql::naming::is_valid_graphql_name(&ty.name)
@@ -222,14 +223,15 @@ pub(crate) fn validate_external_sources(
                 return Err(format!(
                     "{id} type `{}` is invalid or collides with a model type",
                     ty.name
-                ));
+                )
+                .into());
             }
             for field in &ty.fields {
                 validate_field(&id, field)?;
             }
             match types.get(&ty.name) {
                 Some(existing) if existing != &ty => {
-                    return Err(format!("{id} redefines type `{}`", ty.name));
+                    return Err(format!("{id} redefines type `{}`", ty.name).into());
                 }
                 _ => {
                     types.insert(ty.name.clone(), ty);
@@ -243,13 +245,15 @@ pub(crate) fn validate_external_sources(
                 return Err(format!(
                     "{id} root `{}` is invalid or collides with another root",
                     root.name
-                ));
+                )
+                .into());
             }
             if !types.contains_key(&root.type_name) {
                 return Err(format!(
                     "{id} root `{}` returns undeclared type `{}`",
                     root.name, root.type_name
-                ));
+                )
+                .into());
             }
             for argument in &root.arguments {
                 validate_field(&id, argument)?;
@@ -259,14 +263,15 @@ pub(crate) fn validate_external_sources(
     Ok(())
 }
 
-fn validate_field(id: &str, field: &ExternalField) -> Result<(), String> {
+fn validate_field(id: &str, field: &ExternalField) -> Result<(), SurfaceError> {
     if !crate::graphql::naming::is_valid_graphql_name(&field.name)
         || !SCALARS.contains(&field.type_name.as_str())
     {
         return Err(format!(
             "{id} field `{}: {}` must be a valid name of a built-in scalar",
             field.name, field.type_name
-        ));
+        )
+        .into());
     }
     Ok(())
 }

@@ -647,14 +647,14 @@ fn attaching_sources_refuses_duplicates_and_root_collisions() {
     let duplicate = empty()
         .with_external_sources(sources([xp_surface(), xp_surface()]))
         .unwrap_err();
-    assert!(duplicate.contains("duplicate"), "{duplicate}");
+    assert!(duplicate.to_string().contains("duplicate"), "{duplicate}");
     // `xpMy` + `Rank` collides with `xp` + `MyRank`.
     let colliding = LeaderboardSurface::single("xpMy", &xp_board())
         .grant("moderator", LeaderboardGrant::read().rank_any_member());
     let collision = empty()
         .with_external_sources(sources([xp_surface(), colliding]))
         .unwrap_err();
-    assert!(collision.contains("collides"), "{collision}");
+    assert!(collision.to_string().contains("collides"), "{collision}");
     // Two sources share the entry type.
     assert!(empty()
         .with_external_sources(sources([xp_surface(), season_surface()]))
@@ -662,5 +662,5 @@ fn attaching_sources_refuses_duplicates_and_root_collisions() {
     let invalid = empty()
         .with_external_sources(sources([xp_surface().limits(0, 1, 1)]))
         .unwrap_err();
-    assert!(invalid.contains("limits"), "{invalid}");
+    assert!(invalid.to_string().contains("limits"), "{invalid}");
 }
