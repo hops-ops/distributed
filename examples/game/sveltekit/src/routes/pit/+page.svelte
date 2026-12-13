@@ -22,6 +22,7 @@
 				url: (zone) => `${data.roomsUrls[entry++ % data.roomsUrls.length]}/zones/${encodeURIComponent(zone)}`,
 				ticket: gameTicketSource(),
 				pingIntervalMs: 500,
+				handoffRecovery: 'rejoin-source',
 				inputDtMs: 1000 / 30,
 				// One continuous world: keep predicting through doorways.
 				prediction: { handoffFrame: pitHandoffFrame },

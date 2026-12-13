@@ -132,14 +132,16 @@ pub use facts::{
     RetryPolicy, SettlementScript,
 };
 pub use handoff::{HandoffError, HandoffRequest, Transfer};
-pub use lease::{Held, LeaseTimings, Lent, TransferId, TransferIds};
 pub use host::{
     AdvanceReport, Ctx, FrameStats, HostConfig, JoinError, Joined, Outbound, Outcome, Stimulus,
     ZoneHost,
 };
 pub use inbox::{Delivered, NoMessages, ZoneInbound};
-pub use input::{ConsumePolicy, InputBuffer, InputCredits, PushOutcome, SequencedInput};
+pub use input::{
+    ConsumePolicy, InputBuffer, InputCreditState, InputCredits, PushOutcome, SequencedInput,
+};
 pub use interest::{InterestConfig, UpdateRates, View};
+pub use lease::{Held, LeaseTimings, Lent, TransferId, TransferIds};
 pub use prediction::{PredictContext, PredictStep};
 pub use protocol::{ClientMessage, ClientMirror, Origin, Role, ServerMessage, PROTOCOL_VERSION};
 pub use pure::GamePure;

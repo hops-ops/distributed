@@ -27,8 +27,30 @@ impl<Z: Zone> ZoneHost<Z> {
             &transfer.claims,
             capabilities,
             content_version,
-            Some((transfer.source_zone.as_str(), transfer.carried.clone())),
+            Some(transfer),
         )
+    }
+
+    fn handoff_join(&mut self, player: PlayerId, transfer: &Transfer) {
+        self.core.emit_lifecycle(
+            player,
+            PlayerJoined {
+                zone: self.core.zone_id.clone(),
+                via: JoinVia::Handoff,
+                from_zone: Some(transfer.source_zone.clone()),
+            },
+        );
+        // The fact stamp floor advances even on an instantaneous transfer.
+        // Only the recorded arrival clock can measure time in transit.
+        let elapsed = self.core.unix_ms.saturating_sub(transfer.departed_at_ms);
+        let mut ctx = Ctx::new(&mut self.core);
+        ctx.arrival = Some((player, Duration::from_millis(elapsed)));
+        self.zone.on_handoff_join(
+            &mut ctx,
+            player,
+            &transfer.source_zone,
+            transfer.carried.clone(),
+        );
     }
 
     pub(super) fn admit(
@@ -36,7 +58,7 @@ impl<Z: Zone> ZoneHost<Z> {
         claims: &TicketClaims,
         capabilities: u32,
         content_version: &str,
-        handoff: Option<(&str, Vec<u8>)>,
+        handoff: Option<&Transfer>,
     ) -> Result<Joined, JoinError> {
         if self.disposed {
             return Err(JoinError::new(error::NOT_FOUND, "zone disposed"));
@@ -91,7 +113,6 @@ impl<Z: Zone> ZoneHost<Z> {
         }
         self.wake();
         let client = ClientId(self.core.next_id());
-        let mut handoff = handoff;
         let joined = match (claims.role, existing) {
             (Role::Player, Some(player)) => {
                 if let Some(slot) = self.core.players.get_mut(&player) {
@@ -101,22 +122,13 @@ impl<Z: Zone> ZoneHost<Z> {
                     slot.info.extensions = claims.extensions.clone();
                 }
                 self.bind_player(player, client, capabilities);
-                let zone = self.core.zone_id.clone();
-                if let Some((from, carried)) = handoff.take() {
-                    self.core.emit_lifecycle(
-                        player,
-                        PlayerJoined {
-                            zone,
-                            via: JoinVia::Handoff,
-                            from_zone: Some(from.to_string()),
-                        },
-                    );
-                    hook!(self.on_handoff_join(player, from, carried));
+                if let Some(transfer) = handoff {
+                    self.handoff_join(player, transfer);
                 } else {
                     self.core.emit_lifecycle(
                         player,
                         PlayerJoined {
-                            zone,
+                            zone: self.core.zone_id.clone(),
                             via: JoinVia::Rejoin,
                             from_zone: None,
                         },
@@ -145,6 +157,7 @@ impl<Z: Zone> ZoneHost<Z> {
                             connected: true,
                         },
                         inputs: InputBuffer::new(capacity),
+                        input_since: self.core.now,
                         client: None,
                         view: View::new(0.0, 0.0, radius),
                         grace_until: None,
@@ -155,24 +168,13 @@ impl<Z: Zone> ZoneHost<Z> {
                     },
                 );
                 self.bind_player(player, client, capabilities);
-                let zone = self.core.zone_id.clone();
-                match handoff.take() {
-                    Some((from, carried)) => {
-                        self.core.emit_lifecycle(
-                            player,
-                            PlayerJoined {
-                                zone,
-                                via: JoinVia::Handoff,
-                                from_zone: Some(from.to_string()),
-                            },
-                        );
-                        hook!(self.on_handoff_join(player, from, carried));
-                    }
+                match handoff {
+                    Some(transfer) => self.handoff_join(player, transfer),
                     None => {
                         self.core.emit_lifecycle(
                             player,
                             PlayerJoined {
-                                zone,
+                                zone: self.core.zone_id.clone(),
                                 via: JoinVia::Ticket,
                                 from_zone: None,
                             },
@@ -312,6 +314,7 @@ impl<Z: Zone> ZoneHost<Z> {
         // Every Welcome restarts the client's input sequence (ticket or
         // reconnect token), so forget the previous connection's.
         slot.inputs.reset_sequence();
+        slot.input_since = self.core.now;
         let session_id = slot.session_id.clone();
         if let Some(old) = previous {
             self.core.clients.remove(&old);

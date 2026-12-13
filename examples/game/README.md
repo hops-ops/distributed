@@ -90,7 +90,12 @@ the rooms, players and progress on celld). The debug overlay (rooms panel;
 on by default, **O** toggles) shows the room's dropped ticks over the last ~30 s, red
 when it degrades. `MOBPIT_SOAK=1 node --test
 client/tests/mobpit-soak-headless.test.mjs` ages a state and checks rooms
-still keep their pace (`MOBPIT_SOAK_FLEET=3` on a local fleet).
+still keep their pace (`MOBPIT_SOAK_FLEET=3` on a local fleet). The test
+also walks across three consecutive doors with proximity wake disabled.
+It logs time to Welcome, time to first Delta and input replay counts, then
+checks the player's replicated position inside each destination.
+Set `MOBPIT_SOAK_CROSSINGS=6` to walk back through the same doors.
+The soak creates its own temporary project and leaves existing saves alone.
 
 The zone lease, zone snapshot and borough read models are snapshot
 projections (`source: aggregate_snapshot`). A data directory an earlier build
@@ -570,13 +575,14 @@ change. Floors, walls and the light's tint follow the biome.
 **Leaving and coming back.** A doorway is a passage: the predicted step
 (`pit_step`) lets you walk through the gap past the wall line, and 0.5 m
 past it (hysteresis, so dithering at the line does not bounce you back) the
-room hands you over (`ctx.handoff`, carrying your movement state in the
-next room's frame: the same world point and velocity); the room signs a
-single-use transfer ticket and the SDK reconnects to the next room's
-object, wherever it runs. The client keeps predicting through the
-handoff (`prediction.handoffFrame`: the room offset), sends the inputs of
-the transfer to the new room once it is in, and eases into the new room's
-state, so the handoff's latency never shows. Positions on the wire stay
+room hands you over. The signed ticket carries velocity, position in the
+neighbour's coordinate frame and the player's remaining input balance.
+The SDK predicts through the doorway and replays unacknowledged inputs
+and commands sampled during the crossing. The new room credits time in
+transit and processes at most eight commands per player per advance.
+An older ticket carrying only movement can still enter a new room.
+On failed admission the celld client requests a fresh source ticket.
+Positions on the wire stay
 room-local; the page adds the room's offset and keeps a floating origin at
 your room. **The rooms next door are watched**: the page observes the 8
 rooms around yours (`watchZones` in the SDK, re-synced on every doorway)

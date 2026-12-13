@@ -410,6 +410,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		ticket: options.api.ticketSource(),
 		socket: options.socket,
 		pingIntervalMs: 500,
+		handoffRecovery: 'rejoin-source',
 		inputDtMs: 1000 / 30,
 		// Prediction: the generated default, `pit_step` compiled to WASM,
 		// carried on through doorways in the next room's frame.

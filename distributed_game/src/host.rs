@@ -267,7 +267,7 @@ pub struct ZoneHost<Z: Zone> {
 
 macro_rules! hook {
     ($host:ident . $method:ident ( $($arg:expr),* )) => {
-        $host.zone.$method(&mut Ctx { core: &mut $host.core } $(, $arg)*)
+        $host.zone.$method(&mut Ctx::new(&mut $host.core) $(, $arg)*)
     };
 }
 
@@ -309,6 +309,7 @@ impl<Z: Zone> ZoneHost<Z> {
             sim_time: Duration::ZERO,
             dt: rate_to_step(config.tick_rate),
             dropped_ticks: 0,
+            ticks_after: 0,
             tier: Tier::Hot,
             players: BTreeMap::new(),
             observers: BTreeMap::new(),
@@ -335,7 +336,7 @@ impl<Z: Zone> ZoneHost<Z> {
             zone_seen: SeenIds::default(),
             config,
         };
-        let zone = Z::on_create(&mut Ctx { core: &mut core }, zone_config);
+        let zone = Z::on_create(&mut Ctx::new(&mut core), zone_config);
         let hot = FixedTimestep::from_rate(core.config.tick_rate, core.config.max_catch_up);
         let idle = core
             .config
