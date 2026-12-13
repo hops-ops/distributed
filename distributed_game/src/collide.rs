@@ -48,12 +48,16 @@
 //!
 //! Distances are in world units along the ray; `dir` need not be
 //! normalised. A ray starting inside a shape hits it at distance 0 with the
-//! normal pointing back along the ray. Queries are a linear scan: fine for
-//! rooms of tens of shapes and entities, not for large open worlds.
+//! normal pointing back along the ray. Static colliders are found through a
+//! uniform grid over their footprints (built on the first query after a
+//! change); entities are a linear scan.
 //!
 //! [`Zone::on_create`]: crate::Zone::on_create
 //! [`Zone::record_rewind`]: crate::Zone::record_rewind
 //! [`Historic::on_layers`]: crate::rewind::Historic::on_layers
+
+use std::fmt;
+use std::sync::OnceLock;
 
 use crate::rewind::{add, norm, scale, sub, Historic, HitQuery, Vec3};
 
@@ -640,6 +644,34 @@ impl Collider {
         Some((scale(raw, 1.0 / n), -k * low_along / n))
     }
 
+    /// Its footprint's box, padded well past rounding; `None` when not
+    /// finite.
+    fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
+        let (lo, hi) = match self.shape {
+            Footprint::Circle { center, radius } => {
+                // A negative radius still covers its square everywhere.
+                let r = radius.abs();
+                (
+                    [center[0] - r, center[1] - r],
+                    [center[0] + r, center[1] + r],
+                )
+            }
+            Footprint::Rect { min, max } => (
+                [min[0].min(max[0]), min[1].min(max[1])],
+                [min[0].max(max[0]), min[1].max(max[1])],
+            ),
+        };
+        let scale = lo.iter().chain(&hi).fold(0.0f32, |m, v| m.max(v.abs()));
+        let pad = 1e-3 * (1.0 + scale);
+        let padded = ([lo[0] - pad, lo[1] - pad], [hi[0] + pad, hi[1] + pad]);
+        padded
+            .0
+            .iter()
+            .chain(&padded.1)
+            .all(|v| v.is_finite())
+            .then_some(padded)
+    }
+
     /// Put it on these layers.
     pub fn on_layers(mut self, layers: u32) -> Self {
         self.layers = layers;
@@ -714,10 +746,31 @@ impl Collider {
 }
 
 /// A zone's level geometry ([`Ctx::set_colliders`](crate::Ctx::set_colliders)).
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// Queries look shapes up through a uniform grid over their footprints,
+/// built on the first query after a change, and give the same answers as
+/// testing every shape in order would.
+#[derive(Clone, Default)]
 pub struct Colliders {
     shapes: Vec<Collider>,
     terrain: Option<(Heightfield, u32)>,
+    /// `None`: no grid ([`Grid::new`]); queries test every shape.
+    grid: OnceLock<Option<Grid>>,
+}
+
+impl PartialEq for Colliders {
+    fn eq(&self, other: &Self) -> bool {
+        self.shapes == other.shapes && self.terrain == other.terrain
+    }
+}
+
+impl fmt::Debug for Colliders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Colliders")
+            .field("shapes", &self.shapes)
+            .field("terrain", &self.terrain)
+            .finish()
+    }
 }
 
 impl Colliders {
@@ -728,13 +781,14 @@ impl Colliders {
 
     /// Add a collider (builder).
     pub fn with(mut self, collider: Collider) -> Self {
-        self.shapes.push(collider);
+        self.push(collider);
         self
     }
 
     /// Add a collider; returns its index ([`Target::Static`]).
     pub fn push(&mut self, collider: Collider) -> usize {
         self.shapes.push(collider);
+        self.grid.take();
         self.shapes.len() - 1
     }
 
@@ -772,18 +826,20 @@ impl Colliders {
     /// Closest collider on `ray` (its mask applies).
     pub fn raycast(&self, ray: &Ray) -> Option<RayHit> {
         let mut best: Option<RayHit> = None;
-        for (index, collider) in self.shapes.iter().enumerate() {
-            if !ray.meets(collider.layers) {
-                continue;
-            }
-            if let Some((distance, normal)) = collider.raycast(ray) {
-                if best.is_none_or(|b| distance < b.distance) {
-                    best = Some(RayHit {
-                        target: Target::Static(index),
-                        distance,
-                        point: ray.at(distance),
-                        normal,
-                    });
+        match self.grid() {
+            Some(grid) if grid.walks(ray) => grid.walk(ray, |cell, entered| {
+                // A shape only in cells further on is met further on.
+                if best.is_some_and(|b| b.distance < entered) {
+                    return false;
+                }
+                for &index in cell {
+                    self.cast_one(index, ray, &mut best);
+                }
+                true
+            }),
+            _ => {
+                for index in 0..self.shapes.len() {
+                    self.cast_one(index, ray, &mut best);
                 }
             }
         }
@@ -812,10 +868,14 @@ impl Colliders {
     /// The highest top surface on `mask` under `[x, y]`.
     pub fn ground_at(&self, at: [f32; 2], mask: u32) -> Option<Ground> {
         let mut best: Option<Ground> = None;
-        for (index, collider) in self.shapes.iter().enumerate() {
+        // In index order (a cell lists its shapes so), so the first of
+        // equal tops wins.
+        let mut stand = |index: usize| {
+            let collider = &self.shapes[index];
             if mask & collider.layers == 0 {
-                continue;
+                return;
             }
+            tested();
             if let Some((height, normal)) = collider.top_at(at) {
                 if best.is_none_or(|b| height > b.height) {
                     best = Some(Ground {
@@ -825,6 +885,12 @@ impl Colliders {
                     });
                 }
             }
+        };
+        match self.grid() {
+            Some(grid) if at.iter().all(|v| v.is_finite()) => {
+                grid.cell_at(at).iter().for_each(|&index| stand(index))
+            }
+            _ => (0..self.shapes.len()).for_each(stand),
         }
         if let Some((field, layers)) = &self.terrain {
             if mask & layers != 0 {
@@ -848,12 +914,14 @@ impl Colliders {
     pub fn push_out(&self, at: [f32; 2], radius: f32, mask: u32) -> [f32; 2] {
         let mut at = at;
         for _ in 0..3 {
+            // Each pass pushes out of the shapes in index order, each
+            // against where the earlier ones left it.
+            let mut from = 0;
             let mut moved = false;
-            for collider in self.shapes.iter().filter(|c| mask & c.layers != 0) {
-                if let Some(next) = collider.push_out(at, radius) {
-                    at = next;
-                    moved = true;
-                }
+            while let Some((index, next)) = self.next_push(from, at, radius, mask) {
+                at = next;
+                from = index + 1;
+                moved = true;
             }
             if !moved {
                 break;
@@ -861,6 +929,283 @@ impl Colliders {
         }
         at
     }
+
+    /// The first shape from index `from` on `mask` that pushes a circle of
+    /// `radius` at `at`, and where it pushes it.
+    fn next_push(
+        &self,
+        from: usize,
+        at: [f32; 2],
+        radius: f32,
+        mask: u32,
+    ) -> Option<(usize, [f32; 2])> {
+        let mut first: Option<(usize, [f32; 2])> = None;
+        let mut try_one = |index: usize| {
+            let collider = &self.shapes[index];
+            if index < from || first.is_some_and(|(f, _)| f <= index) || mask & collider.layers == 0
+            {
+                return;
+            }
+            tested();
+            if let Some(next) = collider.push_out(at, radius) {
+                first = Some((index, next));
+            }
+        };
+        match self.grid() {
+            Some(grid) if at.iter().chain([&radius]).all(|v| v.is_finite()) => {
+                // A shape pushes only a circle overlapping its footprint.
+                let reach = radius.abs();
+                grid.near(at, reach, |cell| cell.iter().for_each(|&i| try_one(i)));
+            }
+            _ => (from..self.shapes.len()).for_each(try_one),
+        }
+        first
+    }
+
+    /// The closer of `best` and shape `index` on `ray` (its mask applies);
+    /// of equal distances the lower index.
+    fn cast_one(&self, index: usize, ray: &Ray, best: &mut Option<RayHit>) {
+        let collider = &self.shapes[index];
+        if !ray.meets(collider.layers) {
+            return;
+        }
+        tested();
+        if let Some((distance, normal)) = collider.raycast(ray) {
+            let closer = best.is_none_or(|b| {
+                distance < b.distance
+                    || (distance == b.distance
+                        && matches!(b.target, Target::Static(i) if index < i))
+            });
+            if closer {
+                *best = Some(RayHit {
+                    target: Target::Static(index),
+                    distance,
+                    point: ray.at(distance),
+                    normal,
+                });
+            }
+        }
+    }
+
+    /// The grid, built on first use after a change.
+    fn grid(&self) -> Option<&Grid> {
+        self.grid.get_or_init(|| Grid::new(&self.shapes)).as_ref()
+    }
+}
+
+/// Most cells along a side of a [`Grid`].
+const GRID_MAX_SIDE: usize = 64;
+
+/// Most cell entries per shape, on average, a [`Grid`] holds.
+const GRID_MAX_ENTRIES_PER_SHAPE: usize = 16;
+
+/// Static colliders binned on a uniform grid of square cells: each cell
+/// lists, in index order, the shapes whose footprint box touches it. The
+/// boxes are padded well past floating-point rounding, so a point on a
+/// footprint, or where a ray meets it, is always in a cell that lists it.
+#[derive(Debug, Clone)]
+struct Grid {
+    /// The padded boxes' bounds.
+    lo: [f32; 2],
+    hi: [f32; 2],
+    /// Cell side.
+    cell: f32,
+    /// Cells along x and y.
+    size: [usize; 2],
+    /// Cell `c` (`c = y·size[0] + x`) lists `items[starts[c]..starts[c + 1]]`.
+    starts: Vec<usize>,
+    items: Vec<usize>,
+}
+
+impl Grid {
+    /// `None` without shapes, when a footprint is not finite, or when the
+    /// shapes overlap too much for a grid to help.
+    fn new(shapes: &[Collider]) -> Option<Self> {
+        let boxes: Vec<([f32; 2], [f32; 2])> =
+            shapes.iter().map(Collider::bounds).collect::<Option<_>>()?;
+        let (mut lo, mut hi) = *boxes.first()?;
+        for (a, b) in &boxes {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(a[axis]);
+                hi[axis] = hi[axis].max(b[axis]);
+            }
+        }
+        let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+        // About one cell per shape, at most GRID_MAX_SIDE a side.
+        let cell = (w * h / boxes.len() as f32)
+            .sqrt()
+            .max(w.max(h) / GRID_MAX_SIDE as f32);
+        let side = |extent: f32| ((extent / cell).ceil() as usize).clamp(1, GRID_MAX_SIDE);
+        let mut grid = Self {
+            lo,
+            hi,
+            cell,
+            size: [side(w), side(h)],
+            starts: Vec::new(),
+            items: Vec::new(),
+        };
+        let mut counts = vec![0usize; grid.size[0] * grid.size[1] + 1];
+        for (a, b) in &boxes {
+            grid.cells(*a, *b, |c| counts[c + 1] += 1);
+        }
+        for c in 1..counts.len() {
+            counts[c] += counts[c - 1];
+        }
+        let total = counts[counts.len() - 1];
+        // Shapes so large they share most cells: a grid would not narrow
+        // anything and would hold about one entry per shape per cell.
+        if total > GRID_MAX_ENTRIES_PER_SHAPE * boxes.len() {
+            return None;
+        }
+        let mut items = vec![0; total];
+        let mut next = counts.clone();
+        for (index, (a, b)) in boxes.iter().enumerate() {
+            grid.cells(*a, *b, |c| {
+                items[next[c]] = index;
+                next[c] += 1;
+            });
+        }
+        grid.starts = counts;
+        grid.items = items;
+        Some(grid)
+    }
+
+    /// The cell column (`axis` 0) or row holding `v`; values beyond the
+    /// grid fall in its edge cells.
+    fn index(&self, v: f32, axis: usize) -> usize {
+        let i = ((v - self.lo[axis]) / self.cell).floor();
+        let last = self.size[axis] - 1;
+        if i >= last as f32 {
+            last
+        } else if i > 0.0 {
+            i as usize
+        } else {
+            0
+        }
+    }
+
+    /// The shapes of cell `[x, y]`.
+    fn cell(&self, x: usize, y: usize) -> &[usize] {
+        let c = y * self.size[0] + x;
+        &self.items[self.starts[c]..self.starts[c + 1]]
+    }
+
+    /// Every cell the box `a..b` touches.
+    fn cells(&self, a: [f32; 2], b: [f32; 2], mut each: impl FnMut(usize)) {
+        for y in self.index(a[1], 1)..=self.index(b[1], 1) {
+            for x in self.index(a[0], 0)..=self.index(b[0], 0) {
+                each(y * self.size[0] + x);
+            }
+        }
+    }
+
+    /// The shapes of the cell holding `at`.
+    fn cell_at(&self, at: [f32; 2]) -> &[usize] {
+        self.cell(self.index(at[0], 0), self.index(at[1], 1))
+    }
+
+    /// Each cell within `reach` of `at` (its square).
+    fn near(&self, at: [f32; 2], reach: f32, mut each: impl FnMut(&[usize])) {
+        let (a, b) = (
+            [at[0] - reach, at[1] - reach],
+            [at[0] + reach, at[1] + reach],
+        );
+        for y in self.index(a[1], 1)..=self.index(b[1], 1) {
+            for x in self.index(a[0], 0)..=self.index(b[0], 0) {
+                each(self.cell(x, y));
+            }
+        }
+    }
+
+    /// Whether [`walk`](Self::walk) can follow `ray`: finite, and starting
+    /// near enough that the cells it computes along it are exact well
+    /// within the padding (a ray from absurdly far off tests every shape).
+    fn walks(&self, ray: &Ray) -> bool {
+        let scale = 1.0
+            + self
+                .lo
+                .iter()
+                .chain(&self.hi)
+                .fold(0.0f32, |m, v| m.max(v.abs()));
+        ray.origin.iter().chain(&ray.dir).all(|v| v.is_finite())
+            && !ray.max_dist.is_nan()
+            && ray.origin[..2].iter().all(|v| v.abs() <= 100.0 * scale)
+    }
+
+    /// Each cell `ray` crosses within the grid, in order, with the distance
+    /// at which it enters it, until `visit` returns `false`.
+    fn walk(&self, ray: &Ray, mut visit: impl FnMut(&[usize], f32) -> bool) {
+        let (o, d) = (ray.origin, ray.dir);
+        // The part of the ray over the grid.
+        let (mut t0, mut t1) = (0.0f32, ray.max_dist);
+        for axis in 0..2 {
+            if d[axis] == 0.0 {
+                if o[axis] < self.lo[axis] || o[axis] > self.hi[axis] {
+                    return;
+                }
+            } else {
+                let a = (self.lo[axis] - o[axis]) / d[axis];
+                let b = (self.hi[axis] - o[axis]) / d[axis];
+                t0 = t0.max(a.min(b));
+                t1 = t1.min(a.max(b));
+            }
+        }
+        if t0 > t1 {
+            return;
+        }
+        let mut at = [
+            self.index(o[0] + d[0] * t0, 0),
+            self.index(o[1] + d[1] * t0, 1),
+        ];
+        // Where the ray crosses into the next cell along `axis`.
+        let crossing = |at: [usize; 2], axis: usize| {
+            if d[axis] > 0.0 {
+                (self.lo[axis] + (at[axis] + 1) as f32 * self.cell - o[axis]) / d[axis]
+            } else if d[axis] < 0.0 {
+                (self.lo[axis] + at[axis] as f32 * self.cell - o[axis]) / d[axis]
+            } else {
+                f32::INFINITY
+            }
+        };
+        let mut entered = t0;
+        // Every step leaves a cell along one axis, never to return.
+        for _ in 0..self.size[0] + self.size[1] {
+            if !visit(self.cell(at[0], at[1]), entered) {
+                return;
+            }
+            let (tx, ty) = (crossing(at, 0), crossing(at, 1));
+            let axis = usize::from(ty < tx);
+            let t = tx.min(ty);
+            if t >= t1 {
+                return;
+            }
+            let next = if d[axis] > 0.0 {
+                at[axis] + 1
+            } else {
+                match at[axis].checked_sub(1) {
+                    Some(i) => i,
+                    None => return,
+                }
+            };
+            if next >= self.size[axis] {
+                return;
+            }
+            at[axis] = next;
+            entered = entered.max(t);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Colliders a query tested (unit tests count them).
+    static TESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One collider tested by a query.
+fn tested() {
+    #[cfg(test)]
+    TESTED.with(|n| n.set(n.get() + 1));
 }
 
 /// Closest of `entities`, each at its position (their layers, the ray's
@@ -1546,5 +1891,301 @@ mod tests {
         // Diagonal through a corner region: the nearer side wins.
         let diagonal = statics(&[], [30.0, 15.0, 0.0]);
         assert_eq!(diagonal.exit_box([0.0, 0.0, 0.0], half).unwrap().side, [1, 0]);
+    }
+
+    /// A deterministic pseudo-random sequence in `0..1` (xorshift).
+    struct Rng(u64);
+
+    impl Rng {
+        fn unit(&mut self) -> f32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+
+        fn range(&mut self, lo: f32, hi: f32) -> f32 {
+            lo + (hi - lo) * self.unit()
+        }
+    }
+
+    /// A 200 m square level: 400 columns, crates and ramps on a 10 m
+    /// lattice, four perimeter walls, some on a second layer.
+    fn level() -> Colliders {
+        let mut level = Colliders::new();
+        for i in 0..400 {
+            let (x, y) = ((i % 20) as f32 * 10.0 - 95.0, (i / 20) as f32 * 10.0 - 95.0);
+            let collider = match i % 3 {
+                0 => Collider::cylinder([x, y], 1.0, 2.5),
+                1 => Collider::aabb([x - 1.5, y - 1.0], [x + 1.5, y + 1.0], 1.2),
+                _ => Collider::ramp([x - 2.0, y - 1.0], [x + 2.0, y + 1.0], 1.5, Uphill::PosX),
+            };
+            level.push(if i % 7 == 0 {
+                collider.on_layers(1 << 3)
+            } else {
+                collider
+            });
+        }
+        for (a, b) in [
+            ([-100.0, -100.0], [100.0, -99.0]),
+            ([-100.0, 99.0], [100.0, 100.0]),
+            ([-100.0, -100.0], [-99.0, 100.0]),
+            ([99.0, -100.0], [100.0, 100.0]),
+        ] {
+            level.push(Collider::aabb(a, b, 3.0));
+        }
+        level
+    }
+
+    /// Mean colliders tested per query on [`level`]: a mover standing
+    /// (`ground_at`) and pushed out (`push_out`) at 1,000 points, and
+    /// 1,000 30 m shots.
+    fn tested_per_query(level: &Colliders) -> [f64; 3] {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let queries = 1000u64;
+        let mut per = [0.0; 3];
+        for (kind, mean) in per.iter_mut().enumerate() {
+            let before = TESTED.with(std::cell::Cell::get);
+            for _ in 0..queries {
+                let at = [rng.range(-100.0, 100.0), rng.range(-100.0, 100.0)];
+                match kind {
+                    0 => _ = level.ground_at(at, layer::ALL),
+                    1 => _ = level.push_out(at, 0.5, layer::ALL),
+                    _ => {
+                        let dir = [rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), 0.0];
+                        _ = level.raycast(&Ray::new([at[0], at[1], 1.0], dir, 30.0));
+                    }
+                }
+            }
+            let tested = TESTED.with(std::cell::Cell::get) - before;
+            *mean = tested as f64 / queries as f64;
+        }
+        per
+    }
+
+    #[test]
+    fn queries_test_only_nearby_colliders() {
+        let level = level();
+        let started = std::time::Instant::now();
+        let [ground, push, ray] = tested_per_query(&level);
+        println!(
+            "colliders tested per query of {}: ground_at {ground:.1}, push_out {push:.1}, raycast {ray:.1} ({:?} for 3,000 queries)",
+            level.len(),
+            started.elapsed()
+        );
+        // A linear scan tests all 404 (push_out more, once per push).
+        assert!(
+            ground <= 4.0 && push <= 4.0 && ray <= 8.0,
+            "{ground} {push} {ray}"
+        );
+    }
+
+    /// The queries as the plain linear scan over every shape answers them.
+    mod scan {
+        use super::*;
+
+        pub fn raycast(c: &Colliders, ray: &Ray) -> Option<RayHit> {
+            let mut best: Option<RayHit> = None;
+            for (index, collider) in c.iter().enumerate() {
+                if !ray.meets(collider.layers) {
+                    continue;
+                }
+                if let Some((distance, normal)) = collider.raycast(ray) {
+                    if best.is_none_or(|b| distance < b.distance) {
+                        best = Some(RayHit {
+                            target: Target::Static(index),
+                            distance,
+                            point: ray.at(distance),
+                            normal,
+                        });
+                    }
+                }
+            }
+            best
+        }
+
+        pub fn ground_at(c: &Colliders, at: [f32; 2], mask: u32) -> Option<Ground> {
+            let mut best: Option<Ground> = None;
+            for (index, collider) in c.iter().enumerate() {
+                if mask & collider.layers == 0 {
+                    continue;
+                }
+                if let Some((height, normal)) = collider.top_at(at) {
+                    if best.is_none_or(|b| height > b.height) {
+                        best = Some(Ground {
+                            target: Target::Static(index),
+                            height,
+                            normal,
+                        });
+                    }
+                }
+            }
+            best
+        }
+
+        pub fn push_out(c: &Colliders, at: [f32; 2], radius: f32, mask: u32) -> [f32; 2] {
+            let mut at = at;
+            for _ in 0..3 {
+                let mut moved = false;
+                for collider in c.iter().filter(|c| mask & c.layers != 0) {
+                    if let Some(next) = collider.push_out(at, radius) {
+                        at = next;
+                        moved = true;
+                    }
+                }
+                if !moved {
+                    break;
+                }
+            }
+            at
+        }
+    }
+
+    /// Random geometry: shapes of every kind and size (some overlapping,
+    /// some huge, some sharing edges with others), on a few layers.
+    fn random_level(rng: &mut Rng, shapes: usize, extent: f32) -> Colliders {
+        let mut level = Colliders::new();
+        for i in 0..shapes {
+            let size = if i % 17 == 0 {
+                extent
+            } else {
+                rng.range(0.1, 4.0)
+            };
+            let (x, y) = (rng.range(-extent, extent), rng.range(-extent, extent));
+            // Snap some to whole numbers: shared edges and grid-aligned sides.
+            let (x, y) = if i % 5 == 0 {
+                (x.round(), y.round())
+            } else {
+                (x, y)
+            };
+            let height = rng.range(0.0, 4.0);
+            let collider = match i % 4 {
+                0 => Collider::cylinder([x, y], size * 0.5, height),
+                1 => Collider::aabb([x, y], [x + size, y + rng.range(0.1, 4.0)], height),
+                2 => Collider::ramp(
+                    [x, y],
+                    [x + size, y + size * 0.5],
+                    height,
+                    [Uphill::PosX, Uphill::NegX, Uphill::PosY, Uphill::NegY][i % 3],
+                ),
+                _ => Collider::aabb([x, y], [x + size, y], 0.0),
+            };
+            level.push(collider.on_layers(1 << (i % 3)));
+        }
+        level
+    }
+
+    #[test]
+    fn grid_queries_answer_as_the_linear_scan() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for (round, &(shapes, extent)) in
+            [(1, 5.0), (7, 3.0), (60, 20.0), (300, 50.0), (40, 1000.0)]
+                .iter()
+                .cycle()
+                .take(25)
+                .enumerate()
+        {
+            let level = random_level(&mut rng, shapes, extent);
+            let reach = extent * 1.5;
+            for q in 0..400 {
+                let mask = [layer::ALL, 1, 2 | 4, 0][q % 4];
+                // Points anywhere, some on whole numbers (shape edges).
+                let mut at = [rng.range(-reach, reach), rng.range(-reach, reach)];
+                if q % 3 == 0 {
+                    at = [at[0].round(), at[1].round()];
+                }
+                assert_eq!(
+                    level.ground_at(at, mask),
+                    scan::ground_at(&level, at, mask),
+                    "round {round} ground {at:?}"
+                );
+                let radius = [0.0, 0.4, 1.5, -0.7][q % 4];
+                assert_eq!(
+                    level.push_out(at, radius, mask),
+                    scan::push_out(&level, at, radius, mask),
+                    "round {round} push {at:?} {radius}"
+                );
+                // Rays of every kind: level, steep, axis-aligned, vertical,
+                // short, endless, from far off.
+                let z = rng.range(-1.0, 5.0);
+                let dir = match q % 6 {
+                    0 => [1.0, 0.0, 0.0],
+                    1 => [0.0, -1.0, rng.range(-0.2, 0.2)],
+                    2 => [0.0, 0.0, -1.0],
+                    _ => [
+                        rng.range(-1.0, 1.0),
+                        rng.range(-1.0, 1.0),
+                        rng.range(-0.5, 0.5),
+                    ],
+                };
+                let length = [reach * 3.0, 2.0, f32::INFINITY, reach][q % 4];
+                let origin = if q % 50 == 0 {
+                    [at[0] * 1e4, at[1] * 1e4, z]
+                } else {
+                    [at[0], at[1], z]
+                };
+                let ray = Ray::new(origin, dir, length).mask(mask);
+                assert_eq!(
+                    level.raycast(&ray),
+                    scan::raycast(&level, &ray),
+                    "round {round} ray {ray:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adding_a_collider_after_a_query_is_seen() {
+        let mut level = Colliders::new().with(Collider::cylinder([0.0, 0.0], 1.0, 2.0));
+        assert_eq!(level.ground_at([10.0, 0.0], layer::ALL), None);
+        let index = level.push(Collider::aabb([9.0, -1.0], [11.0, 1.0], 3.0));
+        assert_eq!(
+            level.ground_at([10.0, 0.0], layer::ALL).map(|g| g.target),
+            Some(Target::Static(index))
+        );
+        let level = level.with(Collider::cylinder([10.0, 0.0], 0.5, 5.0));
+        assert_eq!(
+            level.ground_at([10.0, 0.0], layer::ALL).map(|g| g.height),
+            Some(5.0)
+        );
+    }
+
+    #[test]
+    fn shapes_covering_the_whole_level_need_no_grid() {
+        let mut slabs = Colliders::new();
+        for i in 0..200 {
+            let r = 50.0 + i as f32 * 0.1;
+            slabs.push(Collider::aabb([-r, -r], [r, r], i as f32 * 0.01));
+        }
+        assert!(slabs.grid().is_none());
+        let at = [3.0, -7.0];
+        assert_eq!(slabs.ground_at(at, layer::ALL), scan::ground_at(&slabs, at, layer::ALL));
+        let ray = Ray::new([0.0, 0.0, 5.0], [0.3, 0.1, -1.0], 50.0);
+        assert_eq!(slabs.raycast(&ray), scan::raycast(&slabs, &ray));
+        // A level of ordinary shapes has one.
+        assert!(level().grid().is_some());
+    }
+
+    #[test]
+    fn a_shape_without_a_finite_footprint_is_still_met() {
+        // An endless floor: no grid, every query tests every shape.
+        let level = Colliders::new()
+            .with(Collider::cylinder([0.0, 0.0], 1.0, 2.0))
+            .with(Collider::aabb(
+                [f32::NEG_INFINITY; 2],
+                [f32::INFINITY; 2],
+                0.0,
+            ));
+        let at = [1e6, -1e6];
+        assert_eq!(
+            level.ground_at(at, layer::ALL),
+            scan::ground_at(&level, at, layer::ALL)
+        );
+        assert_eq!(
+            level.ground_at(at, layer::ALL).map(|g| g.target),
+            Some(Target::Static(1))
+        );
+        let ray = Ray::new([1e6, 0.0, 3.0], [0.0, 0.0, -1.0], 10.0);
+        assert_eq!(level.raycast(&ray), scan::raycast(&level, &ray));
     }
 }

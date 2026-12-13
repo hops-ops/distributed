@@ -265,11 +265,11 @@ struct UpdateCache {
 
 /// A patch's encoded world, shared by every client.
 ///
-/// Encoding allocates per patch a constant number of times (the entity
-/// table and its id index), plus per changed entity its new payload and
-/// update record: unchanged entities are encoded into a scratch buffer the
-/// chain keeps from patch to patch and compared there, and the interest
-/// grid keeps its cells.
+/// Encoding allocates only per changed entity (its new payload and update
+/// record): unchanged entities are encoded into a scratch buffer the chain
+/// keeps from patch to patch and compared there, the interest grid keeps
+/// its cells, and each patch's entity table and id index are the ones of
+/// the patch before last, emptied.
 #[derive(Debug)]
 pub struct EncodedWorld {
     entities: Vec<EncodedEntity>,
@@ -285,6 +285,9 @@ pub struct EncodedWorld {
     scratch: Writer,
     /// Its field boundaries.
     offsets: Vec<usize>,
+    /// The previous patch's entity table and id index, emptied: the next
+    /// patch's.
+    spare: (Vec<EncodedEntity>, IdMap<u32, usize>),
 }
 
 impl Clone for EncodedWorld {
@@ -299,6 +302,7 @@ impl Clone for EncodedWorld {
             cache: UpdateCache::default(),
             scratch: Writer::new(),
             offsets: Vec::new(),
+            spare: Default::default(),
         }
     }
 }
@@ -317,9 +321,12 @@ impl EncodedWorld {
     /// shared by every client that has it. Update rates count patches along
     /// this chain, so build every patch after the first with `next`.
     pub fn next(mut self, schema: &EntitySchema, view: &WorldView, interest: &InterestConfig) -> Self {
-        let mut world = Self::with_capacity(view.entities.len(), interest);
+        let mut world = Self::with_capacity(0, interest);
         world.patch = self.patch.wrapping_add(1);
         // The buffers move along the chain.
+        (world.entities, world.by_id) = std::mem::take(&mut self.spare);
+        world.entities.reserve(view.entities.len());
+        world.by_id.reserve(view.entities.len());
         std::mem::swap(&mut world.grid, &mut self.grid);
         world.grid.reset(interest.cell_size);
         std::mem::swap(&mut world.globals, &mut self.globals);
@@ -330,6 +337,9 @@ impl EncodedWorld {
         std::mem::swap(&mut world.scratch, &mut self.scratch);
         std::mem::swap(&mut world.offsets, &mut self.offsets);
         world.encode(schema, view, Some(&self));
+        self.entities.clear();
+        self.by_id.clear();
+        world.spare = (self.entities, self.by_id);
         world
     }
 
@@ -344,6 +354,7 @@ impl EncodedWorld {
             cache: UpdateCache::default(),
             scratch: Writer::new(),
             offsets: Vec::new(),
+            spare: Default::default(),
         }
     }
 
