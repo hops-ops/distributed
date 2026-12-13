@@ -1,6 +1,7 @@
 //! Heap allocations on the hot loop, counted (not timed) by a counting
 //! global allocator: a zone of `n` replicated entities ticking with `m`
-//! clients, rewind recording and lag-compensated queries.
+//! clients, rewind recording, lag-compensated queries and movers against
+//! static colliders.
 //!
 //! The counter is per thread, so tests running in parallel do not see each
 //! other's allocations and every count is deterministic.
@@ -67,7 +68,8 @@ struct Load {
     replicate: bool,
     /// Record them for lag compensation.
     rewind: bool,
-    /// Raycasts and rewind hit tests per tick.
+    /// Raycasts, ground and push-out queries against the level, and rewind
+    /// hit tests, per tick.
     queries: u32,
     /// Every entity moves every tick (else nothing changes).
     moving: bool,
@@ -124,13 +126,15 @@ impl Zone for Swarm {
     }
 
     fn on_create(ctx: &mut Ctx<'_, Self>, load: Load) -> Self {
+        // A level of 400 columns and crates on a 5 m lattice.
         let mut colliders = Colliders::new();
-        for i in 0..16 {
-            colliders.push(Collider::cylinder(
-                [(i % 4) as f32 * 25.0 + 12.0, (i / 4) as f32 * 25.0 + 12.0],
-                1.0,
-                3.0,
-            ));
+        for i in 0..400 {
+            let (x, y) = ((i % 20) as f32 * 5.0 + 2.5, (i / 20) as f32 * 5.0 + 2.5);
+            colliders.push(if i % 2 == 0 {
+                Collider::cylinder([x, y], 1.0, 3.0)
+            } else {
+                Collider::aabb([x - 1.0, y - 0.5], [x + 1.0, y + 0.5], 1.5)
+            });
         }
         ctx.set_colliders(colliders);
         let side = (load.n as f32).sqrt().ceil().max(1.0) as u32;
@@ -168,6 +172,16 @@ impl Zone for Swarm {
             let y = (q % 10) as f32 * 10.0 + 0.5;
             let ray = Ray::new([-1.0, y, 0.0], [1.0, 0.0, 0.0], 200.0);
             self.hits += u32::from(ctx.raycast(&ray).is_some());
+            // A mover standing on and walking against the level.
+            let at = [(q * 7 % 100) as f32 + 0.25, y];
+            let colliders = ctx.colliders();
+            self.hits += u32::from(
+                colliders
+                    .ground_at(at, distributed_game::collide::layer::ALL)
+                    .is_some(),
+            );
+            self.hits +=
+                u32::from(colliders.push_out(at, 0.5, distributed_game::collide::layer::ALL) != at);
             if let Some(time) = now {
                 let shot = HitQuery::ray([-1.0, y, 0.0], [1.0, 0.0, 0.0], 200.0);
                 let hit = ctx.rewind().hit_test(time, &shot, |id| id % 2 == 0);
@@ -310,17 +324,61 @@ fn hot_loop_allocates_only_on_change() {
         queries: 16,
         moving,
     };
-    let idle: Vec<u64> = SIZES.iter().map(|&n| per_tick(load(n, false), 8, 10)).collect();
+    let idle: Vec<u64> = SIZES
+        .iter()
+        .map(|&n| per_tick(load(n, false), 8, 10))
+        .collect();
     assert!(
         idle.iter().all(|&a| a == idle[0]),
         "idle allocations per tick grow with the entity count: {idle:?} for {SIZES:?}"
     );
-    assert!(idle[0] <= 24, "idle allocations per tick: {}", idle[0]);
+    assert!(idle[0] <= 16, "idle allocations per tick: {}", idle[0]);
     for (&n, &idle) in SIZES.iter().zip(&idle) {
         let moving = per_tick(load(n, true), 8, 10);
         assert!(
             moving - idle <= 5 * u64::from(n),
             "{n} moving entities: {moving} allocations per tick, idle {idle}"
+        );
+    }
+}
+
+/// Over the host's own per-tick allocations (no entities, no queries):
+/// replicating an unchanged world to 8 clients allocates nothing, and nor
+/// do raycasts, ground and push-out queries against 400 static colliders,
+/// or rewind hit tests, at any entity count.
+#[test]
+fn unchanged_replication_and_queries_allocate_nothing() {
+    for n in SIZES {
+        let base = Load {
+            n,
+            ..Load::default()
+        };
+        let baseline = per_tick(base, 8, 10);
+        let replicate = per_tick(
+            Load {
+                replicate: true,
+                ..base
+            },
+            8,
+            10,
+        );
+        assert_eq!(replicate, baseline, "{n} unchanged entities replicated");
+        let rewind = Load {
+            rewind: true,
+            ..base
+        };
+        let recorded = per_tick(rewind, 8, 10);
+        let queried = per_tick(
+            Load {
+                queries: 16,
+                ..rewind
+            },
+            8,
+            10,
+        );
+        assert_eq!(
+            queried, recorded,
+            "16 of each query per tick over {n} entities"
         );
     }
 }
