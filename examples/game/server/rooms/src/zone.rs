@@ -54,8 +54,9 @@ use distributed_game::collide::{bounce, Colliders, Ray};
 use distributed_game::rewind::{Historic, RewindFrame, ShotTiming};
 use distributed_game::{
     schema, ConsumePolicy, Ctx, Entities, Entity, EntityId, EntitySchema, FactOutcome,
-    FactSettlement, GameEvent, GameInput, GameRecord, GameSurface, LeaveReason, ObserverId, Origin,
-    PlayerId, Project, Replicated, TransferIds, VerifiedPrincipal, View, Zone, ZoneSender,
+    FactSettlement, GameEvent, GameInput, GameRecord, GameSurface, InputCreditState, InputCredits,
+    LeaveReason, ObserverId, Origin, PlayerId, Project, Replicated, TransferIds, VerifiedPrincipal,
+    View, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
@@ -645,10 +646,9 @@ const SWING_FRAMES: u8 = 6;
 /// Player max HP.
 pub const PLAYER_HP: i32 = 100;
 /// Inputs a player may bank (one per tick).
-const MAX_CREDITS: u8 = 4;
-/// Dropped ticks a player may bank: the room's input capacity, the most
-/// that can be queued.
-const MAX_OWED: u16 = 90;
+const MAX_CREDITS: u32 = 4;
+/// Bound the work for one player after a stall or a slow doorway transfer.
+const MAX_INPUTS_PER_ADVANCE: u32 = 8;
 /// Interest radius (m): mobs and players farther away are not replicated
 /// (the page draws it as the interest ring). From any spawn point every mob
 /// home is inside it; walk to a corner and the far side drops out.
@@ -904,14 +904,18 @@ struct Mob {
     follow: Option<cross::Follow>,
 }
 
+/// A doorway preserves both the player's motion and the remaining input budget.
+#[derive(GameRecord)]
+struct Doorway {
+    state: MoveState,
+    credits: InputCreditState,
+}
+
 struct Player {
     id: EntityId,
     principal: String,
     name: String,
     state: MoveState,
-    credits: u8,
-    /// Ticks the host dropped that this player has not used yet.
-    owed: u16,
     hp: i32,
     face: f32,
     swing_cd: u8,
@@ -998,6 +1002,7 @@ struct SavedMob {
 pub struct MobPit {
     room: RoomConfig,
     players: BTreeMap<PlayerId, Player>,
+    credits: InputCredits,
     mobs: Vec<Mob>,
     pillars: Vec<Pillar>,
     /// Kills emitted and not settled yet (some may still wait in the
@@ -1291,19 +1296,10 @@ impl MobPit {
             y: self.room.room.1,
         };
         let blessing = self.world.event == "blessing";
-        // Inputs are paced by wall-clock time: a tick the host dropped is
-        // owed too, or the inputs sent during it stay queued for good (the
-        // ghost then trails by the whole queue). Owed ticks are banked until
-        // inputs arrive: after a stall the socket's inputs often land after
-        // the catch-up tick.
-        let dropped = u16::try_from(ctx.dropped_ticks()).unwrap_or(u16::MAX);
-        // The cooldowns run on the same clock: a stall is time the player
-        // waited too, or the first shot or swing after it is refused (no
-        // verdict) although it came a whole cooldown after the last one.
-        let elapsed = u8::try_from(dropped.saturating_add(1)).unwrap_or(u8::MAX);
+        // InputCredits accounts for dropped ticks. Cooldowns use the same
+        // elapsed time so a shot or swing after a stall is still answered.
+        let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
         for (id, p) in &mut self.players {
-            p.credits = (p.credits + 1).min(MAX_CREDITS);
-            p.owed = p.owed.saturating_add(dropped).min(MAX_OWED);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
@@ -1326,19 +1322,11 @@ impl MobPit {
             if p.leaving {
                 continue;
             }
-            while p.credits > 0 || p.owed > 0 {
-                let Some(input) = ctx.take_inputs(*id, ConsumePolicy::Next).pop() else {
-                    break;
-                };
+            while let Some(input) = self.credits.take_next(ctx, *id) {
                 let client_tick = input.client_tick;
                 let input = input.input;
                 // The declared predicted step: what the client runs as WASM.
                 p.state = pit_step(&p.state, &input, &context, movement::DT);
-                if p.credits > 0 {
-                    p.credits -= 1;
-                } else {
-                    p.owed -= 1;
-                }
                 let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
                 if input.aims() && input.yaw.is_finite() {
                     // First person: you face where you look.
@@ -1431,7 +1419,10 @@ impl MobPit {
             let p = self.players.get_mut(&player).expect("player");
             // Carried through the doorway: the player's state in the
             // neighbour's frame (a jump carries on).
-            let carried = into_neighbour((dx, dy), p.state);
+            let carried = Doorway {
+                state: into_neighbour((dx, dy), p.state),
+                credits: self.credits.snapshot(player),
+            };
             if held && !p.told_stale {
                 p.told_stale = true;
                 ctx.send(
@@ -1880,8 +1871,6 @@ impl MobPit {
                 principal,
                 name,
                 state,
-                credits: MAX_CREDITS,
-                owed: 0,
                 hp,
                 face,
                 swing_cd: 0,
@@ -1988,6 +1977,7 @@ impl Zone for MobPit {
         Self {
             room,
             players: BTreeMap::new(),
+            credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
             mobs,
             pillars,
             ground,
@@ -2061,10 +2051,18 @@ impl Zone for MobPit {
         _from_zone: &str,
         carried: Vec<u8>,
     ) {
-        // A place a player can be, or a spawn point: the bytes crossed the
-        // client.
-        let at = distributed_game::codec::from_bytes::<MoveState>(&carried)
-            .ok()
+        // A doorway bounce can replace an existing slot during reconnect
+        // grace. Never inherit a balance from its previous stay here.
+        self.credits.remove(player);
+        let state = match distributed_game::codec::from_bytes::<Doorway>(&carried) {
+            Ok(door) => {
+                self.credits.resume(ctx, player, door.credits);
+                Some(door.state)
+            }
+            // In-flight tickets from a room running the previous worker.
+            Err(_) => distributed_game::codec::from_bytes::<MoveState>(&carried).ok(),
+        };
+        let at = state
             .filter(admissible)
             .map(|s| {
                 rooms::canonicalize(MoveState {
@@ -2083,6 +2081,7 @@ impl Zone for MobPit {
     }
 
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
+        self.credits.remove(player);
         let left = self.players.remove(&player);
         // Its place is kept unless it moved on (a doorway) or is rejoining.
         if !matches!(reason, LeaveReason::Handoff | LeaveReason::Rejoined) {

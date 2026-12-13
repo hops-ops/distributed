@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct PlayerSlot<I> {
     pub(super) info: PlayerInfo,
+    pub(super) input_since: Duration,
     pub(super) inputs: InputBuffer<I>,
     pub(super) client: Option<ClientId>,
     pub(super) view: View,
@@ -45,6 +46,8 @@ pub(crate) struct Core<Z: Zone> {
     /// Ticks dropped (catch-up cap) since the last simulated tick; seen by
     /// the next `on_tick` through `Ctx::dropped_ticks`, then reset.
     pub(super) dropped_ticks: u32,
+    /// Simulated ticks remaining after the current tick of this advance.
+    pub(super) ticks_after: u32,
     pub(super) tier: Tier,
     pub(super) players: BTreeMap<PlayerId, PlayerSlot<Z::Input>>,
     pub(super) observers: BTreeMap<ObserverId, ObserverSlot>,
@@ -207,9 +210,59 @@ impl<Z: Zone> Core<Z> {
 /// Hook context: everything a zone may touch besides its own state.
 pub struct Ctx<'a, Z: Zone> {
     pub(super) core: &'a mut Core<Z>,
+    pub(super) arrival: Option<(PlayerId, Duration)>,
 }
 
-impl<Z: Zone> Ctx<'_, Z> {
+impl<'a, Z: Zone> Ctx<'a, Z> {
+    pub(super) fn new(core: &'a mut Core<Z>) -> Self {
+        Self {
+            core,
+            arrival: None,
+        }
+    }
+
+    /// Time from the verified departure stamp to this host's wall clock.
+    /// Present only during [`Zone::on_handoff_join`]. Clock skew can inflate
+    /// this estimate or reduce it to zero. [`crate::InputCredits`] bounds
+    /// the resulting allowance by the input queue capacity.
+    pub fn handoff_elapsed(&self) -> Option<Duration> {
+        self.arrival.map(|(_, elapsed)| elapsed)
+    }
+
+    pub(crate) fn handoff_timing(&self, player: PlayerId) -> Option<(Duration, u32)> {
+        let (arriving, elapsed) = self.arrival?;
+        (arriving == player).then_some((elapsed, self.core.config.tick_rate.max(1)))
+    }
+
+    pub(crate) fn input_capacity(&self) -> u32 {
+        u32::try_from(self.core.config.input_capacity.max(1)).unwrap_or(u32::MAX)
+    }
+
+    /// The current step and any dropped steps eligible for this player.
+    /// A busy destination can be advancing a backlog from before admission.
+    /// Earlier time was already accounted for by the source and transfer.
+    pub(crate) fn live_input_ticks(&self, player: PlayerId) -> u32 {
+        let Some(slot) = self.core.players.get(&player) else {
+            return 0;
+        };
+        let age = self.now().saturating_sub(slot.input_since);
+        let ticks = age.as_nanos() / self.dt().as_nanos().max(1);
+        ticks
+            .saturating_sub(u128::from(self.core.ticks_after))
+            .min(u128::from(self.dropped_ticks().saturating_add(1))) as u32
+    }
+
+    pub(crate) fn take_next_input(&mut self, player: PlayerId) -> Option<SequencedInput<Z::Input>> {
+        self.core.players.get_mut(&player)?.inputs.take_next()
+    }
+
+    pub(crate) fn handoff_pending(&self, player: PlayerId) -> bool {
+        self.core
+            .pending_handoffs
+            .iter()
+            .any(|(queued, ..)| *queued == player)
+    }
+
     /// Zone id.
     pub fn zone_id(&self) -> &str {
         &self.core.zone_id
@@ -781,12 +834,7 @@ impl<Z: Zone> Ctx<'_, Z> {
                 )
             })
             .ok_or(HandoffError::UnknownPlayer)?;
-        if self
-            .core
-            .pending_handoffs
-            .iter()
-            .any(|(queued, ..)| *queued == player)
-        {
+        if self.handoff_pending(player) {
             return Err(HandoffError::Refused);
         }
         let departed_at_ms = self.core.stamp_ms();

@@ -234,7 +234,8 @@ impl<Z: Zone> ZoneHost<Z> {
         }
         self.core.dropped_ticks = self.core.dropped_ticks.saturating_add(report.dropped_ticks);
         if !self.frozen {
-            for _ in 0..steps.steps {
+            for remaining in (0..steps.steps).rev() {
+                self.core.ticks_after = remaining;
                 self.tick_once(dt);
             }
             report.ticks = steps.steps;

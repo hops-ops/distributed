@@ -455,3 +455,219 @@ test('a reloaded content version is presented on later handoffs; setContentVersi
 	assert.equal(network.last('field').lastHello.contentVersion, 'c3');
 	client.close();
 });
+
+// GZH-AC-003.1. A celld transfer is redeemable at the destination only.
+for (const cause of ['refusal', 'timeout', 'target close', 'client close']) {
+	test(`rejoin-source recovery after ${cause} never presents a transfer to the source`, async (t) => {
+		const network = new FakeNetwork();
+		const scheduler = new FakeScheduler();
+		const issued = [], hellos = [], metrics = [], failures = [], completions = [];
+		let targetSocket;
+		network.onMessage = (conn, m) => {
+			if (m.type !== 'Hello') return;
+			hellos.push([conn.zoneId, m.ticket]);
+			if (conn.zoneId === 'z1') conn.send(welcome({ zoneId: 'z1' }));
+		};
+		const client = new GameClient({
+			url: (zone) => `ws://game.test/zones/${zone}`,
+			ticket: ({ zoneId }) => `fresh:${issued.push(zoneId)}`,
+			socket: (url) => {
+				const socket = network.factory(url);
+				if (socket.server.zoneId === 'z2') targetSocket = socket;
+				return socket;
+			},
+			scheduler,
+			reconnect: false, // A transport close is terminal for this attempt.
+			handoffRecovery: 'rejoin-source',
+			handoffTimeoutMs: 100
+		});
+		t.after(() => client.close());
+		client.on('handoffMetrics', (m) => metrics.push(m));
+		client.on('handoffFailed', (f) => failures.push(f));
+		client.on('handoffComplete', (h) => completions.push(h));
+		await client.connect('z1');
+		const source = network.last('z1');
+		source.send({ type: 'Handoff', targetZone: 'z2', transferTicket: 'transfer:t1', ackSeq: 0 });
+		source.close();
+		await scheduler.advance(25);
+		assert.deepEqual(hellos, [['z1', 'fresh:1'], ['z2', 'transfer:t1']]);
+
+		// Queue a real wire message before closing. ServerConn.send() would
+		// silently discard a send attempted after the socket closed.
+		const receive = targetSocket.onmessage;
+		let lateWelcome;
+		targetSocket.onmessage = (event) => { lateWelcome = () => receive(event); };
+		targetSocket.server.send(welcome({ zoneId: 'z2' }));
+		targetSocket.onmessage = receive;
+
+		if (cause === 'refusal') {
+			targetSocket.server.send({ type: 'Error', code: GameErrorCode.ZONE_FULL, message: 'full' });
+			targetSocket.server.close(1008);
+		} else if (cause === 'target close') {
+			targetSocket.server.close(1006);
+		} else if (cause === 'client close') {
+			client.close();
+		}
+		await scheduler.advance(100);
+		assert.ok(targetSocket.server.closed);
+		lateWelcome();
+		await scheduler.advance(100);
+		assert.deepEqual(completions, []);
+		if (cause === 'client close') {
+			assert.deepEqual(issued, ['z1']);
+			assert.equal(hellos.length, 2);
+			assert.equal(client.authority, undefined);
+			return;
+		}
+		assert.deepEqual(issued, ['z1', 'z1']);
+		assert.deepEqual(hellos, [['z1', 'fresh:1'], ['z2', 'transfer:t1'], ['z1', 'fresh:2']]);
+		assert.equal(client.authority.zoneId, 'z1');
+		assert.equal(client.authority.connection.state, 'open');
+		assert.equal(failures.length, 1);
+		assert.equal(failures[0].stage, 'target');
+		assert.equal(metrics.length, 1);
+		const m = metrics[0];
+		assert.deepEqual([m.from, m.to, m.stage, m.outcome], ['z1', 'z2', 'target', 'failed']);
+		assert.equal(m.welcomeMs, undefined);
+		assert.equal(m.durationMs, cause === 'timeout' ? 100 : 25);
+		assert.equal(m.replayedInputs, 0);
+		assert.ok(m.reason);
+		assert.equal(m.reason, failures[0].reason);
+	});
+}
+
+// Exercise real encoded transfers without tying the input loop to render().
+function crossingHarness(t, options = {}) {
+	const network = new FakeNetwork();
+	const scheduler = new FakeScheduler();
+	const metrics = [];
+	network.onMessage = (conn, m) => {
+		if (m.type === 'Hello' && conn.zoneId === 'z1') {
+			conn.send(welcome({ zoneId: 'z1', role: m.ticket === 'watch' ? 'observer' : 'player' }));
+		}
+	};
+	const client = new GameClient({
+		url: (zone) => `ws://game.test/zones/${zone}`,
+		ticket: ({ zoneId }) => `fresh:${zoneId}`,
+		observerTicket: () => 'watch',
+		socket: network.factory,
+		scheduler,
+		reconnect: false,
+		prediction: {
+			encodeInput: (dx) => new Uint8Array([dx]),
+			predict: (s, dx) => ({ x: s.x + dx }),
+			controlledEntity: () => 1,
+			handoffFrame: (s, from, to) => ({ x: s.x + (Number(from[1]) - Number(to[1])) * 10 }),
+			...options
+		}
+	});
+	t.after(() => client.close());
+	client.on('handoffMetrics', (m) => metrics.push(m));
+	const zone = (id) => network.last(id);
+	const transfer = (from, targetZone, ackSeq) =>
+		zone(from).send({ type: 'Handoff', targetZone, transferTicket: 'transfer:t1', ackSeq });
+	const inputs = (id) => zone(id).inputs().map((m) => [m.seq, m.payload[0]]);
+	return { client, scheduler, zone, transfer, metrics, inputs };
+}
+
+for (const intermediateDelta of [true, false]) {
+	test(`handoff without a render, intermediate delta = ${intermediateDelta}`, async (t) => {
+		const { client, scheduler, zone, transfer, metrics, inputs } = crossingHarness(t);
+		await client.connect('z1');
+		zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+		client.sendInput(1);
+		client.sendInput(2);
+		transfer('z1', 'z2', 1);
+		await scheduler.advance(15);
+		client.sendInput(3);
+		assert.ok(Math.abs(client.predicted().x - 5) < 0.001);
+		client.on('authority', (id) => { if (id === 'z2') client.sendInput(4); });
+		zone('z2').send(welcome({ zoneId: 'z2' }));
+		assert.deepEqual(inputs('z2'), [[1, 2], [2, 3], [3, 4]]);
+		await scheduler.advance(20);
+		if (intermediateDelta) zone('z2').send(delta({ ackSeq: 1, creates: [avatar(1, 2)] }));
+		transfer('z2', 'z3', 2);
+		await scheduler.advance(10);
+		client.sendInput(5);
+		assert.ok(Math.abs(client.predicted().x - 4) < 0.001);
+		zone('z3').send(welcome({ zoneId: 'z3' }));
+		await scheduler.advance(5);
+		zone('z3').send(delta({ ackSeq: 0, creates: [avatar(1, -5)] }));
+		assert.deepEqual(inputs('z3'), [[1, 4], [2, 5]]);
+		assert.deepEqual(metrics.map((m) => [m.outcome, m.welcomeMs, m.durationMs, m.replayedInputs]), [
+			[intermediateDelta ? 'complete' : 'forwarded', 15, 35, 2],
+			['complete', 10, 15, 2]
+		]);
+		assert.ok(Math.abs(client.predicted().x - 4) < 0.001);
+		assert.deepEqual(client.render().map((e) => e.key), ['z3:1']);
+		// A watcher can reuse the retired replica while its old avatar is stale.
+		await client.observe('z1');
+		zone('z1').send(delta({ creates: [avatar(7, 1)] }));
+		assert.deepEqual(client.render().map((e) => e.key).sort(), ['z1:7', 'z3:1']);
+	});
+}
+
+test('a predicted handoff carries the simulation endpoint and respects the display toggle', async (t) => {
+	const { client, scheduler, zone, transfer } = crossingHarness(t, { handoffPose: 'predicted' });
+	await client.connect('z1');
+	zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+	client.sendInput(4, 100);
+	assert.ok(Math.abs(client.render()[0].fields.x - 9) < 0.001);
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(10);
+	assert.ok(Math.abs(client.predicted().x - 3) < 0.001);
+	client.setPredictionEnabled(false);
+	assert.ok(client.render().every((e) => !e.predicted));
+	client.setPredictionEnabled(true);
+	assert.ok(Math.abs(client.render()[0].fields.x - 3) < 0.001);
+	zone('z2').send(welcome({ zoneId: 'z2' }));
+	zone('z2').send(delta({ ackSeq: 1, creates: [avatar(1, 3)] }));
+	transfer('z2', 'z1', 1);
+	await scheduler.advance(10);
+	assert.deepEqual(client.render().map((e) => [e.key, e.stale]), [['z1:1', false]]);
+	zone('z1').send(delta({ creates: [avatar(1, 13)] }));
+	assert.deepEqual(client.render().map((e) => e.key), ['z1:1']);
+});
+
+test('a late control event releases the bridge and respects earlier acknowledgements', async (t) => {
+	const { client, scheduler, zone, transfer, inputs } = crossingHarness(t, { controlledEntity: undefined });
+	await client.connect('z1');
+	client.sendInput(2);
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(10);
+	client.sendInput(3);
+	zone('z2').send(welcome({ zoneId: 'z2' }));
+	assert.deepEqual(inputs('z2'), [[1, 2], [2, 3]]);
+	zone('z2').send(delta({ ackSeq: 1, creates: [avatar(2, 2)] }));
+	client.setControlledEntity(2);
+	assert.ok(Math.abs(client.predicted().x - 5) < 0.001);
+	transfer('z2', 'z1', 2);
+	await scheduler.advance(10);
+	zone('z1').send(delta({ creates: [avatar(3, 15)] }));
+	client.setControlledEntity(3);
+	assert.deepEqual(client.render().map((e) => e.key), ['z1:3']);
+});
+
+test('terminal close after admission stops prediction and never reclaims the ticket', async (t) => {
+	const { client, scheduler, zone, transfer, metrics } = crossingHarness(t);
+	await client.connect('z1');
+	zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(10);
+	zone('z2').send(welcome({ zoneId: 'z2' }));
+	zone('z2').close(1006);
+	await scheduler.advance(50);
+	client.sendInput(42);
+	assert.equal(client.predicted(), undefined);
+	assert.deepEqual(metrics.map((m) => [m.outcome, m.welcomeMs]), [['failed', 10]]);
+	assert.equal(client.authority.zoneId, 'z2');
+});
+
+test('closing the client from zoneClosed cancels recovery', async (t) => {
+	const { client, scheduler, transfer } = crossingHarness(t);
+	await client.connect('z1');
+	client.on('zoneClosed', (id) => { if (id === 'z2') client.close(); });
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(10_001);
+	assert.equal(client.authority, undefined);
+});

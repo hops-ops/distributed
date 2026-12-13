@@ -12,8 +12,8 @@ use arena::{Arena, ArenaConfig};
 use distributed_game::protocol::{error, ServerMessage};
 use distributed_game::{
     fact_channel, ClientId, ClientMirror, EmitError, Fact, FactError, FactOutcome, FactReceipt,
-    FactSink, HostConfig, LeaveReason, ManualClock, MemoryFactSink, Outbound, PushOutcome,
-    RetryPolicy, Role, SystemClock, TicketClaims, Tier, ZoneHost,
+    FactSink, HostConfig, InputCreditState, InputCredits, LeaveReason, ManualClock, MemoryFactSink,
+    Outbound, PushOutcome, RetryPolicy, Role, SystemClock, TicketClaims, Tier, Transfer, ZoneHost,
 };
 
 const MS: fn(u64) -> Duration = Duration::from_millis;
@@ -774,14 +774,20 @@ async fn concurrent_commits_do_not_block_other_principals_and_keep_lane_order() 
     assert!(pos("slow-a1") < pos("fast-a2"), "{order:?}");
 }
 
+#[derive(distributed_game::GameRecord)]
+struct Crossing {
+    balance: InputCreditState,
+}
+
 /// Consumes inputs through `InputCredits` (bank of 3).
 struct Paced {
-    credits: distributed_game::InputCredits,
+    credits: InputCredits,
     consumed: Vec<usize>,
+    elapsed: Option<Duration>,
 }
 
 impl distributed_game::Zone for Paced {
-    type Config = ();
+    type Config = InputCredits;
     type Input = u8;
     type Timer = ();
     type Message = distributed_game::NoMessages;
@@ -790,11 +796,24 @@ impl distributed_game::Zone for Paced {
         distributed_game::EntitySchema::new()
     }
 
-    fn on_create(_ctx: &mut distributed_game::Ctx<'_, Self>, _config: ()) -> Self {
+    fn on_create(_ctx: &mut distributed_game::Ctx<'_, Self>, credits: InputCredits) -> Self {
         Self {
-            credits: distributed_game::InputCredits::new(3),
+            credits,
             consumed: Vec::new(),
+            elapsed: None,
         }
+    }
+
+    fn on_handoff_join(
+        &mut self,
+        ctx: &mut distributed_game::Ctx<'_, Self>,
+        player: distributed_game::PlayerId,
+        _from: &str,
+        carried: Vec<u8>,
+    ) {
+        self.elapsed = ctx.handoff_elapsed();
+        let state: Crossing = distributed_game::codec::from_bytes(&carried).unwrap();
+        assert!(self.credits.resume(ctx, player, state.balance));
     }
 
     fn decode_input(&self, _player: distributed_game::PlayerId, payload: &[u8]) -> Option<u8> {
@@ -802,10 +821,24 @@ impl distributed_game::Zone for Paced {
     }
 
     fn on_tick(&mut self, ctx: &mut distributed_game::Ctx<'_, Self>) {
+        assert_eq!(ctx.handoff_elapsed(), None);
         let players: Vec<_> = ctx.players().map(|p| p.id).collect();
         let mut n = 0;
         for player in players {
-            n += self.credits.take(ctx, player).len();
+            if ctx.zone_id() == "z1" {
+                n += self.credits.take(ctx, player).len();
+                continue;
+            }
+            while let Some(cmd) = self.credits.take_next(ctx, player) {
+                n += 1;
+                if cmd.input == 0 {
+                    let state = Crossing {
+                        balance: self.credits.snapshot(player),
+                    };
+                    ctx.handoff(player, "z1", &state).unwrap();
+                    // Even if the loop continues, the ack must stop here.
+                }
+            }
         }
         self.consumed.push(n);
     }
@@ -816,8 +849,12 @@ impl distributed_game::Zone for Paced {
 #[test]
 fn input_credits_cap_inputs_per_tick_and_absorb_bursts() {
     let clock = ManualClock::new();
-    let mut h: ZoneHost<Paced> =
-        ZoneHost::new("z1", HostConfig::default(), Arc::new(clock.clone()), ());
+    let mut h: ZoneHost<Paced> = ZoneHost::new(
+        "z1",
+        HostConfig::default(),
+        Arc::new(clock.clone()),
+        InputCredits::new(3),
+    );
     let joined = h.join(&claims("ana", "z1"), 0, "").unwrap();
     for seq in 1..=10 {
         h.push_input(joined.client, seq, 0, &[1]);
@@ -828,6 +865,139 @@ fn input_credits_cap_inputs_per_tick_and_absorb_bursts() {
     }
     // Full bank of 3 spent on the burst, then one input per tick.
     assert_eq!(h.zone().consumed[..5], [3, 1, 1, 1, 1]);
+}
+
+fn paced(zone: &str, clock: &ManualClock, cap: u32) -> ZoneHost<Paced> {
+    ZoneHost::new(
+        zone,
+        HostConfig {
+            tick_rate: 20,
+            input_capacity: 16,
+            ..HostConfig::default()
+        },
+        Arc::new(clock.clone()),
+        InputCredits::new(3).with_handoff(cap),
+    )
+}
+
+fn cross(at: u32) -> Transfer {
+    let clock = ManualClock::new().with_unix_origin_ms(1_000);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut source = paced("z0", &clock, 16).with_transfer_issuer(move |req| {
+        tx.send(req.clone()).unwrap();
+        Some("signed".into())
+    });
+    let client = source.join(&claims("ana", "z0"), 0, "").unwrap().client;
+    for seq in 1..=5 {
+        source.push_input(client, seq, u32::MAX, &[u8::from(seq != at)]);
+    }
+    clock.advance(MS(50));
+    source.advance();
+    let req = rx.try_recv().unwrap();
+    assert_eq!(source.zone().consumed, [at as usize]);
+    assert!(frames_for(&source.drain_outbound(), client).iter().any(|frame| {
+        matches!(ServerMessage::decode(frame, &()), Ok(ServerMessage::Handoff { ack_seq, .. }) if ack_seq == at)
+    }));
+    Transfer {
+        claims: claims("ana", "z1"),
+        source_zone: req.source_zone,
+        issuer: "source".into(),
+        generation: 1,
+        carried: req.carried,
+        departed_at_ms: req.departed_at_ms,
+    }
+}
+
+fn queue(h: &mut ZoneHost<Paced>, client: ClientId, first: u32, count: u32) {
+    for seq in first..first + count {
+        h.push_input(client, seq, u32::MAX, &[1]);
+    }
+}
+
+#[test]
+fn handoff_credits_stop_at_crossing_and_use_only_server_time() {
+    for (at, elapsed, expected) in [(2, 0, 2), (3, 0, 1), (3, 500, 11), (3, -100, 1)] {
+        let transfer = cross(at);
+        let origin = transfer.departed_at_ms.checked_add_signed(elapsed).unwrap();
+        let clock = ManualClock::new().with_unix_origin_ms(origin);
+        let mut dest = paced("z1", &clock, 16);
+        let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+        assert_eq!(dest.zone().elapsed, Some(MS(elapsed.max(0) as u64)));
+        queue(&mut dest, joined.client, 1, 16);
+        clock.advance(MS(50));
+        dest.advance();
+        assert_eq!(dest.zone().consumed, [expected]);
+    }
+}
+
+#[test]
+fn handoff_credits_accumulate_sub_tick_hops_through_the_game_payload() {
+    let mut transfer = cross(3);
+    for hop in 1..=10 {
+        let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms + 5);
+        let mut dest = paced("z1", &clock, 16);
+        let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+        queue(&mut dest, joined.client, 1, 3);
+        clock.advance(MS(50));
+        dest.advance();
+        // Ten 5 ms trips at 20 Hz earn exactly one additional command.
+        assert_eq!(dest.zone().consumed, [1 + usize::from(hop == 10)]);
+        let distributed_game::Viewer::Player(player) = joined.viewer else {
+            panic!()
+        };
+        transfer.carried = distributed_game::codec::to_bytes(&Crossing {
+            balance: dest.zone().credits.snapshot(player),
+        });
+        transfer.departed_at_ms += 55;
+    }
+}
+
+#[test]
+fn handoff_credits_bound_five_ticks_together_and_leave_idle_players_still() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms + 500);
+    let mut dest = paced("z1", &clock, 4);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    clock.advance(MS(50));
+    dest.advance();
+    queue(&mut dest, joined.client, 1, 16);
+    clock.advance(MS(250));
+    assert_eq!(dest.advance().ticks, 5);
+    clock.advance(MS(50));
+    dest.advance();
+    assert_eq!(dest.zone().consumed, [0, 4, 0, 0, 0, 0, 4]);
+}
+
+#[test]
+fn handoff_credits_count_dropped_ticks_once_only_after_admission() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let mut dest = paced("z1", &clock, 16);
+    clock.advance(MS(200)); // Four ticks in transit overlap the destination's backlog.
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    queue(&mut dest, joined.client, 1, 16);
+    clock.advance(MS(350)); // Seven live ticks, two of them dropped.
+    let report = dest.advance();
+    assert_eq!((report.ticks, report.dropped_ticks), (5, 6));
+    assert_eq!(dest.zone().consumed, [7, 1, 1, 1, 1]);
+}
+
+#[test]
+fn handoff_credits_bound_clock_skew_and_dropped_ticks_to_one_queue() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(u64::MAX - 1_000);
+    let mut dest = paced("z1", &clock, 16);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    clock.advance(MS(500));
+    dest.advance();
+    queue(&mut dest, joined.client, 1, 16);
+    clock.advance(MS(50));
+    dest.advance();
+    queue(&mut dest, joined.client, 17, 16);
+    clock.advance(MS(50));
+    dest.advance();
+    // Sixteen catch-up + three regular banked + one live step.
+    assert_eq!(dest.zone().consumed, [0, 0, 0, 0, 0, 16, 4]);
 }
 
 /// Queued facts wait in the host's backlog behind a full queue, in order,

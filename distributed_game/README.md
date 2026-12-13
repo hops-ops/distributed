@@ -1374,6 +1374,20 @@ ledger reservation and commit.
   a client can never simulate faster than real time by flooding inputs.
   Pair it with the JS SDK's `InputPacer` (one input per server tick from a
   render loop).
+- **Pacing across zones.** Use `InputCredits::new(4).with_handoff(8)` to
+  bank four normal inputs and process at most eight commands per player
+  across all ticks of one host advance. Call `credits.take_next(ctx, player)`
+  in a loop each tick. Stop at the crossing command, include
+  `credits.snapshot(player)` (an `InputCreditState`) in the game's signed
+  handoff payload, and call `credits.remove(player)` on leave. In
+  `on_handoff_join` decode the payload and call
+  `credits.resume(ctx, player, carried.credits)` to restore the balance.
+  The host measures elapsed time from the signed departure stamp to its
+  recorded arrival clock. `ctx.handoff_elapsed()` exposes this estimate
+  only in the join hook. Missing time from a clock running behind counts
+  as zero. The input queue capacity bounds catch-up from travel and
+  dropped ticks together. Fractional ticks carry across short transfers.
+  Only queued commands move the player. See [Mob Pit's room](../examples/game/server/rooms/src/zone.rs).
 - **Observers**: `Ctx::observer(id)` / `observers()` / `observers_of(principal)`
   expose each observer's verified principal and name (also during
   `on_unobserve`); `ctx.send_event(observer_id, …)` addresses one observer.

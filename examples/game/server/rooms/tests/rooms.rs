@@ -137,6 +137,9 @@ fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
         .expect("issued")
         .take()
         .expect("handoff request");
+    // A cold destination takes 400 ms to wake. Only replayed commands may
+    // move the player over that interval.
+    clock.advance(Duration::from_millis(400));
     let mut next = host("pit.1.0", &clock);
     let claims = TicketClaims::new("ana", "pit.1.0", u64::MAX, "t2", Role::Player).with_name("ana");
     let transfer = Transfer {
@@ -145,7 +148,7 @@ fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
         issuer: "test".into(),
         generation: 0,
         carried: request.carried,
-        departed_at_ms: 0,
+        departed_at_ms: request.departed_at_ms,
     };
     let joined = next.join_transfer(&transfer, 0, "").expect("transfer join");
     let Viewer::Player(arrived) = joined.viewer else {
@@ -162,6 +165,46 @@ fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
         "same world point: {world_before:?} → {world_after:?}"
     );
     assert!(at.0 < -19.0, "just inside the west wall of pit.1.0: {at:?}");
+
+    // Twelve command frames accumulated at 30 Hz. Catch up over two
+    // advances, respecting the per-player cap even on the first one.
+    let east = distributed_game::GameInput::to_payload(&PitInput {
+        mx: 127,
+        ..PitInput::default()
+    });
+    for seq in 1..=12 {
+        next.push_input(joined.client, seq, seq, &east);
+    }
+    let first = acked(&tick(&mut next, &clock), joined.client, 0);
+    assert_eq!(first, 8, "bounded replay after a cold crossing");
+    assert_eq!(acked(&tick(&mut next, &clock), joined.client, first), 12);
+    assert!(next.zone().player_position(arrived).unwrap().0 > at.0 + 1.5);
+}
+
+#[test]
+fn a_ticket_from_the_previous_worker_still_carries_motion() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.1.0", &clock);
+    let state = game_sim::mobpit::PitState {
+        x: -19.4,
+        y: 1.7,
+        vx: 5.0,
+        ..Default::default()
+    };
+    let transfer = Transfer {
+        claims: TicketClaims::new("ana", "pit.1.0", u64::MAX, "t2", Role::Player),
+        source_zone: "pit.0.0".into(),
+        issuer: "test".into(),
+        generation: 0,
+        carried: distributed_game::codec::to_bytes(&state),
+        departed_at_ms: 0,
+    };
+    let joined = room.join_transfer(&transfer, 0, "").expect("legacy ticket");
+    let Viewer::Player(player) = joined.viewer else {
+        panic!("player")
+    };
+    let (at, _) = room.zone().player_state(player).unwrap();
+    assert_eq!(at, game_sim::mobpit::canonicalize(state));
 }
 
 #[test]
@@ -912,7 +955,13 @@ fn inputs_sent_through_a_stall_drain_but_a_fast_client_is_still_paced() {
         "dropped {}",
         report.dropped_ticks
     );
+    let before_stall = ack;
     ack = acked(&room.drain_outbound(), client, ack);
+    assert_eq!(
+        ack - before_stall,
+        8,
+        "one budget across all catch-up ticks"
+    );
     for _ in 0..15 {
         seq += 1;
         room.push_input(client, seq, seq, &payload);
