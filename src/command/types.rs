@@ -67,6 +67,9 @@ pub struct CommandTypeField {
     pub unsigned_integer: Option<CommandUnsignedInteger>,
     /// Nested object type definition when `type_name` is not a scalar.
     pub nested: Option<Box<CommandTypeDef>>,
+    /// The exact value shape of a `JSON` field, when its Rust type states one
+    /// ([`JsonType`](crate::table::JsonType)); `None` means any JSON value.
+    pub json_type: Option<crate::table::JsonShape>,
 }
 
 /// Full type definition for a derive-emitted input or output object.
@@ -167,6 +170,7 @@ where
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: column.json_type.clone(),
             }
         })
         .collect();

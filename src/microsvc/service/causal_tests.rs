@@ -36,6 +36,7 @@ fn id_type(name: &str) -> CommandTypeDef {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         }],
     )
 }

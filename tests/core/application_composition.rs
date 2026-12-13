@@ -103,6 +103,7 @@ fn command(id: &str) -> CommandSpec {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         },
         CommandTypeSpec {
@@ -115,6 +116,7 @@ fn command(id: &str) -> CommandSpec {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         },
         CommandConsistency::Eventual,

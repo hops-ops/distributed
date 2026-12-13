@@ -1487,6 +1487,7 @@ mod validator_tests {
             item_nullable: false,
             unsigned_integer: None,
             nested: nested.map(Box::new),
+            json_type: None,
         };
         let spec = |fields| CommandTypeSpec {
             name: "Input".into(),

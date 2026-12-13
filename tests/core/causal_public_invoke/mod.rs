@@ -61,6 +61,7 @@ impl CommandInputType for CompleteInput {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(std::any::TypeId::of::<Self>())
@@ -84,6 +85,7 @@ impl CommandOutputType for CompletePayload {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(std::any::TypeId::of::<Self>())
