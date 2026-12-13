@@ -206,7 +206,7 @@ fn client_type(definition: &SurfaceTypeDef) -> Result<ClientTypeDef, ClientManif
             .or_else(|| scalar_codec(&field.type_name))
             .map(str::to_string);
         if field.json_type.is_some() && (field.type_name != "JSON" || nested.is_some()) {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "command type `{}` field `{}` has a JSON shape but is not a JSON scalar",
                 definition.name, field.name
             )));
