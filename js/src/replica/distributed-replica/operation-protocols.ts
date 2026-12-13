@@ -584,13 +584,6 @@ export class OperationProtocols {
 		);
 	}
 
-	sizes(): Record<string, number> {
-		return {
-			operationProtocols: this.#groups.size,
-			operationGenerations: this.#generations.size
-		};
-	}
-
 	#claimedByAnother(
 		indexKey: string,
 		revision: string,

@@ -925,7 +925,7 @@ function mappingFieldUnchanged(
 	);
 }
 
-export function relationshipMembership(
+function relationshipMembership(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
 	target: MutableRecord | undefined,

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createReplicaRevalidationMatcher } from '../dist/replica/revalidation.js';
+import { createDistributedReplica } from '../dist/replica/index.js';
 import { TodosArtifact } from './fixtures/adapter-conformance.mjs';
+import { flush } from './fixtures/game-harness.mjs';
 
 const relationshipArtifact = Object.freeze({
 	...TodosArtifact,
 	id: 'query:users-and-todos',
+	protocol: Object.freeze({ ...TodosArtifact.protocol, operation: 'query:users-and-todos' }),
 	roots: Object.freeze([
 		Object.freeze({
 			responseKey: 'users',
@@ -58,6 +60,32 @@ const relationshipArtifact = Object.freeze({
 	])
 });
 
+/**
+ * Whether `replica.revalidate(plan)` fetches a watched `artifact` again. The
+ * transport refuses every read, so each fetch settles at once.
+ */
+async function revalidates(plan, artifact) {
+	const requests = [];
+	const replica = createDistributedReplica({
+		transport: {
+			fetch(request) {
+				requests.push(request);
+				return Promise.reject(new Error('offline'));
+			},
+			subscribe: () => () => {}
+		}
+	});
+	const watch = replica.watch(artifact, {}, { live: false });
+	await flush();
+	const before = requests.length;
+	assert.equal(before, 1, 'the watch fetched once');
+	// A refused refetch leaves the operation incomplete, which revalidation reports.
+	await replica.revalidate(plan).catch(() => {});
+	await flush();
+	watch.destroy();
+	return requests.length > before;
+}
+
 function plan(overrides = {}) {
 	return {
 		dependencies: [],
@@ -67,35 +95,26 @@ function plan(overrides = {}) {
 	};
 }
 
-test('revalidation matcher targets dependency, model, and exact relationship inventories', () => {
+test('revalidation targets watched operations by dependency, model, and exact relationship inventories', async () => {
 	assert.equal(
-		createReplicaRevalidationMatcher(
-			plan({ dependencies: ['todos'] })
-		)(TodosArtifact),
+		await revalidates(plan({ dependencies: ['todos'] }), TodosArtifact),
 		true
 	);
 	assert.equal(
-		createReplicaRevalidationMatcher(
-			plan({ dependencies: ['unrelated'] })
-		)(TodosArtifact),
+		await revalidates(plan({ dependencies: ['unrelated'] }), TodosArtifact),
 		false
 	);
 	assert.equal(
-		createReplicaRevalidationMatcher(
-			plan({ models: ['TodoView'] })
-		)(TodosArtifact),
+		await revalidates(plan({ models: ['TodoView'] }), TodosArtifact),
 		true
 	);
 	assert.equal(
-		createReplicaRevalidationMatcher(
-			plan({ dependencies: ['user_todos'] })
-		)(relationshipArtifact),
+		await revalidates(plan({ dependencies: ['user_todos'] }), relationshipArtifact),
 		true,
 		'nested dependencies participate in targeting'
 	);
 	assert.equal(
-		createReplicaRevalidationMatcher(
-			plan({
+		await revalidates(plan({
 				relationships: [
 					{
 						sourceModel: 'UserView',
@@ -103,13 +122,11 @@ test('revalidation matcher targets dependency, model, and exact relationship inv
 						targetModel: 'TodoView'
 					}
 				]
-			})
-		)(relationshipArtifact),
+			}), relationshipArtifact),
 		true
 	);
 	assert.equal(
-		createReplicaRevalidationMatcher(
-			plan({
+		await revalidates(plan({
 				relationships: [
 					{
 						sourceModel: 'OtherView',
@@ -117,18 +134,20 @@ test('revalidation matcher targets dependency, model, and exact relationship inv
 						targetModel: 'TodoView'
 					}
 				]
-			})
-		)(relationshipArtifact),
+			}), relationshipArtifact),
 		false,
 		'relationship identity is an exact source/field/target triple'
 	);
 });
 
-test('empty revalidation inventory is conservative and malformed plans fail closed', () => {
-	assert.equal(createReplicaRevalidationMatcher(plan())(TodosArtifact), true);
+test('empty revalidation inventory is conservative and malformed plans fail closed', async () => {
+	assert.equal(await revalidates(plan(), TodosArtifact), true);
+	const replica = createDistributedReplica({
+		transport: { fetch: () => new Promise(() => {}), subscribe: () => () => {} }
+	});
 	assert.throws(
 		() =>
-			createReplicaRevalidationMatcher({
+			replica.revalidate({
 				dependencies: ['todos'],
 				models: [],
 				relationships: [{ sourceModel: '', field: 'todos', targetModel: 'TodoView' }]

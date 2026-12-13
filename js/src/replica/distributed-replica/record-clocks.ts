@@ -197,15 +197,6 @@ export class RecordClocks {
 			)
 		};
 	}
-
-	sizes(): Record<string, number> {
-		return {
-			recordClocks: this.#clocks.size,
-			recordKeysByScope: this.#keysByScope.size,
-			projectedRecordFences: this.#projectedFences.size,
-			anonymousRecordClocks: this.#anonymous.size
-		};
-	}
 }
 
 /**

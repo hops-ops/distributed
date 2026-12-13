@@ -1702,27 +1702,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		};
 	}
 
-	/**
-	 * Package-internal: how many entries each per-operation and per-record
-	 * structure holds. The retention test compares it with a baseline.
-	 */
-	_sizes(): Readonly<Record<string, number>> {
-		const cache = this.#engine.extract();
-		return Object.freeze({
-			records: cache.records.length,
-			indexes: cache.indexes.length,
-			optimisticLayers: this.#engine.optimisticLayerCount,
-			...this.#live.sizes(),
-			...this.#operations.sizes(),
-			...this.#clocks.sizes(),
-			...this.#optimistic.sizes(),
-			renderedOperations: this.#renderedOperations.size,
-			renderCounts: this.#renderCounts.size,
-			retired: this.#retired.size,
-			indexPlans: this.#indexPlanRegistrations.size
-		});
-	}
-
 	/** Package-internal query-state lookup. */
 	_state(key: string): QueryState {
 		return this.#live.state(key);

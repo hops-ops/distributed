@@ -1,23 +1,18 @@
-import { createLazyReplicaCommandRuntime } from '../dist/replica/lazy.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { createCacheEngine } from '../dist/internal/cache-engine.js';
-import { createReplicaCommandRuntime, ReplicaCommandRuntimeError } from '../dist/replica/index.js';
-import {
-	replicaCommandAuthority,
-	replicaCommandAwaitsFetch,
-	replicaCommandDirectProjection,
-	replicaCommandLayerHeld,
-	replicaCommandProjectionDelta
-} from '../dist/replica/command-runtime/symbols.js';
 import {
 	createDistributedReplica,
+	createReplicaCommandRuntime,
+	createReplicaDevelopmentCapability,
+	createReplicaDiagnostics,
 	prepareReplicaCommand,
 	replicaRecordKey,
-	ReplicaCommandContractError
+	ReplicaCommandContractError,
+	ReplicaCommandRuntimeError
 } from '../dist/replica/index.js';
+import { createLazyReplicaCommandRuntime } from '../dist/replica/lazy.js';
 import {
 	COMMAND_CONSISTENCY,
 	COMMAND_STATE,
@@ -49,10 +44,6 @@ const GENERATED_DRAINING_COMMAND = JSON.parse(
 );
 const SURFACE = Object.freeze({ kind: 'role', name: 'user' });
 const CACHE_SCOPE = token('cache-scope', 1);
-const Todo = Object.freeze({
-	id: 'Todos',
-	identityFields: Object.freeze(['id'])
-});
 
 // Reuse the generated query/live selection while matching the command
 // runtime's authoritative protocol scope. This keeps the regression on the
@@ -99,7 +90,7 @@ const input = (path) =>
 	Object.freeze({ kind: 'input', path: Object.freeze(path) });
 const unit = Object.freeze({ kind: 'unit' });
 
-function scope(value, model = Todo.id) {
+function scope(value, model = TodoModel.id) {
 	return Object.freeze({
 		partition: unit,
 		model,
@@ -113,7 +104,7 @@ function scope(value, model = Todo.id) {
 	});
 }
 
-function projection(operation = 'upsert', model = Todo) {
+function projection(operation = 'upsert', model = TodoModel) {
 	const event = Object.freeze({ id: 'event-1', name: 'todo.changed', version: 1 });
 	const previewScope = scope(input(['id']), model.id);
 	const targetScope = scope(
@@ -250,7 +241,7 @@ function projection(operation = 'upsert', model = Todo) {
 
 function artifact(options = {}) {
 	const operation = options.operation ?? 'upsert';
-	const model = options.model ?? Todo;
+	const model = options.model ?? TodoModel;
 	return Object.freeze({
 		version: 2,
 		name: options.name ?? `todo.${operation}`,
@@ -309,14 +300,14 @@ function directProjectionArtifact() {
 					name: 'todos',
 					digest: HASH_D
 				}),
-				model: Todo.id,
-				identityFields: Todo.identityFields
+				model: TodoModel.id,
+				identityFields: TodoModel.identityFields
 			})
 		}),
 		output: Object.freeze({
 			kind: 'object',
 			definition: Object.freeze({
-				name: Todo.id,
+				name: TodoModel.id,
 				fields: Object.freeze([scalar('id', 'ID'), scalar('title')])
 			})
 		})
@@ -350,7 +341,7 @@ function modeledArtifactWithAuditArm() {
 
 function deltaMutation(request, options = {}) {
 	const operation = options.operation ?? 'upsert';
-	const model = options.model ?? Todo;
+	const model = options.model ?? TodoModel;
 	const actualScope = scope({
 		type: 'string',
 		value: request.variables.input.id
@@ -425,7 +416,7 @@ function commandMetadata(request, options = {}) {
 		{ length: options.obligations ?? 1 },
 		(_, index) => ({
 			projectionRef: 0,
-			model: options.obligationModel ?? options.model?.id ?? Todo.id,
+			model: options.obligationModel ?? options.model?.id ?? TodoModel.id,
 			scopeToken: token('projection-obligation', index + 3)
 		})
 	);
@@ -558,118 +549,154 @@ const STATUS = Object.freeze({
 	})
 });
 
-class TestReplica {
-	engine = createCacheEngine();
-	authorizationGeneration = 1;
-	scope = Object.freeze({
-		protocolVersion: 1,
+/*
+ * The app's view of each todo the tests touch: a complete list of their ids
+ * and titles. A row a layer previews is visible here exactly when the app
+ * would see it, so it stands for "the record" throughout this file.
+ */
+const TodoTitles = Object.freeze({
+	id: 'query:command-runtime-titles',
+	document: 'query CommandRuntimeTitles { todos { id title } }',
+	protocol: Object.freeze({
+		...TodosArtifact.protocol,
 		schemaHash: HASH_B,
-		authorizationGeneration: 'auth-1',
-		cacheScope: CACHE_SCOPE
-	});
-	revalidations = [];
-	replacements = [];
-	direct = [];
-	semanticChanges = [];
-	acceptances = 0;
-	confirmations = 0;
-	rejections = 0;
-	#controller = new AbortController();
-
-	[replicaCommandAuthority]() {
-		return Object.freeze({
-			read: () => ({
-				generation: this.authorizationGeneration,
-				scope: this.scope,
-				trustedPresets: Object.freeze([]),
-				signal: this.#controller.signal
-			}),
-			dispose() {}
-		});
-	}
-
-	createOptimisticLayer(id, update, semanticChanges = []) {
-		this.semanticChanges.push(...semanticChanges);
-		this.engine.createOptimisticLayer(id, (writer) =>
-			update(replicaWriter(writer))
-		);
-	}
-
-	[replicaCommandProjectionDelta](id, update, semanticChanges) {
-		this.replacements.push({ id, semanticChanges });
-		return this.engine.replaceOptimisticLayer(id, (_reader, writer) =>
-			update(replicaWriter(writer))
-		);
-	}
-
-	[replicaCommandDirectProjection](id, projectionValue) {
-		this.direct.push(projectionValue);
-		this.engine.confirmOptimisticLayer(id, (writer) =>
-			writer.writeRecord({
-				key: replicaRecordKey(projectionValue.model, projectionValue.identity),
-				revision: projectionValue.evidence.revision,
-				incarnation: projectionValue.evidence.incarnation,
-				fields: projectionValue.fields
+		surface: SURFACE,
+		operation: 'query:command-runtime-titles'
+	}),
+	variableCodec: TodosArtifact.variableCodec,
+	roots: Object.freeze([
+		Object.freeze({
+			...TodosArtifact.roots[0],
+			selection: Object.freeze({
+				...TodosArtifact.roots[0].selection,
+				members: Object.freeze(
+					TodosArtifact.roots[0].selection.members.filter(
+						(member) => member.field !== 'status'
+					)
+				)
 			})
-		);
-	}
+		})
+	])
+});
+const TITLES_INDEX = Object.freeze({
+	field: 'todos',
+	dependencies: Object.freeze(['todos']),
+	coverage: Object.freeze({ kind: 'complete' }),
+	complete: true
+});
+const DEVELOPMENT = createReplicaDevelopmentCapability();
 
-	markOptimisticLayerAccepted(id) {
-		this.acceptances += 1;
-		return this.engine.markOptimisticLayerAccepted(id);
-	}
-
-	confirmOptimisticLayer(id, update) {
-		this.confirmations += 1;
-		return this.engine.confirmOptimisticLayer(id, update);
-	}
-
-	rejectOptimisticLayer(id) {
-		this.rejections += 1;
-		return this.engine.rejectOptimisticLayer(id);
-	}
-
-	revalidate(plan) {
-		this.revalidations.push(plan);
-		return Promise.resolve();
-	}
-
-	record(id) {
-		return this.engine.read((reader) =>
-			reader.record(replicaRecordKey(Todo, [id]))
-		);
-	}
-
-	layer(id) {
-		return this.engine.optimisticLayerState(id);
-	}
-
-	[replicaCommandLayerHeld](id) {
-		return this.layer(id) !== undefined;
-	}
-
-	invalidate() {
-		this.authorizationGeneration += 1;
-		this.#controller.abort(new Error('scope changed'));
-	}
+/**
+ * Write the replica's base through its public layer seam: a layer confirmed
+ * with base writes, exactly as a command's canonical result is written.
+ */
+function writeBase(replica, update) {
+	const id = `base-write-${++writeBase.count}`;
+	replica.createOptimisticLayer(id, () => undefined);
+	replica.confirmOptimisticLayer(id, update);
 }
+writeBase.count = 0;
 
-function replicaWriter(writer) {
-	return Object.freeze({
-		writeRecord(model, identity, patch) {
-			writer.writeRecord({
-				key: replicaRecordKey(model, identity),
-				fields: patch.fields,
-				unset: patch.unset,
-				ifPresent: patch.ifPresent
-			});
-		},
-		tombstoneRecord(model, identity) {
-			writer.tombstoneRecord(replicaRecordKey(model, identity));
-		},
-		writeIndex() {},
-		deleteIndex() {}
+/**
+ * A real replica whose authoritative scope matches the command fixtures.
+ *
+ * - `rows` are the todos the base holds (revision 1).
+ * - `absent` are todo ids the app's list names although the base holds no
+ *   row for them yet: a row a command creates shows there while previewed.
+ *   The list is rewritten at index revision 2, so a test using `absent`
+ *   writes no later list frame.
+ * - `scoped: false` leaves the replica without an authoritative scope.
+ * - `schemaHash` and `surface` bind the replica to another command protocol.
+ * - `refresh(plan)` runs before the replica's own revalidation, so a test
+ *   can hold or fail the refresh a command starts.
+ * - `observe: true` watches the list, so `seen(id)` lists every title the
+ *   app was shown for a row, in order of change. (A watched list is refetched by a
+ *   revalidation, so only tests without one observe.)
+ *
+ * Observables: `record(id)` is the row as the app reads it (preview
+ * included); `stored(id)` is the base row's fields (diagnostics);
+ * `layer(id)` is a command layer's state; `layerEvents(id)` its history.
+ */
+function commandReplica({
+	rows = [{ id: 'todo-1', title: 'base' }],
+	absent = [],
+	scoped = true,
+	schemaHash = HASH_B,
+	surface = SURFACE,
+	refresh,
+	observe = false
+} = {}) {
+	const diagnostics = createReplicaDiagnostics({
+		maxEvents: 10_000,
+		development: DEVELOPMENT,
+		fieldValues: {
+			capability: DEVELOPMENT,
+			allow: () => true,
+			redact: (value) => value
+		}
 	});
+	const fetches = [];
+	const replica = createDistributedReplica({
+		diagnostics,
+		transport: {
+			fetch(request) {
+				fetches.push(request);
+				return Promise.reject(new Error('unexpected query fetch'));
+			}
+		}
+	});
+	const titles = Object.freeze({
+		...TodoTitles,
+		protocol: Object.freeze({ ...TodoTitles.protocol, schemaHash, surface })
+	});
+	if (scoped) {
+		replica.writeResult(titles, {}, commandFrame(titles, rows), 'network');
+		if (absent.length > 0) {
+			writeBase(replica, (writer) =>
+				writer.writeIndex(
+					TITLES_INDEX,
+					[...rows.map(({ id }) => id), ...absent].map((id) =>
+						replicaRecordKey(TodoModel, [id])
+					),
+					'2'
+				)
+			);
+		}
+	}
+	const shown = [];
+	if (observe) {
+		replica
+			.watch(titles, {})
+			.subscribe((snapshot) => shown.push(snapshot.data.todos ?? []));
+	}
+	const revalidations = [];
+	const revalidate = replica.revalidate.bind(replica);
+	replica.revalidate = (plan) => {
+		revalidations.push(plan);
+		return Promise.resolve(refresh?.(plan)).then(() => revalidate(plan));
+	};
+	const snapshot = () => diagnostics.snapshot();
+	return {
+		replica,
+		diagnostics,
+		fetches,
+		revalidations,
+		record: (id) =>
+			replica.read(titles, {}).data.todos?.find((todo) => todo.id === id),
+		stored: (id) =>
+			snapshot().records.find(
+				(record) => record.key === replicaRecordKey(TodoModel, [id])
+			)?.values,
+		seen: (id) =>
+			shown
+				.map((todos) => todos.find((todo) => todo.id === id)?.title)
+				.filter((title, index, titles) => index === 0 || title !== titles[index - 1]),
+		layer: (id) => snapshot().layers.find((layer) => layer.id === id)?.state,
+		layerEvents: (id) =>
+			snapshot()
+				.events.filter((event) => event.kind === 'layer' && event.layer === id)
+				.map((event) => event.action)
+	};
 }
 
 function deferred() {
@@ -899,10 +926,11 @@ test('generated command runtime retains an accepted projection until a matching 
 });
 
 /*
- * Retention: the per-command state of the runtime and of the replica returns
- * to its baseline once every command has succeeded, failed or retired, however
- * its layer left. (The watch-destroy half lives in replica-retention.test.mjs;
- * this half needs this file's command fixtures.)
+ * Retention: once every command has succeeded, failed or retired, however
+ * its layer left, the replica's cache (as its diagnostics show it) returns to
+ * its baseline, no command is pending, and later rounds behave the same.
+ * (The watch-destroy half lives in replica-retention.test.mjs; this half
+ * needs this file's command fixtures.)
  */
 test('per-command state returns to baseline after commands succeed, fail, are cancelled and retire', async () => {
 	const BASE = { id: 'todo-1', title: 'base', status: 'open' };
@@ -914,7 +942,9 @@ test('per-command state returns to baseline after commands succeed, fail, are ca
 			position: String(source === 'live' ? ++position : position),
 			observations
 		});
+	const diagnostics = createReplicaDiagnostics({ development: DEVELOPMENT });
 	const replica = createDistributedReplica({
+		diagnostics,
 		transport: {
 			fetch: () => Promise.resolve(frame('query')),
 			subscribe(_request, observer) {
@@ -967,8 +997,32 @@ test('per-command state returns to baseline after commands succeed, fail, are ca
 		},
 		{ status: STATUS, onBackgroundError: (error) => background.push(error) }
 	);
-	const runtimeBaseline = runtime._sizes();
-	const replicaBaseline = replica._sizes();
+	/*
+	 * What the cache holds, without the clocks a live frame advances: every
+	 * round must leave exactly this behind, and no layer or receipt.
+	 */
+	const cacheState = () => {
+		const snapshot = diagnostics.snapshot();
+		return {
+			records: snapshot.records.map(({ key, tombstone, presentFields }) => ({
+				key,
+				tombstone,
+				presentFields
+			})),
+			indexes: snapshot.indexes.map(({ key, records, complete, deleted }) => ({
+				key,
+				records,
+				complete,
+				deleted
+			})),
+			layers: snapshot.layers,
+			receipts: snapshot.receipts
+		};
+	};
+	const baseline = cacheState();
+	assert.deepEqual(baseline.layers, []);
+	const layerState = (commandId) =>
+		diagnostics.snapshot().layers.find((layer) => layer.id === commandId)?.state;
 	const nextId = (() => {
 		let counter = 0;
 		return () =>
@@ -988,7 +1042,7 @@ test('per-command state returns to baseline after commands succeed, fail, are ca
 			Promise.resolve(envelope(request, { model: TodoModel }))
 		);
 		const receipt = await change(proven);
-		assert.ok(runtime._sizes().appliedProjections > 0);
+		assert.equal(layerState(proven), 'accepted');
 		liveObserver.next(frame('live', observe(receipt.metadata)));
 		assert.equal((await receipt.projected).state, 'atomic');
 
@@ -1064,7 +1118,8 @@ test('per-command state returns to baseline after commands succeed, fail, are ca
 		const caller = new AbortController();
 		const queuedCall = change(queued, { signal: caller.signal });
 		await settle();
-		assert.ok(runtime._sizes().dispatchTails > 0);
+		assert.equal(requests.has(queued), false, 'queued behind the first');
+		assert.equal(layerState(queued), 'optimistic');
 		caller.abort(new Error('superseded'));
 		release();
 		await assert.rejects(queuedCall, { code: 'REPLICA_COMMAND_ABORTED' });
@@ -1094,8 +1149,7 @@ test('per-command state returns to baseline after commands succeed, fail, are ca
 		await settle();
 
 		await settle();
-		assert.deepEqual(runtime._sizes(), runtimeBaseline, `runtime, round ${round}`);
-		assert.deepEqual(replica._sizes(), replicaBaseline, `replica, round ${round}`);
+		assert.deepEqual(cacheState(), baseline, `cache, round ${round}`);
 		assert.deepEqual(runtime.pendingCommandIds(), []);
 	}
 	assert.deepEqual(background, []);
@@ -1277,7 +1331,9 @@ test('a created row a refetch already stored before its receipt is neither pendi
  */
 function revisionReplica(initial = {}) {
 	const fetches = [];
+	const diagnostics = createReplicaDiagnostics({ development: DEVELOPMENT });
 	const replica = createDistributedReplica({
+		diagnostics,
 		transport: {
 			fetch(request) {
 				fetches.push(request);
@@ -1299,7 +1355,8 @@ function revisionReplica(initial = {}) {
 		watch,
 		fetches,
 		row: () => watch.get().data.todos[0],
-		held: () => replica[replicaCommandLayerHeld](COMMAND_A),
+		held: () =>
+			diagnostics.snapshot().layers.some((layer) => layer.id === COMMAND_A),
 		serverRow(fields, position) {
 			replica.writeResult(
 				CommandTodos,
@@ -1526,11 +1583,11 @@ test('artifact v1 is rejected at the public boundary', () => {
 });
 
 test('coherent reload gate rejects before optimism or transport dispatch', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let dispatches = 0;
 	let blocked = true;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch() {
 				dispatches += 1;
@@ -1556,35 +1613,35 @@ test('coherent reload gate rejects before optimism or transport dispatch', async
 			error.code === 'REPLICA_COMMAND_RELOADING'
 	);
 	assert.equal(dispatches, 0);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	blocked = false;
 	runtime.dispose();
 });
 
 test('HTTP reload gate rolls back optimism and reports a reload, not an invalid receipt', async () => {
 	for (const status of [503, 200]) {
-		const replica = new TestReplica();
-		const runtime = createReplicaCommandRuntime(replica, {
+		const harness = commandReplica();
+		const runtime = createReplicaCommandRuntime(harness.replica, {
 			dispatch() {
-				assert.ok(replica.layer(COMMAND_A), 'optimism exists before the response');
+				assert.ok(harness.layer(COMMAND_A), 'optimism exists before the response');
 				return { status, errors: [{message: 'application generation is reloading',
 					extensions: {code: 'APPLICATION_RELOADING'}}] };
 			}
 		}, {change: artifact()});
 		await assert.rejects(runtime.commands.change({id: 'todo-1', title: 'blocked'}, {commandId: COMMAND_A}),
 			{code: status === 503 ? 'REPLICA_COMMAND_RELOADING' : 'REPLICA_COMMAND_PROTOCOL_INVALID'});
-		assert.equal(replica.layer(COMMAND_A), undefined);
+		assert.equal(harness.layer(COMMAND_A), undefined);
 		runtime.dispose();
 	}
 });
 
 test('actual delta rebases later optimism while same-record dispatch retains invocation order', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const first = deferred();
 	const second = deferred();
 	let dispatches = 0;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				dispatches += 1;
@@ -1601,7 +1658,7 @@ test('actual delta rebases later optimism while same-record dispatch retains inv
 		{ id: 'todo-1', title: 'preview-b' },
 		{ commandId: COMMAND_B }
 	);
-	assert.equal(replica.record('todo-1').fields.title, 'preview-b');
+	assert.equal(harness.record('todo-1').title, 'preview-b');
 	await tick();
 	assert.equal(dispatches, 1);
 
@@ -1618,8 +1675,8 @@ test('actual delta rebases later optimism while same-record dispatch retains inv
 	);
 	const receipt = await a;
 	assert.equal(receipt.metadata.expects.length, 1);
-	assert.equal(replica.layer(COMMAND_A), 'accepted');
-	assert.equal(replica.record('todo-1').fields.title, 'preview-b');
+	assert.equal(harness.layer(COMMAND_A), 'accepted');
+	assert.equal(harness.record('todo-1').title, 'preview-b');
 	await tick();
 	assert.equal(dispatches, 2);
 
@@ -1635,18 +1692,18 @@ test('actual delta rebases later optimism while same-record dispatch retains inv
 		)
 	);
 	await assert.rejects(b, { code: 'REPLICA_COMMAND_REJECTED' });
-	assert.equal(replica.record('todo-1').fields.title, 'actual-a');
-	assert.equal(replica.replacements.length, 1);
+	// A's actual delta replaced its preview under B's later optimism.
+	assert.equal(harness.record('todo-1').title, 'actual-a');
 	runtime.dispose();
 });
 
 test('rejecting an earlier create suppresses a dependent conditional patch', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica({ absent: ['dependent', 'independent'] });
 	const createResult = deferred();
 	const patchResult = deferred();
 	const independentResult = deferred();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				if (request.commandName === 'todo.upsert') {
@@ -1678,8 +1735,8 @@ test('rejecting an earlier create suppresses a dependent conditional patch', asy
 		{ id: 'independent', title: 'safe' },
 		{ commandId: COMMAND_C }
 	);
-	assert.equal(replica.record('dependent').fields.title, 'patch');
-	assert.equal(replica.record('independent').fields.title, 'safe');
+	assert.equal(harness.record('dependent').title, 'patch');
+	assert.equal(harness.record('independent').title, 'safe');
 
 	createResult.resolve(
 		envelope(
@@ -1693,8 +1750,8 @@ test('rejecting an earlier create suppresses a dependent conditional patch', asy
 		)
 	);
 	await assert.rejects(create, { code: 'REPLICA_COMMAND_REJECTED' });
-	assert.equal(replica.record('dependent'), undefined);
-	assert.equal(replica.record('independent').fields.title, 'safe');
+	assert.equal(harness.record('dependent'), undefined);
+	assert.equal(harness.record('independent').title, 'safe');
 
 	runtime.dispose();
 	await assert.rejects(patch, { code: 'REPLICA_COMMAND_DISPOSED' });
@@ -1702,11 +1759,11 @@ test('rejecting an earlier create suppresses a dependent conditional patch', asy
 });
 
 test('status replay is idempotent only for byte-identical actual metadata', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let statusCalls = 0;
 	let actual;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -1755,7 +1812,7 @@ test('status replay is idempotent only for byte-identical actual metadata', asyn
 		}
 	);
 	assert.equal((await recovery.status()).state, 'succeeded_pending_projection');
-	assert.equal(replica.record('todo-1').fields.title, 'actual');
+	assert.equal(harness.record('todo-1').title, 'actual');
 	assert.equal((await recovery.status()).state, 'succeeded_pending_projection');
 	await assert.rejects(recovery.status(), {
 		code: 'REPLICA_COMMAND_PROTOCOL_INVALID'
@@ -1764,9 +1821,9 @@ test('status replay is idempotent only for byte-identical actual metadata', asyn
 });
 
 test('status causation is validated before actual delta mutation and rolls back preview', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica({ observe: true });
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -1812,22 +1869,20 @@ test('status causation is validated before actual delta mutation and rolls back 
 	await assert.rejects(recovery.status(), {
 		code: 'REPLICA_COMMAND_PROTOCOL_INVALID'
 	});
-	assert.equal(replica.record('todo-1'), undefined);
-	assert.equal(replica.replacements.length, 0);
+	assert.equal(harness.record('todo-1').title, 'base');
+	assert.deepEqual(harness.seen('todo-1'), ['base', 'preview', 'base']);
 	runtime.dispose();
 });
 
 test('draining lifecycle status revalidates without applying old-scope delta and retires only after refresh', async () => {
-	const replica = new TestReplica();
 	const terminalRefresh = deferred();
 	let refreshCalls = 0;
-	replica.revalidate = (plan) => {
-		replica.revalidations.push(plan);
-		refreshCalls += 1;
-		return refreshCalls === 1
-			? Promise.resolve()
-			: terminalRefresh.promise;
-	};
+	const harness = commandReplica({
+		refresh() {
+			refreshCalls += 1;
+			return refreshCalls === 1 ? undefined : terminalRefresh.promise;
+		}
+	});
 	let commandRequest;
 	let statusCalls = 0;
 	const disposition = (state) => ({
@@ -1841,7 +1896,7 @@ test('draining lifecycle status revalidates without applying old-scope delta and
 		records: []
 	});
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				commandRequest = request;
@@ -1883,16 +1938,15 @@ test('draining lifecycle status revalidates without applying old-scope delta and
 			return error.code === 'REPLICA_COMMAND_OUTCOME_PENDING';
 		}
 	);
-	assert.equal(replica.replacements.length, 0);
-	assert.equal(replica.record('todo-1').fields.title, 'preview');
+	assert.equal(harness.record('todo-1').title, 'preview');
 
 	const pendingStatus = await recovery.status();
 	assert.equal(pendingStatus.state, 'succeeded_pending_projection');
-	assert.equal(replica.replacements.length, 0);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'preview');
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 	await tick();
 	assert.equal(refreshCalls, 1);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 
 	let terminalSettled = false;
 	const terminalStatus = recovery.status().then((status) => {
@@ -1902,30 +1956,23 @@ test('draining lifecycle status revalidates without applying old-scope delta and
 	await tick();
 	assert.equal(refreshCalls, 2);
 	assert.equal(terminalSettled, false);
-	assert.equal(replica.replacements.length, 0);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'preview');
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 
 	terminalRefresh.resolve();
 	assert.equal((await terminalStatus).state, 'atomic');
-	assert.equal(replica.replacements.length, 0);
-	assert.equal(replica.layer(COMMAND_A), undefined);
-	assert.equal(replica.record('todo-1'), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'base');
 	runtime.dispose();
 });
 
 test('generated Draining command handles a fresh succeeded response through current revalidation then retirement', async () => {
-	const replica = new TestReplica();
 	const terminalRefresh = deferred();
-	replica.scope = Object.freeze({
-		protocolVersion: 1,
+	const harness = commandReplica({
 		schemaHash: GENERATED_DRAINING_COMMAND.protocol.schemaHash,
-		authorizationGeneration: 'auth-1',
-		cacheScope: CACHE_SCOPE
+		surface: GENERATED_DRAINING_COMMAND.protocol.surface,
+		refresh: () => terminalRefresh.promise
 	});
-	replica.revalidate = (plan) => {
-		replica.revalidations.push(plan);
-		return terminalRefresh.promise;
-	};
 	const generatedStatus = Object.freeze({
 		...STATUS,
 		protocol: Object.freeze({
@@ -1944,7 +1991,7 @@ test('generated Draining command handles a fresh succeeded response through curr
 		records: []
 	});
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				return Promise.resolve({
@@ -1995,12 +2042,10 @@ test('generated Draining command handles a fresh succeeded response through curr
 	);
 	assert.equal(receipt.state, 'succeeded');
 	assert.equal(receipt.metadata.projection, undefined);
-	assert.equal(replica.replacements.length, 0);
-	assert.deepEqual(replica.revalidations, [
+	assert.deepEqual(harness.revalidations, [
 		GENERATED_DRAINING_COMMAND.revalidation
 	]);
-	assert.equal(replica.confirmations, 0);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), 'accepted');
 
 	let terminalSettled = false;
 	const terminalStatus = receipt.status().then((status) => {
@@ -2012,31 +2057,30 @@ test('generated Draining command handles a fresh succeeded response through curr
 	terminalRefresh.resolve();
 	assert.equal((await terminalStatus).state, 'succeeded');
 	assert.equal(terminalSettled, true);
-	assert.equal(replica.confirmations, 1);
-	assert.equal(replica.layer(COMMAND_A), undefined);
-	assert.equal(replica.replacements.length, 0);
+	// The refresh confirmed the layer: it retired rather than rolled back.
+	assert.equal(harness.layerEvents(COMMAND_A).at(-1), 'retired');
+	assert.equal(harness.layerEvents(COMMAND_A).includes('rejected'), false);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 test('draining lifecycle live frames keep polling while pending and retire only after terminal refresh', async () => {
-	const replica = new TestReplica();
 	const terminalRefresh = deferred();
 	const backgroundErrors = [];
 	let commandRequest;
 	let terminalObserved = false;
 	let terminalRefreshAttempts = 0;
 	let statusCalls = 0;
-	replica.revalidate = (plan) => {
-		replica.revalidations.push(plan);
-		if (terminalObserved) {
+	const harness = commandReplica({
+		refresh() {
+			if (!terminalObserved) return undefined;
 			terminalRefreshAttempts += 1;
 			if (terminalRefreshAttempts === 1) {
 				return Promise.reject(new Error('first terminal refresh failed'));
 			}
 			return terminalRefresh.promise;
 		}
-		return Promise.resolve();
-	};
+	});
 	const disposition = (state) => ({
 		commandId: commandRequest.commandId,
 		causationId: `cause:${commandRequest.commandId}`,
@@ -2048,7 +2092,7 @@ test('draining lifecycle live frames keep polling while pending and retire only 
 		records: []
 	});
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				commandRequest = request;
@@ -2086,9 +2130,9 @@ test('draining lifecycle live frames keep polling while pending and retire only 
 		projectedSettled = true;
 		return outcome;
 	});
-	assert.equal(replica.replacements.length, 1);
-	assert.equal(replica.record('todo-1').fields.title, 'accepted');
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	// The receipt's actual delta replaced the preview.
+	assert.equal(harness.record('todo-1').title, 'accepted');
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 
 	runtime.observeResult({
 		extensions: envelope(commandRequest, {
@@ -2098,8 +2142,8 @@ test('draining lifecycle live frames keep polling while pending and retire only 
 	await new Promise((resolve) => setTimeout(resolve, 40));
 	assert.ok(statusCalls >= 1);
 	assert.equal(projectedSettled, false);
-	assert.equal(replica.replacements.length, 1);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'accepted');
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 	assert.deepEqual(backgroundErrors, []);
 
 	terminalObserved = true;
@@ -2111,8 +2155,8 @@ test('draining lifecycle live frames keep polling while pending and retire only 
 	await tick();
 	assert.equal(terminalRefreshAttempts, 1);
 	assert.equal(projectedSettled, false);
-	assert.equal(replica.replacements.length, 1);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'accepted');
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 	assert.equal(backgroundErrors.length, 1);
 	assert.equal(backgroundErrors[0].message, 'first terminal refresh failed');
 	assert.notEqual(
@@ -2128,25 +2172,24 @@ test('draining lifecycle live frames keep polling while pending and retire only 
 	await tick();
 	assert.equal(terminalRefreshAttempts, 2);
 	assert.equal(projectedSettled, false);
-	assert.equal(replica.replacements.length, 1);
-	assert.notEqual(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'accepted');
+	assert.notEqual(harness.layer(COMMAND_A), undefined);
 	assert.equal(backgroundErrors.length, 1);
 
 	terminalRefresh.resolve();
 	assert.equal((await projected).state, 'atomic');
-	assert.equal(replica.replacements.length, 1);
-	assert.equal(replica.layer(COMMAND_A), undefined);
-	assert.equal(replica.record('todo-1'), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
+	assert.equal(harness.record('todo-1').title, 'base');
 	assert.equal(backgroundErrors.length, 1);
 	runtime.dispose();
 });
 
 test('an invalid initial result does not poison corrected status recovery', async () => {
 	const modeled = modeledArtifactWithAuditArm();
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let commandRequest;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				commandRequest = request;
@@ -2179,7 +2222,10 @@ test('an invalid initial result does not poison corrected status recovery', asyn
 			},
 			status(request) {
 				return Promise.resolve(
-					statusEnvelope(request, commandMetadata(commandRequest))
+					statusEnvelope(
+						request,
+						commandMetadata(commandRequest, { actualTitle: 'corrected' })
+					)
 				);
 			}
 		},
@@ -2202,20 +2248,22 @@ test('an invalid initial result does not poison corrected status recovery', asyn
 	 * only the cache seam so this regression isolates the status tracker's
 	 * authority to accept corrected server metadata on retry.
 	 */
-	replica.createOptimisticLayer(COMMAND_A, () => undefined);
+	harness.replica.createOptimisticLayer(COMMAND_A, () => undefined);
+	assert.equal(harness.record('todo-1').title, 'base');
 	assert.equal(
 		(await recovery.status()).state,
 		'succeeded_pending_projection'
 	);
-	assert.equal(replica.replacements.length, 1);
+	// The corrected actual delta replaced the recreated layer.
+	assert.equal(harness.record('todo-1').title, 'corrected');
 	runtime.dispose();
 });
 
 test('live causation is validated before actual delta mutation and rejects its layer', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica({ observe: true });
 	let request;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(candidate) {
 				request = candidate;
@@ -2238,20 +2286,28 @@ test('live causation is validated before actual delta mutation and rejects its l
 		}).extensions
 	});
 	await projected;
-	assert.equal(replica.record('todo-1'), undefined);
-	assert.equal(replica.replacements.length, 1);
+	assert.equal(harness.record('todo-1').title, 'base');
+	// Only the receipt's delta was ever shown, never the forged live one.
+	assert.deepEqual(harness.seen('todo-1'), [
+		'base',
+		'preview',
+		'accepted',
+		'base'
+	]);
 	runtime.dispose();
 });
 
 test('live command state cannot regress before actual projection mutation', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica({ observe: true });
 	let request;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(candidate) {
 				request = candidate;
-				return Promise.resolve(envelope(candidate));
+				return Promise.resolve(
+					envelope(candidate, { actualTitle: 'accepted' })
+				);
 			}
 		},
 		{ change: artifact() }
@@ -2272,8 +2328,13 @@ test('live command state cannot regress before actual projection mutation', asyn
 		}).extensions
 	});
 	await projected;
-	assert.equal(replica.replacements.length, 1);
-	assert.equal(replica.record('todo-1'), undefined);
+	assert.equal(harness.record('todo-1').title, 'base');
+	assert.deepEqual(harness.seen('todo-1'), [
+		'base',
+		'preview',
+		'accepted',
+		'base'
+	]);
 	runtime.dispose();
 });
 
@@ -2283,11 +2344,11 @@ for (const statusState of ['atomic', 'succeeded_pending_projection']) {
 			? 'permits an idempotent status replay'
 			: 'rejects a later status regression'
 	}`, async () => {
-		const replica = new TestReplica();
+		const harness = commandReplica();
 		let request;
 		let liveMetadata;
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch(candidate) {
 					request = candidate;
@@ -2338,10 +2399,10 @@ for (const statusState of ['atomic', 'succeeded_pending_projection']) {
 }
 
 test('terminal exact projection status settles without command-triggered revalidation', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let pendingMetadata;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				pendingMetadata = commandMetadata(request, {
@@ -2379,17 +2440,17 @@ test('terminal exact projection status settles without command-triggered revalid
 
 	assert.equal((await receipt.status()).state, 'atomic');
 	assert.equal((await receipt.projected).state, 'atomic');
-	assert.deepEqual(replica.revalidations, []);
-	assert.equal(replica.layer(COMMAND_A), 'accepted');
-	assert.equal(replica.record('todo-1').fields.title, 'accepted');
+	assert.deepEqual(harness.revalidations, []);
+	assert.equal(harness.layer(COMMAND_A), 'accepted');
+	assert.equal(harness.record('todo-1').title, 'accepted');
 	runtime.dispose();
 });
 
 test('terminal succeeded status with exact observations settles delivery without retiring the layer', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let pendingMetadata;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				pendingMetadata = commandMetadata(request, {
@@ -2439,9 +2500,9 @@ test('terminal succeeded status with exact observations settles delivery without
 			)
 		]);
 		assert.equal(state, 'atomic');
-		assert.deepEqual(replica.revalidations, []);
-		assert.equal(replica.layer(COMMAND_A), 'accepted');
-		assert.equal(replica.record('todo-1').fields.title, 'accepted');
+		assert.deepEqual(harness.revalidations, []);
+		assert.equal(harness.layer(COMMAND_A), 'accepted');
+		assert.equal(harness.record('todo-1').title, 'accepted');
 	} finally {
 		runtime.dispose();
 	}
@@ -2483,10 +2544,10 @@ test('terminal succeeded status ignores incomplete or mismatched observations', 
 	];
 
 	for (const { name, transform, protocolFailure = false } of cases) {
-		const replica = new TestReplica();
+		const harness = commandReplica();
 		let pendingMetadata;
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch(request) {
 					pendingMetadata = commandMetadata(request, {
@@ -2536,7 +2597,7 @@ test('terminal succeeded status ignores incomplete or mismatched observations', 
 					{ code: 'REPLICA_COMMAND_PROTOCOL_INVALID' },
 					name
 				);
-				assert.equal(replica.layer(COMMAND_A), undefined, name);
+				assert.equal(harness.layer(COMMAND_A), undefined, name);
 				continue;
 			}
 			assert.equal((await receipt.status()).state, 'succeeded', name);
@@ -2547,8 +2608,8 @@ test('terminal succeeded status ignores incomplete or mismatched observations', 
 				)
 			]);
 			assert.equal(state, 'timed_out', name);
-			assert.deepEqual(replica.revalidations, [], name);
-			assert.equal(replica.layer(COMMAND_A), 'accepted', name);
+			assert.deepEqual(harness.revalidations, [], name);
+			assert.equal(harness.layer(COMMAND_A), 'accepted', name);
 		} finally {
 			runtime.dispose();
 		}
@@ -2556,11 +2617,11 @@ test('terminal succeeded status ignores incomplete or mismatched observations', 
 });
 
 test('invalid live progression cannot poison a later valid status transition', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let request;
 	let projectedMetadata;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(candidate) {
 				request = candidate;
@@ -2600,10 +2661,10 @@ test('invalid live progression cannot poison a later valid status transition', a
 });
 
 test('terminal live deltas never replace optimism before rollback', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica({ observe: true });
 	let request;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(candidate) {
 				request = candidate;
@@ -2626,8 +2687,13 @@ test('terminal live deltas never replace optimism before rollback', async () => 
 		}).extensions
 	});
 	await projected;
-	assert.equal(replica.record('todo-1'), undefined);
-	assert.equal(replica.replacements.length, 1);
+	assert.equal(harness.record('todo-1').title, 'base');
+	assert.deepEqual(harness.seen('todo-1'), [
+		'base',
+		'preview',
+		'accepted',
+		'base'
+	]);
 	runtime.dispose();
 });
 
@@ -2643,7 +2709,7 @@ test('an allowed unpreviewed event arm can authoritatively replace the preview',
 		mutations: [
 			{
 				kind: 'record',
-				model: Todo.id,
+				model: TodoModel.id,
 				key: ['id'],
 				fields: ['title'],
 				replace: [],
@@ -2653,16 +2719,9 @@ test('an allowed unpreviewed event arm can authoritatively replace the preview',
 			}
 		]
 	});
-	const replica = new TestReplica();
-	replica.engine.batch((writer) =>
-		writer.writeRecord({
-			key: replicaRecordKey(Todo, ['todo-1']),
-			revision: 1,
-			fields: { __typename: Todo.id, id: 'todo-1', title: 'base' }
-		})
-	);
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -2678,16 +2737,15 @@ test('an allowed unpreviewed event arm can authoritatively replace the preview',
 		{ id: 'todo-1', title: 'preview' },
 		{ commandId: COMMAND_A }
 	);
-	assert.equal(replica.record('todo-1').fields.title, 'server-correction');
-	assert.equal(replica.replacements.length, 1);
+	assert.equal(harness.record('todo-1').title, 'server-correction');
 	runtime.dispose();
 });
 
 test('explicit revalidation includes actual unpreviewed target models', async () => {
 	const modeled = modeledArtifactWithAuditArm();
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -2725,15 +2783,15 @@ test('explicit revalidation includes actual unpreviewed target models', async ()
 	);
 	assert.equal(receipt.projected, undefined);
 	await tick();
-	assert.deepEqual(replica.revalidations[0].models, [Audit.id, Todo.id]);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.deepEqual(harness.revalidations[0].models, [Audit.id, TodoModel.id]);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 test('actual deltas outside every selected-arm capability fail closed', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica({ observe: true });
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -2752,8 +2810,8 @@ test('actual deltas outside every selected-arm capability fail closed', async ()
 		),
 		{ code: 'REPLICA_COMMAND_PROTOCOL_INVALID' }
 	);
-	assert.equal(replica.record('todo-1'), undefined);
-	assert.equal(replica.replacements.length, 0);
+	assert.equal(harness.record('todo-1').title, 'base');
+	assert.deepEqual(harness.seen('todo-1'), ['base', 'preview', 'base']);
 	runtime.dispose();
 });
 
@@ -2766,12 +2824,14 @@ test('surface, digest, scope, causation, and expiry mismatches fail before mutat
 		{ authorizationGeneration: 'auth-wrong' },
 		{ envelopeAuthorizationGeneration: 'auth-wrong' }
 	]) {
-		const replica = new TestReplica();
+		const harness = commandReplica({ observe: true });
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch: (request) =>
-					Promise.resolve(envelope(request, override))
+					Promise.resolve(
+						envelope(request, { ...override, actualTitle: 'must-not-apply' })
+					)
 			},
 			{ change: artifact() }
 		);
@@ -2782,18 +2842,18 @@ test('surface, digest, scope, causation, and expiry mismatches fail before mutat
 			),
 			{ code: 'REPLICA_COMMAND_PROTOCOL_INVALID' }
 		);
-		assert.equal(replica.record('todo-1'), undefined);
-		assert.equal(replica.replacements.length, 0);
+		assert.equal(harness.record('todo-1').title, 'base');
+		assert.deepEqual(harness.seen('todo-1'), ['base', 'preview', 'base']);
 		runtime.dispose();
 	}
 });
 
 test('status and live ingress enforce authorization generation before mutation', async () => {
 	{
-		const replica = new TestReplica();
+		const harness = commandReplica({ observe: true });
 		let commandRequest;
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch(request) {
 					commandRequest = request;
@@ -2810,7 +2870,9 @@ test('status and live ingress enforce authorization generation before mutation',
 					return Promise.resolve(
 						statusEnvelope(
 							request,
-							commandMetadata(commandRequest),
+							commandMetadata(commandRequest, {
+								actualTitle: 'must-not-apply'
+							}),
 							'auth-wrong'
 						)
 					);
@@ -2833,15 +2895,15 @@ test('status and live ingress enforce authorization generation before mutation',
 		await assert.rejects(recovery.status(), {
 			code: 'REPLICA_COMMAND_PROTOCOL_INVALID'
 		});
-		assert.equal(replica.replacements.length, 0);
+		assert.deepEqual(harness.seen('todo-1'), ['base', 'preview', 'base']);
 		runtime.dispose();
 	}
 
 	{
-		const replica = new TestReplica();
+		const harness = commandReplica({ observe: true });
 		let request;
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch(candidate) {
 					request = candidate;
@@ -2859,27 +2921,29 @@ test('status and live ingress enforce authorization generation before mutation',
 		});
 		runtime.observeResult({
 			extensions: envelope(request, {
-				envelopeAuthorizationGeneration: 'auth-wrong'
+				envelopeAuthorizationGeneration: 'auth-wrong',
+				actualTitle: 'must-not-apply'
 			}).extensions
 		});
-		assert.equal(replica.layer(COMMAND_A), 'accepted');
+		assert.equal(harness.layer(COMMAND_A), 'accepted');
 		runtime.observeResult({
 			extensions: envelope(request, {
-				authorizationGeneration: 'auth-wrong'
+				authorizationGeneration: 'auth-wrong',
+				actualTitle: 'must-not-apply'
 			}).extensions
 		});
 		await projected;
-		assert.equal(replica.replacements.length, 1);
-		assert.equal(replica.record('todo-1'), undefined);
+		assert.equal(harness.record('todo-1').title, 'base');
+		assert.deepEqual(harness.seen('todo-1'), ['base', 'preview', 'base']);
 		runtime.dispose();
 	}
 });
 
 test('zero, one, and many obligations are server-derived and never predicted keys', async () => {
 	for (const count of [0, 1, 3]) {
-		const replica = new TestReplica();
+		const harness = commandReplica();
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch: (request) =>
 					Promise.resolve(envelope(request, { obligations: count }))
@@ -2894,24 +2958,17 @@ test('zero, one, and many obligations are server-derived and never predicted key
 		assert.equal(receipt.projected === undefined, count === 0);
 		if (count === 0) {
 			await tick();
-			assert.equal(replica.revalidations.length, 0);
-			assert.equal(replica.layer(receipt.commandId), 'accepted');
+			assert.equal(harness.revalidations.length, 0);
+			assert.equal(harness.layer(receipt.commandId), 'accepted');
 		}
 		runtime.dispose();
 	}
 });
 
 test('delete remains a provisional tombstone while its causal obligation is pending', async () => {
-	const replica = new TestReplica();
-	replica.engine.batch((writer) =>
-		writer.writeRecord({
-			key: replicaRecordKey(Todo, ['todo-1']),
-			revision: 1,
-			fields: { __typename: Todo.id, id: 'todo-1', title: 'base' }
-		})
-	);
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(envelope(request, { operation: 'delete' }))
@@ -2927,17 +2984,19 @@ test('delete remains a provisional tombstone while its causal obligation is pend
 		{ id: 'todo-1', title: 'unused' },
 		{ commandId: COMMAND_A }
 	);
-	assert.equal(replica.record('todo-1'), undefined);
-	assert.equal(replica.layer(COMMAND_A), 'accepted');
+	assert.equal(harness.record('todo-1'), undefined);
+	// Only the layer hides the row: the base still holds it.
+	assert.equal(harness.stored('todo-1').title, 'base');
+	assert.equal(harness.layer(COMMAND_A), 'accepted');
 	assert.equal(receipt.projected instanceof Promise, true);
 	runtime.dispose();
 });
 
 test('direct Atomic results retain the canonical record-clock path', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const directArtifact = directProjectionArtifact();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				const metadata = {
@@ -2949,8 +3008,8 @@ test('direct Atomic results retain the canonical record-clock path', async () =>
 					observations: [],
 					records: [
 						{
-							model: Todo.id,
-							scopeToken: token('record-scope', 7),
+							model: TodoModel.id,
+							scopeToken: 'record:todo-1',
 							incarnation: '1',
 							revision: '2',
 							tombstone: false
@@ -2977,17 +3036,22 @@ test('direct Atomic results retain the canonical record-clock path', async () =>
 		{ commandId: COMMAND_A }
 	);
 	assert.equal(receipt.state, 'atomic');
-	assert.equal(replica.direct.length, 1);
-	assert.equal(replica.record('todo-1').fields.title, 'canonical');
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	// The canonical row went straight to the base at the receipt's revision.
+	assert.equal(harness.stored('todo-1').title, 'canonical');
+	assert.equal(
+		harness.replica.inspectRecord(TodoModel, 'todo-1').revision,
+		'2'
+	);
+	assert.equal(harness.record('todo-1').title, 'canonical');
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 test('authorization rollover aborts the captured generation and rolls back preview', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const pending = deferred();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: () => pending.promise },
 		{ change: artifact() }
 	);
@@ -2995,18 +3059,20 @@ test('authorization rollover aborts the captured generation and rolls back previ
 		{ id: 'todo-1', title: 'preview' },
 		{ commandId: COMMAND_A }
 	);
-	assert.equal(replica.record('todo-1').fields.title, 'preview');
-	replica.invalidate();
+	assert.equal(harness.record('todo-1').title, 'preview');
+	harness.replica.invalidateAuthorization();
 	await assert.rejects(command, { code: 'REPLICA_COMMAND_SCOPE_INVALIDATED' });
-	assert.equal(replica.record('todo-1'), undefined);
+	// The closed generation's cache, preview included, is gone.
+	assert.equal(harness.record('todo-1'), undefined);
+	assert.deepEqual(harness.diagnostics.snapshot().layers, []);
 	runtime.dispose();
 });
 
 test('pre-abort and disposal cancel work without leaking optimistic layers', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const pending = deferred();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: () => pending.promise },
 		{ change: artifact() }
 	);
@@ -3019,16 +3085,16 @@ test('pre-abort and disposal cancel work without leaking optimistic layers', asy
 		),
 		{ code: 'REPLICA_COMMAND_ABORTED' }
 	);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 
 	const inFlight = runtime.commands.change(
 		{ id: 'todo-1', title: 'preview' },
 		{ commandId: COMMAND_B }
 	);
-	assert.equal(replica.layer(COMMAND_B), 'optimistic');
+	assert.equal(harness.layer(COMMAND_B), 'optimistic');
 	runtime.dispose();
 	await assert.rejects(inFlight, { code: 'REPLICA_COMMAND_DISPOSED' });
-	assert.equal(replica.layer(COMMAND_B), undefined);
+	assert.equal(harness.layer(COMMAND_B), undefined);
 });
 
 for (const operation of [
@@ -3038,9 +3104,9 @@ for (const operation of [
 	'invalidate_relationship'
 ]) {
 	test(`${operation} remains a semantic projection change`, async () => {
-		const replica = new TestReplica();
+		const harness = commandReplica();
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch: (request) =>
 					Promise.resolve(
@@ -3066,24 +3132,22 @@ for (const operation of [
 			{ id: 'todo-1', title: 'unused' },
 			{ commandId: COMMAND_A }
 		);
-		assert.deepEqual(
-			replica.semanticChanges.map(({ kind }) => kind),
-			[
-				operation === 'link' || operation === 'unlink'
-					? operation
-					: 'invalidate'
-			]
-		);
-		assert.equal(replica.record('todo-1'), undefined);
+		// The layer carries one semantic change and writes no record.
+		const [layer] = harness.diagnostics.snapshot().layers;
+		assert.equal(layer.id, COMMAND_A);
+		assert.equal(layer.recordChanges, 0);
+		assert.equal(layer.indexChanges, 0);
+		assert.equal(layer.semanticChanges, 1);
+		assert.equal(harness.record('todo-1').title, 'base');
 		runtime.dispose();
 	});
 }
 
 test('transport retries reuse one frozen prepared command unit', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const requests = [];
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				requests.push(request);
@@ -3100,17 +3164,22 @@ test('transport retries reuse one frozen prepared command unit', async () => {
 	assert.equal(requests.length, 2);
 	assert.equal(requests[0].commandId, requests[1].commandId);
 	assert.equal(requests[0].variables, requests[1].variables);
-	assert.equal(replica.semanticChanges.length, 0);
+	// Both attempts carried the one preview the call created.
+	assert.equal(
+		harness.layerEvents(COMMAND_A).filter((action) => action === 'created')
+			.length,
+		1
+	);
 	runtime.dispose();
 });
 
 test('generated status reads coalesce while one exact read is in flight', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const statusResult = deferred();
 	let statusCalls = 0;
 	let metadata;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				metadata = commandMetadata(request);
@@ -3140,9 +3209,9 @@ test('generated status reads coalesce while one exact read is in flight', async 
 });
 
 test('ambiguous dispatch exposes generated recovery and retains optimism', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: () => Promise.reject(new Error('ambiguous')),
 			status: () => Promise.reject(new Error('not read'))
@@ -3162,15 +3231,15 @@ test('ambiguous dispatch exposes generated recovery and retains optimism', async
 		}
 	);
 	assert.equal(typeof recovery.status, 'function');
-	assert.equal(replica.layer(COMMAND_A), 'optimistic');
+	assert.equal(harness.layer(COMMAND_A), 'optimistic');
 	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
 	runtime.dispose();
 });
 
 test('terminal status rolls back only its tracked optimistic layer', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -3212,14 +3281,14 @@ test('terminal status rolls back only its tracked optimistic layer', async () =>
 	);
 	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
 	assert.equal((await recovery.status()).state, 'rejected');
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 test('a closed authorization generation drops the entries of the layers its purge removed', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -3244,19 +3313,18 @@ test('a closed authorization generation drops the entries of the layers its purg
 	);
 	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
 	// The replica aborts the generation, then empties its cache.
-	replica.invalidate();
-	replica.engine.rejectOptimisticLayer(COMMAND_A);
+	harness.replica.invalidateAuthorization();
+	assert.deepEqual(harness.diagnostics.snapshot().layers, []);
 	await Promise.resolve();
 	assert.deepEqual(runtime.pendingCommandIds(), []);
-	assert.equal(runtime._sizes().unmanagedLayers, 0);
 	runtime.dispose();
 });
 
 test('caller abort after acceptance only bounds its projected awaitable', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const caller = new AbortController();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: (request) => Promise.resolve(envelope(request)) },
 		{ change: artifact() }
 	);
@@ -3268,17 +3336,17 @@ test('caller abort after acceptance only bounds its projected awaitable', async 
 	await assert.rejects(receipt.projected, {
 		code: 'REPLICA_COMMAND_ABORTED'
 	});
-	assert.equal(replica.layer(COMMAND_A), 'accepted');
+	assert.equal(harness.layer(COMMAND_A), 'accepted');
 	runtime.dispose();
 });
 
 test('required revalidation requires a replica coordinator at construction', () => {
-	const replica = new TestReplica();
-	replica.revalidate = undefined;
+	const harness = commandReplica();
+	harness.replica.revalidate = undefined;
 	assert.throws(
 		() =>
 			createReplicaCommandRuntime(
-				replica,
+				harness.replica,
 				{ dispatch: () => Promise.reject(new Error('unused')) },
 				{
 					change: artifact({
@@ -3292,14 +3360,14 @@ test('required revalidation requires a replica coordinator at construction', () 
 });
 
 test('every modeled projection requires a coordinator before dispatch or layers', () => {
-	const replica = new TestReplica();
-	replica.revalidate = undefined;
+	const harness = commandReplica();
+	harness.replica.revalidate = undefined;
 	const modeled = modeledArtifactWithAuditArm();
 	let dispatches = 0;
 	assert.throws(
 		() =>
 			createReplicaCommandRuntime(
-				replica,
+				harness.replica,
 				{
 					dispatch(request) {
 						dispatches += 1;
@@ -3335,15 +3403,15 @@ test('every modeled projection requires a coordinator before dispatch or layers'
 		/generated modeled projection/
 	);
 	assert.equal(dispatches, 0);
-	assert.equal(replica.layer(COMMAND_A), undefined);
-	assert.deepEqual(replica.semanticChanges, []);
+	assert.deepEqual(harness.diagnostics.snapshot().layers, []);
+	assert.deepEqual(harness.layerEvents(COMMAND_A), []);
 });
 
 test('unmodeled direct Atomic commands do not require a revalidation coordinator', () => {
-	const replica = new TestReplica();
-	replica.revalidate = undefined;
+	const harness = commandReplica();
+	harness.replica.revalidate = undefined;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: () => Promise.reject(new Error('unused')) },
 		{ project: directProjectionArtifact() }
 	);
@@ -3351,11 +3419,11 @@ test('unmodeled direct Atomic commands do not require a revalidation coordinator
 });
 
 test('generated status artifacts require a status transport at construction', () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	assert.throws(
 		() =>
 			createReplicaCommandRuntime(
-				replica,
+				harness.replica,
 				{ dispatch: () => Promise.reject(new Error('unused')) },
 				{ change: artifact() },
 				{ status: STATUS }
@@ -3365,11 +3433,11 @@ test('generated status artifacts require a status transport at construction', ()
 });
 
 test('disposing aborts an in-flight generated status read', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const statusResult = deferred();
 	let metadata;
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				metadata = commandMetadata(request);
@@ -3387,14 +3455,14 @@ test('disposing aborts an in-flight generated status read', async () => {
 	const status = receipt.status();
 	runtime.dispose();
 	await assert.rejects(status, { code: 'REPLICA_COMMAND_DISPOSED' });
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 });
 
 test('authority invalidation aborts an in-flight generated status read', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const statusResult = deferred();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) => Promise.resolve(envelope(request)),
 			status: () => statusResult.promise
@@ -3407,7 +3475,7 @@ test('authority invalidation aborts an in-flight generated status read', async (
 		{ commandId: COMMAND_A }
 	);
 	const status = receipt.status();
-	replica.invalidate();
+	harness.replica.invalidateAuthorization();
 	await assert.rejects(status, {
 		code: 'REPLICA_COMMAND_SCOPE_INVALIDATED'
 	});
@@ -3415,10 +3483,11 @@ test('authority invalidation aborts an in-flight generated status read', async (
 });
 
 test('a throwing background reporter cannot reject successful command work', async () => {
-	const replica = new TestReplica();
-	replica.revalidate = () => Promise.reject(new Error('refresh failed'));
+	const harness = commandReplica({
+		refresh: () => Promise.reject(new Error('refresh failed'))
+	});
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(envelope(request, { obligations: 0 }))
@@ -3440,9 +3509,9 @@ test('a throwing background reporter cannot reject successful command work', asy
 });
 
 test('dotted generated names become deeply frozen command namespaces', () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: () => Promise.reject(new Error('unused')) },
 		{
 			'todos.create': artifact({ name: 'todos.create' }),
@@ -3460,10 +3529,10 @@ test('dotted generated names become deeply frozen command namespaces', () => {
 });
 
 test('generated command namespaces reject prefix collisions', () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	assert.throws(() =>
 		createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{ dispatch: () => Promise.reject(new Error('unused')) },
 			{
 				todos: artifact({ name: 'todos' }),
@@ -3474,9 +3543,9 @@ test('generated command namespaces reject prefix collisions', () => {
 });
 
 test('post-dispatch protocol failure retains recovery while rolling back its layer', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -3500,15 +3569,15 @@ test('post-dispatch protocol failure retains recovery while rolling back its lay
 			error.code === 'REPLICA_COMMAND_PROTOCOL_INVALID' &&
 			typeof error.recovery?.status === 'function'
 	);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 for (const state of ['projection_failed', 'expired']) {
 	test(`${state} dispatch rolls back optimism and requests canonical recovery`, async () => {
-		const replica = new TestReplica();
+		const harness = commandReplica();
 		const runtime = createReplicaCommandRuntime(
-			replica,
+			harness.replica,
 			{
 				dispatch: (request) =>
 					Promise.resolve(envelope(request, { state }))
@@ -3522,16 +3591,16 @@ for (const state of ['projection_failed', 'expired']) {
 			),
 			{ code: 'REPLICA_COMMAND_PROJECTION_FAILED' }
 		);
-		assert.equal(replica.layer(COMMAND_A), undefined);
-		assert.equal(replica.revalidations.length, 1);
+		assert.equal(harness.layer(COMMAND_A), undefined);
+		assert.equal(harness.revalidations.length, 1);
 		runtime.dispose();
 	});
 }
 
 test('GraphQL errors attached to a successful command receipt fail closed', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -3549,14 +3618,14 @@ test('GraphQL errors attached to a successful command receipt fail closed', asyn
 		),
 		{ code: 'REPLICA_COMMAND_PROTOCOL_INVALID' }
 	);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 test('malformed command output rolls back its optimistic layer', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(envelope(request, { data: { changeTodo: null } }))
@@ -3570,15 +3639,15 @@ test('malformed command output rolls back its optimistic layer', async () => {
 		),
 		{ code: 'REPLICA_COMMAND_PROTOCOL_INVALID' }
 	);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 	runtime.dispose();
 });
 
 test('onSucceeded failures are reported without changing a valid receipt', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const reported = [];
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: (request) => Promise.resolve(envelope(request)) },
 		{ change: artifact() },
 		{ onBackgroundError: (error) => reported.push(error) }
@@ -3598,9 +3667,9 @@ test('onSucceeded failures are reported without changing a valid receipt', async
 });
 
 test('disposing an accepted command rejects its causal lifecycle and layer', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: (request) => Promise.resolve(envelope(request)) },
 		{ change: artifact() }
 	);
@@ -3613,14 +3682,13 @@ test('disposing an accepted command rejects its causal lifecycle and layer', asy
 	});
 	runtime.dispose();
 	await projected;
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.equal(harness.layer(COMMAND_A), undefined);
 });
 
 test('commands fail before optimism when no authoritative scope is available', async () => {
-	const replica = new TestReplica();
-	replica.scope = undefined;
+	const harness = commandReplica({ scoped: false });
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: () => Promise.reject(new Error('must not dispatch')) },
 		{ change: artifact() }
 	);
@@ -3631,14 +3699,14 @@ test('commands fail before optimism when no authoritative scope is available', a
 		),
 		{ code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE' }
 	);
-	assert.equal(replica.layer(COMMAND_A), undefined);
+	assert.deepEqual(harness.layerEvents(COMMAND_A), []);
 	runtime.dispose();
 });
 
 test('Atomic direct path normalizes a new record with its generated model identity', async () => {
-	const { replica, runtime } = await directProjectionRuntime();
-	assert.deepEqual(replica.record('todo-1').fields, {
-		__typename: Todo.id,
+	const { harness, runtime } = await directProjectionRuntime();
+	assert.deepEqual(harness.stored('todo-1'), {
+		__typename: TodoModel.id,
 		id: 'todo-1',
 		title: 'canonical'
 	});
@@ -3647,32 +3715,27 @@ test('Atomic direct path normalizes a new record with its generated model identi
 
 for (const scenario of ['older-row', 'newer-row', 'newer-tombstone']) {
 	test(`Atomic direct path fences ${scenario}`, async () => {
-		const { replica, runtime } = await directProjectionRuntime();
-		replica.engine.batch((writer) => {
+		const { harness, runtime } = await directProjectionRuntime();
+		writeBase(harness.replica, (writer) => {
 			if (scenario === 'newer-tombstone') {
-				writer.tombstoneRecord(
-					replicaRecordKey(Todo, ['todo-1']),
-					'3'
-				);
+				writer.tombstoneRecord(TodoModel, ['todo-1'], '3');
 				return;
 			}
-			writer.writeRecord({
-				key: replicaRecordKey(Todo, ['todo-1']),
-				revision: scenario === 'older-row' ? '1' : '3',
-				fields: {
-					__typename: Todo.id,
-					id: 'todo-1',
-					title: scenario
-				}
-			});
+			writer.writeRecord(
+				TodoModel,
+				['todo-1'],
+				scenario === 'older-row' ? '1' : '3',
+				{ fields: { id: 'todo-1', title: scenario } }
+			);
 		});
-		const record = replica.record('todo-1');
+		const stored = harness.stored('todo-1');
 		if (scenario === 'older-row') {
-			assert.equal(record.fields.title, 'canonical');
+			assert.equal(stored.title, 'canonical');
 		} else if (scenario === 'newer-row') {
-			assert.equal(record.fields.title, 'newer-row');
+			assert.equal(stored.title, 'newer-row');
 		} else {
-			assert.equal(record, undefined);
+			assert.equal(stored, undefined);
+			assert.equal(harness.replica.inspectRecord(TodoModel, 'todo-1'), undefined);
 		}
 		runtime.dispose();
 	});
@@ -3682,7 +3745,7 @@ test('Atomic with portable preview IR does not require an eventual projection-de
 	// Direct commands may export the same mutation program for `.applies`
 	// previews. The response still seals via confirmDirectProjection only —
 	// no async projection-delta envelope.
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const directWithPreview = Object.freeze({
 		...artifact({
 			name: 'todo.project',
@@ -3694,20 +3757,20 @@ test('Atomic with portable preview IR does not require an eventual projection-de
 					name: 'todos',
 					digest: HASH_D
 				}),
-				model: Todo.id,
-				identityFields: Todo.identityFields
+				model: TodoModel.id,
+				identityFields: TodoModel.identityFields
 			})
 		}),
 		output: Object.freeze({
 			kind: 'object',
 			definition: Object.freeze({
-				name: Todo.id,
+				name: TodoModel.id,
 				fields: Object.freeze([scalar('id', 'ID'), scalar('title')])
 			})
 		})
 	});
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				return Promise.resolve(
@@ -3721,8 +3784,8 @@ test('Atomic with portable preview IR does not require an eventual projection-de
 							observations: [],
 							records: [
 								{
-									model: Todo.id,
-									scopeToken: token('record-scope', 7),
+									model: TodoModel.id,
+									scopeToken: 'record:todo-1',
 									incarnation: '1',
 									revision: '2',
 									tombstone: false
@@ -3747,14 +3810,14 @@ test('Atomic with portable preview IR does not require an eventual projection-de
 	);
 	assert.equal(receipt.result.title, 'from-handler');
 	assert.equal((await receipt.projected).state, 'atomic');
-	assert.equal(replica.record('todo-1').fields.title, 'from-handler');
+	assert.equal(harness.record('todo-1').title, 'from-handler');
 	runtime.dispose();
 });
 
 test('link obligations may name any server-selected affected model', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: (request) =>
 				Promise.resolve(
@@ -3791,23 +3854,26 @@ test('equivalent event arms may fan out to the same read-model mutation', async 
 		event,
 		arm: 'todo_upsert_duplicate'
 	});
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
-		{ dispatch: (request) => Promise.resolve(envelope(request)) },
+		harness.replica,
+		{
+			dispatch: (request) =>
+				Promise.resolve(envelope(request, { actualTitle: 'actual' }))
+		},
 		{ change: modeled }
 	);
 	await runtime.commands.change(
 		{ id: 'todo-1', title: 'preview' },
 		{ commandId: COMMAND_A }
 	);
-	assert.equal(replica.replacements.length, 1);
-	assert.equal(replica.record('todo-1').fields.title, 'preview');
+	// The actual delta replaced the preview through the duplicated arm.
+	assert.equal(harness.record('todo-1').title, 'actual');
 	runtime.dispose();
 });
 
 async function directProjectionRuntime() {
-	const replica = new TestReplica();
+	const harness = commandReplica({ rows: [] });
 	const directArtifact = Object.freeze({
 		...artifact({
 			name: 'todo.project',
@@ -3819,20 +3885,20 @@ async function directProjectionRuntime() {
 					name: 'todos',
 					digest: HASH_D
 				}),
-				model: Todo.id,
-				identityFields: Todo.identityFields
+				model: TodoModel.id,
+				identityFields: TodoModel.identityFields
 			})
 		}),
 		output: Object.freeze({
 			kind: 'object',
 			definition: Object.freeze({
-				name: Todo.id,
+				name: TodoModel.id,
 				fields: Object.freeze([scalar('id', 'ID'), scalar('title')])
 			})
 		})
 	});
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch(request) {
 				return Promise.resolve(
@@ -3846,8 +3912,8 @@ async function directProjectionRuntime() {
 							observations: [],
 							records: [
 								{
-									model: Todo.id,
-									scopeToken: token('record-scope', 7),
+									model: TodoModel.id,
+									scopeToken: 'record:todo-1',
 									incarnation: '1',
 									revision: '2',
 									tombstone: false
@@ -3870,7 +3936,7 @@ async function directProjectionRuntime() {
 		{ id: 'todo-1', title: 'preview' },
 		{ commandId: COMMAND_A }
 	);
-	return { replica, runtime };
+	return { harness, runtime };
 }
 
 function lazyRuntime(replica, transport, load, options) {
@@ -3880,18 +3946,25 @@ function lazyRuntime(replica, transport, load, options) {
 }
 
 test('lazy commands register authority before loading, share imports, and snapshot invocation inputs', async () => {
-	const replica = new TestReplica();
-	let registrations = 0;
-	const register = replica[replicaCommandAuthority].bind(replica);
-	replica[replicaCommandAuthority] = (contract) => { registrations++; return register(contract); };
+	const harness = commandReplica();
 	const gate = deferred();
 	let loads = 0;
+	// Construction binds the catalog's surface to the replica before any
+	// chunk loads: a replica bound to another surface refuses it at once.
+	const admin = commandReplica({ surface: { kind: 'role', name: 'admin' } });
+	assert.throws(
+		() =>
+			lazyRuntime(admin.replica, { status: async () => {} }, () => {
+				loads++;
+				return gate.promise;
+			}),
+		/does not match the active replica client surface/
+	);
 	const requests = [];
-	const runtime = lazyRuntime(replica, {
+	const runtime = lazyRuntime(harness.replica, {
 		dispatch: async request => { requests.push(request); return envelope(request); },
 		status: async () => { throw new Error('not requested'); }
 	}, () => { loads++; return gate.promise; });
-	assert.equal(registrations, 1);
 	assert.equal(loads, 0);
 	assert.deepEqual(runtime.pendingCommandIds(), []);
 	const input = { id: 'todo-1', title: 'original' };
@@ -3905,7 +3978,7 @@ test('lazy commands register authority before loading, share imports, and snapsh
 	const receipts = await Promise.all([first, second]);
 	assert.deepEqual(receipts.map(r => r.commandId), [COMMAND_A, COMMAND_B]);
 	assert.equal(requests[0].variables.input.title, 'original');
-	assert.equal(replica.record('todo-1').fields.title, 'original');
+	assert.equal(harness.record('todo-1').title, 'original');
 	await runtime.preload();
 	assert.equal(loads, 1);
 	runtime.dispose();
@@ -3913,15 +3986,15 @@ test('lazy commands register authority before loading, share imports, and snapsh
 
 for (const failure of ['scope', 'dispose', 'abort']) {
 	test(`lazy commands reject ${failure} while the chunk is still loading without dispatch`, async () => {
-		const replica = new TestReplica();
+		const harness = commandReplica();
 		const gate = deferred();
 		const abort = new AbortController();
 		let dispatches = 0;
-		const runtime = lazyRuntime(replica, {
+		const runtime = lazyRuntime(harness.replica, {
 			dispatch: async request => { dispatches++; return envelope(request); }, status: async () => {}
 		}, () => gate.promise);
 		const pending = runtime.commands.todo.upsert({ id: 'todo-1', title: 'stale' }, { commandId: COMMAND_A, signal: abort.signal });
-		if (failure === 'scope') replica.invalidate();
+		if (failure === 'scope') harness.replica.invalidateAuthorization();
 		if (failure === 'dispose') runtime.dispose();
 		if (failure === 'abort') abort.abort();
 		await assert.rejects(pending, { code: failure === 'scope' ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : failure === 'dispose' ? 'REPLICA_COMMAND_DISPOSED' : 'REPLICA_COMMAND_ABORTED' });
@@ -3929,16 +4002,17 @@ for (const failure of ['scope', 'dispose', 'abort']) {
 		gate.resolve({ entries: { 'todo.upsert': artifact() } });
 		await tick();
 		assert.equal(dispatches, 0);
-		assert.equal(replica.record('todo-1'), undefined);
+		// No preview was applied once the chunk landed.
+		assert.deepEqual(harness.layerEvents(COMMAND_A), []);
 		runtime.dispose();
 	});
 }
 
 test('lazy chunk failures retry without dispatch and reject mismatched inventory', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	let loads = 0;
 	let dispatches = 0;
-	const runtime = lazyRuntime(replica, {
+	const runtime = lazyRuntime(harness.replica, {
 		dispatch: async request => { dispatches++; return envelope(request); }, status: async () => {}
 	}, async () => {
 		if (++loads === 1) throw new Error('chunk unavailable');
@@ -3949,15 +4023,15 @@ test('lazy chunk failures retry without dispatch and reject mismatched inventory
 	assert.equal(loads, 2);
 	assert.equal(dispatches, 0);
 	runtime.dispose();
-	const mismatch = lazyRuntime(replica, { status: async () => {} }, async () => ({ entries: { 'todo.upsert': { ...artifact(), operationHash: HASH_D } } }));
+	const mismatch = lazyRuntime(harness.replica, { status: async () => {} }, async () => ({ entries: { 'todo.upsert': { ...artifact(), operationHash: HASH_D } } }));
 	await assert.rejects(mismatch.preload(), /does not match its catalog/);
 	mismatch.dispose();
 });
 
 test('lazy commands preserve transport retry identity, status recovery and pending IDs', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const requests = [];
-	const runtime = lazyRuntime(replica, {
+	const runtime = lazyRuntime(harness.replica, {
 		dispatch(request) { requests.push(request); return Promise.reject(new Error('ambiguous')); },
 		status(request) {
 			return Promise.resolve(statusEnvelope(request, commandMetadata(requests[0], { state: 'rejected', projection: false })));
@@ -3971,37 +4045,37 @@ test('lazy commands preserve transport retry identity, status recovery and pendi
 	assert.equal(requests.length, 2);
 	assert.equal(requests[0].variables, requests[1].variables);
 	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
-	assert.equal(replica.layer(COMMAND_A), 'optimistic');
+	assert.equal(harness.layer(COMMAND_A), 'optimistic');
 	await runtime.preload();
 	assert.equal((await recovery.status()).state, 'rejected');
-	assert.equal(replica.record('todo-1'), undefined);
+	assert.equal(harness.record('todo-1').title, 'base');
 	assert.deepEqual(runtime.pendingCommandIds(), []);
 	runtime.dispose();
 });
 
 test('lazy commands recheck the reload dispatch gate after import', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const gate = deferred();
 	let reloading = false;
 	let dispatches = 0;
-	const runtime = lazyRuntime(replica, { dispatch: async () => { dispatches++; }, status: async () => {} }, () => gate.promise,
+	const runtime = lazyRuntime(harness.replica, { dispatch: async () => { dispatches++; }, status: async () => {} }, () => gate.promise,
 		{ lifecycle: { assertDispatchOpen() { if (reloading) throw new Error('reload'); } } });
 	const pending = runtime.commands.todo.upsert({ id: 'todo-1', title: 'preview' }, { commandId: COMMAND_A });
 	reloading = true;
 	gate.resolve({ entries: { 'todo.upsert': artifact() } });
 	await assert.rejects(pending, { code: 'REPLICA_COMMAND_RELOADING' });
 	assert.equal(dispatches, 0);
-	assert.equal(replica.record('todo-1'), undefined);
+	assert.equal(harness.record('todo-1').title, 'base');
 	runtime.dispose();
 });
 
 test('lazy no-input commands keep options, cancellation, command ID and callbacks in the first argument', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const gate = deferred();
 	const noInput = { ...artifact({ modeled: false, revalidate: true }), name: 'todo.ping', input: { kind: 'none' } };
 	let calls = 0;
 	let succeeded = 0;
-	const runtime = createLazyReplicaCommandRuntime(replica, {
+	const runtime = createLazyReplicaCommandRuntime(harness.replica, {
 		dispatch: async request => { calls++; assert.equal(request.commandId, COMMAND_A); return envelope(request, { command: commandReceipt({ commandId: request.commandId, causationId: `cause:${request.commandId}`, state: 'succeeded', consistency: 'eventual', expects: [], observations: [], records: [] }) }); },
 		status: async () => {}
 	}, { commands: { 'todo.ping': { operationHash: HASH_A, hasInput: false } }, status: STATUS }, () => gate.promise);
@@ -4019,10 +4093,10 @@ test('lazy no-input commands keep options, cancellation, command ID and callback
 });
 
 test('calls made after preload cannot overtake earlier commands waiting for the same import', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const gate = deferred();
 	const requests = [];
-	const runtime = lazyRuntime(replica, {
+	const runtime = lazyRuntime(harness.replica, {
 		dispatch: async request => { requests.push(request.commandId); return envelope(request); }, status: async () => {}
 	}, () => gate.promise);
 	const preload = runtime.preload();
@@ -4045,10 +4119,10 @@ const ID_DEFAULT = Object.freeze({
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 test('a command call holds its command id and generated input before dispatch settles', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const requests = [];
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: async (request) => (requests.push(request), envelope(request)) },
 		{ change: Object.freeze({ ...artifact(), inputDefaults: ID_DEFAULT }) }
 	);
@@ -4058,7 +4132,10 @@ test('a command call holds its command id and generated input before dispatch se
 	assert.equal(call.input.title, 'drafted');
 	assert.ok(Object.isFrozen(call));
 	// The preview row is keyed by the id the caller already holds.
-	assert.equal(replica.record(call.input.id).fields.title, 'drafted');
+	assert.deepEqual(
+		harness.replica.inspectRecord(TodoModel, call.input.id).presentFields,
+		['__typename', 'id', 'title']
+	);
 	const receipt = await call;
 	assert.equal(receipt.commandId, call.commandId);
 	assert.equal(requests[0].variables.commandId, call.commandId);
@@ -4077,26 +4154,27 @@ test('a command call holds its command id and generated input before dispatch se
 });
 
 test('a failed call rejects and leaves no provisional row behind', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{ dispatch: async () => ({ status: 503, errors: [{ message: 'down' }] }) },
 		{ change: Object.freeze({ ...artifact(), inputDefaults: ID_DEFAULT }) }
 	);
 	const call = runtime.commands.change({ title: 'doomed' });
-	assert.ok(replica.layer(call.commandId), 'the preview exists while in flight');
+	assert.ok(harness.layer(call.commandId), 'the preview exists while in flight');
+	assert.ok(harness.replica.inspectRecord(TodoModel, call.input.id));
 	await assert.rejects(call);
-	assert.equal(replica.layer(call.commandId), undefined);
-	assert.equal(replica.record(call.input.id), undefined);
+	assert.equal(harness.layer(call.commandId), undefined);
+	assert.equal(harness.replica.inspectRecord(TodoModel, call.input.id), undefined);
 	runtime.dispose();
 });
 
 test('lazy commands generate catalog defaults before their code loads', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const gate = deferred();
 	const requests = [];
 	const runtime = createLazyReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: async (request) => (requests.push(request), envelope(request)),
 			status: async () => { throw new Error('not requested'); }
@@ -4128,9 +4206,9 @@ test('lazy commands generate catalog defaults before their code loads', async ()
 });
 
 test('lazy catalog defaults must match the loaded command', async () => {
-	const replica = new TestReplica();
+	const harness = commandReplica();
 	const runtime = createLazyReplicaCommandRuntime(
-		replica,
+		harness.replica,
 		{
 			dispatch: async () => { throw new Error('not dispatched'); },
 			status: async () => { throw new Error('not requested'); }

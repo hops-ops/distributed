@@ -435,15 +435,6 @@ export class OptimisticLayers {
 		this.#freshnessPlans.delete(id);
 	}
 
-	sizes(): Record<string, number> {
-		return {
-			membershipFences: this.#membershipFences.size,
-			deferredMembershipConfirms: this.#deferredConfirms.size,
-			freshnessPlans: this.#freshnessPlans.size,
-			optimisticReceipts: this.#receipts.size
-		};
-	}
-
 	#capturingWriter(
 		commandId: string,
 		writer: ReplicaOptimisticWriter

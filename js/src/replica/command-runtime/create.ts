@@ -1921,18 +1921,6 @@ export function createReplicaCommandRuntime<
 			}
 			pending.clear();
 			appliedProjections.clear();
-		},
-		/**
-		 * Package-internal: how many entries each per-command structure holds.
-		 * The retention test compares it with a baseline.
-		 */
-		_sizes(): Readonly<Record<string, number>> {
-			return Object.freeze({
-				pendingProjections: pending.size,
-				unmanagedLayers: unmanagedLayers.size,
-				appliedProjections: appliedProjections.size,
-				dispatchTails: dispatchTails.size
-			});
 		}
 	});
 }

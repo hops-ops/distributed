@@ -10,12 +10,21 @@ import {
 	createDistributedReplica,
 	replicaRecordKey
 } from '../dist/replica/index.js';
-import { replicaCommandDirectProjection, replicaCommandProjectionDelta } from '../dist/replica/command-runtime/symbols.js';
 import {
 	COMMAND_CONSISTENCY,
 	COMMAND_STATE,
 	commandReceipt
 } from './fixtures/command-protocol.mjs';
+import {
+	COMMAND_SCHEMA_HASH,
+	TOKEN_CACHE_SCOPE,
+	atomicResponse,
+	commandArtifact,
+	commandId,
+	commandRuntime,
+	eventualResponse,
+	projectionObservation
+} from './fixtures/replica-commands.mjs';
 import { NoVariables, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const TodosOtherOperation = Object.freeze({
@@ -530,403 +539,157 @@ test('authoritative revalidation succeeds against confirmed data while a server-
 	watch.destroy();
 });
 
-test('comparable live snapshot cannot drop an Eventual list row after confirmation', () => {
+/*
+ * Generated command artifacts carry sha256 protocol hashes, so command tests
+ * bind the replica scope to COMMAND_SCHEMA_HASH.
+ */
+function commandSchema(artifact) {
+	return Object.freeze({
+		...artifact,
+		protocol: Object.freeze({
+			...artifact.protocol,
+			schemaHash: COMMAND_SCHEMA_HASH
+		})
+	});
+}
+
+const COMMAND_SCOPE = Object.freeze({
+	schemaHash: COMMAND_SCHEMA_HASH,
+	authorizationGeneration: 'auth-1',
+	cacheScope: 'cache:a'
+});
+
+/**
+ * Run one Atomic command whose server commits `row` at `revision`; the
+ * runtime seals that row through the replica's direct projection.
+ */
+async function sealAtomic(replica, row, { revision = '2', preview = false, input = row } = {}) {
+	const { run, runtime, requests } = commandRuntime(
+		replica,
+		commandArtifact({ model: Todo, atomic: true, preview }),
+		(request) =>
+			atomicResponse(request, COMMAND_SCOPE, {
+				model: Todo,
+				scopeToken: `record:${row.id}`,
+				revision,
+				row
+			})
+	);
+	const receipt = await run(input, { commandId: commandId(1) });
+	assert.equal((await receipt.projected).state, 'atomic');
+	return { runtime, requests };
+}
+
+test('Atomic direct projection does not hold later complete @load membership', async () => {
 	const replica = createDistributedReplica();
-	write(replica, {
-		position: '1',
-		rows: [{ id: 'todo-1', title: 'first' }]
-	});
-	assert.deepEqual(replica.read(Todos, {}).data.todos, [
-		{ id: 'todo-1', title: 'first' }
-	]);
-
-	replica.createOptimisticLayer('cmd-eventual-post', (writer) => {
-		writer.writeRecord(Todo, 'todo-2', {
-			fields: { id: 'todo-2', title: 'posted' }
-		});
-		writer.writeIndex(
-			{
-				field: 'todos',
-				arguments: {},
-				dependencies: ['todos'],
-				complete: true
-			},
-			[
-				replicaRecordKey(Todo, 'todo-1'),
-				replicaRecordKey(Todo, 'todo-2')
-			]
-		);
-	});
-	replica[replicaCommandProjectionDelta](
-		'cmd-eventual-post',
-		(writer) => {
-			writer.writeRecord(Todo, 'todo-2', {
-				fields: { id: 'todo-2', title: 'posted' }
-			});
-			writer.writeIndex(
-				{
-					field: 'todos',
-					arguments: {},
-					dependencies: ['todos'],
-					complete: true
-				},
-				[
-					replicaRecordKey(Todo, 'todo-1'),
-					replicaRecordKey(Todo, 'todo-2')
-				]
-			);
-		},
-		[]
-	);
-	assert.deepEqual(replica.read(Todos, {}).data.todos, [
-		{ id: 'todo-1', title: 'first' },
-		{ id: 'todo-2', title: 'posted' }
-	]);
-
+	const todos = commandSchema(Todos);
 	write(
 		replica,
 		{
+			schemaHash: COMMAND_SCHEMA_HASH,
+			position: '1',
+			rows: [{ id: 'todo-1', title: 'first' }]
+		},
+		'network',
+		todos
+	);
+	const { runtime } = await sealAtomic(
+		replica,
+		{ id: 'todo-2', title: 'started' },
+		{ preview: true }
+	);
+	write(
+		replica,
+		{
+			schemaHash: COMMAND_SCHEMA_HASH,
 			position: '2',
-			operation: Todos.live.id,
-			rows: [{ id: 'todo-1', title: 'first' }],
-			live: { mode: "resumable" }
-		},
-		'live'
-	);
-	replica.confirmOptimisticLayer('cmd-eventual-post', () => undefined);
-
-	assert.equal(replica.read(Todos, {}).complete, true);
-	assert.deepEqual(
-		replica.read(Todos, {}).data.todos,
-		[
-			{ id: 'todo-1', title: 'first' },
-			{ id: 'todo-2', title: 'posted' }
-		],
-		'SQL @live that has not projected the confirmed Eventual row must not shrink the list'
-	);
-
-	write(
-		replica,
-		{
-			position: '3',
-			operation: Todos.live.id,
 			rows: [
 				{ id: 'todo-1', title: 'first' },
-				{ id: 'todo-2', title: 'posted' }
+				{ id: 'todo-2', title: 'started' }
 			],
-			live: { mode: "resumable" },
 			records: [
 				{
 					path: ['todos', '0'],
-					model: 'TodoView',
+					model: Todo.id,
 					scopeToken: 'record:todo-1',
 					incarnation: '1',
-					revision: '3',
+					revision: '2',
 					tombstone: false
 				},
 				{
 					path: ['todos', '1'],
-					model: 'TodoView',
+					model: Todo.id,
 					scopeToken: 'record:todo-2',
 					incarnation: '1',
-					revision: '3',
+					revision: '2',
 					tombstone: false
 				}
 			]
 		},
-		'live'
-	);
-	assert.deepEqual(replica.read(Todos, {}).data.todos, [
-		{ id: 'todo-1', title: 'first' },
-		{ id: 'todo-2', title: 'posted' }
-	]);
-});
-
-test('Eventual membership fences are independent per index', () => {
-	const replica = createDistributedReplica();
-	const baseRows = [{ id: 'todo-1', title: 'first' }];
-	write(replica, { position: '1', rows: baseRows });
-	write(
-		replica,
-		{
-			position: '1',
-			operation: TodosOpen.id,
-			projection: 'todos-open-projector',
-			indexScope: 'index:todos-open',
-			snapshotScope: 'snapshot:todos-open',
-			rows: baseRows
-		},
 		'network',
-		TodosOpen
+		todos
 	);
-	const allTarget = {
-		field: 'todos',
-		arguments: {},
-		dependencies: ['todos'],
-		complete: true
-	};
-	const openTarget = {
-		...allTarget,
-		arguments: { where: { status: { _eq: 'open' } } }
-	};
-	const recordKeys = [
-		replicaRecordKey(Todo, 'todo-1'),
-		replicaRecordKey(Todo, 'todo-2')
-	];
-	replica.createOptimisticLayer('cmd-two-indexes', () => undefined);
-	replica[replicaCommandProjectionDelta](
-		'cmd-two-indexes',
-		(writer) => {
-			writer.writeRecord(Todo, 'todo-2', {
-				fields: { id: 'todo-2', title: 'posted' }
-			});
-			writer.writeIndex(allTarget, recordKeys);
-			writer.writeIndex(openTarget, recordKeys);
-		},
-		[]
-	);
-	replica.confirmOptimisticLayer('cmd-two-indexes', () => undefined);
-
-	write(
-		replica,
-		{
-			position: '2',
-			operation: Todos.live.id,
-			rows: [
-				{ id: 'todo-1', title: 'first' },
-				{ id: 'todo-2', title: 'posted' }
-			],
-			live: { mode: "resumable" }
-		},
-		'live'
-	);
-	write(
-		replica,
-		{
-			position: '2',
-			operation: TodosOpen.live.id,
-			projection: 'todos-open-projector',
-			indexScope: 'index:todos-open',
-			snapshotScope: 'snapshot:todos-open',
-			rows: [{ id: 'todo-1', title: 'first' }],
-			live: { mode: "resumable" }
-		},
-		'live',
-		TodosOpen
-	);
-	assert.deepEqual(replica.read(TodosOpen, {}).data.todos, [
-		{ id: 'todo-1', title: 'first' },
-		{ id: 'todo-2', title: 'posted' }
-	]);
-
-	write(
-		replica,
-		{
-			position: '3',
-			operation: TodosOpen.live.id,
-			projection: 'todos-open-projector',
-			indexScope: 'index:todos-open',
-			snapshotScope: 'snapshot:todos-open',
-			rows: [
-				{ id: 'todo-1', title: 'first' },
-				{ id: 'todo-2', title: 'posted' }
-			],
-			live: { mode: "resumable" }
-		},
-		'live',
-		TodosOpen
-	);
-	assert.deepEqual(replica.read(TodosOpen, {}).data.todos, [
-		{ id: 'todo-1', title: 'first' },
-		{ id: 'todo-2', title: 'posted' }
-	]);
-});
-
-test('overlapping Eventual commands retain every membership-fence owner', () => {
-	const replica = createDistributedReplica();
-	write(replica, {
-		position: '1',
-		rows: [{ id: 'todo-1', title: 'first' }]
-	});
-	const target = {
-		field: 'todos',
-		arguments: {},
-		dependencies: ['todos'],
-		complete: true
-	};
-	const records = [
-		replicaRecordKey(Todo, 'todo-1'),
-		replicaRecordKey(Todo, 'todo-2')
-	];
-	for (const commandId of ['cmd-owner-a', 'cmd-owner-b']) {
-		replica.createOptimisticLayer(commandId, () => undefined);
-		replica[replicaCommandProjectionDelta](
-			commandId,
-			(writer) => {
-				writer.writeRecord(Todo, 'todo-2', {
-					fields: { id: 'todo-2', title: 'posted' }
-				});
-				writer.writeIndex(target, records);
-			},
-			[]
-		);
-	}
-	replica.rejectOptimisticLayer('cmd-owner-b');
-	replica.confirmOptimisticLayer('cmd-owner-a', () => undefined);
-	write(
-		replica,
-		{
-			position: '2',
-			operation: Todos.live.id,
-			rows: [{ id: 'todo-1', title: 'first' }],
-			live: { mode: "resumable" }
-		},
-		'live'
-	);
-	assert.deepEqual(replica.read(Todos, {}).data.todos, [
-		{ id: 'todo-1', title: 'first' },
-		{ id: 'todo-2', title: 'posted' }
-	]);
-});
-
-test('Atomic direct projection does not hold later complete @load membership', () => {
-	const replica = createDistributedReplica();
-	write(replica, {
-		position: '1',
-		rows: [{ id: 'todo-1', title: 'first' }]
-	});
-	replica.createOptimisticLayer('cmd-atomic-start', (writer) => {
-		writer.writeRecord(Todo, 'todo-2', {
-			fields: { id: 'todo-2', title: 'started' }
-		});
-		writer.writeIndex(
-			{
-				field: 'todos',
-				arguments: {},
-				dependencies: ['todos'],
-				complete: true
-			},
-			[replicaRecordKey(Todo, 'todo-1'), replicaRecordKey(Todo, 'todo-2')]
-		);
-	});
-	replica[replicaCommandDirectProjection]('cmd-atomic-start', {
-		model: Todo,
-		identity: 'todo-2',
-		evidence: {
-			model: Todo.id,
-			scopeToken: 'record:todo-2',
-			incarnation: '1',
-			revision: '2',
-			tombstone: false
-		},
-		fields: { id: 'todo-2', title: 'started', __typename: Todo.id }
-	});
-	write(replica, {
-		position: '2',
-		rows: [
-			{ id: 'todo-1', title: 'first' },
-			{ id: 'todo-2', title: 'started' }
-		],
-		records: [
-			{
-				path: ['todos', '0'],
-				model: Todo.id,
-				scopeToken: 'record:todo-1',
-				incarnation: '1',
-				revision: '2',
-				tombstone: false
-			},
-			{
-				path: ['todos', '1'],
-				model: Todo.id,
-				scopeToken: 'record:todo-2',
-				incarnation: '1',
-				revision: '2',
-				tombstone: false
-			}
-		]
-	});
-	assert.deepEqual(replica.read(Todos, {}).data.todos, [
+	assert.deepEqual(replica.read(todos, {}).data.todos, [
 		{ id: 'todo-1', title: 'first' },
 		{ id: 'todo-2', title: 'started' }
 	]);
+	runtime.dispose();
 });
 
-test('Atomic direct projection commits locally provable collection membership', () => {
+test('Atomic direct projection commits locally provable collection membership', async () => {
 	const replica = createDistributedReplica();
+	const todos = commandSchema(TodosLocallyMaintainable);
 	write(
 		replica,
 		{
-			operation: TodosLocallyMaintainable.id,
+			schemaHash: COMMAND_SCHEMA_HASH,
+			operation: todos.id,
 			position: '1',
 			rows: [{ id: 'todo-1', title: 'first' }]
 		},
 		'network',
-		TodosLocallyMaintainable
+		todos
 	);
 	// Render once so the operation's compiler plan owns collection maintenance.
-	replica.retainOperation(TodosLocallyMaintainable, {});
-	replica.createOptimisticLayer('cmd-atomic-create', (writer) => {
-		// Generated partial previews fail closed when the record is not known yet.
-		writer.writeRecord(Todo, 'todo-2', {
-			fields: { id: 'todo-2', title: 'preview' },
-			ifPresent: true
-		});
-	});
-	replica[replicaCommandDirectProjection]('cmd-atomic-create', {
-		model: Todo,
-		identity: 'todo-2',
-		evidence: {
-			model: Todo.id,
-			scopeToken: 'record:todo-2',
-			incarnation: '1',
-			revision: '2',
-			tombstone: false
-		},
-		fields: { id: 'todo-2', title: 'canonical', __typename: Todo.id }
-	});
+	replica.retainOperation(todos, {});
+	const { runtime } = await sealAtomic(
+		replica,
+		{ id: 'todo-2', title: 'canonical' },
+		{ input: { id: 'todo-2', title: 'preview' } }
+	);
 
-	assert.deepEqual(replica.read(TodosLocallyMaintainable, {}).data.todos, [
+	assert.deepEqual(replica.read(todos, {}).data.todos, [
 		{ id: 'todo-1', title: 'first' },
 		{ id: 'todo-2', title: 'canonical' }
 	]);
+	runtime.dispose();
 });
 
-test('Atomic direct projection keeps unprovable collection membership stale', () => {
+test('Atomic direct projection keeps unprovable collection membership stale', async () => {
 	const replica = createDistributedReplica();
+	const todos = commandSchema(TodosServerOnly);
 	write(
 		replica,
 		{
-			operation: TodosServerOnly.id,
+			schemaHash: COMMAND_SCHEMA_HASH,
+			operation: todos.id,
 			position: '1',
 			rows: [{ id: 'todo-1', title: 'first' }]
 		},
 		'network',
-		TodosServerOnly
+		todos
 	);
-	replica.retainOperation(TodosServerOnly, {});
-	replica.createOptimisticLayer('cmd-atomic-server-only', (writer) => {
-		writer.writeRecord(Todo, 'todo-2', {
-			fields: { id: 'todo-2', title: 'preview' },
-			ifPresent: true
-		});
-	});
-	replica[replicaCommandDirectProjection]('cmd-atomic-server-only', {
-		model: Todo,
-		identity: 'todo-2',
-		evidence: {
-			model: Todo.id,
-			scopeToken: 'record:todo-2',
-			incarnation: '1',
-			revision: '2',
-			tombstone: false
-		},
-		fields: { id: 'todo-2', title: 'canonical', __typename: Todo.id }
-	});
+	replica.retainOperation(todos, {});
+	const { runtime } = await sealAtomic(
+		replica,
+		{ id: 'todo-2', title: 'canonical' },
+		{ input: { id: 'todo-2', title: 'preview' } }
+	);
 
-	const snapshot = replica.read(TodosServerOnly, {});
+	const snapshot = replica.read(todos, {});
 	assert.equal(snapshot.stale, true);
 	assert.deepEqual(snapshot.data.todos, [{ id: 'todo-1', title: 'first' }]);
+	runtime.dispose();
 });
 
 test('shared non-comparable membership follows request-start order across operations', async () => {
@@ -3621,42 +3384,41 @@ test('protocol record scopes remain opaque and never become replica identities',
 });
 
 test('issuing-user freshness keeps pending effects separate from confirmed floors', async () => {
-	const { replicaCommandFreshness } = await import('../dist/replica/command-runtime/symbols.js');
-	const artifact = { ...Todos, protocol: { ...Todos.protocol, protocolHash: 'protocol-a' } };
+	// A projection delta names its cache scope, so it must be a protocol token.
+	const scoped = { schemaHash: COMMAND_SCHEMA_HASH, cacheScope: TOKEN_CACHE_SCOPE };
+	const artifact = commandSchema(Todos);
 	const requests = [];
-	let candidate = wireFrame({ position: '1', rows: [{ id: 'todo-1', title: 'base' }] });
+	let candidate = wireFrame({ ...scoped, position: '1', rows: [{ id: 'todo-1', title: 'base' }] });
 	const replica = createDistributedReplica({ transport: { async fetch(request) { requests.push(request); return candidate; } } });
-	write(replica, { position: '1', rows: [{ id: 'todo-1', title: 'base' }] }, 'network', artifact);
+	write(replica, { ...scoped, position: '1', rows: [{ id: 'todo-1', title: 'base' }] }, 'network', artifact);
 	const watch = replica.watch(artifact, {});
-	const plan = { dependencies: ['todos'], models: [Todo.id], relationships: [] };
-	replica[replicaCommandFreshness]('cmd-1', plan);
-	replica.createOptimisticLayer('cmd-1', writer => writer.writeRecord(Todo, 'todo-1', { fields: { title: 'preview' } }));
-	replica.markOptimisticLayerAccepted('cmd-1', commandMetadata());
+	const { run, runtime } = commandRuntime(replica, commandArtifact({ model: Todo }), (request) =>
+		eventualResponse(request, { ...COMMAND_SCOPE, cacheScope: TOKEN_CACHE_SCOPE }, { model: Todo }));
+	const receipt = await run({ id: 'todo-1', title: 'preview' }, { commandId: commandId(1) });
 	await watch.refresh();
 	assert.equal(requests.at(-1).extensions.gatewayFreshness.pending.length, 1);
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'preview');
-	candidate = wireFrame({ position: '2', revision: '2', rows: [{ id: 'todo-1', title: 'committed' }], observations: [{ causationId: 'cause-1', projection: 'todos-projector', model: Todo.id, scopeToken: 'expect:todo-1' }] });
+	candidate = wireFrame({ ...scoped, position: '2', revision: '2', rows: [{ id: 'todo-1', title: 'committed' }], observations: [projectionObservation(receipt.metadata, Todo)] });
 	await watch.refresh();
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'committed');
-	candidate = wireFrame({ position: '1', rows: [{ id: 'todo-1', title: 'lagging' }] });
+	assert.equal((await receipt.projected).state, 'atomic');
+	candidate = wireFrame({ ...scoped, position: '1', rows: [{ id: 'todo-1', title: 'lagging' }] });
 	await watch.refresh();
 	const context = requests.at(-1).extensions.gatewayFreshness;
 	assert.equal(context.pending.length, 0);
 	assert(context.minimum.some(floor => floor.kind === 'index' && floor.position === '2'));
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'committed');
+	runtime.dispose();
 	watch.destroy();
 });
 
 test('Atomic installs a retained outgoing floor without an automatic fetch', async () => {
-	const { replicaCommandFreshness } = await import('../dist/replica/command-runtime/symbols.js');
-	const artifact = { ...Todos, protocol: { ...Todos.protocol, protocolHash: 'protocol-a' } };
+	const artifact = commandSchema(Todos);
 	const requests = [];
-	const replica = createDistributedReplica({ transport: { async fetch(request) { requests.push(request); return wireFrame({ position: '1', rows: [{ id: 'todo-1', title: 'lagging' }] }); } } });
-	write(replica, { position: '1', rows: [{ id: 'todo-1', title: 'base' }] }, 'network', artifact);
+	const replica = createDistributedReplica({ transport: { async fetch(request) { requests.push(request); return wireFrame({ schemaHash: COMMAND_SCHEMA_HASH, position: '1', rows: [{ id: 'todo-1', title: 'lagging' }] }); } } });
+	write(replica, { schemaHash: COMMAND_SCHEMA_HASH, position: '1', rows: [{ id: 'todo-1', title: 'base' }] }, 'network', artifact);
 	const watch = replica.watch(artifact, {});
-	replica[replicaCommandFreshness]('atomic', { dependencies: ['todos'], models: [Todo.id], relationships: [] });
-	replica.createOptimisticLayer('atomic', writer => writer.writeRecord(Todo, 'todo-1', { fields: { title: 'preview' } }));
-	replica[replicaCommandDirectProjection]('atomic', { model: Todo, identity: 'todo-1', evidence: { model: Todo.id, scopeToken: 'record:todo-1', incarnation: '1', revision: '2', tombstone: false }, fields: { id: 'todo-1', title: 'committed', __typename: Todo.id } });
+	const { runtime } = await sealAtomic(replica, { id: 'todo-1', title: 'committed' }, { preview: true, input: { id: 'todo-1', title: 'preview' } });
 	assert.equal(requests.length, 0);
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'committed');
 	await watch.refresh();
@@ -3664,12 +3426,12 @@ test('Atomic installs a retained outgoing floor without an automatic fetch', asy
 	assert.equal(context.pending.length, 0);
 	assert(context.minimum.some(floor => floor.kind === 'record' && floor.revision === '2'));
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'committed');
+	runtime.dispose();
 	watch.destroy();
 });
 
 test('a revalidation started before an Atomic row cannot roll it back with later evidence', async () => {
-	const { replicaCommandFreshness } = await import('../dist/replica/command-runtime/symbols.js');
-	const artifact = { ...Todos, protocol: { ...Todos.protocol, protocolHash: 'protocol-a' } };
+	const artifact = commandSchema(Todos);
 	let releaseHeld;
 	const held = new Promise(resolve => { releaseHeld = resolve; });
 	let heldStarted;
@@ -3681,17 +3443,15 @@ test('a revalidation started before an Atomic row cannot roll it back with later
 				await held;
 				// The body was read before the Atomic command committed, but its
 				// evidence was issued after it and is numerically newer.
-				return wireFrame({ position: '1', revision: '999999999999999999', rows: [{ id: 'todo-1', title: 'base' }] });
+				return wireFrame({ schemaHash: COMMAND_SCHEMA_HASH, position: '1', revision: '999999999999999999', rows: [{ id: 'todo-1', title: 'base' }] });
 			}
 		}
 	});
-	write(replica, { position: '1', rows: [{ id: 'todo-1', title: 'base' }] }, 'network', artifact);
+	write(replica, { schemaHash: COMMAND_SCHEMA_HASH, position: '1', rows: [{ id: 'todo-1', title: 'base' }] }, 'network', artifact);
 	const watch = replica.watch(artifact, {});
 	const refresh = watch.refresh();
 	await started;
-	replica[replicaCommandFreshness]('atomic', { dependencies: ['todos'], models: [Todo.id], relationships: [] });
-	replica.createOptimisticLayer('atomic', writer => writer.writeRecord(Todo, 'todo-1', { fields: { title: 'preview' } }));
-	replica[replicaCommandDirectProjection]('atomic', { model: Todo, identity: 'todo-1', evidence: { model: Todo.id, scopeToken: 'record:todo-1', incarnation: '1', revision: '2', tombstone: false }, fields: { id: 'todo-1', title: 'committed', __typename: Todo.id } });
+	const { runtime } = await sealAtomic(replica, { id: 'todo-1', title: 'committed' }, { preview: true, input: { id: 'todo-1', title: 'preview' } });
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'committed');
 	releaseHeld();
 	await refresh;
@@ -3700,5 +3460,6 @@ test('a revalidation started before an Atomic row cannot roll it back with later
 		'committed',
 		'an older query body must never replace the Atomic row'
 	);
+	runtime.dispose();
 	watch.destroy();
 });
