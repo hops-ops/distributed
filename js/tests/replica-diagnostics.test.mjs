@@ -317,6 +317,7 @@ function diagnosticState(overrides = {}) {
 		indexes: Object.freeze([]),
 		layers: Object.freeze([]),
 		receipts: Object.freeze([]),
+		memberships: Object.freeze({ held: 0, fenced: 0 }),
 		...overrides
 	});
 }

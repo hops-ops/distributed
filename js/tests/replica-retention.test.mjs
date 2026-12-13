@@ -23,14 +23,15 @@ function scripted(options = {}) {
 	return { ...harness, held: () => held(diagnostics) };
 }
 
-/** What the replica's cache holds: records, indexes, optimistic layers and receipts. */
+/** What the replica holds: records, indexes, optimistic layers, receipts and membership holds. */
 function held(diagnostics) {
 	const snapshot = diagnostics.snapshot();
 	return {
 		records: snapshot.records.length,
 		indexes: snapshot.indexes.length,
 		layers: snapshot.layers.length,
-		receipts: snapshot.receipts.length
+		receipts: snapshot.receipts.length,
+		memberships: snapshot.memberships.held + snapshot.memberships.fenced
 	};
 }
 
@@ -120,7 +121,7 @@ test('state returns to baseline after the last watch is destroyed and the grace 
 	const baseline = held();
 
 	const release = await useTodos(harness);
-	assert.deepEqual(held(), { records: 3, indexes: 1, layers: 0, receipts: 0 });
+	assert.deepEqual(held(), { records: 3, indexes: 1, layers: 0, receipts: 0, memberships: 0 });
 
 	release();
 	assert.equal(subscriptions.at(-1).closed, true, 'the stream closes with the watch');
@@ -173,7 +174,7 @@ test('a remount within the grace period keeps the cached result and restarts not
 	await scheduler.advance(GRACE - 1);
 	assert.equal(held().records, 3);
 	await scheduler.advance(1);
-	assert.deepEqual(held(), { records: 0, indexes: 0, layers: 0, receipts: 0 });
+	assert.deepEqual(held(), { records: 0, indexes: 0, layers: 0, receipts: 0, memberships: 0 });
 	for (const fetch of fetches) fetch.resolve(wireFrame({ position: '3' }));
 	await flush();
 	await assertForgotten(harness);

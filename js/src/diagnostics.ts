@@ -13,6 +13,7 @@ export type {
 	ReplicaDiagnosticIndexInput,
 	ReplicaDiagnosticLayer,
 	ReplicaDiagnosticLayerInput,
+	ReplicaDiagnosticMembershipsInput,
 	ReplicaDiagnosticReceipt,
 	ReplicaDiagnosticReceiptExpectationInput,
 	ReplicaDiagnosticReceiptInput,
