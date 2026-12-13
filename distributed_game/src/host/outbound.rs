@@ -42,10 +42,7 @@ impl<Z: Zone> ZoneHost<Z> {
 
     /// Send a reliable event (operator/server side).
     pub fn send_event(&mut self, to: Viewer, type_id: u32, payload: Vec<u8>) {
-        Ctx {
-            core: &mut self.core,
-        }
-        .send_event(to, type_id, payload);
+        Ctx::new(&mut self.core).send_event(to, type_id, payload);
     }
 
     /// Send a typed event now (see [`Ctx::send`]).

@@ -12,6 +12,7 @@
 //! [`Zone::sanitize_input`](crate::Zone::sanitize_input).
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 /// How a tick consumes queued inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,11 +130,18 @@ impl<I> InputBuffer<I> {
         PushOutcome::Accepted
     }
 
+    /// The one-command path used by paced loops, without allocating a Vec.
+    pub(crate) fn take_next(&mut self) -> Option<SequencedInput<I>> {
+        let input = self.queue.pop_front()?;
+        self.last_processed = input.seq;
+        Some(input)
+    }
+
     /// Consume per `policy`, advancing the ack to the highest consumed or
     /// discarded sequence.
     pub fn take(&mut self, policy: ConsumePolicy) -> Vec<SequencedInput<I>> {
         let taken: Vec<_> = match policy {
-            ConsumePolicy::Next => self.queue.pop_front().into_iter().collect(),
+            ConsumePolicy::Next => return self.take_next().into_iter().collect(),
             ConsumePolicy::Drain => self.queue.drain(..).collect(),
             ConsumePolicy::Latest => {
                 let latest = self.queue.pop_back();
@@ -160,6 +168,54 @@ impl<I> InputBuffer<I> {
     }
 }
 
+/// Portable pacing state. Include [`InputCredits::snapshot`] in the game's
+/// signed handoff payload and restore it with [`InputCredits::resume`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, crate::GameRecord)]
+pub struct InputCreditState {
+    credits: u32,
+    catch_up: u32,
+    milli_ticks: u16,
+}
+
+impl InputCreditState {
+    fn fresh(credits: u32) -> Self {
+        Self {
+            credits,
+            catch_up: 0,
+            milli_ticks: 0,
+        }
+    }
+
+    fn accrue(&mut self, milli_ticks: u128, capacity: u32) {
+        // Integer thousandths of a command frame survive even short hops.
+        // Clamp before narrowing, including unspent credit from earlier
+        // hops and any steps the live host dropped.
+        let total = u128::from(self.catch_up) * 1000 + u128::from(self.milli_ticks) + milli_ticks;
+        let bounded = total.min(u128::from(capacity) * 1000);
+        self.catch_up = (bounded / 1000) as u32;
+        self.milli_ticks = (bounded % 1000) as u16;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Bank {
+    state: InputCreditState,
+    tick: u64,
+    advance: Option<Duration>,
+    remaining: u32,
+}
+
+impl Bank {
+    fn new(state: InputCreditState, tick: u64) -> Self {
+        Self {
+            state,
+            tick,
+            advance: None,
+            remaining: 0,
+        }
+    }
+}
+
 /// Server-side input pacing: a player earns one input credit per tick (up
 /// to `max`, the burst it may bank) and spends one per consumed input, so a
 /// client can never simulate faster than real time by sending more inputs,
@@ -180,7 +236,8 @@ impl<I> InputBuffer<I> {
 #[derive(Debug, Clone)]
 pub struct InputCredits {
     max: u32,
-    bank: std::collections::BTreeMap<crate::PlayerId, u32>,
+    max_per_advance: Option<u32>,
+    bank: std::collections::BTreeMap<crate::PlayerId, Bank>,
 }
 
 impl InputCredits {
@@ -188,8 +245,18 @@ impl InputCredits {
     pub fn new(max: u32) -> Self {
         Self {
             max: max.max(1),
+            max_per_advance: None,
             bank: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Bank time in transit and dropped host ticks, up to one input queue.
+    /// Limit total commands per player across **all** ticks of one host
+    /// advance (minimum one). Only queued commands are simulated. No motion
+    /// is inferred from time spent in transit.
+    pub fn with_handoff(mut self, max_per_advance: u32) -> Self {
+        self.max_per_advance = Some(max_per_advance.max(1));
+        self
     }
 
     /// Credit ceiling.
@@ -197,9 +264,86 @@ impl InputCredits {
         self.max
     }
 
-    /// Credits `player` has banked (a new player has `max`).
+    /// Regular credits banked, excluding catch-up (a new player has `max`).
     pub fn credits(&self, player: crate::PlayerId) -> u32 {
-        self.bank.get(&player).copied().unwrap_or(self.max)
+        self.snapshot(player).credits
+    }
+
+    /// Capture the balance after consuming the command that crossed a seam.
+    pub fn snapshot(&self, player: crate::PlayerId) -> InputCreditState {
+        self.bank
+            .get(&player)
+            .map(|b| b.state)
+            .unwrap_or_else(|| InputCreditState::fresh(self.max))
+    }
+
+    /// Restore the balance and credit time in transit at the receiving
+    /// host's tick rate, up to one input queue. Returns false without
+    /// [`Self::with_handoff`] or outside this player's
+    /// [`on_handoff_join`](crate::Zone::on_handoff_join) callback.
+    pub fn resume<Z: crate::Zone>(
+        &mut self,
+        ctx: &crate::Ctx<'_, Z>,
+        player: crate::PlayerId,
+        mut state: InputCreditState,
+    ) -> bool {
+        let (Some(_), Some((elapsed, rate))) = (self.max_per_advance, ctx.handoff_timing(player))
+        else {
+            return false;
+        };
+        state.credits = state.credits.min(self.max);
+        state.accrue(elapsed.as_millis() * u128::from(rate), ctx.input_capacity());
+        self.bank.insert(player, Bank::new(state, ctx.tick()));
+        true
+    }
+
+    /// Consume and acknowledge at most one queued command. Call in a loop
+    /// when a command can cause a handoff. A successful [`crate::Ctx::handoff`]
+    /// stops further consumption, so later commands remain available for
+    /// client replay in the next zone.
+    pub fn take_next<Z: crate::Zone>(
+        &mut self,
+        ctx: &mut crate::Ctx<'_, Z>,
+        player: crate::PlayerId,
+    ) -> Option<SequencedInput<Z::Input>> {
+        if ctx.handoff_pending(player) {
+            return None;
+        }
+        let bank = self
+            .bank
+            .entry(player)
+            .or_insert_with(|| Bank::new(InputCreditState::fresh(self.max), 0));
+        if bank.tick != ctx.tick() {
+            bank.tick = ctx.tick();
+            let ticks = if self.max_per_advance.is_some() {
+                ctx.live_input_ticks(player)
+            } else {
+                1
+            };
+            if ticks > 0 {
+                bank.state.credits = bank.state.credits.saturating_add(1).min(self.max);
+            }
+            if ticks > 1 {
+                bank.state
+                    .accrue(u128::from(ticks - 1) * 1000, ctx.input_capacity());
+            }
+        }
+        // The host samples its clock once for the entire advance.
+        if bank.advance != Some(ctx.now()) {
+            bank.advance = Some(ctx.now());
+            bank.remaining = self.max_per_advance.unwrap_or(u32::MAX);
+        }
+        if bank.remaining == 0 || (bank.state.credits == 0 && bank.state.catch_up == 0) {
+            return None;
+        }
+        let input = ctx.take_next_input(player)?;
+        bank.remaining -= 1;
+        if bank.state.credits > 0 {
+            bank.state.credits -= 1;
+        } else {
+            bank.state.catch_up -= 1;
+        }
+        Some(input)
     }
 
     /// Earn this tick's credit, then consume queued inputs oldest first
@@ -209,18 +353,7 @@ impl InputCredits {
         ctx: &mut crate::Ctx<'_, Z>,
         player: crate::PlayerId,
     ) -> Vec<SequencedInput<Z::Input>> {
-        let max = self.max;
-        let credits = self.bank.entry(player).or_insert(max);
-        *credits = (*credits + 1).min(max);
-        let mut out = Vec::new();
-        while *credits > 0 {
-            let Some(input) = ctx.take_inputs(player, ConsumePolicy::Next).pop() else {
-                break;
-            };
-            out.push(input);
-            *credits -= 1;
-        }
-        out
+        std::iter::from_fn(|| self.take_next(ctx, player)).collect()
     }
 
     /// Forget a player (on leave).
