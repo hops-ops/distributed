@@ -644,7 +644,7 @@ fn projected_manifest() -> JsonValue {
 }
 
 fn generated_command_types_manifest() -> JsonValue {
-    let import = "mutation Client_importTodos($commandId: ID!, $input: ImportTodosInput!) { importTodos(commandId: $commandId, input: $input) { result } }";
+    let import = "mutation Client_importTodos($commandId: ID!, $input: ImportTodosInput!) { importTodos(commandId: $commandId, input: $input) { result summary tags } }";
     let ping =
         "mutation Client_pingTodos($commandId: ID!) { pingTodos(commandId: $commandId) { ok } }";
     let mut value = projected_manifest();
@@ -680,6 +680,35 @@ fn generated_command_types_manifest() -> JsonValue {
                         "list": false,
                         "item_nullable": false,
                         "codec": "json"
+                    }, {
+                        // An Atomic read-model row's JSON column carries its
+                        // Rust shape: the output is typed like a query row.
+                        "name": "summary",
+                        "type_name": "JSON",
+                        "nullable": true,
+                        "list": false,
+                        "item_nullable": false,
+                        "codec": "json",
+                        "json_type": {
+                            "kind": "object",
+                            "fields": [{
+                                "name": "board",
+                                "shape": {"kind": "array", "items": {"kind": "array", "items": {
+                                    "kind": "enum", "values": ["hole", "player"]
+                                }}}
+                            }, {
+                                "name": "counts",
+                                "shape": {"kind": "map", "values": {"kind": "number"}}
+                            }]
+                        }
+                    }, {
+                        "name": "tags",
+                        "type_name": "JSON",
+                        "nullable": false,
+                        "list": true,
+                        "item_nullable": false,
+                        "codec": "json",
+                        "json_type": {"kind": "enum", "values": ["a", "b"]}
                     }]
                 }
             },

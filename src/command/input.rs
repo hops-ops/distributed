@@ -504,6 +504,7 @@ mod tests {
             list,
             item_nullable,
             nested: nested.map(Box::new),
+            json_type: None,
         }
     }
 

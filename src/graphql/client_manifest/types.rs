@@ -584,6 +584,10 @@ pub struct ClientTypeField {
     pub codec: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nested: Option<Box<ClientTypeDef>>,
+    /// The exact value shape of a `json` field, from its Rust type. Generated
+    /// clients type the field with it instead of `ReplicaValue`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_type: Option<crate::table::JsonShape>,
 }
 
 /// Versioned typed command semantics exported from the executable service.

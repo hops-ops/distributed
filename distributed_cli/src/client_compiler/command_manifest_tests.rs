@@ -26,6 +26,7 @@ fn field(
         item_nullable: false,
         codec: codec.map(str::to_string),
         nested: nested.map(Box::new),
+        json_type: None,
     }
 }
 
@@ -241,6 +242,17 @@ fn requires_byte_exact_canonical_operation_and_recursive_codecs() {
     };
     definition.fields[1].nested.as_mut().expect("nested").fields[0].codec = Some("json".into());
     let error = validate(&wrong_codec).expect_err("recursive codec drift must fail");
+    assert_eq!(error.code, "client.manifest.command_type_codec");
+}
+
+#[test]
+fn a_json_shape_belongs_only_to_a_json_field() {
+    let mut shaped_string = command();
+    let ClientCommandShape::Object { definition } = &mut shaped_string.output else {
+        unreachable!()
+    };
+    definition.fields[0].json_type = Some(distributed::table::JsonShape::String);
+    let error = validate(&shaped_string).expect_err("a string field cannot carry a JSON shape");
     assert_eq!(error.code, "client.manifest.command_type_codec");
 }
 
