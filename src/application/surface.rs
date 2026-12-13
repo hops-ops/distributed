@@ -441,6 +441,7 @@ fn type_spec(definition: &SurfaceTypeDef) -> CommandTypeSpec {
                 list: field.list,
                 item_nullable: field.item_nullable,
                 nested: field.nested.as_deref().map(type_spec).map(Box::new),
+                json_type: field.json_type.clone(),
             })
             .collect(),
     }

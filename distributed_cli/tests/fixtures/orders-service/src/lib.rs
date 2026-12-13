@@ -39,6 +39,7 @@ impl CommandOutputType for OrderView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
                 CommandTypeField {
                     unsigned_integer: None,
@@ -48,6 +49,7 @@ impl CommandOutputType for OrderView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
             ],
         )
@@ -72,6 +74,7 @@ impl CommandInputType for ProjectOrderInput {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(TypeId::of::<Self>())

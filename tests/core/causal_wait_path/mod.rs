@@ -80,6 +80,7 @@ impl CommandInputType for IdInput {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(std::any::TypeId::of::<Self>())
@@ -103,6 +104,7 @@ impl CommandOutputType for IdPayload {
                 list: false,
                 item_nullable: false,
                 nested: None,
+                json_type: None,
             }],
         )
         .with_type_id(std::any::TypeId::of::<Self>())

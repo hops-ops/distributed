@@ -32,7 +32,7 @@ mod validation_tests;
 mod variables;
 mod window;
 
-pub(crate) use operation::{compile_document, typescript_scalar};
+pub(crate) use operation::{compile_document, typescript_json, typescript_scalar};
 pub(crate) use types::*;
 pub(crate) use window::CompiledWindow;
 

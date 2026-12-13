@@ -254,6 +254,7 @@ mod tests {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         };
         let mut spec = CommandSpec::try_new(
             "todo.create",

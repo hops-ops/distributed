@@ -193,6 +193,7 @@ fn expand(
                 item_nullable: #item_nullable,
                 unsigned_integer: #unsigned_integer,
                 nested: #nested_tokens,
+                json_type: None,
             }
         });
         if matches!(serde_direction, SerdeDirection::Deserialize) {

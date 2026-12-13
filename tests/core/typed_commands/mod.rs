@@ -153,6 +153,7 @@ impl CommandOutputType for PlanView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
                 CommandTypeField {
                     unsigned_integer: None,
@@ -162,6 +163,7 @@ impl CommandOutputType for PlanView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
                 CommandTypeField {
                     unsigned_integer: None,
@@ -171,6 +173,7 @@ impl CommandOutputType for PlanView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
                 CommandTypeField {
                     unsigned_integer: None,
@@ -180,6 +183,7 @@ impl CommandOutputType for PlanView {
                     list: false,
                     item_nullable: false,
                     nested: None,
+                    json_type: None,
                 },
             ],
         )
@@ -724,6 +728,7 @@ fn object_type<T: 'static>(name: &str) -> CommandTypeDef {
             list: false,
             item_nullable: false,
             nested: None,
+            json_type: None,
         }],
     )
     .with_type_id(TypeId::of::<T>())
