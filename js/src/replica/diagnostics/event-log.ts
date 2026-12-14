@@ -18,6 +18,7 @@ import type {
 	ReplicaDiagnosticIndexInput,
 	ReplicaDiagnosticLayer,
 	ReplicaDiagnosticLayerInput,
+	ReplicaDiagnosticMembershipsInput,
 	ReplicaDiagnosticReasonContext,
 	ReplicaDiagnosticReasonPolicy,
 	ReplicaDiagnosticReceipt,
@@ -42,6 +43,10 @@ const MAX_EVENTS = 10_000;
 const MAX_VALUE_DEPTH = 64;
 const MAX_REASON_LENGTH = 160;
 const developmentCapabilities = new WeakSet<object>();
+const NO_MEMBERSHIPS: ReplicaDiagnosticMembershipsInput = Object.freeze({
+	held: 0,
+	fenced: 0
+});
 
 
 export function createReplicaDevelopmentCapability(): ReplicaDevelopmentCapability {
@@ -78,6 +83,7 @@ class ReplicaDiagnosticsImpl implements ReplicaDiagnostics {
 	#indexes: readonly ReplicaDiagnosticIndex[] | undefined;
 	#layers: readonly ReplicaDiagnosticLayer[] = Object.freeze([]);
 	#receipts: readonly ReplicaDiagnosticReceipt[] = Object.freeze([]);
+	#memberships: ReplicaDiagnosticMembershipsInput = NO_MEMBERSHIPS;
 	#events: ReplicaDiagnosticEvent[] = [];
 	#sequence = 0;
 	#snapshotCache: ReplicaDiagnosticsSnapshot | undefined;
@@ -150,6 +156,7 @@ class ReplicaDiagnosticsImpl implements ReplicaDiagnostics {
 				.map((receipt) => this.#receipt(receipt))
 				.sort((left, right) => left.commandId.localeCompare(right.commandId))
 		);
+		this.#memberships = memberships(state.memberships);
 		this.#snapshotCache = undefined;
 		this.#notify();
 	}
@@ -227,6 +234,7 @@ class ReplicaDiagnosticsImpl implements ReplicaDiagnostics {
 			indexes: this.#indexes,
 			layers: this.#layers,
 			receipts: this.#receipts,
+			memberships: this.#memberships,
 			artifacts: Object.freeze({
 				operations: Object.freeze(
 					[...this.#operations.values()].sort((left, right) =>
@@ -277,6 +285,7 @@ class ReplicaDiagnosticsImpl implements ReplicaDiagnostics {
 		this.#indexes = undefined;
 		this.#layers = Object.freeze([]);
 		this.#receipts = Object.freeze([]);
+		this.#memberships = NO_MEMBERSHIPS;
 		this.#events = [];
 		this.#operations.clear();
 		this.#commands.clear();
@@ -497,6 +506,23 @@ class ReplicaDiagnosticsImpl implements ReplicaDiagnostics {
 			});
 		}
 	}
+}
+
+function memberships(
+	value: ReplicaDiagnosticMembershipsInput
+): ReplicaDiagnosticMembershipsInput {
+	const { held, fenced } = value;
+	if (
+		!Number.isSafeInteger(held) ||
+		held < 0 ||
+		!Number.isSafeInteger(fenced) ||
+		fenced < 0
+	) {
+		throw new TypeError('diagnostic membership counts must be non-negative integers');
+	}
+	return held === 0 && fenced === 0
+		? NO_MEMBERSHIPS
+		: Object.freeze({ held, fenced });
 }
 
 function boundedEventLimit(value: number | undefined): number {

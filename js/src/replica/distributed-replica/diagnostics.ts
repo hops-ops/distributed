@@ -5,6 +5,7 @@ import type {
 import type {
 	ReplicaDiagnosticEventInput,
 	ReplicaDiagnosticLayerInput,
+	ReplicaDiagnosticMembershipsInput,
 	ReplicaDiagnosticReceiptInput,
 	ReplicaDiagnosticsSink
 } from '../diagnostics/types.js';
@@ -32,6 +33,7 @@ export class DiagnosticsReporter {
 	readonly #scope: () => ProtocolGeneration | undefined;
 	readonly #generation: () => number;
 	readonly #receipt: (id: string) => OptimisticReceiptState | undefined;
+	readonly #memberships: () => ReplicaDiagnosticMembershipsInput;
 	readonly #layers: Map<string, ReplicaDiagnosticLayerInput> | undefined;
 	#layerSequence = 0;
 
@@ -44,6 +46,8 @@ export class DiagnosticsReporter {
 		generation: () => number;
 		/** The causal receipt of one optimistic layer, read at each sync. */
 		receipt: (id: string) => OptimisticReceiptState | undefined;
+		/** Membership-hold counts, read at each sync. */
+		memberships: () => ReplicaDiagnosticMembershipsInput;
 	}) {
 		this.#sink = options.sink;
 		this.#engine = options.engine;
@@ -51,6 +55,7 @@ export class DiagnosticsReporter {
 		this.#scope = options.scope;
 		this.#generation = options.generation;
 		this.#receipt = options.receipt;
+		this.#memberships = options.memberships;
 		this.#layers = options.sink === undefined ? undefined : new Map();
 	}
 
@@ -214,7 +219,8 @@ export class DiagnosticsReporter {
 					layers: Object.freeze([
 						...(this.#layers?.values() ?? [])
 					]),
-					receipts: Object.freeze(receipts)
+					receipts: Object.freeze(receipts),
+					memberships: Object.freeze({ ...this.#memberships() })
 				})
 			);
 		} catch (error) {

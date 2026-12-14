@@ -500,6 +500,28 @@ export function indexSemanticLayer(
 	});
 }
 
+/**
+ * A base writer that leaves `keys` alone: those indexes stay with their
+ * independent owner (an admitted live stream or later query).
+ */
+export function skipIndexWrites(
+	writer: BaseCacheWriter,
+	keys: ReadonlySet<string>
+): BaseCacheWriter {
+	return {
+		recordClock: (key) => writer.recordClock(key),
+		writeRecord: (write) => writer.writeRecord(write),
+		tombstoneRecord: (key, revision, incarnation) =>
+			writer.tombstoneRecord(key, revision, incarnation),
+		discardRecord: (key) => writer.discardRecord(key),
+		writeIndex: (write) => !keys.has(write.key) && writer.writeIndex(write),
+		markIndexStale: (key, reason, revision) =>
+			!keys.has(key) && writer.markIndexStale(key, reason, revision),
+		deleteIndex: (key, revision) =>
+			!keys.has(key) && writer.deleteIndex(key, revision)
+	};
+}
+
 export function baseWriter(writer: BaseCacheWriter): ReplicaBaseWriter {
 	return Object.freeze({
 		writeRecord(

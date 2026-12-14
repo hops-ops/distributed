@@ -3,10 +3,21 @@ import test from 'node:test';
 import { cacheEngineWork } from '../dist/internal/cache-engine.js';
 import {
 	canonicalizeOperationVariables,
+	createDistributedReplica,
 	createReplicaDiagnostics
 } from '../dist/replica/index.js';
 import { Game, scalingReplica } from './fixtures/cache-scaling.mjs';
-import { NoVariables, Todos } from './fixtures/replica-todos.mjs';
+import { FakeScheduler } from './fixtures/game-harness.mjs';
+import {
+	COMMAND_SCHEMA_HASH,
+	TOKEN_CACHE_SCOPE,
+	commandArtifact,
+	commandId,
+	commandRuntime,
+	eventualResponse,
+	projectionObservation
+} from './fixtures/replica-commands.mjs';
+import { NoVariables, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const WATCHERS = 50;
 const DELTAS = 100;
@@ -133,4 +144,195 @@ test('an operation artifact is validated once, not on every call', () => {
 	assert.throws(() =>
 		canonicalizeOperationVariables(Object.freeze({ ...Todos, variableCodec: {} }), {})
 	);
+});
+
+const ID_ORDER = Object.freeze({
+	field: 'id',
+	scalar: 'ID',
+	codec: 'string',
+	nullable: false
+});
+const ascending = Object.freeze({
+	kind: 'literal',
+	value: Object.freeze([Object.freeze({ id: 'asc' })])
+});
+/** A complete, locally maintained list of todos ordered by id. */
+const OrderedTodos = Object.freeze({
+	...Todos,
+	id: 'query:todos-ordered',
+	protocol: Object.freeze({
+		...Todos.protocol,
+		schemaHash: COMMAND_SCHEMA_HASH,
+		operation: 'query:todos-ordered'
+	}),
+	live: Object.freeze({ ...Todos.live, id: 'live:todos-ordered' }),
+	roots: Object.freeze([
+		Object.freeze({
+			...Todos.roots[0],
+			arguments: Object.freeze({ order_by: ascending }),
+			coverage: Object.freeze({ kind: 'complete' }),
+			order: Object.freeze({
+				input: ascending,
+				fields: Object.freeze([ID_ORDER]),
+				tieBreakers: Object.freeze([ID_ORDER])
+			}),
+			pagination: Object.freeze({
+				kind: 'complete',
+				insert: 'local',
+				delete: 'local',
+				reorder: 'local',
+				stableUpdate: 'local'
+			})
+		})
+	])
+});
+/** One todo by id: proves commands and changes a row without touching the list. */
+const TodoById = Object.freeze({
+	...Todos,
+	id: 'query:todo-by-id',
+	document: 'query TodoById { todo(id: "todo") { id title } }',
+	protocol: Object.freeze({
+		...Todos.protocol,
+		schemaHash: COMMAND_SCHEMA_HASH,
+		operation: 'query:todo-by-id'
+	}),
+	live: undefined,
+	roots: Object.freeze([
+		Object.freeze({
+			...Todos.roots[0],
+			responseKey: 'todo',
+			field: 'todo',
+			cardinality: 'one',
+			nullable: true,
+			arguments: Object.freeze({ id: Object.freeze({ kind: 'literal', value: 'todo' }) })
+		})
+	])
+});
+
+/** A frame carries at most 4,096 records: the largest list, and a fifth of it. */
+const HOLD_SIZES = [800, 4_000];
+
+const todoId = (n) => `todo-${String(n).padStart(6, '0')}`;
+
+function writeOrdered(replica, ids, position) {
+	replica.writeResult(
+		OrderedTodos,
+		{},
+		wireFrame({
+			schemaHash: COMMAND_SCHEMA_HASH,
+			cacheScope: TOKEN_CACHE_SCOPE,
+			operation: OrderedTodos.live.id,
+			projection: 'todos-ordered-projector',
+			indexScope: 'index:todos-ordered',
+			snapshotScope: 'snapshot:todos-ordered',
+			position,
+			rows: ids.map((id) => ({ id, title: id })),
+			live: { mode: 'resumable' }
+		}),
+		'live'
+	);
+}
+
+function writeById(replica, { id, title, position, observations = [] }) {
+	const frame = wireFrame({
+		schemaHash: COMMAND_SCHEMA_HASH,
+		cacheScope: TOKEN_CACHE_SCOPE,
+		operation: TodoById.id,
+		projection: 'todo-by-id-projector',
+		indexScope: 'index:todo-by-id',
+		snapshotScope: 'snapshot:todo-by-id',
+		position,
+		rows: [],
+		records: [
+			{
+				path: ['todo'],
+				model: Todo.id,
+				scopeToken: `record:${id}`,
+				incarnation: '1',
+				revision: position,
+				tombstone: false
+			}
+		],
+		observations
+	});
+	frame.data = { todo: { id, title } };
+	replica.writeResult(TodoById, {}, frame, 'network');
+}
+
+const counters = () => ({ ...cacheEngineWork });
+const since = (before) =>
+	Object.fromEntries(
+		Object.entries(cacheEngineWork).map(([name, value]) => [name, value - before[name]])
+	);
+
+/**
+ * A list of `rows` todos with one proven Eventual create held in it while
+ * the list's read model lags. Returns the work of placing the held row on
+ * proof and of `DELTAS` unrelated writes of listed rows afterwards.
+ */
+async function measureHold(rows) {
+	const replica = createDistributedReplica({ scheduler: new FakeScheduler() });
+	replica.retainOperation(OrderedTodos, {});
+	const ids = Array.from({ length: rows }, (_, n) => todoId(n));
+	writeOrdered(replica, ids, '1');
+	const held = `${todoId(rows / 2)}x`;
+	const { run, runtime } = commandRuntime(
+		replica,
+		commandArtifact({ model: Todo }),
+		(request) =>
+			eventualResponse(
+				request,
+				{
+					schemaHash: COMMAND_SCHEMA_HASH,
+					authorizationGeneration: 'auth-1',
+					cacheScope: TOKEN_CACHE_SCOPE
+				},
+				{ model: Todo }
+			)
+	);
+	const receipt = await run({ id: held, title: held }, { commandId: commandId(1) });
+	const proving = counters();
+	writeById(replica, {
+		id: held,
+		title: held,
+		position: '2',
+		observations: [projectionObservation(receipt.metadata, Todo)]
+	});
+	writeOrdered(replica, ids, '2');
+	const proof = since(proving);
+	assert.equal((await receipt.projected).state, 'atomic');
+	const listed = () => replica.read(OrderedTodos, {}).data.todos;
+	assert.equal(listed().length, rows + 1, 'the lagging list keeps the held row');
+	assert.equal(listed()[rows / 2 + 1].id, held, 'in its place');
+
+	const unrelated = counters();
+	for (let n = 0; n < DELTAS; n += 1) {
+		writeById(replica, { id: todoId(n), title: `edit ${n}`, position: String(3 + n) });
+	}
+	const work = since(unrelated);
+	assert.equal(listed().length, rows + 1);
+	runtime.dispose();
+	return { proof, work };
+}
+
+test('a membership hold costs nothing per unrelated write, and binary searches to place', async () => {
+	const [small, large] = [
+		await measureHold(HOLD_SIZES[0]),
+		await measureHold(HOLD_SIZES[1])
+	];
+	assert.equal(large.work.heldMembershipComparisons, 0, 'unrelated writes place nothing');
+	assert.deepEqual(large.work, small.work, 'work per unrelated write grew with the list');
+	// Proof places the row a few times (the proving result, the hold it
+	// settles, the lagging list), each a binary search over the list.
+	for (const [rows, { proof }] of [
+		[HOLD_SIZES[0], small],
+		[HOLD_SIZES[1], large]
+	]) {
+		const search = Math.ceil(Math.log2(rows + 1));
+		assert.ok(
+			proof.heldMembershipComparisons > 0 &&
+				proof.heldMembershipComparisons <= 3 * search,
+			`${proof.heldMembershipComparisons} comparisons to place one held row in ${rows}`
+		);
+	}
 });

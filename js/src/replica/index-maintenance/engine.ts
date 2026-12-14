@@ -1,3 +1,4 @@
+import { cacheEngineWork } from '../../internal/cache-engine/work.js';
 import type { GraphqlVariables } from '../../types.js';
 import type { DistributedTrustedPreset } from '../../protocol.js';
 import {
@@ -32,6 +33,7 @@ import type {
 	ReplicaIndexMaintenanceReasonCode,
 	ReplicaIndexMaintenanceRecord,
 	ReplicaIndexMaintenanceSnapshot,
+	ReplicaIndexMembershipHold,
 	ReplicaIndexSemanticLayer
 } from './types.js';
 
@@ -297,6 +299,24 @@ export function instantiatePlans(
 		}
 	}
 	return result;
+}
+
+/** The plans that maintain `index`. */
+export function plansForIndex(
+	plans: readonly RegisteredPlan[],
+	index: ReplicaIndexMaintenanceIndex
+): RegisteredPlan[] {
+	const result = new Map<string, InstantiatedPlans>();
+	for (const value of plans) {
+		if (
+			value.exactIndexKey === undefined
+				? planOwnsParentIndex(value, index)
+				: value.exactIndexKey === index.key
+		) {
+			appendPlan(result, index, value);
+		}
+	}
+	return result.get(index.key)?.plans ?? [];
 }
 
 export type InstantiatedPlans = {
@@ -805,6 +825,136 @@ export function maintainEntityIndex(
 		: write(index.key, records);
 }
 
+/**
+ * Insert the held rows this index lacks into `decision`'s membership, each
+ * where its record places it. A row is placed only where it belongs by its
+ * confirmed fields and where its command put it (see
+ * `ReplicaIndexMembershipHold`). Holds never make an index stale: one this
+ * plan cannot maintain locally, or a row it cannot place, is left as it is.
+ */
+export function holdMemberships(
+	planValue: RegisteredPlan,
+	index: ReplicaIndexMaintenanceIndex,
+	decision: ReplicaIndexMaintenanceDecision,
+	changes: AppliedChanges,
+	holds: readonly ReplicaIndexMembershipHold[],
+	trustedPresets: readonly DistributedTrustedPreset[]
+): ReplicaIndexMaintenanceDecision {
+	const order = planValue.order;
+	if (
+		decision.kind === 'stale' ||
+		planValue.kind === 'snapshot' ||
+		planValue.cardinality !== 'many' ||
+		order === undefined ||
+		planValue.pagination === undefined ||
+		!index.complete ||
+		index.metadata.field !== planValue.field ||
+		!sameValue(index.metadata.arguments, planValue.arguments) ||
+		(planValue.kind === 'relationship' &&
+			planValue.relationship?.maintenance !== 'local') ||
+		certifyOffsetCoverage(planValue, index, index.records.length, 'insert') !==
+			undefined ||
+		decideReplicaPaginationMaintenance(
+			planValue.pagination,
+			index.metadata.coverage,
+			{ kind: 'insert' }
+		).decision === 'revalidate'
+	) {
+		return decision;
+	}
+	const current = decision.kind === 'write' ? decision.records : index.records;
+	let records: string[] | undefined;
+	for (const hold of holds) {
+		if (hold.model !== planValue.targetModel) continue;
+		if ((records ?? current).includes(hold.key)) continue;
+		const record = changes.records.get(hold.key);
+		if (
+			record === undefined ||
+			belongs(planValue, index, record, changes, trustedPresets) !== true ||
+			(hold.before !== undefined &&
+				belongs(
+					planValue,
+					index,
+					{ key: hold.key, model: hold.model, fields: hold.before },
+					changes,
+					trustedPresets
+				) === true)
+		) {
+			continue;
+		}
+		const at = insertionPoint(records ?? current, record, order, changes.records, planValue.variables);
+		if (at === undefined) return decision;
+		records ??= [...current];
+		records.splice(at, 0, hold.key);
+	}
+	if (records === undefined) return decision;
+	const coverage = index.metadata.coverage;
+	if (
+		planValue.pagination.kind === 'offset' &&
+		coverage.kind === 'offset' &&
+		coverage.offset === 0 &&
+		coverage.limit !== undefined &&
+		records.length > coverage.limit
+	) {
+		records = records.slice(0, coverage.limit);
+	}
+	return sameStringList(records, current)
+		? decision
+		: write(index.key, records);
+}
+
+/**
+ * Whether `record` is a member of `index` by its fields (and, for a
+ * relationship, its parent); `undefined` when that cannot be decided.
+ */
+function belongs(
+	planValue: RegisteredPlan,
+	index: ReplicaIndexMaintenanceIndex,
+	record: ReplicaIndexMaintenanceRecord,
+	changes: AppliedChanges,
+	trustedPresets: readonly DistributedTrustedPreset[]
+): boolean | undefined {
+	if (planValue.kind === 'relationship') {
+		const relation = relationshipMembership(
+			planValue,
+			index,
+			record,
+			changes.records
+		);
+		if ('reason' in relation) return undefined;
+		if (!relation.related) return false;
+	}
+	const filter = evaluateMembership(planValue, record, trustedPresets);
+	return 'reason' in filter ? undefined : filter.matches;
+}
+
+/**
+ * Where `record` sorts into `keys`, which the plan's order already sorts:
+ * a binary search, not a sort of the list. `undefined` when a comparison
+ * cannot be decided.
+ */
+function insertionPoint(
+	keys: readonly string[],
+	record: ReplicaIndexMaintenanceRecord,
+	order: ReplicaOrderArtifact,
+	records: RecordLookup,
+	variables: GraphqlVariables
+): number | undefined {
+	let low = 0;
+	let high = keys.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		const other = records.get(keys[middle]!);
+		if (other === undefined) return undefined;
+		cacheEngineWork.heldMembershipComparisons += 1;
+		const compared = compareReplicaOrder(order, record.fields, other.fields, variables);
+		if (compared.result === 'unknown' || compared.result === 'equal') return undefined;
+		if (compared.result === 'less') high = middle;
+		else low = middle + 1;
+	}
+	return low;
+}
+
 export function certifyOffsetCoverage(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
@@ -925,7 +1075,7 @@ function mappingFieldUnchanged(
 	);
 }
 
-export function relationshipMembership(
+function relationshipMembership(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
 	target: MutableRecord | undefined,

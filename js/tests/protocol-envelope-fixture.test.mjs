@@ -312,7 +312,7 @@ function commandArtifact(consistency) {
 }
 
 /** A replica already in the fixture's scope, and one command over `transport`. */
-function commands(consistency, transport) {
+function commands(consistency, transport, artifact = commandArtifact(consistency)) {
 	const { replica } = scripted();
 	replica.writeResult(Query, {}, fixture.query, 'network');
 	const runtime = createReplicaCommandRuntime(
@@ -321,7 +321,7 @@ function commands(consistency, transport) {
 			dispatch: (request) => Promise.resolve(transport.dispatch(request)),
 			status: (request) => Promise.resolve(transport.status(request))
 		},
-		{ complete: commandArtifact(consistency) },
+		{ complete: artifact },
 		{ status: STATUS }
 	);
 	const invoke = () =>
@@ -420,4 +420,65 @@ test('command status "unknown" is accepted for a command the server never acknow
 		state: 'unknown'
 	});
 	runtime.dispose();
+});
+
+/** The `succeeded` command with one numeric `count` result field of `codec`. */
+function countingCommand(codec, count) {
+	const response = command.dispatch.succeeded;
+	const succeeded = commandArtifact('succeeded');
+	const artifact = Object.freeze({
+		...succeeded,
+		document: succeeded.document.replace('{ id }', '{ id count }'),
+		output: Object.freeze({
+			kind: 'object',
+			definition: Object.freeze({
+				name: 'CompleteTodoPayload',
+				fields: Object.freeze([
+					scalar('id'),
+					Object.freeze({ ...scalar('count'), typeName: 'Int', codec })
+				])
+			})
+		})
+	});
+	return commands(
+		consistencyOf(response),
+		{
+			dispatch: () =>
+				http({
+					...response,
+					data: { [command.mutationField]: { id: 'todo-1', count } }
+				})
+		},
+		artifact
+	);
+}
+
+test('unsigned command results reject lossy numbers before entering the replica', async () => {
+	for (const [codec, maximum] of [
+		['uint8', 255],
+		['uint16', 65_535],
+		['uint32', 4_294_967_295],
+		['uint64_safe_integer', Number.MAX_SAFE_INTEGER]
+	]) {
+		const accepted = countingCommand(codec, maximum);
+		assert.equal((await accepted.invoke()).result.count, maximum, codec);
+		accepted.runtime.dispose();
+		for (const value of [-1, -0, 0.5, NaN, Infinity, maximum + 1, 2 ** 64, '1']) {
+			const rejected = countingCommand(codec, value);
+			await assert.rejects(
+				rejected.invoke(),
+				(error) => error.code === 'REPLICA_COMMAND_PROTOCOL_INVALID',
+				`${codec} ${String(value)}`
+			);
+			rejected.runtime.dispose();
+		}
+	}
+	for (const [codec, value] of [
+		['json_number_precision_limited', -1],
+		['int32', -2_147_483_648]
+	]) {
+		const signed = countingCommand(codec, value);
+		assert.equal((await signed.invoke()).result.count, value, codec);
+		signed.runtime.dispose();
+	}
 });

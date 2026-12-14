@@ -411,6 +411,12 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		return true;
 	}
 
+	derivedIndexWrites(): readonly OptimisticIndexWrite[] {
+		return this.#derivedIndexOperations.flatMap((operation) =>
+			operation.kind === 'write-index' ? [operation.write] : []
+		);
+	}
+
 	optimisticLayerState(id: string): OptimisticLayerState | undefined {
 		return this.#layers.find((layer) => layer.id === id)?.state;
 	}
@@ -424,10 +430,6 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 				operation.kind === 'write-record' &&
 				view.provisional?.(operation.write.key) === true
 		);
-	}
-
-	get optimisticLayerCount(): number {
-		return this.#layers.length;
 	}
 
 	extract(): CacheEngineSnapshot {

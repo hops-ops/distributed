@@ -158,7 +158,7 @@ export function cloneOutputShape(
 	return Object.freeze(output);
 }
 
-export function cloneOutputScalar(
+function cloneOutputScalar(
 	codec: string | undefined,
 	value: unknown,
 	path: string

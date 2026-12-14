@@ -264,6 +264,8 @@ export interface CacheEngine {
 		context?: OptimisticLayerContext
 	): boolean;
 	setDerivedIndexReconciler(reconciler: DerivedIndexReconciler | undefined): void;
+	/** The index writes the reconciler currently derives (diagnostics read them). */
+	derivedIndexWrites(): readonly OptimisticIndexWrite[];
 	markOptimisticLayerAccepted(id: string): boolean;
 	confirmOptimisticLayer<T>(id: string, update: (writer: BaseCacheWriter) => T): T;
 	confirmOptimisticLayers<T>(
@@ -274,8 +276,6 @@ export interface CacheEngine {
 	optimisticLayerState(id: string): OptimisticLayerState | undefined;
 	/** Whether this layer shows a record the base does not hold yet. */
 	optimisticLayerProvisional(id: string): boolean;
-	/** How many optimistic layers are pending. */
-	readonly optimisticLayerCount: number;
 	extract(): CacheEngineSnapshot;
 	restore(snapshot: CacheEngineSnapshot): void;
 	/**

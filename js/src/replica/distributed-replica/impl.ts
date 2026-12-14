@@ -59,6 +59,7 @@ import { createReplicaRevalidationMatcher } from '../revalidation.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/engine.js';
 import { createReplicaIndexMaintenanceRegistry } from '../index-maintenance/registry.js';
 import type {
+	ReplicaIndexMembershipHolds,
 	ReplicaIndexPlanRegistration,
 	ReplicaIndexSemanticChange
 } from '../index-maintenance/types.js';
@@ -121,6 +122,7 @@ import {
 	type ReplicaIndexMemberships,
 	reportSafely,
 	reportUnhandledObserverError,
+	skipIndexWrites,
 	snapshotFrom,
 	stableErrors
 } from './helpers.js';
@@ -145,7 +147,7 @@ import { RecordClocks } from './record-clocks.js';
  * - `RecordClocks`: per-record causal clocks and projected-record fences.
  * - `OperationProtocols`: per-operation query/live protocol state and the
  *   local index revision counter.
- * - `OptimisticLayers`: per-command receipts, membership fences, freshness.
+ * - `OptimisticLayers`: per-command receipts, membership holds, freshness.
  * - `LiveCoordinator`: watches, query state, HTTP requests, live streams.
  * - `DiagnosticsReporter`: the optional sink and its layer mirror.
  *
@@ -181,7 +183,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	readonly #derivedIndexReconciler: DerivedIndexReconciler = (
 		confirmed,
 		layers
-	) => this.#deriveMaintainedIndexes(confirmed, layers);
+	) =>
+		this.#deriveMaintainedIndexes(
+			confirmed,
+			layers,
+			this.#optimistic.membershipHolds()
+		);
 
 	constructor(options: DistributedReplicaOptions = {}) {
 		this.#scheduler = options.scheduler ?? defaultScheduler;
@@ -200,13 +207,20 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			reportObserverError: this.#reportObserverError,
 			scope: () => this.#authority.scope,
 			generation: () => this.#authority.sequence,
-			receipt: (id) => this.#optimistic.receipt(id)
+			receipt: (id) => this.#optimistic.receipt(id),
+			memberships: () => this.#optimistic.membershipCounts()
 		});
-		this.#optimistic = new OptimisticLayers(
-			this.#engine,
-			this.#diagnostics,
-			(revision) => this.#baseHolds(revision)
-		);
+		this.#optimistic = new OptimisticLayers({
+			engine: this.#engine,
+			diagnostics: this.#diagnostics,
+			scheduler: this.#scheduler,
+			holds: (revision) => this.#baseHolds(revision),
+			tombstoned: (recordKey) => this.#clocks.tombstoned(recordKey),
+			membershipChanged: () => {
+				this.#refreshIndexMaintenance();
+				this.#diagnostics.sync();
+			}
+		});
 		this.#operations = new OperationProtocols(this.#engine);
 		this.#live = new LiveCoordinator({
 			transport: options.transport,
@@ -414,10 +428,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 		admitted.commit();
 		/*
-		 * Do not also take a membership fence: Atomic lists are @load, not
-		 * @live. A membership fence would reject later complete snapshots
-		 * until a live frame that never comes, stalling blob/new games and
-		 * client-side navigations.
+		 * No membership hold either: the indexes sealed above are this row's
+		 * Atomic membership.
 		 */
 		if (apply) this.#clocks.project(recordKey, fields, evidence);
 	}
@@ -710,7 +722,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			this.#live.clearStates();
 			this.#operations.restore(parsed);
 			this.#clocks.restore(parsed);
-			this.#optimistic.clearReceipts();
+			this.#optimistic.clear();
 			this.#diagnostics.clearLayers();
 			this.#authority.hydrate(parsed.scope, parsed.trustedPresets);
 			this.#engine.restore(parsed.cache);
@@ -1104,10 +1116,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		let summary: ReturnType<typeof normalizeReplicaResult>;
 		try {
 			const update = (writer: BaseCacheWriter) => {
-				const guarded = this.#optimistic.guardIndexWriter(
-					writer,
-					sharedMembershipAdmitted ? fencedIndexKeys : undefined
-				);
+				const guarded = sharedMembershipAdmitted
+					? skipIndexWrites(writer, fencedIndexKeys!)
+					: writer;
 				admitted.tombstones(
 					guarded,
 					recordEvidence.tombstones,
@@ -1136,13 +1147,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				);
 				return normalized;
 			};
-			summary =
-				receiptPlan.satisfied.length === 0
-					? this.#engine.batch(update)
-					: this.#engine.confirmOptimisticLayers(
-							receiptPlan.satisfied,
-							update
-						);
+			summary = this.#optimistic.confirmProven(receiptPlan, update);
 		} catch (error) {
 			state.errors = previousErrors;
 			if (
@@ -1201,8 +1206,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#authority.commit(staged);
 		this.#live.resumeLive();
 		this.#live.emit(key, false);
-		this.#optimistic.flushDeferredConfirms();
 		this.#optimistic.retireHeld();
+		this.#optimistic.settleMemberships(
+			writeIndexes ? summary.indexKeys : [],
+			observationsAdmissible ? snapshot.observations : []
+		);
 		if (this.#diagnostics.enabled) {
 			this.#diagnostics.event(
 				Object.freeze({
@@ -1587,7 +1595,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	#deriveMaintainedIndexes(
 		confirmed: CacheReader,
-		layers: readonly OptimisticLayerView[]
+		layers: readonly OptimisticLayerView[],
+		holds?: ReplicaIndexMembershipHolds
 	): readonly DerivedIndexMutation[] {
 		const snapshot = indexMaintenanceSnapshot(confirmed);
 		const semanticLayers = layers.map(indexSemanticLayer);
@@ -1595,7 +1604,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		for (const decision of this.#indexMaintenance.evaluate(
 			snapshot,
 			semanticLayers,
-			this.#authority.trustedPresets
+			this.#authority.trustedPresets,
+			holds
 		)) {
 			if (decision.kind === 'unchanged') continue;
 			if (decision.kind === 'stale') {
@@ -1700,27 +1710,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			this.#forgetRenderedOperation(watch.key);
 			if (watch.liveRequested) this.#live.releaseLive(watch.key);
 		};
-	}
-
-	/**
-	 * Package-internal: how many entries each per-operation and per-record
-	 * structure holds. The retention test compares it with a baseline.
-	 */
-	_sizes(): Readonly<Record<string, number>> {
-		const cache = this.#engine.extract();
-		return Object.freeze({
-			records: cache.records.length,
-			indexes: cache.indexes.length,
-			optimisticLayers: this.#engine.optimisticLayerCount,
-			...this.#live.sizes(),
-			...this.#operations.sizes(),
-			...this.#clocks.sizes(),
-			...this.#optimistic.sizes(),
-			renderedOperations: this.#renderedOperations.size,
-			renderCounts: this.#renderCounts.size,
-			retired: this.#retired.size,
-			indexPlans: this.#indexPlanRegistrations.size
-		});
 	}
 
 	/** Package-internal query-state lookup. */

@@ -21,6 +21,14 @@ export const LIVE_FAILURE_RETRY_JITTER = 0.5;
  * watch, so that a remount (a navigation back, a keyed re-render) finds them.
  */
 export const OPERATION_RETENTION_GRACE_MS = 30_000;
+/**
+ * How long a proven Eventual command keeps its rows in lists whose own
+ * snapshots have neither shown them nor observed the command: the bound on
+ * a list read model lagging the row's. A list whose snapshots cannot be
+ * compared (no causal positions, e.g. row-filtered authorization) can never
+ * prove an omission, so this time is all that ends its hold.
+ */
+export const MEMBERSHIP_HOLD_MS = 30_000;
 /** Query state of an operation nothing watches. */
 export const IDLE_QUERY_STATE = Object.freeze({
 	fetching: false,

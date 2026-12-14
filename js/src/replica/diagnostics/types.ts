@@ -132,6 +132,16 @@ export type ReplicaDiagnosticReceiptInput = Readonly<{
 }>;
 
 /**
+ * Membership holds of proven Eventual commands: rows `held`, and (list, row)
+ * memberships `fenced`, i.e. shown only because a hold keeps them listed
+ * until that list's own read model catches up.
+ */
+export type ReplicaDiagnosticMembershipsInput = Readonly<{
+	held: number;
+	fenced: number;
+}>;
+
+/**
  * Engine-independent state contract implemented by DistributedReplica.
  *
  * DistributedReplica computes `records` and `indexes` when they are first
@@ -144,6 +154,7 @@ export type ReplicaDiagnosticStateInput = Readonly<{
 	indexes: readonly ReplicaDiagnosticIndexInput[];
 	layers: readonly ReplicaDiagnosticLayerInput[];
 	receipts: readonly ReplicaDiagnosticReceiptInput[];
+	memberships: ReplicaDiagnosticMembershipsInput;
 }>;
 
 export type ReplicaDiagnosticEventInput =
@@ -341,6 +352,7 @@ export type ReplicaDiagnosticsSnapshot = Readonly<{
 	indexes: readonly ReplicaDiagnosticIndex[];
 	layers: readonly ReplicaDiagnosticLayer[];
 	receipts: readonly ReplicaDiagnosticReceipt[];
+	memberships: ReplicaDiagnosticMembershipsInput;
 	artifacts: Readonly<{
 		operations: readonly ReplicaOperationArtifactInspection[];
 		commands: readonly ReplicaCommandArtifactInspection[];

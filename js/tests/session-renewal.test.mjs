@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createDistributedClient } from '../dist/client.js';
+import { createDistributedSvelteKit } from '../dist/sveltekit/index.js';
 import { FakeScheduler, flush } from './fixtures/game-harness.mjs';
 import { createWaiter, startGraphqlServer } from './fixtures/graphql-ws-server.mjs';
 import { Todos, wireFrame } from './fixtures/replica-todos.mjs';
@@ -42,7 +42,8 @@ test('a socket refused for an expired credential reconnects with the renewed one
 	});
 	t.after(() => server.stop());
 	const source = session('expired', async (s) => s.set('fresh'));
-	const client = createDistributedClient({
+	const client = createDistributedSvelteKit({
+		boundaries: [],
 		session: source.session,
 		url: `http://127.0.0.1:${server.port}/graphql`,
 		replica: { scheduler, random: () => 0 }
@@ -97,7 +98,8 @@ test('a session that cannot be renewed ends the live query once, without reconne
 		t.after(() => server.stop());
 		const source = session('revoked', renew);
 		const errors = [];
-		const client = createDistributedClient({
+		const client = createDistributedSvelteKit({
+			boundaries: [],
 			session: source.session,
 			url: `http://127.0.0.1:${server.port}/graphql`,
 			replica: { scheduler, random: () => 0 },
@@ -132,7 +134,8 @@ test('requests refused together share one renewal and are each sent again once',
 		})
 	);
 	const sent = [];
-	const client = createDistributedClient({
+	const client = createDistributedSvelteKit({
+		boundaries: [],
 		session: source.session,
 		fetch: async (_url, init) => {
 			sent.push(init.headers.authorization);
@@ -175,7 +178,8 @@ test('a refused or failed HTTP read reaches the watch as what it is, not as a pr
 	for (const [status, statusText, body, code] of cases) {
 		const source = session('expired');
 		delete source.session.renew;
-		const client = createDistributedClient({
+		const client = createDistributedSvelteKit({
+			boundaries: [],
 			session: source.session,
 			fetch: async () => ({ status, statusText, text: async () => body })
 		});

@@ -294,6 +294,7 @@ export function captureReplicaOptimisticUpdate(
 	changes.push(...suppliedChanges);
 	return Object.freeze({
 		operations: Object.freeze(operations),
+		changes: Object.freeze(changes),
 		context: cloneJsonValue({
 			id,
 			changes

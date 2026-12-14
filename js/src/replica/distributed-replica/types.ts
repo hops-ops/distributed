@@ -14,6 +14,7 @@ import type {
 } from '../../protocol.js';
 import type { ReplicaTrustedPresetDescriptor } from '../commands/types.js';
 import type {
+	ReplicaIndexSemanticChange,
 	ReplicaLiveState,
 	ReplicaOperationArtifact,
 	ReplicaValue
@@ -223,5 +224,7 @@ export type CapturedReplicaOptimisticOperation =
 
 export type CapturedReplicaOptimisticUpdate = {
 	readonly operations: readonly CapturedReplicaOptimisticOperation[];
+	/** The writer's record changes, then the supplied semantic changes. */
+	readonly changes: readonly ReplicaIndexSemanticChange[];
 	readonly context: CacheValue;
 };

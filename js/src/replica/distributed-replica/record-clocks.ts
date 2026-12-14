@@ -95,6 +95,11 @@ export class RecordClocks {
 			: { key: key!, clock };
 	}
 
+	/** Whether the server's latest evidence for this record is a tombstone. */
+	tombstoned(recordKey: string): boolean {
+		return this.#clocks.get(recordKey)?.tombstone === true;
+	}
+
 	projectedFences(): IterableIterator<[string, ProjectedRecordFence]> {
 		return this.#projectedFences.entries();
 	}
@@ -195,15 +200,6 @@ export class RecordClocks {
 						] as const)
 					)
 			)
-		};
-	}
-
-	sizes(): Record<string, number> {
-		return {
-			recordClocks: this.#clocks.size,
-			recordKeysByScope: this.#keysByScope.size,
-			projectedRecordFences: this.#projectedFences.size,
-			anonymousRecordClocks: this.#anonymous.size
 		};
 	}
 }

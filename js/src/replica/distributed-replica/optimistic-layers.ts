@@ -8,16 +8,22 @@ import {
 	type DistributedObservedRecord,
 	type DistributedProjectionObservation
 } from '../../protocol.js';
-import { replicaRecordKey } from '../identity/keys.js';
-import type { ReplicaIndexSemanticChange } from '../index-maintenance/types.js';
+import { unrefTimer, type Scheduler } from '../../lib/backoff.js';
+import type {
+	ReplicaIndexMembershipHold,
+	ReplicaIndexMembershipHolds,
+	ReplicaIndexSemanticChange
+} from '../index-maintenance/types.js';
 import type {
 	ReplicaBaseWriter,
 	ReplicaOptimisticWriter,
-	ReplicaRevalidationPlan
+	ReplicaRevalidationPlan,
+	ReplicaValue
 } from '../types.js';
 import { protocolInvalid } from './clocks.js';
+import { MEMBERSHIP_HOLD_MS } from './constants.js';
 import type { DiagnosticsReporter } from './diagnostics.js';
-import { baseWriter, indexKeyFromTarget } from './helpers.js';
+import { baseWriter } from './helpers.js';
 import {
 	assertReplicaOptimisticLayerId,
 	captureReplicaOptimisticUpdate,
@@ -31,44 +37,104 @@ import {
 } from './optimistic.js';
 import type { OptimisticReceiptState } from './types.js';
 
+const NO_HOLDS: ReplicaIndexMembershipHolds = new Map();
+const NO_MEMBERSHIPS = Object.freeze({ held: 0, fenced: 0 });
+
+type RecordFields = Readonly<Record<string, ReplicaValue>>;
+
+/** A row a pending layer upserts, and its confirmed fields before it. */
+type Upsert = {
+	readonly model: string;
+	/** Absent when the confirmed base lacked the row: the command creates it. */
+	readonly before: RecordFields | undefined;
+};
+
 type OptimisticReceiptPlan = {
 	readonly updates: Map<string, OptimisticReceiptState>;
+	/** Proven layers this result's transaction confirms. */
 	readonly satisfied: string[];
 };
 
 /**
- * Everything the replica keeps per pending command: its causal receipt, the
- * index memberships its projection delta inserted, a confirmation deferred
- * behind those memberships, and its freshness plan. The cache engine holds
- * the layers themselves.
+ * What a confirmed command keeps after its layer retired: the list
+ * membership of the rows it upserted, while the lists catch up with it.
+ */
+type MembershipHold = {
+	readonly causationId: string | undefined;
+	/** Scheduler time at which the hold ends whatever the lists show. */
+	readonly expires: number;
+	/** Held rows by record key. */
+	readonly rows: Map<string, HeldRow>;
+};
+
+type HeldRow = Upsert & {
+	/** Indexes that list the row only through this hold. */
+	readonly held: Set<string>;
+	/** Indexes whose own snapshot showed the row or covered the command. */
+	readonly released: Set<string>;
+};
+
+/**
+ * Everything the replica keeps per pending command (its causal receipt, the
+ * rows its layer upserts, its freshness plan) and per confirmed command (its
+ * membership hold). The cache engine holds the layers themselves.
+ *
+ * A hold keeps an Eventual row listed after its command is proven, because a
+ * list's read model may lag the row's own (the proof). It contributes list
+ * membership only, through index maintenance: the row's fields are the
+ * confirmed base's (a row the base lacks is listed nowhere), and every server
+ * snapshot is admitted; the hold adds the row to a list that lacks it.
+ *
+ * It holds a row in a list only where the command put it there. At proof,
+ * those are the lists the optimistic view shows the row in and the confirmed
+ * base does not. A list a result writes later is held when it lacks the row
+ * and does not cover the command; index maintenance then places the row only
+ * if the command created it or its fields before the command did not belong
+ * to that list. A list that listed the row before is never held.
+ *
+ * For one index the hold ends when a snapshot of it includes the row or
+ * observed the command (then an omission is authoritative); for every index
+ * when the server tombstones the row, at `MEMBERSHIP_HOLD_MS` after proof, on
+ * purge, and on cold hydration. A snapshot that can show neither (its
+ * positions are not comparable, or it reports no observation of the command)
+ * leaves the hold to that time bound.
  */
 export class OptimisticLayers {
 	readonly #engine: CacheEngine;
 	readonly #diagnostics: DiagnosticsReporter;
+	readonly #scheduler: Scheduler;
 	/** Whether the base holds a row at or past an observed revision. */
 	readonly #holds: (revision: DistributedObservedRecord) => boolean;
+	/** Whether the server's latest evidence for a record is a tombstone. */
+	readonly #tombstoned: (recordKey: string) => boolean;
+	/** The visible lists must be derived again: a hold ended or released one. */
+	readonly #membershipChanged: () => void;
 	readonly #receipts = new Map<string, OptimisticReceiptState>();
-	/**
-	 * Record keys inserted by Eventual projection-delta. A later complete
-	 * query/live index that omits them is behind command confirmation and
-	 * must not shrink the visible list. Atomic rows use projected-record
-	 * fences only — they have no @live that would otherwise clear this map.
-	 */
-	readonly #membershipFences = new Map<string, Map<string, Set<string>>>();
-	readonly #deferredConfirms = new Set<string>();
+	/** Rows (by record key) each pending layer upserts. */
+	readonly #upserts = new Map<string, ReadonlyMap<string, Upsert>>();
+	readonly #memberships = new Map<string, MembershipHold>();
+	/** `membershipHolds()`, kept until a hold changes. */
+	#heldIndexes: ReplicaIndexMembershipHolds | undefined;
+	#expiryTimer: unknown;
 	readonly #freshnessPlans = new Map<
 		string,
 		{ generation: number; plan: ReplicaRevalidationPlan }
 	>();
 
-	constructor(
-		engine: CacheEngine,
-		diagnostics: DiagnosticsReporter,
-		holds: (revision: DistributedObservedRecord) => boolean
-	) {
-		this.#engine = engine;
-		this.#diagnostics = diagnostics;
-		this.#holds = holds;
+	constructor(options: {
+		engine: CacheEngine;
+		diagnostics: DiagnosticsReporter;
+		scheduler: Scheduler;
+		holds: (revision: DistributedObservedRecord) => boolean;
+		tombstoned: (recordKey: string) => boolean;
+		membershipChanged: () => void;
+	}) {
+		this.#engine = options.engine;
+		this.#diagnostics = options.diagnostics;
+		this.#scheduler = options.scheduler;
+		this.#holds = options.holds;
+		this.#tombstoned = options.tombstoned;
+		this.#membershipChanged = options.membershipChanged;
 	}
 
 	receipt(id: string): OptimisticReceiptState | undefined {
@@ -97,6 +163,7 @@ export class OptimisticLayers {
 			(writer) => replayReplicaOptimisticUpdate(writer, captured.operations),
 			captured.context
 		);
+		this.#rememberUpserts(id, captured.changes);
 		if (!this.#diagnostics.enabled) return;
 		const recordChanges = captured.operations.filter(
 			(operation) =>
@@ -113,8 +180,7 @@ export class OptimisticLayers {
 
 	/**
 	 * Atomically replace a layer's record operations and semantic index
-	 * context with a command's projection delta, remembering the index
-	 * memberships it inserts.
+	 * context with a command's projection delta.
 	 */
 	replace(
 		id: string,
@@ -122,17 +188,15 @@ export class OptimisticLayers {
 		semanticChanges: readonly ReplicaIndexSemanticChange[]
 	): boolean {
 		assertReplicaOptimisticLayerId(id);
-		const captured = captureReplicaOptimisticUpdate(
-			id,
-			(writer) => update(this.#capturingWriter(id, writer)),
-			semanticChanges
-		);
-		return this.#engine.replaceOptimisticLayer(
+		const captured = captureReplicaOptimisticUpdate(id, update, semanticChanges);
+		const replaced = this.#engine.replaceOptimisticLayer(
 			id,
 			(_reader, writer) =>
 				replayReplicaOptimisticUpdate(writer, captured.operations),
 			captured.context
 		);
+		this.#rememberUpserts(id, captured.changes);
+		return replaced;
 	}
 
 	/**
@@ -181,31 +245,32 @@ export class OptimisticLayers {
 
 	#retireIfHeld(id: string, receipt: OptimisticReceiptState): void {
 		if (
-			this.#deferredConfirms.has(id) ||
 			this.#engine.optimisticLayerState(id) === undefined ||
 			!receiptHeldByBase(receipt, this.#holds)
 		) {
 			return;
 		}
-		this.confirm(id, () => undefined);
+		this.#holdingProven(
+			[id],
+			() => receipt.causationId,
+			() => this.confirmWithCacheWriter(id, () => undefined)
+		);
 	}
 
 	/**
-	 * Confirm a command's layer. While a later complete index has yet to echo
-	 * a membership the layer inserted, the layer stays and only the base
-	 * write happens; `flushDeferredConfirms` retires it afterwards.
+	 * Confirm a layer with an authoritative base write: it keeps nothing, as
+	 * the writer (or the revalidation that preceded it) is the authority.
 	 */
 	confirm<T>(id: string, update: (writer: ReplicaBaseWriter) => T): T {
-		if (this.#hasMembershipFence(id)) {
-			this.#deferredConfirms.add(id);
-			return this.#engine.batch((writer) => update(baseWriter(writer)));
-		}
 		return this.confirmWithCacheWriter(id, (writer) =>
 			update(baseWriter(writer))
 		);
 	}
 
-	/** Confirmation for protocol code that must atomically seal indexes. */
+	/**
+	 * Confirmation for protocol code that must atomically seal indexes. It
+	 * writes the indexes itself, so it keeps no membership hold.
+	 */
 	confirmWithCacheWriter<T>(
 		id: string,
 		update: (writer: BaseCacheWriter) => T
@@ -222,8 +287,43 @@ export class OptimisticLayers {
 		return result;
 	}
 
+	/**
+	 * Run a result's base update in the transaction that confirms the layers
+	 * `plan` proves, each keeping its rows' list membership.
+	 */
+	confirmProven<T>(
+		plan: OptimisticReceiptPlan,
+		update: (writer: BaseCacheWriter) => T
+	): T {
+		if (plan.satisfied.length === 0) return this.#engine.batch(update);
+		return this.#holdingProven(
+			plan.satisfied,
+			(id) => plan.updates.get(id)?.causationId,
+			() => this.#engine.confirmOptimisticLayers(plan.satisfied, update)
+		);
+	}
+
+	/**
+	 * Run `confirm`, which retires the proven layers `ids`, with each one's
+	 * membership hold already in place: the transaction derives the lists
+	 * with it, so no list drops a row in between. A failed one keeps none.
+	 */
+	#holdingProven<T>(
+		ids: readonly string[],
+		causationId: (id: string) => string | undefined,
+		confirm: () => T
+	): T {
+		const held = ids.filter((id) => this.#hold(id, causationId(id)));
+		try {
+			return confirm();
+		} catch (error) {
+			for (const id of held) this.#memberships.delete(id);
+			this.#heldIndexes = undefined;
+			throw error;
+		}
+	}
+
 	reject(id: string): boolean {
-		this.#clearMembershipFences(id);
 		const rejected = this.#engine.rejectOptimisticLayer(id);
 		if (rejected) {
 			this.#diagnostics.retireLayer(
@@ -319,66 +419,111 @@ export class OptimisticLayers {
 	}
 
 	/**
-	 * A base writer that refuses a complete index omitting a membership a
-	 * pending command inserted, and releases the memberships an accepted index
-	 * echoes. Indexes in `ownedElsewhere` stay with their independent owner.
+	 * The rows confirmed commands hold, by the index each is held in, as index
+	 * maintenance applies them. The same map until a hold changes. A row two
+	 * commands hold stays in every index either one holds it in.
 	 */
-	guardIndexWriter(
-		writer: BaseCacheWriter,
-		ownedElsewhere?: ReadonlySet<string>
-	): BaseCacheWriter {
-		const skip = (key: string): boolean => ownedElsewhere?.has(key) === true;
-		return {
-			recordClock: (key) => writer.recordClock(key),
-			writeRecord: (write) => writer.writeRecord(write),
-			tombstoneRecord: (key, revision, incarnation) =>
-				writer.tombstoneRecord(key, revision, incarnation),
-			discardRecord: (key) => writer.discardRecord(key),
-			writeIndex: (write) => {
-				if (skip(write.key)) return false;
-				const recordsForIndex = this.#membershipFences.get(write.key);
-				if (write.complete === true && recordsForIndex !== undefined) {
-					const visible =
-						this.#engine.read(
-							(reader) => reader.index(write.key)?.records
-						) ?? [];
-					for (const recordKey of recordsForIndex.keys()) {
-						if (
-							visible.includes(recordKey) &&
-							!write.records.includes(recordKey)
-						) {
-							return false;
-						}
-					}
+	membershipHolds(): ReplicaIndexMembershipHolds {
+		if (this.#memberships.size === 0) return NO_HOLDS;
+		if (this.#heldIndexes !== undefined) return this.#heldIndexes;
+		const indexes = new Map<string, ReplicaIndexMembershipHold[]>();
+		for (const hold of this.#memberships.values()) {
+			for (const [key, row] of hold.rows) {
+				const held: ReplicaIndexMembershipHold = Object.freeze({
+					model: row.model,
+					key,
+					...(row.before === undefined ? {} : { before: row.before })
+				});
+				for (const indexKey of row.held) {
+					const rows = indexes.get(indexKey);
+					if (rows === undefined) indexes.set(indexKey, [held]);
+					else rows.push(held);
 				}
-				const wrote = writer.writeIndex(write);
-				if (wrote && recordsForIndex !== undefined) {
-					for (const recordKey of write.records) {
-						recordsForIndex.delete(recordKey);
-					}
-					if (recordsForIndex.size === 0) {
-						this.#membershipFences.delete(write.key);
-					}
-				}
-				return wrote;
-			},
-			markIndexStale: (key, reason, revision) =>
-				!skip(key) && writer.markIndexStale(key, reason, revision),
-			deleteIndex: (key, revision) =>
-				!skip(key) && writer.deleteIndex(key, revision)
-		};
+			}
+		}
+		this.#heldIndexes = indexes;
+		return indexes;
 	}
 
-	/** Retire the layers whose deferred confirmation is no longer fenced. */
-	flushDeferredConfirms(): void {
-		for (const commandId of [...this.#deferredConfirms]) {
-			if (this.#hasMembershipFence(commandId)) continue;
-			this.#deferredConfirms.delete(commandId);
-			if (this.#engine.optimisticLayerState(commandId) === undefined) {
-				continue;
+	/**
+	 * Settle the holds against a committed result, for each index it `wrote`:
+	 * a held row the index includes, or whose command its snapshot `observed`
+	 * (that list's projector has the command, so its omission is the truth),
+	 * is released there; a row it lacks and does not cover is held there,
+	 * unless that index released it before. A row the server tombstoned ends
+	 * everywhere. Costs nothing without holds.
+	 *
+	 * An observation names the program that projected it, which is not the
+	 * index's projector name, but a model has one projector: an observation
+	 * of the held row's model is one by the projector of the lists of it.
+	 */
+	settleMemberships(
+		wrote: readonly string[],
+		observed: readonly DistributedProjectionObservation[]
+	): void {
+		if (this.#memberships.size === 0) return;
+		let changed = false;
+		const covering = new Set<string>(
+			observed.map(({ causationId, model }) => `${causationId}\0${model}`)
+		);
+		for (const indexKey of wrote) {
+			let records: ReadonlySet<string> | undefined;
+			for (const hold of this.#memberships.values()) {
+				for (const [key, row] of hold.rows) {
+					if (row.released.has(indexKey)) continue;
+					records ??= new Set(
+						this.#engine.readConfirmed((base) => base.index(indexKey)?.records) ??
+							[]
+					);
+					if (
+						records.has(key) ||
+						(hold.causationId !== undefined &&
+							covering.has(`${hold.causationId}\0${row.model}`))
+					) {
+						row.held.delete(indexKey);
+						row.released.add(indexKey);
+						changed = true;
+					} else if (!row.held.has(indexKey)) {
+						row.held.add(indexKey);
+						changed = true;
+					}
+				}
 			}
-			this.confirmWithCacheWriter(commandId, () => undefined);
 		}
+		for (const [id, hold] of this.#memberships) {
+			for (const key of hold.rows.keys()) {
+				if (!this.#tombstoned(key)) continue;
+				hold.rows.delete(key);
+				changed = true;
+			}
+			if (hold.rows.size === 0) this.#memberships.delete(id);
+		}
+		if (changed) this.#membershipsChanged();
+	}
+
+	/**
+	 * Diagnostic counts: rows held per command, and (index, row) memberships
+	 * the visible lists show only through a hold.
+	 */
+	membershipCounts(): { readonly held: number; readonly fenced: number } {
+		let held = 0;
+		const keys = new Set<string>();
+		for (const hold of this.#memberships.values()) {
+			held += hold.rows.size;
+			for (const key of hold.rows.keys()) keys.add(key);
+		}
+		if (held === 0) return NO_MEMBERSHIPS;
+		let fenced = 0;
+		for (const write of this.#engine.derivedIndexWrites()) {
+			const base = new Set(
+				this.#engine.readConfirmed((reader) => reader.index(write.key)?.records) ??
+					[]
+			);
+			for (const key of write.records) {
+				if (keys.has(key) && !base.has(key)) fenced += 1;
+			}
+		}
+		return { held, fenced };
 	}
 
 	registerFreshness(
@@ -410,111 +555,111 @@ export class OptimisticLayers {
 		}
 	}
 
-	/** Forget receipts only: a cold hydration replaces the cache under them. */
-	clearReceipts(): void {
-		this.#receipts.clear();
-	}
-
-	/** Forget everything scoped to the authorization generation. */
+	/**
+	 * Forget everything scoped to the authorization generation, or to a cache
+	 * a cold hydration replaced (with its layers). The caller replaces the
+	 * cache, which derives the lists again.
+	 */
 	clear(): void {
 		this.#receipts.clear();
-		this.#membershipFences.clear();
-		this.#deferredConfirms.clear();
+		this.#upserts.clear();
+		this.#memberships.clear();
+		this.#heldIndexes = undefined;
+		if (this.#expiryTimer !== undefined) {
+			this.#scheduler.clearTimeout(this.#expiryTimer);
+			this.#expiryTimer = undefined;
+		}
 		this.#freshnessPlans.clear();
 	}
 
-	/**
-	 * A layer left the cache (confirmed, proven or rejected): drop its
-	 * receipt, any confirmation deferred behind its memberships, and its
-	 * freshness plan. The memberships themselves stay until a complete index
-	 * echoes them, since that index is what they fence.
-	 */
+	/** A layer left the cache (confirmed, proven or rejected). */
 	#forget(id: string): void {
 		this.#receipts.delete(id);
-		this.#deferredConfirms.delete(id);
+		this.#upserts.delete(id);
 		this.#freshnessPlans.delete(id);
 	}
 
-	sizes(): Record<string, number> {
-		return {
-			membershipFences: this.#membershipFences.size,
-			deferredMembershipConfirms: this.#deferredConfirms.size,
-			freshnessPlans: this.#freshnessPlans.size,
-			optimisticReceipts: this.#receipts.size
-		};
-	}
-
-	#capturingWriter(
-		commandId: string,
-		writer: ReplicaOptimisticWriter
-	): ReplicaOptimisticWriter {
-		const touchedRecords = new Set<string>();
-		return {
-			writeRecord: (model, identity, patch) => {
-				touchedRecords.add(replicaRecordKey(model, identity));
-				writer.writeRecord(model, identity, patch);
-			},
-			tombstoneRecord: (model, identity) => {
-				const recordKey = replicaRecordKey(model, identity);
-				touchedRecords.delete(recordKey);
-				this.#clearMembershipFences(commandId, recordKey);
-				writer.tombstoneRecord(model, identity);
-			},
-			writeIndex: (target, records) => {
-				const indexKey = indexKeyFromTarget(target);
-				for (const recordKey of records) {
-					if (!touchedRecords.has(recordKey)) continue;
-					let recordsForIndex = this.#membershipFences.get(indexKey);
-					if (recordsForIndex === undefined) {
-						recordsForIndex = new Map();
-						this.#membershipFences.set(indexKey, recordsForIndex);
+	#rememberUpserts(
+		id: string,
+		changes: readonly ReplicaIndexSemanticChange[]
+	): void {
+		// A replaced layer keeps the fields its rows had before the command.
+		const previous = this.#upserts.get(id);
+		const rows = new Map<string, Upsert>();
+		for (const change of changes) {
+			if (change.kind === 'upsert') {
+				rows.set(
+					change.key,
+					previous?.get(change.key) ?? {
+						model: change.model,
+						before: this.#engine.readConfirmed(
+							(base) => base.record(change.key)?.fields as RecordFields | undefined
+						)
 					}
-					let owners = recordsForIndex.get(recordKey);
-					if (owners === undefined) {
-						owners = new Set();
-						recordsForIndex.set(recordKey, owners);
-					}
-					owners.add(commandId);
-				}
-				writer.writeIndex(target, records);
-			},
-			deleteIndex: (target) => {
-				const indexKey = indexKeyFromTarget(target);
-				const recordsForIndex = this.#membershipFences.get(indexKey);
-				if (recordsForIndex !== undefined) {
-					for (const [recordKey, owners] of recordsForIndex) {
-						owners.delete(commandId);
-						if (owners.size === 0) recordsForIndex.delete(recordKey);
-					}
-					if (recordsForIndex.size === 0) {
-						this.#membershipFences.delete(indexKey);
-					}
-				}
-				writer.deleteIndex(target);
-			}
-		};
-	}
-
-	#hasMembershipFence(commandId: string): boolean {
-		for (const recordsForIndex of this.#membershipFences.values()) {
-			for (const owners of recordsForIndex.values()) {
-				if (owners.has(commandId)) return true;
+				);
+			} else if (change.kind === 'delete') {
+				rows.delete(change.key);
 			}
 		}
-		return false;
+		if (rows.size === 0) this.#upserts.delete(id);
+		else this.#upserts.set(id, rows);
 	}
 
-	/** Release a command's memberships: all of them, or those of one record. */
-	#clearMembershipFences(commandId: string, onlyRecord?: string): void {
-		for (const [indexKey, recordsForIndex] of this.#membershipFences) {
-			for (const [recordKey, owners] of recordsForIndex) {
-				if (onlyRecord !== undefined && recordKey !== onlyRecord) continue;
-				owners.delete(commandId);
-				if (owners.size === 0) recordsForIndex.delete(recordKey);
-			}
-			if (recordsForIndex.size === 0) {
-				this.#membershipFences.delete(indexKey);
+	/**
+	 * Start holding the rows a retiring layer upserted, in the lists its
+	 * optimistic view shows them in and the confirmed base does not; false if
+	 * it upserted none. Lists written later are settled as results arrive.
+	 */
+	#hold(id: string, causationId: string | undefined): boolean {
+		const upserts = this.#upserts.get(id);
+		if (upserts === undefined) return false;
+		const rows: MembershipHold['rows'] = new Map();
+		for (const [key, upsert] of upserts) {
+			rows.set(key, { ...upsert, held: new Set(), released: new Set() });
+		}
+		for (const write of this.#engine.derivedIndexWrites()) {
+			let base: readonly string[] | undefined;
+			for (const [key, row] of rows) {
+				if (!write.records.includes(key)) continue;
+				base ??=
+					this.#engine.readConfirmed((reader) => reader.index(write.key)?.records) ??
+					[];
+				(base.includes(key) ? row.released : row.held).add(write.key);
 			}
 		}
+		this.#memberships.set(id, {
+			causationId,
+			expires: this.#scheduler.now() + MEMBERSHIP_HOLD_MS,
+			rows
+		});
+		this.#heldIndexes = undefined;
+		this.#scheduleExpiry();
+		return true;
+	}
+
+	/** The visible lists must be derived again: a hold changed. */
+	#membershipsChanged(): void {
+		this.#heldIndexes = undefined;
+		this.#membershipChanged();
+	}
+
+	/** Every hold ends after the same time, so the timer follows the oldest. */
+	#scheduleExpiry(): void {
+		if (this.#expiryTimer !== undefined || this.#memberships.size === 0) return;
+		let due = Infinity;
+		for (const hold of this.#memberships.values()) due = Math.min(due, hold.expires);
+		this.#expiryTimer = this.#scheduler.setTimeout(() => {
+			this.#expiryTimer = undefined;
+			const now = this.#scheduler.now();
+			let changed = false;
+			for (const [id, hold] of this.#memberships) {
+				if (hold.expires > now) continue;
+				this.#memberships.delete(id);
+				changed = true;
+			}
+			if (changed) this.#membershipsChanged();
+			this.#scheduleExpiry();
+		}, Math.max(0, due - this.#scheduler.now()));
+		unrefTimer(this.#expiryTimer);
 	}
 }

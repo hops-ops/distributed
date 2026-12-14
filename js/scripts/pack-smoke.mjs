@@ -497,11 +497,11 @@ import {
 import type {
   ReplicaOperationArtifact
 } from '@hops-ops/distributed/replica';
-// @ts-expect-error Manual client generation is lifecycle-internal.
+// @ts-expect-error The removed manual client generation must stay absent.
 import { generateDistributedSvelteKit } from '@hops-ops/distributed/sveltekit/vite';
-// @ts-expect-error Manual generated-client drift checks are lifecycle-internal.
+// @ts-expect-error The removed generated-client drift check must stay absent.
 import { checkDistributedSvelteKit } from '@hops-ops/distributed/sveltekit/vite';
-// @ts-expect-error The browser lifecycle side channel is lifecycle-internal.
+// @ts-expect-error The removed lifecycle-only plugin must stay absent.
 import { distributedLifecycle } from '@hops-ops/distributed/sveltekit/vite';
 // @ts-expect-error The removed Svelte pilot query helper must stay absent.
 import { createUseGraphql } from '@hops-ops/distributed/sveltekit';

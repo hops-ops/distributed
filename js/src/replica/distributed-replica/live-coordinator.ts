@@ -253,16 +253,6 @@ export class LiveCoordinator {
 		for (const liveKey of reopen) this.restartLive(liveKey);
 	}
 
-	sizes(): Record<string, number> {
-		return {
-			queryStates: this.#queryStates.size,
-			watches: this.#watches.size,
-			lives: this.#lives.size,
-			inFlight: this.#inFlight.size,
-			inFlightAborts: this.#inFlightAborts.size
-		};
-	}
-
 	closeTransports(): void {
 		for (const controller of this.#inFlightAborts.values()) controller.abort();
 		this.#inFlightAborts.clear();

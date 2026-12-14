@@ -11,10 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { distributedSvelteKit } from '../dist/sveltekit/vite.js';
+import { Worker } from 'node:worker_threads';
+
 import {
 	checkDistributedGames,
-	distributedSvelteKit as distributedSvelteKitPublic,
+	distributedSvelteKit,
 	generateDistributedGames
 } from '../dist/sveltekit/public-vite.js';
 import * as gameVite from '../dist/game/vite.js';
@@ -158,7 +159,7 @@ test('plugin: generates on start, regenerates on a Rust change and reloads; game
 	delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
 	try {
 		// The public entry accepts a games-only configuration under plain Vite.
-		const plugin = distributedSvelteKitPublic(f.options({ watch: [join(f.root, 'missing-is-ignored')] }));
+		const plugin = distributedSvelteKit(f.options({ watch: [join(f.root, 'missing-is-ignored')] }));
 		await plugin.configResolved({ root: f.app, command: 'serve', logger: { error: () => undefined } });
 		assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v1/);
 		const watched = [];
@@ -217,7 +218,7 @@ test('dev: a failing Rust change never takes the server down (watcher, HMR, star
 	};
 	const rustFile = join(f.rust, 'src', 'lib.rs');
 	try {
-		const plugin = distributedSvelteKitPublic(f.options());
+		const plugin = distributedSvelteKit(f.options());
 		await plugin.configResolved({ root: f.app, command: 'serve', logger });
 		const dev = server();
 		plugin.configureServer(dev);
@@ -246,7 +247,7 @@ test('dev: a failing Rust change never takes the server down (watcher, HMR, star
 		// A broken surface at dev start: the server still starts; the error is
 		// logged and replayed to overlays that connect afterwards.
 		process.env.FAKE_RUST = join(f.root, 'nowhere');
-		const late = distributedSvelteKitPublic(f.options());
+		const late = distributedSvelteKit(f.options());
 		await late.configResolved({ root: f.app, command: 'serve', logger });
 		assert.equal(logged.length, 3);
 		const lateServer = server();
@@ -289,13 +290,58 @@ test('plugin build: one generation per build process (SvelteKit reloads the conf
 
 test('games-free configuration still requires the lifecycle and a surface', async () => {
 	const previous = process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
+	const previousCli = process.env.DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE;
 	delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
 	try {
-		assert.throws(() => distributedSvelteKitPublic({ clients: [] }), /distributed dev/);
+		assert.throws(() => distributedSvelteKit({ clients: [] }), /distributed dev/);
+		assert.throws(() => distributedSvelteKit({ games: [] }), /distributed dev/);
+		// Under the lifecycle an empty configuration is still rejected.
+		process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = '1';
+		process.env.DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE = process.execPath;
 		const plugin = distributedSvelteKit({ games: [] });
 		await assert.rejects(plugin.configResolved({ root: tmpdir() }), /at least one client or game surface/);
 	} finally {
-		if (previous !== undefined) process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = previous;
+		if (previous === undefined) delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
+		else process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = previous;
+		if (previousCli === undefined) delete process.env.DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE;
+		else process.env.DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE = previousCli;
+	}
+});
+
+test('SvelteKit config-probe workers never generate games', async () => {
+	const f = await fixture();
+	try {
+		for (const entry of ['../dist/sveltekit/public-vite.js', '../dist/game/vite.js']) {
+			await new Promise((resolvePromise, rejectPromise) => {
+				const worker = new Worker(
+					String.raw`
+const { parentPort, workerData } = require('node:worker_threads');
+(async () => {
+  const entry = await import(workerData.moduleUrl);
+  const plugin = (entry.distributedSvelteKit ?? entry.distributedGames)(workerData.options);
+  await plugin.configResolved({ root: workerData.options.cwd, command: 'build' });
+  await plugin.closeBundle();
+  parentPort.postMessage({});
+})().catch((error) => {
+  parentPort.postMessage({ error: error?.stack ?? String(error) });
+});
+`,
+					{
+						eval: true,
+						env: { ...process.env, SVELTEKIT_FORK: 'true' },
+						workerData: { moduleUrl: new URL(entry, import.meta.url).href, options: f.options() }
+					}
+				);
+				worker.once('message', (message) => {
+					if (message?.error !== undefined) rejectPromise(new Error(message.error));
+					else resolvePromise();
+				});
+				worker.once('error', rejectPromise);
+			});
+		}
+		assert.deepEqual(await f.calls(), []);
+	} finally {
+		await rm(f.root, { recursive: true, force: true });
 	}
 });
 
