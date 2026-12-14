@@ -59,7 +59,7 @@ import { createReplicaRevalidationMatcher } from '../revalidation.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/engine.js';
 import { createReplicaIndexMaintenanceRegistry } from '../index-maintenance/registry.js';
 import type {
-	ReplicaIndexMembershipHold,
+	ReplicaIndexMembershipHolds,
 	ReplicaIndexPlanRegistration,
 	ReplicaIndexSemanticChange
 } from '../index-maintenance/types.js';
@@ -1596,7 +1596,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	#deriveMaintainedIndexes(
 		confirmed: CacheReader,
 		layers: readonly OptimisticLayerView[],
-		holds?: readonly ReplicaIndexMembershipHold[]
+		holds?: ReplicaIndexMembershipHolds
 	): readonly DerivedIndexMutation[] {
 		const snapshot = indexMaintenanceSnapshot(confirmed);
 		const semanticLayers = layers.map(indexSemanticLayer);

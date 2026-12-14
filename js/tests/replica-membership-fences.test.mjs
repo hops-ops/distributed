@@ -13,7 +13,8 @@ import test from 'node:test';
 
 import {
 	createDistributedReplica,
-	createReplicaDiagnostics
+	createReplicaDiagnostics,
+	replicaRecordKey
 } from '../dist/replica/index.js';
 import {
 	COMMAND_SCHEMA_HASH,
@@ -45,8 +46,15 @@ const ID_FIELD = Object.freeze({
 	nullable: false
 });
 
-/** A complete, locally maintained list of todos ordered by id. */
-function todoList({ id, live, direction }) {
+const literal = (value) => Object.freeze({ kind: 'literal', value });
+
+/**
+ * A locally maintained list of todos ordered by id. `root` overrides the
+ * root's plan (`arguments` are added to `order_by`): a filter, an offset or
+ * a cursor window.
+ */
+function todoList({ id, live, direction, root = {} }) {
+	const order = Object.freeze([Object.freeze({ id: direction })]);
 	return Object.freeze({
 		...Todos,
 		id,
@@ -59,18 +67,9 @@ function todoList({ id, live, direction }) {
 		roots: Object.freeze([
 			Object.freeze({
 				...Todos.roots[0],
-				arguments: Object.freeze({
-					order_by: Object.freeze({
-						kind: 'literal',
-						value: Object.freeze([Object.freeze({ id: direction })])
-					})
-				}),
 				coverage: Object.freeze({ kind: 'complete' }),
 				order: Object.freeze({
-					input: Object.freeze({
-						kind: 'literal',
-						value: Object.freeze([Object.freeze({ id: direction })])
-					}),
+					input: literal(order),
 					fields: Object.freeze([ID_FIELD]),
 					tieBreakers: Object.freeze([ID_FIELD])
 				}),
@@ -80,6 +79,11 @@ function todoList({ id, live, direction }) {
 					delete: 'local',
 					reorder: 'local',
 					stableUpdate: 'local'
+				}),
+				...root,
+				arguments: Object.freeze({
+					order_by: literal(order),
+					...(root.arguments ?? {})
 				})
 			})
 		])
@@ -96,35 +100,113 @@ const Descending = todoList({
 	live: 'live:todos-desc',
 	direction: 'desc'
 });
+/** `todos(where: {title: {_eq: "posted"}})`. */
+const Posted = todoList({
+	id: 'query:todos-posted',
+	live: 'live:todos-posted',
+	direction: 'asc',
+	root: {
+		arguments: { where: literal({ title: { _eq: 'posted' } }) },
+		filter: Object.freeze({
+			input: literal({ title: { _eq: 'posted' } }),
+			fields: Object.freeze([
+				Object.freeze({ ...ID_FIELD, operators: Object.freeze(['_eq']) }),
+				Object.freeze({
+					field: 'title',
+					scalar: 'String',
+					codec: 'string',
+					nullable: false,
+					operators: Object.freeze(['_eq'])
+				})
+			]),
+			relationships: Object.freeze([]),
+			rowPolicy: Object.freeze({ kind: 'unrestricted' })
+		})
+	}
+});
+
+/** An offset page of `limit` todos starting at `offset`. */
+function offsetPage(name, offset, limit) {
+	return todoList({
+		id: `query:todos-${name}`,
+		live: `live:todos-${name}`,
+		direction: 'asc',
+		root: {
+			arguments: { offset: literal(offset), limit: literal(limit) },
+			coverage: Object.freeze({
+				kind: 'offset',
+				offsetArgument: 'offset',
+				limitArgument: 'limit',
+				defaultLimit: 100,
+				maxLimit: 1000
+			}),
+			pagination: Object.freeze({
+				kind: 'offset',
+				insert: 'local',
+				delete: 'local',
+				reorder: 'local',
+				stableUpdate: 'local'
+			})
+		}
+	});
+}
+const FirstTwo = offsetPage('first-two', 0, 2);
+const SecondPage = offsetPage('second-page', 2, 2);
+/** A cursor window, which the runtime never maintains locally. */
+const CursorPage = todoList({
+	id: 'query:todos-cursor',
+	live: 'live:todos-cursor',
+	direction: 'asc',
+	root: {
+		arguments: { after: literal('cursor-a'), first: literal(2) },
+		coverage: Object.freeze({
+			kind: 'cursor',
+			afterArgument: 'after',
+			firstArgument: 'first'
+		}),
+		pagination: Object.freeze({
+			kind: 'cursor',
+			insert: 'local',
+			delete: 'local',
+			reorder: 'local',
+			stableUpdate: 'local'
+		})
+	}
+});
 
 /** One todo by id: a frame that proves a command without touching a list. */
-const TodoById = Object.freeze({
-	...Todos,
-	id: 'query:todo-by-id',
-	document: 'query TodoById { todo(id: "todo-2") { id title } }',
-	protocol: Object.freeze({
-		...Todos.protocol,
-		schemaHash: COMMAND_SCHEMA_HASH,
-		operation: 'query:todo-by-id'
-	}),
-	live: undefined,
-	roots: Object.freeze([
-		Object.freeze({
-			...Todos.roots[0],
-			responseKey: 'todo',
-			field: 'todo',
-			cardinality: 'one',
-			nullable: true,
-			arguments: Object.freeze({
-				id: Object.freeze({ kind: 'literal', value: 'todo-2' })
+function todoById(id) {
+	return Object.freeze({
+		...Todos,
+		id: `query:todo-by-id:${id}`,
+		document: `query TodoById { todo(id: "${id}") { id title } }`,
+		protocol: Object.freeze({
+			...Todos.protocol,
+			schemaHash: COMMAND_SCHEMA_HASH,
+			operation: `query:todo-by-id:${id}`
+		}),
+		live: undefined,
+		roots: Object.freeze([
+			Object.freeze({
+				...Todos.roots[0],
+				responseKey: 'todo',
+				field: 'todo',
+				cardinality: 'one',
+				nullable: true,
+				arguments: Object.freeze({ id: literal(id) })
 			})
-		})
-	])
-});
+		])
+	});
+}
+const TodoById = todoById('todo-2');
 
 const LISTS = new Map([
 	[Ascending, { projection: 'todos-asc-projector', scope: 'todos-asc' }],
-	[Descending, { projection: 'todos-desc-projector', scope: 'todos-desc' }]
+	[Descending, { projection: 'todos-desc-projector', scope: 'todos-desc' }],
+	[Posted, { projection: 'todos-posted-projector', scope: 'todos-posted' }],
+	[FirstTwo, { projection: 'todos-first-two-projector', scope: 'todos-first-two' }],
+	[SecondPage, { projection: 'todos-second-page-projector', scope: 'todos-second-page' }],
+	[CursorPage, { projection: 'todos-cursor-projector', scope: 'todos-cursor' }]
 ]);
 
 const TITLES = Object.freeze({
@@ -136,14 +218,45 @@ const TITLES = Object.freeze({
 
 /**
  * A frame of `list`; `live` makes it that list's live snapshot,
- * `observations` the causations its projector observed, and
- * `comparable: false` hides its index position.
+ * `observations` the causations its projectors observed, `comparable:
+ * false` hides its index position, and `otherProjection` adds a second
+ * projector's index to the frame, as a query reading two read models does.
  */
 function listFrame(
 	list,
-	{ position, ids, live = false, observations = [], comparable = true, titles = {} }
+	{
+		position,
+		ids,
+		live = false,
+		observations = [],
+		comparable = true,
+		titles = {},
+		otherProjection
+	}
 ) {
 	const { projection, scope } = LISTS.get(list);
+	const own = {
+		projection,
+		scopeToken: `index:${scope}`,
+		position,
+		resume: { projection, position, token: `resume:${position}` }
+	};
+	const indexes =
+		otherProjection === undefined || !comparable
+			? undefined
+			: [
+					own,
+					{
+						projection: otherProjection,
+						scopeToken: `index:${otherProjection}`,
+						position,
+						resume: {
+							projection: otherProjection,
+							position,
+							token: `resume:${otherProjection}:${position}`
+						}
+					}
+				];
 	return wireFrame({
 		schemaHash: COMMAND_SCHEMA_HASH,
 		cacheScope: TOKEN_CACHE_SCOPE,
@@ -155,7 +268,17 @@ function listFrame(
 		rows: ids.map((id) => ({ id, title: titles[id] ?? TITLES[id] })),
 		observations,
 		indexesComparable: comparable,
-		...(live ? { live: { mode: 'resumable' } } : {})
+		...(indexes === undefined ? {} : { indexes }),
+		...(live
+			? {
+					live: {
+						mode: 'resumable',
+						...(indexes === undefined
+							? {}
+							: { cursors: indexes.map(({ resume }) => resume) })
+					}
+				}
+			: {})
 	});
 }
 
@@ -169,36 +292,44 @@ function writeList(replica, list, options) {
 }
 
 /**
- * A by-id frame for `todo-2` at `position` (its row revision) that carries
- * `observations` and `command` (a receipt status), proving or failing
- * commands. `tombstone` deletes the row instead.
+ * A by-id frame for `id` (default `todo-2`) at `position` (its row revision)
+ * that carries `observations` and `command` (a receipt status), proving or
+ * failing commands. `tombstone` deletes the row instead.
  */
 function writeTodo(
 	replica,
-	{ position, observations = [], command, title = 'posted', tombstone = false }
+	{
+		id = 'todo-2',
+		position,
+		observations = [],
+		command,
+		title = TITLES[id],
+		tombstone = false
+	}
 ) {
 	const record = {
 		model: Todo.id,
-		scopeToken: 'record:todo-2',
+		scopeToken: `record:${id}`,
 		incarnation: '1',
 		revision: position,
 		tombstone
 	};
+	const artifact = todoById(id);
 	const frame = wireFrame({
 		schemaHash: COMMAND_SCHEMA_HASH,
 		cacheScope: TOKEN_CACHE_SCOPE,
-		operation: TodoById.id,
+		operation: artifact.id,
 		projection: 'todo-by-id-projector',
-		indexScope: 'index:todo-by-id',
-		snapshotScope: 'snapshot:todo-by-id',
+		indexScope: `index:todo-by-id:${id}`,
+		snapshotScope: `snapshot:todo-by-id:${id}`,
 		position,
 		rows: [],
 		records: [tombstone ? record : { path: ['todo'], ...record }],
 		observations,
 		...(command === undefined ? {} : { command })
 	});
-	frame.data = { todo: tombstone ? null : { id: 'todo-2', title } };
-	replica.writeResult(TodoById, {}, frame, 'network');
+	frame.data = { todo: tombstone ? null : { id, title } };
+	replica.writeResult(artifact, {}, frame, 'network');
 }
 
 function listed(replica, list) {
@@ -210,13 +341,13 @@ function titled(replica, list) {
 }
 
 /**
- * A replica holding `todo-1` in every given list, each retained (`release`
+ * A replica holding `todo-1` (or `ids.get(list)`) in every given list, each retained (`release`
  * lets one go). `layers()` counts the optimistic layers the replica holds,
  * `memberships()` its membership holds: rows `held` for proven commands, and
  * (list, row) memberships `fenced`, i.e. listed only through a hold.
  * `fetch(request)` answers a watch's fetches.
  */
-function replicaWithLists(lists, { fetch } = {}) {
+function replicaWithLists(lists, { fetch, ids = new Map(), otherProjection } = {}) {
 	const scheduler = new FakeScheduler();
 	const diagnostics = createReplicaDiagnostics();
 	const replica = createDistributedReplica({
@@ -228,7 +359,11 @@ function replicaWithLists(lists, { fetch } = {}) {
 	const releases = new Map();
 	for (const list of lists) {
 		releases.set(list, replica.retainOperation(list, {}));
-		writeList(replica, list, { position: '1', ids: ['todo-1'] });
+		writeList(replica, list, {
+			position: '1',
+			ids: ids.get(list) ?? ['todo-1'],
+			otherProjection
+		});
 	}
 	return {
 		replica,
@@ -372,7 +507,7 @@ test('overlapping Eventual commands retain every membership-fence owner', async 
 	runtime.dispose();
 });
 
-test('two proven commands holding one row keep it until both release it', async () => {
+test('a later update of a held row does not extend its hold', async () => {
 	const { replica, scheduler, memberships } = replicaWithLists([Ascending]);
 	const { run, runtime } = eventualRuntime(replica);
 	await createProven(replica, run, '2', 1);
@@ -387,15 +522,17 @@ test('two proven commands holding one row keep it until both release it', async 
 		observations: [projectionObservation(edited.metadata, Todo)]
 	});
 	assert.equal((await edited.projected).state, 'atomic');
+	// Both commands hold the row; only the create put it in the list.
 	assert.deepEqual(memberships(), { held: 2, fenced: 1 });
-
-	// The first hold's bound ends; the second still lists the row.
-	await scheduler.advance(HOLD_MS / 2);
-	assert.deepEqual(memberships(), { held: 1, fenced: 1 });
 	assert.deepEqual(titled(replica, Ascending), ['todo-1:first', 'todo-2:edited']);
+
+	// The create's bound ends: the edit never listed the row, so the list
+	// is the server's again.
+	await scheduler.advance(HOLD_MS / 2);
+	assert.deepEqual(memberships(), { held: 1, fenced: 0 });
+	assert.deepEqual(listed(replica, Ascending), ['todo-1']);
 	await scheduler.advance(HOLD_MS / 2);
 	assert.deepEqual(memberships(), NONE);
-	assert.deepEqual(listed(replica, Ascending), ['todo-1']);
 	runtime.dispose();
 });
 
@@ -692,6 +829,197 @@ test('purge and cold hydration clear membership holds', async () => {
 	replica.invalidateAuthorization();
 	assert.deepEqual(memberships(), NONE);
 	assert.equal(replica.hydrate(seed, seed.scope), true);
+	assert.deepEqual(listed(replica, Ascending), ['todo-1']);
+	assert.deepEqual(memberships(), NONE);
+	runtime.dispose();
+});
+
+test('only an observation by the list\'s own projector makes its omission authoritative', async () => {
+	const { replica, memberships } = replicaWithLists([Ascending], {
+		otherProjection: 'todo-stats-projector'
+	});
+	const { run, runtime } = eventualRuntime(replica);
+	const created = await createProven(replica, run);
+
+	// The frame also reads a second read model, whose projector observed the
+	// command; the list's projector has not.
+	const stats = {
+		...projectionObservation(created.metadata, Todo),
+		projection: 'pp1:stats-program',
+		model: 'TodoStatsView'
+	};
+	writeList(replica, Ascending, {
+		position: '2',
+		ids: ['todo-1'],
+		live: true,
+		otherProjection: 'todo-stats-projector',
+		observations: [stats]
+	});
+	assert.deepEqual(listed(replica, Ascending), ['todo-1', 'todo-2']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 1 });
+
+	// The list's projector observed it too: the omission is the truth.
+	writeList(replica, Ascending, {
+		position: '3',
+		ids: ['todo-1'],
+		live: true,
+		otherProjection: 'todo-stats-projector',
+		observations: [stats, projectionObservation(created.metadata, Todo)]
+	});
+	assert.deepEqual(listed(replica, Ascending), ['todo-1']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 0 });
+	runtime.dispose();
+});
+
+test('a proven update of a listed row holds no membership', async () => {
+	const { replica, memberships } = replicaWithLists([Ascending]);
+	const { run, runtime } = eventualRuntime(replica);
+	const renamed = await run(
+		{ id: 'todo-1', title: 'renamed' },
+		{ commandId: commandId(1) }
+	);
+	writeTodo(replica, {
+		id: 'todo-1',
+		position: '2',
+		title: 'renamed',
+		observations: [projectionObservation(renamed.metadata, Todo)]
+	});
+	assert.equal((await renamed.projected).state, 'atomic');
+	assert.deepEqual(titled(replica, Ascending), ['todo-1:renamed']);
+
+	// The server's list no longer has the row, and says nothing about the
+	// update: the row was listed before the command, so the command did not
+	// put it there and nothing holds it.
+	writeList(replica, Ascending, { position: '2', ids: ['todo-3'], live: true });
+	assert.deepEqual(listed(replica, Ascending), ['todo-3']);
+	assert.equal(memberships().fenced, 0);
+	runtime.dispose();
+});
+
+test('a proven update holds the row in a list it moved into, loaded before or after proof', async () => {
+	const { replica, memberships } = replicaWithLists([Posted], {
+		ids: new Map([[Posted, []]])
+	});
+	writeList(replica, Ascending, { position: '1', ids: ['todo-1'] });
+	replica.retainOperation(Ascending, {});
+	const { run, runtime } = eventualRuntime(replica);
+	const posted = await run(
+		{ id: 'todo-1', title: 'posted' },
+		{ commandId: commandId(1) }
+	);
+	assert.deepEqual(listed(replica, Posted), ['todo-1']);
+	writeTodo(replica, {
+		id: 'todo-1',
+		position: '2',
+		title: 'posted',
+		observations: [projectionObservation(posted.metadata, Todo)]
+	});
+	assert.equal((await posted.projected).state, 'atomic');
+
+	// Posted's read model lags: the update moved the row in, so it stays.
+	writeList(replica, Posted, { position: '2', ids: [], live: true });
+	assert.deepEqual(listed(replica, Posted), ['todo-1']);
+	// Ascending listed the row before: its omission is the server's.
+	writeList(replica, Ascending, { position: '2', ids: ['todo-3'] });
+	assert.deepEqual(listed(replica, Ascending), ['todo-3']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 1 });
+	runtime.dispose();
+});
+
+test('a held row leaves a filtered list when its confirmed fields leave the filter', async () => {
+	const { replica, memberships } = replicaWithLists([Ascending, Posted], {
+		ids: new Map([[Posted, []]])
+	});
+	const { run, runtime } = eventualRuntime(replica);
+	await createProven(replica, run);
+	assert.deepEqual(listed(replica, Posted), ['todo-2']);
+
+	writeList(replica, Posted, { position: '2', ids: [], live: true });
+	writeList(replica, Ascending, { position: '2', ids: ['todo-1'], live: true });
+	assert.deepEqual(listed(replica, Posted), ['todo-2']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 2 });
+
+	// The server renamed the row: it no longer belongs to Posted, and still
+	// belongs to Ascending.
+	writeTodo(replica, { position: '5', title: 'renamed' });
+	assert.deepEqual(listed(replica, Posted), []);
+	assert.deepEqual(titled(replica, Ascending), ['todo-1:first', 'todo-2:renamed']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 1 });
+	runtime.dispose();
+});
+
+test('a held row takes its place in a full first page until the page shows or covers it', async () => {
+	const { replica, memberships } = replicaWithLists([FirstTwo], {
+		ids: new Map([[FirstTwo, ['todo-1', 'todo-3']]])
+	});
+	const { run, runtime } = eventualRuntime(replica);
+	const created = await createProven(replica, run);
+	assert.deepEqual(listed(replica, FirstTwo), ['todo-1', 'todo-2']);
+
+	// The page's read model lags. The held row sorts into the page and
+	// displaces its last row, as the optimistic insert did; the page still
+	// reads as the complete window it is.
+	writeList(replica, FirstTwo, {
+		position: '2',
+		ids: ['todo-1', 'todo-3'],
+		live: true
+	});
+	assert.deepEqual(listed(replica, FirstTwo), ['todo-1', 'todo-2']);
+	assert.equal(replica.read(FirstTwo, {}).complete, true);
+	assert.deepEqual(memberships(), { held: 1, fenced: 1 });
+
+	// Covered by the page's projector: the server's page is the truth.
+	writeList(replica, FirstTwo, {
+		position: '3',
+		ids: ['todo-1', 'todo-3'],
+		live: true,
+		observations: [projectionObservation(created.metadata, Todo)]
+	});
+	assert.deepEqual(listed(replica, FirstTwo), ['todo-1', 'todo-3']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 0 });
+	runtime.dispose();
+});
+
+test('a later offset page and a cursor window are not held', async () => {
+	const lists = [Ascending, SecondPage, CursorPage];
+	const { replica, memberships } = replicaWithLists(lists, {
+		ids: new Map([
+			[SecondPage, ['todo-3', 'todo-4']],
+			[CursorPage, ['todo-3', 'todo-4']]
+		])
+	});
+	const { run, runtime } = eventualRuntime(replica);
+	await createProven(replica, run);
+
+	// Neither window can place a row locally: their server pages stand.
+	writeList(replica, SecondPage, { position: '2', ids: ['todo-3', 'todo-4'], live: true });
+	writeList(replica, CursorPage, { position: '2', ids: ['todo-3', 'todo-4'], live: true });
+	writeList(replica, Ascending, { position: '2', ids: ['todo-1'], live: true });
+	assert.deepEqual(listed(replica, SecondPage), ['todo-3', 'todo-4']);
+	assert.deepEqual(listed(replica, CursorPage), ['todo-3', 'todo-4']);
+	assert.deepEqual(listed(replica, Ascending), ['todo-1', 'todo-2']);
+	assert.deepEqual(memberships(), { held: 1, fenced: 1 });
+	runtime.dispose();
+});
+
+test('a local delete of a held row hides it, and its tombstone ends the hold', async () => {
+	const { replica, memberships } = replicaWithLists([Ascending]);
+	const { run, runtime } = eventualRuntime(replica);
+	await createProven(replica, run);
+	writeList(replica, Ascending, { position: '2', ids: ['todo-1'], live: true });
+	assert.deepEqual(listed(replica, Ascending), ['todo-1', 'todo-2']);
+
+	const key = replicaRecordKey(Todo, 'todo-2');
+	replica.createOptimisticLayer(
+		'delete-todo-2',
+		(writer) => writer.tombstoneRecord(Todo, 'todo-2'),
+		[{ kind: 'delete', model: Todo.id, key }]
+	);
+	assert.deepEqual(listed(replica, Ascending), ['todo-1']);
+
+	// The delete lands: the server tombstones the row.
+	writeTodo(replica, { position: '6', tombstone: true });
+	assert.equal(replica.rejectOptimisticLayer('delete-todo-2'), true);
 	assert.deepEqual(listed(replica, Ascending), ['todo-1']);
 	assert.deepEqual(memberships(), NONE);
 	runtime.dispose();

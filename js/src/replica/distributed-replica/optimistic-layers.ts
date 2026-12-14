@@ -11,12 +11,14 @@ import {
 import { unrefTimer, type Scheduler } from '../../lib/backoff.js';
 import type {
 	ReplicaIndexMembershipHold,
+	ReplicaIndexMembershipHolds,
 	ReplicaIndexSemanticChange
 } from '../index-maintenance/types.js';
 import type {
 	ReplicaBaseWriter,
 	ReplicaOptimisticWriter,
-	ReplicaRevalidationPlan
+	ReplicaRevalidationPlan,
+	ReplicaValue
 } from '../types.js';
 import { protocolInvalid } from './clocks.js';
 import { MEMBERSHIP_HOLD_MS } from './constants.js';
@@ -35,8 +37,17 @@ import {
 } from './optimistic.js';
 import type { OptimisticReceiptState } from './types.js';
 
-const EMPTY_HOLDS: readonly ReplicaIndexMembershipHold[] = Object.freeze([]);
+const NO_HOLDS: ReplicaIndexMembershipHolds = new Map();
 const NO_MEMBERSHIPS = Object.freeze({ held: 0, fenced: 0 });
+
+type RecordFields = Readonly<Record<string, ReplicaValue>>;
+
+/** A row a pending layer upserts, and its confirmed fields before it. */
+type Upsert = {
+	readonly model: string;
+	/** Absent when the confirmed base lacked the row: the command creates it. */
+	readonly before: RecordFields | undefined;
+};
 
 type OptimisticReceiptPlan = {
 	readonly updates: Map<string, OptimisticReceiptState>;
@@ -52,8 +63,15 @@ type MembershipHold = {
 	readonly causationId: string | undefined;
 	/** Scheduler time at which the hold ends whatever the lists show. */
 	readonly expires: number;
-	/** Held rows by record key, with the indexes each one no longer needs. */
-	readonly rows: Map<string, { readonly model: string; readonly released: Set<string> }>;
+	/** Held rows by record key. */
+	readonly rows: Map<string, HeldRow>;
+};
+
+type HeldRow = Upsert & {
+	/** Indexes that list the row only through this hold. */
+	readonly held: Set<string>;
+	/** Indexes whose own snapshot showed the row or covered the command. */
+	readonly released: Set<string>;
 };
 
 /**
@@ -65,13 +83,21 @@ type MembershipHold = {
  * list's read model may lag the row's own (the proof). It contributes list
  * membership only, through index maintenance: the row's fields are the
  * confirmed base's (a row the base lacks is listed nowhere), and every server
- * snapshot is admitted; the hold adds the row to a list that lacks it. For
- * one index it ends when that index's snapshot includes the row or observed
- * the command (then an omission is authoritative); for every index when the
- * server tombstones the row, at `MEMBERSHIP_HOLD_MS` after proof, on purge,
- * and on cold hydration. A snapshot that can show neither (its positions
- * are not comparable, or it reports no observation of the command) leaves
- * the hold to that time bound.
+ * snapshot is admitted; the hold adds the row to a list that lacks it.
+ *
+ * It holds a row in a list only where the command put it there. At proof,
+ * those are the lists the optimistic view shows the row in and the confirmed
+ * base does not. A list a result writes later is held when it lacks the row
+ * and does not cover the command; index maintenance then places the row only
+ * if the command created it or its fields before the command did not belong
+ * to that list. A list that listed the row before is never held.
+ *
+ * For one index the hold ends when a snapshot of it includes the row or
+ * observed the command (then an omission is authoritative); for every index
+ * when the server tombstones the row, at `MEMBERSHIP_HOLD_MS` after proof, on
+ * purge, and on cold hydration. A snapshot that can show neither (its
+ * positions are not comparable, or it reports no observation of the command)
+ * leaves the hold to that time bound.
  */
 export class OptimisticLayers {
 	readonly #engine: CacheEngine;
@@ -84,9 +110,11 @@ export class OptimisticLayers {
 	/** The visible lists must be derived again: a hold ended or released one. */
 	readonly #membershipChanged: () => void;
 	readonly #receipts = new Map<string, OptimisticReceiptState>();
-	/** Rows (record key to model) each pending layer upserts. */
-	readonly #upserts = new Map<string, ReadonlyMap<string, string>>();
+	/** Rows (by record key) each pending layer upserts. */
+	readonly #upserts = new Map<string, ReadonlyMap<string, Upsert>>();
 	readonly #memberships = new Map<string, MembershipHold>();
+	/** `membershipHolds()`, kept until a hold changes. */
+	#heldIndexes: ReplicaIndexMembershipHolds | undefined;
 	#expiryTimer: unknown;
 	readonly #freshnessPlans = new Map<
 		string,
@@ -290,6 +318,7 @@ export class OptimisticLayers {
 			return confirm();
 		} catch (error) {
 			for (const id of held) this.#memberships.delete(id);
+			this.#heldIndexes = undefined;
 			throw error;
 		}
 	}
@@ -390,34 +419,43 @@ export class OptimisticLayers {
 	}
 
 	/**
-	 * The rows confirmed commands hold, as index maintenance applies them. A
-	 * row two commands hold stays in every index either one has not released.
+	 * The rows confirmed commands hold, by the index each is held in, as index
+	 * maintenance applies them. The same map until a hold changes. A row two
+	 * commands hold stays in every index either one holds it in.
 	 */
-	membershipHolds(): readonly ReplicaIndexMembershipHold[] {
-		if (this.#memberships.size === 0) return EMPTY_HOLDS;
-		const rows = new Map<string, ReplicaIndexMembershipHold>();
+	membershipHolds(): ReplicaIndexMembershipHolds {
+		if (this.#memberships.size === 0) return NO_HOLDS;
+		if (this.#heldIndexes !== undefined) return this.#heldIndexes;
+		const indexes = new Map<string, ReplicaIndexMembershipHold[]>();
 		for (const hold of this.#memberships.values()) {
 			for (const [key, row] of hold.rows) {
-				const other = rows.get(key);
-				rows.set(key, {
+				const held: ReplicaIndexMembershipHold = Object.freeze({
 					model: row.model,
 					key,
-					released:
-						other === undefined
-							? row.released
-							: new Set([...row.released].filter((index) => other.released.has(index)))
+					...(row.before === undefined ? {} : { before: row.before })
 				});
+				for (const indexKey of row.held) {
+					const rows = indexes.get(indexKey);
+					if (rows === undefined) indexes.set(indexKey, [held]);
+					else rows.push(held);
+				}
 			}
 		}
-		return [...rows.values()];
+		this.#heldIndexes = indexes;
+		return indexes;
 	}
 
 	/**
-	 * Settle the holds against a committed result: the indexes it `wrote`
-	 * release each held row they include, and every held row of a command its
-	 * snapshot `observed` (that list's read model has the command, so its
-	 * omission is the truth). A row the server tombstoned ends everywhere.
-	 * Costs nothing without holds.
+	 * Settle the holds against a committed result, for each index it `wrote`:
+	 * a held row the index includes, or whose command its snapshot `observed`
+	 * (that list's projector has the command, so its omission is the truth),
+	 * is released there; a row it lacks and does not cover is held there,
+	 * unless that index released it before. A row the server tombstoned ends
+	 * everywhere. Costs nothing without holds.
+	 *
+	 * An observation names the program that projected it, which is not the
+	 * index's projector name, but a model has one projector: an observation
+	 * of the held row's model is one by the projector of the lists of it.
 	 */
 	settleMemberships(
 		wrote: readonly string[],
@@ -425,21 +463,30 @@ export class OptimisticLayers {
 	): void {
 		if (this.#memberships.size === 0) return;
 		let changed = false;
-		const covering = new Set<string>(observed.map(({ causationId }) => causationId));
+		const covering = new Set<string>(
+			observed.map(({ causationId, model }) => `${causationId}\0${model}`)
+		);
 		for (const indexKey of wrote) {
-			const records = this.#engine.readConfirmed(
-				(base) => base.index(indexKey)?.records
-			);
-			if (records === undefined) continue;
-			let included: Set<string> | undefined;
+			let records: ReadonlySet<string> | undefined;
 			for (const hold of this.#memberships.values()) {
-				const covers =
-					hold.causationId !== undefined && covering.has(hold.causationId);
 				for (const [key, row] of hold.rows) {
 					if (row.released.has(indexKey)) continue;
-					if (!covers && !(included ??= new Set(records)).has(key)) continue;
-					row.released.add(indexKey);
-					changed = true;
+					records ??= new Set(
+						this.#engine.readConfirmed((base) => base.index(indexKey)?.records) ??
+							[]
+					);
+					if (
+						records.has(key) ||
+						(hold.causationId !== undefined &&
+							covering.has(`${hold.causationId}\0${row.model}`))
+					) {
+						row.held.delete(indexKey);
+						row.released.add(indexKey);
+						changed = true;
+					} else if (!row.held.has(indexKey)) {
+						row.held.add(indexKey);
+						changed = true;
+					}
 				}
 			}
 		}
@@ -451,7 +498,7 @@ export class OptimisticLayers {
 			}
 			if (hold.rows.size === 0) this.#memberships.delete(id);
 		}
-		if (changed) this.#membershipChanged();
+		if (changed) this.#membershipsChanged();
 	}
 
 	/**
@@ -517,6 +564,7 @@ export class OptimisticLayers {
 		this.#receipts.clear();
 		this.#upserts.clear();
 		this.#memberships.clear();
+		this.#heldIndexes = undefined;
 		if (this.#expiryTimer !== undefined) {
 			this.#scheduler.clearTimeout(this.#expiryTimer);
 			this.#expiryTimer = undefined;
@@ -535,30 +583,64 @@ export class OptimisticLayers {
 		id: string,
 		changes: readonly ReplicaIndexSemanticChange[]
 	): void {
-		const rows = new Map<string, string>();
+		// A replaced layer keeps the fields its rows had before the command.
+		const previous = this.#upserts.get(id);
+		const rows = new Map<string, Upsert>();
 		for (const change of changes) {
-			if (change.kind === 'upsert') rows.set(change.key, change.model);
-			else if (change.kind === 'delete') rows.delete(change.key);
+			if (change.kind === 'upsert') {
+				rows.set(
+					change.key,
+					previous?.get(change.key) ?? {
+						model: change.model,
+						before: this.#engine.readConfirmed(
+							(base) => base.record(change.key)?.fields as RecordFields | undefined
+						)
+					}
+				);
+			} else if (change.kind === 'delete') {
+				rows.delete(change.key);
+			}
 		}
 		if (rows.size === 0) this.#upserts.delete(id);
 		else this.#upserts.set(id, rows);
 	}
 
-	/** Start holding the rows a retiring layer upserted; false if none. */
+	/**
+	 * Start holding the rows a retiring layer upserted, in the lists its
+	 * optimistic view shows them in and the confirmed base does not; false if
+	 * it upserted none. Lists written later are settled as results arrive.
+	 */
 	#hold(id: string, causationId: string | undefined): boolean {
 		const upserts = this.#upserts.get(id);
 		if (upserts === undefined) return false;
 		const rows: MembershipHold['rows'] = new Map();
-		for (const [key, model] of upserts) {
-			rows.set(key, { model, released: new Set() });
+		for (const [key, upsert] of upserts) {
+			rows.set(key, { ...upsert, held: new Set(), released: new Set() });
+		}
+		for (const write of this.#engine.derivedIndexWrites()) {
+			let base: readonly string[] | undefined;
+			for (const [key, row] of rows) {
+				if (!write.records.includes(key)) continue;
+				base ??=
+					this.#engine.readConfirmed((reader) => reader.index(write.key)?.records) ??
+					[];
+				(base.includes(key) ? row.released : row.held).add(write.key);
+			}
 		}
 		this.#memberships.set(id, {
 			causationId,
 			expires: this.#scheduler.now() + MEMBERSHIP_HOLD_MS,
 			rows
 		});
+		this.#heldIndexes = undefined;
 		this.#scheduleExpiry();
 		return true;
+	}
+
+	/** The visible lists must be derived again: a hold changed. */
+	#membershipsChanged(): void {
+		this.#heldIndexes = undefined;
+		this.#membershipChanged();
 	}
 
 	/** Every hold ends after the same time, so the timer follows the oldest. */
@@ -575,7 +657,7 @@ export class OptimisticLayers {
 				this.#memberships.delete(id);
 				changed = true;
 			}
-			if (changed) this.#membershipChanged();
+			if (changed) this.#membershipsChanged();
 			this.#scheduleExpiry();
 		}, Math.max(0, due - this.#scheduler.now()));
 		unrefTimer(this.#expiryTimer);

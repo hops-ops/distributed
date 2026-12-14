@@ -407,16 +407,18 @@ export class ReplicaAuthority {
 				);
 			}
 			matchReplicaTrustedPresetInventory(operationDescriptors, presets);
+			if (this.#scope !== nextScope) return presets;
 			if (
-				this.#scope === nextScope &&
 				trustedPresetInventoryFingerprint(this.#trustedPresets) !==
-					trustedPresetInventoryFingerprint(presets)
+				trustedPresetInventoryFingerprint(presets)
 			) {
 				throw new TypeError(
 					'trusted presets changed within one authoritative cache scope'
 				);
 			}
-			return presets;
+			// The same presets keep their identity: index maintenance reuses
+			// what it derived from them while they are unchanged.
+			return this.#trustedPresets;
 		} catch {
 			if (this.#scope !== undefined) this.#purge();
 			protocolInvalid('extensions.distributed.trustedPresets');

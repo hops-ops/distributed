@@ -1,5 +1,6 @@
 /**
- * Counts of the cache engine's work, summed over every engine in the process.
+ * Counts of the cache engine's work, and of the index maintenance that feeds
+ * it derived indexes, summed over every engine in the process.
  * The scaling test and benchmark read them to show that a transaction costs
  * what it changed, not what the cache holds; nothing else reads them.
  */
@@ -15,5 +16,11 @@ export const cacheEngineWork = {
 	/** Index keys handed to a reader that listed them. */
 	indexKeysListed: 0,
 	/** Watcher selector runs caused by a committed transaction. */
-	reselections: 0
+	reselections: 0,
+	/**
+	 * Record comparisons index maintenance made to place the rows membership
+	 * holds keep listed: none for a write that changes neither a held list
+	 * nor a held row, and a binary search's worth to place one.
+	 */
+	heldMembershipComparisons: 0
 };

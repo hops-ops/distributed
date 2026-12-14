@@ -109,6 +109,7 @@ export type {
 	ReplicaIndexMaintenanceRegistry,
 	ReplicaIndexMaintenanceSnapshot,
 	ReplicaIndexMembershipHold,
+	ReplicaIndexMembershipHolds,
 	ReplicaIndexPlanRegistration,
 	ReplicaIndexRecordChange,
 	ReplicaIndexRelationshipChange,

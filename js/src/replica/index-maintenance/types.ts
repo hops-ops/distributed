@@ -40,16 +40,24 @@ export type ReplicaIndexSemanticLayer = {
 };
 
 /**
- * A row a confirmed command keeps listed while the lists it belongs to catch
- * up. It changes no field and never removes or reorders a member: it only
- * inserts its confirmed row, where that row's fields place it, into a
- * complete index that lacks it and is not one of `released`.
+ * A row a confirmed command keeps listed in one index while that list
+ * catches up. It changes no field and never removes or reorders a member: it
+ * only inserts its confirmed row, where that row's fields place it, into the
+ * complete index that lacks it, if the row belongs there and the command put
+ * it there: the command created the row (`before` is absent), or the row's
+ * fields `before` the command do not belong to that list.
  */
 export type ReplicaIndexMembershipHold = {
 	readonly model: string;
 	readonly key: string;
-	readonly released: ReadonlySet<string>;
+	readonly before?: Readonly<Record<string, ReplicaValue>>;
 };
+
+/** The rows held in each index, by index key. */
+export type ReplicaIndexMembershipHolds = ReadonlyMap<
+	string,
+	readonly ReplicaIndexMembershipHold[]
+>;
 
 /**
  * Confirmed state, read by key. Evaluation looks up the records its layers
@@ -116,7 +124,7 @@ export interface ReplicaIndexMaintenanceRegistry {
 		snapshot: ReplicaIndexMaintenanceSnapshot,
 		layers: readonly ReplicaIndexSemanticLayer[],
 		trustedPresets?: readonly DistributedTrustedPreset[],
-		holds?: readonly ReplicaIndexMembershipHold[]
+		holds?: ReplicaIndexMembershipHolds
 	): readonly ReplicaIndexMaintenanceDecision[];
 	clear(): void;
 }

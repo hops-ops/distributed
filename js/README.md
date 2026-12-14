@@ -784,6 +784,42 @@ layer is retired only by a matching canonical query or live frame, so an
 `@load` operation does not need to become `@live` merely to complete a causal
 wait. A later query or navigation can still supply that canonical frame.
 
+### Lists after proof: membership holds
+
+A frame that proves an Eventual command shows that the row's read model has
+it. A list built by another projector may still lag. When the proof retires the
+layer, the replica keeps a **membership hold**. The hold keeps the row in the
+lists the command put it in, so the row does not vanish and come back. A
+hold:
+
+- adds list membership only. Row fields always come from the confirmed cache,
+  and every server snapshot is applied. The hold inserts the row, where its
+  confirmed fields sort it, into a complete, locally maintained list (a
+  complete list, or the first page of an offset list) that lacks it.
+- holds only what the command did. At proof, that means the lists the
+  optimistic view showed the row in and the server's list did not. For a list
+  loaded later, the row is held only if the command created it, or if its
+  fields before the command did not belong to that list. Updating a row that
+  was already listed takes no hold. A row whose confirmed fields no longer
+  match a list's filter is not placed in that list.
+- is released per list when a snapshot of that list includes the row, or when
+  the snapshot reports that the list's projector observed the command. In the
+  second case the list's omission is authoritative.
+- ends for every list when the server tombstones the row, on purge, on cold
+  hydration, or `MEMBERSHIP_HOLD_MS` (30 s) after proof, whichever comes
+  first.
+
+Some lists never produce a snapshot that can release a hold:
+
+- lists under row-filtered authorization, whose index positions are not
+  comparable;
+- snapshot-only or HTTP-only lists that report no observation of the command.
+
+These lists keep the row until the 30 s bound. A list that would need
+revalidation to insert a row (a later offset page, a cursor window) is never
+held. Diagnostics report `memberships.held` (rows held for proven commands)
+and `memberships.fenced` (list memberships shown only through a hold).
+
 Applications do not provide list targets, merge functions, mutation update
 callbacks, board simulators, or invalidation maps. If the compiler cannot prove
 safe maintenance, the generated plan marks the affected projection stale and
