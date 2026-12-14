@@ -1,3 +1,4 @@
+use super::SurfaceError;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::projection::catalog::{ActiveProjectionBindings, ProjectionCatalog};
@@ -112,13 +113,13 @@ impl SurfaceModeledProjection {
     /// registration. Executor routes, server executor closures, and physical
     /// topology are intentionally excluded; the program IR and binding
     /// compatibility fields remain canonical identity material.
-    pub(crate) fn canonical_contract_value(&self) -> Result<serde_json::Value, String> {
+    pub(crate) fn canonical_contract_value(&self) -> Result<serde_json::Value, SurfaceError> {
         let program = if let Some(raw_program) = &self.raw_program {
             serde_json::to_value(raw_program).map_err(|error| error.to_string())?
         } else if let Some(selected) = &self.selected {
             serde_json::to_value(selected).map_err(|error| error.to_string())?
         } else {
-            return Err("modeled projection has no canonical program material".to_owned());
+            return Err("modeled projection has no canonical program material".into());
         };
         let program = crate::application::compact_projection_program_contract(program)
             .map_err(|error| error.to_string())?;
@@ -189,7 +190,7 @@ impl SurfaceModeledProjection {
         catalog: &ProjectionCatalog,
         active: &ActiveProjectionBindings,
         binding_id: ProjectionBindingId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SurfaceError> {
         let active_bytes = active
             .canonical_bytes()
             .map_err(|error| error.to_string())?;
@@ -244,7 +245,7 @@ impl SurfaceModeledProjection {
         catalog: &ProjectionCatalog,
         active: &ActiveProjectionBindings,
         binding_id: ProjectionBindingId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SurfaceError> {
         let program = descriptor.program().map_err(|error| error.to_string())?;
         let executor = descriptor
             .server_executor()
@@ -375,7 +376,7 @@ impl SurfaceModeledProjection {
         owner_name: &str,
         kind: SurfaceProjectionOwnerKind,
         models: &BTreeMap<String, SurfaceModel>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SurfaceError> {
         let (program, binding) = self.raw().ok_or_else(|| {
             "selected modeled projection cannot be reattached to a catalog Surface".to_owned()
         })?;
@@ -383,7 +384,8 @@ impl SurfaceModeledProjection {
             return Err(format!(
                 "modeled projection owner `{owner_name}` differs from binding owner `{}`",
                 self.owner
-            ));
+            )
+            .into());
         }
         let expected_placement = match kind {
             SurfaceProjectionOwnerKind::Async => ProjectionPlacement::Eventual,
@@ -393,7 +395,8 @@ impl SurfaceModeledProjection {
             return Err(format!(
                 "modeled projection owner `{owner_name}` has incompatible {:?} placement",
                 binding.placement()
-            ));
+            )
+            .into());
         }
         let output_models = binding
             .outputs()
@@ -405,7 +408,8 @@ impl SurfaceModeledProjection {
                 return Err(format!(
                     "modeled projection owner `{owner_name}` targets unknown surface model `{}`",
                     output.model()
-                ));
+                )
+                .into());
             };
             if output.storage() != model.table_name
                 || !output.schema().has_same_storage_contract(&model.schema)
@@ -413,7 +417,7 @@ impl SurfaceModeledProjection {
                 return Err(format!(
                     "modeled projection owner `{owner_name}` output `{}` does not match the authoritative Surface schema",
                     output.model()
-                ));
+                ).into());
             }
         }
         for arm in program.arms() {
@@ -422,7 +426,7 @@ impl SurfaceModeledProjection {
                     return Err(format!(
                         "modeled projection owner `{owner_name}` operation `{}` targets an undeclared binding output",
                         operation.operation_id()
-                    ));
+                    ).into());
                 }
             }
         }
@@ -435,7 +439,7 @@ impl SurfaceModeledProjection {
     pub(super) fn select_for_models(
         &self,
         models: &BTreeMap<String, SurfaceModel>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, SurfaceError> {
         let (program, _) = self
             .raw()
             .ok_or_else(|| "modeled projection was already Surface-selected".to_owned())?;
@@ -506,7 +510,7 @@ impl SurfaceModeledProjection {
 /// participate in the contract used to mint new same-transaction work.
 pub(crate) fn validate_direct_modeled_owner_compatibility(
     owners: &[SurfaceProjectionOwner],
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     for owner in owners {
         if owner.kind != SurfaceProjectionOwnerKind::Direct || owner.modeled.is_empty() {
             continue;
@@ -533,25 +537,27 @@ pub(crate) fn validate_direct_modeled_owner_compatibility(
                     "direct modeled projection owner `{}` has incompatible {:?} placement",
                     owner.name,
                     binding.placement()
-                ));
+                )
+                .into());
             }
             if binding.physical_topology() != first_binding.physical_topology() {
                 return Err(format!(
                     "direct modeled projection owner `{}` has incompatible active physical topologies",
                     owner.name
-                ));
+                ).into());
             }
             if binding.partition() != first_binding.partition() {
                 return Err(format!(
                     "direct modeled projection owner `{}` has incompatible active partition protocols",
                     owner.name
-                ));
+                ).into());
             }
             if modeled.route() != first.route() {
                 return Err(format!(
                     "direct modeled projection owner `{}` has incompatible active executor routes",
                     owner.name
-                ));
+                )
+                .into());
             }
         }
         if binding_owners != BTreeSet::from([owner.name.as_str()]) {
@@ -563,7 +569,8 @@ pub(crate) fn validate_direct_modeled_owner_compatibility(
                     .map(|binding_owner| format!("`{binding_owner}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
-            ));
+            )
+            .into());
         }
     }
     Ok(())
@@ -571,7 +578,7 @@ pub(crate) fn validate_direct_modeled_owner_compatibility(
 
 pub(crate) fn modeled_owner_partition_contract(
     owner: &SurfaceProjectionOwner,
-) -> Result<crate::projection_protocol::ProjectionPartitionSpec, String> {
+) -> Result<crate::projection_protocol::ProjectionPartitionSpec, SurfaceError> {
     let active = owner
         .modeled
         .iter()
@@ -595,7 +602,8 @@ pub(crate) fn modeled_owner_partition_contract(
             return Err(format!(
                 "modeled projection owner `{}` has incompatible active partition contracts",
                 owner.name
-            ));
+            )
+            .into());
         }
     }
     match first_program.partition() {
@@ -613,6 +621,7 @@ pub(crate) fn modeled_owner_partition_contract(
                     "modeled projection owner `{}` has invalid active partition contract: {error}",
                     owner.name
                 )
+                .into()
             })
         }
     }
@@ -626,7 +635,7 @@ pub(crate) fn compile_projection_owner_topology<'a>(
         crate::projection_protocol::ProjectorTopologyId,
         Vec<crate::projection_protocol::ProjectionModelOwnership>,
     ),
-    String,
+    SurfaceError,
 > {
     let schemas = schemas.into_iter().collect::<Vec<_>>();
     if owner.modeled.is_empty() {
@@ -637,7 +646,7 @@ pub(crate) fn compile_projection_owner_topology<'a>(
             &owner.partition,
             schemas,
         )
-        .map_err(|error| error.to_string());
+        .map_err(|error| error.to_string().into());
     }
 
     let live = owner
@@ -681,7 +690,8 @@ pub(crate) fn compile_projection_owner_topology<'a>(
             return Err(format!(
                 "modeled projection owner `{}` has incompatible live physical topologies",
                 owner.name
-            ));
+            )
+            .into());
         }
         active_models.extend(modeled.output_models().iter().cloned());
     }
@@ -694,7 +704,7 @@ pub(crate) fn compile_projection_owner_topology<'a>(
         return Err(format!(
             "modeled projection owner `{}` does not have authoritative schemas for every live output",
             owner.name
-        ));
+        ).into());
     }
     let mut tables = BTreeSet::new();
     let mut ownership = Vec::with_capacity(schemas.len());
@@ -703,7 +713,7 @@ pub(crate) fn compile_projection_owner_topology<'a>(
             return Err(format!(
                 "modeled projection owner `{}` assigns more than one live model to physical table `{}`",
                 owner.name, schema.table_name
-            ));
+            ).into());
         }
         ownership.push(
             crate::projection_protocol::ProjectionModelOwnership::new(
@@ -720,7 +730,7 @@ fn validate_program_partition_binding(
     owner: &str,
     program: &ProjectionProgram,
     binding: &ProjectionBinding,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     let expected = serde_json::to_value(program.partition()).map_err(|error| {
         format!("modeled projection owner `{owner}` cannot encode its program partition: {error}")
     })?;
@@ -728,7 +738,8 @@ fn validate_program_partition_binding(
         return Err(format!(
             "modeled projection owner `{owner}` binding `{}` partition differs from its program",
             binding.id()
-        ));
+        )
+        .into());
     }
     Ok(())
 }
@@ -935,11 +946,12 @@ fn validate_direct_program(
     program: &ProjectionProgram,
     binding: &ProjectionBinding,
     models: &BTreeMap<String, SurfaceModel>,
-) -> Result<(), String> {
+) -> Result<(), SurfaceError> {
     let [output] = binding.outputs() else {
         return Err(format!(
             "direct modeled projection `{owner}` must own exactly one output model"
-        ));
+        )
+        .into());
     };
     let model = models
         .get(output.model())
@@ -975,7 +987,8 @@ fn validate_direct_program(
             return Err(format!(
                 "direct modeled projection `{owner}` arm `{}` must contain exactly one operation",
                 arm.arm_id()
-            ));
+            )
+            .into());
         };
         let operation_fields = operation
             .fields()
@@ -996,7 +1009,7 @@ fn validate_direct_program(
             return Err(format!(
                 "direct modeled projection `{owner}` arm `{}` is not one complete logical full-row upsert",
                 arm.arm_id()
-            ));
+            ).into());
         }
     }
     Ok(())

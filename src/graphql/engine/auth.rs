@@ -79,7 +79,7 @@ pub(crate) fn role_authorization_info(
         external,
     })
     .map_err(|_| {
-        GraphqlBuildError(format!(
+        GraphqlBuildError::Invalid(format!(
             "failed to encode GraphQL authorization surface for role `{role}`"
         ))
     })?;
@@ -131,7 +131,7 @@ pub(crate) fn role_authorization_info_for_roles(
         external,
     })
     .map_err(|_| {
-        GraphqlBuildError(format!(
+        GraphqlBuildError::Invalid(format!(
             "failed to encode GraphQL authorization surface for privilege `{privilege_key}`"
         ))
     })?;

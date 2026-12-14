@@ -246,10 +246,10 @@ impl TableSchema {
                 )));
             }
             if column.primary_key && column.nullable {
-                return Err(TableStoreError::Metadata(format!(
-                    "model `{}` primary-key column `{}` must be non-null",
-                    self.model_name, column.column_name
-                )));
+                return Err(TableStoreError::NullablePrimaryKey {
+                    model: self.model_name.clone(),
+                    column: column.column_name.clone(),
+                });
             }
             if let Some(foreign_key) = &column.foreign_key {
                 validate_foreign_key(&self.model_name, foreign_key)?;
@@ -291,10 +291,10 @@ impl TableSchema {
                 .find(|candidate| candidate.column_name == *column)
                 .is_some_and(|candidate| candidate.nullable)
             {
-                return Err(TableStoreError::Metadata(format!(
-                    "model `{}` primary-key column `{}` must be non-null",
-                    self.model_name, column
-                )));
+                return Err(TableStoreError::NullablePrimaryKey {
+                    model: self.model_name.clone(),
+                    column: column.clone(),
+                });
             }
         }
 

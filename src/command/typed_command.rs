@@ -149,11 +149,46 @@ pub(crate) struct TypedServiceCommandBinding {
     pub types: BTreeMap<String, (TypeId, TypeId)>,
 }
 
+/// Why a service's typed command inventory is invalid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypedCommandError {
+    /// An `Eventual` command declares no projector confirmation to wait for.
+    MissingProjectorConfirmation { command: String },
+    /// Any other invalid declaration; the message names it.
+    Invalid(String),
+}
+
+impl std::fmt::Display for TypedCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingProjectorConfirmation { command } => write!(
+                f,
+                "typed causal command `{command}` must declare at least one expected projector confirmation"
+            ),
+            Self::Invalid(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for TypedCommandError {}
+
+impl From<String> for TypedCommandError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl From<&str> for TypedCommandError {
+    fn from(message: &str) -> Self {
+        Self::Invalid(message.to_string())
+    }
+}
+
 impl TypedServiceCommandBinding {
     pub(crate) fn from_contracts(
         service_id: &str,
         contracts: &[TypedCommandContract],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TypedCommandError> {
         if service_id.trim().is_empty() {
             return Err("typed command inventory requires a non-empty service ID".into());
         }
@@ -173,32 +208,32 @@ impl TypedServiceCommandBinding {
                 return Err(format!(
                     "duplicate typed command declaration for `{}`",
                     contract.name
-                ));
+                )
+                .into());
             }
             if contract.input.type_id != Some(contract.input_type_id) {
                 return Err(format!(
                     "typed command `{}` input command metadata is missing or has a different Rust TypeId",
                     contract.name
-                ));
+                ).into());
             }
             if contract.output.type_id != Some(contract.output_type_id) {
                 return Err(format!(
                     "typed command `{}` output command metadata is missing or has a different Rust TypeId",
                     contract.name
-                ));
+                ).into());
             }
             match contract.consistency {
                 CommandConsistency::Eventual if contract.projections.selectors.is_empty() => {
-                    return Err(format!(
-                        "typed causal command `{}` must declare at least one expected projector confirmation",
-                        contract.name
-                    ));
+                    return Err(TypedCommandError::MissingProjectorConfirmation {
+                        command: contract.name.clone(),
+                    });
                 }
                 CommandConsistency::Atomic if contract.projected_model.is_none() => {
                     return Err(format!(
                         "typed projected command `{}` is missing its compiler-retained relational model",
                         contract.name
-                    ));
+                    ).into());
                 }
                 CommandConsistency::Succeeded | CommandConsistency::Eventual
                     if contract.projected_model.is_some()
@@ -207,7 +242,8 @@ impl TypedServiceCommandBinding {
                     return Err(format!(
                         "typed non-projected command `{}` cannot carry direct projection metadata",
                         contract.name
-                    ));
+                    )
+                    .into());
                 }
                 CommandConsistency::Eventual
                 | CommandConsistency::Succeeded
@@ -218,13 +254,14 @@ impl TypedServiceCommandBinding {
                     return Err(format!(
                         "typed projected command `{}` retained model has a different Rust output type",
                         contract.name
-                    ));
+                    ).into());
                 }
                 if projected.model != contract.output.name {
                     return Err(format!(
                         "typed projected command `{}` retained model `{}` differs from output `{}`",
                         contract.name, projected.model, contract.output.name
-                    ));
+                    )
+                    .into());
                 }
             }
             if let Some(target) = &contract.direct_projection {
@@ -232,13 +269,13 @@ impl TypedServiceCommandBinding {
                     return Err(format!(
                         "typed projected command `{}` direct target has a different Rust output type",
                         contract.name
-                    ));
+                    ).into());
                 }
                 if target.model != contract.output.name {
                     return Err(format!(
                         "typed projected command `{}` direct target model `{}` differs from output `{}`",
                         contract.name, target.model, contract.output.name
-                    ));
+                    ).into());
                 }
             }
             types.insert(

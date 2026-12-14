@@ -57,7 +57,7 @@ impl DistributedClientSurfaceExport {
         let service_id = service_id.into();
         let identity = match &surface.selection {
             SurfaceSelection::Catalog => {
-                return Err(ClientManifestError(
+                return Err(ClientManifestError::Invalid(
                     "client exports require an explicitly role- or application-selected Surface"
                         .into(),
                 ));
@@ -90,7 +90,7 @@ impl DistributedClientSurfaceExport {
         let service_id = service_id.into();
         let identity = match &surface.selection {
             SurfaceSelection::Catalog => {
-                return Err(ClientManifestError(
+                return Err(ClientManifestError::Invalid(
                     "client exports require an explicitly role- or application-selected Surface"
                         .into(),
                 ));
@@ -107,7 +107,7 @@ impl DistributedClientSurfaceExport {
             ),
         };
         if surface.service_binding.is_some() {
-            return Err(ClientManifestError(
+            return Err(ClientManifestError::Invalid(
                 "contract-only client export cannot carry executable Service provenance".into(),
             ));
         }
@@ -174,7 +174,7 @@ pub fn prune_client_manifest(
 ) -> Result<DistributedClientManifest, ClientManifestError> {
     let allowed: BTreeSet<String> = read_models.into_iter().map(Into::into).collect();
     if allowed.is_empty() {
-        return Err(ClientManifestError(
+        return Err(ClientManifestError::Invalid(
             "read_models allow-list must not be empty".into(),
         ));
     }
@@ -184,7 +184,7 @@ pub fn prune_client_manifest(
             .iter()
             .any(|model| model.id == *id || model.typename == *id)
         {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "read model `{id}` is not visible on this surface"
             )));
         }
@@ -291,15 +291,14 @@ fn validate_service_provenance(
 ) -> Result<(), ClientManifestError> {
     let has_typed_commands = !surface.commands.is_empty();
     match (&surface.service_binding, has_typed_commands) {
-        (Some(binding), _) if binding.service_id != service_id => Err(ClientManifestError(
-            format!(
-                "client export service ID `{service_id}` does not match typed Surface provenance `{}`",
-                binding.service_id
-            ),
-        )),
-        (None, true) => Err(ClientManifestError(
-            "typed client export requires Surface provenance from Surface::with_service"
-                .into(),
+        (Some(binding), _) if binding.service_id != service_id => {
+            Err(ClientManifestError::ServiceProvenanceMismatch {
+                requested: service_id.to_string(),
+                provenance: binding.service_id.clone(),
+            })
+        }
+        (None, true) => Err(ClientManifestError::Invalid(
+            "typed client export requires Surface provenance from Surface::with_service".into(),
         )),
         _ => Ok(()),
     }

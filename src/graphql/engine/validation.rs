@@ -15,12 +15,12 @@ pub(crate) fn validate_generated_names(
             format!("{}_aggregate", schema.table_name),
         ] {
             if !is_valid_graphql_name(&name) {
-                return Err(GraphqlBuildError(format!(
+                return Err(GraphqlBuildError::Invalid(format!(
                     "generated name `{name}` is not a valid GraphQL name"
                 )));
             }
             if !names.insert(name.clone()) {
-                return Err(GraphqlBuildError(format!(
+                return Err(GraphqlBuildError::Invalid(format!(
                     "generated name `{name}` collides with another type or field"
                 )));
             }

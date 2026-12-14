@@ -61,7 +61,9 @@ impl ClientExecutionLimits {
     ) -> Result<Self, ClientManifestError> {
         let wide = |name: &str, value: usize| {
             u64::try_from(value).map_err(|_| {
-                ClientManifestError(format!("GraphQL {name} exceeds the client manifest range"))
+                ClientManifestError::Invalid(format!(
+                    "GraphQL {name} exceeds the client manifest range"
+                ))
             })
         };
         Ok(Self {

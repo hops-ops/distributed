@@ -58,5 +58,5 @@ pub use projections::{
     CommandProjectionPureArg, CommandProjectionPureReduce, WasmPure,
 };
 pub(crate) use projections::{authenticated_user_field_preview, CommandProjectionEvents};
-pub use typed_command::{command_transition, typed_command, TypedCommand};
+pub use typed_command::{command_transition, typed_command, TypedCommand, TypedCommandError};
 pub(crate) use typed_command::{TypedCommandContract, TypedServiceCommandBinding};

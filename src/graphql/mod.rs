@@ -29,7 +29,7 @@ pub use surface::{
     ExternalReadError, ExternalReadErrorKind, ExternalReadExecutor, ExternalReadResult,
     ExternalReadSource, ExternalRoot, ExternalType, RelField, RootField, RootKind, Surface,
     SurfaceArgument, SurfaceArgumentKind, SurfaceCommand, SurfaceCommandShape, SurfaceDialect,
-    SurfaceDirectProjection, SurfaceModel, SurfaceModeledProjection, SurfaceOptions,
+    SurfaceDirectProjection, SurfaceError, SurfaceModel, SurfaceModeledProjection, SurfaceOptions,
     SurfaceProjectionOwner, SurfaceProjector, SurfaceRelationshipAggregate,
     SurfaceRelationshipKeys, SurfaceRowPolicy, SurfaceTypeDef, SurfaceTypeField,
 };

@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use super::filter::{validate_row_policy_operand_literal, FilterExpr, Operand};
 use crate::command::{
     CommandConsistency, CommandDirectProjectionTarget, CommandInputDefault, CommandProjectedModel,
-    CommandProjectionEvents, CommandProjectionPreviewSource, EffectExpression,
+    CommandProjectionEvents, CommandProjectionPreviewSource, EffectExpression, TypedCommandError,
 };
 use crate::projection_protocol::ProjectionModelOwnership;
 use crate::projection_protocol::ProjectionPartitionSpec;
@@ -34,6 +34,7 @@ mod application;
 mod build;
 mod commands;
 mod effects;
+mod error;
 pub(crate) mod external;
 mod identity;
 mod projections;
@@ -46,6 +47,7 @@ mod tests;
 
 pub use application::{surface_for_application, surface_for_role};
 pub use build::build_surface;
+pub use error::SurfaceError;
 pub use external::{
     ExternalField, ExternalReadError, ExternalReadErrorKind, ExternalReadExecutor,
     ExternalReadResult, ExternalReadSource, ExternalRoot, ExternalType,

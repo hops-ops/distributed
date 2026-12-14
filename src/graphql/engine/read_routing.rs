@@ -30,7 +30,7 @@ impl ReadRouting {
         if operation_kind(&document, operation_name.as_deref()) != Ok(OperationKind::Query)
             || self.stale_tolerant.len() >= 4096
         {
-            return Err(GraphqlBuildError(
+            return Err(GraphqlBuildError::Invalid(
                 "stale-tolerant routing requires a bounded ordinary query inventory".into(),
             ));
         }
