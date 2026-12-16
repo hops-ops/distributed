@@ -84,7 +84,14 @@ mod metrics;
 mod protocol;
 mod public_api;
 mod request;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+mod transaction;
 mod validation;
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub use transaction::GraphqlTransaction;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) use transaction::TransactionRead;
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
 mod composite_relationship_tests;

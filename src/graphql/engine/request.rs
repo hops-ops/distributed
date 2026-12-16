@@ -14,28 +14,68 @@ impl From<()> for ProtocolPreparationError {
 impl ProtocolPreparationError {
     fn into_response(self) -> Response {
         match self {
-            Self::RequiredPreset => {
-                let mut error =
-                    ServerError::new("required session input is missing or invalid", None);
-                let mut extensions = async_graphql::ErrorExtensionValues::default();
-                extensions.set("code", "BAD_REQUEST");
-                error.extensions = Some(extensions);
-                Response::from_errors(vec![error])
-            }
+            Self::RequiredPreset => bad_request("required session input is missing or invalid"),
             Self::Internal => protocol_internal_error_response(),
         }
     }
 }
 
+pub(super) fn bad_request(message: &'static str) -> Response {
+    let mut error = ServerError::new(message, None);
+    let mut extensions = async_graphql::ErrorExtensionValues::default();
+    extensions.set("code", "BAD_REQUEST");
+    error.extensions = Some(extensions);
+    Response::from_errors(vec![error])
+}
+
+pub(super) enum Mode {
+    Ordinary,
+    Stream,
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    Transaction(TransactionRead),
+}
+
+#[cfg(any(feature = "gateway", feature = "sqlite", feature = "postgres"))]
+pub(super) fn single_root_field(
+    request: &mut Request,
+) -> Option<(async_graphql::parser::types::OperationType, &str)> {
+    use async_graphql::parser::types::Selection;
+
+    let name = request.operation_name.clone();
+    let document = request.parsed_query().ok()?;
+    let operation = selected_operation(document, name.as_deref())?;
+    let mut set = &operation.selection_set.node;
+    // A valid selection set is nonempty. Exactly one field after expansion
+    // therefore means exactly one selection at each level on the way to it.
+    for _ in 0..=REQUEST_ANALYSIS_MAX_DEPTH {
+        let [item] = set.items.as_slice() else {
+            return None;
+        };
+        set = match &item.node {
+            Selection::Field(field) => return Some((operation.ty, field.node.name.node.as_str())),
+            Selection::InlineFragment(fragment) => &fragment.node.selection_set.node,
+            Selection::FragmentSpread(spread) => {
+                &document
+                    .fragments
+                    .get(&spread.node.fragment_name.node)?
+                    .node
+                    .selection_set
+                    .node
+            }
+        };
+    }
+    None
+}
+
 /// A request ready to execute, from [`GraphqlEngine::prepare`].
-struct Prepared {
-    schema: async_graphql::dynamic::Schema,
-    request: Request,
-    after: AfterExecution,
+pub(super) struct Prepared {
+    pub(super) schema: async_graphql::dynamic::Schema,
+    pub(super) request: Request,
+    pub(super) after: AfterExecution,
 }
 
 /// What each response needs once the schema has produced it.
-struct AfterExecution {
+pub(super) struct AfterExecution {
     accumulator: Option<ProtocolResponseAccumulator>,
     #[cfg(feature = "gateway")]
     read: read_routing::ReadRequest,
@@ -43,6 +83,16 @@ struct AfterExecution {
 }
 
 impl AfterExecution {
+    pub(super) fn finish_once(self, response: Response, start: std::time::Instant) -> Response {
+        let response = self.finish(response);
+        record_metrics(
+            &self.root_field,
+            metrics_status_for_response(&response),
+            start.elapsed(),
+        );
+        response
+    }
+
     /// Attach the protocol envelope (and, under `gateway`, enforce the read's
     /// freshness floor) on one response.
     fn finish(&self, response: Response) -> Response {
@@ -85,18 +135,12 @@ impl GraphqlEngine {
             schema,
             request,
             after,
-        } = match self.prepare(session, request, false) {
+        } = match self.prepare(session, request, Mode::Ordinary) {
             Ok(prepared) => prepared,
             Err(response) => return response,
         };
         let start = std::time::Instant::now();
-        let response = after.finish(schema.execute(request).await);
-        record_metrics(
-            &after.root_field,
-            metrics_status_for_response(&response),
-            start.elapsed(),
-        );
-        response
+        after.finish_once(schema.execute(request).await, start)
     }
 
     /// Execute a GraphQL subscription document as a stream of responses.
@@ -112,7 +156,7 @@ impl GraphqlEngine {
             schema,
             request,
             after,
-        } = match self.prepare(session, request, true) {
+        } = match self.prepare(session, request, Mode::Stream) {
             Ok(prepared) => prepared,
             Err(response) => return stream::once(async move { response }).boxed(),
         };
@@ -122,18 +166,18 @@ impl GraphqlEngine {
             .boxed()
     }
 
-    /// Everything both entry points do before execution: authorize, pick the
+    /// Everything the entry points do before execution: authorize, pick the
     /// schema, refuse multi-root causal reads, open the protocol accumulator
     /// and read routing, and attach the request data resolvers read.
     #[allow(
         clippy::result_large_err,
         reason = "the refusal is the response both callers return as-is"
     )]
-    fn prepare(
+    pub(super) fn prepare(
         &self,
         session: &Session,
         mut request: Request,
-        stream: bool,
+        mode: Mode,
     ) -> Result<Prepared, Response> {
         let authority = resolve_execution_authority(&self.inner, session, &request).map_err(|()| {
             Response::from_errors(vec![ServerError::new(
@@ -142,6 +186,12 @@ impl GraphqlEngine {
             )])
         })?;
         let privilege = authority.privilege_role.clone();
+        let stream = matches!(mode, Mode::Stream);
+        #[cfg(any(feature = "sqlite", feature = "postgres"))]
+        if let Mode::Transaction(read) = mode {
+            transaction::validate(&self.inner, &privilege, &mut request)?;
+            request = request.data(read);
+        }
         let introspection = self.inner.graphiql && is_pure_introspection_request(&mut request);
         let schema = if introspection {
             self.inner

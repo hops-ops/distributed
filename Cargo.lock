@@ -1393,6 +1393,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed-transactional-query"
+version = "0.1.0"
+dependencies = [
+ "async-graphql",
+ "distributed",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "distributed_cli"
 version = "0.1.0"
 dependencies = [

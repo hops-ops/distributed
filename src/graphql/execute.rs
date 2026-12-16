@@ -5,10 +5,13 @@
 //! asks for it — the evidence reads inside the same snapshot. A plain read is
 //! the protocol read with no evidence consumer.
 //!
-//! Round trips on PostgreSQL: the snapshot `BEGIN` and its `SET LOCAL
-//! statement_timeout` go in one simple-query message; the authoritative-primary
-//! check (`gateway`) rides in the plan's own statement; then `COMMIT`. So a
-//! plain root field costs three round trips, where it used to cost five.
+//! `fetch_value` also serves caller-owned transactions without opening or
+//! closing a snapshot. The caller supplies the physical connection.
+//!
+//! With a warm PostgreSQL statement, excluding pool health checks, a
+//! plain managed root takes three round trips. BEGIN and SET LOCAL share
+//! a message, the gateway primary check rides in the result statement,
+//! and COMMIT finishes the snapshot. A borrowed root needs only the result.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -232,18 +235,30 @@ where
             store.record_result();
         }
     }
-    let mut json = DB::fetch(&mut tx, plan, primary).await?;
-    let evidence = plan
-        .extract_evidence_and_strip(&mut json)
-        .map_err(ExecuteError::Failed)?;
-    let value = Value::from_json(json)
-        .map_err(|error| ExecuteError::failed(format!("graphql value: {error}")))?;
+    let (value, evidence) = fetch_value::<DB>(&mut tx, plan, primary).await?;
     let protocol = match protocol {
         None => None,
         Some(read) => Some(read_evidence::<DB>(inner, &mut tx, plan, read, evidence).await?),
     };
     tx.commit().await?;
     Ok(Executed { value, protocol })
+}
+
+/// The result-producing statement, including dialect normalization and
+/// removal of compiler-only keys, on the caller's or the engine's connection.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) async fn fetch_value<DB: GraphqlBackend>(
+    connection: &mut DB::Connection,
+    plan: &SqlPlan,
+    primary: bool,
+) -> Result<(Value, ExtractedQueryEvidence), ExecuteError> {
+    let mut json = DB::fetch(connection, plan, primary).await?;
+    let evidence = plan
+        .extract_evidence_and_strip(&mut json)
+        .map_err(ExecuteError::Failed)?;
+    let value = Value::from_json(json)
+        .map_err(|error| ExecuteError::failed(format!("graphql value: {error}")))?;
+    Ok((value, evidence))
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
