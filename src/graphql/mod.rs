@@ -61,6 +61,8 @@ pub(crate) mod read_store;
 mod schema;
 #[cfg(feature = "graphql")]
 pub mod subscribe;
+#[cfg(all(feature = "graphql", any(feature = "sqlite", feature = "postgres")))]
+pub use engine::GraphqlTransaction;
 #[cfg(feature = "graphql")]
 pub use engine::{
     graphiql_enabled_from_env, graphiql_enabled_from_env_vars, GraphqlBuildError, GraphqlEngine,

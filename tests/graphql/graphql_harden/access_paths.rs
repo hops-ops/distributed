@@ -2,7 +2,7 @@
 //!
 //! One fixture, one table of cases: each access path (list, by-pk, root
 //! aggregate, has-many, belongs-to, many-to-many, relationship aggregate,
-//! relationship `where`) is driven through `GraphqlEngine::execute` against
+//! relationship `where`) is driven through both managed and caller-owned transactions against
 //! seeded rows, once for the row policy and once for the column policy.
 
 use async_graphql::Request;
@@ -283,6 +283,9 @@ pub async fn row_policy_holds_on_every_access_path(db: Db) {
     for (path, role, query, expected) in cases {
         let data = exec_json(&engine, &session(role, "t1"), query).await;
         assert_eq!(data, expected, "{path}: {query}");
+        let response = borrowed(&db, &engine, role, query).await;
+        assert!(response.is_ok(), "{path}: {:?}", response.errors);
+        assert_eq!(response.data.into_json().unwrap(), expected, "{path}");
     }
 }
 
@@ -354,14 +357,30 @@ pub async fn ungranted_columns_models_and_aggregates_are_refused_on_every_access
         let response = engine
             .execute(&session(role, "t1"), Request::new(query))
             .await;
-        assert!(
-            !response.errors.is_empty(),
-            "{path} must be refused: {query}"
-        );
-        let data = serde_json::to_string(&response.data).unwrap();
-        assert!(
-            !data.contains("S3CR3T") && !data.contains("p1"),
-            "{path} leaked data: {data}"
-        );
+        for response in [response, borrowed(&db, &engine, role, query).await] {
+            assert!(
+                !response.errors.is_empty(),
+                "{path} must be refused: {query}"
+            );
+            let data = serde_json::to_string(&response.data).unwrap();
+            assert!(
+                !data.contains("S3CR3T") && !data.contains("p1"),
+                "{path} leaked data: {data}"
+            );
+        }
     }
+}
+
+async fn borrowed(
+    db: &Db,
+    engine: &GraphqlEngine,
+    role: &str,
+    query: &str,
+) -> async_graphql::Response {
+    common::with_repository!(db, repository => {
+        let mut tx = repository.pool().begin().await.unwrap();
+        let response = engine.execute_in_transaction(&session(role, "t1"), Request::new(query), &mut tx).await;
+        tx.rollback().await.unwrap();
+        response
+    })
 }

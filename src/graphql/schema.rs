@@ -774,6 +774,10 @@ async fn resolve_root(
     if let Some(recorder) = ctx.data_opt::<super::delivery::PlanRecorder>() {
         return Err(recorder.record(plan));
     }
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    if let Some(read) = ctx.data_opt::<super::engine::TransactionRead>() {
+        return read.execute(plan).await.map(nullable_root);
+    }
     let value = match plan {
         QueryPlan::CellByKey {
             model,
@@ -810,13 +814,13 @@ async fn resolve_root(
             executed.value
         }
     };
+    Ok(nullable_root(value))
+}
+
+fn nullable_root(value: Value) -> Option<Value> {
     // `None` (not `Some(Null)`) so nullable by_pk roots do not try to resolve
     // non-null child fields on a null parent.
-    if matches!(value, Value::Null) {
-        Ok(None)
-    } else {
-        Ok(Some(value))
-    }
+    (!matches!(value, Value::Null)).then_some(value)
 }
 
 /// The privilege pack the engine authorized this request to execute under.

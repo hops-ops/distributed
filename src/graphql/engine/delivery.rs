@@ -158,7 +158,7 @@ impl GraphqlEngine {
         mut request: Request,
         live: bool,
     ) -> Option<Arc<SqlPlan>> {
-        if !has_single_root_field(&mut request) {
+        if request::single_root_field(&mut request).is_none() {
             return None;
         }
         let recorder = PlanRecorder::default();
@@ -171,56 +171,4 @@ impl GraphqlEngine {
         }
         recorder.single()
     }
-}
-
-/// The selected operation's root selection set is exactly one field, counting
-/// through fragments. Anything unparsable, or nested past the request analysis
-/// bounds, is not.
-fn has_single_root_field(request: &mut Request) -> bool {
-    use async_graphql::parser::types::{ExecutableDocument, Selection, SelectionSet};
-
-    fn count(
-        set: &SelectionSet,
-        document: &ExecutableDocument,
-        depth: usize,
-        fields: &mut usize,
-    ) -> Option<()> {
-        if depth > REQUEST_ANALYSIS_MAX_DEPTH {
-            return None;
-        }
-        for item in &set.items {
-            match &item.node {
-                Selection::Field(_) => *fields += 1,
-                Selection::InlineFragment(fragment) => count(
-                    &fragment.node.selection_set.node,
-                    document,
-                    depth + 1,
-                    fields,
-                )?,
-                Selection::FragmentSpread(spread) => {
-                    let fragment = document.fragments.get(&spread.node.fragment_name.node)?;
-                    count(
-                        &fragment.node.selection_set.node,
-                        document,
-                        depth + 1,
-                        fields,
-                    )?
-                }
-            }
-            if *fields > 1 {
-                return None;
-            }
-        }
-        Some(())
-    }
-
-    let operation_name = request.operation_name.clone();
-    let Ok(document) = request.parsed_query() else {
-        return false;
-    };
-    let Some(operation) = selected_operation(document, operation_name.as_deref()) else {
-        return false;
-    };
-    let mut fields = 0;
-    count(&operation.selection_set.node, document, 0, &mut fields).is_some() && fields == 1
 }

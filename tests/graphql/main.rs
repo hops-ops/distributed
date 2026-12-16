@@ -35,3 +35,6 @@ mod graphql_sqlite;
 mod graphql_subscriptions_sqlite;
 #[cfg(all(feature = "graphql", feature = "sqlite"))]
 mod graphql_unique_key_live;
+
+#[cfg(all(feature = "graphql", any(feature = "sqlite", feature = "postgres")))]
+mod transactional;
