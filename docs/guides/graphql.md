@@ -13,6 +13,8 @@ command runtime, diagnostics, and a SvelteKit adapter. End-to-end template:
 [`tests/e2e-ui/`](../../tests/e2e-ui/).
 Example playground: `cargo run --example graphiql --features "graphql,sqlite"`.
 
+For a standalone read over existing tables, see [GraphQL reads inside an application transaction](transactional-graphql.md).
+
 ## Enable
 
 ```toml
