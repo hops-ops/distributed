@@ -67,7 +67,7 @@ pub(crate) struct CargoTarget {
     pub(crate) kind: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Eq, PartialEq)]
 struct WasmStamp {
     schema_version: u64,
     source_identity: String,
@@ -145,10 +145,6 @@ fn build_wasm_pures(
             )
             .into());
         }
-        let output_name = Path::new(&pure.import)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("WASM import `{}` has no UTF-8 output name", pure.import))?;
         let stamp = WasmStamp {
             schema_version: 2,
             source_identity: package_source_identity(metadata, &package.id)?,
@@ -167,16 +163,17 @@ fn build_wasm_pures(
             .parent()
             .ok_or_else(|| format!("package `{}` Cargo.toml has no parent", package.name))?;
         build_wasm_pure(
-            project_root,
             &ui_root,
             &wasm_pack,
             package_dir,
-            output_name,
             &destination,
-            &stamp_path,
             &stamp,
             stop,
         )?;
+        if let Some(parent) = stamp_path.parent() {
+            ensure_real_directory_path(project_root, parent)?;
+        }
+        fs::write(stamp_path, serde_json::to_vec(&stamp)?)?;
     }
     Ok(pures.len())
 }
@@ -405,10 +402,23 @@ fn collect_source_files(
             continue;
         }
         if file_type.is_dir() {
+            // A package-root build.rs can make this walk start at the
+            // repository root. Cargo's local dependency graph above visits
+            // nested packages separately when they actually contribute.
             if matches!(
                 name.to_str(),
-                Some("target" | "node_modules" | "ui" | ".git" | ".distributed" | ".worktrees")
-            ) {
+                Some(
+                    "target"
+                        | "node_modules"
+                        | "ui"
+                        | ".git"
+                        | ".distributed"
+                        | ".worktrees"
+                        | ".tmp"
+                        | ".kb"
+                )
+            ) || entry.path().join("Cargo.toml").is_file()
+            {
                 continue;
             }
             collect_source_files(&entry.path(), files)?;
@@ -469,45 +479,31 @@ fn stamp_matches(
     let Ok(observed) = serde_json::from_slice::<WasmStamp>(&bytes) else {
         return Ok(false);
     };
-    Ok(observed.schema_version == expected.schema_version
-        && observed.source_identity == expected.source_identity
-        && observed.compiler_identity == expected.compiler_identity
-        && observed.rust_package == expected.rust_package
-        && observed.import == expected.import
+    let output = wasm_output_name(expected)?;
+    Ok(&observed == expected
         && destination
             .join(crate::lifecycle::GENERATED_DIRECTORY_MARKER)
             .is_file()
-        && destination
-            .join(format!(
-                "{}_bg.wasm",
-                Path::new(&expected.import)
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-            ))
-            .is_file()
-        && destination
-            .join(format!(
-                "{}.js",
-                Path::new(&expected.import)
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-            ))
-            .is_file())
+        && destination.join(format!("{output}_bg.wasm")).is_file()
+        && destination.join(format!("{output}.js")).is_file())
+}
+
+fn wasm_output_name(stamp: &WasmStamp) -> Result<&str, Box<dyn Error>> {
+    Path::new(&stamp.import)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("WASM import {} has no UTF-8 output name", stamp.import).into())
 }
 
 fn build_wasm_pure(
-    project_root: &Path,
     ui_root: &Path,
     wasm_pack: &Path,
     package_dir: &Path,
-    output_name: &str,
     destination: &Path,
-    stamp_path: &Path,
     stamp: &WasmStamp,
     stop: Option<&AtomicBool>,
 ) -> Result<(), Box<dyn Error>> {
+    let output_name = wasm_output_name(stamp)?;
     let parent = destination
         .parent()
         .ok_or("WASM output has no parent directory")?;
@@ -552,7 +548,7 @@ fn build_wasm_pure(
                 "failed to start `{}` for pure `{}` from `{}`: {error}",
                 wasm_pack.display(),
                 stamp.import,
-                project_root.display()
+                package_dir.display()
             )
         })?
         .ok_or_else(|| format!("WASM compiler for pure `{}` was stopped", stamp.import))?;
@@ -608,10 +604,6 @@ fn build_wasm_pure(
     if had_destination {
         fs::remove_dir_all(backup_path)?;
     }
-    if let Some(parent) = stamp_path.parent() {
-        ensure_real_directory_path(project_root, parent)?;
-    }
-    fs::write(stamp_path, serde_json::to_vec(stamp)?)?;
     Ok(())
 }
 
@@ -809,6 +801,11 @@ mod tests {
         };
 
         let initial = package_source_identity(&metadata, "pure").unwrap();
+        let other = package_dir.join("tests/another-app");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(other.join("lib.rs"), "// independent application\n").unwrap();
+        assert_eq!(initial, package_source_identity(&metadata, "pure").unwrap());
         fs::write(package_dir.join("sibling.rs"), "pub const VALUE: u8 = 2;\n").unwrap();
         assert_ne!(initial, package_source_identity(&metadata, "pure").unwrap());
     }

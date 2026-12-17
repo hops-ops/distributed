@@ -4,10 +4,12 @@
 	import { browser } from '$app/environment';
 	import { createReplicaDiagnostics } from '@hops-ops/distributed/replica';
 	import { page } from '$app/state';
+	import { reloadScope } from '$lib/session';
 	import { onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import {
 		createPageDataSessionSource,
+		distributedReloadLifecycle,
 		type SveltekitDistributedPageData,
 		type SveltekitReplicaHydration
 	} from '@hops-ops/distributed/sveltekit';
@@ -20,6 +22,25 @@
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
 
+	let updateFailed = $state(false);
+	let outcomeUnknown = $state(false);
+	function retryUpdate() {
+		updateFailed = false;
+		distributedReloadLifecycle().retryUpdate?.();
+	}
+	function reportOutcomes(event: Event) {
+		outcomeUnknown = (event as CustomEvent<{ state: string }[]>).detail.some(({ state }) =>
+			!['succeeded', 'atomic', 'succeeded_pending_projection'].includes(state));
+	}
+	$effect(() => {
+		const failed = () => { updateFailed = true; };
+		window.addEventListener('distributed:update-failed', failed);
+		window.addEventListener('distributed:command-outcomes', reportOutcomes);
+		return () => {
+			window.removeEventListener('distributed:update-failed', failed);
+			window.removeEventListener('distributed:command-outcomes', reportOutcomes);
+		};
+	});
 	const initialData = untrack(() => data);
 	const pageData = createPageDataSessionSource<SveltekitDistributedPageData>(initialData);
 	let appliedHydration: SveltekitReplicaHydration | undefined =
@@ -47,6 +68,7 @@
 		session: pageData.session,
 		browser,
 		reload: {
+			scopeKey: () => reloadScope(data.session),
 			state: [
 				{
 					key: 'e2e-ui.lifecycle-demo',
@@ -135,10 +157,34 @@
 <AuthRefresh onRefresh={(next) => pageData.set(next)} />
 <Navbar />
 <main>
+	{#if updateFailed || outcomeUnknown}
+		<aside role="alert">
+			{#if updateFailed}
+				Couldn’t update this tab. <button onclick={retryUpdate}>Retry update</button>
+			{:else}
+				An earlier action couldn’t be confirmed. Check its status before trying again.
+				<button onclick={() => outcomeUnknown = false}>Dismiss</button>
+			{/if}
+		</aside>
+	{/if}
 	{@render children()}
 </main>
 
 <style>
+	aside {
+		position: fixed;
+		inset: auto 1rem 1rem;
+		z-index: 1001;
+		padding: 1rem;
+		color: var(--wf-paper);
+		background: var(--wf-ink);
+		text-align: center;
+	}
+	aside button {
+		color: inherit;
+		text-decoration: underline;
+		cursor: pointer;
+	}
 	main {
 		position: relative;
 		min-height: 100vh;

@@ -12,6 +12,7 @@ export {
 export {
 	distributedReloadLifecycle,
 	registerDistributedReloadClient,
+	registerDistributedReloadState,
 	validateDistributedReloadLocation,
 	validateDistributedReloadState,
 	type DistributedReloadLifecycle,

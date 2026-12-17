@@ -8,6 +8,7 @@ unless the note says otherwise. For how to use the framework, read the
 | Note | Status | Topic |
 |---|---|---|
 | [Event delivery during application reload](reloading-event-delivery.md) | Built | How consumers treat the `distributed dev` generation gate |
+| [Production hot code reload](production-hot-code-reload.md) | Opt-in on v5 | How open tabs adopt a deployed client and preserve work |
 | [Session refresh continuity](session-refresh-continuity.md) | Built | Credential and route data stay paired across SvelteKit refreshes |
 | [Snapshot stream handoff after owner disposal](live-retired-owner-handoff.md) | Built | Live snapshot streams and a retired relationship-index owner |
 | [Immutable protocol manifest reuse](protocol-manifest-reuse.md) | Built | Reusing a client surface's derived manifest |

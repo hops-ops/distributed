@@ -8,7 +8,7 @@
 #                    # optional celld+NATS profile (not make run; CI live path)
 
 .PHONY: all up down run run-api stop test ci-offline test-domain test-suite \
-	test-browser test-browser-install application-build js-install js-build ui-install ui-test \
+	test-browser test-browser-install test-production-reload application-build js-install js-build ui-install ui-test \
 	check clean help \
 	up-celld-nats down-celld-nats down-celld test-celld test-celld-http test-celld-nats
 
@@ -261,6 +261,11 @@ test-suite:
 test-browser-install:
 	$(NPM) install
 	npx playwright install chromium
+
+## Run after application-build and test-browser-install. Local SQLite + test OIDC.
+test-production-reload:
+	DISTRIBUTED_CLIENT_CONTRACT=$$(node -p "require('./ui/build/distributed-program.json').contractId") \
+		cargo test -p e2e-suite --test behavioral production_command -- --ignored --nocapture
 
 test-browser: test-browser-install
 	@if [ ! -f $(ENV_FILE) ]; then echo "missing $(ENV_FILE) — run make up"; exit 1; fi

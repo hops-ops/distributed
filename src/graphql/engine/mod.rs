@@ -120,6 +120,7 @@ pub(crate) use protocol::{
     protocol_trusted_presets, resolve_execution_authority, resolve_protocol_preset,
     select_protocol_surface,
 };
+pub(crate) use request::MutationRefusal;
 pub(crate) use validation::validate_generated_names;
 
 #[cfg(feature = "gateway")]

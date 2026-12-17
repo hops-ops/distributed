@@ -20,7 +20,8 @@ import {
 } from './util.js';
 export function commandTransportRequest<TInput, TOutput>(
 	prepared: ReplicaPreparedCommand<TInput, TOutput>,
-	signal: AbortSignal | undefined
+	signal: AbortSignal | undefined,
+	contractId?: string
 ): ReplicaCommandTransportRequest {
 	const surface = prepared.transport.protocol.surface;
 	if (surface === undefined) {
@@ -31,6 +32,7 @@ export function commandTransportRequest<TInput, TOutput>(
 	}
 	return Object.freeze({
 		operation: 'mutation',
+		...(contractId === undefined ? {} : { contractId }),
 		commandName: prepared.name,
 		commandId: prepared.commandId,
 		mutationField: prepared.transport.mutationField,
@@ -77,22 +79,35 @@ export async function dispatchPrepared(
 	transport: ReplicaCommandTransport,
 	request: ReplicaCommandTransportRequest,
 	retries: number,
-	onAttempt: () => void
+	assertDispatchOpen: () => void,
+	onAttempt: (count: number) => void
 ): Promise<ReplicaCommandTransportResult> {
+	let sent = 0;
 	let error: unknown;
 	for (let attempt = 0; attempt <= retries; attempt += 1) {
-		if (request.signal?.aborted) {
-			throw request.signal.reason ?? new Error('command request aborted');
-		}
+		const prior = sent;
+		const onWire = (state: 'waiting' | 'sending') => {
+			if (state === 'sending') {
+				request.signal?.throwIfAborted();
+				assertDispatchOpen();
+			}
+			sent = state === 'sending' ? prior + 1 : prior;
+			onAttempt(sent);
+		};
+		// A custom transport may send synchronously. The GraphQL transport
+		// reports its credential wait before yielding to the event loop.
+		onWire('sending');
 		try {
-			onAttempt();
 			return await waitForCommandOperation(
-				transport.dispatch(request),
+				transport.dispatch(request, onWire),
 				request.signal
 			);
 		} catch (candidate) {
 			error = candidate;
-			if (request.signal?.aborted) throw candidate;
+			if (request.signal?.aborted || (candidate instanceof ReplicaCommandRuntimeError &&
+				candidate.code === 'REPLICA_COMMAND_RELOADING')) {
+				throw candidate;
+			}
 		}
 	}
 	throw error;

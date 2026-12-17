@@ -141,7 +141,7 @@ pub enum Forwarding {
 
 /// Client request headers a GraphQL executor receives. Its identity arrives
 /// only as the provider's backend credential.
-pub const GRAPHQL_REQUEST_HEADERS: [&str; 13] = [
+pub const GRAPHQL_REQUEST_HEADERS: [&str; 14] = [
     "accept",
     "accept-encoding",
     "accept-language",
@@ -154,6 +154,7 @@ pub const GRAPHQL_REQUEST_HEADERS: [&str; 13] = [
     "traceparent",
     "tracestate",
     "user-agent",
+    "x-distributed-contract",
     "x-distributed-gateway-hops",
 ];
 

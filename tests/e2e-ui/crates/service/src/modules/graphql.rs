@@ -72,6 +72,9 @@ fn build_engine(
         .client_projection_owners(projections().all_owners())
         .identity(identity)
         .graphiql(graphiql);
+    if let Some(id) = std::env::var_os("DISTRIBUTED_CLIENT_CONTRACT") {
+        b = b.client_contract(id.into_string().map_err(|_| "Invalid client contract")?);
+    }
     for surface in CLIENT_SURFACES {
         b = b.client_application_surface(
             surface.name,

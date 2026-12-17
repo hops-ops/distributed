@@ -1,3 +1,5 @@
+import { programStamp, watchProgram, type ProgramStamp } from './program-updates.js';
+import type { DistributedCommandRuntimeLike } from '../client.js';
 import type {
 	DistributedReplica,
 	ReplicaDehydratedState
@@ -33,6 +35,10 @@ export type DistributedReloadOptions = Readonly<{
 	key: string;
 	/** Explicitly declared serializable application state. Nothing else is captured. */
 	state?: readonly DistributedReloadStateDeclaration[];
+	/** Defer production downloads and reload while a match or edit is in progress. */
+	ready?(): boolean;
+	/** Fresh, non-secret principal, tenant and role partition when no replica scope exists. */
+	scopeKey?(): string | undefined;
 	/** Recover ambiguous receipts by ID; commands are never replayed by the framework. */
 	recoverPendingCommands?: (commandIds: readonly string[]) => void | Promise<void>;
 }>;
@@ -54,8 +60,10 @@ type LifecycleDevState = Readonly<{
 }>;
 
 type ReloadParticipant = Readonly<{
+	ready?(): boolean;
+	authority?(): string | undefined;
 	key: string;
-	prepare(): Readonly<{
+	prepare(includeReplica: boolean): Readonly<{
 		replica?: ReplicaDehydratedState;
 		pendingCommandIds: readonly string[];
 		state: readonly Readonly<{
@@ -69,6 +77,7 @@ type ReloadParticipant = Readonly<{
 }>;
 
 type ReloadParticipantCapsule = Readonly<{
+	authority?: string;
 	key: string;
 	replica?: ReplicaDehydratedState;
 	pendingCommandIds: readonly string[];
@@ -95,6 +104,9 @@ export interface DistributedReloadLifecycle {
 	/** Let a prepared coherent transition own reload after a dev socket reconnect. */
 	deferDevTransportReload(): Promise<void>;
 	assertDispatchOpen(): void;
+	contractId?(): string | undefined;
+	updateRequired?(): void;
+	retryUpdate?(): void;
 	register(participant: ReloadParticipant): () => void;
 	destroy(): void;
 }
@@ -123,10 +135,15 @@ export function validateDistributedReloadLocation(location: URL): string {
 	return `${location.pathname}${location.search}${location.hash}`;
 }
 
+/** Register a standalone browser surface, including a plain Vite game. */
+export function registerDistributedReloadState(options: DistributedReloadOptions): () => void {
+	return registerDistributedReloadClient(undefined, undefined, options);
+}
+
 /** Register one generated client with the shared browser reload transaction. */
 export function registerDistributedReloadClient(
-	replica: DistributedReplica,
-	runtime: Readonly<{ pendingCommandIds?(): readonly string[]; preload?(): Promise<void> }> | undefined,
+	replica: DistributedReplica | undefined,
+	runtime: Partial<DistributedCommandRuntimeLike<unknown>> | undefined,
 	options: DistributedReloadOptions
 ): () => void {
 	const state = new Map(
@@ -142,9 +159,16 @@ export function registerDistributedReloadClient(
 	if (state.size !== (options.state ?? []).length) {
 		throw new TypeError('duplicate Distributed reload state declaration');
 	}
+	const authority = () => {
+		const scope = replica?.scope;
+		return scope === undefined ? options.scopeKey?.()
+			: JSON.stringify([scope.authorizationGeneration, scope.cacheScope]);
+	};
 	return distributedReloadLifecycle().register(Object.freeze({
+		authority,
+		ready: options.ready,
 		key: identity(options.key, 'reload participant key'),
-		prepare() {
+		prepare(includeReplica) {
 			const application = [...state.values()].map((declaration) => {
 				const value = declaration.capture();
 				validateDistributedReloadState(value, `reloadState.${declaration.key}`);
@@ -154,7 +178,7 @@ export function registerDistributedReloadClient(
 					value
 				});
 			});
-			const dehydrated = replica.scope === undefined ? undefined : replica.dehydrate();
+			const dehydrated = includeReplica && replica?.scope !== undefined ? replica.dehydrate() : undefined;
 			return Object.freeze({
 				...(dehydrated === undefined ? {} : { replica: dehydrated }),
 				pendingCommandIds: runtime?.pendingCommandIds?.() ?? Object.freeze([]),
@@ -165,23 +189,35 @@ export function registerDistributedReloadClient(
 			// A client-only application learns its replica authority from its first
 			// query. Retain the capsule until that authority exists instead of
 			// treating a skipped compatible hydrate as successful restoration.
-			if (compatible && saved.replica !== undefined && replica.scope === undefined) {
+			if (compatible && saved.replica !== undefined && replica?.scope === undefined) {
 				return false;
 			}
 			const replicaCaptured = saved.replica !== undefined;
 			let replicaRestored = saved.replica === undefined;
-			if (compatible && saved.replica !== undefined && replica.scope !== undefined) {
+			if (compatible && saved.replica !== undefined && replica?.scope !== undefined) {
 				replicaRestored = replica.hydrate(saved.replica, replica.scope);
 			}
+			const authorized = () => saved.authority === undefined || saved.authority === authority();
 			for (const candidate of saved.state) {
+				if (!authorized()) return true;
 				const declaration = state.get(candidate.key);
 				if (declaration?.fingerprint === candidate.fingerprint) {
 					await declaration.restore(candidate.value);
 				}
 			}
-			if (saved.pendingCommandIds.length > 0 && options.recoverPendingCommands !== undefined) {
+			if (saved.pendingCommandIds.length > 0) {
 				await runtime?.preload?.();
-				await options.recoverPendingCommands(saved.pendingCommandIds);
+				if (!authorized()) return true;
+				if (options.recoverPendingCommands !== undefined) {
+					await options.recoverPendingCommands(saved.pendingCommandIds);
+				} else {
+					const outcomes = await runtime?.recoverPendingCommands?.(saved.pendingCommandIds)
+						.catch(() => undefined);
+					if (!authorized()) return true;
+					window.dispatchEvent(new CustomEvent('distributed:command-outcomes', {
+						detail: outcomes ?? saved.pendingCommandIds.map(commandId => ({ commandId, state: 'unknown' }))
+					}));
+				}
 			}
 			window.dispatchEvent(
 				new CustomEvent('distributed:reload-restored', {
@@ -207,6 +243,13 @@ const LIFECYCLE_POLL_INTERVAL_MS = 1_000;
 /** Browser singleton used by every generated SvelteKit surface in one page. */
 export function distributedReloadLifecycle(): DistributedReloadLifecycle {
 	if (sharedLifecycle === undefined) {
+		const meta = typeof document === 'undefined' ? null :
+			document.head?.querySelector('meta[name="distributed-program"]');
+		if (meta) {
+			const loaded = programStamp(JSON.parse(decodeURIComponent(meta.getAttribute('content') ?? '')));
+			sharedLifecycle = productionLifecycle(loaded);
+			return sharedLifecycle;
+		}
 		try {
 			sharedLifecycle = createDistributedReloadLifecycle();
 		} catch {
@@ -216,6 +259,72 @@ export function distributedReloadLifecycle(): DistributedReloadLifecycle {
 		}
 	}
 	return sharedLifecycle;
+}
+
+function productionLifecycle(loaded: ProgramStamp): DistributedReloadLifecycle {
+	const participants = new Map<string, ReloadParticipant>();
+	const key = CAPSULE_KEY + '/' + loaded.application;
+	const generation = (stamp: ProgramStamp): LifecycleGeneration => ({
+		generationId: stamp.programId, releaseId: String(stamp.sequence),
+		topologyId: stamp.application, compatibilityId: stamp.contractId
+	});
+	const active = generation(loaded);
+	const watcher = watchProgram(loaded, {
+		ready: () => [...participants.values()].every(p => p.ready?.() !== false),
+		checkAttempt(target) {
+			if (sessionStorage.getItem(key + '/attempt') === String(target.sequence)) {
+				throw new Error('Stale HTML after Distributed update');
+			}
+		},
+		async restore(target) {
+			const saved = readCapsule(key);
+			if (!saved) return false;
+			if (saved.to.generationId !== loaded.programId || saved.to.topologyId !== loaded.application ||
+				saved.to.compatibilityId !== loaded.contractId || saved.to.releaseId !== String(target.sequence) ||
+				saved.location !== validateDistributedReloadLocation(new URL(window.location.href))) {
+				sessionStorage.removeItem(key);
+				return false;
+			}
+			return restoreAvailableParticipants(participants, active, key);
+		},
+		capture(target) {
+			const attempt = String(target.sequence);
+			const now = Date.now();
+			// Preserve the original draft if the last navigation served stale
+			// HTML. After a failed save, retry from the still-editable page.
+			if (sessionStorage.getItem(key + '/attempt') !== attempt || readCapsule(key)?.transitionId !== attempt) {
+				storeCapsule({
+					version: 1, transitionId: attempt, from: active, to: generation(target),
+					location: validateDistributedReloadLocation(new URL(window.location.href)),
+					createdAtUnixMs: now, expiresAtUnixMs: now + CAPSULE_ACTIVATION_GRACE_MS,
+					phase: 'restoring',
+					participants: [...participants.values()].flatMap(participant => {
+						// The new SSR seed may include commits whose replies were lost.
+						// Never merge the old tab's indexes over that fresher snapshot.
+						const value = participant.prepare(false);
+						if (!value.pendingCommandIds.length && !value.state.length) return [];
+						const authority = identity(participant.authority?.(), 'reload authority');
+						return [{ key: participant.key, authority, ...value }];
+					})
+				}, key);
+			}
+			sessionStorage.setItem(key + '/attempt', attempt);
+		}
+	});
+	return Object.freeze({
+		...watcher,
+		async deferDevTransportReload() {},
+		register(participant: ReloadParticipant) {
+			participants.set(participant.key, participant);
+			return () => {
+				if (participants.get(participant.key) === participant) participants.delete(participant.key);
+			};
+		},
+		destroy() {
+			watcher.destroy();
+			participants.clear();
+		}
+	});
 }
 
 function createDistributedReloadLifecycle(): DistributedReloadLifecycle {
@@ -232,9 +341,9 @@ function createDistributedReloadLifecycle(): DistributedReloadLifecycle {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let restoration = Promise.resolve();
 	const queueRestoration = (active?: LifecycleGeneration): Promise<void> => {
-		const requested = restoration.then(() =>
-			restoreAvailableParticipants(participants, active)
-		);
+		const requested = restoration.then(async () => {
+			await restoreAvailableParticipants(participants, active);
+		});
 		// Keep the queue usable after a storage/restore failure while returning
 		// the real result to the caller that owns this attempt.
 		restoration = requested.catch(() => undefined);
@@ -358,7 +467,7 @@ async function prepareReload(
 			participants: Object.freeze(
 				[...participants.values()]
 					.sort((left, right) => left.key.localeCompare(right.key))
-					.map((participant) => Object.freeze({ key: participant.key, ...participant.prepare() }))
+					.map((participant) => Object.freeze({ key: participant.key, ...participant.prepare(true) }))
 			)
 		});
 		storeCapsule(capsule);
@@ -389,22 +498,24 @@ async function acknowledge(
 
 async function restoreAvailableParticipants(
 	participants: ReadonlyMap<string, ReloadParticipant>,
-	active?: LifecycleGeneration
-): Promise<void> {
-	const capsule = readCapsule();
+	active?: LifecycleGeneration,
+	key = CAPSULE_KEY
+): Promise<boolean> {
+	const capsule = readCapsule(key);
 	if (
 		capsule === undefined ||
 		capsule.phase !== 'restoring' ||
 		(active !== undefined && capsule.to.generationId !== active.generationId)
-	) return;
+	) return false;
 	const remaining: ReloadParticipantCapsule[] = [];
 	const compatible = capsule.from.compatibilityId === capsule.to.compatibilityId;
 	for (const saved of capsule.participants) {
 		const participant = participants.get(saved.key);
-		if (participant === undefined) {
+		if (participant === undefined || (key !== CAPSULE_KEY && !participant.authority?.())) {
 			remaining.push(saved);
 			continue;
 		}
+		if (key !== CAPSULE_KEY && participant.authority?.() !== saved.authority) continue;
 		try {
 			const restored = await withDeadline(
 				Promise.resolve(participant.restore(saved, compatible)),
@@ -417,10 +528,11 @@ async function restoreAvailableParticipants(
 		}
 	}
 	if (remaining.length === 0) {
-		sessionStorage.removeItem(CAPSULE_KEY);
+		sessionStorage.removeItem(key);
 	} else {
-		storeCapsule(Object.freeze({ ...capsule, participants: Object.freeze(remaining) }));
+		storeCapsule(Object.freeze({ ...capsule, participants: Object.freeze(remaining) }), key);
 	}
+	return remaining.length > 0;
 }
 
 function withDeadline<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
@@ -442,27 +554,27 @@ function withDeadline<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
 	});
 }
 
-function storeCapsule(capsule: ReloadCapsule): void {
+function storeCapsule(capsule: ReloadCapsule, key = CAPSULE_KEY): void {
 	assertSafeSerializable(capsule, 'reloadCapsule', 0, new Set(), false);
 	const encoded = JSON.stringify(capsule);
 	if (new TextEncoder().encode(encoded).length > MAX_CAPSULE_BYTES) {
 		throw new TypeError('Distributed reload capsule exceeds 1 MiB');
 	}
-	sessionStorage.setItem(CAPSULE_KEY, encoded);
+	sessionStorage.setItem(key, encoded);
 }
 
-function readCapsule(): ReloadCapsule | undefined {
-	const encoded = sessionStorage.getItem(CAPSULE_KEY);
+function readCapsule(key = CAPSULE_KEY): ReloadCapsule | undefined {
+	const encoded = sessionStorage.getItem(key);
 	if (encoded === null || new TextEncoder().encode(encoded).length > MAX_CAPSULE_BYTES) return undefined;
 	try {
 		const value = JSON.parse(encoded) as ReloadCapsule;
 		if (value.version !== 1 || value.expiresAtUnixMs < Date.now()) {
-			sessionStorage.removeItem(CAPSULE_KEY);
+			sessionStorage.removeItem(key);
 			return undefined;
 		}
 		return value;
 	} catch {
-		sessionStorage.removeItem(CAPSULE_KEY);
+		sessionStorage.removeItem(key);
 		return undefined;
 	}
 }

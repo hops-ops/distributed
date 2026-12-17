@@ -8,6 +8,7 @@ import { compareCodeUnits } from '../../lib/compare-code-units.js';
 import { matchReplicaTrustedPresetInventory } from '../commands/presets.js';
 import { prepareReplicaCommandWithTrustedPresets } from '../commands/prepare.js';
 import { verifyReplicaCommandReceipt } from '../commands/receipt.js';
+import { validateUuidV7 } from '../commands/util.js';
 import type {
 	ReplicaCommandArtifact,
 	ReplicaCommandRevalidationPlan,
@@ -510,7 +511,8 @@ export function createReplicaCommandRuntime<
 		}>
 	>();
 	const dispatchTails = new Map<string, Promise<void>>();
-	const unmanagedLayers = new Set<string>();
+	// The value records whether this layer has reached the wire.
+	const unmanagedLayers = new Map<string, boolean>();
 	const runtimeAbort = new AbortController();
 	let disposed = false;
 
@@ -527,7 +529,7 @@ export function createReplicaCommandRuntime<
 	 * revalidation), after the synchronous work that may still read them.
 	 */
 	const sweep = (): void => {
-		for (const commandId of unmanagedLayers) {
+		for (const commandId of unmanagedLayers.keys()) {
 			if (!layerHeld(commandId)) unmanagedLayers.delete(commandId);
 		}
 		for (const prepared of appliedProjections.keys()) {
@@ -761,16 +763,19 @@ export function createReplicaCommandRuntime<
 			trustedPresets: Object.freeze([])
 		};
 
-	const currentAuthority = (): CapturedAuthority => {
-		if (disposed) {
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED');
-		}
+	const assertDispatchOpen = (): void => {
 		try {
 			options.lifecycle?.assertDispatchOpen();
 		} catch (error) {
 			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_RELOADING', {
 				cause: error
 			});
+		}
+	};
+
+	const currentAuthority = (): CapturedAuthority => {
+		if (disposed) {
+			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED');
 		}
 		const snapshot = authoritySnapshot();
 		const scope = snapshot.scope;
@@ -906,73 +911,77 @@ export function createReplicaCommandRuntime<
 		}
 	};
 
+	const assertStatusAuthority = (commandId: string, authority: CapturedAuthority) => {
+		if (disposed) {
+			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED', {
+				commandId
+			});
+		}
+		if (!stillCurrent(authority)) {
+			throw new ReplicaCommandRuntimeError(
+				'REPLICA_COMMAND_SCOPE_INVALIDATED',
+				{ commandId }
+			);
+		}
+	};
+
+	const fetchStatus = async (commandId: string, authority: CapturedAuthority) => {
+		assertStatusAuthority(commandId, authority);
+		if (statusArtifact === undefined || transport.status === undefined) {
+			throw new ReplicaCommandRuntimeError(
+				'REPLICA_COMMAND_STATUS_UNAVAILABLE',
+				{ commandId }
+			);
+		}
+		let result: ReplicaCommandTransportResult;
+		const statusSignals = linkAbortSignals([
+			authority.signal,
+			runtimeAbort.signal
+		]);
+		try {
+			result = await waitForCommandOperation(
+				transport.status(
+					commandStatusRequest(
+						statusArtifact,
+						commandId,
+						statusSignals.signal
+					)
+				),
+				statusSignals.signal
+			);
+		} catch (error) {
+			if (disposed) {
+				throw new ReplicaCommandRuntimeError(
+					'REPLICA_COMMAND_DISPOSED',
+					{ commandId, cause: error }
+				);
+			}
+			throw new ReplicaCommandRuntimeError(
+				authority.signal?.aborted
+					? 'REPLICA_COMMAND_SCOPE_INVALIDATED'
+					: 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS',
+				{ commandId, cause: error }
+			);
+		} finally {
+			statusSignals.dispose();
+		}
+		return { result, artifact: statusArtifact };
+	};
+
 	const statusReader = <TInput, TOutput>(
 		prepared: ReplicaPreparedCommand<TInput, TOutput>,
 		authority: CapturedAuthority,
 		tracker: CommandStatusTracker
 	): (() => Promise<ReplicaCommandStatus>) => {
 		const read = async (): Promise<ReplicaCommandStatus> => {
-			if (disposed) {
-				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED', {
-					commandId: prepared.commandId
-				});
-			}
-			if (statusArtifact === undefined || transport.status === undefined) {
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_STATUS_UNAVAILABLE',
-					{ commandId: prepared.commandId }
-				);
-			}
-			if (!stillCurrent(authority)) {
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_SCOPE_INVALIDATED',
-					{ commandId: prepared.commandId }
-				);
-			}
-			let result: ReplicaCommandTransportResult;
-			const statusSignals = linkAbortSignals([
-				authority.signal,
-				runtimeAbort.signal
-			]);
-			try {
-				result = await waitForCommandOperation(
-					transport.status(
-						commandStatusRequest(
-							statusArtifact,
-							prepared.commandId,
-							statusSignals.signal
-						)
-					),
-					statusSignals.signal
-				);
-			} catch (error) {
-				if (disposed) {
-					throw new ReplicaCommandRuntimeError(
-						'REPLICA_COMMAND_DISPOSED',
-						{ commandId: prepared.commandId, cause: error }
-					);
-				}
-				throw new ReplicaCommandRuntimeError(
-					authority.signal?.aborted
-						? 'REPLICA_COMMAND_SCOPE_INVALIDATED'
-						: 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS',
-					{ commandId: prepared.commandId, cause: error }
-				);
-			} finally {
-				statusSignals.dispose();
-			}
-			if (!stillCurrent(authority)) {
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_SCOPE_INVALIDATED',
-					{ commandId: prepared.commandId }
-				);
-			}
+			const { result, artifact } = await fetchStatus(prepared.commandId, authority);
+			assertStatusAuthority(prepared.commandId, authority);
 			let status: ReplicaCommandStatus;
 			let statusRequiresRevalidation = false;
 			try {
 				status = requireStatusEnvelope(
 					result,
-					statusArtifact,
+					artifact,
 					prepared,
 					authority,
 					contract
@@ -1279,6 +1288,7 @@ export function createReplicaCommandRuntime<
 		input: TInput,
 		callOptions: ReplicaCommandCallOptions<TOutput>
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
+		assertDispatchOpen();
 		const authority = currentAuthority();
 		sweepWhenGenerationCloses(authority.signal);
 		const prepared = prepareReplicaCommandWithTrustedPresets(
@@ -1289,12 +1299,13 @@ export function createReplicaCommandRuntime<
 		);
 		const transportRetries = normalizeRetries(callOptions.transportRetries);
 		const semanticChanges = preparedSemanticChanges(prepared);
+		const contractId = options.lifecycle?.contractId?.();
 		const requestSignals = linkAbortSignals([
 			authority.signal,
 			callOptions.signal,
 			runtimeAbort.signal
 		]);
-		const request = commandTransportRequest(prepared, requestSignals.signal);
+		const request = commandTransportRequest(prepared, requestSignals.signal, contractId);
 		if (request.signal?.aborted) {
 			requestSignals.dispose();
 			throw new ReplicaCommandRuntimeError(
@@ -1305,6 +1316,7 @@ export function createReplicaCommandRuntime<
 			);
 		}
 		try {
+			assertDispatchOpen();
 			const pureHost = {
 				readRecord: replica[replicaCommandReadRecord]?.bind(replica),
 				pureFunctions: options.pureFunctions
@@ -1324,7 +1336,7 @@ export function createReplicaCommandRuntime<
 			requestSignals.dispose();
 			throw error;
 		}
-		unmanagedLayers.add(prepared.commandId);
+		unmanagedLayers.set(prepared.commandId, false);
 
 		const statusTracker: CommandStatusTracker = {
 			state: undefined,
@@ -1353,15 +1365,19 @@ export function createReplicaCommandRuntime<
 		};
 		const dispatchReservation = reserveDispatch(prepared);
 		let result: ReplicaCommandTransportResult;
-		let dispatchAttempted = false;
+		let attempts = 0;
 		try {
 			await dispatchReservation.wait;
 			result = await dispatchPrepared(
 				transport,
 				request,
 				transportRetries,
-				() => {
-					dispatchAttempted = true;
+				assertDispatchOpen,
+				(count) => {
+					attempts = count;
+					if (unmanagedLayers.has(prepared.commandId)) {
+						unmanagedLayers.set(prepared.commandId, count > 0);
+					}
 				}
 			);
 		} catch (error) {
@@ -1372,8 +1388,9 @@ export function createReplicaCommandRuntime<
 					{ commandId: prepared.commandId, cause: error }
 				);
 			}
-			if (!dispatchAttempted) {
+			if (attempts === 0) {
 				rejectUnmanagedLayer(prepared.commandId);
+				if (error instanceof ReplicaCommandRuntimeError) throw error;
 				throw new ReplicaCommandRuntimeError(
 					stillCurrent(authority)
 						? 'REPLICA_COMMAND_ABORTED'
@@ -1413,9 +1430,18 @@ export function createReplicaCommandRuntime<
 
 		// The HTTP lifecycle gate rejects before dispatch and before a receipt
 		// exists. Classify only its exact failure shape, never a success/receipt.
-		if (result.status === 503 && result.data == null && result.extensions === undefined &&
-			result.errors?.length === 1 && result.errors[0].extensions?.code === 'APPLICATION_RELOADING') {
-			rejectUnmanagedLayer(prepared.commandId);
+		const code = result.errors?.length === 1 ? result.errors[0].extensions?.code : undefined;
+		const stale = result.status === 409 && code === 'CLIENT_UPDATE_REQUIRED';
+		if (result.data == null && result.extensions === undefined &&
+			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))) {
+			if (attempts <= 1) rejectUnmanagedLayer(prepared.commandId);
+			if (stale) options.lifecycle?.updateRequired?.();
+			if (attempts > 1) {
+				// A refusal on retry leaves the original send uncertain.
+				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
+					commandId: prepared.commandId, recovery: recoveryForRetainedLayer(true)
+				});
+			}
 			revalidateInBackground(prepared, authority);
 			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_RELOADING', {
 				commandId: prepared.commandId
@@ -1894,9 +1920,27 @@ export function createReplicaCommandRuntime<
 		commands: commands as ReplicaBoundCommands<TEntries>,
 		observeResult,
 		pendingCommandIds(): readonly string[] {
-			return Object.freeze(
-				[...new Set([...pending.keys(), ...unmanagedLayers])].sort()
-			);
+			const ids = new Set(pending.keys());
+			for (const [id, sent] of unmanagedLayers) if (sent) ids.add(id);
+			return Object.freeze([...ids].sort());
+		},
+		async recoverPendingCommands(ids: readonly string[]) {
+			const authority = currentAuthority();
+			const states = [];
+			for (const id of new Set(ids)) {
+				const commandId = validateUuidV7(id, 'commandId', 'REPLICA_COMMAND_INPUT_INVALID');
+				const { result, artifact } = await fetchStatus(commandId, authority);
+				assertStatusAuthority(commandId, authority);
+				try {
+					const { state } = requireStatusEnvelope(result, artifact, commandId, authority, contract);
+					states.push(Object.freeze({ commandId, state }));
+				} catch (cause) {
+					throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_PROTOCOL_INVALID', {
+						commandId, cause
+					});
+				}
+			}
+			return Object.freeze(states);
 		},
 		dispose(): void {
 			if (disposed) return;
@@ -1906,7 +1950,7 @@ export function createReplicaCommandRuntime<
 			);
 			observationRegistration?.dispose();
 			registration?.dispose();
-			for (const commandId of unmanagedLayers) {
+			for (const commandId of unmanagedLayers.keys()) {
 				replica.rejectOptimisticLayer(commandId);
 			}
 			unmanagedLayers.clear();

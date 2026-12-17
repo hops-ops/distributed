@@ -8,7 +8,8 @@
 	 * `column-reverse` so SSR/first paint already shows the newest end (no JS
 	 * scroll jump).
 	 */
-	import { tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { registerDistributedReloadState } from '@hops-ops/distributed/updates';
 
 	import {
 		ChatMessages as UserChatMessages,
@@ -27,7 +28,7 @@
 	import { AppPage, InlineAlert, PageHeader } from '$lib/components/product';
 	import { HowItsBuilt } from '$lib/components/walkthrough';
 	import { chatWalkthrough } from '$lib/walkthrough';
-	import { isOwnAuthor, sessionDisplayName, sessionPrincipalId } from '$lib/session';
+	import { isOwnAuthor, reloadScope, sessionDisplayName, sessionPrincipalId } from '$lib/session';
 
 	type ChatMsg = Operation_ChatMessages_Data['chat_messages'][number];
 
@@ -41,6 +42,18 @@
 	let sendError = $state<string | null>(null);
 	let logEl: HTMLDivElement | undefined = $state();
 	let draft = $state('');
+	onMount(() => {
+		if (!signedIn) return;
+		return registerDistributedReloadState({
+			key: 'lobby-composer',
+			scopeKey: () => data.session?.user ? reloadScope(data.session) : undefined,
+			state: [{
+				key: 'draft', fingerprint: 'v1',
+				capture: () => draft,
+				restore: value => { if (typeof value === 'string' && !draft) draft = value; }
+			}]
+		});
+	});
 	let busy = $state(false);
 	/** Auto-pin to bottom only while the user is already near the end. */
 	let stickToBottom = $state(true);

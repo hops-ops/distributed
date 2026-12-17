@@ -82,7 +82,7 @@ export type DistributedHydrationAuthority = Readonly<{
 export type DistributedCommandRuntimeLike<TCommands> = Pick<
 	ReplicaCommandRuntime<UnknownCommandEntries>,
 	'dispose' | 'pendingCommandIds'
-> &
+> & Partial<Pick<ReplicaCommandRuntime<UnknownCommandEntries>, 'recoverPendingCommands'>> &
 	Readonly<{
 		commands: TCommands;
 		preload?(): Promise<void>;

@@ -1,8 +1,8 @@
 //! A minimal zone surface for `distributed game-manifest` tests.
 
 use distributed_game::{
-    game_pure, predict, schema, Ctx, EntitySchema, GameEvent, GameInput, GameRecord, GameSurface, PlayerId,
-    Replicated, WorldView, Zone,
+    game_pure, predict, schema, Ctx, EntitySchema, GameEvent, GameInput, GameRecord, GameSurface,
+    PlayerId, Replicated, WorldView, Zone,
 };
 
 #[derive(Replicated)]
@@ -47,7 +47,11 @@ pub fn orb_step(state: &OrbState, input: &Steer, _context: &(), dt: f32) -> OrbS
 /// A pure function compiled into the same module (`dg_pure_orb_radius`).
 #[game_pure(OrbRadiusFn)]
 pub fn orb_radius(state: &OrbState) -> f32 {
-    (state.x * state.x).sqrt()
+    let scale: f32 = include_str!("../orb scale.txt")
+        .trim()
+        .parse()
+        .unwrap_or(1.0);
+    (state.x * state.x).sqrt() * scale
 }
 
 /// Static data the client gets as a generated constant.

@@ -1,6 +1,6 @@
 //! Lifecycle `build` and `dev` behaviour.
 //!
-//! Most tests drive the lifecycle engine on a project whose two artifact nodes
+//! Most tests drive the lifecycle engine on a project whose two build steps
 //! are built by shell scripts, so every step is deterministic and fast. The
 //! tests at the end run the `distributed` binary on a real Cargo project.
 
@@ -35,12 +35,10 @@ fn temporary_directory(label: &str) -> TempDir {
         .expect("create exclusive lifecycle fixture root")
 }
 
-/// A lifecycle project: its workspace on disk, and the catalog and
-/// configuration that project discovery would otherwise derive.
+/// A project with the same two steps derived by discovery.
 struct Fixture {
     _directory: TempDir,
     root: PathBuf,
-    catalog: Value,
     config: Value,
 }
 
@@ -52,11 +50,10 @@ impl Fixture {
             .canonicalize()
             .expect("resolve lifecycle fixture root");
         fs::create_dir_all(root.join("src")).expect("create lifecycle fixture source");
-        let (catalog, config) = write_fixture(&root);
+        let config = write_fixture(&root);
         Self {
             _directory: directory,
             root,
-            catalog,
             config,
         }
     }
@@ -64,8 +61,11 @@ impl Fixture {
     fn plan(&self) -> LifecycleProjectPlan {
         LifecycleProjectPlan {
             root: self.root.clone(),
-            catalog: serde_json::from_value(self.catalog.clone()).expect("parse lifecycle catalog"),
-            config: serde_json::from_value(self.config.clone()).expect("parse lifecycle config"),
+            application: "fixture".into(),
+            source: serde_json::from_value(self.config["source"].clone()).unwrap(),
+            manifest: serde_json::from_value(self.config["manifest"].clone()).unwrap(),
+            clients: serde_json::from_value(self.config["clients"].clone()).unwrap(),
+            dev: serde_json::from_value(self.config["dev"].clone()).unwrap(),
             out: "dist/distributed".into(),
             cli_executable: env!("CARGO_BIN_EXE_distributed").into(),
         }
@@ -81,15 +81,15 @@ fn build_request(check: bool) -> LifecycleBuildRequest {
     LifecycleBuildRequest {
         check,
         lock_timeout: Duration::from_secs(1),
-        nodes: None,
+        incremental: false,
         activation_inputs: None,
         cancel: None,
         activation: LifecycleActivation::Immediate,
     }
 }
 
-/// Writes the workspace and returns its catalog and lifecycle configuration.
-fn write_fixture(root: &Path) -> (Value, Value) {
+/// Writes a test workspace and returns its compiler settings.
+fn write_fixture(root: &Path) -> Value {
     fs::write(root.join("src/input.txt"), "first\n").expect("write lifecycle input");
     fs::create_dir_all(root.join("plan")).expect("create plan input directory");
     fs::write(root.join("plan/input.txt"), "local\n").expect("write plan input");
@@ -112,6 +112,9 @@ fi
 set -eu
 root="$1"
 stage="$2"
+if test -n "${DISTRIBUTED_LIFECYCLE_CHANGED:-}"; then
+  printf '%s\n' "$DISTRIBUTED_LIFECYCLE_CHANGED" > "$root/client-inputs.log"
+fi
 if test -f "$root/fail-plan"; then
   printf 'failed\n' >> "$root/build-plan-failures.log"
   printf 'injected downstream failure\n' >&2
@@ -142,67 +145,34 @@ cat "$stage/generated/application.json" >> "$stage/generated/plan.json"
     )
     .expect("write accepted plan output");
 
-    let catalog = serde_json::json!({
-        "schema_version": 1,
-        "entries": {
-            "application": {
-                "id": "application",
-                "kind": "application_manifest",
-                "scope": { "id": "application/fixture" },
-                "owner": "application/fixture",
-                "identity": { "kind": "application_manifest", "value": "ref:application" },
-                "provenance": {
-                    "sources": ["src/input.txt"],
-                    "generator": "fixture.application"
-                },
-                "outputs": { "manifest": "generated/application.json" },
-                "lifecycle": ["build", "check", "dev"]
-            },
-            "plan": {
-                "id": "plan",
-                "kind": "deployment_plan",
-                "scope": { "id": "deployment/fixture" },
-                "owner": "deployment/fixture",
-                "identity": { "kind": "deployment_plan", "value": "ref:plan" },
-                "provenance": {
-                    "sources": ["generated/application.json", "plan/input.txt"],
-                    "generator": "fixture.plan"
-                },
-                "predecessor": {
-                    "entry_id": "application",
-                    "identity": { "kind": "application_manifest", "value": "ref:application" }
-                },
-                "outputs": { "plan": "generated/plan.json" },
-                "lifecycle": ["build", "check", "dev"]
-            }
-        }
-    });
     let identity = format!("sha256:{}", "1".repeat(64));
     let source_identity = format!("sha256:{}", "a".repeat(64));
-    let config = serde_json::json!({
-        "schema_version": 1,
-        "application": "fixture",
+    serde_json::json!({
         "source": {
             "rust": source_identity,
             "cli": format!("sha256:{}", "a".repeat(64)),
             "javascript": format!("sha256:{}", "a".repeat(64))
         },
-        "roots": ["plan"],
-        "executors": {
-            "fixture.application": {
+        "manifest": {
+            "inputs":["src/input.txt"],
+            "outputs":["generated/application.json"],
+            "executor": {
                 "identity": identity,
                 "program": "/bin/sh",
                 "args": ["{root}/build-app.sh", "{root}", "{stage}"],
                 "stdout": "generated/application.json"
-            },
-            "fixture.plan": {
+            }
+        },
+        "clients":{
+            "inputs":["plan/input.txt"],
+            "outputs":["generated/plan.json"],
+            "executor": {
                 "identity": format!("sha256:{}", "2".repeat(64)),
                 "program": "/bin/sh",
                 "args": ["{root}/build-plan.sh", "{root}", "{stage}"]
             }
         }
-    });
-    (catalog, config)
+    })
 }
 
 /// The report as `distributed build --output json` prints it.
@@ -472,6 +442,17 @@ fn build_is_deterministic_and_check_is_read_only_and_content_based() {
         fs::read(root.join("dist/distributed/active.json")).unwrap()
     );
     assert_eq!(snapshot_before_check, file_snapshot(&root));
+
+    fs::write(
+        root.join("dist/distributed/active.json"),
+        r#"{"generation_id":"../other"}"#,
+    )
+    .unwrap();
+    assert!(fixture
+        .build(true)
+        .unwrap_err()
+        .message()
+        .contains("active generation"));
 }
 
 #[test]
@@ -480,6 +461,11 @@ fn partial_build_reuses_verified_upstream_receipts() {
     let root = fixture.root.clone();
     let project = fixture.plan();
     let first = run_lifecycle_project_build(&project, &build_request(false)).unwrap();
+    let mut incremental = build_request(false);
+    incremental.incremental = true;
+    let unchanged = run_lifecycle_project_build(&project, &incremental).unwrap();
+    assert!(unchanged.executed.is_empty());
+    assert_eq!(unchanged.generation_id, first.generation_id);
     let first_manifest: Value = serde_json::from_slice(
         &fs::read(
             root.join("dist/distributed/generations")
@@ -499,15 +485,14 @@ fn partial_build_reuses_verified_upstream_receipts() {
         ),
         (
             "plan/input.txt".to_string(),
-            first_manifest["receipts"]["plan"]["input_identities"]["plan/input.txt"]
+            first_manifest["receipts"]["clients"]["input_identities"]["plan/input.txt"]
                 .as_str()
                 .unwrap()
                 .to_string(),
         ),
     ]);
     fs::write(root.join("plan/input.txt"), "split\n").unwrap();
-    let mut partial = build_request(false);
-    partial.nodes = Some(["plan".to_string()].into_iter().collect());
+    let mut partial = incremental;
     partial.activation_inputs = Some(old_inputs);
     let superseded = run_lifecycle_project_build(&project, &partial).unwrap_err();
     assert!(superseded.message().contains("superseded"));
@@ -518,8 +503,15 @@ fn partial_build_reuses_verified_upstream_receipts() {
     );
     partial.activation_inputs = None;
     let second = run_lifecycle_project_build(&project, &partial).unwrap();
-    assert_eq!(second.executed, ["plan"]);
+    assert_eq!(second.executed, ["clients"]);
     assert_ne!(first.generation_id, second.generation_id);
+    assert_eq!(
+        fs::read_to_string(root.join("client-inputs.log"))
+            .unwrap()
+            .lines()
+            .last(),
+        Some(r#"["plan/input.txt"]"#)
+    );
 
     // Activating the second generation removed the first; its manifest was
     // read while it was active.
@@ -540,6 +532,32 @@ fn partial_build_reuses_verified_upstream_receipts() {
         .join("dist/distributed/generations")
         .join(&first.generation_id)
         .exists());
+}
+
+#[test]
+fn a_client_edit_never_reuses_tampered_generated_outputs() {
+    let fixture = Fixture::new("tampered-outputs");
+    let project = fixture.plan();
+    let first = fixture.build(false).unwrap();
+    let active = fixture.root.join("dist/distributed");
+    let pointer = fs::read(active.join("active.json")).unwrap();
+    fs::write(
+        active
+            .join("generations")
+            .join(&first.generation_id)
+            .join("generated/plan.json"),
+        "tampered",
+    )
+    .unwrap();
+    fs::write(fixture.root.join("plan/input.txt"), "new").unwrap();
+    let mut request = build_request(false);
+    request.incremental = true;
+    let err = run_lifecycle_project_build(&project, &request).unwrap_err();
+    assert!(
+        err.message().contains("disagrees with its receipt"),
+        "{err}"
+    );
+    assert_eq!(fs::read(active.join("active.json")).unwrap(), pointer);
 }
 
 #[test]
@@ -564,6 +582,69 @@ fn mixed_source_and_unowned_outputs_fail_before_activation() {
         .to_string();
     assert!(diagnostic.contains("unowned staged output `unowned.txt`"));
     assert!(!unowned_root.join("dist/distributed/active.json").exists());
+}
+
+#[test]
+fn vite_edits_advance_the_watch_baseline_without_reloading_the_browser() {
+    let mut fixture = Fixture::new("markup");
+    enable_dev(&mut fixture);
+    let root = &fixture.root;
+    fixture.config["clients"]["inputs"] = serde_json::json!([
+        "plan/input.txt",
+        "ui/distributed.clients.json",
+        "ui/src/routes"
+    ]);
+    fs::create_dir_all(root.join("ui/src/routes")).unwrap();
+    fs::write(root.join("ui/distributed.clients.json"), "{}").unwrap();
+    let supervisor = DevSupervisor::start(&fixture);
+    wait_until(Duration::from_secs(5), || {
+        dev_state(root)["members"]["api"].is_object()
+    });
+    let initial = dev_state(root)["active"].clone();
+    for file in ["ui/src/routes/helper.ts", "ui/src/routes/+page.svelte"] {
+        let expected = serde_json::to_string(&[file]).unwrap();
+        fs::write(root.join(file), "edit").unwrap();
+        wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(root.join("client-inputs.log"))
+                .is_ok_and(|log| log.trim() == expected)
+        });
+        // The shell logs its inputs before it exits. Take the same build
+        // lock via a check so the next write cannot supersede this edit.
+        assert!(fixture.build(true).unwrap().ok);
+    }
+    // A real output edit is the synchronization point. Neither prior edit
+    // should be included in its change set or have activated a generation.
+    fs::write(root.join("plan/input.txt"), "server-visible").unwrap();
+    wait_until(Duration::from_secs(5), || {
+        dev_state(root)["active"] != initial
+    });
+    assert_eq!(supervisor.stop_and_join().rebuilds, 1);
+    assert_eq!(
+        fs::read_to_string(root.join("client-inputs.log"))
+            .unwrap()
+            .trim(),
+        r#"["plan/input.txt"]"#
+    );
+}
+
+#[test]
+fn external_build_cannot_cause_dev_to_skip_the_api_restart() {
+    let mut fixture = Fixture::new("changed-predecessor");
+    enable_dev(&mut fixture);
+    fixture.config["dev"]["debounce_ms"] = serde_json::json!(400);
+    let root = &fixture.root;
+    let supervisor = DevSupervisor::start(&fixture);
+    wait_until(Duration::from_secs(5), || {
+        dev_state(root)["members"]["api"].is_object()
+    });
+    let serving = dev_state(root)["members"]["api"].clone();
+    fs::write(root.join("src/input.txt"), "new server").unwrap();
+    let external = fixture.build(false).unwrap();
+    wait_until(Duration::from_secs(5), || {
+        dev_state(root)["active"]["generationId"] == external.generation_id
+    });
+    assert_ne!(dev_state(root)["members"]["api"], serving);
+    assert_eq!(supervisor.stop_and_join().restarts["api"], 1);
 }
 
 #[test]
@@ -1044,7 +1125,7 @@ fn stale_check_names_owner_and_failed_downstream_build_preserves_active_generati
     assert!(!check.ok, "`distributed build --check` exits 1");
     let check = report(&check);
     assert_eq!(check["drift"].as_array().unwrap().len(), 1);
-    assert_eq!(check["drift"][0]["node_id"], "plan");
+    assert_eq!(check["drift"][0]["node_id"], "clients");
     assert_eq!(check["drift"][0]["output"], "generated/plan.json");
     assert!(check["drift"][0]["built_identity"]
         .as_str()
@@ -1061,7 +1142,7 @@ fn stale_check_names_owner_and_failed_downstream_build_preserves_active_generati
         .build(false)
         .expect_err("the plan executor fails")
         .to_string();
-    assert!(failed_diagnostic.contains("lifecycle node `plan`"));
+    assert!(failed_diagnostic.contains("lifecycle node `clients`"));
     assert!(failed_diagnostic.contains("injected downstream failure"));
     assert_eq!(
         active_before,
@@ -1111,6 +1192,7 @@ fn assert_no_survivors(pids: &[libc::pid_t]) {
 struct Project {
     _directory: TempDir,
     root: PathBuf,
+    api_port: u16,
     /// Projects share one Cargo target directory, so they run one at a time:
     /// this lock within one process, the nextest `lifecycle-project` test
     /// group (`.config/nextest.toml`) across processes.
@@ -1142,6 +1224,7 @@ impl Project {
             "service/src/lib.rs",
             "service/src/name.txt",
             "runner/Cargo.toml",
+            "runner/build.rs",
             "runner/src/main.rs",
             "ui/Cargo.toml",
             "ui/src/main.rs",
@@ -1162,6 +1245,7 @@ impl Project {
         Self {
             _directory: directory,
             root,
+            api_port,
             _turn: turn,
         }
     }
@@ -1270,6 +1354,92 @@ impl Drop for DevProcess {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "compiles the lifecycle test project; run in the integration job"]
+fn dev_keeps_serving_while_compiling_the_api() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let project = Project::new("api-rebuild");
+    let root = &project.root;
+    let source = root.join("runner/src/main.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    let lifecycle = root.join(".distributed/lifecycle");
+    let active = lifecycle.join("active.json");
+    let mut dev = project.dev();
+    dev.wait_for("lifecycle dev: ready");
+
+    let request = || {
+        let mut stream = TcpStream::connect(("127.0.0.1", project.api_port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(b"GET / ").unwrap();
+        stream
+    };
+    #[track_caller]
+    fn finish(mut stream: TcpStream) -> String {
+        stream.write_all(b"HTTP/1.0\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.0 200 OK\r\n\r\n"),
+            "API returned {response:?}"
+        );
+        response
+    }
+    let initial = finish(request());
+    assert!(initial.contains("v1:"));
+    let first_generation = fs::read(&active).unwrap();
+    let serving = fs::read(lifecycle.join("dev.json")).unwrap();
+    let in_flight = request();
+
+    // The manifest succeeds, but the runner's build script holds rustc.
+    let hold = root.join("hold-api-build");
+    let compiling = root.join("api-compiling");
+    fs::write(&hold, "").unwrap();
+    fs::write(&source, r#"fn main() { compile_error!("broken API"); }"#).unwrap();
+    wait_until(COMPILES, || compiling.exists());
+    assert_eq!(finish(in_flight), initial);
+    assert_eq!(finish(request()), initial);
+    assert_eq!(fs::read(lifecycle.join("dev.json")).unwrap(), serving);
+    fs::remove_file(&hold).unwrap();
+    dev.wait_for("lifecycle dev: build failed");
+    assert_eq!(finish(request()), initial);
+    assert_eq!(fs::read(&active).unwrap(), first_generation);
+
+    assert_eq!(
+        fs::read_dir(lifecycle.join("generations")).unwrap().count(),
+        1
+    );
+
+    // Supersede a valid build while it is blocked. Cargo and its build
+    // script must stop before the next edit can take the target lock.
+    fs::remove_file(&compiling).unwrap();
+    fs::write(&hold, "").unwrap();
+    fs::write(&source, original.replace("v1:", "superseded:")).unwrap();
+    wait_until(COMPILES, || !recorded_pids(&compiling).is_empty());
+    let blocked = recorded_pids(&compiling);
+    fs::write(&source, original.replace("v1:", "v2:")).unwrap();
+    assert_no_survivors(&blocked);
+    assert_eq!(finish(request()), initial);
+    fs::remove_file(&hold).unwrap();
+    dev.wait_for("lifecycle dev: activated generation");
+    assert!(finish(request()).contains("v2:"));
+    let second_generation = fs::read(&active).unwrap();
+    assert_ne!(second_generation, first_generation);
+
+    // The next binary compiles but exits before binding. Rollback must
+    // launch v2 even though the Cargo output and source both changed.
+    fs::write(&source, "fn main() { std::process::exit(17); }").unwrap();
+    dev.wait_for("during readiness; prior generation remains active");
+    assert!(finish(request()).contains("v2:"));
+    assert_eq!(fs::read(&active).unwrap(), second_generation);
+    dev.signal(libc::SIGINT);
+    assert!(dev.wait().success(), "{}", dev.log());
 }
 
 /// A session with two processes that each started a descendant ignoring

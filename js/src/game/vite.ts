@@ -80,9 +80,7 @@ export function distributedGames(options: DistributedGamesViteOptions): Distribu
 			for (const root of games.watchRoots()) this.addWatchFile(root);
 		},
 		async handleHotUpdate(context): Promise<never[] | undefined> {
-			if (!games.isInput(context.file)) return undefined;
-			await games.hotUpdate(context.server);
-			return [];
+			return games.suppressHotUpdate(context.file) ? [] : undefined;
 		},
 		async watchChange(id): Promise<void> {
 			if (games.isInput(id)) await games.watchChange();
