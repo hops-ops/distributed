@@ -62,6 +62,8 @@ pub mod domain_event;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod graphql;
+#[cfg(all(feature = "http", any(feature = "metrics", feature = "otel")))]
+mod http_telemetry;
 pub mod lease;
 pub mod lock;
 #[cfg(feature = "metrics")]
