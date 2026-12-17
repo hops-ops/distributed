@@ -78,3 +78,27 @@ The feature changes the failed-delivery fields described in the
 [bus guide](bus-and-outbox.md). It leaves the client's response, retry policy,
 dead-letter storage and other tracing targets unchanged. Existing spans,
 other logs and stored dead letters can contain sensitive details.
+
+## Private diagnostics
+
+The `diagnostics` feature enables `http` and `failure-logs`. No endpoint is
+mounted automatically. Create `microsvc::Diagnostics::new(service.clone())`
+to start collecting classified failures on that service. Optionally call
+`.with_outbox(store)` with its outbox store. Call `.snapshot().await` in
+process or serve `.router(authorize)` on a separate private listener.
+The application supplies a function that checks the headers for operator
+access on **every** request. Use verified credentials. A private network alone
+does not establish operator identity.
+
+`GET /_distributed/diagnostics` returns 401 on denial. Both denial and success
+use `Cache-Control: no-store`. The server reuses a snapshot for one second.
+Schema version 1 reports generation time and age in milliseconds, service
+inventory, compiled telemetry features, health, whether mutations are open,
+and the optional pending count. A slow or failed store read sets `partial`.
+A degraded projection can coexist with an open mutation gate.
+
+Only the most recent 16 service failures are kept, newest first, with an
+eviction count. The history excludes bus worker and outbox logs. The snapshot
+lists at most 32 commands and 32 events, omitting names longer than 96 bytes.
+Keep registration names free of secrets. No raw projection failure details,
+credentials or command payloads are included.

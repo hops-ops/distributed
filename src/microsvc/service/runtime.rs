@@ -75,6 +75,9 @@ pub const DEFAULT_DELIVERY_LANE: &str = "default";
 
 /// A microservice deployment that routes messages to one or more route bundles.
 pub struct Service {
+    #[cfg(feature = "diagnostics")]
+    pub(in crate::microsvc) recent_failures:
+        std::sync::OnceLock<super::super::diagnostics::RecentFailures>,
     name: Option<String>,
     pub(super) routes: Vec<Box<dyn ErasedRoutes>>,
     index: HashMap<MessageKind, HashMap<String, Vec<usize>>>,
@@ -114,6 +117,8 @@ impl Service {
     /// Start building a deployment-level service.
     pub fn new() -> Self {
         Self {
+            #[cfg(feature = "diagnostics")]
+            recent_failures: Default::default(),
             name: None,
             routes: Vec::new(),
             index: HashMap::new(),
@@ -150,7 +155,7 @@ impl Service {
     }
 
     /// The gate set by [`Self::with_lifecycle`].
-    #[cfg(feature = "graphql")]
+    #[cfg(any(feature = "graphql", feature = "diagnostics"))]
     pub(crate) fn lifecycle(&self) -> &LifecycleGate {
         &self.lifecycle
     }
@@ -960,6 +965,10 @@ impl Service {
 
     #[cfg(feature = "failure-logs")]
     pub(crate) fn record_failure(&self, failure: crate::failure::Failure) {
+        #[cfg(feature = "diagnostics")]
+        if let Some(history) = self.recent_failures.get() {
+            history.push(failure);
+        }
         failure.emit(self.name());
     }
 
