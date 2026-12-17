@@ -67,7 +67,7 @@ function validateBinding(
 	});
 }
 
-function validateReplicaSurfaceIdentity(value: ReplicaClientSurface): string {
+export function validateReplicaSurfaceIdentity(value: ReplicaClientSurface): string {
 	if (
 		value === null ||
 		typeof value !== 'object' ||
@@ -111,11 +111,12 @@ function validateReplicaSurfaceIdentity(value: ReplicaClientSurface): string {
 	]);
 }
 
-function canonicalTrustedPresetDescriptors(
-	value: unknown
+export function canonicalTrustedPresetDescriptors(
+	value: unknown,
+	source: 'artifact' | 'command' = 'artifact'
 ): readonly ReplicaSurfaceTrustedPresetDescriptor[] {
 	if (!Array.isArray(value)) {
-		throw new TypeError('replica artifact trusted preset contract is invalid');
+		throw new TypeError(`replica ${source} trusted preset contract is invalid`);
 	}
 	const names = new Set<string>();
 	return Object.freeze(
@@ -133,7 +134,7 @@ function canonicalTrustedPresetDescriptors(
 					!isDistributedTrustedPresetCodec(candidate.codec)
 				) {
 					throw new TypeError(
-						'replica artifact trusted preset contract is invalid'
+						`replica ${source} trusted preset contract is invalid`
 					);
 				}
 				names.add(candidate.name);

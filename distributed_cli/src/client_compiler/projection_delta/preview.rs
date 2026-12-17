@@ -1497,7 +1497,7 @@ fn evaluate_expression(
             }),
             ProjectionEnvelopeField::EventVersion => {
                 Knowledge::Known(PreviewExpression::Constant {
-                    value: ProjectionValue::unsigned(u64::from(event.version)),
+                    value: ProjectionValue::unsigned(event.version),
                 })
             }
             // Manifest validation admits only client-intrinsic envelope
