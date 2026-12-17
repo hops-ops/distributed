@@ -1887,8 +1887,7 @@ impl MobPit {
         self.greet(ctx, player);
     }
 
-    /// Tell `player`'s client session who it is and where (on every join,
-    /// and again on a rejoin: a reloaded page knows nothing).
+    /// Tell the player which entity it controls and where it is.
     fn greet(&self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
         let Some(p) = self.players.get(&player) else {
             return;
@@ -2023,6 +2022,12 @@ impl Zone for MobPit {
             .unpark(&principal)
             .unwrap_or_else(|| (spawn_state(player), PLAYER_HP, 0.0));
         self.admit(ctx, player, state, hp, face);
+    }
+
+    fn on_reconnected(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+        // A gate reload can cut the connection between Welcome (the
+        // reconnect token) and Hello (the entity id needed for prediction).
+        self.greet(ctx, player);
     }
 
     /// A reloaded page (a fresh ticket for a slot this principal still

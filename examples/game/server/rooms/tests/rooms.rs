@@ -315,6 +315,32 @@ fn a_reload_takes_over_the_same_body() {
 }
 
 #[test]
+fn a_content_reload_repeats_the_player_greeting_on_token_resume() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.0.0", &clock);
+    let (_, player) = join(&mut room, "bo");
+    room.set_content_version("frostfall");
+    room.reload_player(player);
+    // A gate can close the socket after Welcome but before the client
+    // receives the Hello event that identifies its avatar.
+    let token = messages(&room.drain_outbound())
+        .into_iter()
+        .find_map(|message| match message {
+            ServerMessage::Welcome(welcome) => Some(welcome.reconnect_token),
+            _ => None,
+        })
+        .expect("reconnect token");
+
+    let resumed = room.reconnect_with_version(&token, 0, "frostfall").unwrap();
+    assert_eq!(resumed.viewer, Viewer::Player(player));
+    let out = tick(&mut room, &clock);
+    assert!(matches!(
+        hellos(&out).as_slice(),
+        [PitEvent::Hello { entity, .. }] if *entity == 1000 + player.0
+    ));
+}
+
+#[test]
 fn a_player_who_left_comes_back_where_it_stood() {
     let clock = ManualClock::new();
     let mut room = host("pit.0.0", &clock);
