@@ -121,6 +121,21 @@ async fn dispatch_span_reaches_collector_with_propagated_parent() {
         },
     );
     let _ = outer_span.set_parent(parent_context);
+    let store = InMemoryRepository::new().outbox_store();
+    let publisher = distributed::outbox_worker::BusPublisher::new(Arc::new(
+        distributed::bus::InMemoryBus::new(),
+    ));
+    distributed::outbox_worker::OutboxDispatcher::new(
+        store,
+        publisher,
+        "worker",
+        Duration::from_secs(60),
+        3,
+    )
+    .dispatch_batch(5)
+    .instrument(outer_span.clone())
+    .await
+    .unwrap();
     let nested_message = Message::new(
         "orders.create",
         MessageKind::Command,
@@ -198,6 +213,16 @@ async fn dispatch_span_reaches_collector_with_propagated_parent() {
         "test.outer",
         Duration::from_secs(20),
     );
+    let claim = poll_for_span(
+        &traces_file,
+        &nested_trace_id,
+        "distributed.outbox.claim",
+        Duration::from_secs(20),
+    );
+    assert_eq!(claim["parentSpanId"], outer_span["spanId"]);
+    assert!(claim
+        .to_string()
+        .contains("distributed.outbox.claim.claimed"));
     let nested_dispatch_span = poll_for_span(
         &traces_file,
         &nested_trace_id,

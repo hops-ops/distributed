@@ -13,8 +13,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
-#[cfg(feature = "metrics")]
-use std::time::SystemTime;
 
 use futures_util::stream::{self, StreamExt};
 
@@ -121,6 +119,51 @@ impl From<OutboxMessage> for Message {
     }
 }
 
+pub(super) async fn claim_rows<S: OutboxStore>(
+    store: &S,
+    request: ClaimOutboxMessages,
+    service: Option<&str>,
+    source: &'static str,
+) -> Result<Vec<OutboxMessage>, RepositoryError> {
+    #[cfg(not(feature = "metrics"))]
+    let _ = (service, source);
+    #[cfg(feature = "metrics")]
+    let started = std::time::Instant::now();
+    #[cfg(feature = "otel")]
+    let requested = request.batch_size;
+    let work = store.claim(request);
+    #[cfg(feature = "otel")]
+    let (span, work) = {
+        use tracing::Instrument as _;
+        let span = tracing::info_span!(
+            "distributed.outbox.claim",
+            distributed.outbox.claim.source = source,
+            distributed.outbox.claim.requested = requested,
+            distributed.outbox.claim.claimed = tracing::field::Empty
+        );
+        (span.clone(), work.instrument(span))
+    };
+    let result = work.await;
+    #[cfg(feature = "otel")]
+    if let Ok(rows) = &result {
+        span.record("distributed.outbox.claim.claimed", rows.len());
+    }
+    #[cfg(feature = "metrics")]
+    {
+        let outcome = match &result {
+            Ok(rows) if rows.is_empty() => "empty",
+            Ok(_) => "claimed",
+            Err(_) => "error",
+        };
+        crate::metrics::Timing::Claim.observe(
+            service,
+            &[("source", source), ("outcome", outcome)],
+            started.elapsed(),
+        );
+    }
+    result
+}
+
 /// Counts of what one dispatch pass did. Raced/unclaimable ids are reflected as
 /// `claimed < requested`, not as an error; publish failures are `released`
 /// (retryable) or `failed` (attempt ceiling reached), not errors.
@@ -222,7 +265,7 @@ where
     ) -> Result<OutboxDispatchOutcome, TransportError> {
         let request =
             ClaimOutboxMessages::for_ids(self.worker_id.clone(), ids.to_vec(), self.lease);
-        let claimed = self.store.claim(request).await?;
+        let claimed = claim_rows(&self.store, request, self.service_name.as_deref(), "ids").await?;
         let mut outcome = self.dispatch_claimed(claimed).await?;
         outcome.requested = ids.len();
         self.record_outbox_backlog().await;
@@ -235,7 +278,8 @@ where
         batch_size: usize,
     ) -> Result<OutboxDispatchOutcome, TransportError> {
         let request = ClaimOutboxMessages::new(self.worker_id.clone(), batch_size, self.lease);
-        let claimed = self.store.claim(request).await?;
+        let claimed =
+            claim_rows(&self.store, request, self.service_name.as_deref(), "batch").await?;
         let mut outcome = self.dispatch_claimed(claimed).await?;
         outcome.requested = batch_size;
         self.record_outbox_backlog().await;
@@ -256,6 +300,7 @@ where
             claimed,
             self.max_attempts,
             self.publish_concurrency,
+            self.service_name.as_deref(),
         )
         .await?;
         self.record_outbox_outcomes(&settled);
@@ -372,6 +417,7 @@ pub(crate) async fn publish_and_settle<S, P>(
     claimed: Vec<OutboxMessage>,
     max_attempts: u32,
     publish_concurrency: NonZeroUsize,
+    service: Option<&str>,
 ) -> Result<SettleOutcome, RepositoryError>
 where
     S: OutboxStore,
@@ -381,7 +427,7 @@ where
     // of one the batch is a single chain; otherwise each stream is a chain,
     // and so is each row of none.
     type Stream = Option<(String, String, String)>;
-    let mut chains: Vec<Vec<(Stream, OutboxClaimRef, Message)>> = Vec::new();
+    let mut chains: Vec<Vec<(Stream, OutboxClaimRef, OutboxMessage)>> = Vec::new();
     let mut chain_of: HashMap<(String, String, String), usize> = HashMap::new();
     let sequential = publish_concurrency.get() == 1;
     for message in claimed {
@@ -403,7 +449,7 @@ where
         if index == chains.len() {
             chains.push(Vec::new());
         }
-        chains[index].push((aggregate, claim, Message::from(message)));
+        chains[index].push((aggregate, claim, message));
     }
 
     let results: Vec<Vec<(Stream, OutboxClaimRef, Publish)>> =
@@ -414,7 +460,7 @@ where
                 let result = if aggregate.as_ref().is_some_and(|key| failed.contains(key)) {
                     Publish::HeldBack
                 } else {
-                    match publish_with_span(publisher, message).await {
+                    match publish_attempt(publisher, message, service).await {
                         Ok(()) => Publish::Published,
                         Err(error) => {
                             failed.extend(aggregate.clone());
@@ -464,6 +510,39 @@ where
     store.complete_many(&published).await?;
     outcome.published = published.len();
     Ok(outcome)
+}
+
+// Measure only rows actually offered to the publisher. A stream held back
+// by a previous failure did not make another attempt.
+async fn publish_attempt<P: MessagePublisher>(
+    publisher: &P,
+    row: OutboxMessage,
+    service: Option<&str>,
+) -> Result<(), TransportError> {
+    #[cfg(not(feature = "metrics"))]
+    let _ = service;
+    #[cfg(feature = "metrics")]
+    let attempt = crate::telemetry::attempt_bucket(row.attempts);
+    #[cfg(feature = "metrics")]
+    if let Ok(age) = crate::time::now().duration_since(row.created_at) {
+        crate::metrics::Timing::Age.observe(service, &[("attempt_bucket", attempt)], age);
+    }
+    #[cfg(feature = "metrics")]
+    let started = std::time::Instant::now();
+    let result = publish_with_span(publisher, row.into()).await;
+    #[cfg(feature = "metrics")]
+    {
+        let outcome = match &result {
+            Ok(()) => "published",
+            Err(error) => error.kind().as_str(),
+        };
+        crate::metrics::Timing::Publish.observe(
+            service,
+            &[("attempt_bucket", attempt), ("outcome", outcome)],
+            started.elapsed(),
+        );
+    }
+    result
 }
 
 /// Publish one mapped outbox message, wrapped in a framework span when the
@@ -1052,6 +1131,7 @@ mod tests {
                 claimed,
                 5,
                 NonZeroUsize::new(concurrency).unwrap(),
+                None,
             ))
             .unwrap();
 

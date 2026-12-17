@@ -38,3 +38,23 @@ on `Bus`. This keeps outbox attempts out of the direct counts. A custom bus
 that wraps a built-in bus should delegate both outbox methods to the wrapped
 bus's corresponding methods. Their defaults preserve the ordinary send and
 publish behavior for existing implementations.
+
+## Outbox and consumer timing
+
+Use the histogram count to count operations. These families use existing
+calls and require no broker administration or additional database reads.
+
+| Histogram | What one observation means |
+|---|---|
+| `distributed_outbox_claim_duration_seconds` | One claim by explicit IDs, background batch or outbox source, including empty and failed claims. The `distributed.outbox.claim` span includes requested and returned row counts on success. |
+| `distributed_outbox_publish_duration_seconds` | One actual publish attempt, before settlement. A row held behind an earlier stream failure contributes no attempt. |
+| `distributed_outbox_message_age_seconds` | Time from creation to the start of each publish attempt. A creation time in the future yields no sample. |
+| `distributed_transport_receive_duration_seconds` | One completed receive call. This includes broker wait inside the call and excludes the separate wait for readiness. |
+| `distributed_transport_in_flight_duration_seconds` | Time the runner holds one delivery, including lane queueing, ordered retry backoff and settlement, until completion or cancellation. |
+
+The last two outbox series and the in-flight series group attempts into
+`1`, `2`, `3`, `4-10`, `11+` and `unknown` (zero). Sources without a delivery
+counter report the trait default of one. Compare publish attempts with
+`distributed_outbox_messages_total`, which counts settled rows. A successful
+publish followed by a failed settlement can lead to redelivery. The pending
+count and oldest pending age remain activity-driven gauges.

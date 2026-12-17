@@ -109,6 +109,11 @@ fn snapshot_exposes_bounded_family_shape() {
             metric_names::OUTBOX_OLDEST_PENDING_AGE_SECONDS,
             metric_names::GRAPHQL_REQUEST_TOTAL,
             metric_names::GRAPHQL_REQUEST_DURATION_SECONDS,
+            "distributed_outbox_claim_duration_seconds",
+            "distributed_outbox_publish_duration_seconds",
+            "distributed_outbox_message_age_seconds",
+            "distributed_transport_receive_duration_seconds",
+            "distributed_transport_in_flight_duration_seconds",
         ]
     );
 

@@ -110,7 +110,13 @@ where
 
     async fn recv(&mut self) -> Result<Option<Self::Received>, TransportError> {
         if self.buffer.is_empty() {
-            let claimed = self.store.claim(self.claim_request()).await?;
+            let claimed = super::outbox_dispatch::claim_rows(
+                self.store.as_ref(),
+                self.claim_request(),
+                None,
+                "transport_source",
+            )
+            .await?;
             self.buffer.extend(claimed);
         }
         match self.buffer.pop_front() {

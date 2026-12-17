@@ -190,6 +190,10 @@ async fn exposition_covers_framework_families_and_passes_promtool() {
     assert!(!body.contains("secret-raw"));
     assert!(!body.contains("sensitive-"));
     for family in [
+        r#"distributed_outbox_claim_duration_seconds_count{service="orders-exposition",source="batch",outcome="claimed"} 1"#,
+        r#"distributed_outbox_publish_duration_seconds_count{service="orders-exposition",attempt_bucket="1",outcome="published"} 2"#,
+        r#"distributed_outbox_publish_duration_seconds_count{service="orders-exposition",attempt_bucket="1",outcome="retryable"} 1"#,
+        r#"distributed_outbox_message_age_seconds_count{service="orders-exposition",attempt_bucket="1"} 3"#,
         r#"distributed_transport_publish_total{transport="in_memory",message_kind="command",outcome="published"} 1"#,
         r#"distributed_transport_publish_duration_seconds_count{transport="in_memory",message_kind="event",outcome="published"} 1"#,
         r#"distributed_transport_publish_failures_total{transport="in_memory",message_kind="event",failure_class="permanent"} 1"#,
