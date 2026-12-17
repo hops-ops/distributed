@@ -247,3 +247,68 @@ export function compareRecordings(reference, candidate) {
 	}
 	return { equal: true, divergence: null };
 }
+
+const instruments = [
+	'frameMs', 'pending', 'rttMs', 'roomMs', 'settlementMs',
+	'correction', 'deltaBytes', 'factCommands', 'attempt', 'tick'
+];
+
+/**
+ * Retains an age- and size-bounded sample array on one local clock. The byte
+ * budget is for the JSON samples, brackets and separators included. All keys
+ * are fixed ASCII and values are finite numbers or null. No replay payload.
+ * Supply now for automatic expiration when sampling stops, or use explicit
+ * timestamps (snapshot(at)) for a manually driven fixture clock.
+ */
+export class SampleWindow {
+	#maxAgeMs;
+	#maxBytes;
+	#now;
+	#at = 0;
+	#bytes = 2;
+	#evicted = 0;
+	#samples = [];
+
+	constructor({ maxAgeMs = 5000, maxBytes = 65536, now } = {}) {
+		check(Number.isFinite(maxAgeMs) && maxAgeMs >= 0 && count(maxBytes) >= 2, 'Invalid sample limits');
+		this.#maxAgeMs = maxAgeMs;
+		this.#maxBytes = maxBytes;
+		this.#now = now;
+	}
+
+	#discard() {
+		const oldest = this.#samples.shift();
+		this.#bytes -= oldest.bytes + Number(this.#samples.length > 0);
+		this.#evicted++;
+	}
+
+	#advance(at) {
+		check(Number.isFinite(at) && at >= this.#at, 'Invalid sample clock');
+		this.#at = at;
+		while (this.#samples.length && at - this.#samples[0].sample.at > this.#maxAgeMs) this.#discard();
+	}
+
+	push(input) {
+		const at = input.at ?? this.#now?.();
+		this.#advance(at);
+		const sample = { at };
+		for (const key of instruments) sample[key] = Number.isFinite(input[key]) ? input[key] : null;
+		const bytes = JSON.stringify(sample).length;
+		if (bytes + 2 > this.#maxBytes) {
+			this.#evicted++;
+			return false;
+		}
+		while (this.#samples.length && this.#bytes + 1 + bytes > this.#maxBytes) this.#discard();
+		this.#bytes += bytes + Number(this.#samples.length > 0);
+		this.#samples.push({ sample, bytes });
+		return true;
+	}
+
+	snapshot(at = this.#now?.() ?? this.#at) {
+		this.#advance(at);
+		return {
+			samples: this.#samples.map(({ sample }) => ({ ...sample })),
+			bytes: this.#bytes, evicted: this.#evicted
+		};
+	}
+}

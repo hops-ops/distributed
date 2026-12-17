@@ -5,7 +5,7 @@ import { avatar, delta, FakeNetwork, FakeScheduler, welcome } from '../tests/fix
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TransferTrace, recordTrace, replayRecording, compareRecordings } from './trace.mjs';
+import { TransferTrace, SampleWindow, recordTrace, replayRecording, compareRecordings } from './trace.mjs';
 
 const PRIVATE = 'sentinel-private-draft';
 const clean = value => assert.ok(!JSON.stringify(value).includes(PRIVATE), 'private data in diagnostics');
@@ -216,4 +216,85 @@ test('DGT-003 journey: fresh isolated commits vs playback of recorded settlement
 	}
 	assert.ok(compareRecordings(baseline, await fresh()).equal);
 	assert.equal(writes, 2);
+});
+
+test('DGT-004 unit: expire by age, independently by exact serialized bytes, and reject oversized samples', () => {
+	let now = 0;
+	const age = new SampleWindow({ maxAgeMs: 10, now: () => now });
+	age.push({ frameMs: 0 });
+	now = 10;
+	age.push({ frameMs: 0 });
+	const both = age.snapshot();
+	assert.equal(both.samples.length, 2);
+	now++;
+	assert.deepEqual(age.snapshot().samples.map(s => s.at), [10]);
+	now = 30;
+	assert.equal(age.snapshot().samples.length, 0);
+	assert.equal(age.snapshot().evicted, 2);
+	assert.throws(() => age.push({ at: 2 }), /clock/);
+
+	const size = new SampleWindow({ maxAgeMs: 10000, maxBytes: both.bytes });
+	for (const at of [0, 10, 20]) size.push({ at, frameMs: 0 });
+	const window = size.snapshot();
+	assert.equal(window.bytes, Buffer.byteLength(JSON.stringify(window.samples)));
+	assert.ok(window.bytes <= both.bytes);
+	assert.equal(window.evicted, 2);
+	assert.equal(window.samples[0].at, 20);
+	const tiny = new SampleWindow({ maxBytes: 2 });
+	assert.equal(tiny.push({ at: 1 }), false);
+	assert.deepEqual(tiny.snapshot(), { samples: [], bytes: 2, evicted: 1 });
+});
+
+test('DGT-004 contract: a controlled hitch retains before and after, with unavailable instruments explicit', () => {
+	const window = new SampleWindow({ maxAgeMs: 500, maxBytes: 4096 });
+	for (const [at, frameMs] of [[10, 10], [210, 200], [220, 10]]) {
+		window.push({
+			at, frameMs, pending: 0, rttMs: 15, roomMs: 4, tick: 10, attempt: 1,
+			secret: PRIVATE, account: PRIVATE, ticket: PRIVATE, draft: PRIVATE, correction: PRIVATE
+		});
+	}
+	const result = window.snapshot();
+	assert.deepEqual(result.samples.map(s => s.frameMs), [10, 200, 10]);
+	assert.ok(result.samples.every(s => s.pending === 0 && s.rttMs === 15 && s.roomMs === 4 &&
+		s.settlementMs === null && s.correction === null));
+	clean(result);
+	assert.throws(() => window.push({ at: PRIVATE }), error => {
+		clean(error.message);
+		return error.message === 'Invalid sample clock';
+	});
+});
+
+test('DGT-004 journey: a local collection budget compared with disabled collection', t => {
+	// At 60 Hz allocate less than 0.6% of a frame per sample. Time just
+	// collection, excluding the one-off export. Use identical input in pairs.
+	const budgetUs = 95;
+	const inputs = Array.from({ length: 12000 }, (_, at) => ({
+		at, frameMs: at % 500 === 0 ? 120 : 15, pending: at % 8, rttMs: 18,
+		roomMs: 7, settlementMs: at % 10 === 0 ? 42 : null, tick: at, attempt: 1
+	}));
+	function workload(enabled) {
+		const window = enabled ? new SampleWindow({ maxAgeMs: 300, maxBytes: 65536 }) : null;
+		const start = performance.now();
+		let sum = 0;
+		for (const input of inputs) {
+			sum += input.frameMs;
+			window?.push(input);
+		}
+		const elapsed = performance.now() - start;
+		if (enabled) assert.equal(window.snapshot().samples.length, 301);
+		return { sum, us: elapsed * 1000 / inputs.length };
+	}
+	workload(true);
+	workload(false);
+	const disabled = [], enabled = [];
+	for (let i = 0; i < 5; i++) {
+		const off = workload(false), on = workload(true);
+		assert.equal(off.sum, on.sum);
+		disabled.push(off.us);
+		enabled.push(on.us);
+	}
+	const median = timings => timings.sort((a, b) => a - b)[2];
+	const disabledUs = median(disabled), enabledUs = median(enabled);
+	t.diagnostic(JSON.stringify({ samples: inputs.length, disabledUs, enabledUs, budgetUs }));
+	assert.ok(enabledUs - disabledUs < budgetUs);
 });
