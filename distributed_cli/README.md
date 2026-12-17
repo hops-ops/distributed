@@ -92,16 +92,18 @@ cd my-application
 distributed dev
 ```
 
-`distributed dev` first generates and activates the typed application manifest
-and every declared client, then starts the Cargo runtime and the UI dev server
-(`npm run dev` in `ui/` unless the project says otherwise, below), waits for
-both readiness probes, and prints the usable API and browser URLs. No generated client tree or generation preflight exists in application
-source. Vite owns Svelte/CSS HMR; GraphQL or binding-only changes rebuild the
-client node without restarting Rust, while Rust contract changes rebuild the
-application and its downstream clients together. The browser switches
-`$distributed` imports only
-after the immutable generation pointer activates. Ctrl-C shuts down all process
-groups and their descendants.
+`distributed dev` generates the manifest and clients, compiles the native API,
+and starts the API and UI dev server. It prints their URLs after both pass
+readiness. Vite handles Svelte and CSS edits. GraphQL and binding edits keep
+the Rust process running.
+
+On a Rust edit, the current API keeps serving throughout compilation. A failed
+build leaves it running. Once the replacement is ready to launch, the browser
+saves state and the supervisor switches executables on the same port. Allow
+for a brief disconnect while the listener changes hands. If readiness or
+activation fails, the supervisor restarts the saved executable. The browser
+switches `$distributed` imports only after activation. Ctrl-C stops the
+supervised processes and their descendants.
 
 Shell environment variables win. The CLI then loads `<project-name>.env` and
 `.env` when present, without displaying their values. `BIND` selects the API

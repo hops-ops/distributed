@@ -161,8 +161,19 @@ fn invalid_surfaces_are_rejected() {
 #[test]
 #[ignore = "compiles the fixture via the manifest harness; run in the integration job"]
 fn game_manifest_runs_the_surface_export() {
-    let manifest = root().join("tests/fixtures/game-surface/Cargo.toml");
+    // Keep the embedded asset edit and Cargo output outside the checkout.
     let tmp = tempfile::tempdir().unwrap();
+    let fixture = root().join("tests/fixtures/game-surface");
+    let manifest = tmp.path().join("Cargo.toml");
+    let cargo = include_str!("fixtures/game-surface/Cargo.toml").replace(
+        "\"../../../../distributed_game\"",
+        &serde_json::to_string(&root().join("../distributed_game")).unwrap(),
+    );
+    fs::write(&manifest, cargo).unwrap();
+    fs::create_dir(tmp.path().join("src")).unwrap();
+    for file in ["src/lib.rs", "orb scale.txt"] {
+        fs::copy(fixture.join(file), tmp.path().join(file)).unwrap();
+    }
     let out = tmp.path().join("orbs.json");
     let run = distributed(&[
         "game-manifest",
@@ -235,6 +246,14 @@ fn game_manifest_runs_the_surface_export() {
     assert_eq!(&module[..4], b"\0asm");
     let again = wasm(&[]);
     assert!(String::from_utf8_lossy(&again.stdout).contains("is current"));
+    assert!(wasm(&["--check"]).status.success());
+    fs::write(tmp.path().join("orb scale.txt"), "2\n").unwrap();
+    assert!(
+        !wasm(&["--check"]).status.success(),
+        "an edited asset is stale"
+    );
+    assert!(wasm(&[]).status.success());
+    assert_ne!(fs::read(gen.join("wasm/orbs.wasm")).unwrap(), module);
     assert!(wasm(&["--check"]).status.success());
     fs::write(gen.join("wasm/orbs.wasm"), b"tampered").unwrap();
     assert!(

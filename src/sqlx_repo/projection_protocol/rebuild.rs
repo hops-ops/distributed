@@ -43,15 +43,10 @@ where
         }
         let mut records = Vec::with_capacity(keys.len());
         for key in &keys {
-            let model: String = key
-                .try_get("model_name")
-                .map_err(|e| protocol_storage_error::<DB>("decode rebuild model", e))?;
-            let bytes: Vec<u8> = key
-                .try_get("canonical_key_bytes")
-                .map_err(|e| protocol_storage_error::<DB>("decode rebuild key", e))?;
-            let stored_partition: Vec<u8> = key
-                .try_get("partition_hash")
-                .map_err(|e| protocol_storage_error::<DB>("decode rebuild partition", e))?;
+            let model: String = key.field("model_name", "decode rebuild model")?;
+            let bytes: Vec<u8> = key.field("canonical_key_bytes", "decode rebuild key")?;
+            let stored_partition: Vec<u8> =
+                key.field("partition_hash", "decode rebuild partition")?;
             verify_digest(
                 &stored_partition,
                 partition.digest(),
@@ -59,7 +54,7 @@ where
             )?;
             let scope =
                 ProjectionRecordScope::new(topology.clone(), partition.clone(), model, bytes)?;
-            records.push(decode_record_row::<DB>(&key, &scope, change_epoch)?.metadata);
+            records.push(Self::decode_record_row(&key, &scope, change_epoch)?.metadata);
         }
         Ok(records)
     }
@@ -73,7 +68,7 @@ where
             .begin_with(DB::BEGIN_READ_THEN_WRITE)
             .await
             .map_err(|e| protocol_storage_error::<DB>("begin rebuild inventory", e))?;
-        verify_registered_topology_in_tx(
+        Self::verify_registered_topology_in_tx(
             &mut tx,
             self.verified_registrations(),
             context.compiled.topology(),
@@ -104,12 +99,13 @@ where
             .begin_with(DB::BEGIN_READ_THEN_WRITE)
             .await
             .map_err(|e| protocol_storage_error::<DB>("begin snapshot rebuild", e))?;
-        verify_registered_topology_in_tx(&mut tx, self.verified_registrations(), topology).await?;
+        Self::verify_registered_topology_in_tx(&mut tx, self.verified_registrations(), topology)
+            .await?;
         let mut state = lock_partition_in_tx(&mut tx, topology, &partition).await?;
         plan.verify_inventory(
             &Self::rebuild_inventory(&mut tx, context, &state.change_epoch).await?,
         )?;
-        ensure_partition_ownership_in_tx(
+        Self::ensure_partition_ownership_in_tx(
             &mut tx,
             self.verified_registrations(),
             topology,
@@ -117,7 +113,7 @@ where
             context.compiled.ownership(),
         )
         .await?;
-        let record_rows = record_rows_in_tx(
+        let record_rows = Self::record_rows_in_tx(
             &mut tx,
             topology,
             &partition,
@@ -127,7 +123,7 @@ where
         let mut changes = Vec::with_capacity(plan.rows.len());
         let mut records = Vec::with_capacity(plan.rows.len());
         for row in &plan.rows {
-            let current = stored_record::<DB>(&record_rows, &row.scope, &state.change_epoch)?;
+            let current = Self::stored_record(&record_rows, &row.scope, &state.change_epoch)?;
             let metadata = current.as_ref().map(|r| &r.metadata);
             row.verify_physical(
                 metadata,
@@ -157,10 +153,10 @@ where
             changes.push(change);
             records.push(record);
         }
-        insert_changes_in_tx(&mut tx, &changes).await?;
-        upsert_records_in_tx(&mut tx, &records).await?;
+        Self::insert_changes_in_tx(&mut tx, &changes).await?;
+        Self::upsert_records_in_tx(&mut tx, &records).await?;
         apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
-        update_partition_head_in_tx(
+        Self::update_partition_head_in_tx(
             &mut tx,
             topology,
             &partition,
@@ -168,7 +164,7 @@ where
             state.pending_retry_failure_id.as_deref(),
         )
         .await?;
-        retain_projection_change_suffix_in_tx(
+        Self::retain_projection_change_suffix_in_tx(
             &mut tx,
             topology,
             &partition,

@@ -175,26 +175,7 @@ impl Serialize for FilterExpr {
                 }),
             }
         }
-        canonical_json_value(value(self)).serialize(serializer)
-    }
-}
-
-fn canonical_json_value(value: JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Array(values) => {
-            JsonValue::Array(values.into_iter().map(canonical_json_value).collect())
-        }
-        JsonValue::Object(values) => {
-            let mut entries = values.into_iter().collect::<Vec<_>>();
-            entries.sort_by(|left, right| left.0.cmp(&right.0));
-            JsonValue::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key, canonical_json_value(value)))
-                    .collect(),
-            )
-        }
-        scalar => scalar,
+        crate::canonical_json::sorted(value(self)).serialize(serializer)
     }
 }
 

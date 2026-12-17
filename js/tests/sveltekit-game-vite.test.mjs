@@ -43,8 +43,16 @@ if (command === 'game-manifest') {
 	}
 } else if (command === 'game-wasm') {
 	const out = opt('--out');
+	const asset = join(process.env.FAKE_RUST, 'sky.json');
 	mkdirSync(join(out, 'wasm'), { recursive: true });
-	writeFileSync(join(out, 'wasm', 'pit.wasm'), readFileSync(join(opt('--manifest-path'), '..', 'src', 'lib.rs')));
+	writeFileSync(join(out, 'wasm', 'pit.wasm'), Buffer.concat([
+		readFileSync(join(opt('--manifest-path'), '..', 'src', 'lib.rs')), readFileSync(asset)
+	]));
+	// Compiler metadata changes every run, independently of the browser bytes.
+	writeFileSync(join(out, 'wasm', 'pit.stamp.json'), JSON.stringify({
+		path: opt('--manifest'), incremental: process.env.CARGO_PROFILE_RELEASE_INCREMENTAL,
+		assets: { [asset]: 'digest' }
+	}));
 } else {
 	process.exit(2);
 }
@@ -58,6 +66,7 @@ async function fixture() {
 	await mkdir(join(app, 'src'), { recursive: true });
 	await writeFile(join(rust, 'Cargo.toml'), '[package]\nname = "game"\n');
 	await writeFile(join(rust, 'src', 'lib.rs'), '// zone v1 with predict\n');
+	await writeFile(join(rust, 'sky.json'), '{}');
 	const fake = join(root, 'fake-distributed.mjs');
 	await writeFile(fake, FAKE);
 	const log = join(root, 'argv.log');
@@ -91,6 +100,8 @@ test('generateDistributedGames runs game-manifest → game-client → game-wasm,
 		assert.deepEqual(argv.map((a) => a[0]), ['game-manifest', 'game-client', 'game-wasm']);
 		assert.deepEqual(argv[1].slice(3), ['--out', f.out, '--import-extension', 'ts']);
 		assert.equal(argv[2][argv[2].indexOf('--manifest-path') + 1], join(f.rust, 'Cargo.toml'));
+		const stamp = JSON.parse(await readFile(join(f.out, 'wasm', 'pit.stamp.json')));
+		assert.equal(stamp.incremental, process.env.CARGO_PROFILE_RELEASE_INCREMENTAL);
 		assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v1/);
 		assert.ok(existsSync(join(f.out, 'wasm', 'pit.wasm')));
 		assert.equal(await generateDistributedGames(f.options()), false, 'unchanged outputs');
@@ -153,50 +164,68 @@ test('invalid game configuration fails before running anything', async () => {
 	}
 });
 
-test('plugin: generates on start, regenerates on a Rust change and reloads; games-only needs no lifecycle', async () => {
-	const f = await fixture();
-	const previous = process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
-	delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
-	try {
-		// The public entry accepts a games-only configuration under plain Vite.
-		const plugin = distributedSvelteKit(f.options({ watch: [join(f.root, 'missing-is-ignored')] }));
-		await plugin.configResolved({ root: f.app, command: 'serve', logger: { error: () => undefined } });
-		assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v1/);
-		const watched = [];
-		const sent = [];
-		const server = {
-			watcher: { add: (paths) => watched.push(...[paths].flat()) },
-			ws: { send: (payload) => sent.push(payload) },
-			moduleGraph: { getModuleById: () => undefined, invalidateModule: () => undefined },
-			httpServer: { once: () => undefined }
-		};
-		plugin.configureServer(server);
-		assert.ok(watched.includes(join(f.rust, 'src')));
-		assert.ok(watched.includes(join(f.rust, 'Cargo.toml')));
+for (const createPlugin of [distributedSvelteKit, gameVite.distributedGames]) {
+	test(`${createPlugin.name}: one generation per Rust edit, one reload per output change`, async () => {
+		const f = await fixture();
+		const previous = process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
+		delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
+		try {
+			const plugin = createPlugin(f.options({ watch: [join(f.root, 'missing-is-ignored')] }));
+			await plugin.configResolved({ root: f.app, command: 'serve' });
+			assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v1/);
+			const watched = [];
+			const sent = [];
+			const server = {
+				watcher: { add: (paths) => watched.push(...[paths].flat()) },
+				ws: { send: (payload) => sent.push(payload) },
+				moduleGraph: { getModuleById: () => undefined, invalidateModule: () => undefined }
+			};
+			plugin.configureServer(server);
+			assert.ok(watched.includes(join(f.rust, 'src')));
+			assert.ok(watched.includes(join(f.rust, 'Cargo.toml')));
+			const sky = join(f.rust, 'sky.json');
+			assert.ok(watched.includes(sky));
 
-		// Unrelated files are not game inputs.
-		assert.equal(await plugin.handleHotUpdate({ file: join(f.app, 'src', 'app.ts'), server }), undefined);
-		assert.equal(await plugin.handleHotUpdate({ file: join(f.rust, 'target', 'x.rs'), server }), undefined);
+			// Vite awaits the watcher before dispatching HMR for the same edit.
+			const edit = async (file) => {
+				await plugin.watchChange(file);
+				return plugin.handleHotUpdate({ file, server });
+			};
+			for (const file of ['app.ts', 'app.css', 'page.svelte', 'sprite.png']) {
+				assert.equal(await edit(join(f.app, 'src', file)), undefined);
+			}
+			assert.equal(await edit(join(f.rust, 'target', 'x.rs')), undefined);
+			const commands = async () => (await f.calls()).map(([command]) => command);
+			const generation = ['game-manifest', 'game-client', 'game-wasm'];
+			assert.deepEqual(await commands(), generation);
+			const stamp = JSON.parse(await readFile(join(f.out, 'wasm', 'pit.stamp.json')));
+			assert.equal(stamp.incremental, process.env.CARGO_PROFILE_RELEASE_INCREMENTAL ??
+				(process.env.CARGO_INCREMENTAL === undefined ? 'true' : undefined));
 
-		await writeFile(join(f.rust, 'src', 'lib.rs'), '// zone v2 with predict\n');
-		assert.deepEqual(await plugin.handleHotUpdate({ file: join(f.rust, 'src', 'lib.rs'), server }), []);
-		assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v2/);
-		assert.deepEqual(sent, [{ type: 'full-reload', path: '*' }]);
+			const source = join(f.rust, 'src', 'lib.rs');
+			await writeFile(source, '// zone v2 with predict\n');
+			assert.deepEqual(await edit(source), []);
+			assert.deepEqual(await commands(), [...generation, ...generation]);
+			assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v2/);
+			assert.deepEqual(sent, [{ type: 'full-reload', path: '*' }]);
 
-		// A change that generates the same outputs does not reload.
-		await plugin.handleHotUpdate({ file: join(f.rust, 'Cargo.toml'), server });
-		assert.equal(sent.length, 1);
+			assert.deepEqual(await edit(join(f.rust, 'Cargo.toml')), []);
+			assert.equal(sent.length, 1, 'only the WASM stamp changed');
 
-		// A failing compile is reported to the overlay, not thrown into Vite.
-		process.env.FAKE_RUST = join(f.root, 'nowhere');
-		assert.deepEqual(await plugin.handleHotUpdate({ file: join(f.rust, 'src', 'lib.rs'), server }), []);
-		assert.equal(sent.at(-1).type, 'error');
-		await plugin.closeBundle();
-	} finally {
-		if (previous !== undefined) process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = previous;
-		await rm(f.root, { recursive: true, force: true });
-	}
-});
+			await writeFile(source, '// zone v3 with predict\n');
+			await Promise.all([plugin.watchChange(source), plugin.watchChange(join(f.rust, 'Cargo.toml'))]);
+			assert.equal(sent.length, 2, 'overlapping changes share one reload');
+			await writeFile(sky, '{"height":100}');
+			assert.deepEqual(await edit(sky), []);
+			assert.equal(sent.length, 3, 'only the embedded asset changed');
+			assert.equal(await edit(sky), undefined, 'unchanged WASM leaves shared assets to Vite');
+			await plugin.closeBundle();
+		} finally {
+			if (previous !== undefined) process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = previous;
+			await rm(f.root, { recursive: true, force: true });
+		}
+	});
+}
 
 test('dev: a failing Rust change never takes the server down (watcher, HMR, startup); builds still fail', async () => {
 	const f = await fixture();
@@ -230,13 +259,14 @@ test('dev: a failing Rust change never takes the server down (watcher, HMR, star
 		assert.match(logged[0], /game client generation failed[\s\S]*Distributed compiler command failed/);
 		assert.equal(dev.sent.at(-1).type, 'error');
 		assert.match(await readFile(join(f.out, 'index.ts'), 'utf8'), /zone v1/, 'last good client kept');
-		// HMR path: same (overlay + console, no throw).
+		// HMR sees the same edit and leaves the error overlay in place.
 		assert.deepEqual(await plugin.handleHotUpdate({ file: rustFile, server: dev }), []);
-		assert.equal(logged.length, 2);
+		assert.equal(logged.length, 1);
 
 		// Fixed: regenerates, reloads, and a newly opened overlay sees no stale error.
 		process.env.FAKE_RUST = f.rust;
 		await writeFile(rustFile, '// zone v3 with predict\n');
+		await plugin.watchChange(rustFile);
 		await plugin.handleHotUpdate({ file: rustFile, server: dev });
 		assert.deepEqual(dev.sent.at(-1), { type: 'full-reload', path: '*' });
 		const before = dev.sent.length;
@@ -249,7 +279,7 @@ test('dev: a failing Rust change never takes the server down (watcher, HMR, star
 		process.env.FAKE_RUST = join(f.root, 'nowhere');
 		const late = distributedSvelteKit(f.options());
 		await late.configResolved({ root: f.app, command: 'serve', logger });
-		assert.equal(logged.length, 3);
+		assert.equal(logged.length, 2);
 		const lateServer = server();
 		late.configureServer(lateServer);
 		lateServer.connect();
@@ -265,7 +295,7 @@ test('dev: a failing Rust change never takes the server down (watcher, HMR, star
 		process.env.FAKE_RUST = join(f.root, 'nowhere');
 		await assert.rejects(watching.watchChange(rustFile), /Distributed compiler command failed/);
 		await watching.closeBundle();
-		assert.equal(logged.length, 3, 'build failures are thrown, not just logged');
+		assert.equal(logged.length, 2, 'build failures are thrown, not just logged');
 	} finally {
 		process.env.FAKE_RUST = f.rust;
 		if (previous !== undefined) process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = previous;

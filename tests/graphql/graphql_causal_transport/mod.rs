@@ -347,6 +347,11 @@ async fn ws_graphql(
     query: &str,
     variables: Value,
 ) -> Value {
+    let payload = json!({ "query": query, "variables": variables });
+    ws_operation(server, connection_init, payload).await
+}
+
+async fn ws_operation(server: &TestServer, connection_init: Value, payload: Value) -> Value {
     let mut request = server
         .ws_url
         .as_str()
@@ -389,7 +394,7 @@ async fn ws_graphql(
             json!({
                 "id": "operation-1",
                 "type": "subscribe",
-                "payload": { "query": query, "variables": variables }
+                "payload": payload
             })
             .to_string()
             .into(),
@@ -470,7 +475,7 @@ async fn gateway_remote_causal_receipt_status_parity() {
     exercise_causal_transport(GatewayMode::Remote).await;
 }
 
-async fn exercise_causal_transport(mode: GatewayMode) {
+fn causal_engine(service: &Service) -> (TestKeys, distributed::graphql::GraphqlEngineBuilder) {
     let keys = TestKeys::new();
     let mut oidc = OidcConfig::new(ISSUER, AUDIENCE)
         .with_static_jwks(keys.jwks.clone())
@@ -478,7 +483,6 @@ async fn exercise_causal_transport(mode: GatewayMode) {
         .engine_roles(&["writer", "reader"]);
     oidc.require_role = true;
 
-    let service = causal_service();
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .connect_lazy("sqlite::memory:")
         .expect("GraphQL SQLite pool");
@@ -486,9 +490,85 @@ async fn exercise_causal_transport(mode: GatewayMode) {
         .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
         .roles(&["writer", "reader"])
         .identity(IdentityConfig::oidc_bearer(oidc))
-        .service(&service)
-        .build()
-        .expect("causal transport GraphQL engine");
+        .service(service);
+    (keys, engine)
+}
+
+#[tokio::test]
+async fn stale_client_contract_cannot_dispatch_but_can_recover_status() {
+    check_client_contract(GatewayMode::Direct).await;
+    #[cfg(feature = "gateway-graphql-native")]
+    {
+        check_client_contract(GatewayMode::Embedded).await;
+        check_client_contract(GatewayMode::Remote).await;
+    }
+}
+
+async fn check_client_contract(mode: GatewayMode) {
+    let contract = "a".repeat(64);
+    let service = causal_service();
+    let (keys, builder) = causal_engine(&service);
+    let engine = builder.client_contract(&contract).build().unwrap();
+    let server = spawn_server_mode(Arc::new(service.try_with_graphql(engine).unwrap()), mode).await;
+    let writer = keys.token("subject-a", "writer");
+    let variables = json!({ "commandId": TARGET_COMMAND_ID });
+    let refused = ws_graphql(&server, bearer_init(&writer), MUTATION, variables.clone()).await;
+    assert_eq!(
+        refused["errors"][0]["extensions"]["code"],
+        "CLIENT_UPDATE_REQUIRED"
+    );
+
+    let client = reqwest::Client::new();
+    let mutation = || {
+        client
+            .post(&server.http_url)
+            .bearer_auth(&writer)
+            .json(&json!({
+                "query": format!("{RAW_QUERY} {MUTATION}"),
+                "operationName": "CausalTransportMutation",
+                "variables": variables,
+                "extensions": { "distributedContract": contract },
+            }))
+    };
+    let header = "x-distributed-contract";
+    for request in [
+        mutation(),
+        mutation().header(header, "b".repeat(64)),
+        mutation()
+            .header(header, &contract)
+            .header(header, &contract),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            "CLIENT_UPDATE_REQUIRED"
+        );
+    }
+    let (before, _) = assert_http_ws_status_pair(&server, &writer, TARGET_COMMAND_ID).await;
+    assert_unknown_status(&before, TARGET_COMMAND_ID);
+    let response = mutation().header(header, &contract).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let (after, _) = assert_http_ws_status_pair(&server, &writer, TARGET_COMMAND_ID).await;
+    assert_eq!(after["data"]["commandStatus"]["state"], "succeeded");
+    let matched = ws_operation(
+        &server,
+        bearer_init(&writer),
+        json!({
+            "query": MUTATION,
+            "variables": variables,
+            "extensions": { "distributedContract": contract },
+        }),
+    )
+    .await;
+    assert_eq!(matched["data"]["todo_create"]["id"], "todo-1", "{matched}");
+}
+
+async fn exercise_causal_transport(mode: GatewayMode) {
+    let service = causal_service();
+    let (keys, builder) = causal_engine(&service);
+    let engine = builder.build().expect("causal transport GraphQL engine");
     let service = Arc::new(
         service
             .try_with_graphql(engine)
@@ -586,23 +666,10 @@ async fn exercise_causal_transport(mode: GatewayMode) {
 
 #[tokio::test]
 async fn expired_command_status_is_typed_and_transport_independent() {
-    let keys = TestKeys::new();
-    let mut oidc = OidcConfig::new(ISSUER, AUDIENCE)
-        .with_static_jwks(keys.jwks.clone())
-        .principal_tenant_claims(["tenant"])
-        .engine_roles(&["writer", "reader"]);
-    oidc.require_role = true;
-
     let service = causal_service()
         .causal_command_timing(Duration::from_millis(25), Duration::from_millis(100));
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .connect_lazy("sqlite::memory:")
-        .expect("GraphQL SQLite pool");
-    let engine = GraphqlEngine::builder(pool)
-        .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
-        .roles(&["writer", "reader"])
-        .identity(IdentityConfig::oidc_bearer(oidc))
-        .service(&service)
+    let (keys, builder) = causal_engine(&service);
+    let engine = builder
         .build()
         .expect("expiring causal transport GraphQL engine");
     let service = Arc::new(

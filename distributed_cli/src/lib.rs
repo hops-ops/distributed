@@ -1,7 +1,7 @@
 //! The `distributed` CLI for Distributed applications — both a binary and a library.
 //!
 //! It bundles pure generation (`atlas`, `skills`), the build/dev lifecycle
-//! (`lifecycle`, over the catalog records in `contracts`), and the clap
+//! (`lifecycle`), and the clap
 //! command surface (`cli`). The binary parses [`DistributedArgs`] and
 //! dispatches with [`run`].
 
@@ -29,7 +29,7 @@ pub use cli::{
     run, AgentHarness, BuildArgs, ClientArgs, ClientManifestArgs, DescribeArgs, DevArgs,
     DistributedArgs, DistributedCommands, GameClientArgs, GameManifestArgs, GameWasmArgs,
     JavascriptWatchArgs, LifecycleOutput, ManifestFormat, ProbeArgs, SchemaArgs, SchemaDialect,
-    SchemaFormat, SkillsArgs, SkillsCommands, SkillsInitArgs,
+    SchemaFormat, SealArgs, SkillsArgs, SkillsCommands, SkillsInitArgs,
 };
 pub use client_compiler::{
     compile_client, ClientCompileError, ClientCompileInput, ClientDocument, ClientSourceLocation,
@@ -42,13 +42,12 @@ pub use game_client::{generate_game_client, validate_game_surface, ImportExtensi
 pub use lifecycle::{
     activate_lifecycle_project_generation, discover_lifecycle_project, run_lifecycle_project_build,
     run_lifecycle_project_dev, ArtifactNodeReceipt, BuildDrift, DiscoveredLifecycleProject,
-    DistributedSourceIdentity, GenerationManifest, LifecycleActivation, LifecycleBuildConfig,
-    LifecycleBuildReport, LifecycleBuildRequest, LifecycleConfig, LifecycleDevConfig,
-    LifecycleDevProbe, LifecycleDevProcess, LifecycleDevReport, LifecycleError, LifecycleExecutor,
-    LifecycleGraph, LifecycleNode, LifecycleProjectDevOptions, LifecycleProjectPlan,
-    ReleaseManifest, ReleaseMember, UiAdapter, GENERATION_MANIFEST_SCHEMA_VERSION,
-    LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION, LIFECYCLE_CONFIG_SCHEMA_VERSION,
-    LIFECYCLE_GRAPH_SCHEMA_VERSION, NODE_RECEIPT_SCHEMA_VERSION, RELEASE_MANIFEST_SCHEMA_VERSION,
+    DistributedSourceIdentity, GenerationManifest, LifecycleActivation, LifecycleBuildReport,
+    LifecycleBuildRequest, LifecycleDevConfig, LifecycleDevProbe, LifecycleDevProcess,
+    LifecycleDevReport, LifecycleError, LifecycleExecutor, LifecycleProjectDevOptions,
+    LifecycleProjectPlan, LifecycleStep, ReleaseManifest, ReleaseMember, UiAdapter,
+    GENERATION_MANIFEST_SCHEMA_VERSION, NODE_RECEIPT_SCHEMA_VERSION,
+    RELEASE_MANIFEST_SCHEMA_VERSION,
 };
 pub use skills::{embedded_skills, generate_skills, EmbeddedFile, EmbeddedSkill, SkillsInitSpec};
 

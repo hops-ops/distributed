@@ -64,6 +64,7 @@ binary_id(distributed_cli::cli_lifecycle)
   | test(=dev_terminated_leaves_no_descendant)
   | test(=dev_hung_up_leaves_no_descendant)
   | test(=build_terminated_leaves_no_descendant)
+  | test(=dev_keeps_serving_while_compiling_the_api)
   | test(=dev_keeps_running_while_a_watched_input_is_missing_and_says_so_once))
 '''
 test-group = "lifecycle-project"

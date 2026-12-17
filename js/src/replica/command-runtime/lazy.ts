@@ -339,6 +339,10 @@ export function createLazyReplicaCommandRuntime<
 		observeResult: (envelope: ReplicaResultEnvelope<unknown>) =>
 			runtime?.observeResult(envelope),
 		pendingCommandIds: () => runtime?.pendingCommandIds() ?? Object.freeze([]),
+		async recoverPendingCommands(ids: readonly string[]) {
+			if (runtime === undefined) await preload();
+			return runtime!.recoverPendingCommands(ids);
+		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;

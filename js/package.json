@@ -22,6 +22,14 @@
       "types": "./dist/diagnostics.d.ts",
       "import": "./dist/diagnostics.js"
     },
+    "./updates": {
+      "types": "./dist/sveltekit/lifecycle.d.ts",
+      "import": "./dist/sveltekit/lifecycle.js"
+    },
+    "./updates/server": {
+      "types": "./dist/sveltekit/program-server.d.ts",
+      "import": "./dist/sveltekit/program-server.js"
+    },
     "./sveltekit": {
       "types": "./dist/sveltekit/index.d.ts",
       "import": "./dist/sveltekit/index.js"

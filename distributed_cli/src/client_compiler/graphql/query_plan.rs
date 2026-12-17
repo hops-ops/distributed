@@ -382,44 +382,30 @@ pub(super) fn compile_query_plans(
     filter_base_depth: u64,
     list_index: bool,
 ) -> Result<CompiledQueryPlans, ClientCompileError> {
-    let filter_argument = declared_arguments
-        .iter()
-        .find(|argument| argument.kind == ClientArgumentKind::Filter);
-    let order_argument = declared_arguments
-        .iter()
-        .find(|argument| argument.kind == ClientArgumentKind::Order);
+    let supplied_argument = |kind| {
+        let argument = declared_arguments.iter().find(|arg| arg.kind == kind)?;
+        let source = compiled_arguments.get(&argument.name)?;
+        let position = field
+            .arguments
+            .iter()
+            .find(|(name, _)| name.node.as_str() == argument.name)
+            .map_or(field.name.pos, |(_, value)| value.pos);
+        Some(QueryArgument {
+            source,
+            argument,
+            position,
+            variables,
+            manifest,
+            document,
+        })
+    };
 
     let filter_plan = match filter {
         Some(semantics) => {
             let mut variable_constraints = BTreeMap::new();
-            let input = filter_argument
-                .and_then(|argument| compiled_arguments.get(&argument.name))
-                .cloned();
+            let input = supplied_argument(ClientArgumentKind::Filter);
             if let Some(input) = &input {
-                let input_type = filter_argument
-                    .map(ClientArgument::graphql_type)
-                    .ok_or_else(|| {
-                        ClientCompileError::manifest(
-                            "client.manifest.filter_argument",
-                            format!(
-                                "model `{}` has filter semantics without an argument",
-                                model.id
-                            ),
-                        )
-                    })?;
-                validate_filter_source(
-                    input,
-                    model,
-                    &model.filter_input,
-                    &input_type,
-                    variables,
-                    manifest,
-                    &manifest.execution,
-                    document,
-                    argument_position(field, filter_argument.map(|value| value.name.as_str())),
-                    filter_base_depth,
-                    &mut variable_constraints,
-                )?;
+                input.validate_filter(model, filter_base_depth, &mut variable_constraints)?;
             }
             let fields = semantics
                 .fields
@@ -462,7 +448,7 @@ pub(super) fn compile_query_plans(
                 })
                 .collect::<Result<Vec<_>, ClientCompileError>>()?;
             Some(CompiledFilterPlan {
-                input,
+                input: input.map(|arg| arg.source.clone()),
                 fields,
                 relationships,
                 row_policy: semantics.row_policy.clone(),
@@ -474,18 +460,9 @@ pub(super) fn compile_query_plans(
 
     let order_plan = match order {
         Some(semantics) => {
-            let input = order_argument
-                .and_then(|argument| compiled_arguments.get(&argument.name))
-                .cloned();
+            let input = supplied_argument(ClientArgumentKind::Order);
             if let Some(input) = &input {
-                validate_order_source(
-                    input,
-                    semantics,
-                    order_argument,
-                    variables,
-                    document,
-                    argument_position(field, order_argument.map(|value| value.name.as_str())),
-                )?;
+                input.validate_order(semantics)?;
             }
             let fields = semantics
                 .fields
@@ -499,7 +476,7 @@ pub(super) fn compile_query_plans(
                 .map(|identity| compiled_order_field(model, &identity.name))
                 .collect::<Result<Vec<_>, _>>()?;
             Some(CompiledOrderPlan {
-                input,
+                input: input.map(|arg| arg.source.clone()),
                 fields,
                 identity,
             })
@@ -545,15 +522,4 @@ pub(super) fn compiled_order_field(
         codec: field.codec.clone(),
         nullable: field.nullable,
     })
-}
-
-pub(super) fn argument_position(field: &Field, name: Option<&str>) -> Pos {
-    name.and_then(|name| {
-        field
-            .arguments
-            .iter()
-            .find(|(argument, _)| argument.node.as_str() == name)
-            .map(|(_, value)| value.pos)
-    })
-    .unwrap_or(field.name.pos)
 }

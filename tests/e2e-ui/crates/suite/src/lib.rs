@@ -49,7 +49,7 @@ fn identity_roles_json(role: &str) -> Value {
     }
 }
 
-fn offline_bearer(subject: &str, role: &str) -> String {
+pub fn offline_bearer(subject: &str, role: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock")

@@ -88,7 +88,9 @@ function inspectPackageContract(packageJson) {
 		'./sveltekit',
 		'./sveltekit/game',
 		'./sveltekit/game/server',
-		'./sveltekit/vite'
+		'./sveltekit/vite',
+		'./updates',
+		'./updates/server'
 	]);
 	assert.equal(
 		packageJson.bin,
@@ -610,6 +612,7 @@ assert.deepEqual(Object.keys(sveltekitSurface).sort(), [
   'parseDistributedGenerationEnvelope',
   'provideDistributedSvelteKitClient',
   'registerDistributedReloadClient',
+  'registerDistributedReloadState',
   'resolveDistributedBoundaryVariables',
   'retainDistributedSvelteKitBoundary',
   'routeParam',

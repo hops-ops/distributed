@@ -542,6 +542,16 @@ async fn capacity_cancellation_timeout_and_alias_loop_are_bounded() {
     )
     .await;
     let client = reqwest::Client::new();
+    // A one-permit gateway must still be able to serve the next document.
+    assert_eq!(
+        client
+            .get(format!("{}/__distributed/program/events", ingress.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
     let mut first = client
         .get(format!("{}/stream", ingress.origin))
         .send()

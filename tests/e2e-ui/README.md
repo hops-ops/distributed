@@ -147,6 +147,13 @@ once). `wasm-pack` needs nothing from you: the CLI uses the one on `PATH`, or
 installs its pinned version from crates.io the first time it is needed (a
 minute or two) and reuses it after that.
 
+For [production updates](../../docs/guides/cli.md#production-client-updates),
+run `make application-build test-browser-install test-production-reload`
+from this directory. The test uses two sealed builds, headless Chromium,
+SQLite and the suite's signed local identity. It needs no dev server or Docker.
+It checks separate drafts, live lobby reconnection, a missed update, a corrupt
+chunk, retry, rollback and a committed command whose response was lost.
+
 CI runs `npm run test:lifecycle-reload` against the real `distributed dev`
 process. It proves a source-only application edit, a linked framework edit, and
 an incompatible command-contract edit, including one document reload per
@@ -154,7 +161,9 @@ transition, browser rejection before GraphQL dispatch, direct API rejection
 while generations disagree, URL/app-state retention, compatible replica
 restoration, and incompatible replica revalidation.
 
-The same proof covers two consecutive UI-only edits retaining the API process.
+The same proof changes a Svelte placeholder and checks that the original
+browser document stays alive. It then edits the public chat query twice while
+an authenticated Todo page is open. Both transitions retain the API process.
 After each transition it submits a real Todo command, checks the command receipt
 and active generation, waits for the exact persisted row through GraphQL, then
 reloads the page and checks its rendered data independently of browser optimism.

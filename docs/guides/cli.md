@@ -96,20 +96,132 @@ declared application input, so a real framework change still activates a new
 coherent generation. There is no separate JS preparation command for
 application authors.
 
-When `ui/distributed.clients.json` is present, `distributed build` and
-`distributed dev` also own client generation. The inventory and
-`ui/distributed.config.js` become declared lifecycle inputs; generated client
-trees are stored beside the typed application manifest in the same immutable
-generation. A clean checkout contains no generated client tree. A
-GraphQL document or colocated binding edit invalidates only the client node,
-while a Rust surface edit invalidates the application node and its client
-successor. Failed client compilation never advances the active pointer.
+Build and dev use the same plan. The CLI exports the typed application once,
+including preparation of required browser WASM. When `ui/distributed.clients.json`
+is present, the client compiler uses it and `ui/distributed.config.js` to
+generate client trees alongside that manifest. The two steps publish one
+immutable generation. A failed client compile leaves the prior one active.
+`distributed build --check` regenerates in isolation to detect drift.
+
+The v5 Rust CLI library replaces the generic catalog, graph and executor map
+with `LifecycleProjectPlan`. Use `discover_lifecycle_project` to obtain a plan
+with a required `manifest` step and optional `clients` step. Each step carries
+its inputs, outputs and executor. Build requests now select `incremental`
+instead of naming a subset of nodes. Rebuild once with the matching CLI and JS
+package before sealing an existing checkout. The plan identity has changed.
+
+### Production client updates
+
+Run `distributed build .` in the application root. For adapter-node the CLI
+seals the final server and public files in `ui/build/distributed-program.json`.
+Ship that directory intact. If packaging runs the UI build again, use
+`distributed seal . --build ui/build` on the final tree. A plain Vite game
+can use `distributed seal --assets dist --application my-game --contract-id "$CONTRACT_ID"`.
+Supply the 64 lowercase hex digits of a SHA-256 digest covering its complete
+client/server protocol. Keep gameplay content updates on the game protocol.
+
+1. Open the sealed directory once with `openProgramHost(root, sequence)` from
+   `@hops-ops/distributed/updates/server`. Use a new nonnegative integer for
+   each activation, including rollback. Verify all assets and the API before
+   directing traffic to a candidate.
+2. Add the host's `meta` string inside the head of each document it renders.
+   Use the host belonging to that document. For static Vite, stamp the HTML
+   at serving time. The public asset list excludes HTML.
+   Disable HTML caching, serve public assets at the origin root and retain
+   previous immutable URLs. Use HTTPS or loopback for Web Crypto.
+3. Route `/__distributed/program`, `/__distributed/program/assets` and
+   `/__distributed/program/events` to one active host per cohort. Call
+   `host.respond(request)` before the generic gateway proxy and pass through
+   when it returns undefined. Disable response buffering. The native proxy
+   reserves half its concurrency for ordinary traffic. Overflow tabs poll.
+   With a stable update host, call
+   `host.activate(candidate.release)` once the new deployment is ready.
+   Replacing a single instance also works through reconnect and polling.
+4. Configure the GraphQL engine builder's `client_contract` with the same
+   descriptor's `contractId`. Stamped generated clients attach it on mutations.
+   Other HTTP callers need the `x-distributed-contract` header. Direct engine
+   and WebSocket callers set `extensions.distributedContract`. A stale request
+   gets `CLIENT_UPDATE_REQUIRED`. Status reads keep their usual authorization.
+   Custom async command transports must call `onWire?.('waiting')` before
+   waiting and `onWire?.('sending')` immediately before sending.
+
+The [example host](../../tests/e2e-ui/ui/src/hooks.server.ts) uses
+`DISTRIBUTED_PROGRAM_SEQUENCE` and an optional `DISTRIBUTED_PROGRAM_ROOT`
+(default `build`). Its [API](../../tests/e2e-ui/crates/service/src/modules/graphql.rs)
+reads `DISTRIBUTED_CLIENT_CONTRACT`. Leave these unset during development.
+Existing tabs need one visit to a stamped version before updates can reach them.
+
+Generated clients use the shared lifecycle automatically. Declare only safe,
+versioned JSON in `reload.state`. A standalone game can use the same hooks
+from its browser entry point.
+
+```ts
+import { registerDistributedReloadState } from '@hops-ops/distributed/updates';
+
+const unregister = registerDistributedReloadState({
+  key: 'match',
+  ready: () => game.atSafeRejoinPoint(),
+  scopeKey: () => session.currentPartition(),
+  state: [{
+    key: 'lobby', fingerprint: 'v1',
+    capture: () => game.selectedLobby(),
+    restore: lobby => game.restoreLobby(lobby)
+  }]
+});
+```
+
+Return a non-secret stable partition covering the current user, tenant and
+permissions. Return undefined until fresh authority exists. Unregister on
+teardown. The tab checks readiness both before downloading and before
+navigation. A changed contract blocks writes even while deferred. On
+`distributed:update-failed`, show a retry action that calls
+`distributedReloadLifecycle().retryUpdate?.()`. Listen for
+`distributed:command-outcomes` to surface unresolved actions. The framework
+never resends them. See the [design and limitations](../design/production-hot-code-reload.md).
 
 ### Coherent development reloads
 
-CSS and HMR-safe Svelte modules stay on Vite's native fast path. A Rust,
-generated-client, worker, required WASM, or linked-framework change that needs
-the whole application follows one bounded transaction:
+During a running `distributed dev` session, the supervisor checks content
+changes against the last active generation. It copies reusable outputs into
+an isolated stage and checks their hashes before the compiler sees them.
+
+| Edit | Work performed |
+|---|---|
+| Identical bytes | None |
+| Stylesheet, font or media in the discovered UI trees | Vite handles the update. Explicit inputs remain watched. |
+| Svelte component | Vite handles markup. The compiler checks boundary ownership across clients. Unchanged generated files keep the current document. |
+| GraphQL document | Regenerate the clients that select that path and check all boundaries. Globs conservatively cover their static directory prefix. |
+| Binding sidecar | Check boundaries without running the Rust client compiler. |
+| Rust application or shared client configuration | Recheck the affected application and client exports. Independent Rust entrypoints can change even when the main manifest is identical. |
+
+Each export has its own small Cargo binary. The generated harness starts from a
+copy of the workspace lockfile and refreshes it when the app's lockfile changes.
+It shares the application's target directory outside Cargo build scripts, so
+alternating between client surfaces reuses compiled dependencies.
+Production builds and checks run the full generation plan.
+
+During development, Cargo builds the replacement API while the current API
+still accepts commands. The supervisor launches a private copy of Cargo's
+native executable directly. It keeps the previous copy until activation so
+rollback can run even with broken source files. A failed or superseded build
+leaves the serving process in place. Client-only edits keep that same copy.
+The handoff uses one listening address, so connections can drop between the
+old process stopping and the new process binding. Custom Cargo runners are
+outside this native launch path.
+
+Vite watches assets compiled into game WASM through Cargo's dependency
+information, including files read by `include_bytes!` and `include_str!`.
+The source fingerprint visits nested Cargo packages only when they belong
+to the local dependency graph. Adding an unrelated app under a workspace
+therefore leaves the game module current.
+Game plugins generate once per watched edit and skip full reloads when only
+the compiler stamp changes. Vite enables Cargo incremental compilation for
+optimized game WASM in development. Set `CARGO_PROFILE_RELEASE_INCREMENTAL=false`
+to opt out. The plugin respects both that environment variable and
+`CARGO_INCREMENTAL`. Switching compilation modes invalidates the WASM stamp.
+
+A change to Rust, generated clients, workers, required WASM or linked
+framework code that needs the whole application follows one bounded transaction.
 
 ```mermaid
 sequenceDiagram
@@ -119,7 +231,10 @@ sequenceDiagram
     participant API as API / workers
 
     Edit->>Dev: declared input changes
-    Dev->>Dev: stage manifest + generated clients; validate pending generation
+    Dev->>Dev: Stage manifest and generated clients
+    opt Rust API changed
+        Dev->>Dev: Compile and save replacement while old API serves
+    end
     Dev-->>Browser: preparing(from, to, compatibility)
     Browser->>Browser: close command gate; capture declared state + confirmed replica
     Browser-->>Dev: bounded prepare acknowledgement

@@ -5,7 +5,6 @@ import {
 	mkdir,
 	mkdtemp,
 	readFile,
-	readdir,
 	realpath,
 	rename,
 	rm,
@@ -81,8 +80,8 @@ export {
 
 const GENERATED_SVELTEKIT_MODULE = 'sveltekit.ts';
 const GENERATED_BOUNDARIES_MODULE = 'boundaries.ts';
-const MAX_GENERATED_COMPARE_FILES = 20_000;
-const MAX_GENERATED_COMPARE_BYTES = 128 * 1024 * 1024;
+const GRAPHQL_DOCUMENT = /\.(?:graphql|gql)$/;
+const GRAPHQL_BINDINGS = /\.(?:graphql|gql)\.bindings\.js$/;
 const MODULE_NAME = /^\$distributed(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
 export type DistributedGraphqlProxyOptions = {
@@ -182,7 +181,10 @@ type ResolvedClient = Readonly<{
 	adapterOut: string;
 	watchRoots: readonly string[];
 	manifestWatchRoots: readonly string[];
+	reuse?: boolean;
 }>;
+
+type LifecycleStage = Readonly<{ projectRoot: string; stage: string; changed?: readonly string[] }>;
 
 type ResolvedIntegration = Readonly<{
 	cwd: string;
@@ -242,7 +244,7 @@ function requireApplicationLifecycle(): void {
  */
 export async function generateDistributedSvelteKitLifecycle(
 	options: DistributedSvelteKitViteOptions,
-	lifecycle: Readonly<{ projectRoot: string; stage: string }>
+	lifecycle: LifecycleStage
 ): Promise<void> {
 	const integration = relocateLifecycleOutputs(
 		resolveIntegration(options, options.cwd ?? process.cwd()),
@@ -288,7 +290,7 @@ export function distributedSvelteKit(
 			resolved = resolveIntegration(options, options.cwd ?? config.root);
 			games.configure(resolved, config);
 			frameworkDist = localFrameworkDist(config.root);
-			await validateResolvedPaths(resolved);
+			validateResolvedPathsSync(resolved);
 			/*
 			 * SvelteKit post-build analysis loads Vite config in an isolated
 			 * worker marked with SVELTEKIT_FORK. That pass reads framework
@@ -390,13 +392,8 @@ export function distributedSvelteKit(
 				// the old virtual modules so that reload resolves the active generation.
 				return [];
 			}
-			if (games.isInput(context.file)) {
-				await games.hotUpdate(context.server);
-				return [];
-			}
-			// Client inputs are rebuilt and activated by the lifecycle, which owns
-			// the reload; Vite must not hot-update them against the old generation.
-			return isCompilerInput(context.file, integration) ? [] : undefined;
+			// The game watcher and the application lifecycle each own their reload.
+			if (games.suppressHotUpdate(context.file) || isCompilerInput(context.file, integration)) return [];
 		},
 		async watchChange(id): Promise<void> {
 			if (games.isInput(id)) await games.watchChange();
@@ -604,7 +601,7 @@ function resolveIntegration(
 
 function relocateLifecycleOutputs(
 	integration: ResolvedIntegration,
-	lifecycle: Readonly<{ projectRoot: string; stage: string }>
+	lifecycle: LifecycleStage
 ): ResolvedIntegration {
 	const projectRoot = realpathSync(resolve(lifecycle.projectRoot));
 	const sourceRoot = realpathSync(integration.cwd);
@@ -616,6 +613,9 @@ function relocateLifecycleOutputs(
 		throw new TypeError('Distributed lifecycle stage must not contain the project source tree');
 	}
 	const sourcePrefix = relative(projectRoot, sourceRoot);
+	const changed = (lifecycle.changed ?? []).map((file) =>
+		resolve(integration.cwd, relative(sourceRoot, resolve(projectRoot, file)))
+	);
 	const relocate = (path: string): string =>
 		join(stage, sourcePrefix, relative(integration.cwd, path));
 	return Object.freeze({
@@ -626,6 +626,7 @@ function relocateLifecycleOutputs(
 				const out = relocate(client.out);
 				return Object.freeze({
 					...client,
+					reuse: canReuseClient(client, changed),
 					out,
 					entry: join(out, GENERATED_SVELTEKIT_MODULE),
 					adapterOut: relocate(client.adapterOut)
@@ -661,7 +662,8 @@ function validateManifestSource(
 function documentWatchRoots(
 	cwd: string,
 	documents: readonly string[],
-	out: string
+	out: string,
+	exact = false
 ): string[] {
 	const roots = new Set<string>();
 	for (const pattern of documents) {
@@ -671,7 +673,7 @@ function documentWatchRoots(
 		const base = prefix.endsWith('/')
 			? prefix.slice(0, -1)
 			: dirname(prefix);
-		const watch = resolve(cwd, base === '.' || base.length === 0 ? '.' : base);
+		const watch = resolve(cwd, exact && wildcard === -1 ? normalized : base || '.');
 		if (!isWithin(cwd, watch)) {
 			throw new TypeError(
 				`Distributed GraphQL document glob \`${pattern}\` escapes project root ${cwd}`
@@ -680,6 +682,19 @@ function documentWatchRoots(
 		if (!isWithin(out, watch)) roots.add(watch);
 	}
 	return [...roots].sort();
+}
+
+function canReuseClient(client: ResolvedClient, changed: readonly string[]): boolean {
+	if (changed.length === 0) return false;
+	// Match literal paths exactly (two surfaces may share one route). For
+	// globs, invalidate the whole static prefix, including additions/deletions.
+	const roots = documentWatchRoots(client.sourceRoot, client.documents, client.out, true);
+	return changed.every((file) => {
+		if (!isWithin(client.sourceRoot, file)) return false;
+		if (file.endsWith('.svelte') || GRAPHQL_BINDINGS.test(file)) return true;
+		return GRAPHQL_DOCUMENT.test(file) &&
+			!roots.some((root) => isWithin(physicalPathKey(root), physicalPathKey(file)));
+	});
 }
 
 
@@ -701,19 +716,10 @@ function isGraphqlInput(
 	integration: ResolvedIntegration
 ): boolean {
 	const absolute = resolve(integration.cwd, file);
-	const isDocument = absolute.endsWith('.graphql') || absolute.endsWith('.gql');
-	const isBindings =
-		absolute.endsWith('.graphql.bindings.js') ||
-		absolute.endsWith('.gql.bindings.js');
+	// Svelte owns markup HMR. The supervisor separately checks whether the
+	// component changed a generated boundary and coordinates a reload if so.
 	if (
-		absolute.endsWith('.svelte') &&
-		(isWithin(integration.routesDir, absolute) ||
-			isWithin(integration.libDir, absolute))
-	) {
-		return true;
-	}
-	if (
-		(!isDocument && !isBindings) ||
+		(!GRAPHQL_DOCUMENT.test(absolute) && !GRAPHQL_BINDINGS.test(absolute)) ||
 		!isWithin(integration.cwd, absolute)
 	) {
 		return false;
@@ -728,151 +734,103 @@ function isGraphqlInput(
 	);
 }
 
+type StagedOutput = Readonly<{ target: string; output: string; hadOutput: boolean }>;
+
 async function compileTransaction(
 	integration: ResolvedIntegration,
 	children: Set<ChildProcess>,
 	signal: AbortSignal
 ): Promise<void> {
 	throwIfAborted(signal);
-	await validateResolvedPaths(integration);
-	const transactionRoot = await compilerTransactionRoot(integration);
-	const transaction = await mkdtemp(
-		join(transactionRoot, '.distributed-sveltekit-')
-	);
-	const staged: Array<{
-		client: ResolvedClient;
-		output: string;
-		backup: string;
-		hadOutput: boolean;
-		adapterOutput: string;
-		adapterBackup: string;
-		hadAdapterOutput: boolean;
-	}> = [];
+	validateResolvedPathsSync(integration);
+	const transaction = await mkdtemp(join(integration.outputRoot, '.distributed-sveltekit-'));
+	const manifests = new Map<string, string>();
+	const outputs: StagedOutput[] = [];
+	const clients = [];
 	try {
 		for (const [index, client] of integration.clients.entries()) {
 			throwIfAborted(signal);
-			const manifest = await materializeManifest(
-				integration,
-				client,
-				transaction,
-				index,
-				children,
-				signal
-			);
-			const output = join(transaction, `output-${index}`);
-			let hadOutput = false;
-			try {
-				const metadata = await lstat(client.out);
-				if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-					throw new Error(
-						`generated output ${client.out} must be a real directory`
-					);
-				}
-				hadOutput = true;
-			} catch (error) {
-				if (!isMissing(error)) throw error;
-			}
-			await mkdir(output, { recursive: true });
-			const args = [
-				'client',
-				'--manifest',
-				manifest,
-				client.selector[0],
-				client.selector[1],
-				...client.documents.flatMap((document) => [
-					'--documents',
-					document
-				]),
-				'--out',
-				output
-			];
-			await runCommand(integration, args, children, signal);
-			await validateGeneratedEntrypoint(transaction, output, client.module);
-			staged.push({
-				client,
-				output,
-				backup: join(transaction, `backup-${index}`),
-				hadOutput,
-				adapterOutput: join(transaction, `adapter-${index}`),
-				adapterBackup: join(transaction, `adapter-backup-${index}`),
-				hadAdapterOutput: await realDirectoryExists(client.adapterOut)
-			});
-		}
-		const plans = await analyzeStagedBoundaries(integration, transaction, staged);
-		const plansByModule = new Map(plans.map((plan) => [plan.module, plan]));
-		for (const item of staged) {
-			const plan = plansByModule.get(item.client.module);
-			if (plan === undefined) {
-				throw new Error(
-					`Distributed SvelteKit boundary analysis returned no plan for ${item.client.module}`
+			const hadOutput = await realDirectoryExists(client.out);
+			const hadAdapter = await realDirectoryExists(client.adapterOut);
+			const reuse = client.reuse && hadOutput && hadAdapter;
+			const output = reuse ? client.out : join(transaction, `output-${index}`);
+			const adapter = reuse ? client.adapterOut : join(transaction, `adapter-${index}`);
+			if (!reuse) {
+				const manifest = await materializeManifest(
+					integration, client, transaction, manifests, children, signal
+				);
+				await mkdir(output);
+				await runCommand(integration, [
+					'client', '--manifest', manifest, ...client.selector,
+					...client.documents.flatMap((document) => ['--documents', document]),
+					'--out', output
+				], children, signal);
+				await mkdir(adapter);
+				outputs.push(
+					{ target: client.out, output, hadOutput },
+					{ target: client.adapterOut, output: adapter, hadOutput: hadAdapter }
 				);
 			}
-			await writeFile(
-				join(item.output, GENERATED_BOUNDARIES_MODULE),
-				boundaryModuleSource(plan),
-				{ encoding: 'utf8', flag: 'wx' }
-			);
-			await exposeBoundaryModule(item.output);
-			await mkdir(item.adapterOutput, { recursive: true });
-			await writeFile(
-				join(item.adapterOutput, 'boundaries.json'),
-				boundaryPlanSource(plan),
-				{ encoding: 'utf8', flag: 'wx' }
-			);
+			const root = reuse ? integration.outputRoot : transaction;
+			await generatedFile(root, output, GENERATED_SVELTEKIT_MODULE);
+			const inventory = await generatedFile(root, output, 'islands.json');
+			clients.push({
+				module: client.module,
+				inventory: JSON.parse(await readFile(inventory, 'utf8')) as DistributedIslandInventory,
+				explicitBoundaries: client.boundaries,
+				output, adapter, reuse
+			});
 		}
-		throwIfAborted(signal);
-		await commitOutputs(integration, staged, signal);
+
+		// Ownership is global, even when only one client needed compilation.
+		const plans = await analyzeDistributedSvelteKitBoundaries({
+			cwd: integration.cwd,
+			routesDir: portablePath(relative(integration.cwd, integration.routesDir)),
+			libDir: portablePath(relative(integration.cwd, integration.libDir)),
+			aliases: integration.aliases,
+			clients
+		});
+		const plansByModule = new Map(plans.map((plan) => [plan.module, plan]));
+		for (const client of clients) {
+			const plan = plansByModule.get(client.module);
+			if (plan === undefined) {
+				throw new Error(
+					`Distributed SvelteKit boundary analysis returned no plan for ${client.module}`
+				);
+			}
+			if (!client.reuse) await exposeBoundaryModule(client.output);
+			for (const [path, source] of [
+				[join(client.output, GENERATED_BOUNDARIES_MODULE), boundaryModuleSource(plan)],
+				[join(client.adapter, 'boundaries.json'), boundaryPlanSource(plan)]
+			]) {
+				let output = path;
+				if (client.reuse) {
+					await validateNearestExistingParent(integration.outputRoot, path);
+					if (await readFile(path, 'utf8') === source) continue;
+					// Only boundary files can change in a reused tree. Stage them
+					// separately so a later failure leaves every client intact.
+					output = join(transaction, `boundary-${outputs.length}`);
+					outputs.push({ target: path, output, hadOutput: true });
+				}
+				await writeFile(output, source, { encoding: 'utf8', flag: 'wx' });
+			}
+		}
+		await commitOutputs(integration, transaction, outputs, signal);
 	} finally {
 		await rm(transaction, { recursive: true, force: true });
 	}
 }
 
-async function compilerTransactionRoot(
-	integration: ResolvedIntegration
-): Promise<string> {
-	const lifecycle = process.env.DISTRIBUTED_LIFECYCLE_DIR;
-	const root = lifecycle !== undefined && isAbsolute(lifecycle)
-		? resolve(lifecycle)
-		: integration.cwd;
-	await mkdir(root, { recursive: true });
-	return root;
-}
-
-async function analyzeStagedBoundaries(
-	integration: ResolvedIntegration,
-	transactionRoot: string,
-	staged: readonly Readonly<{ client: ResolvedClient; output: string }>[]
-): Promise<readonly DistributedSvelteKitBoundaryPlan[]> {
-	return await analyzeDistributedSvelteKitBoundaries({
-		cwd: integration.cwd,
-		routesDir: portablePath(relative(integration.cwd, integration.routesDir)),
-		libDir: portablePath(relative(integration.cwd, integration.libDir)),
-		aliases: integration.aliases,
-		clients: await Promise.all(
-			staged.map(async ({ client, output }) => ({
-				module: client.module,
-				inventory: await readIslandInventory(transactionRoot, output),
-				explicitBoundaries: client.boundaries
-			}))
-		)
-	});
-}
-
-async function readIslandInventory(
-	transactionRoot: string,
-	output: string
-): Promise<DistributedIslandInventory> {
-	const path = join(output, 'islands.json');
-	const metadata = await lstat(path);
-	if (metadata.isSymbolicLink() || !metadata.isFile()) {
-		throw new Error(`Distributed island inventory ${portablePath(relative(transactionRoot, path))} must be a regular file`);
+async function generatedFile(root: string, output: string, name: string): Promise<string> {
+	const path = join(output, name);
+	if (!(await lstat(path)).isFile()) {
+		throw new Error(`Distributed client output ${portablePath(relative(root, path))} must be a regular file`);
 	}
-	const canonicalRoot = await realpath(transactionRoot);
 	const canonical = await realpath(path);
-	if (!isWithin(canonicalRoot, canonical)) {
-		throw new Error('Distributed island inventory escaped the project root');
+	if (!isWithin(root, canonical)) {
+		throw new Error(`Distributed client output ${canonical} escaped project root ${root}`);
 	}
-	return JSON.parse(await readFile(canonical, 'utf8')) as DistributedIslandInventory;
+	return canonical;
 }
 
 function boundaryPlanSource(plan: DistributedSvelteKitBoundaryPlan): string {
@@ -962,7 +920,7 @@ async function realDirectoryExists(path: string): Promise<boolean> {
 	try {
 		const metadata = await lstat(path);
 		if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-			throw new Error(`Distributed SvelteKit adapter output ${path} must be a real directory`);
+			throw new Error(`Distributed SvelteKit generated output ${path} must be a real directory`);
 		}
 		return true;
 	} catch (error) {
@@ -975,7 +933,7 @@ async function materializeManifest(
 	integration: ResolvedIntegration,
 	client: ResolvedClient,
 	transaction: string,
-	index: number,
+	manifests: Map<string, string>,
 	children: Set<ChildProcess>,
 	signal: AbortSignal
 ): Promise<string> {
@@ -996,12 +954,12 @@ async function materializeManifest(
 		JSON.parse(await readFile(canonical, 'utf8')) as unknown;
 		return canonical;
 	}
-	const result = await runCommand(
-		integration,
-		[...client.manifest.args],
-		children,
-		signal
-	);
+	// A single application manifest can describe multiple authorization surfaces.
+	const args = [...client.manifest.args];
+	const key = JSON.stringify(args);
+	const existing = manifests.get(key);
+	if (existing !== undefined) return existing;
+	const result = await runCommand(integration, args, children, signal);
 	try {
 		JSON.parse(result.stdout) as unknown;
 	} catch (error) {
@@ -1010,157 +968,53 @@ async function materializeManifest(
 			{ cause: error }
 		);
 	}
-	const temporary = join(transaction, `manifest-${index}.json.tmp`);
-	const manifest = join(transaction, `manifest-${index}.json`);
-	await writeFile(temporary, result.stdout, {
-		encoding: 'utf8',
-		flag: 'wx'
-	});
-	await rename(temporary, manifest);
+	const manifest = join(transaction, `manifest-${manifests.size}.json`);
+	await writeFile(manifest, result.stdout, { encoding: 'utf8', flag: 'wx' });
+	manifests.set(key, manifest);
 	return manifest;
-}
-
-async function validateGeneratedEntrypoint(
-	cwd: string,
-	output: string,
-	module: string
-): Promise<void> {
-	const root = await realpath(cwd);
-	const entry = join(output, GENERATED_SVELTEKIT_MODULE);
-	const metadata = await lstat(entry);
-	if (metadata.isSymbolicLink() || !metadata.isFile()) {
-		throw new Error(
-			`distributed client for ${module} did not emit a regular ${GENERATED_SVELTEKIT_MODULE}`
-		);
-	}
-	const canonical = await realpath(entry);
-	if (!isWithin(root, canonical)) {
-		throw new Error(
-			`distributed client entrypoint ${canonical} escaped project root ${root}`
-		);
-	}
 }
 
 async function commitOutputs(
 	integration: ResolvedIntegration,
-	staged: readonly {
-		client: ResolvedClient;
-		output: string;
-		backup: string;
-		hadOutput: boolean;
-		adapterOutput: string;
-		adapterBackup: string;
-		hadAdapterOutput: boolean;
-	}[],
+	transaction: string,
+	outputs: readonly StagedOutput[],
 	signal: AbortSignal
 ): Promise<void> {
 	throwIfAborted(signal);
-	await validateResolvedPaths(integration);
-	type Output = Readonly<{
-		target: string;
-		output: string;
-		backup: string;
-		hadOutput: boolean;
-	}>;
-	const outputs: Output[] = staged.flatMap((item) => [
-		{
-			target: item.client.out,
-			output: item.output,
-			backup: item.backup,
-			hadOutput: item.hadOutput
-		},
-		{
-			target: item.client.adapterOut,
-			output: item.adapterOutput,
-			backup: item.adapterBackup,
-			hadOutput: item.hadAdapterOutput
-		}
-	]);
-	const applied: Output[] = [];
+	validateResolvedPathsSync(integration);
+	const applied: Array<{ target: string; backup?: string }> = [];
 	try {
-		for (const item of outputs) {
+		for (const { target, output, hadOutput } of outputs) {
 			throwIfAborted(signal);
-			await mkdir(dirname(item.target), { recursive: true });
-			await validateNearestExistingParent(integration.outputRoot, item.target);
-			if (item.hadOutput && await generatedTreesEqual(item.target, item.output)) {
-				continue;
-			}
-			if (item.hadOutput) await rename(item.target, item.backup);
+			await mkdir(dirname(target), { recursive: true });
+			await validateNearestExistingParent(integration.outputRoot, target);
+			const backup = hadOutput ? join(transaction, `backup-${applied.length}`) : undefined;
+			if (backup) await rename(target, backup);
 			try {
-				await rename(item.output, item.target);
+				await rename(output, target);
 			} catch (error) {
-				if (item.hadOutput) await rename(item.backup, item.target);
+				if (backup) await rename(backup, target);
 				throw error;
 			}
-			applied.push(item);
+			applied.push({ target, backup });
 		}
 		throwIfAborted(signal);
 	} catch (error) {
-		for (const item of [...applied].reverse()) {
-			await rm(item.target, { recursive: true, force: true });
-			if (item.hadOutput) await rename(item.backup, item.target);
+		for (const { target, backup } of applied.reverse()) {
+			await rm(target, { recursive: true, force: true });
+			if (backup) await rename(backup, target);
 		}
 		throw error;
 	}
 }
 
-async function generatedTreesEqual(left: string, right: string): Promise<boolean> {
-	const budget = { files: 0, bytes: 0 };
-	const compare = async (leftDirectory: string, rightDirectory: string): Promise<boolean> => {
-		const [leftEntries, rightEntries] = await Promise.all([
-			readdir(leftDirectory, { withFileTypes: true }),
-			readdir(rightDirectory, { withFileTypes: true })
-		]);
-		leftEntries.sort((a, b) => a.name.localeCompare(b.name));
-		rightEntries.sort((a, b) => a.name.localeCompare(b.name));
-		if (leftEntries.length !== rightEntries.length) return false;
-		for (let index = 0; index < leftEntries.length; index += 1) {
-			const leftEntry = leftEntries[index];
-			const rightEntry = rightEntries[index];
-			if (
-				leftEntry.name !== rightEntry.name ||
-				leftEntry.isDirectory() !== rightEntry.isDirectory() ||
-				leftEntry.isFile() !== rightEntry.isFile()
-			) return false;
-			if (!leftEntry.isDirectory() && !leftEntry.isFile()) return false;
-			const leftPath = join(leftDirectory, leftEntry.name);
-			const rightPath = join(rightDirectory, rightEntry.name);
-			if (leftEntry.isDirectory()) {
-				if (!await compare(leftPath, rightPath)) return false;
-				continue;
-			}
-			budget.files += 1;
-			if (budget.files > MAX_GENERATED_COMPARE_FILES) return false;
-			const [leftMetadata, rightMetadata] = await Promise.all([
-				lstat(leftPath),
-				lstat(rightPath)
-			]);
-			if (leftMetadata.size !== rightMetadata.size) return false;
-			budget.bytes += leftMetadata.size;
-			if (budget.bytes > MAX_GENERATED_COMPARE_BYTES) return false;
-			const [leftBytes, rightBytes] = await Promise.all([
-				readFile(leftPath),
-				readFile(rightPath)
-			]);
-			if (!leftBytes.equals(rightBytes)) return false;
-		}
-		return true;
-	};
-	return compare(left, right);
-}
-
-
-async function validateResolvedPaths(
-	integration: ResolvedIntegration
-): Promise<void> {
-	validateResolvedPathsSync(integration);
-}
-
 function validateResolvedPathsSync(integration: ResolvedIntegration): void {
 	const canonicalRoot = realpathSync(integration.outputRoot);
+	const canonicalSourceRoot = realpathSync(integration.cwd);
 	const physicalOutputs: Array<{ module: string; path: string }> = [];
 	for (const client of integration.clients) {
 		const output = plannedPhysicalPath(canonicalRoot, integration.outputRoot, client.out);
+		plannedPhysicalPath(canonicalRoot, integration.outputRoot, client.adapterOut);
 		for (const existing of physicalOutputs) {
 			if (
 				physicalPathKey(output).startsWith(
@@ -1177,7 +1031,6 @@ function validateResolvedPathsSync(integration: ResolvedIntegration): void {
 			}
 		}
 		physicalOutputs.push({ module: client.module, path: output });
-		const canonicalSourceRoot = realpathSync(integration.cwd);
 		for (const watchRoot of client.watchRoots) {
 			plannedPhysicalPath(canonicalSourceRoot, integration.cwd, watchRoot);
 		}

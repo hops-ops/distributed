@@ -33,15 +33,11 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let topology_hash = input.topology.digest();
-    let partition_hash = input.partition.digest();
     let mut builder = QueryBuilder::<DB>::new(
         "SELECT input_hash, causation_id, change_epoch, change_position \
-         FROM projection_input_receipts WHERE topology_hash = ",
+         FROM projection_input_receipts",
     );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
+    push_partition_filter(&mut builder, &input.topology, &input.partition);
     builder.push(" AND message_id = ");
     builder.push_bind(input.message_id.as_str());
     let Some(row) = builder
@@ -53,30 +49,23 @@ where
         return Ok(None);
     };
     let fingerprint = decode_digest(
-        row.try_get("input_hash")
-            .map_err(|error| protocol_storage_error::<DB>("decode receipt input hash", error))?,
+        row.field("input_hash", "decode receipt input hash")?,
         "projection input",
     )?;
-    let change_epoch: String = row
-        .try_get("change_epoch")
-        .map_err(|error| protocol_storage_error::<DB>("decode receipt change epoch", error))?;
+    let change_epoch: String = row.field("change_epoch", "decode receipt change epoch")?;
     let change = ProjectionChangeCursor::new(
         input.topology.clone(),
         input.partition.clone(),
         ProjectionEpoch::new(change_epoch)?,
         from_i64::<DB>(
-            row.try_get("change_position").map_err(|error| {
-                protocol_storage_error::<DB>("decode receipt change position", error)
-            })?,
+            row.field("change_position", "decode receipt change position")?,
             "receipt change position",
         )?,
     )?;
     verify_stored_change(state, &change)?;
     Ok(Some(StoredReceipt {
         fingerprint: ProjectionInputFingerprint::from_digest(fingerprint),
-        causation_id: row
-            .try_get("causation_id")
-            .map_err(|error| protocol_storage_error::<DB>("decode receipt causation ID", error))?,
+        causation_id: row.field("causation_id", "decode receipt causation ID")?,
         change,
     }))
 }
@@ -101,16 +90,12 @@ where
     let Some(version) = version else {
         return Ok(None);
     };
-    let topology_hash = topology.digest();
-    let partition_hash = partition.digest();
     let stream_hash = version.stream_digest();
     let mut builder = QueryBuilder::<DB>::new(
         "SELECT stream_bytes, sequence, publication_ordinal \
-         FROM projection_stream_heads WHERE topology_hash = ",
+         FROM projection_stream_heads",
     );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
+    push_partition_filter(&mut builder, topology, partition);
     builder.push(" AND stream_hash = ");
     builder.push_bind(stream_hash.as_slice());
     let Some(row) = builder
@@ -121,23 +106,21 @@ where
     else {
         return Ok(None);
     };
-    let stream_bytes: Vec<u8> = row
-        .try_get("stream_bytes")
-        .map_err(|error| protocol_storage_error::<DB>("decode stream head bytes", error))?;
+    let stream_bytes: Vec<u8> = row.field("stream_bytes", "decode stream head bytes")?;
     if stream_bytes != version.stream_bytes() {
         return Err(corrupt_storage(
             "projection stream head hash lookup resolved another stream",
         ));
     }
     let sequence = from_i64::<DB>(
-        row.try_get("sequence")
-            .map_err(|error| protocol_storage_error::<DB>("decode stream head sequence", error))?,
+        row.field("sequence", "decode stream head sequence")?,
         "stream head sequence",
     )?;
     let ordinal = u32::try_from(from_i64::<DB>(
-        row.try_get("publication_ordinal").map_err(|error| {
-            protocol_storage_error::<DB>("decode stream head publication ordinal", error)
-        })?,
+        row.field(
+            "publication_ordinal",
+            "decode stream head publication ordinal",
+        )?,
         "stream head publication ordinal",
     )?)
     .map_err(|_| corrupt_storage("stream head publication ordinal is out of range"))?;
@@ -173,7 +156,7 @@ where
     .await?;
     let pending_retry = match &state.pending_retry_failure_id {
         Some(failure_id) => Some(
-            failure_in_tx(
+            SqlxRepository::<DB>::failure_in_tx(
                 tx,
                 &input.topology,
                 &input.partition,
@@ -212,17 +195,13 @@ where
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
 {
-    let topology_hash = input.topology.digest();
-    let partition_hash = input.partition.digest();
     let input_hash = input.fingerprint.digest();
     let mut builder = QueryBuilder::<DB>::new(
         "INSERT INTO projection_input_receipts \
          (topology_hash, partition_hash, message_id, input_hash, causation_id, \
          change_epoch, change_position) VALUES (",
     );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(partition_hash.as_slice());
+    push_partition_values(&mut builder, &input.topology, &input.partition);
     builder.push(", ");
     builder.push_bind(input.message_id.as_str());
     builder.push(", ");
@@ -266,8 +245,6 @@ where
         .version
         .as_ref()
         .ok_or_else(|| corrupt_storage("an unversioned input has no stream head"))?;
-    let topology_hash = input.topology.digest();
-    let partition_hash = input.partition.digest();
     let stream_hash = version.stream_digest();
     let stream_bytes = version.stream_bytes();
     let mut builder = QueryBuilder::<DB>::new(
@@ -275,9 +252,7 @@ where
          (topology_hash, partition_hash, stream_hash, stream_bytes, sequence, \
          publication_ordinal) VALUES (",
     );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(", ");
-    builder.push_bind(partition_hash.as_slice());
+    push_partition_values(&mut builder, &input.topology, &input.partition);
     builder.push(", ");
     builder.push_bind(stream_hash.as_slice());
     builder.push(", ");

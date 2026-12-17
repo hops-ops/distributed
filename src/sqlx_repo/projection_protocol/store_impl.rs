@@ -76,12 +76,8 @@ where
                         )
                     })?;
                 if let Some(row) = existing {
-                    let model: String = row.try_get("model_name").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode global causal projection registration",
-                            error,
-                        )
-                    })?;
+                    let model: String =
+                        row.field("model_name", "decode global causal projection registration")?;
                     if model != declaration.model {
                         return Err(ProjectionProtocolError::InvalidBatch(format!(
                             "projection table `{}` is globally registered for model `{model}`",
@@ -141,12 +137,8 @@ where
                                 "global causal projection registration disappeared after insert",
                             )
                         })?;
-                    let model: String = row.try_get("model_name").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode global causal projection registration",
-                            error,
-                        )
-                    })?;
+                    let model: String =
+                        row.field("model_name", "decode global causal projection registration")?;
                     if model != declaration.model {
                         return Err(ProjectionProtocolError::InvalidBatch(format!(
                             "projection table `{}` is globally registered for model `{model}`",
@@ -171,30 +163,22 @@ where
                         )
                     })?
                 {
-                    let owner_hash: Vec<u8> = row.try_get("topology_hash").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode authoritative projection table owner",
-                            error,
-                        )
-                    })?;
-                    let owner_model: String = row.try_get("model_name").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode authoritative projection table owner",
-                            error,
-                        )
-                    })?;
+                    let owner_hash: Vec<u8> = row.field(
+                        "topology_hash",
+                        "decode authoritative projection table owner",
+                    )?;
+                    let owner_model: String =
+                        row.field("model_name", "decode authoritative projection table owner")?;
                     if owner_hash != topology_hash || owner_model != declaration.model {
                         return Err(ProjectionProtocolError::InvalidBatch(format!(
                             "projection table `{}` is authoritatively owned by another topology/model",
                             declaration.table
                         )));
                     }
-                    let owner_bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode authoritative projection topology bytes",
-                            error,
-                        )
-                    })?;
+                    let owner_bytes: Vec<u8> = row.field(
+                        "topology_bytes",
+                        "decode authoritative projection topology bytes",
+                    )?;
                     verify_bytes(
                         &owner_bytes,
                         &topology_bytes,
@@ -222,19 +206,11 @@ where
                             )
                         })?
                 {
-                    let bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode topology projection registration",
-                            error,
-                        )
-                    })?;
+                    let bytes: Vec<u8> =
+                        row.field("topology_bytes", "decode topology projection registration")?;
                     verify_bytes(&bytes, &topology_bytes, "registered projector topology")?;
-                    let table: String = row.try_get("table_name").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode topology projection registration",
-                            error,
-                        )
-                    })?;
+                    let table: String =
+                        row.field("table_name", "decode topology projection registration")?;
                     if table != declaration.table {
                         return Err(ProjectionProtocolError::InvalidBatch(format!(
                             "projection model `{}` is already registered for table `{table}`",
@@ -283,19 +259,15 @@ where
                                 declaration.table
                             ))
                         })?;
-                    let bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode concurrent topology projection registration",
-                            error,
-                        )
-                    })?;
+                    let bytes: Vec<u8> = row.field(
+                        "topology_bytes",
+                        "decode concurrent topology projection registration",
+                    )?;
                     verify_bytes(&bytes, &topology_bytes, "registered projector topology")?;
-                    let table: String = row.try_get("table_name").map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode concurrent topology projection registration",
-                            error,
-                        )
-                    })?;
+                    let table: String = row.field(
+                        "table_name",
+                        "decode concurrent topology projection registration",
+                    )?;
                     if table != declaration.table {
                         return Err(ProjectionProtocolError::InvalidBatch(format!(
                             "projection model `{}` was concurrently registered for table `{table}`",
@@ -335,8 +307,12 @@ where
                 .begin_with(DB::BEGIN_READ_THEN_WRITE)
                 .await
                 .map_err(|error| protocol_storage_error::<DB>("begin projection commit", error))?;
-            verify_registered_topology_in_tx(&mut tx, self.verified_registrations(), &topology)
-                .await?;
+            Self::verify_registered_topology_in_tx(
+                &mut tx,
+                self.verified_registrations(),
+                &topology,
+            )
+            .await?;
             let mut state = lock_partition_in_tx(&mut tx, &topology, &partition).await?;
             ensure_active_input(
                 &batch.input,
@@ -349,7 +325,7 @@ where
                 return Ok(result);
             }
             let head = advanced_head(&batch.input, stored_head);
-            ensure_partition_ownership_in_tx(
+            Self::ensure_partition_ownership_in_tx(
                 &mut tx,
                 self.verified_registrations(),
                 &topology,
@@ -395,8 +371,8 @@ where
                 .then(|| request.scope())
             }));
             let record_rows =
-                record_rows_in_tx(&mut tx, &topology, &partition, &record_scopes).await?;
-            let observation_rows = observation_rows_in_tx(
+                Self::record_rows_in_tx(&mut tx, &topology, &partition, &record_scopes).await?;
+            let observation_rows = Self::observation_rows_in_tx(
                 &mut tx,
                 &topology,
                 &partition,
@@ -410,7 +386,7 @@ where
             .await?;
             for mutation in &batch.mutations {
                 let current =
-                    stored_record::<DB>(&record_rows, &mutation.scope, &state.change_epoch)?
+                    Self::stored_record(&record_rows, &mutation.scope, &state.change_epoch)?
                         .map(|record| record.metadata);
                 validate_physical_row(
                     &mutation.scope,
@@ -456,7 +432,7 @@ where
                 let scope = request.scope().clone();
                 let stored = match (&request.target, records_by_scope.get(&scope)) {
                     (ProjectionObservationTarget::ExistingRecord(_), None) => {
-                        stored_record::<DB>(&record_rows, &scope, &state.change_epoch)?
+                        Self::stored_record(&record_rows, &scope, &state.change_epoch)?
                             .map(|record| record.metadata)
                     }
                     _ => None,
@@ -465,7 +441,7 @@ where
                     &request.target,
                     records_by_scope.get(&scope).or(stored.as_ref()),
                 )?;
-                if stored_observation::<DB>(
+                if Self::stored_observation(
                     &observation_rows,
                     &batch.input.causation_id,
                     &scope,
@@ -532,14 +508,14 @@ where
                 .clone();
 
             apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
-            insert_changes_in_tx(&mut tx, &changes).await?;
-            upsert_records_in_tx(&mut tx, &records).await?;
-            insert_observations_in_tx(&mut tx, &observations).await?;
+            Self::insert_changes_in_tx(&mut tx, &changes).await?;
+            Self::upsert_records_in_tx(&mut tx, &records).await?;
+            Self::insert_observations_in_tx(&mut tx, &observations).await?;
             insert_input_receipt_in_tx(&mut tx, &batch.input, &final_change).await?;
             if let Some(head) = head {
                 store_stream_head_in_tx(&mut tx, &batch.input, head).await?;
             }
-            update_partition_head_in_tx(
+            Self::update_partition_head_in_tx(
                 &mut tx,
                 &topology,
                 &partition,
@@ -547,7 +523,7 @@ where
                 state.pending_retry_failure_id.as_deref(),
             )
             .await?;
-            retain_projection_change_suffix_in_tx(
+            Self::retain_projection_change_suffix_in_tx(
                 &mut tx,
                 &topology,
                 &partition,
@@ -593,19 +569,26 @@ where
                 .begin_with(DB::BEGIN_READ_THEN_WRITE)
                 .await
                 .map_err(|error| protocol_storage_error::<DB>("begin projection failure", error))?;
-            verify_registered_topology_in_tx(&mut tx, self.verified_registrations(), &topology)
-                .await?;
+            Self::verify_registered_topology_in_tx(
+                &mut tx,
+                self.verified_registrations(),
+                &topology,
+            )
+            .await?;
             let mut state = lock_partition_in_tx(&mut tx, &topology, &partition).await?;
             ensure_active_input(&batch.input, state.active_generation, None)?;
             if let Some(stopped) = &state.stopped_failure_id {
-                let existing =
-                    failure_in_tx(&mut tx, &topology, &partition, stopped, &state.change_epoch)
-                        .await?
-                        .ok_or_else(|| {
-                            corrupt_storage(format!(
-                                "stopped projection failure `{stopped}` is missing"
-                            ))
-                        })?;
+                let existing = Self::failure_in_tx(
+                    &mut tx,
+                    &topology,
+                    &partition,
+                    stopped,
+                    &state.change_epoch,
+                )
+                .await?
+                .ok_or_else(|| {
+                    corrupt_storage(format!("stopped projection failure `{stopped}` is missing"))
+                })?;
                 return if failure_matches_batch(&existing.failure, &batch) {
                     Ok(existing.failure)
                 } else {
@@ -652,10 +635,10 @@ where
                 Some(batch.failure_id.clone()),
                 None,
             )?;
-            insert_changes_in_tx(&mut tx, std::slice::from_ref(&change)).await?;
-            insert_failure_in_tx(&mut tx, &batch, &change.cursor).await?;
-            stop_partition_in_tx(&mut tx, &batch, state.change_head).await?;
-            retain_projection_change_suffix_in_tx(
+            Self::insert_changes_in_tx(&mut tx, std::slice::from_ref(&change)).await?;
+            Self::insert_failure_in_tx(&mut tx, &batch, &change.cursor).await?;
+            Self::stop_partition_in_tx(&mut tx, &batch, state.change_head).await?;
+            Self::retain_projection_change_suffix_in_tx(
                 &mut tx,
                 &topology,
                 &partition,
@@ -708,14 +691,14 @@ where
                 })?;
 
             let result = async {
-                verify_registered_topology_in_tx(
+                Self::verify_registered_topology_in_tx(
                     &mut tx,
                     self.verified_registrations(),
                     &input.topology,
                 )
                 .await?;
                 let Some(state) =
-                    load_partition_in_tx(&mut tx, &input.topology, &input.partition).await?
+                    load_partition(&mut *tx, &input.topology, &input.partition).await?
                 else {
                     ensure_active_input(input, ProjectionGeneration::initial(), None)?;
                     return Ok(ProjectionInputDisposition::Pending);
@@ -835,7 +818,7 @@ where
                     "cannot repair an unknown projection partition".into(),
                 ));
             };
-            let failure = failure_in_tx(
+            let failure = Self::failure_in_tx(
                 &mut tx,
                 topology,
                 partition,
@@ -853,19 +836,13 @@ where
             )?;
             verify_generation_exists_in_tx(&mut tx, topology, partition, state.active_generation)
                 .await?;
-            let topology_hash = topology.digest();
-            let partition_hash = partition.digest();
             let old_generation =
                 to_i64::<DB>(state.active_generation.get(), "projection generation")?;
             let next_generation_value =
                 to_i64::<DB>(next_generation.get(), "projection generation")?;
 
-            let mut existing = QueryBuilder::<DB>::new(
-                "SELECT 1 FROM projection_generations WHERE topology_hash = ",
-            );
-            existing.push_bind(topology_hash.as_slice());
-            existing.push(" AND partition_hash = ");
-            existing.push_bind(partition_hash.as_slice());
+            let mut existing = QueryBuilder::<DB>::new("SELECT 1 FROM projection_generations");
+            push_partition_filter(&mut existing, topology, partition);
             existing.push(" AND generation = ");
             existing.push_bind(next_generation_value);
             existing.push(" LIMIT 1");
@@ -883,12 +860,9 @@ where
                     next_generation.get()
                 )));
             }
-            let mut retry_link = QueryBuilder::<DB>::new(
-                "SELECT generation FROM projection_generations WHERE topology_hash = ",
-            );
-            retry_link.push_bind(topology_hash.as_slice());
-            retry_link.push(" AND partition_hash = ");
-            retry_link.push_bind(partition_hash.as_slice());
+            let mut retry_link =
+                QueryBuilder::<DB>::new("SELECT generation FROM projection_generations");
+            push_partition_filter(&mut retry_link, topology, partition);
             retry_link.push(" AND retry_of_failure_id = ");
             retry_link.push_bind(failure_id);
             retry_link.push(" LIMIT 1");
@@ -911,9 +885,7 @@ where
                  (topology_hash, partition_hash, generation, retry_of_generation, \
                  retry_of_failure_id) VALUES (",
             );
-            insert_generation.push_bind(topology_hash.as_slice());
-            insert_generation.push(", ");
-            insert_generation.push_bind(partition_hash.as_slice());
+            push_partition_values(&mut insert_generation, topology, partition);
             insert_generation.push(", ");
             insert_generation.push_bind(next_generation_value);
             insert_generation.push(", ");
@@ -934,10 +906,8 @@ where
             activate.push_bind(next_generation_value);
             activate.push(", pending_retry_failure_id = ");
             activate.push_bind(failure_id);
-            activate.push(", stop_failure_id = NULL WHERE topology_hash = ");
-            activate.push_bind(topology_hash.as_slice());
-            activate.push(" AND partition_hash = ");
-            activate.push_bind(partition_hash.as_slice());
+            activate.push(", stop_failure_id = NULL");
+            push_partition_filter(&mut activate, topology, partition);
             activate.push(" AND active_generation = ");
             activate.push_bind(old_generation);
             activate.push(" AND stop_failure_id = ");
@@ -971,7 +941,7 @@ where
             let mut tx = self.pool().begin().await.map_err(|error| {
                 protocol_storage_error::<DB>("begin projection failure read", error)
             })?;
-            Ok(failure_in_tx(
+            Ok(Self::failure_in_tx(
                 &mut tx,
                 topology,
                 partition,
@@ -1001,7 +971,7 @@ where
                     "cannot discard an input of an unknown projection partition".into(),
                 ));
             };
-            let failure = failure_in_tx(
+            let failure = Self::failure_in_tx(
                 &mut tx,
                 topology,
                 partition,
@@ -1029,12 +999,9 @@ where
             };
             insert_input_receipt_in_tx(&mut tx, &input, &failure.change).await?;
 
-            let mut resume = QueryBuilder::<DB>::new(
-                "UPDATE projection_partitions SET stop_failure_id = NULL WHERE topology_hash = ",
-            );
-            resume.push_bind(topology.digest().as_slice());
-            resume.push(" AND partition_hash = ");
-            resume.push_bind(partition.digest().as_slice());
+            let mut resume =
+                QueryBuilder::<DB>::new("UPDATE projection_partitions SET stop_failure_id = NULL");
+            push_partition_filter(&mut resume, topology, partition);
             resume.push(" AND stop_failure_id = ");
             resume.push_bind(failure_id);
             let result = resume.build().execute(&mut *tx).await.map_err(|error| {
@@ -1080,26 +1047,22 @@ where
                 return Ok(None);
             };
 
-            let topology_bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-                protocol_storage_error::<DB>("decode repair topology bytes", error)
-            })?;
+            let topology_bytes: Vec<u8> =
+                row.field("topology_bytes", "decode repair topology bytes")?;
             let topology = ProjectorTopologyId::from_canonical_bytes(&topology_bytes)?;
-            let topology_hash: Vec<u8> = row.try_get("topology_hash").map_err(|error| {
-                protocol_storage_error::<DB>("decode repair topology hash", error)
-            })?;
+            let topology_hash: Vec<u8> =
+                row.field("topology_hash", "decode repair topology hash")?;
             verify_digest(
                 &topology_hash,
                 topology.digest(),
                 "projection repair topology",
             )?;
 
-            let partition_bytes: Vec<u8> = row.try_get("partition_bytes").map_err(|error| {
-                protocol_storage_error::<DB>("decode repair partition bytes", error)
-            })?;
+            let partition_bytes: Vec<u8> =
+                row.field("partition_bytes", "decode repair partition bytes")?;
             let partition = PartitionId::new(partition_bytes)?;
-            let partition_hash: Vec<u8> = row.try_get("partition_hash").map_err(|error| {
-                protocol_storage_error::<DB>("decode repair partition hash", error)
-            })?;
+            let partition_hash: Vec<u8> =
+                row.field("partition_hash", "decode repair partition hash")?;
             verify_digest(
                 &partition_hash,
                 partition.digest(),

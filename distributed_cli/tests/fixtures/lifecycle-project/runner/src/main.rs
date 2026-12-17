@@ -5,7 +5,7 @@
 // It starts a descendant that ignores SIGTERM and records itself in the
 // project root, then listens.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -48,7 +48,11 @@ fn main() {
     record("dev-process.log", format!("{name}:{generation}"));
     // Readiness is a connection, so whoever sees it also sees the records.
     let listener = TcpListener::bind(&address).expect("bind the dev process address");
-    for connection in listener.incoming() {
-        drop(connection);
+    for mut stream in listener.incoming().flatten() {
+        // Readiness probes disconnect without sending a request.
+        let mut request = [0; b"GET / HTTP/1.0\r\n\r\n".len()];
+        if stream.read_exact(&mut request).is_ok() {
+            let _ = write!(stream, "HTTP/1.0 200 OK\r\n\r\nv1:{}", std::process::id());
+        }
     }
 }

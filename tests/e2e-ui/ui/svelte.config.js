@@ -11,6 +11,8 @@ import {
 const config = {
 	preprocess: vitePreprocess(),
 	kit: {
+		// The deployment stamp identifies builds. Avoid timestamp-only changes to JS.
+		version: { name: 'distributed' },
 		adapter: adapter({ out: 'build' }),
 		alias: distributedSvelteKitAliases({
 			cwd: distributedViteOptions.cwd,

@@ -14,8 +14,8 @@ use e2e_service::{
 };
 use e2e_suite::{
     assert_http_commands_disabled, cases, graphql, graphql_for_application, graphql_raw,
-    new_command_id, offline_oidc_identity, todos_archive, todos_complete, todos_create,
-    todos_force_archive, todos_purge, todos_rename, todos_reopen, wait_ready,
+    new_command_id, offline_bearer, offline_oidc_identity, todos_archive, todos_complete,
+    todos_create, todos_force_archive, todos_purge, todos_rename, todos_reopen, wait_ready,
 };
 
 async fn ensure_target() -> String {
@@ -29,6 +29,10 @@ async fn ensure_target() -> String {
         }
     }
 
+    offline_target().await
+}
+
+async fn offline_target() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -94,6 +98,27 @@ async fn ensure_target() -> String {
         "in-process todo service not ready at {base}"
     );
     base
+}
+
+#[tokio::test]
+#[ignore = "requires a sealed UI build, its DISTRIBUTED_CLIENT_CONTRACT, the CLI and Chromium"]
+async fn production_command() {
+    assert!(std::env::var_os("DISTRIBUTED_CLIENT_CONTRACT").is_some());
+    let base = offline_target().await;
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("node")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/production-reload.mjs"
+            ))
+            .env("E2E_API_ORIGIN", base)
+            .env("E2E_TEST_BEARER", offline_bearer("alice", "user"))
+            .status()
+    })
+    .await
+    .unwrap()
+    .expect("start production reload browser test");
+    assert!(status.success(), "production reload failed: {status}");
 }
 
 async fn poll_todo(base: &str, user: &str, todo_id: &str) -> Option<serde_json::Value> {

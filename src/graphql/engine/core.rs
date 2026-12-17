@@ -278,6 +278,7 @@ pub(crate) struct EngineInner {
     pub command_binding: Option<TypedServiceCommandBinding>,
     /// The bound service's gate: closed, the engine refuses mutations.
     pub lifecycle: crate::microsvc::LifecycleGate,
+    pub client_contract: Option<String>,
     pub causal_storage_identity: Option<crate::command_ledger::CausalStorageIdentity>,
     pub pool: GraphqlPool,
     #[cfg(feature = "gateway")]
@@ -373,6 +374,7 @@ pub struct GraphqlEngineBuilder {
     pub(crate) client_applications: BTreeMap<String, ClientApplicationRegistration>,
     pub(crate) command_binding: Option<TypedServiceCommandBinding>,
     pub(crate) lifecycle: crate::microsvc::LifecycleGate,
+    pub(crate) client_contract: Option<String>,
     pub(crate) causal_storage_identity: Option<crate::command_ledger::CausalStorageIdentity>,
     pub(crate) pool: GraphqlPool,
     #[cfg(feature = "gateway")]

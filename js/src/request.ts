@@ -19,6 +19,9 @@ export type RequestGraphqlOptions = {
 	fetch?: FetchLike;
 	/** Framework-owned GraphQL request extensions. */
 	extensions?: Readonly<Record<string, unknown>>;
+	/** Mutation admission is checked after any credential lookup or renewal. */
+	beforeSend?: () => void;
+	contractId?: string;
 	/** Cancel the underlying HTTP request when its authorization generation closes. */
 	signal?: AbortSignal;
 };
@@ -111,9 +114,11 @@ export async function requestGraphql<
 	}
 
 	const token = auth.accessToken?.trim() ?? '';
-	const response = await fetchImpl(url, {
+	const headers = buildAuthHeaders(auth);
+	if (options.contractId !== undefined) headers['x-distributed-contract'] = options.contractId;
+	const request = {
 		method: 'POST',
-		headers: buildAuthHeaders(auth),
+		headers,
 		body: JSON.stringify({
 			query: document,
 			variables,
@@ -122,7 +127,9 @@ export async function requestGraphql<
 				: { extensions: options.extensions })
 		}),
 		...(options.signal === undefined ? {} : { signal: options.signal })
-	});
+	};
+	options.beforeSend?.();
+	const response = await fetchImpl(url, request);
 
 	const { body, rawText } = await readResponseBody<TData>(response);
 	const status = response.status;

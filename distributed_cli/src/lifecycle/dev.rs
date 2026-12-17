@@ -7,15 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::contracts::ContractCatalog;
 use crate::process::ProcessGroup;
 
-use super::build::{lifecycle_input_snapshot, resolve_output};
-use super::graph::LifecycleErrorReason;
+use super::build::{build, changed_paths, lifecycle_input_snapshot, resolve_output, DevEdit};
+use super::plan::LifecycleErrorReason;
 use super::{
-    activate_lifecycle_project_generation, run_lifecycle_project_build, validate_portable_path,
-    validate_stable_value, LifecycleActivation, LifecycleBuildReport, LifecycleBuildRequest,
-    LifecycleError, LifecycleGraph, LifecycleProjectPlan,
+    activate_lifecycle_project_generation, validate_portable_path, validate_stable_value,
+    LifecycleActivation, LifecycleBuildReport, LifecycleBuildRequest, LifecycleError,
+    LifecycleProjectPlan,
 };
 
 const MAX_DEV_PROCESSES: usize = 64;
@@ -219,6 +218,35 @@ pub struct LifecycleDevReport {
     pub restarts: BTreeMap<String, usize>,
 }
 
+// Only processes that actually restart need a new executable. A client-only
+// generation keeps the exact API that is still serving, including for rollback.
+struct DevGeneration {
+    report: LifecycleBuildReport,
+    api: Option<Arc<tempfile::TempPath>>,
+}
+
+fn prepare_generation(
+    project: &LifecycleProjectPlan,
+    request: &LifecycleBuildRequest,
+    edit: Option<DevEdit>,
+    mut api: Option<Arc<tempfile::TempPath>>,
+) -> Result<DevGeneration, LifecycleError> {
+    let report = build(project, request, edit, |root, executed| {
+        if let Some(process) = project
+            .dev
+            .as_ref()
+            .and_then(|dev| dev.processes.get("api"))
+            .filter(|process| executed.iter().any(|id| process.restart_on.contains(id)))
+        {
+            let cwd = resolve_working_dir(root, process.cwd.as_deref(), process.external_cwd)?;
+            api = super::runtime::compile_api(&cwd, process, request.cancel.as_deref())?
+                .map(Arc::new);
+        }
+        Ok(())
+    })?;
+    Ok(DevGeneration { report, api })
+}
+
 /// Run development processes for a project resolved from Cargo metadata and
 /// filesystem conventions.
 pub fn run_lifecycle_project_dev(
@@ -232,34 +260,33 @@ pub fn run_lifecycle_project_dev(
     let root = options.project.root.canonicalize().map_err(|error| {
         LifecycleError::new(format!("failed to resolve lifecycle dev root: {error}"))
     })?;
-    let config = &options.project.config;
-    let mut dev = config.dev.clone().ok_or_else(|| {
+    let mut dev = options.project.dev.clone().ok_or_else(|| {
         LifecycleError::new("lifecycle project has no development process configuration")
     })?;
     dev.validate()?;
-    let catalog = &options.project.catalog;
-    let graph = LifecycleGraph::from_catalog(catalog, &config.lifecycle())?;
-    validate_restart_nodes(&dev, &graph)?;
+    validate_restart_nodes(&dev, &options.project)?;
 
     // Initial coherent generation is an absolute serving barrier.
     // Observe before building/starting children: edits during startup must not
     // become a new baseline without ever being built.
-    let mut snapshot = lifecycle_input_snapshot(&root, catalog, &graph)?;
+    let mut snapshot = lifecycle_input_snapshot(&root, &options.project)?;
     let mut initial_options = options.build.clone();
-    initial_options.nodes = None;
+    initial_options.incremental = false;
     initial_options.activation_inputs = None;
     initial_options.cancel = Some(Arc::clone(&options.stop));
-    let initial = run_lifecycle_project_build(&options.project, &initial_options)?;
+    initial_options.activation = LifecycleActivation::Immediate;
+    let mut active = prepare_generation(&options.project, &initial_options, None, None)?;
+    let initial_generation = active.report.generation_id.clone();
     let state = DevStateStore::new(&root, &options.project.out)?;
-    state.write_active(&initial, &BTreeMap::new())?;
+    state.write_active(&active.report, &BTreeMap::new())?;
     for process in dev.processes.values_mut() {
         process.env.insert(
             "DISTRIBUTED_LIFECYCLE_DIR".to_string(),
             state.root.to_string_lossy().into_owned(),
         );
     }
-    let mut children = ChildSet::start(&root, &dev, &initial, &options.stop)?;
-    if let Err(error) = state.write_active(&initial, &children.members) {
+    let mut children = ChildSet::start(&root, &dev, &active, &options.stop)?;
+    if let Err(error) = state.write_active(&active.report, &children.members) {
         let _ = children.shutdown(Duration::from_millis(dev.shutdown_ms));
         return Err(error);
     }
@@ -271,12 +298,10 @@ pub fn run_lifecycle_project_dev(
         }
         eprintln!(
             "lifecycle dev: ready generation={} processes={} (Ctrl-C to stop)",
-            initial.generation_id,
+            initial_generation,
             dev.processes.keys().cloned().collect::<Vec<_>>().join(",")
         );
     }
-    let mut final_generation = initial.generation_id.clone();
-    let mut active = initial.clone();
     let mut rebuilds = 0;
     let mut restarts = dev
         .processes
@@ -286,8 +311,7 @@ pub fn run_lifecycle_project_dev(
 
     let mut watch = InputWatch {
         root: &root,
-        catalog,
-        graph: &graph,
+        project: &options.project,
         progress: options.progress,
         failure: None,
     };
@@ -304,8 +328,8 @@ pub fn run_lifecycle_project_dev(
             if failed_inputs.as_ref() == Some(&next) {
                 continue;
             }
-            let mut changed = changed_paths(&snapshot, &next);
-            if changed.is_empty() {
+            failed_inputs = None;
+            if next == snapshot {
                 continue;
             }
 
@@ -321,26 +345,29 @@ pub fn run_lifecycle_project_dev(
                     quiet_since = Instant::now();
                     continue;
                 };
-                let delta = changed_paths(&latest, &observed);
-                if !delta.is_empty() {
-                    changed.extend(delta);
+                if observed != latest {
                     latest = observed;
                     quiet_since = Instant::now();
                 }
             }
 
-            failed_inputs = None;
-            let invalidated = graph.invalidated_by_paths(&changed)?;
+            if latest == snapshot {
+                continue;
+            }
             let mut rebuild_options = options.build.clone();
-            rebuild_options.nodes = Some(invalidated.clone());
-            let submitted_inputs = latest.clone();
-            rebuild_options.activation_inputs = Some(submitted_inputs.clone());
+            rebuild_options.incremental = true;
+            let edit = DevEdit {
+                serving: active.report.generation_id.clone(),
+                paths: changed_paths(&snapshot, &latest),
+            };
+            rebuild_options.activation_inputs = Some(latest.clone());
             rebuild_options.activation = LifecycleActivation::Deferred;
             let cancel = Arc::new(AtomicBool::new(false));
             rebuild_options.cancel = Some(Arc::clone(&cancel));
             let build_project = options.project.clone();
+            let api = active.api.clone();
             let build = std::thread::spawn(move || {
-                run_lifecycle_project_build(&build_project, &rebuild_options)
+                prepare_generation(&build_project, &rebuild_options, Some(edit), api)
             });
             let mut superseded = false;
             while !build.is_finished() {
@@ -361,8 +388,11 @@ pub fn run_lifecycle_project_dev(
             let build_result = build
                 .join()
                 .map_err(|_| LifecycleError::new("lifecycle build worker panicked"))?;
-            let generation = match build_result {
-                Ok(generation) => generation,
+            if superseded || watch.observe().as_ref() != Some(&latest) {
+                continue;
+            }
+            let candidate = match build_result {
+                Ok(candidate) => candidate,
                 Err(error)
                     if options.stop.load(Ordering::SeqCst)
                         && error.reason() == LifecycleErrorReason::Canceled =>
@@ -370,23 +400,30 @@ pub fn run_lifecycle_project_dev(
                     return Ok(())
                 }
                 Err(error) if error.reason() == LifecycleErrorReason::Superseded => continue,
-                // A build says nothing about inputs that changed, or could not
-                // be read, while it ran. The baseline is unchanged, so the
-                // next poll builds what is there now.
-                Err(_) if superseded || watch.observe().as_ref() != Some(&latest) => continue,
                 // The prior generation keeps serving; the next change
                 // rebuilds everything changed since it.
                 Err(error) => {
                     if options.progress {
                         eprintln!(
                             "lifecycle dev: build failed; generation={} remains active; waiting for the next change: {error}",
-                            active.generation_id
+                            active.report.generation_id
                         );
                     }
                     failed_inputs = Some(latest);
                     continue;
                 }
             };
+            let generation = &candidate.report;
+            if generation.generation_id == active.report.generation_id
+                && generation.active_generation.as_ref() == Some(&active.report.generation_id)
+            {
+                if options.progress {
+                    eprintln!("lifecycle dev: generated outputs unchanged, keeping Vite session");
+                }
+                snapshot = latest;
+                continue;
+            }
+            let invalidated = generation.executed.iter().cloned().collect::<BTreeSet<_>>();
             rebuilds += 1;
             if options.stop.load(Ordering::SeqCst) {
                 return Ok(());
@@ -396,132 +433,99 @@ pub fn run_lifecycle_project_dev(
             // rejected/superseded attempt can never authorize the next one.
             let transition = state.begin_transition()?;
             state.write_preparing(
-                &active,
-                &generation,
+                &active.report,
+                generation,
                 transition.id(),
                 dev.prepare_ms,
                 &children.members,
             )?;
-            if let Err(error) = state.wait_for_prepare(
-                transition.id(),
-                Duration::from_millis(dev.prepare_ms),
-                &options.stop,
-            ) {
-                if options.stop.load(Ordering::SeqCst)
-                    && error.reason() == LifecycleErrorReason::Canceled
-                {
-                    return Ok(());
-                }
-                children.ensure_running().map_err(|serving| {
-					LifecycleError::new(format!(
-						"pending generation preparation failed: {error}; prior generation is no longer serving: {serving}"
-					))
-				})?;
-                state.write_active(&active, &children.members)?;
-                if options.progress {
-                    eprintln!(
-						"lifecycle dev: rejected generation={} during preparation; prior generation remains active: {}",
-						generation.generation_id, error
-					);
-                }
-                snapshot = submitted_inputs;
-                continue;
-            }
-            let restarting = dev
-                .processes
-                .iter()
-                .filter(|(_, process)| !process.restart_on.is_disjoint(&invalidated))
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>();
-            if let Err(error) = children.restart_transactional(
-                &root,
-                &dev,
-                &active,
-                &generation,
-                &invalidated,
-                &mut restarts,
-                &options.stop,
-            ) {
-                if options.stop.load(Ordering::SeqCst)
-                    && error.reason() == LifecycleErrorReason::Canceled
-                {
-                    return Ok(());
-                }
-                children.ensure_running().map_err(|serving| {
-					LifecycleError::new(format!(
-						"pending generation readiness failed: {error}; prior generation rollback is not serving: {serving}"
-					))
-                })?;
-                state.write_active(&active, &children.members)?;
-                if options.progress {
-                    eprintln!(
-						"lifecycle dev: rejected generation={} during readiness; prior generation remains active: {}",
-						generation.generation_id, error
-					);
-                }
-                snapshot = submitted_inputs;
-                continue;
-            }
-            if let Err(error) = activate_lifecycle_project_generation(
-                &options.project,
-                &generation,
-                options.build.lock_timeout,
-            ) {
-                let rollback = children.replace_generation(
-                    &root,
-                    &dev,
-                    &generation,
-                    &active,
-                    &invalidated,
+            // Readiness and activation share one rollback path. Until the
+            // pointer moves, only the processes we touched need restoring.
+            let mut restarting = BTreeSet::new();
+            let mut phase = "preparation";
+            let result = (|| {
+                state.wait_for_prepare(
+                    transition.id(),
+                    Duration::from_millis(dev.prepare_ms),
                     &options.stop,
-                );
-                return match rollback {
-					Ok(()) => {
-						children.ensure_running()?;
-						state.write_active(&active, &children.members)?;
-						if options.progress {
-							eprintln!(
-								"lifecycle dev: rejected generation={} during activation; prior generation remains active: {}",
-								generation.generation_id, error
-							);
-						}
-						snapshot = submitted_inputs;
-						continue;
-					}
-                    Err(rollback) => Err(LifecycleError::new(format!(
-                        "failed to activate pending generation: {error}; process rollback also failed: {rollback}"
-                    ))),
-                };
+                )?;
+                // An edit during browser capture still has time to avoid an
+                // unnecessary restart. The next poll builds the newer input.
+                if watch.observe().as_ref() != Some(&latest) {
+                    return Err(LifecycleError::superseded(
+                        "sources changed during preparation",
+                    ));
+                }
+                phase = "readiness";
+                for (name, process) in &dev.processes {
+                    if !process.restart_on.is_disjoint(&invalidated) {
+                        restarting.insert(name.clone());
+                        children.replace_one(&root, &dev, &candidate, name, &options.stop)?;
+                    }
+                }
+                // A child may have exited while another probe was running.
+                children.ensure_running()?;
+                phase = "activation";
+                activate_lifecycle_project_generation(
+                    &options.project,
+                    generation,
+                    options.build.lock_timeout,
+                )
+            })();
+            if let Err(error) = result {
+                if options.stop.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                for name in &restarting {
+                    children.replace_one(&root, &dev, &active, name, &options.stop)
+                        .map_err(|rollback| LifecycleError::new(format!(
+                            "pending generation {phase} failed: {error}; process rollback also failed: {rollback}"
+                        )))?;
+                }
+                children.ensure_running()?;
+                state.write_active(&active.report, &children.members)?;
+                if options.progress {
+                    eprintln!(
+                        "lifecycle dev: rejected generation={} during {phase}; prior generation remains active: {error}",
+                        generation.generation_id
+                    );
+                }
+                if error.reason() != LifecycleErrorReason::Superseded {
+                    failed_inputs = Some(latest);
+                }
+                continue;
             }
-            final_generation = generation.generation_id.clone();
-            active = generation.clone();
+            for name in &restarting {
+                *restarts.get_mut(name).unwrap() += 1;
+            }
+            active = candidate;
             children.ensure_running()?;
-            state.write_active(&active, &children.members)?;
+            state.write_active(&active.report, &children.members)?;
             if options.progress {
                 eprintln!(
                     "lifecycle dev: activated generation={} invalidated={} restarted={}",
-                    generation.generation_id,
+                    active.report.generation_id,
                     invalidated.iter().cloned().collect::<Vec<_>>().join(","),
                     if restarting.is_empty() {
                         "none".to_string()
                     } else {
-                        restarting.join(",")
+                        restarting.into_iter().collect::<Vec<_>>().join(",")
                     }
                 );
             }
-            snapshot = submitted_inputs;
+            snapshot = latest;
         }
         Ok(())
     })();
 
-    let retired = state.write_active(&active, &BTreeMap::new());
+    let retired = state.write_active(&active.report, &BTreeMap::new());
     let shutdown = children.shutdown(Duration::from_millis(dev.shutdown_ms));
     result?;
     retired?;
     shutdown?;
     Ok(LifecycleDevReport {
-        initial_generation: initial.generation_id,
-        final_generation,
+        initial_generation,
+        final_generation: active.report.generation_id,
         rebuilds,
         restarts,
     })
@@ -862,13 +866,13 @@ fn dev_io(label: &'static str) -> impl FnOnce(std::io::Error) -> LifecycleError 
 
 fn validate_restart_nodes(
     dev: &LifecycleDevConfig,
-    graph: &LifecycleGraph,
+    project: &LifecycleProjectPlan,
 ) -> Result<(), LifecycleError> {
     for (name, process) in &dev.processes {
         let missing = process
             .restart_on
             .iter()
-            .filter(|node| !graph.nodes.contains_key(*node))
+            .filter(|node| !project.steps().any(|(id, _, _)| id == node.as_str()))
             .cloned()
             .collect::<Vec<_>>();
         if !missing.is_empty() {
@@ -889,15 +893,14 @@ fn validate_restart_nodes(
 /// persists is reported once, and so is the recovery.
 struct InputWatch<'a> {
     root: &'a Path,
-    catalog: &'a ContractCatalog,
-    graph: &'a LifecycleGraph,
+    project: &'a LifecycleProjectPlan,
     progress: bool,
     failure: Option<String>,
 }
 
 impl InputWatch<'_> {
     fn observe(&mut self) -> Option<BTreeMap<String, String>> {
-        match lifecycle_input_snapshot(self.root, self.catalog, self.graph) {
+        match lifecycle_input_snapshot(self.root, self.project) {
             Ok(snapshot) => {
                 if self.failure.take().is_some() && self.progress {
                     eprintln!("lifecycle dev: watched inputs are readable again");
@@ -918,18 +921,6 @@ impl InputWatch<'_> {
             }
         }
     }
-}
-
-fn changed_paths(
-    before: &BTreeMap<String, String>,
-    after: &BTreeMap<String, String>,
-) -> BTreeSet<String> {
-    before
-        .keys()
-        .chain(after.keys())
-        .filter(|path| before.get(*path) != after.get(*path))
-        .cloned()
-        .collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -968,7 +959,7 @@ impl ChildSet {
     fn start(
         root: &Path,
         config: &LifecycleDevConfig,
-        generation: &LifecycleBuildReport,
+        generation: &DevGeneration,
         stop: &AtomicBool,
     ) -> Result<Self, LifecycleError> {
         let mut set = Self {
@@ -976,7 +967,7 @@ impl ChildSet {
             members: BTreeMap::new(),
         };
         for (name, process) in &config.processes {
-            let spawned = DevMemberState::new(generation).and_then(|member| {
+            let spawned = DevMemberState::new(&generation.report).and_then(|member| {
                 spawn_process(root, name, process, generation, &member.instance_id)
                     .map(|child| (child, member))
             });
@@ -996,7 +987,7 @@ impl ChildSet {
                 root,
                 name,
                 process,
-                generation,
+                &generation.report,
                 set.children.get_mut(name).unwrap(),
                 stop,
             ) {
@@ -1026,118 +1017,31 @@ impl ChildSet {
         Ok(())
     }
 
-    fn restart_transactional(
+    fn replace_one(
         &mut self,
         root: &Path,
         config: &LifecycleDevConfig,
-        previous: &LifecycleBuildReport,
-        generation: &LifecycleBuildReport,
-        invalidated: &BTreeSet<String>,
-        restarts: &mut BTreeMap<String, usize>,
+        replacement: &DevGeneration,
+        name: &str,
         stop: &AtomicBool,
     ) -> Result<(), LifecycleError> {
-        let mut replaced = BTreeSet::new();
-        for (name, process) in &config.processes {
-            if process.restart_on.is_disjoint(invalidated) {
-                continue;
-            }
-            let mut previous_child = self
-                .children
-                .remove(name)
-                .expect("configured lifecycle process must be running");
-            if let Err(error) = stop_child(
-                name,
-                &mut previous_child,
-                Duration::from_millis(config.shutdown_ms),
-            ) {
-                self.children.insert(name.clone(), previous_child);
+        let process = &config.processes[name];
+        if let Some(mut child) = self.children.remove(name) {
+            if let Err(error) =
+                stop_child(name, &mut child, Duration::from_millis(config.shutdown_ms))
+            {
+                self.children.insert(name.to_owned(), child);
                 return Err(error);
             }
-            let replacement = DevMemberState::new(generation).and_then(|member| {
-                spawn_process(root, name, process, generation, &member.instance_id).and_then(
-                    |mut child| {
-                        if let Err(error) =
-                            wait_ready(root, name, process, generation, &mut child, stop)
-                        {
-                            let _ = stop_child(
-                                name,
-                                &mut child,
-                                Duration::from_millis(config.shutdown_ms),
-                            );
-                            return Err(error);
-                        }
-                        Ok((child, member))
-                    },
-                )
-            });
-            match replacement {
-                Ok((child, member)) => {
-                    self.children.insert(name.clone(), child);
-                    self.members.insert(name.clone(), member);
-                    replaced.insert(name.clone());
-                }
-                Err(error) => {
-                    replaced.insert(name.clone());
-                    let rollback =
-                        self.replace_named_generation(root, config, previous, &replaced, stop);
-                    return match rollback {
-                        Ok(()) => Err(error),
-                        Err(rollback) => Err(LifecycleError::new(format!(
-                            "pending generation readiness failed: {error}; process rollback also failed: {rollback}"
-                        ))),
-                    };
-                }
-            }
-            *restarts.get_mut(name).unwrap() += 1;
         }
-        Ok(())
-    }
-
-    fn replace_generation(
-        &mut self,
-        root: &Path,
-        config: &LifecycleDevConfig,
-        _current: &LifecycleBuildReport,
-        replacement: &LifecycleBuildReport,
-        invalidated: &BTreeSet<String>,
-        stop: &AtomicBool,
-    ) -> Result<(), LifecycleError> {
-        let names = config
-            .processes
-            .iter()
-            .filter(|(_, process)| !process.restart_on.is_disjoint(invalidated))
-            .map(|(name, _)| name.clone())
-            .collect();
-        self.replace_named_generation(root, config, replacement, &names, stop)
-    }
-
-    fn replace_named_generation(
-        &mut self,
-        root: &Path,
-        config: &LifecycleDevConfig,
-        replacement: &LifecycleBuildReport,
-        names: &BTreeSet<String>,
-        stop: &AtomicBool,
-    ) -> Result<(), LifecycleError> {
-        for name in names {
-            let process = &config.processes[name];
-            if let Some(mut child) = self.children.remove(name) {
-                if let Err(error) =
-                    stop_child(name, &mut child, Duration::from_millis(config.shutdown_ms))
-                {
-                    self.children.insert(name.clone(), child);
-                    return Err(error);
-                }
-            }
-            let member = DevMemberState::new(replacement)?;
-            let mut child = spawn_process(root, name, process, replacement, &member.instance_id)?;
-            if let Err(error) = wait_ready(root, name, process, replacement, &mut child, stop) {
-                let _ = stop_child(name, &mut child, Duration::from_millis(config.shutdown_ms));
-                return Err(error);
-            }
-            self.children.insert(name.clone(), child);
-            self.members.insert(name.clone(), member);
+        let member = DevMemberState::new(&replacement.report)?;
+        let mut child = spawn_process(root, name, process, replacement, &member.instance_id)?;
+        if let Err(error) = wait_ready(root, name, process, &replacement.report, &mut child, stop) {
+            let _ = stop_child(name, &mut child, Duration::from_millis(config.shutdown_ms));
+            return Err(error);
         }
+        self.children.insert(name.to_owned(), child);
+        self.members.insert(name.to_owned(), member);
         Ok(())
     }
 
@@ -1193,27 +1097,9 @@ fn wait_ready(
         if started.elapsed() >= timeout.unwrap() {
             return Err(readiness_timeout(name, probe.timeout_ms));
         }
-        let cwd = resolve_working_dir(root, process.cwd.as_deref(), process.external_cwd)?;
-        let environment = expand_environment(root, name, process, generation);
-        let args = probe
-            .args
-            .iter()
-            .map(|arg| expand_process_value(arg, root, name, generation))
-            .collect::<Vec<_>>();
         let program = expand_process_value(&probe.program, root, name, generation);
-        let mut command = Command::new(&program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .envs(environment)
-            .env("DISTRIBUTED_GENERATION_ID", &generation.generation_id)
-            .env("DISTRIBUTED_RELEASE_ID", &generation.release_id)
-            .env("DISTRIBUTED_TOPOLOGY_ID", &generation.graph_id)
-            .env("DISTRIBUTED_COMPATIBILITY_ID", &generation.compatibility_id)
-            .env("DISTRIBUTED_MEMBER_ID", name)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let mut command = process_command(root, name, process, generation, &program, &probe.args)?;
+        command.stdout(Stdio::null()).stderr(Stdio::null());
         let mut probe_child = ProcessGroup::spawn(&mut command).map_err(|error| {
             LifecycleError::new(format!(
                 "failed to run readiness probe for lifecycle dev process `{name}` with `{program}`: {error}"
@@ -1293,19 +1179,40 @@ fn spawn_process(
     root: &Path,
     name: &str,
     process: &LifecycleDevProcess,
-    generation: &LifecycleBuildReport,
+    prepared: &DevGeneration,
     instance_id: &str,
 ) -> Result<ProcessGroup, LifecycleError> {
+    let generation = &prepared.report;
+    let mut command = if let Some(api) = prepared.api.as_ref().filter(|_| name == "api") {
+        process_command(root, name, process, generation, api.as_ref(), &[])?
+    } else {
+        let program = expand_process_value(&process.program, root, name, generation);
+        process_command(root, name, process, generation, program, &process.args)?
+    };
+    command.env("DISTRIBUTED_PROCESS_INSTANCE_ID", instance_id);
+    ProcessGroup::spawn(&mut command).map_err(|error| {
+        LifecycleError::new(format!(
+            "failed to start lifecycle dev process `{name}` with `{}`: {error}",
+            command.get_program().to_string_lossy()
+        ))
+    })
+}
+
+fn process_command(
+    root: &Path,
+    name: &str,
+    process: &LifecycleDevProcess,
+    generation: &LifecycleBuildReport,
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[String],
+) -> Result<Command, LifecycleError> {
     let cwd = resolve_working_dir(root, process.cwd.as_deref(), process.external_cwd)?;
-    let args = process
-        .args
-        .iter()
-        .map(|arg| expand_process_value(arg, root, name, generation))
-        .collect::<Vec<_>>();
-    let program = expand_process_value(&process.program, root, name, generation);
-    let mut command = Command::new(&program);
+    let mut command = Command::new(program);
     command
-        .args(args)
+        .args(
+            args.iter()
+                .map(|arg| expand_process_value(arg, root, name, generation)),
+        )
         .current_dir(cwd)
         .envs(expand_environment(root, name, process, generation))
         .env("DISTRIBUTED_GENERATION_ID", &generation.generation_id)
@@ -1313,13 +1220,8 @@ fn spawn_process(
         .env("DISTRIBUTED_TOPOLOGY_ID", &generation.graph_id)
         .env("DISTRIBUTED_COMPATIBILITY_ID", &generation.compatibility_id)
         .env("DISTRIBUTED_MEMBER_ID", name)
-        .env("DISTRIBUTED_PROCESS_INSTANCE_ID", instance_id)
         .stdin(Stdio::null());
-    ProcessGroup::spawn(&mut command).map_err(|error| {
-        LifecycleError::new(format!(
-            "failed to start lifecycle dev process `{name}` with `{program}`: {error}"
-        ))
-    })
+    Ok(command)
 }
 
 fn stop_child(

@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use crate::repository::ReadModelWritePlanStore;
 use crate::table::{
     column_name_for, has_many_join_columns, key_fingerprint, key_from_row, sort_writes,
-    validate_expected_version, validate_key, DeleteTableRowMutation, ExpectedVersion, PatchMode,
-    PatchTableRowMutation, RelationshipDef, RelationshipKind, RowKey, RowPatch, RowValues,
-    RowWriteMode, TableMutation, TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
+    validate_expected_version, validate_key, validate_row_values, DeleteTableRowMutation,
+    ExpectedVersion, PatchMode, PatchTableRowMutation, RelationshipDef, RelationshipKind, RowKey,
+    RowPatch, RowValues, RowWriteMode, TableMutation, TableRowMutation, TableSchema,
+    TableStoreError, TableWritePlan,
 };
 
 use super::{ReadModelLoadRequest, RelationalReadModel, Versioned};
@@ -469,5 +470,87 @@ pub(crate) fn populate_delegated_relationship_values(
         child_row.insert(child_column, value);
     }
 
+    Ok(())
+}
+
+pub(crate) fn validate_row_expected_version(
+    schema: &TableSchema,
+    key: &RowKey,
+    expected_version: &ExpectedVersion,
+    current_version: Option<u64>,
+) -> Result<(), TableStoreError> {
+    match (expected_version, current_version) {
+        (ExpectedVersion::Any, _) => Ok(()),
+        (ExpectedVersion::Exact(expected), Some(actual)) if expected == &actual => Ok(()),
+        (ExpectedVersion::Exact(expected), Some(actual)) => {
+            Err(row_concurrency_conflict(schema, key, *expected, actual))
+        }
+        (ExpectedVersion::Exact(_), None) => Err(TableStoreError::NotFound {
+            collection: schema.table_name.clone(),
+            id: key_fingerprint(key),
+        }),
+        (ExpectedVersion::NotExists, None) => Ok(()),
+        (ExpectedVersion::NotExists, Some(actual)) => {
+            Err(row_concurrency_conflict(schema, key, 0, actual))
+        }
+    }
+}
+
+pub(crate) fn row_concurrency_conflict(
+    schema: &TableSchema,
+    key: &RowKey,
+    expected: u64,
+    actual: u64,
+) -> TableStoreError {
+    TableStoreError::ConcurrencyConflict {
+        collection: schema.table_name.clone(),
+        id: key_fingerprint(key),
+        expected,
+        actual,
+    }
+}
+
+pub(crate) fn row_values_from_key_and_patch(
+    schema: &TableSchema,
+    key: &RowKey,
+    patch_values: RowValues,
+) -> Result<RowValues, TableStoreError> {
+    let mut values = RowValues::new();
+    for (column, value) in key.iter() {
+        values.insert(column.to_string(), value.clone());
+    }
+    apply_patch_values_preserving_key(schema, key, &mut values, patch_values)?;
+    validate_row_values(schema, &values, true)?;
+    Ok(values)
+}
+
+pub(crate) fn apply_patch_values_preserving_key(
+    schema: &TableSchema,
+    key: &RowKey,
+    values: &mut RowValues,
+    patch_values: RowValues,
+) -> Result<(), TableStoreError> {
+    for (column, value) in patch_values {
+        if schema
+            .primary_key
+            .columns
+            .iter()
+            .any(|primary_key| primary_key == &column)
+        {
+            let key_value = key.get(&column).ok_or_else(|| {
+                TableStoreError::Metadata(format!(
+                    "read model `{}` row key is missing primary-key column `{}`",
+                    schema.model_name, column
+                ))
+            })?;
+            if key_value != &value {
+                return Err(TableStoreError::Metadata(format!(
+                    "read model `{}` patch cannot change primary-key column `{}`",
+                    schema.model_name, column
+                )));
+            }
+        }
+        values.insert(column, value);
+    }
     Ok(())
 }

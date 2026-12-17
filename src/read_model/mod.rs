@@ -14,7 +14,7 @@
 pub(crate) mod change;
 pub(crate) mod in_memory;
 mod load;
-mod plan;
+pub(crate) mod plan;
 mod scan;
 mod workspace;
 

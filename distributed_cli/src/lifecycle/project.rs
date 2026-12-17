@@ -8,25 +8,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::contracts::{
-    ArtifactIdentity, ArtifactPredecessor, ArtifactProvenance, ClientInventory,
-    ContractArtifactKind, ContractCatalog, ContractEntry, ContractScope,
-    CONTRACT_CATALOG_SCHEMA_VERSION, MAX_CATALOG_GLOB_MATCHES,
-};
+use crate::contracts::ClientInventory;
 use crate::js_framework::{
     discover_javascript_framework, JavascriptFrameworkPackage, JavascriptPackageSource,
 };
 
 use super::{
-    digest_bytes, DistributedSourceIdentity, LifecycleBuildConfig, LifecycleDevConfig,
-    LifecycleDevProbe, LifecycleDevProcess, LifecycleError, LifecycleExecutor,
-    LifecycleProjectPlan, LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION, LIFECYCLE_CLI_EXECUTABLE_ENV,
+    digest_bytes, DistributedSourceIdentity, LifecycleDevConfig, LifecycleDevProbe,
+    LifecycleDevProcess, LifecycleError, LifecycleExecutor, LifecycleProjectPlan, LifecycleStep,
+    LIFECYCLE_CLI_EXECUTABLE_ENV,
 };
 
-const APPLICATION_NODE: &str = "application";
-const APPLICATION_OUTPUT: &str = "artifacts/application-manifest.json";
-const CLIENT_NODE: &str = "clients";
+pub(super) const APPLICATION_NODE: &str = "application";
+pub(super) const APPLICATION_OUTPUT: &str = "artifacts/application-manifest.json";
+pub(super) const CLIENT_NODE: &str = "clients";
+const CLIENT_INVENTORY: &str = "distributed.clients.json";
 const CLIENT_CONFIG: &str = "distributed.config.js";
+const CLIENT_TREES: [&str; 2] = ["src/routes", "src/lib"];
 const COLD_RUNTIME_READY_TIMEOUT_MS: u64 = 300_000;
 
 /// Cargo- and convention-derived inputs for one Distributed application.
@@ -52,7 +50,7 @@ pub struct DiscoveredLifecycleProject {
     pub ui: Option<UiAdapter>,
     /// Resolved Distributed browser runtime, when the UI consumes it.
     pub(crate) javascript: Option<JavascriptFrameworkPackage>,
-    /// Internal lifecycle graph synthesized from the discovered project.
+    /// Ordered build steps derived from the discovered project.
     pub plan: LifecycleProjectPlan,
 }
 
@@ -159,10 +157,10 @@ struct RuntimeTarget {
 struct ClientLifecycle {
     config: PathBuf,
     sources: BTreeSet<String>,
-    outputs: BTreeMap<String, String>,
+    outputs: BTreeSet<String>,
 }
 
-/// Discover a Distributed application without a user-authored lifecycle graph.
+/// Discover a Distributed application from Cargo and the optional UI inventory.
 pub fn discover_lifecycle_project(
     requested: impl AsRef<Path>,
     executable: impl AsRef<Path>,
@@ -295,83 +293,12 @@ fn discover_from_metadata(
         format!("{}::{}", application.crate_name, application.entrypoint)
     };
 
-    let application_identity = ArtifactIdentity::new(
-        ContractArtifactKind::ApplicationManifest,
-        format!("ref:application/{project_name}"),
-    );
-    let application_entry = ContractEntry {
-        id: APPLICATION_NODE.to_string(),
-        kind: ContractArtifactKind::ApplicationManifest,
-        scope: ContractScope {
-            id: format!("application/{project_name}"),
-        },
-        owner: format!("{project_name}/application"),
-        identity: application_identity.clone(),
-        provenance: ArtifactProvenance {
-            sources,
-            generator: "distributed.application-manifest".to_string(),
-            glob_limit: None,
-        },
-        predecessor: None,
-        outputs: BTreeMap::from([("manifest".to_string(), APPLICATION_OUTPUT.to_string())]),
-        lifecycle: BTreeSet::from(["build".to_string(), "check".to_string(), "dev".to_string()]),
-    };
-    let mut entries = BTreeMap::from([(APPLICATION_NODE.to_string(), application_entry)]);
-    if let Some(client) = &client_lifecycle {
-        let mut client_sources = client.sources.clone();
-        client_sources.insert(APPLICATION_OUTPUT.to_string());
-        entries.insert(
-            CLIENT_NODE.to_string(),
-            ContractEntry {
-                id: CLIENT_NODE.to_string(),
-                kind: ContractArtifactKind::GeneratedClientTree,
-                scope: ContractScope {
-                    id: format!("application/{project_name}/clients"),
-                },
-                owner: format!("{project_name}/clients"),
-                identity: ArtifactIdentity::new(
-                    ContractArtifactKind::GeneratedClientTree,
-                    format!("ref:application/{project_name}/clients"),
-                ),
-                provenance: ArtifactProvenance {
-                    sources: client_sources,
-                    generator: "distributed.sveltekit-clients".to_string(),
-                    glob_limit: Some(MAX_CATALOG_GLOB_MATCHES),
-                },
-                predecessor: Some(ArtifactPredecessor {
-                    entry_id: APPLICATION_NODE.to_string(),
-                    identity: application_identity,
-                }),
-                outputs: client.outputs.clone(),
-                lifecycle: BTreeSet::from([
-                    "build".to_string(),
-                    "check".to_string(),
-                    "dev".to_string(),
-                ]),
-            },
-        );
-    }
-    let catalog = ContractCatalog {
-        schema_version: CONTRACT_CATALOG_SCHEMA_VERSION,
-        entries,
-    };
-
     let api_bind = match metadata.metadata.pointer("/distributed/runtime/bind") {
         None => DEFAULT_API_BIND,
         Some(bind) => bind.as_str().ok_or_else(|| {
             LifecycleError::new("workspace Distributed runtime `bind` must be a string")
         })?,
     };
-    let dev = lifecycle_dev(
-        &lifecycle_root,
-        &root,
-        &runtime,
-        api_bind,
-        ui.as_ref(),
-        javascript.as_ref(),
-        client_lifecycle.is_some(),
-        &executable,
-    );
     let cargo_relative = root.strip_prefix(&lifecycle_root).map_err(|_| {
         LifecycleError::new("Cargo workspace escapes the application lifecycle root")
     })?;
@@ -391,16 +318,18 @@ fn discover_from_metadata(
         "--distributed-path".to_string(),
         distributed_root.to_string_lossy().into_owned(),
     ]);
-    let mut executors = BTreeMap::from([(
-        "distributed.application-manifest".to_string(),
-        LifecycleExecutor {
+
+    let manifest = LifecycleStep {
+        inputs: sources,
+        outputs: BTreeSet::from([APPLICATION_OUTPUT.to_string()]),
+        executor: LifecycleExecutor {
             identity: executor_identity,
             program: executable.to_string_lossy().into_owned(),
             args: describe_args,
             stdout: Some(APPLICATION_OUTPUT.to_string()),
         },
-    )]);
-    if let Some(client) = &client_lifecycle {
+    };
+    let clients = if let Some(client) = client_lifecycle {
         let javascript = javascript.as_ref().ok_or_else(|| {
             LifecycleError::new(
                 "distributed.clients.json requires @hops-ops/distributed in the UI package",
@@ -416,9 +345,10 @@ fn discover_from_metadata(
             )
             .as_bytes(),
         );
-        executors.insert(
-            "distributed.sveltekit-clients".to_string(),
-            LifecycleExecutor {
+        Some(LifecycleStep {
+            inputs: client.sources,
+            outputs: client.outputs,
+            executor: LifecycleExecutor {
                 identity,
                 program: "node".to_string(),
                 args: vec![
@@ -427,28 +357,33 @@ fn discover_from_metadata(
                 ],
                 stdout: None,
             },
-        );
-    }
-    let config = LifecycleBuildConfig {
-        schema_version: LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION,
+        })
+    } else {
+        None
+    };
+    let mut plan = LifecycleProjectPlan {
+        root: lifecycle_root,
         application: project_name.clone(),
         source: DistributedSourceIdentity {
             rust: identities.rust.identity,
             cli: identities.cli.identity,
             javascript: identities.javascript.identity,
         },
-        roots: BTreeSet::from([if client_lifecycle.is_some() {
-            CLIENT_NODE.to_string()
-        } else {
-            APPLICATION_NODE.to_string()
-        }]),
-        executors,
-        dev: Some(dev),
+        manifest,
+        clients,
+        dev: None,
+        out: root.join(out.unwrap_or_else(|| Path::new(".distributed/lifecycle"))),
+        cli_executable: executable,
     };
-    config.validate()?;
-    catalog
-        .canonical_bytes()
-        .map_err(|error| LifecycleError::new(error.to_string()))?;
+    plan.dev = Some(lifecycle_dev(
+        &plan,
+        &root,
+        &runtime,
+        api_bind,
+        ui.as_ref(),
+        javascript.as_ref(),
+    ));
+    plan.validate()?;
 
     Ok(DiscoveredLifecycleProject {
         name: project_name,
@@ -460,13 +395,7 @@ fn discover_from_metadata(
         cargo_root: root.clone(),
         ui,
         javascript,
-        plan: LifecycleProjectPlan {
-            root: lifecycle_root,
-            catalog,
-            config,
-            out: root.join(out.unwrap_or_else(|| Path::new(".distributed/lifecycle"))),
-            cli_executable: executable.clone(),
-        },
+        plan,
     })
 }
 
@@ -778,6 +707,41 @@ fn lifecycle_root(cargo_root: &Path, ui: Option<&Path>) -> Result<PathBuf, Lifec
         })
 }
 
+/// Only the two conventionally discovered trees have Vite-only assets.
+/// Explicit files, globs and other source roots retain their declared scope.
+pub(super) fn client_source_tree(source: &str, sources: &BTreeSet<String>) -> bool {
+    CLIENT_TREES.iter().any(|tree| {
+        source.strip_suffix(tree).is_some_and(|ui| {
+            (ui.is_empty() || ui.ends_with('/'))
+                && sources.contains(&format!("{ui}{CLIENT_INVENTORY}"))
+        })
+    })
+}
+
+/// Only Vite-served changes can keep a document alive. A change to the
+/// linked framework receipt or compiler config requires a fresh generation.
+pub(super) fn vite_edit(path: &str) -> bool {
+    !path.ends_with(CLIENT_CONFIG)
+        && matches!(
+            Path::new(path).extension().and_then(|ext| ext.to_str()),
+            Some("svelte" | "ts" | "js" | "tsx" | "jsx" | "mjs")
+        )
+}
+
+/// Boundary generation scans Svelte and GraphQL files. Config and binding
+/// modules can import helpers, so keep scripts, data and unknown types too.
+pub(super) fn client_source(path: &Path) -> bool {
+    const ASSETS: &[&str] = &[
+        "css", "scss", "sass", "less", "styl", "pcss", "postcss", "woff", "woff2", "ttf", "otf",
+        "eot", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "mp3", "wav", "ogg",
+        "mp4", "webm", "mov",
+    ];
+    !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ASSETS.iter().any(|asset| ext.eq_ignore_ascii_case(asset)))
+}
+
 fn discover_client_lifecycle(
     root: &Path,
     ui: Option<&Path>,
@@ -785,7 +749,7 @@ fn discover_client_lifecycle(
     let Some(ui) = ui else {
         return Ok(None);
     };
-    let inventory_path = ui.join("distributed.clients.json");
+    let inventory_path = ui.join(CLIENT_INVENTORY);
     if !inventory_path.is_file() {
         return Ok(None);
     }
@@ -813,14 +777,14 @@ fn discover_client_lifecycle(
             format!("{ui_prefix}/{path}")
         }
     };
-    let mut sources = BTreeSet::from([rooted("distributed.clients.json"), rooted(CLIENT_CONFIG)]);
-    for source in ["src/routes", "src/lib"] {
+    let mut sources = BTreeSet::from([rooted(CLIENT_INVENTORY), rooted(CLIENT_CONFIG)]);
+    for source in CLIENT_TREES {
         if ui.join(source).is_dir() {
             sources.insert(rooted(source));
         }
     }
-    let mut outputs = BTreeMap::new();
-    for (index, client) in inventory.clients.into_iter().enumerate() {
+    let mut outputs = BTreeSet::new();
+    for client in inventory.clients {
         let source_tree_output = ui.join(&client.output);
         if source_tree_output.exists() {
             return Err(LifecycleError::new(format!(
@@ -828,18 +792,21 @@ fn discover_client_lifecycle(
                 source_tree_output.display()
             )));
         }
-        outputs.insert(format!("client-{index}"), rooted(&client.output));
-        outputs.insert(
-            format!("boundary-plan-{index}"),
-            rooted(&format!(
-                ".svelte-kit/distributed/clients/{}",
-                URL_SAFE_NO_PAD.encode(client.module.as_bytes())
-            )),
+        let boundary = format!(
+            ".svelte-kit/distributed/clients/{}",
+            URL_SAFE_NO_PAD.encode(client.module.as_bytes())
         );
+        for output in [rooted(&client.output), rooted(&boundary)] {
+            if !outputs.insert(output.clone()) {
+                return Err(LifecycleError::new(format!(
+                    "duplicate lifecycle output {output}"
+                )));
+            }
+        }
         for document in client.documents {
-            if ["src/routes/", "src/lib/"]
+            if CLIENT_TREES
                 .iter()
-                .any(|prefix| document.starts_with(prefix) && ui.join(prefix).is_dir())
+                .any(|tree| Path::new(&document).starts_with(tree) && ui.join(tree).is_dir())
             {
                 // The bounded source tree already captures the document, its
                 // optional binding sidecar, Svelte ownership, and additions.
@@ -854,7 +821,7 @@ fn discover_client_lifecycle(
                 sources.insert(format!("{}*", Pattern::escape(&document_source)));
             } else {
                 // Client declarations may place their wildcard in a directory
-                // component, while lifecycle catalog globs deliberately may
+                // component, while lifecycle input globs deliberately may
                 // only vary the final component. Hash the bounded stable
                 // directory so document and sidecar additions are observed.
                 let stable = document.split(['*', '?', '[']).next().unwrap_or(&document);
@@ -1057,15 +1024,15 @@ fn external_component(label: &str, version: &str, source: &str) -> FrameworkComp
 }
 
 fn lifecycle_dev(
-    root: &Path,
+    plan: &LifecycleProjectPlan,
     cargo_root: &Path,
     runtime: &RuntimeTarget,
     api_bind: &str,
     ui: Option<&UiAdapter>,
     javascript: Option<&JavascriptFrameworkPackage>,
-    lifecycle_owns_client_compile: bool,
-    executable: &Path,
 ) -> LifecycleDevConfig {
+    let root = &plan.root;
+    let executable = &plan.cli_executable;
     let bind = std::env::var("BIND").unwrap_or_else(|_| api_bind.to_string());
     let api_address = loopback_address(&bind);
     let api_url = format!("http://{api_address}");
@@ -1098,10 +1065,7 @@ fn lifecycle_dev(
                 program: executable.to_string_lossy().into_owned(),
                 args: probe_args(api_address),
                 interval_ms: 250,
-                // `cargo run` may populate an empty target directory in a fresh
-                // worktree or development container. A real process failure is
-                // observed immediately; this budget only permits valid cold
-                // compilation to reach the readiness probe.
+                // Allow cold startup (including migrations) after compilation.
                 timeout_ms: COLD_RUNTIME_READY_TIMEOUT_MS,
             }),
         },
@@ -1141,7 +1105,7 @@ fn lifecycle_dev(
                 executable.to_string_lossy().into_owned(),
             ),
         ]);
-        if lifecycle_owns_client_compile {
+        if plan.clients.is_some() {
             ui_env.insert(
                 "DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE".to_string(),
                 "1".to_string(),
@@ -1206,8 +1170,8 @@ fn lifecycle_dev(
         );
     }
     LifecycleDevConfig {
-        poll_ms: 500,
-        debounce_ms: 250,
+        poll_ms: 200,
+        debounce_ms: 75,
         shutdown_ms: 5_000,
         prepare_ms: 30_000,
         processes,
@@ -1317,7 +1281,7 @@ mod tests {
     }
 
     #[test]
-    fn discovered_runtime_allows_a_cold_cargo_build() {
+    fn discovered_runtime_allows_a_cold_service_start() {
         assert_eq!(COLD_RUNTIME_READY_TIMEOUT_MS, 5 * 60 * 1_000);
     }
 
@@ -1415,7 +1379,12 @@ mod tests {
         };
         let executable = std::env::current_exe().unwrap();
         let config = lifecycle_dev(
-            project.path(),
+            &LifecycleProjectPlan {
+                root: project.path().to_owned(),
+                cli_executable: executable.clone(),
+                clients: None,
+                ..crate::lifecycle::plan::test_plan()
+            },
             project.path(),
             &RuntimeTarget {
                 package: "fixture-runner".into(),
@@ -1424,8 +1393,6 @@ mod tests {
             "127.0.0.1:9000",
             Some(&adapter),
             None,
-            false,
-            &executable,
         );
 
         config.validate().unwrap();
@@ -1445,7 +1412,12 @@ mod tests {
         assert_eq!(process.env["DISTRIBUTED_API_ORIGIN"], api_url);
         // Nothing application-specific is passed unless the application asks.
         let conventional = lifecycle_dev(
-            project.path(),
+            &LifecycleProjectPlan {
+                root: project.path().to_owned(),
+                cli_executable: executable.clone(),
+                clients: None,
+                ..crate::lifecycle::plan::test_plan()
+            },
             project.path(),
             &RuntimeTarget {
                 package: "fixture-runner".into(),
@@ -1457,8 +1429,6 @@ mod tests {
                 ..UiAdapter::default()
             }),
             None,
-            false,
-            &executable,
         );
         assert_eq!(
             conventional.processes["ui"]
@@ -1516,7 +1486,11 @@ mod tests {
             },
         };
         let config = lifecycle_dev(
-            repository.path(),
+            &LifecycleProjectPlan {
+                root: repository.path().to_owned(),
+                cli_executable: executable.clone(),
+                ..crate::lifecycle::plan::test_plan()
+            },
             &application,
             &RuntimeTarget {
                 package: "fixture-runner".into(),
@@ -1528,8 +1502,6 @@ mod tests {
                 ..UiAdapter::default()
             }),
             Some(&javascript),
-            true,
-            &executable,
         );
 
         config.validate().unwrap();
@@ -1618,12 +1590,9 @@ mod tests {
         );
         assert_eq!(
             lifecycle.outputs,
-            BTreeMap::from([
-                (
-                    "boundary-plan-0".to_string(),
-                    "ui/.svelte-kit/distributed/clients/JGRpc3RyaWJ1dGVk".to_string(),
-                ),
-                ("client-0".to_string(), "ui/src/lib/generated".to_string()),
+            BTreeSet::from([
+                "ui/.svelte-kit/distributed/clients/JGRpc3RyaWJ1dGVk".to_string(),
+                "ui/src/lib/generated".to_string(),
             ])
         );
 
@@ -1644,7 +1613,11 @@ mod tests {
         fs::create_dir_all(&ui).unwrap();
         let executable = std::env::current_exe().unwrap();
         let config = lifecycle_dev(
-            project.path(),
+            &LifecycleProjectPlan {
+                root: project.path().to_owned(),
+                cli_executable: executable.clone(),
+                ..crate::lifecycle::plan::test_plan()
+            },
             project.path(),
             &RuntimeTarget {
                 package: "fixture-runner".into(),
@@ -1656,8 +1629,6 @@ mod tests {
                 ..UiAdapter::default()
             }),
             None,
-            true,
-            &executable,
         );
 
         config.validate().unwrap();
@@ -1894,9 +1865,7 @@ mod tests {
         values.iter().map(|value| (*value).to_string()).collect()
     }
 
-    /// The whole plan for a project whose UI owns generated clients: both
-    /// catalog entries chained, the client tree as the only root, the
-    /// describe command with every argument, and the SvelteKit compiler.
+    /// Discovery must preserve the executable and both compilers’ arguments.
     #[test]
     fn a_project_with_lifecycle_clients_plans_both_generators() {
         let workspace = Workspace::new().with_client_ui(true);
@@ -1921,7 +1890,7 @@ mod tests {
         assert_eq!(&plan.root, root);
         assert_eq!(plan.out, root.join(".distributed/lifecycle"));
         assert_eq!(
-            plan.catalog.entries["application"].provenance.sources,
+            plan.manifest.inputs,
             BTreeSet::from(
                 [
                     "Cargo.lock",
@@ -1934,19 +1903,10 @@ mod tests {
                 .map(String::from)
             )
         );
-        let clients = &plan.catalog.entries["clients"];
-        assert_eq!(
-            clients
-                .predecessor
-                .as_ref()
-                .map(|link| link.entry_id.as_str()),
-            Some("application")
-        );
-        assert!(clients.provenance.sources.contains(APPLICATION_OUTPUT));
-        assert!(clients.provenance.sources.contains("ui/src/routes"));
-        assert_eq!(plan.config.roots, BTreeSet::from(["clients".to_string()]));
-
-        let describe = &plan.config.executors["distributed.application-manifest"];
+        let clients = plan.clients.as_ref().unwrap();
+        assert!(clients.inputs.contains("ui/src/routes"));
+        assert!(!clients.inputs.contains(APPLICATION_OUTPUT));
+        let describe = &plan.manifest.executor;
         assert_eq!(
             describe.program,
             workspace
@@ -1973,7 +1933,7 @@ mod tests {
             ]
             .concat()
         );
-        let compiler = &plan.config.executors["distributed.sveltekit-clients"];
+        let compiler = &clients.executor;
         assert_eq!(compiler.program, "node");
         assert_eq!(
             compiler.args,
@@ -1983,7 +1943,7 @@ mod tests {
             ]
             .map(|path| path.to_string_lossy().into_owned())
         );
-        let dev = plan.config.dev.as_ref().unwrap();
+        let dev = plan.dev.as_ref().unwrap();
         assert_eq!(
             dev.processes.keys().map(String::as_str).collect::<Vec<_>>(),
             ["api", "ui"],
@@ -1998,10 +1958,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(custom.plan.out, root.join("state"));
-        assert_eq!(
-            custom.plan.config.executors["distributed.application-manifest"].args[0],
-            "describe"
-        );
+        assert_eq!(custom.plan.manifest.executor.args[0], "describe");
     }
 
     /// A Rust-only project from a local checkout: one generator, no UI, and
@@ -2029,27 +1986,9 @@ mod tests {
         .unwrap();
 
         assert!(project.ui.is_none() && project.javascript.is_none());
-        let config = &project.plan.config;
-        assert_eq!(config.roots, BTreeSet::from(["application".to_string()]));
-        assert_eq!(
-            config
-                .executors
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            ["distributed.application-manifest"]
-        );
-        assert_eq!(config.source.rust, config.source.cli);
-        assert_eq!(
-            project
-                .plan
-                .catalog
-                .entries
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            ["application"]
-        );
+        let plan = &project.plan;
+        assert!(plan.clients.is_none());
+        assert_eq!(plan.source.rust, plan.source.cli);
     }
 
     type MetadataEdit = fn(&Workspace, &mut Value);
@@ -2388,7 +2327,7 @@ mod tests {
     }
 
     /// How client documents outside the bounded source trees become
-    /// catalog sources, with a UI at the lifecycle root.
+    /// client inputs, with a UI at the lifecycle root.
     #[test]
     fn client_documents_outside_src_become_bounded_sources() {
         let ui = tempfile::tempdir().unwrap();
@@ -2445,7 +2384,7 @@ mod tests {
                 .map(String::from)
             )
         );
-        assert_eq!(lifecycle.outputs["client-0"], "generated");
+        assert!(lifecycle.outputs.contains("generated"));
 
         fs::write(
             ui.join("distributed.clients.json"),

@@ -33,6 +33,7 @@ pub mod __private {
 #[cfg(test)]
 pub(crate) use common::env as test_env;
 
+mod canonical_json;
 mod time;
 
 // The event-sourcing core. These modules are private: their items are
