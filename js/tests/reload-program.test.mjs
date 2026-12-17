@@ -37,15 +37,23 @@ async function browser(t, loaded, target, storage = new Map()) {
 			return new Response(path);
 		}
 	};
+	// Stop pending pointer checks before taking their browser globals away.
+	const previous = new Map();
+	let gate;
+	t.after(() => {
+		gate?.destroy();
+		for (const [key, descriptor] of previous) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else delete globalThis[key];
+		}
+	});
 	for (const [key, value] of Object.entries(globals)) {
-		const before = Object.getOwnPropertyDescriptor(globalThis, key);
+		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
 		Object.defineProperty(globalThis, key, { configurable: true, value });
-		t.after(() => before ? Object.defineProperty(globalThis, key, before) : delete globalThis[key]);
 	}
 	events.addEventListener('distributed:update-failed', e => failures.push(e.detail));
 	const api = await import('../dist/sveltekit/lifecycle.js?tab=' + crypto.randomUUID());
-	const gate = api.distributedReloadLifecycle();
-	t.after(gate.destroy);
+	gate = api.distributedReloadLifecycle();
 	return { api, gate, failures, storage, downloads: () => downloads, reloads: () => reloads };
 }
 
