@@ -1,0 +1,2 @@
+# build.rs checks the exact SQL bytes against migrations/inventory.json.
+/migrations/**/*.sql text eol=lf

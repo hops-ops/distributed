@@ -23,6 +23,7 @@ existing unbounded-tech quality provider plus the integration/* jobs below —
 | [`on-pr-quality.yaml`](./on-pr-quality.yaml) | entry | **This repo** PR gate (not the consumer quality contract) |
 | [`on-push-main-version-and-tag.yaml`](./on-push-main-version-and-tag.yaml) | entry | **This repo** main → **vnext** tag |
 | [`on-v-tag-publish.yaml`](./on-v-tag-publish.yaml) | entry | **This repo** crates.io + npm + `distributed` binary release |
+| [`rebuild-cli.yaml`](./rebuild-cli.yaml) | manual | Rebuild the CLI archives and checksums from an existing tag. Run from `main` with `gh workflow run rebuild-cli.yaml --ref main -f tag=v5.0.0`. Verify the Actions artifacts before attaching them to the matching release. |
 
 **Version tagging (anywhere):** `unbounded-tech/workflow-vnext-tag`  
 **GitHub Release only (domain crates):** `unbounded-tech/workflow-simple-release`
