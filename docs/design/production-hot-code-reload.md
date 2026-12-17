@@ -48,9 +48,13 @@ A server-sent event is only a hint. [The browser](../../js/src/sveltekit/program
 checks the small current pointer on startup, reconnect, resume, returning
 online and a jittered timer. A changed program triggers download of the full
 descriptor and verification of every asset, including lazy chunks and WASM.
-The browser rechecks the target before switching. It warms the HTTP cache.
-Immutable URLs remain essential because a browser can evict entries. This
-provides no offline install guarantee and takes no ownership of a service worker.
+The browser hashes cached responses too. If a digest differs, it bypasses
+the HTTP cache once for that file and verifies the replacement. Both reads
+count toward the staging byte limit. A second mismatch stops the update.
+The browser rechecks the target before switching. Serve content-addressed
+files with long-lived immutable caching and keep them available after eviction.
+This provides no offline install guarantee and takes no ownership of a service
+worker.
 
 ## One transaction per tab
 
@@ -80,6 +84,8 @@ unknown outcomes without replay.
 The [production scenario](../../tests/e2e-ui/scripts/production-reload.mjs)
 runs two adapter-node builds in headless Chromium. It exercises a UI-only
 edit, a corrupt asset, two tabs, a missed hint, separate drafts and rollback.
+It counts requests at the server to check that the second tab reuses the
+immutable files verified by the first.
 The [command scenario](../../tests/e2e-ui/scripts/production-command.mjs)
 uses the suite's signed local identity and SQLite service. It holds back a
 committed response and checks recovery after navigation. A signed-in chat tab
