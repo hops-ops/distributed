@@ -150,3 +150,8 @@ compose-up:
 
 compose-down:
 	$(DOCKER_COMPOSE) down $(COMPOSE_DOWN_FLAGS)
+
+# Opt-in. LOAD_POSTGRES_URL selects an additional temporary Postgres schema.
+.PHONY: load-suite
+load-suite:
+	$(CARGO) test --release --features http,grpc,sqlite,postgres,kafka,nats,rabbitmq,redis-streams --test services microsvc::load::counter_matrix -- --ignored --exact --nocapture

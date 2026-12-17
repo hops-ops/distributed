@@ -320,6 +320,42 @@ In CI every broker test runs in the one services job above; the other
 `.github/workflows/integration-*.yaml` jobs cover the gateway, GraphQL, CLI,
 observability, e2e-ui, JS, game demos, celld and wasm32 domains.
 
+### Measuring Counter command throughput
+
+Run `make load-suite` for an opt-in release build. It uses the services test
+fixture with memory and temporary SQLite storage. Each store runs direct
+dispatch, loopback HTTP and gRPC, and its matching bus. Each path creates
+unique counters and then increments a single shared counter. This ignored
+test stays out of normal test runs.
+
+```bash
+LOAD_COUNT=1000 LOAD_CONCURRENCY=4 LOAD_SNAPSHOTS=0,100 LOAD_LOCKS=both make load-suite
+```
+
+By default each case runs 100 commands with one in flight, snapshots disabled
+(`0`) and memory locks. `both` repeats SQL cases with the matching database
+lock manager. Each case warms up with one command, measures a fixed number of
+completions, then reads the counters back outside the timed window. A failed
+command, incorrect state or timeout fails the run. Each measured case has a
+five-minute limit.
+
+Under contention, direct, HTTP and gRPC clients retry only a confirmed
+`CONCURRENT_WRITE` rollback, at most ten times with the same command ID.
+Latency includes backoff. `client_conflict_retries` counts these retries,
+excluding internal attempts and broker redeliveries.
+
+Each JSON line reports the configuration, applied commands per second and
+p50, p95, p99 and maximum latency in milliseconds. Direct, HTTP and gRPC time
+the response. Bus timings include publishing and waiting for the handler to
+finish, excluding subsequent broker acknowledgement. Increasing concurrency
+raises the number of outstanding commands while keeping it bounded.
+
+Use disposable services for additional cases. `LOAD_POSTGRES_URL` adds a
+temporary schema. `LOAD_NATS_URL`, `LOAD_AMQP_URL`, `LOAD_KAFKA_BROKERS` and
+`LOAD_REDIS_URL` each add a broker path backed by the memory repository.
+The suite uses unique namespaces and leaves broker resources for the service
+owner to discard with the test environment.
+
 ## Coverage Reporting
 
 `make coverage-local` gives one line coverage number for the workspace's
