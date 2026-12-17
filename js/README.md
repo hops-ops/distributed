@@ -6,8 +6,14 @@ The generated, end-to-end typed client for
 Rust table, relationship, role, and command definitions produce one authorized
 client surface. `distributed client` combines that surface with application GraphQL
 documents and emits typed operations, live companions, island metadata, and
-commands. This package executes those artifacts through one normalized,
-causally consistent browser replica.
+commands.
+
+For ordinary GraphQL responses, use the [query client](../docs/guides/query-client.md).
+The `/query` entry supports typed execution, result caching and reactive
+watches. The `/query/sveltekit` entry loads generated islands for SSR.
+
+For protocol-enabled services, use the normalized, causally consistent
+browser replica described below.
 
 The intended application experience is:
 
