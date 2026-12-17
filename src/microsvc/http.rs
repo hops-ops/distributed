@@ -85,7 +85,7 @@ pub(crate) type HttpCommandEdge = Arc<
 pub fn router(service: Arc<Service>) -> Router {
     // Only metrics and GraphQL add routes after this.
     #[cfg_attr(not(any(feature = "metrics", feature = "graphql")), allow(unused_mut))]
-    let mut router = command_router(Arc::clone(&service)).route("/health", get(health_handler));
+    let mut router = command_routes(&service).route("/health", get(health_handler));
     #[cfg(feature = "metrics")]
     {
         router = router.route("/metrics", get(metrics_handler));
@@ -110,6 +110,8 @@ pub fn router(service: Arc<Service>) -> Router {
         }
     }
 
+    #[cfg(any(feature = "metrics", feature = "otel"))]
+    let router = crate::http_telemetry::instrument(router, service.name());
     router
         // Pin the body limit explicitly rather than relying on axum's default;
         // the command handlers buffer the JSON body into memory.
@@ -130,6 +132,13 @@ pub fn router(service: Arc<Service>) -> Router {
 /// # Panics
 /// When an edge names a command the service does not register.
 pub fn command_router(service: Arc<Service>) -> Router<Arc<Service>> {
+    let router = command_routes(&service);
+    #[cfg(any(feature = "metrics", feature = "otel"))]
+    let router = crate::http_telemetry::instrument(router, service.name());
+    router
+}
+
+fn command_routes(service: &Service) -> Router<Arc<Service>> {
     let mut router = Router::new();
     if service.http_command_routes_enabled() {
         router = router.route("/{command}", post(command_handler));

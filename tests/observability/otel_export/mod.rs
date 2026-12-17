@@ -81,20 +81,23 @@ async fn dispatch_span_reaches_collector_with_propagated_parent() {
 
     let ledger = InMemoryRepository::new();
     let service = Arc::new(
-        Service::new().named("otel-export").routes(
-            // A bus-delivered command: it declares the transport role.
-            Routes::for_stores(ledger.clone(), ledger)
-                .typed_command(
-                    typed_command::<CreateOrder, Succeeded<OrderCreated>>("orders.create")
-                        .roles([TRANSPORT_ROLE]),
-                )
-                .handle(
-                    |_ctx: &CausalCommandContext<'_, ()>, _input: CreateOrder| async move {
-                        PreparedCommand::prepare(OrderCreated { ok: true })
-                            .map_err(|error| HandlerError::Other(Box::new(error)))
-                    },
-                ),
-        ),
+        Service::new()
+            .named("otel-export")
+            .with_http_command_routes()
+            .routes(
+                // A bus-delivered command: it declares the transport role.
+                Routes::for_stores(ledger.clone(), ledger)
+                    .typed_command(
+                        typed_command::<CreateOrder, Succeeded<OrderCreated>>("orders.create")
+                            .roles([TRANSPORT_ROLE, "staff"]),
+                    )
+                    .handle(
+                        |_ctx: &CausalCommandContext<'_, ()>, _input: CreateOrder| async move {
+                            PreparedCommand::prepare(OrderCreated { ok: true })
+                                .map_err(|error| HandlerError::Other(Box::new(error)))
+                        },
+                    ),
+            ),
     );
     let message = Message::new(
         "orders.create",
@@ -131,9 +134,43 @@ async fn dispatch_span_reaches_collector_with_propagated_parent() {
         .await
         .expect("nested dispatch succeeds");
 
+    use tower::ServiceExt as _;
+    let http_trace = fresh_trace_id();
+    let request = axum::http::Request::post("/orders.create?secret=private")
+        .header(
+            "traceparent",
+            format!("00-{http_trace}-{REMOTE_PARENT_SPAN_ID}-01"),
+        )
+        .header("x-user-id", "test")
+        .header("x-roles", "staff")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            r#"{"commandId":"0190a000-0000-7000-8000-000000000004","input":{"id":"o-2"}}"#,
+        ))
+        .unwrap();
+    let response = distributed::microsvc::router(service)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
     provider.force_flush().expect("flush spans to collector");
     provider.shutdown().expect("shutdown provider");
 
+    let http = poll_for_span(
+        &traces_file,
+        &http_trace,
+        "POST /{command}",
+        Duration::from_secs(20),
+    );
+    assert_eq!(http["parentSpanId"], REMOTE_PARENT_SPAN_ID);
+    assert!(!http.to_string().contains("private"));
+    let child = poll_for_span(
+        &traces_file,
+        &http_trace,
+        "distributed.microsvc.dispatch",
+        Duration::from_secs(20),
+    );
+    assert_eq!(child["parentSpanId"], http["spanId"]);
     let span = poll_for_span(
         &traces_file,
         &trace_id,

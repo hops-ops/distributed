@@ -20,6 +20,9 @@ pub(crate) mod metric_names {
     pub(crate) const MICROSVC_DISPATCH_TOTAL: &str = "distributed_microsvc_dispatch_total";
     pub(crate) const MICROSVC_DISPATCH_DURATION_SECONDS: &str =
         "distributed_microsvc_dispatch_duration_seconds";
+    pub(crate) const HTTP_SERVER_REQUESTS_TOTAL: &str = "distributed_http_server_requests_total";
+    pub(crate) const HTTP_SERVER_REQUEST_DURATION_SECONDS: &str =
+        "distributed_http_server_request_duration_seconds";
     pub(crate) const TRANSPORT_MESSAGES_TOTAL: &str = "distributed_transport_messages_total";
     pub(crate) const TRANSPORT_FAILURES_TOTAL: &str = "distributed_transport_failures_total";
     pub(crate) const DEAD_LETTERS_RECORDED_TOTAL: &str = "distributed_dead_letters_recorded_total";
@@ -111,6 +114,9 @@ pub(crate) mod privacy_policy {
         super::metric_labels::OUTCOME,
         super::metric_labels::FAILURE_CLASS,
         super::metric_labels::ACTION,
+        "method",
+        "route",
+        "status_code",
         super::metric_labels::LE,
         // GraphQL query engine (specs/query-service-graphql).
         "root_field",

@@ -53,7 +53,7 @@ const GRAPHQL_REQUEST_DURATION_FAMILY: MetricFamily = MetricFamily::histogram(
 
 static REGISTRY: OnceLock<MetricsRegistry> = OnceLock::new();
 
-pub(super) fn registry() -> &'static MetricsRegistry {
+pub(crate) fn registry() -> &'static MetricsRegistry {
     REGISTRY.get_or_init(MetricsRegistry::default)
 }
 
@@ -193,8 +193,11 @@ pub(crate) struct HistogramBucketSnapshot {
     pub(crate) count: u64,
 }
 
+type Labels = Vec<(String, String)>;
+
 #[derive(Default)]
-pub(super) struct MetricsRegistry {
+pub(crate) struct MetricsRegistry {
+    http_requests: Mutex<BTreeMap<Labels, Histogram>>,
     service_info: Mutex<BTreeMap<String, ()>>,
     dispatch_total: Mutex<BTreeMap<DispatchCounterKey, u64>>,
     dispatch_duration: Mutex<BTreeMap<DispatchHistogramKey, Histogram>>,
@@ -209,6 +212,29 @@ pub(super) struct MetricsRegistry {
 }
 
 impl MetricsRegistry {
+    #[cfg(feature = "http")]
+    pub(crate) fn http_request(
+        &self,
+        service: Option<&str>,
+        method: &'static str,
+        route: &'static str,
+        status: u16,
+        duration: std::time::Duration,
+    ) {
+        let service = crate::telemetry::service_label(service);
+        self.note_service(service.clone());
+        let labels = vec![
+            (metric_labels::SERVICE.into(), service),
+            ("method".into(), method.into()),
+            ("route".into(), route.into()),
+            ("status_code".into(), status.to_string()),
+        ];
+        self.lock(&self.http_requests)
+            .entry(labels)
+            .or_insert_with(Histogram::new)
+            .observe(duration.as_secs_f64());
+    }
+
     pub(super) fn describe_service(&self, service: String) {
         self.note_service(service);
     }
@@ -294,6 +320,7 @@ impl MetricsRegistry {
     }
 
     pub(super) fn snapshot(&self) -> MetricsSnapshot {
+        let http_requests = self.clone_locked(&self.http_requests);
         let service_info = self.clone_locked(&self.service_info);
         let dispatch_total = self.clone_locked(&self.dispatch_total);
         let dispatch_duration = self.clone_locked(&self.dispatch_duration);
@@ -336,6 +363,26 @@ impl MetricsRegistry {
                     dispatch_duration
                         .iter()
                         .map(|(key, histogram)| MetricSample::histogram(key.labels(), histogram))
+                        .collect(),
+                ),
+                MetricFamily::counter(
+                    metric_names::HTTP_SERVER_REQUESTS_TOTAL,
+                    "Completed HTTP requests by route and status.",
+                )
+                .snapshot(
+                    http_requests
+                        .iter()
+                        .map(|(labels, h)| MetricSample::counter(labels.clone(), h.count))
+                        .collect(),
+                ),
+                MetricFamily::histogram(
+                    metric_names::HTTP_SERVER_REQUEST_DURATION_SECONDS,
+                    "HTTP time to response headers in seconds.",
+                )
+                .snapshot(
+                    http_requests
+                        .iter()
+                        .map(|(labels, h)| MetricSample::histogram(labels.clone(), h))
                         .collect(),
                 ),
                 TRANSPORT_MESSAGES_TOTAL_FAMILY.snapshot(
@@ -396,6 +443,7 @@ impl MetricsRegistry {
 
     #[cfg(test)]
     pub(super) fn reset(&self) {
+        self.lock(&self.http_requests).clear();
         self.lock(&self.service_info).clear();
         self.lock(&self.dispatch_total).clear();
         self.lock(&self.dispatch_duration).clear();

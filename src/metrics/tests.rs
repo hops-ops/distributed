@@ -96,6 +96,8 @@ fn snapshot_exposes_bounded_family_shape() {
             metric_names::SERVICE_INFO,
             metric_names::MICROSVC_DISPATCH_TOTAL,
             metric_names::MICROSVC_DISPATCH_DURATION_SECONDS,
+            metric_names::HTTP_SERVER_REQUESTS_TOTAL,
+            metric_names::HTTP_SERVER_REQUEST_DURATION_SECONDS,
             metric_names::TRANSPORT_MESSAGES_TOTAL,
             metric_names::TRANSPORT_FAILURES_TOTAL,
             metric_names::DEAD_LETTERS_RECORDED_TOTAL,

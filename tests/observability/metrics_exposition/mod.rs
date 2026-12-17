@@ -142,6 +142,23 @@ async fn exposition_covers_framework_families_and_passes_promtool() {
         .unwrap();
     assert_ne!(resp.status(), 200);
 
+    for (method, path, expected) in [
+        (reqwest::Method::GET, "health", 200),
+        (reqwest::Method::POST, "health", 405),
+        (reqwest::Method::POST, "secret-raw?query=private", 415),
+        (reqwest::Method::GET, "secret-raw/path", 404),
+        (reqwest::Method::GET, "metrics", 200),
+    ] {
+        assert_eq!(
+            client
+                .request(method, format!("{base}/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            expected
+        );
+    }
     drive_outbox("orders-exposition").await;
 
     let scrape = client.get(format!("{base}/metrics")).send().await.unwrap();
@@ -158,7 +175,13 @@ async fn exposition_covers_framework_families_and_passes_promtool() {
     );
 
     let body = scrape.text().await.unwrap();
+    assert!(!body.contains("secret-raw"));
     for family in [
+        r#"distributed_http_server_requests_total{service="orders-exposition",method="POST",route="/{command}",status_code="200"} 2"#,
+        r#"distributed_http_server_request_duration_seconds_count{service="orders-exposition",method="POST",route="/{command}",status_code="415"} 1"#,
+        r#"route="/health",status_code="405"} 1"#,
+        r#"route="unmatched",status_code="404"} 1"#,
+        r#"route="/metrics",status_code="200"} 1"#,
         "distributed_service_info{service=\"orders-exposition\"",
         "distributed_microsvc_dispatch_total{service=\"orders-exposition\"",
         "distributed_microsvc_dispatch_duration_seconds_bucket{service=\"orders-exposition\"",

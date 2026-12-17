@@ -75,6 +75,8 @@ pub fn cloud_events_router(service: Arc<Service>) -> Router {
     #[cfg(feature = "metrics")]
     let router = router.route("/metrics", axum::routing::get(metrics_handler));
 
+    #[cfg(any(feature = "metrics", feature = "otel"))]
+    let router = crate::http_telemetry::instrument(router, service.name());
     router
         // Pin the body limit explicitly rather than relying on axum's default,
         // since the handler buffers the whole body into memory.

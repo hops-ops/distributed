@@ -10,6 +10,8 @@ mod api;
 mod http;
 mod prometheus;
 mod registry;
+#[cfg(feature = "http")]
+pub(crate) use registry::registry;
 
 #[cfg(test)]
 mod test_support;
