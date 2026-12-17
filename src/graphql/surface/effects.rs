@@ -144,77 +144,12 @@ pub(in crate::graphql::surface) fn constant_matches_scalar(
         }
         ("Float", serde_json::Value::Number(_)) => true,
         ("String" | "ID", serde_json::Value::String(_)) => true,
-        ("Timestamptz", serde_json::Value::String(value)) => is_rfc3339_timestamp(value),
+        ("Timestamptz", serde_json::Value::String(value)) => {
+            crate::time::is_rfc3339_timestamp(value)
+        }
         ("Bytea", serde_json::Value::String(value)) => base64::engine::general_purpose::STANDARD
             .decode(value)
             .is_ok(),
-        _ => false,
-    }
-}
-
-/// Small dependency-free RFC 3339 validator for deterministic manifest
-/// constants. Runtime database decoding remains dialect-owned.
-pub(in crate::graphql::surface) fn is_rfc3339_timestamp(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() < 20
-        || bytes.get(4) != Some(&b'-')
-        || bytes.get(7) != Some(&b'-')
-        || !matches!(bytes.get(10), Some(b'T' | b't'))
-        || bytes.get(13) != Some(&b':')
-        || bytes.get(16) != Some(&b':')
-    {
-        return false;
-    }
-    let digits = |range: std::ops::Range<usize>| -> Option<u32> {
-        std::str::from_utf8(bytes.get(range)?).ok()?.parse().ok()
-    };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        digits(0..4),
-        digits(5..7),
-        digits(8..10),
-        digits(11..13),
-        digits(14..16),
-        digits(17..19),
-    ) else {
-        return false;
-    };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    if day == 0 || day > max_day || hour > 23 || minute > 59 || second > 60 {
-        return false;
-    }
-
-    let mut cursor = 19;
-    if bytes.get(cursor) == Some(&b'.') {
-        cursor += 1;
-        let fraction_start = cursor;
-        while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
-            cursor += 1;
-        }
-        if cursor == fraction_start {
-            return false;
-        }
-    }
-    match bytes.get(cursor) {
-        Some(b'Z' | b'z') => cursor + 1 == bytes.len(),
-        Some(b'+' | b'-') => {
-            if cursor + 6 != bytes.len() || bytes.get(cursor + 3) != Some(&b':') {
-                return false;
-            }
-            let offset_hour = std::str::from_utf8(&bytes[cursor + 1..cursor + 3])
-                .ok()
-                .and_then(|value| value.parse::<u32>().ok());
-            let offset_minute = std::str::from_utf8(&bytes[cursor + 4..cursor + 6])
-                .ok()
-                .and_then(|value| value.parse::<u32>().ok());
-            matches!((offset_hour, offset_minute), (Some(0..=23), Some(0..=59)))
-        }
         _ => false,
     }
 }

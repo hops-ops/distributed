@@ -26,9 +26,7 @@ pub(crate) use load::load_read_model_graph;
 pub(crate) use query::{
     push_key_predicates, push_order_by_primary_key, relational_row_select, row_to_versioned_values,
 };
-pub(crate) use schema_registry::{
-    remember_read_model_schemas, resolve_registered_read_model_schemas, IncludeSpec,
-};
+pub(crate) use schema_registry::remember_read_model_schemas;
 pub(crate) use validation::{
     column_by_name, initial_row_version, patch_values_preserving_key, quote_identifier,
     row_concurrency_conflict, row_values_from_key_and_patch, row_write_values,

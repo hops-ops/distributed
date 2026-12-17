@@ -13,9 +13,7 @@ where
     for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let change_epoch: String = row
-        .try_get("change_epoch")
-        .map_err(|error| protocol_storage_error::<DB>("decode projection change epoch", error))?;
+    let change_epoch: String = row.field("change_epoch", "decode projection change epoch")?;
     let change_epoch = ProjectionEpoch::new(change_epoch)?;
     if &change_epoch != expected_epoch {
         return Err(corrupt_storage(
@@ -23,43 +21,20 @@ where
         ));
     }
     let change_position = from_i64::<DB>(
-        row.try_get("change_position").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection change position", error)
-        })?,
+        row.field("change_position", "decode projection change position")?,
         "projection change position",
     )?;
-    let kind_value: String = row
-        .try_get("change_kind")
-        .map_err(|error| protocol_storage_error::<DB>("decode projection change kind", error))?;
+    let kind_value: String = row.field("change_kind", "decode projection change kind")?;
     let kind = decode_change_kind(&kind_value)?;
-    let causation_id: String = row
-        .try_get("causation_id")
-        .map_err(|error| protocol_storage_error::<DB>("decode change causation ID", error))?;
-    let model_name: Option<String> = row
-        .try_get("model_name")
-        .map_err(|error| protocol_storage_error::<DB>("decode change model", error))?;
-    let scope_kind: Option<String> = row
-        .try_get("scope_kind")
-        .map_err(|error| protocol_storage_error::<DB>("decode change scope kind", error))?;
-    let key_bytes: Option<Vec<u8>> = row
-        .try_get("canonical_key_bytes")
-        .map_err(|error| protocol_storage_error::<DB>("decode change key bytes", error))?;
-    let key_hash: Option<Vec<u8>> = row
-        .try_get("canonical_key_hash")
-        .map_err(|error| protocol_storage_error::<DB>("decode change key hash", error))?;
-    let incarnation: Option<i64> = row
-        .try_get("incarnation")
-        .map_err(|error| protocol_storage_error::<DB>("decode change record incarnation", error))?;
-    let revision_value: Option<i64> = row
-        .try_get("revision")
-        .map_err(|error| protocol_storage_error::<DB>("decode change record revision", error))?;
-    let failure_id: Option<String> = row
-        .try_get("failure_id")
-        .map_err(|error| protocol_storage_error::<DB>("decode change failure ID", error))?;
-    let program_id =
-        decode_program_id(row.try_get("program_id").map_err(|error| {
-            protocol_storage_error::<DB>("decode change program identity", error)
-        })?)?;
+    let causation_id: String = row.field("causation_id", "decode change causation ID")?;
+    let model_name: Option<String> = row.field("model_name", "decode change model")?;
+    let scope_kind: Option<String> = row.field("scope_kind", "decode change scope kind")?;
+    let key_bytes: Option<Vec<u8>> = row.field("canonical_key_bytes", "decode change key bytes")?;
+    let key_hash: Option<Vec<u8>> = row.field("canonical_key_hash", "decode change key hash")?;
+    let incarnation: Option<i64> = row.field("incarnation", "decode change record incarnation")?;
+    let revision_value: Option<i64> = row.field("revision", "decode change record revision")?;
+    let failure_id: Option<String> = row.field("failure_id", "decode change failure ID")?;
+    let program_id = decode_program_id(row.field("program_id", "decode change program identity")?)?;
 
     let scope = match (model_name, key_bytes, key_hash) {
         (Some(model), Some(bytes), Some(hash)) => {
@@ -174,7 +149,7 @@ where
             .collect(),
     );
     write_plan.validate()?;
-    verify_registered_topology_in_tx(tx, verified, &batch.topology).await?;
+    SqlxRepository::<DB>::verify_registered_topology_in_tx(tx, verified, &batch.topology).await?;
     let mut state = lock_partition_in_tx(tx, &batch.topology, &batch.partition).await?;
     if let Some(failure_id) = &state.stopped_failure_id {
         return Err(ProjectionProtocolError::PartitionStopped {
@@ -186,7 +161,7 @@ where
             failure_id: failure_id.clone(),
         });
     }
-    ensure_partition_ownership_in_tx(
+    SqlxRepository::<DB>::ensure_partition_ownership_in_tx(
         tx,
         verified,
         &batch.topology,
@@ -212,7 +187,7 @@ where
         )));
     }
 
-    let current = record_in_tx(tx, &staged.scope, &state.change_epoch)
+    let current = SqlxRepository::<DB>::record_in_tx(tx, &staged.scope, &state.change_epoch)
         .await?
         .map(|record| record.metadata);
     crate::projection_protocol::validate_snapshot_write(current.as_ref(), None)?;
@@ -257,7 +232,7 @@ where
         .observations
         .first()
         .expect("same-transaction projection validation requires one observation");
-    if observation_in_tx(
+    if SqlxRepository::<DB>::observation_in_tx(
         tx,
         &batch.causation_id,
         &staged.scope,
@@ -282,10 +257,10 @@ where
     };
 
     apply_read_model_write_plan_in_tx(tx, write_plan).await?;
-    insert_changes_in_tx(tx, std::slice::from_ref(&change)).await?;
-    upsert_records_in_tx(tx, std::slice::from_ref(&metadata)).await?;
-    insert_observations_in_tx(tx, std::slice::from_ref(&observation)).await?;
-    update_partition_head_in_tx(
+    SqlxRepository::<DB>::insert_changes_in_tx(tx, std::slice::from_ref(&change)).await?;
+    SqlxRepository::<DB>::upsert_records_in_tx(tx, std::slice::from_ref(&metadata)).await?;
+    SqlxRepository::<DB>::insert_observations_in_tx(tx, std::slice::from_ref(&observation)).await?;
+    SqlxRepository::<DB>::update_partition_head_in_tx(
         tx,
         &batch.topology,
         &batch.partition,
@@ -293,8 +268,14 @@ where
         None,
     )
     .await?;
-    retain_projection_change_suffix_in_tx(tx, &batch.topology, &batch.partition, &state, retention)
-        .await?;
+    SqlxRepository::<DB>::retain_projection_change_suffix_in_tx(
+        tx,
+        &batch.topology,
+        &batch.partition,
+        &state,
+        retention,
+    )
+    .await?;
 
     Ok(SameTransactionProjectionEvidence {
         records: vec![metadata],
@@ -464,9 +445,8 @@ where
         corrupt_storage("atomic projection query snapshot returned no anchor row")
     })?;
 
-    let row_version: Option<i64> = first.try_get("ps_row_version").map_err(|error| {
-        protocol_storage_error::<DB>("decode projection query row presence", error)
-    })?;
+    let row_version: Option<i64> =
+        first.field("ps_row_version", "decode projection query row presence")?;
     let physical_row = if row_version.is_some() {
         let mut values = RowValues::new();
         for (index, column) in schema.columns.iter().enumerate() {
@@ -481,11 +461,10 @@ where
         None
     };
 
-    let registered_topology: Option<Vec<u8>> = first
-        .try_get("ps_registered_topology_bytes")
-        .map_err(|error| {
-            protocol_storage_error::<DB>("decode projection query registered topology", error)
-        })?;
+    let registered_topology: Option<Vec<u8>> = first.field(
+        "ps_registered_topology_bytes",
+        "decode projection query registered topology",
+    )?;
     let Some(registered_topology) = registered_topology else {
         return Err(ProjectionProtocolError::InvalidBatch(format!(
             "projection query model `{}` has no registered topology owner",
@@ -497,10 +476,10 @@ where
         &request.scope.topology().canonical_bytes(),
         "projection query registered topology",
     )?;
-    let registered_table: Option<String> =
-        first.try_get("ps_registered_table").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection query registered table", error)
-        })?;
+    let registered_table: Option<String> = first.field(
+        "ps_registered_table",
+        "decode projection query registered table",
+    )?;
     if registered_table.as_deref() != Some(schema.table_name.as_str()) {
         return Err(ProjectionProtocolError::InvalidBatch(format!(
             "projection query model `{}` is registered to table `{}`, not `{}`",
@@ -510,24 +489,20 @@ where
         )));
     }
 
-    let active_generation: Option<i64> =
-        first.try_get("ps_active_generation").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection query partition presence", error)
-        })?;
+    let active_generation: Option<i64> = first.field(
+        "ps_active_generation",
+        "decode projection query partition presence",
+    )?;
     let partition = match active_generation {
         Some(active_generation) => {
-            let topology_bytes: Option<Vec<u8>> = first
-                .try_get("ps_partition_topology_bytes")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>(
-                        "decode projection query partition topology",
-                        error,
-                    )
-                })?;
-            let partition_bytes: Option<Vec<u8>> =
-                first.try_get("ps_partition_bytes").map_err(|error| {
-                    protocol_storage_error::<DB>("decode projection query partition bytes", error)
-                })?;
+            let topology_bytes: Option<Vec<u8>> = first.field(
+                "ps_partition_topology_bytes",
+                "decode projection query partition topology",
+            )?;
+            let partition_bytes: Option<Vec<u8>> = first.field(
+                "ps_partition_bytes",
+                "decode projection query partition bytes",
+            )?;
             verify_bytes(
                 topology_bytes
                     .as_deref()
@@ -543,19 +518,13 @@ where
                 "projection query partition",
             )?;
             let change_epoch: Option<String> =
-                first.try_get("ps_change_epoch").map_err(|error| {
-                    protocol_storage_error::<DB>("decode projection query change epoch", error)
-                })?;
-            let change_head: Option<i64> = first.try_get("ps_change_head").map_err(|error| {
-                protocol_storage_error::<DB>("decode projection query change head", error)
-            })?;
-            let compacted_through: Option<i64> =
-                first.try_get("ps_compacted").map_err(|error| {
-                    protocol_storage_error::<DB>(
-                        "decode projection query compaction watermark",
-                        error,
-                    )
-                })?;
+                first.field("ps_change_epoch", "decode projection query change epoch")?;
+            let change_head: Option<i64> =
+                first.field("ps_change_head", "decode projection query change head")?;
+            let compacted_through: Option<i64> = first.field(
+                "ps_compacted",
+                "decode projection query compaction watermark",
+            )?;
             let state = PartitionState {
                 active_generation: ProjectionGeneration::new(from_i64::<DB>(
                     active_generation,
@@ -589,10 +558,10 @@ where
         None => None,
     };
 
-    let record_incarnation: Option<i64> =
-        first.try_get("ps_record_incarnation").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection query record presence", error)
-        })?;
+    let record_incarnation: Option<i64> = first.field(
+        "ps_record_incarnation",
+        "decode projection query record presence",
+    )?;
     let record = match record_incarnation {
         Some(incarnation) => {
             let Some(partition) = partition.as_ref() else {
@@ -600,14 +569,14 @@ where
                     "projection record exists without partition state",
                 ));
             };
-            let key_bytes: Option<Vec<u8>> =
-                first.try_get("ps_record_key_bytes").map_err(|error| {
-                    protocol_storage_error::<DB>("decode projection query record key bytes", error)
-                })?;
-            let stored_key_hash: Option<Vec<u8>> =
-                first.try_get("ps_record_key_hash").map_err(|error| {
-                    protocol_storage_error::<DB>("decode projection query record key hash", error)
-                })?;
+            let key_bytes: Option<Vec<u8>> = first.field(
+                "ps_record_key_bytes",
+                "decode projection query record key bytes",
+            )?;
+            let stored_key_hash: Option<Vec<u8>> = first.field(
+                "ps_record_key_hash",
+                "decode projection query record key hash",
+            )?;
             verify_bytes(
                 key_bytes
                     .as_deref()
@@ -622,12 +591,14 @@ where
                 request.scope.key_digest(),
                 "projection query record key",
             )?;
-            let revision: Option<i64> = first.try_get("ps_record_revision").map_err(|error| {
-                protocol_storage_error::<DB>("decode projection query record revision", error)
-            })?;
-            let tombstone: Option<i64> = first.try_get("ps_record_tombstone").map_err(|error| {
-                protocol_storage_error::<DB>("decode projection query record tombstone", error)
-            })?;
+            let revision: Option<i64> = first.field(
+                "ps_record_revision",
+                "decode projection query record revision",
+            )?;
+            let tombstone: Option<i64> = first.field(
+                "ps_record_tombstone",
+                "decode projection query record tombstone",
+            )?;
             let tombstone = match tombstone
                 .ok_or_else(|| corrupt_storage("projection record tombstone is missing"))?
             {
@@ -639,13 +610,10 @@ where
                     )));
                 }
             };
-            let record_change_epoch: Option<String> =
-                first.try_get("ps_record_change_epoch").map_err(|error| {
-                    protocol_storage_error::<DB>(
-                        "decode projection query record change epoch",
-                        error,
-                    )
-                })?;
+            let record_change_epoch: Option<String> = first.field(
+                "ps_record_change_epoch",
+                "decode projection query record change epoch",
+            )?;
             let record_change_epoch = ProjectionEpoch::new(
                 record_change_epoch
                     .ok_or_else(|| corrupt_storage("record change epoch is missing"))?,
@@ -655,14 +623,10 @@ where
                     "projection record change epoch differs from its partition",
                 ));
             }
-            let record_change_position: Option<i64> = first
-                .try_get("ps_record_change_position")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>(
-                        "decode projection query record change position",
-                        error,
-                    )
-                })?;
+            let record_change_position: Option<i64> = first.field(
+                "ps_record_change_position",
+                "decode projection query record change position",
+            )?;
             let record_change_position = from_i64::<DB>(
                 record_change_position
                     .ok_or_else(|| corrupt_storage("record change position is missing"))?,
@@ -684,9 +648,7 @@ where
                 )?,
                 tombstone,
                 source_snapshot: decode_source_snapshot(
-                    first.try_get("ps_source_snapshot").map_err(|error| {
-                        protocol_storage_error::<DB>("decode source snapshot", error)
-                    })?,
+                    first.field("ps_source_snapshot", "decode source snapshot")?,
                 )?,
                 change: ProjectionChangeCursor::new(
                     request.scope.topology().clone(),
@@ -813,9 +775,7 @@ where
                     protocol_storage_error::<DB>("read atomic projection query snapshot", error)
                 })?
             {
-                let tag: i64 = row.try_get("ps_request").map_err(|error| {
-                    protocol_storage_error::<DB>("decode projection query request", error)
-                })?;
+                let tag: i64 = row.field("ps_request", "decode projection query request")?;
                 usize::try_from(tag)
                     .ok()
                     .and_then(|index| rows.get_mut(index))
@@ -903,17 +863,15 @@ where
 
     let mut observations = Vec::with_capacity(rows.len());
     for row in rows {
-        let stored_causation_id: String = row.try_get("causation_id").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence causation ID", error)
-        })?;
+        let stored_causation_id: String =
+            row.field("causation_id", "decode modeled evidence causation ID")?;
         if stored_causation_id != request.causation_id {
             return Err(corrupt_storage(
                 "modeled projection observation escaped its causation predicate",
             ));
         }
-        let topology_bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence topology bytes", error)
-        })?;
+        let topology_bytes: Vec<u8> =
+            row.field("topology_bytes", "decode modeled evidence topology bytes")?;
         let topology = ProjectorTopologyId::from_canonical_bytes(&topology_bytes)?;
         if !request
             .topologies
@@ -924,58 +882,49 @@ where
                 "modeled projection observation escaped its topology predicate",
             ));
         }
-        let topology_hash: Vec<u8> = row.try_get("topology_hash").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence topology hash", error)
-        })?;
+        let topology_hash: Vec<u8> =
+            row.field("topology_hash", "decode modeled evidence topology hash")?;
         verify_digest(
             &topology_hash,
             topology.digest(),
             "modeled projection evidence topology",
         )?;
-        let partition_bytes: Vec<u8> = row.try_get("partition_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence partition bytes", error)
-        })?;
+        let partition_bytes: Vec<u8> =
+            row.field("partition_bytes", "decode modeled evidence partition bytes")?;
         let partition = PartitionId::new(partition_bytes)?;
-        let partition_hash: Vec<u8> = row.try_get("partition_hash").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence partition hash", error)
-        })?;
+        let partition_hash: Vec<u8> =
+            row.field("partition_hash", "decode modeled evidence partition hash")?;
         verify_digest(
             &partition_hash,
             partition.digest(),
             "modeled projection evidence partition",
         )?;
-        let model: String = row.try_get("model_name").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence model", error)
-        })?;
-        let key_bytes: Vec<u8> = row.try_get("canonical_key_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence key bytes", error)
-        })?;
+        let model: String = row.field("model_name", "decode modeled evidence model")?;
+        let key_bytes: Vec<u8> =
+            row.field("canonical_key_bytes", "decode modeled evidence key bytes")?;
         let scope = ProjectionRecordScope::new(topology, partition, model, key_bytes)?;
-        let key_hash: Vec<u8> = row.try_get("canonical_key_hash").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence key hash", error)
-        })?;
+        let key_hash: Vec<u8> =
+            row.field("canonical_key_hash", "decode modeled evidence key hash")?;
         verify_digest(
             &key_hash,
             scope.key_digest(),
             "modeled projection evidence key",
         )?;
-        let kind_value: String = row.try_get("scope_kind").map_err(|error| {
-            protocol_storage_error::<DB>("decode modeled evidence observation kind", error)
-        })?;
+        let kind_value: String =
+            row.field("scope_kind", "decode modeled evidence observation kind")?;
         let kind = decode_observation_kind(&kind_value)?;
-        let partition_epoch = ProjectionEpoch::new(
-            row.try_get::<String, _>("partition_change_epoch")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode modeled evidence partition epoch", error)
-                })?,
-        )?;
+        let partition_epoch = ProjectionEpoch::new(row.field::<String>(
+            "partition_change_epoch",
+            "decode modeled evidence partition epoch",
+        )?)?;
         let partition_head = from_i64::<DB>(
-            row.try_get("partition_change_head").map_err(|error| {
-                protocol_storage_error::<DB>("decode modeled evidence partition head", error)
-            })?,
+            row.field(
+                "partition_change_head",
+                "decode modeled evidence partition head",
+            )?,
             "modeled projection evidence partition head",
         )?;
-        let observation = decode_observation_row::<DB>(
+        let observation = SqlxRepository::<DB>::decode_observation_row(
             &row,
             &request.causation_id,
             &scope,
@@ -1034,9 +983,8 @@ where
     }
     let mut terminal_failure_topologies = Vec::with_capacity(rows.len());
     for row in rows {
-        let topology_bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode stopped evidence topology bytes", error)
-        })?;
+        let topology_bytes: Vec<u8> =
+            row.field("topology_bytes", "decode stopped evidence topology bytes")?;
         let topology = ProjectorTopologyId::from_canonical_bytes(&topology_bytes)?;
         if !request
             .topologies
@@ -1047,9 +995,8 @@ where
                 "stopped modeled projection escaped its topology predicate",
             ));
         }
-        let topology_hash: Vec<u8> = row.try_get("topology_hash").map_err(|error| {
-            protocol_storage_error::<DB>("decode stopped evidence topology hash", error)
-        })?;
+        let topology_hash: Vec<u8> =
+            row.field("topology_hash", "decode stopped evidence topology hash")?;
         verify_digest(
             &topology_hash,
             topology.digest(),
@@ -1122,20 +1069,13 @@ where
         })?;
     for row in registration_rows {
         let topology_hash = decode_digest(
-            row.try_get("topology_hash").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record topology hash", error)
-            })?,
+            row.field("topology_hash", "decode live-record topology hash")?,
             "projection live-record topology",
         )?;
-        let model: String = row.try_get("model_name").map_err(|error| {
-            protocol_storage_error::<DB>("decode live-record registered model", error)
-        })?;
-        let topology_bytes: Vec<u8> = row.try_get("topology_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode live-record topology bytes", error)
-        })?;
-        let table: String = row.try_get("table_name").map_err(|error| {
-            protocol_storage_error::<DB>("decode live-record registered table", error)
-        })?;
+        let model: String = row.field("model_name", "decode live-record registered model")?;
+        let topology_bytes: Vec<u8> =
+            row.field("topology_bytes", "decode live-record topology bytes")?;
+        let table: String = row.field("table_name", "decode live-record registered table")?;
         let matching = request
             .requests
             .iter()
@@ -1217,23 +1157,16 @@ where
     let mut records = vec![None; request.requests.len()];
     for row in rows {
         let topology_hash = decode_digest(
-            row.try_get("live_topology_hash").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record topology hash", error)
-            })?,
+            row.field("live_topology_hash", "decode live-record topology hash")?,
             "projection live-record topology",
         )?;
-        let model: String = row
-            .try_get("live_model_name")
-            .map_err(|error| protocol_storage_error::<DB>("decode live-record model", error))?;
+        let model: String = row.field("live_model_name", "decode live-record model")?;
         let key_hash = decode_digest(
-            row.try_get("canonical_key_hash").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record key hash", error)
-            })?,
+            row.field("canonical_key_hash", "decode live-record key hash")?,
             "projection live-record key",
         )?;
-        let key_bytes: Vec<u8> = row
-            .try_get("canonical_key_bytes")
-            .map_err(|error| protocol_storage_error::<DB>("decode live-record key bytes", error))?;
+        let key_bytes: Vec<u8> =
+            row.field("canonical_key_bytes", "decode live-record key bytes")?;
         let digest_candidates = request
             .requests
             .iter()
@@ -1257,22 +1190,18 @@ where
             }));
         };
         let probe = &request.requests[*index];
-        let topology_bytes: Vec<u8> = row.try_get("live_topology_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode live-record topology bytes", error)
-        })?;
+        let topology_bytes: Vec<u8> =
+            row.field("live_topology_bytes", "decode live-record topology bytes")?;
         verify_bytes(
             &topology_bytes,
             &probe.topology.canonical_bytes(),
             "projection live-record topology",
         )?;
-        let partition_bytes: Vec<u8> = row.try_get("live_partition_bytes").map_err(|error| {
-            protocol_storage_error::<DB>("decode live-record partition bytes", error)
-        })?;
+        let partition_bytes: Vec<u8> =
+            row.field("live_partition_bytes", "decode live-record partition bytes")?;
         let partition = PartitionId::new(partition_bytes)?;
         let stored_partition_hash: Vec<u8> =
-            row.try_get("live_partition_hash").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record partition hash", error)
-            })?;
+            row.field("live_partition_hash", "decode live-record partition hash")?;
         verify_digest(
             &stored_partition_hash,
             partition.digest(),
@@ -1286,48 +1215,36 @@ where
         )?;
         verify_digest(&key_hash, scope.key_digest(), "projection live-record key")?;
         let incarnation = from_i64::<DB>(
-            row.try_get("incarnation").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record incarnation", error)
-            })?,
+            row.field("incarnation", "decode live-record incarnation")?,
             "projection live-record incarnation",
         )?;
         let revision = from_i64::<DB>(
-            row.try_get("revision").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record revision", error)
-            })?,
+            row.field("revision", "decode live-record revision")?,
             "projection live-record revision",
         )?;
-        let tombstone: i64 = row
-            .try_get("tombstone")
-            .map_err(|error| protocol_storage_error::<DB>("decode live-record tombstone", error))?;
+        let tombstone: i64 = row.field("tombstone", "decode live-record tombstone")?;
         if tombstone != 0 {
             return Err(corrupt_storage(
                 "projection live-record lookup returned a tombstone",
             ));
         }
-        let partition_epoch =
-            ProjectionEpoch::new(row.try_get::<String, _>("live_partition_epoch").map_err(
-                |error| protocol_storage_error::<DB>("decode live-record partition epoch", error),
-            )?)?;
-        let change_epoch =
-            ProjectionEpoch::new(row.try_get::<String, _>("change_epoch").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record change epoch", error)
-            })?)?;
+        let partition_epoch = ProjectionEpoch::new(
+            row.field::<String>("live_partition_epoch", "decode live-record partition epoch")?,
+        )?;
+        let change_epoch = ProjectionEpoch::new(
+            row.field::<String>("change_epoch", "decode live-record change epoch")?,
+        )?;
         if change_epoch != partition_epoch {
             return Err(corrupt_storage(
                 "projection live-record change epoch differs from its partition",
             ));
         }
         let change_position = from_i64::<DB>(
-            row.try_get("change_position").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record change position", error)
-            })?,
+            row.field("change_position", "decode live-record change position")?,
             "projection live-record change position",
         )?;
         let partition_head = from_i64::<DB>(
-            row.try_get("live_partition_head").map_err(|error| {
-                protocol_storage_error::<DB>("decode live-record partition head", error)
-            })?,
+            row.field("live_partition_head", "decode live-record partition head")?,
             "projection live-record partition head",
         )?;
         if change_position > partition_head {
@@ -1335,20 +1252,19 @@ where
                 "projection live-record change exceeds its partition head",
             ));
         }
-        let metadata =
-            ProjectionRecordMetadata {
-                source_snapshot: decode_source_snapshot(row.try_get("source_snapshot").map_err(
-                    |error| protocol_storage_error::<DB>("decode source snapshot", error),
-                )?)?,
-                revision: RecordRevision::new(scope.clone(), incarnation, revision)?,
-                tombstone: false,
-                change: ProjectionChangeCursor::new(
-                    scope.topology().clone(),
-                    scope.projection_partition().clone(),
-                    change_epoch,
-                    change_position,
-                )?,
-            };
+        let metadata = ProjectionRecordMetadata {
+            source_snapshot: decode_source_snapshot(
+                row.field("source_snapshot", "decode source snapshot")?,
+            )?,
+            revision: RecordRevision::new(scope.clone(), incarnation, revision)?,
+            tombstone: false,
+            change: ProjectionChangeCursor::new(
+                scope.topology().clone(),
+                scope.projection_partition().clone(),
+                change_epoch,
+                change_position,
+            )?,
+        };
         if records[*index].replace(metadata).is_some() {
             return Err(corrupt_storage(format!(
                 "projection live-record identity for model `{}` is ambiguous across partitions",
@@ -1431,7 +1347,7 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let state = load_partition_in_connection(connection, topology, partition).await?;
+    let state = load_partition(&mut *connection, topology, partition).await?;
     after_state.await;
     let window = state.as_ref().map(|state| {
         (
@@ -1445,16 +1361,12 @@ where
         std::ops::ControlFlow::Continue(start) => start,
     };
     let window = window.expect("a change read past its window decision has a partition");
-    let topology_hash = topology.digest();
-    let partition_hash = partition.digest();
     let mut builder = QueryBuilder::<DB>::new(
         "SELECT change_epoch, change_position, change_kind, causation_id, model_name, \
          scope_kind, canonical_key_bytes, canonical_key_hash, incarnation, revision, \
-         failure_id, program_id FROM projection_changes WHERE topology_hash = ",
+         failure_id, program_id FROM projection_changes",
     );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
+    push_partition_filter(&mut builder, topology, partition);
     builder.push(" AND change_epoch = ");
     builder.push_bind(window.0.as_str());
     builder.push(" AND change_position > ");

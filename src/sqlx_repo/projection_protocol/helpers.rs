@@ -7,6 +7,54 @@ pub(super) fn protocol_storage_error<DB: SqlxRepoBackend>(
     ProjectionProtocolError::Repository(repository_storage_error::<DB>(operation, error))
 }
 
+/// Decode a protocol column while preserving the backend and operation in errors.
+pub(super) trait ProjectionRow: Row
+where
+    Self::Database: SqlxRepoBackend,
+{
+    fn field<'r, T>(
+        &'r self,
+        column: &'static str,
+        operation: &'static str,
+    ) -> Result<T, ProjectionProtocolError>
+    where
+        T: Type<Self::Database> + sqlx::Decode<'r, Self::Database>,
+        &'static str: sqlx::ColumnIndex<Self>,
+    {
+        self.try_get(column)
+            .map_err(|error| protocol_storage_error::<Self::Database>(operation, error))
+    }
+}
+
+impl<R: Row> ProjectionRow for R where R::Database: SqlxRepoBackend {}
+
+pub(super) fn push_partition_filter<DB>(
+    builder: &mut QueryBuilder<DB>,
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+) where
+    DB: SqlxRepoBackend,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+{
+    builder.push(" WHERE topology_hash = ");
+    builder.push_bind(topology.digest().as_slice());
+    builder.push(" AND partition_hash = ");
+    builder.push_bind(partition.digest().as_slice());
+}
+
+pub(super) fn push_partition_values<DB>(
+    builder: &mut QueryBuilder<DB>,
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+) where
+    DB: SqlxRepoBackend,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+{
+    builder.push_bind(topology.digest().as_slice());
+    builder.push(", ");
+    builder.push_bind(partition.digest().as_slice());
+}
+
 pub(super) fn to_i64<DB: SqlxRepoBackend>(
     value: u64,
     field: &'static str,

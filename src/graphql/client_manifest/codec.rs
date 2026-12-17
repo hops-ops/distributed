@@ -333,19 +333,7 @@ pub(super) fn hash_json(value: &impl Serialize) -> Result<String, ClientManifest
 /// Client-manifest bytes must be identical in the server harness and the
 /// distributed CLI.
 pub fn canonical_json_value(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.into_iter().map(canonical_json_value).collect())
-        }
-        serde_json::Value::Object(values) => {
-            let sorted = values
-                .into_iter()
-                .map(|(key, value)| (key, canonical_json_value(value)))
-                .collect::<BTreeMap<_, _>>();
-            serde_json::Value::Object(sorted.into_iter().collect())
-        }
-        scalar => scalar,
-    }
+    crate::canonical_json::sorted(value)
 }
 
 /// The manifest's fingerprint format, `sha256:<lowercase hex>`, of `bytes`.

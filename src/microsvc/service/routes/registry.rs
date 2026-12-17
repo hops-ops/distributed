@@ -10,7 +10,7 @@ use super::super::causal::{CausalDispatchError, CausalDispatchResult, SealModele
 use super::super::handlers::{
     CausalGuardFn, GuardFn, HandlerFn, HandlerFuture, PreparedHandlerFn, ProjectorBootstrapFuture,
 };
-use super::builder::{CommandShard, EventRouteBuilder, PortableCommand, TypedRouteBuilder};
+use super::builder::{EventRouteBuilder, PortableCommand, TypedRouteBuilder};
 #[cfg(feature = "http")]
 use super::erased::ErasedCommandShard;
 #[cfg(any(feature = "graphql", feature = "runtime-tokio"))]
@@ -474,26 +474,29 @@ impl<D: Send + Sync + 'static> Routes<D> {
     }
 
     pub(super) fn register_typed_handler<I, K>(
-        mut self,
-        route_name: &'static str,
-        contract: TypedCommandContract,
-        declared_mount: Option<CommandMount>,
+        route: TypedRouteBuilder<D, I, K>,
         guard: Option<Arc<CausalGuardFn<D::Aggregate>>>,
         handle: Arc<PreparedHandlerFn<D::Aggregate, I, K>>,
-        requires: Vec<crate::schedule::Capability>,
-        shard: Option<CommandShard<I>>,
     ) -> Self
     where
         D: CausalRouteDependencies,
         I: serde::de::DeserializeOwned + Send + 'static,
         K: CommandOutcome,
     {
+        let TypedRouteBuilder {
+            mut routes,
+            route_name,
+            contract,
+            mount: declared_mount,
+            mut requires,
+            shard,
+            ..
+        } = route;
         assert_eq!(
             route_name, contract.name,
             "typed command route and contract ids must match"
         );
         // A `now()` input default is stamped from the host clock.
-        let mut requires = requires;
         if contract
             .input_defaults
             .iter()
@@ -503,7 +506,7 @@ impl<D: Send + Sync + 'static> Routes<D> {
             requires.push(crate::schedule::Capability::Clock);
         }
         let capabilities = crate::schedule::BackendHost::capabilities(
-            self.dependencies.__causal_aggregate_repository().repo(),
+            routes.dependencies.__causal_aggregate_repository().repo(),
         );
         let missing = capabilities.missing(&requires);
         assert!(
@@ -517,7 +520,7 @@ impl<D: Send + Sync + 'static> Routes<D> {
                 .join(" and "),
         );
         let requires_clock = requires.contains(&crate::schedule::Capability::Clock);
-        let by_name = self.handlers.entry(MessageKind::Command).or_default();
+        let by_name = routes.handlers.entry(MessageKind::Command).or_default();
         assert!(
             !by_name.contains_key(route_name),
             "duplicate route registration for {:?} `{}`",
@@ -553,10 +556,10 @@ impl<D: Send + Sync + 'static> Routes<D> {
             )),
         );
         mount
-            .register_with(&mut self)
+            .register_with(&mut routes)
             .unwrap_or_else(|error| panic!("typed command mount registration failed: {error}"));
-        self.handler_specs.push(HandlerSpec::command(route_name));
-        self
+        routes.handler_specs.push(HandlerSpec::command(route_name));
+        routes
     }
 
     pub(in crate::microsvc) fn register_projector(
