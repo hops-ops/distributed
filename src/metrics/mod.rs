@@ -10,7 +10,7 @@ mod api;
 mod http;
 mod prometheus;
 mod registry;
-pub(crate) use registry::registry;
+pub(crate) use registry::{registry, Timing};
 
 #[cfg(test)]
 mod test_support;

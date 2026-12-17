@@ -80,6 +80,32 @@ where
     finish(&mut source, outcome).await
 }
 
+async fn receive<S: MessageSource>(
+    source: &mut S,
+    service: Option<&str>,
+    transport: &str,
+) -> Result<Option<S::Received>, TransportError> {
+    #[cfg(not(feature = "metrics"))]
+    let _ = (service, transport);
+    #[cfg(feature = "metrics")]
+    let started = std::time::Instant::now();
+    let result = source.recv().await;
+    #[cfg(feature = "metrics")]
+    {
+        let outcome = match &result {
+            Ok(Some(_)) => "received",
+            Ok(None) => "empty",
+            Err(_) => "error",
+        };
+        crate::metrics::Timing::Receive.observe(
+            service,
+            &[("transport", transport), ("outcome", outcome)],
+            started.elapsed(),
+        );
+    }
+    result
+}
+
 async fn receive_sequentially<R, S>(
     router: &R,
     source: &mut S,
@@ -94,6 +120,8 @@ where
     let transport = source.transport_name();
 
     while let Some(received) = next_delivery(source, &options.until, service, transport).await? {
+        #[cfg(feature = "metrics")]
+        let _timer = DeliveryTimer::start(service, transport, &received);
         let mut attempt = received.attempts();
         let result = if let Some(error) = received.decode_error() {
             let error = TransportError::new(error.kind(), error.message());
@@ -274,10 +302,17 @@ async fn next_delivery<S: MessageSource>(
         error
     };
     let shutdown = match until {
-        RunUntil::Idle => return source.recv().await.map_err(recv_error),
+        RunUntil::Idle => {
+            return receive(source, service, transport)
+                .await
+                .map_err(recv_error)
+        }
         RunUntil::AllIdle(member) => loop {
             let activity = member.activity();
-            if let Some(received) = source.recv().await.map_err(recv_error)? {
+            if let Some(received) = receive(source, service, transport)
+                .await
+                .map_err(recv_error)?
+            {
                 return Ok(Some(received));
             }
             if member.found_empty(activity) {
@@ -291,7 +326,12 @@ async fn next_delivery<S: MessageSource>(
         if shutdown.is_triggered() {
             return Ok(None);
         }
-        match select(pin!(source.recv()), shutdown.triggered()).await {
+        match select(
+            pin!(receive(source, service, transport)),
+            shutdown.triggered(),
+        )
+        .await
+        {
             Either::Left((Ok(Some(received)), _)) => return Ok(Some(received)),
             Either::Left((Ok(None), _)) => {}
             Either::Left((Err(error), _)) => return Err(recv_error(error)),
@@ -521,7 +561,49 @@ type RecvOutput<S> = (
 );
 type RecvFuture<'s, S> = Pin<Box<dyn Future<Output = RecvOutput<S>> + Send + 's>>;
 
+// One timer per delivery, including queueing, ordered retry backoff and
+// settlement. Concurrent lanes share the same delivery.
+#[cfg(feature = "metrics")]
+struct DeliveryTimer {
+    started: std::time::Instant,
+    service: Option<String>,
+    transport: &'static str,
+    attempt: &'static str,
+}
+
+#[cfg(feature = "metrics")]
+impl DeliveryTimer {
+    fn start(
+        service: Option<&str>,
+        transport: &'static str,
+        received: &impl ReceivedMessage,
+    ) -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            service: service.map(str::to_owned),
+            transport,
+            attempt: crate::telemetry::attempt_bucket(received.attempts()),
+        }
+    }
+}
+
+#[cfg(feature = "metrics")]
+impl Drop for DeliveryTimer {
+    fn drop(&mut self) {
+        crate::metrics::Timing::InFlight.observe(
+            self.service.as_deref(),
+            &[
+                ("transport", self.transport),
+                ("attempt_bucket", self.attempt),
+            ],
+            self.started.elapsed(),
+        );
+    }
+}
+
 struct InFlight<M> {
+    #[cfg(feature = "metrics")]
+    _timer: DeliveryTimer,
     received: M,
     message: Arc<Message>,
     remaining: usize,
@@ -691,6 +773,8 @@ where
                 return;
             }
         };
+        #[cfg(feature = "metrics")]
+        let _timer = DeliveryTimer::start(service, self.transport, &received);
         if let Some(error) = received.decode_error() {
             let error = TransportError::new(error.kind(), error.message());
             let error = self.router.undecodable(received.message(), error);
@@ -730,6 +814,8 @@ where
         self.in_flight.insert(
             sequence,
             InFlight {
+                #[cfg(feature = "metrics")]
+                _timer,
                 received,
                 message,
                 remaining,

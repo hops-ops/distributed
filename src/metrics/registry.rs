@@ -193,10 +193,69 @@ pub(crate) struct HistogramBucketSnapshot {
     pub(crate) count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Timing {
+    Claim,
+    Publish,
+    Age,
+    Receive,
+    InFlight,
+}
+
+impl Timing {
+    fn family(self) -> MetricFamily {
+        match self {
+            Self::Claim => MetricFamily::histogram(
+                "distributed_outbox_claim_duration_seconds",
+                "Duration of an outbox claim call in seconds.",
+            ),
+            Self::Publish => MetricFamily::histogram(
+                "distributed_outbox_publish_duration_seconds",
+                "Duration of an outbox publish attempt in seconds.",
+            ),
+            Self::Age => MetricFamily::histogram(
+                "distributed_outbox_message_age_seconds",
+                "Age at the start of an outbox publish attempt in seconds.",
+            ),
+            Self::Receive => MetricFamily::histogram(
+                "distributed_transport_receive_duration_seconds",
+                "Duration of a source receive call in seconds.",
+            ),
+            Self::InFlight => MetricFamily::histogram(
+                "distributed_transport_in_flight_duration_seconds",
+                "Time a delivery was held by the runner in seconds.",
+            ),
+        }
+    }
+
+    pub(crate) fn observe(
+        self,
+        service: Option<&str>,
+        dimensions: &[(&'static str, &str)],
+        duration: std::time::Duration,
+    ) {
+        let mut labels = service_labels(&crate::telemetry::service_label(service));
+        labels.extend(
+            dimensions
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), v.to_owned())),
+        );
+        let registry = registry();
+        registry
+            .lock(&registry.timings)
+            .entry(self)
+            .or_default()
+            .entry(labels)
+            .or_insert_with(Histogram::new)
+            .observe(duration.as_secs_f64());
+    }
+}
+
 type Labels = Vec<(String, String)>;
 
 #[derive(Default)]
 pub(crate) struct MetricsRegistry {
+    timings: Mutex<BTreeMap<Timing, BTreeMap<Labels, Histogram>>>,
     http_requests: Mutex<BTreeMap<Labels, Histogram>>,
     direct_failures: Mutex<BTreeMap<Labels, u64>>,
     direct_publishes: Mutex<BTreeMap<Labels, Histogram>>,
@@ -374,7 +433,7 @@ impl MetricsRegistry {
         let graphql_request_total = self.clone_locked(&self.graphql_request_total);
         let graphql_request_duration = self.clone_locked(&self.graphql_request_duration);
 
-        MetricsSnapshot {
+        let mut snapshot = MetricsSnapshot {
             families: vec![
                 SERVICE_INFO_FAMILY.snapshot(
                     service_info
@@ -508,11 +567,30 @@ impl MetricsRegistry {
                         .collect(),
                 ),
             ],
+        };
+        let mut timings = self.clone_locked(&self.timings);
+        for timing in [
+            Timing::Claim,
+            Timing::Publish,
+            Timing::Age,
+            Timing::Receive,
+            Timing::InFlight,
+        ] {
+            let rows = timings.remove(&timing).unwrap_or_default();
+            snapshot.families.push(
+                timing.family().snapshot(
+                    rows.into_iter()
+                        .map(|(labels, h)| MetricSample::histogram(labels, &h))
+                        .collect(),
+                ),
+            );
         }
+        snapshot
     }
 
     #[cfg(test)]
     pub(super) fn reset(&self) {
+        self.lock(&self.timings).clear();
         self.lock(&self.http_requests).clear();
         self.lock(&self.direct_failures).clear();
         self.lock(&self.direct_publishes).clear();

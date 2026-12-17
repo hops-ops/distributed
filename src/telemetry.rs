@@ -119,6 +119,8 @@ pub(crate) mod privacy_policy {
         super::metric_labels::OUTCOME,
         super::metric_labels::FAILURE_CLASS,
         super::metric_labels::ACTION,
+        "source",
+        "attempt_bucket",
         "method",
         "route",
         "status_code",
@@ -146,6 +148,18 @@ pub(crate) mod privacy_policy {
         "http_route",
         "http_user_agent",
     ];
+}
+
+#[cfg(feature = "metrics")]
+pub(crate) fn attempt_bucket(attempt: u32) -> &'static str {
+    match attempt {
+        0 => "unknown",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4..=10 => "4-10",
+        _ => "11+",
+    }
 }
 
 #[cfg(feature = "metrics")]

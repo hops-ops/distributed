@@ -346,6 +346,8 @@ fn metrics_record_success_and_failure_settlement_outcomes() {
     assert!(outcome.is_ok());
 
     let text = crate::metrics::prometheus_text();
+    assert!(text.contains(r#"distributed_transport_receive_duration_seconds_count{service="metrics-runner-settlement",transport="unknown",outcome="received"} 2"#));
+    assert!(text.contains(r#"distributed_transport_in_flight_duration_seconds_count{service="metrics-runner-settlement",transport="unknown",attempt_bucket="1"} 2"#));
     assert!(
             text.contains(
                 "distributed_transport_messages_total{service=\"metrics-runner-settlement\",transport=\"unknown\",message_kind=\"event\",outcome=\"ack\"} 1"
