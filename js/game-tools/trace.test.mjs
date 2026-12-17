@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GameClient, GameErrorCode } from '@hops-ops/distributed/game';
 import { avatar, delta, FakeNetwork, FakeScheduler, welcome } from '../tests/fixtures/game-harness.mjs';
-import { TransferTrace } from './trace.mjs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TransferTrace, recordTrace, replayRecording, compareRecordings } from './trace.mjs';
 
 const PRIVATE = 'sentinel-private-draft';
 const clean = value => assert.ok(!JSON.stringify(value).includes(PRIVATE), 'private data in diagnostics');
@@ -73,7 +76,7 @@ async function contract(t) {
 	}
 }
 
-async function journey(t) {
+async function journey(t, save = undefined) {
 	const { trace, client, clock, cross } = await fixture(t);
 	client.sendInput(1);
 	client.sendInput(2);
@@ -92,7 +95,9 @@ async function journey(t) {
 	await clock.advance(124);
 	delayed.send(delta({ serverTick: 8, creates: [avatar(1, 3)] }));
 	trace.mark(trace.current, 'ownership', { room: 'b', tick: 8, generation: 3, ticket: PRIVATE });
-	trace.mark(1, 'settlement', { room: 'a', tick: 423, generation: 1, sequence: 2, applied: true });
+	const receipt = { room: 'a', tick: 423, generation: 1, sequence: 2 };
+	if (save) await save(receipt);
+	trace.mark(1, 'settlement', { ...receipt, applied: Boolean(save) });
 	assert.throws(() => trace.mark(3, 'ownership', { room: 'other' }), /Unrelated/);
 	const [first, second, third] = trace.snapshot().attempts;
 	assert.deepEqual([first.sourceTick, first.welcomeTick, first.firstTick], [420, 1, 2]);
@@ -130,4 +135,85 @@ test('DGT-002 onward admission before an intermediate frame or delta', async t =
 	assert.equal(next.sourceTick, 3);
 	assert.equal(next.firstTick, 203);
 	assert.deepEqual(next.forwarded, [{ sourceSeq: 1, destinationSeq: 1 }]);
+});
+
+const fixtureMeta = {
+	initial: 'visitor-at-a', config: 'a-b-a-b', seed: 0, schema: 'avatar-1',
+	build: 'sdk-1', content: 'rooms-v1', faults: [{ kind: 'delay', attempt: 3, ms: 120 }]
+};
+const recordingFields = ['ackSeq', 'replayed', 'settled'];
+
+function project({ attempts }) {
+	return recordTrace(fixtureMeta, recordingFields, attempts.flatMap(attempt => [
+		{ attempt: attempt.attempt, room: attempt.from, tick: attempt.sourceTick,
+			fields: { ackSeq: attempt.ackSeq, replayed: null, settled: null } },
+		{ attempt: attempt.attempt, room: attempt.to, tick: attempt.firstTick,
+			fields: { ackSeq: attempt.firstAck, replayed: attempt.replayedInputs, settled: null } },
+		...attempt.markers.filter(m => m.kind === 'settlement').map(m => ({
+			attempt: attempt.attempt, room: m.room, tick: m.tick,
+			fields: { ackSeq: null, replayed: null, settled: m.applied }
+		}))
+	]));
+}
+
+test('DGT-003 unit: reject incompatible data before playback and export safe fields only', () => {
+	const row = { attempt: 1, room: 'a', tick: 2, fields: { x: 4, ticket: PRIVATE } };
+	const base = recordTrace({ ...fixtureMeta, account: PRIVATE }, ['x'], [row]);
+	clean(base);
+	assert.throws(() => recordTrace(fixtureMeta, ['ticket'], [row]), /Unsafe field/);
+	assert.throws(() => recordTrace(fixtureMeta, ['x'], [{ ...row, fields: { x: PRIVATE } }]), /Unsafe field/);
+	assert.throws(() => recordTrace(fixtureMeta, ['x'], [row, { ...row, tick: 1 }]), /room ticks/);
+	assert.throws(() => replayRecording({ ...base, version: 2 }, fixtureMeta), /version/);
+	let visited = 0;
+	for (const replacement of [{ schema: 'v0' }, { seed: 42 }, { initial: 'other' }, { config: 'demo' },
+		{ build: 'other' }, { content: 'v0' }, { faults: [] }]) {
+		assert.throws(() => replayRecording(base, { ...fixtureMeta, ...replacement }, () => visited++),
+			/Incompatible recording metadata/);
+	}
+	assert.equal(visited, 0);
+});
+
+test('DGT-003 contract: correlate late observations per host and identify the first difference', async t => {
+	const baseline = project(await journey(t));
+	const comparison = structuredClone(baseline);
+	const rows = comparison.rows;
+	// The two local streams are unchanged even if a source settlement
+	// precedes the destination admission in the collector.
+	[rows[1], rows[2]] = [rows[2], rows[1]];
+	assert.ok(compareRecordings(baseline, comparison).equal);
+	rows[2].fields.replayed = 99;
+	rows[4].fields.ackSeq = 31;
+	assert.deepEqual(compareRecordings(baseline, comparison), {
+		equal: false, divergence: { attempt: 1, room: 'b', tick: 2, field: 'replayed', expected: 2, actual: 99 }
+	});
+	const missing = structuredClone(baseline);
+	missing.rows.pop();
+	assert.equal(compareRecordings(baseline, missing).divergence.field, '$present');
+	assert.equal(compareRecordings(missing, baseline).divergence.actual, true);
+});
+
+test('DGT-003 journey: fresh isolated commits vs playback of recorded settlements', async t => {
+	let writes = 0;
+	async function fresh() {
+		const dir = await mkdtemp(join(tmpdir(), 'dgt-'));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const path = join(dir, 'receipt.json');
+		const result = await journey(t, async receipt => {
+			await writeFile(path, JSON.stringify(receipt), { flag: 'wx' });
+			writes++;
+		});
+		assert.deepEqual(JSON.parse(await readFile(path)), { room: 'a', tick: 423, generation: 1, sequence: 2 });
+		return project(result);
+	}
+	const baseline = await fresh();
+	const copy = JSON.parse(JSON.stringify(baseline));
+	for (let i = 0; i < 2; i++) {
+		const outcomes = [];
+		const playback = replayRecording(copy, fixtureMeta, row => outcomes.push(row));
+		assert.deepEqual(outcomes, baseline.rows);
+		assert.ok(compareRecordings(baseline, playback).equal);
+		assert.equal(writes, 1);
+	}
+	assert.ok(compareRecordings(baseline, await fresh()).equal);
+	assert.equal(writes, 2);
 });

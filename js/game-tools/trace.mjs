@@ -147,3 +147,103 @@ export class TransferTrace {
 		};
 	}
 }
+
+// A short *observation* recording. The driver registers the safe scalar
+// fields and a reproducible fixture (initial condition + config). The raw
+// host tape may contain admission claims and must stay outside diagnostics.
+function metadata(meta) {
+	const { build, schema, content, config, initial, seed, faults } = meta;
+	check(Array.isArray(faults) && faults.length <= 256, 'Invalid fault schedule');
+	return {
+		build: alias(build), schema: typeof schema === 'number' ? count(schema) : alias(schema),
+		content: alias(content), config: alias(config), initial: alias(initial), seed: count(seed),
+		faults: faults.map(({ attempt, kind, ms, actor, room }) => {
+			check(['delay', 'stall', 'refusal', 'loss', 'jitter', 'reorder', 'transfer'].includes(kind),
+				'Unknown fault');
+			const fault = { attempt: count(attempt), kind, ms: count(ms) };
+			if (actor != null) fault.actor = alias(actor);
+			if (room != null) fault.room = alias(room);
+			return fault;
+		})
+	};
+}
+
+function channel({ attempt, room, actor }) {
+	return [actor ?? '', attempt, room].join('/');
+}
+
+export function recordTrace(meta, fields, rows) {
+	check(Array.isArray(fields) && fields.length > 0 && fields.length <= 64 &&
+		new Set(fields).size === fields.length, 'Invalid field registration');
+	for (const field of fields) {
+		check(typeof field === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(field) &&
+			!/ticket|credential|account|principal|secret|token|draft|password|nonce|payload|constructor/i.test(field),
+			'Unsafe field registration');
+	}
+	check(Array.isArray(rows) && rows.length > 0 && rows.length <= 4096, 'Invalid recording length');
+	const ticks = new Map();
+	const observations = rows.map(row => {
+		const observation = {
+			attempt: count(row.attempt), room: alias(row.room), tick: count(row.tick), fields: {}
+		};
+		if (row.actor != null) observation.actor = alias(row.actor);
+		const key = channel(observation);
+		check((ticks.get(key) ?? 0) <= row.tick, 'Out-of-order room ticks');
+		ticks.set(key, row.tick);
+		for (const field of fields) {
+			check(Object.hasOwn(row.fields, field), 'Missing registered field');
+			const value = row.fields[field];
+			check(value === null || typeof value === 'boolean' || Number.isFinite(value), 'Unsafe field value');
+			observation.fields[field] = value;
+		}
+		return observation;
+	});
+	return { version: 1, meta: metadata(meta), fields: fields.slice(), rows: observations };
+}
+
+// Validate the entire recording before delivering any observations. This
+// plays recorded outcomes only. A fresh execution runs the fixture separately.
+export function replayRecording(recording, expectedMeta, visit) {
+	check(recording?.version === 1, 'Incompatible recording version');
+	const copy = recordTrace(recording.meta, recording.fields, recording.rows);
+	check(JSON.stringify(copy.meta) === JSON.stringify(metadata(expectedMeta)), 'Incompatible recording metadata');
+	if (visit) {
+		for (const row of copy.rows) visit(structuredClone(row));
+	}
+	return copy;
+}
+
+// Preserve order within each host visit. Interleaved messages from different
+// hosts may arrive in different orders. Break ties using the reference trace,
+// never by comparing one room's tick number with another's.
+export function compareRecordings(reference, candidate) {
+	const left = replayRecording(reference, reference.meta);
+	const right = replayRecording(candidate, left.meta);
+	check(JSON.stringify(left.fields) === JSON.stringify(right.fields), 'Incompatible field registration');
+	const byVisit = new Map();
+	for (const row of right.rows) {
+		const key = channel(row);
+		if (!byVisit.has(key)) byVisit.set(key, { next: 0, rows: [] });
+		byVisit.get(key).rows.push(row);
+	}
+	const mismatch = (row, field, expected, actual) => {
+		const divergence = { attempt: row.attempt, room: row.room, tick: row.tick, field, expected, actual };
+		if (row.actor !== undefined) divergence.actor = row.actor;
+		return { equal: false, divergence };
+	};
+	for (const row of left.rows) {
+		const group = byVisit.get(channel(row));
+		const other = group?.rows[group.next++];
+		if (!other) return mismatch(row, '$present', true, false);
+		if (row.tick !== other.tick) return mismatch(row, '$tick', row.tick, other.tick);
+		for (const field of left.fields) {
+			if (row.fields[field] !== other.fields[field]) {
+				return mismatch(row, field, row.fields[field], other.fields[field]);
+			}
+		}
+	}
+	for (const { next, rows } of byVisit.values()) {
+		if (next < rows.length) return mismatch(rows[next], '$present', false, true);
+	}
+	return { equal: true, divergence: null };
+}
