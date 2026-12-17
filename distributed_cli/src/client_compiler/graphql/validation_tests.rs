@@ -77,6 +77,16 @@ fn filter_and_order_arguments_outside_the_manifest_are_refused() {
             code: "client.filter.boolean_required",
         },
         Row {
+            name: "null IN list",
+            source: "query Q { todos(where: {priority: {_in: null}}) { id } }",
+            code: "client.filter.list_required",
+        },
+        Row {
+            name: "null item in a literal IN list",
+            source: "query Q { todos(where: {priority: {_in: [1, null]}}) { id } }",
+            code: "client.filter.literal_type",
+        },
+        Row {
             name: "literal filter on an unknown field of a related model",
             source: "query Q { todos(where: {owner: {secret: {_eq: 1}}}) { id } }",
             code: "client.filter.field_denied_or_unknown",
@@ -121,6 +131,16 @@ fn filter_and_order_arguments_outside_the_manifest_are_refused() {
             name: "IN variable item of the wrong type",
             source: "query Q($p: String!) { todos(where: {priority: {_in: [$p, 1]}}) { id } }",
             code: "client.variable.type_mismatch",
+        },
+        Row {
+            name: "nullable variable in an IN list",
+            source: "query Q($p: Int) { todos(where: {priority: {_in: [$p, 1]}}) { id } }",
+            code: "client.variable.type_mismatch",
+        },
+        Row {
+            name: "null item in a mixed IN list",
+            source: "query Q($p: Int!) { todos(where: {priority: {_in: [$p, null]}}) { id } }",
+            code: "client.filter.literal_type",
         },
         Row {
             name: "literal operand of the wrong scalar beside a variable operand",
@@ -252,6 +272,9 @@ fn filter_and_order_arguments_outside_the_manifest_are_refused() {
 #[test]
 fn filter_and_order_arguments_inside_the_manifest_compile() {
     for source in [
+        // v5 uses the JSON field codec for _has_key in fully folded subtrees.
+        "query Q { todos(where: {payload: {_has_key: 3}}) { id } }",
+        "query Q($id: ID!) { todos(where: {_and: [{payload: {_has_key: 3}}, {id: {_eq: $id}}]}) { id } }",
         "query Q { todos(where: {_and: null, title: {_is_null: true}, payload: {_has_key: \"a\"}}) { id } }",
         "query Q($id: ID!) { todos(where: {_and: null, id: {_eq: $id}, priority: {_in: [1, 2]}, title: {_is_null: false}, payload: {_has_key: \"a\"}}) { id } }",
         "query Q($p: Int!, $b: Boolean, $k: String) { todos(where: {priority: {_in: [1, 2], _eq: $p, _nin: [$p]}, title: {_is_null: $b}, payload: {_has_key: $k}}) { id } }",

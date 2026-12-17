@@ -127,263 +127,470 @@ pub(super) fn filter_depth_from_selection(selection_depth: usize, root_offset: u
         .expect("compiler selection depth fits in u64")
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_filter_source(
-    source: &CompiledArgument,
-    model: &ClientModel,
-    input: &ClientFilterInput,
-    expected_type: &str,
-    variables: &[CompiledVariable],
-    manifest: &ClientManifest,
-    execution: &ClientExecutionLimits,
-    document: &ClientDocument,
-    position: Pos,
-    depth: u64,
-    constraints: &mut BTreeMap<String, VariableUseConstraint>,
-) -> Result<(), ClientCompileError> {
-    validate_filter_depth(model, execution, depth, document, position)?;
-    match source {
-        CompiledArgument::Literal { value, .. } => validate_filter_literal(
-            value, model, input, manifest, execution, document, position, depth,
-        ),
-        CompiledArgument::Variable(name) => {
-            validate_nested_variable(name, expected_type, variables, document, position)?;
-            constrain_variable(constraints, name, VariableUseConstraint::filter(depth));
-            Ok(())
+/// Constant subtrees are folded into JSON by `compile_argument_source`.
+/// Borrow either representation so each filter and order rule runs once.
+#[derive(Clone, Copy)]
+enum Argument<'a> {
+    Literal(&'a JsonValue),
+    Variable(&'a str),
+    List(&'a [CompiledArgument]),
+    Object(&'a BTreeMap<String, CompiledArgument>),
+}
+
+impl<'a> From<&'a CompiledArgument> for Argument<'a> {
+    fn from(source: &'a CompiledArgument) -> Self {
+        match source {
+            CompiledArgument::Literal { value, .. } => Self::Literal(value),
+            CompiledArgument::Variable(name) => Self::Variable(name),
+            CompiledArgument::List(items) => Self::List(items),
+            CompiledArgument::Object(fields) => Self::Object(fields),
         }
-        CompiledArgument::List(_) => Err(source_error(
-            "client.filter.object_required",
-            format!("filter for model `{}` must be an object or null", model.id),
-            document,
-            position,
-        )),
-        CompiledArgument::Object(values) => {
-            for (name, value) in values {
-                match name.as_str() {
-                    "_and" | "_or" => match value {
-                        CompiledArgument::List(items) => {
-                            validate_filter_width(
-                                name,
-                                items.len(),
-                                execution.max_bool_width,
-                                document,
-                                position,
-                            )?;
-                            for item in items {
-                                if let CompiledArgument::Variable(variable) = item {
-                                    validate_nested_variable(
-                                        variable,
-                                        &format!("{}!", input.type_name),
-                                        variables,
-                                        document,
-                                        position,
-                                    )?;
-                                    constrain_variable(
-                                        constraints,
-                                        variable,
-                                        VariableUseConstraint::filter(depth.saturating_add(1)),
-                                    );
-                                } else {
-                                    validate_filter_source(
-                                        item,
-                                        model,
-                                        input,
-                                        &input.type_name,
-                                        variables,
-                                        manifest,
-                                        execution,
-                                        document,
-                                        position,
-                                        depth.saturating_add(1),
-                                        constraints,
-                                    )?;
-                                }
-                            }
-                        }
-                        CompiledArgument::Variable(variable) => {
-                            validate_nested_variable(
-                                variable,
-                                &format!("[{}!]", input.type_name),
-                                variables,
-                                document,
-                                position,
-                            )?;
-                            constrain_variable(
-                                constraints,
-                                variable,
-                                VariableUseConstraint::list(
-                                    execution.max_bool_width,
-                                    Some(VariableUseConstraint::filter(depth.saturating_add(1))),
-                                ),
-                            );
-                        }
-                        CompiledArgument::Literal { value, .. } => {
-                            validate_filter_literal(
-                                &json_singleton(name, value.clone()),
-                                model,
-                                input,
-                                manifest,
-                                execution,
-                                document,
-                                position,
-                                depth,
-                            )?;
-                        }
-                        CompiledArgument::Object(_) => {
-                            return Err(source_error(
-                                "client.filter.boolean_list",
-                                format!("filter operator `{name}` must contain a list of objects"),
-                                document,
-                                position,
-                            ));
-                        }
-                    },
-                    "_not" => validate_filter_source(
-                        value,
-                        model,
-                        input,
-                        &input.type_name,
-                        variables,
-                        manifest,
-                        execution,
-                        document,
-                        position,
-                        depth.saturating_add(1),
-                        constraints,
-                    )?,
-                    field_name => {
-                        if let Some(filter_field) =
-                            input.fields.iter().find(|field| field.name == field_name)
-                        {
-                            let field = model.field(field_name).ok_or_else(|| {
-                                ClientCompileError::manifest(
-                                    "client.manifest.filter_field",
-                                    format!(
-                                        "filter plan for model `{}` references absent field `{field_name}`",
-                                        model.id
-                                    ),
-                                )
-                            })?;
-                            validate_filter_comparison_source(
-                                value,
-                                model,
-                                field,
-                                filter_field,
-                                variables,
-                                execution,
-                                document,
-                                position,
-                                constraints,
-                            )?;
-                        } else if let Some(relationship_input) = input
-                            .relationships
-                            .iter()
-                            .find(|relationship| relationship.field == field_name)
-                        {
-                            let relationship = model.relationship(field_name).ok_or_else(|| {
-                                ClientCompileError::manifest(
-                                    "client.manifest.filter_relationship",
-                                    format!(
-                                        "filter plan for model `{}` references absent relationship `{field_name}`",
-                                        model.id
-                                    ),
-                                )
-                            })?;
-                            let target = manifest.models.get(&relationship.target_model).ok_or_else(|| {
-                                ClientCompileError::manifest(
-                                    "client.manifest.filter_relationship",
-                                    format!(
-                                        "filter relationship `{}.{field_name}` has an absent target",
-                                        model.id
-                                    ),
-                                )
-                            })?;
-                            validate_filter_source(
-                                value,
-                                target,
-                                &target.filter_input,
-                                &relationship_input.target_type,
-                                variables,
-                                manifest,
-                                execution,
-                                document,
-                                position,
-                                depth.saturating_add(1),
-                                constraints,
-                            )?;
-                        } else {
-                            return Err(source_error(
-                                "client.filter.field_denied_or_unknown",
-                                format!(
-                                    "filter field `{field_name}` is absent from selected model `{}`",
-                                    model.id
-                                ),
-                                document,
-                                position,
-                            ));
-                        }
+    }
+}
+
+impl<'a> Argument<'a> {
+    fn fields(self) -> Option<impl Iterator<Item = (&'a String, Self)>> {
+        let (json, mixed) = match self {
+            Self::Literal(JsonValue::Object(fields)) => (Some(fields), None),
+            Self::Object(fields) => (None, Some(fields)),
+            _ => return None,
+        };
+        let literals = json
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name, Self::Literal(value)));
+        let expressions = mixed
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name, Self::from(value)));
+        Some(literals.chain(expressions))
+    }
+
+    fn items(self) -> Option<(usize, impl Iterator<Item = Self>)> {
+        let (json, mixed): (&[_], &[_]) = match self {
+            Self::Literal(JsonValue::Array(items)) => (items, &[]),
+            Self::List(items) => (&[], items),
+            _ => return None,
+        };
+        let items = json
+            .iter()
+            .map(Self::Literal)
+            .chain(mixed.iter().map(Self::from));
+        Some((json.len() + mixed.len(), items))
+    }
+}
+
+pub(super) struct QueryArgument<'a> {
+    pub(super) source: &'a CompiledArgument,
+    pub(super) argument: &'a ClientArgument,
+    pub(super) variables: &'a [CompiledVariable],
+    pub(super) manifest: &'a ClientManifest,
+    pub(super) document: &'a ClientDocument,
+    pub(super) position: Pos,
+}
+
+impl QueryArgument<'_> {
+    fn error(&self, code: &'static str, message: impl Into<String>) -> ClientCompileError {
+        source_error(code, message, self.document, self.position)
+    }
+
+    fn variable(&self, name: &str, expected: &str) -> Result<(), ClientCompileError> {
+        let variable = self
+            .variables
+            .iter()
+            .find(|variable| variable.name == name)
+            .expect("nested variable existence checked while compiling arguments");
+        let expected_type = Type::new(expected).ok_or_else(|| {
+            ClientCompileError::manifest(
+                "client.manifest.argument_type",
+                format!("invalid nested variable target type `{expected}`"),
+            )
+        })?;
+        if variable_type_compatible(&variable.graphql_type, &expected_type) {
+            return Ok(());
+        }
+        Err(self.error(
+            "client.variable.type_mismatch",
+            format!(
+                "nested variable `${name}` has type `{}`; selected filter/order position requires `{expected}`",
+                variable.graphql_type
+            ),
+        ))
+    }
+
+    pub(super) fn validate_filter(
+        &self,
+        model: &ClientModel,
+        depth: u64,
+        constraints: &mut BTreeMap<String, VariableUseConstraint>,
+    ) -> Result<(), ClientCompileError> {
+        self.filter(
+            self.source.into(),
+            model,
+            &self.argument.graphql_type(),
+            depth,
+            constraints,
+        )
+    }
+
+    fn filter(
+        &self,
+        source: Argument<'_>,
+        model: &ClientModel,
+        expected_type: &str,
+        depth: u64,
+        constraints: &mut BTreeMap<String, VariableUseConstraint>,
+    ) -> Result<(), ClientCompileError> {
+        let execution = &self.manifest.execution;
+        if depth > MAX_OBJECT_DEPTH as u64 {
+            return Err(self.error(
+                "client.filter.safety_depth",
+                format!(
+                    "filter for model `{}` exceeds the compiler safety depth {MAX_OBJECT_DEPTH}",
+                    model.id
+                ),
+            ));
+        }
+        if depth > execution.max_depth {
+            return Err(self.error(
+                "client.filter.depth_limit",
+                format!(
+                    "filter for model `{}` reaches semantic depth {depth}, exceeding max_depth {}",
+                    model.id, execution.max_depth
+                ),
+            ));
+        }
+        match source {
+            Argument::Literal(JsonValue::Null) => return Ok(()),
+            Argument::Variable(name) => {
+                self.variable(name, expected_type)?;
+                constrain_variable(constraints, name, VariableUseConstraint::filter(depth));
+                return Ok(());
+            }
+            _ => {}
+        }
+        let fields = source.fields().ok_or_else(|| {
+            self.error(
+                "client.filter.object_required",
+                format!("filter for model `{}` must be an object or null", model.id),
+            )
+        })?;
+        let input = &model.filter_input;
+        let nested = depth.saturating_add(1);
+        let mixed_filter = matches!(source, Argument::Object(_));
+        for (name, value) in fields {
+            match name.as_str() {
+                "_and" | "_or" => self.boolean_list(name, value, model, nested, constraints)?,
+                "_not" => self.filter(value, model, &input.type_name, nested, constraints)?,
+                _ => {
+                    if let Some(field) = input.fields.iter().find(|field| field.name == *name) {
+                        self.comparison(value, model, field, mixed_filter, constraints)?;
+                    } else {
+                        let target = self.relationship_target(model, name)?;
+                        self.filter(
+                            value,
+                            target,
+                            &target.filter_input.type_name,
+                            nested,
+                            constraints,
+                        )?;
                     }
                 }
             }
-            Ok(())
         }
+        Ok(())
     }
-}
 
-pub(super) fn validate_filter_depth(
-    model: &ClientModel,
-    execution: &ClientExecutionLimits,
-    depth: u64,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    if depth > MAX_OBJECT_DEPTH as u64 {
-        return Err(source_error(
-            "client.filter.safety_depth",
+    fn relationship_target(
+        &self,
+        model: &ClientModel,
+        name: &str,
+    ) -> Result<&ClientModel, ClientCompileError> {
+        let input = model
+            .filter_input
+            .relationships
+            .iter()
+            .find(|rel| rel.field == name)
+            .ok_or_else(|| {
+                self.error(
+                    "client.filter.field_denied_or_unknown",
+                    format!(
+                        "filter field `{name}` is absent from selected model `{}`",
+                        model.id
+                    ),
+                )
+            })?;
+        let relationship = model.relationship(name).ok_or_else(|| {
+            ClientCompileError::manifest(
+                "client.manifest.filter_relationship",
+                format!(
+                    "filter plan for model `{}` references absent relationship `{name}`",
+                    model.id
+                ),
+            )
+        })?;
+        let target = self
+            .manifest
+            .models
+            .get(&relationship.target_model)
+            .ok_or_else(|| {
+                ClientCompileError::manifest(
+                    "client.manifest.filter_relationship",
+                    format!(
+                        "filter relationship `{}.{name}` has an absent target",
+                        model.id
+                    ),
+                )
+            })?;
+        if input.target_type != target.filter_input.type_name {
+            return Err(ClientCompileError::manifest(
+                "client.manifest.filter_relationship",
+                format!(
+                    "filter relationship `{}.{name}` targets input `{}` but model `{}` declares `{}`",
+                    model.id,
+                    input.target_type,
+                    target.id,
+                    target.filter_input.type_name
+                ),
+            ));
+        }
+        Ok(target)
+    }
+
+    fn boolean_list(
+        &self,
+        operator: &str,
+        value: Argument<'_>,
+        model: &ClientModel,
+        depth: u64,
+        constraints: &mut BTreeMap<String, VariableUseConstraint>,
+    ) -> Result<(), ClientCompileError> {
+        let input_type = &model.filter_input.type_name;
+        let limit = self.manifest.execution.max_bool_width;
+        match value {
+            Argument::Literal(JsonValue::Null) => return Ok(()),
+            Argument::Variable(name) => {
+                self.variable(name, &format!("[{input_type}!]"))?;
+                constrain_variable(
+                    constraints,
+                    name,
+                    VariableUseConstraint::list(limit, Some(VariableUseConstraint::filter(depth))),
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
+        let (len, items) = value.items().ok_or_else(|| {
+            self.error(
+                "client.filter.boolean_list",
+                format!("filter operator `{operator}` must contain a list of objects"),
+            )
+        })?;
+        self.width(operator, len, limit)?;
+        for item in items {
+            if let Argument::Variable(name) = item {
+                self.variable(name, &format!("{input_type}!"))?;
+                constrain_variable(constraints, name, VariableUseConstraint::filter(depth));
+            } else {
+                self.filter(item, model, input_type, depth, constraints)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn width(&self, operator: &str, actual: usize, maximum: u64) -> Result<(), ClientCompileError> {
+        let actual = u64::try_from(actual).unwrap_or(u64::MAX);
+        if actual <= maximum {
+            return Ok(());
+        }
+        Err(self.error(
+            "client.filter.width_limit",
             format!(
-                "filter for model `{}` exceeds the compiler safety depth {MAX_OBJECT_DEPTH}",
-                model.id
+                "filter operator `{operator}` contains {actual} items, exceeding its limit {maximum}"
             ),
-            document,
-            position,
-        ));
+        ))
     }
-    if depth > execution.max_depth {
-        return Err(source_error(
-            "client.filter.depth_limit",
+
+    fn comparison(
+        &self,
+        source: Argument<'_>,
+        model: &ClientModel,
+        semantics: &ClientFilterField,
+        mixed_filter: bool,
+        constraints: &mut BTreeMap<String, VariableUseConstraint>,
+    ) -> Result<(), ClientCompileError> {
+        let field_name = &semantics.name;
+        let field = model.field(field_name).ok_or_else(|| {
+            ClientCompileError::manifest(
+                "client.manifest.filter_field",
+                format!(
+                    "filter plan for model `{}` references absent field `{field_name}`",
+                    model.id
+                ),
+            )
+        })?;
+        let operators = source.fields().ok_or_else(|| {
+            self.error(
+                "client.filter.comparison_object",
+                format!(
+                    "filter field `{}.{field_name}` must contain a comparison object",
+                    model.id
+                ),
+            )
+        })?;
+        for (operator, operand) in operators {
+            if !semantics.operators.contains(operator) {
+                return Err(self.error(
+                    "client.filter.operator_denied_or_unknown",
+                    format!(
+                        "filter operator `{operator}` is absent from selected field `{}.{field_name}`",
+                        model.id
+                    ),
+                ));
+            }
+            match (operator.as_str(), operand) {
+                ("_in" | "_nin", Argument::Variable(name)) => {
+                    self.variable(name, &format!("[{}!]", field.scalar))?;
+                    constrain_variable(
+                        constraints,
+                        name,
+                        VariableUseConstraint::list(self.manifest.execution.max_in_list, None),
+                    );
+                }
+                ("_in" | "_nin", _) => {
+                    let (len, items) = operand.items().ok_or_else(|| {
+                        self.error(
+                            "client.filter.list_required",
+                            format!("filter operator `{operator}` requires a list"),
+                        )
+                    })?;
+                    self.width(operator, len, self.manifest.execution.max_in_list)?;
+                    for item in items {
+                        self.operand(item, model, field, &field.scalar, &field.codec, false)?;
+                    }
+                }
+                ("_is_null", Argument::Variable(name)) => self.variable(name, "Boolean")?,
+                ("_is_null", Argument::Literal(JsonValue::Bool(_) | JsonValue::Null)) => {}
+                ("_is_null", _) => {
+                    return Err(self.error(
+                        "client.filter.boolean_required",
+                        "filter operator `_is_null` requires a boolean or null",
+                    ));
+                }
+                // v5 checks literal _has_key against the JSON field codec in a
+                // folded filter, but requires a string in a mixed filter.
+                ("_has_key", _) if mixed_filter => {
+                    self.operand(operand, model, field, "String", "string", true)?
+                }
+                _ => self.operand(operand, model, field, &field.scalar, &field.codec, true)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn operand(
+        &self,
+        source: Argument<'_>,
+        model: &ClientModel,
+        field: &ClientField,
+        scalar: &str,
+        codec: &str,
+        nullable: bool,
+    ) -> Result<(), ClientCompileError> {
+        let value = match source {
+            Argument::Variable(name) if nullable => return self.variable(name, scalar),
+            Argument::Variable(name) => return self.variable(name, &format!("{scalar}!")),
+            Argument::Literal(value) => value,
+            Argument::List(_) | Argument::Object(_) => {
+                return Err(self.error(
+                    "client.filter.operand",
+                    format!(
+                        "filter operand on `{}.{}` cannot contain a nested variable",
+                        model.id, field.name
+                    ),
+                ));
+            }
+        };
+        if scalar_json_literal_matches(value, scalar, codec, nullable) {
+            return Ok(());
+        }
+        Err(self.error(
+            "client.filter.literal_type",
             format!(
-                "filter for model `{}` reaches semantic depth {depth}, exceeding max_depth {}",
-                model.id, execution.max_depth
+                "filter literal for `{}.{}` does not match scalar `{}` / codec `{}`{}",
+                model.id,
+                field.name,
+                scalar,
+                codec,
+                if nullable { " or null" } else { "" }
             ),
-            document,
-            position,
-        ));
+        ))
     }
-    Ok(())
+
+    pub(super) fn validate_order(
+        &self,
+        semantics: &ClientOrderSemantics,
+    ) -> Result<(), ClientCompileError> {
+        let source = Argument::from(self.source);
+        match source {
+            Argument::Literal(JsonValue::Null) => return Ok(()),
+            Argument::Variable(name) => return self.variable(name, &self.argument.graphql_type()),
+            _ => {}
+        }
+        let (_, entries) = source.items().ok_or_else(|| {
+            self.error(
+                "client.order.list_required",
+                "order_by must be a list or null",
+            )
+        })?;
+        for entry in entries {
+            if let Argument::Variable(name) = entry {
+                self.variable(name, &format!("{}!", self.argument.type_name))?;
+                continue;
+            }
+            let mut fields = entry.fields().ok_or_else(|| {
+                self.error(
+                    "client.order.object_required",
+                    "each order_by entry must be an object",
+                )
+            })?;
+            let (Some((field, direction)), None) = (fields.next(), fields.next()) else {
+                return Err(self.error(
+                    "client.order.ambiguous",
+                    "each order_by entry must contain exactly one field to declare priority",
+                ));
+            };
+            if !semantics.fields.contains(field) {
+                return Err(self.error(
+                    "client.order.field_denied_or_unknown",
+                    format!("order_by field `{field}` is absent from the selected model"),
+                ));
+            }
+            match direction {
+                Argument::Variable(name) => self.variable(name, "order_by")?,
+                Argument::Literal(JsonValue::String(value)) => {
+                    if !semantics.values.contains(value) {
+                        return Err(self.error(
+                            "client.order.direction",
+                            format!(
+                                "order_by direction `{value}` is absent from the selected manifest"
+                            ),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(self.error(
+                        "client.order.direction",
+                        format!("order_by field `{field}` must use a declared direction enum"),
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
-pub(super) fn validate_filter_width(
-    operator: &str,
-    actual: usize,
-    maximum: u64,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    let actual = u64::try_from(actual).unwrap_or(u64::MAX);
-    if actual <= maximum {
-        return Ok(());
-    }
-    Err(source_error(
-        "client.filter.width_limit",
-        format!(
-            "filter operator `{operator}` contains {actual} items, exceeding its limit {maximum}"
-        ),
-        document,
-        position,
-    ))
-}
-
-pub(super) fn constrain_variable(
+fn constrain_variable(
     constraints: &mut BTreeMap<String, VariableUseConstraint>,
     name: &str,
     constraint: VariableUseConstraint,
@@ -392,327 +599,6 @@ pub(super) fn constrain_variable(
         .entry(name.to_string())
         .and_modify(|existing| existing.intersect(&constraint))
         .or_insert(constraint);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_filter_comparison_source(
-    source: &CompiledArgument,
-    model: &ClientModel,
-    field: &ClientField,
-    semantics: &ClientFilterField,
-    variables: &[CompiledVariable],
-    execution: &ClientExecutionLimits,
-    document: &ClientDocument,
-    position: Pos,
-    constraints: &mut BTreeMap<String, VariableUseConstraint>,
-) -> Result<(), ClientCompileError> {
-    if let CompiledArgument::Literal { value, .. } = source {
-        let operators = value.as_object().ok_or_else(|| {
-            source_error(
-                "client.filter.comparison_object",
-                format!(
-                    "filter field `{}.{}` must contain a comparison object",
-                    model.id, field.name
-                ),
-                document,
-                position,
-            )
-        })?;
-        for (operator, operand) in operators {
-            if !semantics
-                .operators
-                .iter()
-                .any(|allowed| allowed == operator)
-            {
-                return Err(source_error(
-                    "client.filter.operator_denied_or_unknown",
-                    format!(
-                        "filter operator `{operator}` is absent from selected field `{}.{}`",
-                        model.id, field.name
-                    ),
-                    document,
-                    position,
-                ));
-            }
-            match operator.as_str() {
-                "_in" | "_nin" => {
-                    let items = operand.as_array().ok_or_else(|| {
-                        source_error(
-                            "client.filter.list_required",
-                            format!("filter operator `{operator}` requires a list"),
-                            document,
-                            position,
-                        )
-                    })?;
-                    validate_filter_width(
-                        operator,
-                        items.len(),
-                        execution.max_in_list,
-                        document,
-                        position,
-                    )?;
-                    for item in items {
-                        validate_filter_scalar_literal(
-                            item, model, field, false, document, position,
-                        )?;
-                    }
-                }
-                "_is_null" if !operand.is_boolean() && !operand.is_null() => {
-                    return Err(source_error(
-                        "client.filter.boolean_required",
-                        "filter operator `_is_null` requires a boolean or null",
-                        document,
-                        position,
-                    ));
-                }
-                "_is_null" => {}
-                "_has_key" => validate_filter_typed_literal(
-                    operand, model, field, "String", "string", true, document, position,
-                )?,
-                _ => {
-                    validate_filter_scalar_literal(operand, model, field, true, document, position)?
-                }
-            }
-        }
-        return Ok(());
-    }
-    let CompiledArgument::Object(operators) = source else {
-        return Err(source_error(
-            "client.filter.comparison_object",
-            format!(
-                "filter field `{}.{}` must contain a comparison object",
-                model.id, field.name
-            ),
-            document,
-            position,
-        ));
-    };
-    for (operator, operand) in operators {
-        if !semantics
-            .operators
-            .iter()
-            .any(|allowed| allowed == operator)
-        {
-            return Err(source_error(
-                "client.filter.operator_denied_or_unknown",
-                format!(
-                    "filter operator `{operator}` is absent from selected field `{}.{}`",
-                    model.id, field.name
-                ),
-                document,
-                position,
-            ));
-        }
-        match (operator.as_str(), operand) {
-            ("_in" | "_nin", CompiledArgument::Variable(variable)) => {
-                validate_nested_variable(
-                    variable,
-                    &format!("[{}!]", field.scalar),
-                    variables,
-                    document,
-                    position,
-                )?;
-                constrain_variable(
-                    constraints,
-                    variable,
-                    VariableUseConstraint::list(execution.max_in_list, None),
-                );
-            }
-            ("_in" | "_nin", CompiledArgument::List(items)) => {
-                validate_filter_width(
-                    operator,
-                    items.len(),
-                    execution.max_in_list,
-                    document,
-                    position,
-                )?;
-                for item in items {
-                    match item {
-                        CompiledArgument::Variable(variable) => validate_nested_variable(
-                            variable,
-                            &format!("{}!", field.scalar),
-                            variables,
-                            document,
-                            position,
-                        )?,
-                        item => validate_compiled_filter_literal(
-                            item, model, field, false, document, position,
-                        )?,
-                    }
-                }
-            }
-            (
-                "_in" | "_nin",
-                CompiledArgument::Literal {
-                    value: JsonValue::Array(items),
-                    ..
-                },
-            ) => {
-                validate_filter_width(
-                    operator,
-                    items.len(),
-                    execution.max_in_list,
-                    document,
-                    position,
-                )?;
-                for item in items {
-                    validate_filter_scalar_literal(item, model, field, false, document, position)?;
-                }
-            }
-            ("_in" | "_nin", _) => {
-                return Err(source_error(
-                    "client.filter.list_required",
-                    format!("filter operator `{operator}` requires a list"),
-                    document,
-                    position,
-                ));
-            }
-            ("_is_null", CompiledArgument::Variable(variable)) => {
-                validate_nested_variable(variable, "Boolean", variables, document, position)?;
-            }
-            (
-                "_is_null",
-                CompiledArgument::Literal {
-                    value: JsonValue::Bool(_) | JsonValue::Null,
-                    ..
-                },
-            ) => {}
-            ("_is_null", _) => {
-                return Err(source_error(
-                    "client.filter.boolean_required",
-                    "filter operator `_is_null` requires a boolean or null",
-                    document,
-                    position,
-                ));
-            }
-            ("_has_key", CompiledArgument::Variable(variable)) => {
-                validate_nested_variable(variable, "String", variables, document, position)?;
-            }
-            ("_has_key", operand) => validate_compiled_filter_typed_literal(
-                operand, model, field, "String", "string", true, document, position,
-            )?,
-            (_, CompiledArgument::Variable(variable)) => {
-                validate_nested_variable(variable, &field.scalar, variables, document, position)?;
-            }
-            (_, operand) => {
-                validate_compiled_filter_literal(operand, model, field, true, document, position)?
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_compiled_filter_literal(
-    source: &CompiledArgument,
-    model: &ClientModel,
-    field: &ClientField,
-    nullable: bool,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    validate_compiled_filter_typed_literal(
-        source,
-        model,
-        field,
-        &field.scalar,
-        &field.codec,
-        nullable,
-        document,
-        position,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_compiled_filter_typed_literal(
-    source: &CompiledArgument,
-    model: &ClientModel,
-    field: &ClientField,
-    scalar: &str,
-    codec: &str,
-    nullable: bool,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    let Some(value) = compiled_literal_json(source) else {
-        return Err(source_error(
-            "client.filter.operand",
-            format!(
-                "filter operand on `{}.{}` cannot contain a nested variable",
-                model.id, field.name
-            ),
-            document,
-            position,
-        ));
-    };
-    validate_filter_typed_literal(
-        &value, model, field, scalar, codec, nullable, document, position,
-    )
-}
-
-pub(super) fn compiled_literal_json(source: &CompiledArgument) -> Option<JsonValue> {
-    match source {
-        CompiledArgument::Literal { value, .. } => Some(value.clone()),
-        CompiledArgument::Variable(_) => None,
-        CompiledArgument::List(items) => items
-            .iter()
-            .map(compiled_literal_json)
-            .collect::<Option<Vec<_>>>()
-            .map(JsonValue::Array),
-        CompiledArgument::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| Some((name.clone(), compiled_literal_json(value)?)))
-            .collect::<Option<JsonMap<String, JsonValue>>>()
-            .map(JsonValue::Object),
-    }
-}
-
-pub(super) fn validate_filter_scalar_literal(
-    value: &JsonValue,
-    model: &ClientModel,
-    field: &ClientField,
-    nullable: bool,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    validate_filter_typed_literal(
-        value,
-        model,
-        field,
-        &field.scalar,
-        &field.codec,
-        nullable,
-        document,
-        position,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_filter_typed_literal(
-    value: &JsonValue,
-    model: &ClientModel,
-    field: &ClientField,
-    scalar: &str,
-    codec: &str,
-    nullable: bool,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    if scalar_json_literal_matches(value, scalar, codec, nullable) {
-        return Ok(());
-    }
-    Err(source_error(
-        "client.filter.literal_type",
-        format!(
-            "filter literal for `{}.{}` does not match scalar `{}` / codec `{}`{}",
-            model.id,
-            field.name,
-            scalar,
-            codec,
-            if nullable { " or null" } else { "" }
-        ),
-        document,
-        position,
-    ))
 }
 
 pub(super) fn scalar_json_literal_matches(
@@ -784,452 +670,6 @@ pub(super) fn canonical_standard_base64(value: &str) -> Option<String> {
         .decode(value.as_bytes())
         .ok()
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
-}
-
-pub(super) fn validate_nested_variable(
-    name: &str,
-    expected: &str,
-    variables: &[CompiledVariable],
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    let variable = variables
-        .iter()
-        .find(|variable| variable.name == name)
-        .expect("nested variable existence checked while compiling arguments");
-    let expected_type = Type::new(expected).ok_or_else(|| {
-        ClientCompileError::manifest(
-            "client.manifest.argument_type",
-            format!("invalid nested variable target type `{expected}`"),
-        )
-    })?;
-    if variable_type_compatible(&variable.graphql_type, &expected_type) {
-        return Ok(());
-    }
-    Err(source_error(
-        "client.variable.type_mismatch",
-        format!(
-            "nested variable `${name}` has type `{}`; selected filter/order position requires `{expected}`",
-            variable.graphql_type
-        ),
-        document,
-        position,
-    ))
-}
-
-pub(super) fn json_singleton(name: &str, value: JsonValue) -> JsonValue {
-    let mut object = JsonMap::new();
-    object.insert(name.to_string(), value);
-    JsonValue::Object(object)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_filter_literal(
-    value: &JsonValue,
-    model: &ClientModel,
-    input: &ClientFilterInput,
-    manifest: &ClientManifest,
-    execution: &ClientExecutionLimits,
-    document: &ClientDocument,
-    position: Pos,
-    depth: u64,
-) -> Result<(), ClientCompileError> {
-    validate_filter_depth(model, execution, depth, document, position)?;
-    if value.is_null() {
-        return Ok(());
-    }
-    let object = value.as_object().ok_or_else(|| {
-        source_error(
-            "client.filter.object_required",
-            format!("filter for model `{}` must be an object or null", model.id),
-            document,
-            position,
-        )
-    })?;
-    for (name, value) in object {
-        match name.as_str() {
-            "_and" | "_or" => {
-                if value.is_null() {
-                    continue;
-                }
-                let items = value.as_array().ok_or_else(|| {
-                    source_error(
-                        "client.filter.boolean_list",
-                        format!("filter operator `{name}` must contain a list of objects"),
-                        document,
-                        position,
-                    )
-                })?;
-                validate_filter_width(
-                    name,
-                    items.len(),
-                    execution.max_bool_width,
-                    document,
-                    position,
-                )?;
-                for item in items {
-                    validate_filter_literal(
-                        item,
-                        model,
-                        input,
-                        manifest,
-                        execution,
-                        document,
-                        position,
-                        depth.saturating_add(1),
-                    )?;
-                }
-            }
-            "_not" => validate_filter_literal(
-                value,
-                model,
-                input,
-                manifest,
-                execution,
-                document,
-                position,
-                depth.saturating_add(1),
-            )?,
-            field_name => {
-                if let Some(field) = input.fields.iter().find(|field| field.name == field_name) {
-                    let operators = value.as_object().ok_or_else(|| {
-                        source_error(
-                            "client.filter.comparison_object",
-                            format!(
-                                "filter field `{}.{field_name}` must contain a comparison object",
-                                model.id
-                            ),
-                            document,
-                            position,
-                        )
-                    })?;
-                    for (operator, operand) in operators {
-                        if !field.operators.iter().any(|allowed| allowed == operator) {
-                            return Err(source_error(
-                                "client.filter.operator_denied_or_unknown",
-                                format!(
-                                    "filter operator `{operator}` is absent from selected field `{}.{field_name}`",
-                                    model.id
-                                ),
-                                document,
-                                position,
-                            ));
-                        }
-                        let model_field = model.field(field_name).ok_or_else(|| {
-                            ClientCompileError::manifest(
-                                "client.manifest.filter_field",
-                                format!(
-                                    "filter plan for model `{}` references absent field `{field_name}`",
-                                    model.id
-                                ),
-                            )
-                        })?;
-                        match operator.as_str() {
-                            "_in" | "_nin" => {
-                                let items = operand.as_array().ok_or_else(|| {
-                                    source_error(
-                                        "client.filter.list_required",
-                                        format!("filter operator `{operator}` requires a list"),
-                                        document,
-                                        position,
-                                    )
-                                })?;
-                                validate_filter_width(
-                                    operator,
-                                    items.len(),
-                                    execution.max_in_list,
-                                    document,
-                                    position,
-                                )?;
-                                for item in items {
-                                    validate_filter_scalar_literal(
-                                        item,
-                                        model,
-                                        model_field,
-                                        false,
-                                        document,
-                                        position,
-                                    )?;
-                                }
-                            }
-                            "_is_null" if !operand.is_boolean() && !operand.is_null() => {
-                                return Err(source_error(
-                                    "client.filter.boolean_required",
-                                    "filter operator `_is_null` requires a boolean or null",
-                                    document,
-                                    position,
-                                ));
-                            }
-                            "_is_null" => {}
-                            _ => validate_filter_scalar_literal(
-                                operand,
-                                model,
-                                model_field,
-                                true,
-                                document,
-                                position,
-                            )?,
-                        }
-                    }
-                } else if let Some(relationship_input) = input
-                    .relationships
-                    .iter()
-                    .find(|relationship| relationship.field == field_name)
-                {
-                    let relationship = model.relationship(field_name).ok_or_else(|| {
-                        ClientCompileError::manifest(
-                            "client.manifest.filter_relationship",
-                            format!(
-                                "filter plan for model `{}` references absent relationship `{field_name}`",
-                                model.id
-                            ),
-                        )
-                    })?;
-                    let target =
-                        manifest
-                            .models
-                            .get(&relationship.target_model)
-                            .ok_or_else(|| {
-                                ClientCompileError::manifest(
-                                    "client.manifest.filter_relationship",
-                                    format!(
-                                "filter relationship `{}.{field_name}` has an absent target",
-                                model.id
-                            ),
-                                )
-                            })?;
-                    if relationship_input.target_type != target.filter_input.type_name {
-                        return Err(ClientCompileError::manifest(
-                            "client.manifest.filter_relationship",
-                            format!(
-                                "filter relationship `{}.{field_name}` targets input `{}` but model `{}` declares `{}`",
-                                model.id,
-                                relationship_input.target_type,
-                                target.id,
-                                target.filter_input.type_name
-                            ),
-                        ));
-                    }
-                    validate_filter_literal(
-                        value,
-                        target,
-                        &target.filter_input,
-                        manifest,
-                        execution,
-                        document,
-                        position,
-                        depth.saturating_add(1),
-                    )?;
-                } else {
-                    return Err(source_error(
-                        "client.filter.field_denied_or_unknown",
-                        format!(
-                            "filter field `{field_name}` is absent from selected model `{}`",
-                            model.id
-                        ),
-                        document,
-                        position,
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_order_literal(
-    value: &JsonValue,
-    semantics: &ClientOrderSemantics,
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    if value.is_null() {
-        return Ok(());
-    }
-    let entries = value.as_array().ok_or_else(|| {
-        source_error(
-            "client.order.list_required",
-            "order_by must be a list or null",
-            document,
-            position,
-        )
-    })?;
-    for entry in entries {
-        let object = entry.as_object().ok_or_else(|| {
-            source_error(
-                "client.order.object_required",
-                "each order_by entry must be an object",
-                document,
-                position,
-            )
-        })?;
-        if object.len() != 1 {
-            return Err(source_error(
-                "client.order.ambiguous",
-                "each order_by entry must contain exactly one field to declare priority",
-                document,
-                position,
-            ));
-        }
-        let (field, direction) = object.iter().next().expect("length checked");
-        if !semantics.fields.iter().any(|allowed| allowed == field) {
-            return Err(source_error(
-                "client.order.field_denied_or_unknown",
-                format!("order_by field `{field}` is absent from the selected model"),
-                document,
-                position,
-            ));
-        }
-        let direction = direction.as_str().ok_or_else(|| {
-            source_error(
-                "client.order.direction",
-                format!("order_by field `{field}` must use a declared direction enum"),
-                document,
-                position,
-            )
-        })?;
-        if !semantics.values.iter().any(|allowed| allowed == direction) {
-            return Err(source_error(
-                "client.order.direction",
-                format!("order_by direction `{direction}` is absent from the selected manifest"),
-                document,
-                position,
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_order_source(
-    source: &CompiledArgument,
-    semantics: &ClientOrderSemantics,
-    argument: Option<&ClientArgument>,
-    variables: &[CompiledVariable],
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    match source {
-        CompiledArgument::Literal { value, .. } => {
-            validate_order_literal(value, semantics, document, position)
-        }
-        CompiledArgument::Variable(name) => {
-            let expected = argument.map(ClientArgument::graphql_type).ok_or_else(|| {
-                ClientCompileError::manifest(
-                    "client.manifest.order_argument",
-                    "order semantics exist without an order argument",
-                )
-            })?;
-            validate_nested_variable(name, &expected, variables, document, position)
-        }
-        CompiledArgument::List(entries) => {
-            for entry in entries {
-                match entry {
-                    CompiledArgument::Variable(name) => {
-                        let item_type = argument
-                            .map(|argument| argument.type_name.as_str())
-                            .ok_or_else(|| {
-                                ClientCompileError::manifest(
-                                    "client.manifest.order_argument",
-                                    "order semantics exist without an order argument",
-                                )
-                            })?;
-                        validate_nested_variable(
-                            name,
-                            &format!("{item_type}!"),
-                            variables,
-                            document,
-                            position,
-                        )?;
-                    }
-                    CompiledArgument::Object(fields) => validate_order_entry_source(
-                        fields, semantics, variables, document, position,
-                    )?,
-                    CompiledArgument::Literal { value, .. } => {
-                        validate_order_literal(
-                            &JsonValue::Array(vec![value.clone()]),
-                            semantics,
-                            document,
-                            position,
-                        )?;
-                    }
-                    CompiledArgument::List(_) => {
-                        return Err(source_error(
-                            "client.order.object_required",
-                            "each order_by entry must be an object",
-                            document,
-                            position,
-                        ));
-                    }
-                }
-            }
-            Ok(())
-        }
-        CompiledArgument::Object(_) => Err(source_error(
-            "client.order.list_required",
-            "order_by must be a list or null",
-            document,
-            position,
-        )),
-    }
-}
-
-pub(super) fn validate_order_entry_source(
-    fields: &BTreeMap<String, CompiledArgument>,
-    semantics: &ClientOrderSemantics,
-    variables: &[CompiledVariable],
-    document: &ClientDocument,
-    position: Pos,
-) -> Result<(), ClientCompileError> {
-    if fields.len() != 1 {
-        return Err(source_error(
-            "client.order.ambiguous",
-            "each order_by entry must contain exactly one field to declare priority",
-            document,
-            position,
-        ));
-    }
-    let (field, direction) = fields.iter().next().expect("length checked");
-    if !semantics.fields.iter().any(|allowed| allowed == field) {
-        return Err(source_error(
-            "client.order.field_denied_or_unknown",
-            format!("order_by field `{field}` is absent from the selected model"),
-            document,
-            position,
-        ));
-    }
-    match direction {
-        CompiledArgument::Variable(name) => {
-            validate_nested_variable(name, "order_by", variables, document, position)
-        }
-        CompiledArgument::Literal { value, .. } => {
-            let direction = value.as_str().ok_or_else(|| {
-                source_error(
-                    "client.order.direction",
-                    format!("order_by field `{field}` must use a declared direction enum"),
-                    document,
-                    position,
-                )
-            })?;
-            if semantics.values.iter().any(|allowed| allowed == direction) {
-                Ok(())
-            } else {
-                Err(source_error(
-                    "client.order.direction",
-                    format!(
-                        "order_by direction `{direction}` is absent from the selected manifest"
-                    ),
-                    document,
-                    position,
-                ))
-            }
-        }
-        CompiledArgument::List(_) | CompiledArgument::Object(_) => Err(source_error(
-            "client.order.direction",
-            format!("order_by field `{field}` must use a declared direction enum"),
-            document,
-            position,
-        )),
-    }
 }
 
 #[cfg(test)]
