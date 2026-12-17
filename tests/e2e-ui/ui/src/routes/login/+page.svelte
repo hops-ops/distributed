@@ -4,7 +4,10 @@
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	const error = $derived(form?.error);
-	const loginName = $derived(form?.loginName ?? '');
+	// Fields are bound, not `value={…}`: hydration rewrites a one-way value to
+	// the server's, erasing what was typed before the page hydrated, and the
+	// browser then blocks the submit on the emptied required field.
+	let loginName = $derived(form?.loginName ?? '');
 	const signupHref = $derived(
 		`/signup?authRequest=${encodeURIComponent(data.authRequest ?? '')}`
 	);
@@ -41,7 +44,7 @@
 				autocomplete="username"
 				required
 				class="auth-input"
-				value={loginName}
+				bind:value={loginName}
 				placeholder="alice"
 			/>
 

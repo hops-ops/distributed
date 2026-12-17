@@ -6,38 +6,8 @@ pub struct ProjectionRecordMetadata {
     pub revision: RecordRevision,
     pub tombstone: bool,
     pub change: ProjectionChangeCursor,
-}
-
-/// One exact input-source checkpoint requested alongside a physical query row.
-///
-/// The topology and partition are retained in every probe so a caller cannot
-/// accidentally combine source progress from another projector scope. The
-/// enclosing snapshot request validates those values before any adapter read.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ProjectionCheckpointProbe {
-    pub(crate) topology: ProjectorTopologyId,
-    pub(crate) partition: ProjectionPartition,
-    pub(crate) source: ProjectionSource,
-    pub(crate) epoch: ProjectionEpoch,
-    pub(crate) generation: ProjectionGeneration,
-}
-
-impl ProjectionCheckpointProbe {
-    pub(crate) fn new(
-        topology: ProjectorTopologyId,
-        partition: ProjectionPartition,
-        source: ProjectionSource,
-        epoch: ProjectionEpoch,
-        generation: ProjectionGeneration,
-    ) -> Self {
-        Self {
-            topology,
-            partition,
-            source,
-            epoch,
-            generation,
-        }
-    }
+    /// Authoritative source fence for explicitly declared snapshot projections.
+    pub source_snapshot: Option<StreamVersion>,
 }
 
 /// Sealed adapter-neutral request for one causally versioned physical row.
@@ -51,7 +21,6 @@ pub(crate) struct ProjectionQuerySnapshotRequest {
     pub(crate) schema: Arc<TableSchema>,
     pub(crate) key: RowKey,
     pub(crate) scope: ProjectionRecordScope,
-    pub(crate) checkpoint_probes: Vec<ProjectionCheckpointProbe>,
 }
 
 impl ProjectionQuerySnapshotRequest {
@@ -60,7 +29,6 @@ impl ProjectionQuerySnapshotRequest {
         partition: Option<&serde_json::Value>,
         model: &str,
         key: RowKey,
-        checkpoint_probes: Vec<ProjectionCheckpointProbe>,
     ) -> Result<Self, ProjectionProtocolError> {
         let schema = codec.registered_schema_owned(model).map_err(|error| {
             ProjectionProtocolError::InvalidBatch(format!(
@@ -79,24 +47,12 @@ impl ProjectionQuerySnapshotRequest {
                     "invalid projection query snapshot key: {error}"
                 ))
             })?;
-        let request = Self {
-            schema,
-            key,
-            scope,
-            checkpoint_probes,
-        };
+        let request = Self { schema, key, scope };
         request.validate()?;
         Ok(request)
     }
 
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
-        if self.checkpoint_probes.len() > MAX_PROJECTION_QUERY_CHECKPOINT_PROBES {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "projection query snapshot has {} checkpoint probes; maximum is {}",
-                self.checkpoint_probes.len(),
-                MAX_PROJECTION_QUERY_CHECKPOINT_PROBES
-            )));
-        }
         if self.scope.model() != self.schema.model_name {
             return Err(ProjectionProtocolError::ScopeMismatch {
                 field: "projection query model",
@@ -104,34 +60,8 @@ impl ProjectionQuerySnapshotRequest {
         }
         crate::table::validate_key(&self.schema, &self.key)?;
 
-        let mut probes = std::collections::HashSet::new();
-        for probe in &self.checkpoint_probes {
-            if &probe.topology != self.scope.topology() {
-                return Err(ProjectionProtocolError::ScopeMismatch {
-                    field: "projection query checkpoint topology",
-                });
-            }
-            if &probe.partition != self.scope.projection_partition() {
-                return Err(ProjectionProtocolError::ScopeMismatch {
-                    field: "projection query checkpoint partition",
-                });
-            }
-            if !probes.insert((probe.source.clone(), probe.generation)) {
-                return Err(ProjectionProtocolError::InvalidBatch(
-                    "projection query snapshot repeats one source/generation checkpoint probe"
-                        .into(),
-                ));
-            }
-        }
         Ok(())
     }
-}
-
-/// Result for one explicit checkpoint probe in a query snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProjectionCheckpointSnapshot {
-    pub(crate) probe: ProjectionCheckpointProbe,
-    pub(crate) checkpoint: Option<ProjectionCheckpoint>,
 }
 
 /// Physical row and every causal fence needed to consume it safely.
@@ -143,71 +73,22 @@ pub(crate) struct ProjectionCheckpointSnapshot {
 pub(crate) struct ProjectionQuerySnapshot {
     pub(crate) row: Option<RowValues>,
     pub(crate) record: Option<ProjectionRecordMetadata>,
-    pub(crate) checkpoints: Vec<ProjectionCheckpointSnapshot>,
     pub(crate) change_head: Option<ProjectionChangeCursor>,
     pub(crate) compacted_through: u64,
 }
 
 /// Sanitized live boundary for one exact projector partition, read inside the
 /// same adapter snapshot as a GraphQL query when used by Task 16.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "graphql"))]
+// Only the GraphQL query path reads this outside tests.
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionPartitionSnapshot {
+    /// The partition's stored change epoch. `None` until its first write
+    /// creates the partition.
+    pub(crate) epoch: Option<ProjectionEpoch>,
     pub(crate) head: Option<ProjectionChangeCursor>,
     pub(crate) compacted_through: u64,
-}
-
-/// A bounded set of row/evidence probes that must share one adapter snapshot.
-///
-/// This is the adapter-neutral convenience for known keys. Dynamic GraphQL
-/// list/relationship plans use the SQL repeatable-snapshot session so their
-/// physical membership query runs before these probes on the same connection.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectionQuerySnapshotBatchRequest {
-    pub(crate) requests: Vec<ProjectionQuerySnapshotRequest>,
-}
-
-impl ProjectionQuerySnapshotBatchRequest {
-    pub(crate) fn new(
-        requests: Vec<ProjectionQuerySnapshotRequest>,
-    ) -> Result<Self, ProjectionProtocolError> {
-        let request = Self { requests };
-        request.validate()?;
-        Ok(request)
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
-        if self.requests.len() > MAX_PROJECTION_QUERY_BATCH_ROWS {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "projection query snapshot batch has {} rows; maximum is {}",
-                self.requests.len(),
-                MAX_PROJECTION_QUERY_BATCH_ROWS
-            )));
-        }
-        let checkpoint_probes = self.requests.iter().try_fold(0usize, |total, request| {
-            total
-                .checked_add(request.checkpoint_probes.len())
-                .ok_or_else(|| {
-                    ProjectionProtocolError::InvalidBatch(
-                        "projection query snapshot batch checkpoint-probe count overflowed".into(),
-                    )
-                })
-        })?;
-        if checkpoint_probes > MAX_PROJECTION_QUERY_BATCH_CHECKPOINT_PROBES {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "projection query snapshot batch has {checkpoint_probes} aggregate checkpoint probes; maximum is {}",
-                MAX_PROJECTION_QUERY_BATCH_CHECKPOINT_PROBES
-            )));
-        }
-        for request in &self.requests {
-            request.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ProjectionQuerySnapshotBatch {
-    pub(crate) snapshots: Vec<ProjectionQuerySnapshot>,
 }
 
 /// One explicitly scoped physical-row/protocol snapshot.
@@ -229,6 +110,7 @@ pub(crate) struct ProjectionExecutionSnapshotBatchRequest {
 }
 
 impl ProjectionExecutionSnapshotBatchRequest {
+    #[cfg(any(feature = "graphql", test))]
     pub(crate) fn new(
         requests: Vec<ProjectionQuerySnapshotRequest>,
     ) -> Result<Self, ProjectionProtocolError> {
@@ -265,121 +147,7 @@ pub(crate) struct ProjectionExecutionSnapshotBatch {
     pub(crate) snapshots: Vec<ProjectionScopedRowSnapshot>,
 }
 
-/// One validated relationship include in a coherent graph query.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectionGraphIncludeRequest {
-    pub(crate) relationship: crate::table::RelationshipDef,
-    pub(crate) target_schema: std::sync::Arc<TableSchema>,
-}
-
-/// One coherent root/include graph query.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectionGraphSnapshotRequest {
-    pub(crate) root: ProjectionQuerySnapshotRequest,
-    pub(crate) includes: std::collections::BTreeMap<String, ProjectionGraphIncludeRequest>,
-    /// Maximum unique root/included record scopes the adapter may return.
-    ///
-    /// This is the caller's remaining execution budget, not a pagination hint:
-    /// adapters must reject a result that would exceed it.
-    pub(crate) max_unique_record_scopes: usize,
-}
-
-impl ProjectionGraphSnapshotRequest {
-    pub(crate) fn new(
-        root: ProjectionQuerySnapshotRequest,
-        includes: impl IntoIterator<Item = (String, std::sync::Arc<TableSchema>)>,
-        max_unique_record_scopes: usize,
-    ) -> Result<Self, ProjectionProtocolError> {
-        root.validate()?;
-        if max_unique_record_scopes == 0
-            || max_unique_record_scopes > MAX_PROJECTION_QUERY_BATCH_ROWS
-        {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "projection graph snapshot record-scope budget is {max_unique_record_scopes}; expected 1..={MAX_PROJECTION_QUERY_BATCH_ROWS}"
-            )));
-        }
-        let includes = includes.into_iter().collect::<Vec<_>>();
-        let query_scopes = includes.len().checked_add(1).ok_or_else(|| {
-            ProjectionProtocolError::InvalidBatch(
-                "projection graph snapshot query-scope count overflowed".into(),
-            )
-        })?;
-        if query_scopes > MAX_PROJECTION_QUERY_BATCH_ROWS {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "projection graph snapshot has {query_scopes} query scopes; maximum is {}",
-                MAX_PROJECTION_QUERY_BATCH_ROWS
-            )));
-        }
-        let mut validated = std::collections::BTreeMap::new();
-        for (include, target_schema) in includes {
-            let relationship = root
-                .schema
-                .relationships
-                .iter()
-                .find(|relationship| relationship.field_name == include)
-                .cloned()
-                .ok_or_else(|| {
-                    ProjectionProtocolError::InvalidBatch(format!(
-                        "projection graph snapshot model `{}` has no relationship `{include}`",
-                        root.schema.model_name
-                    ))
-                })?;
-            if matches!(
-                relationship.kind,
-                crate::table::RelationshipKind::ManyToMany
-            ) {
-                return Err(ProjectionProtocolError::InvalidBatch(format!(
-                    "projection graph relationship `{include}` is many-to-many; project an explicit join read model instead"
-                )));
-            }
-            target_schema.validate()?;
-            if relationship.target_model != target_schema.model_name {
-                return Err(ProjectionProtocolError::InvalidBatch(format!(
-                    "projection graph relationship `{include}` targets `{}` but registered schema is `{}`",
-                    relationship.target_model, target_schema.model_name
-                )));
-            }
-            if validated
-                .insert(
-                    include,
-                    ProjectionGraphIncludeRequest {
-                        relationship,
-                        target_schema,
-                    },
-                )
-                .is_some()
-            {
-                return Err(ProjectionProtocolError::InvalidBatch(format!(
-                    "projection graph snapshot repeats an include for model `{}`",
-                    root.schema.model_name
-                )));
-            }
-        }
-        Ok(Self {
-            root,
-            includes: validated,
-            max_unique_record_scopes,
-        })
-    }
-}
-
-/// Included rows and exact protocol revisions returned by one graph snapshot.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectionGraphIncludeSnapshot {
-    pub(crate) relationship: crate::table::RelationshipDef,
-    pub(crate) target_schema: TableSchema,
-    pub(crate) rows: Vec<ProjectionScopedRowSnapshot>,
-}
-
-/// Root and included rows read with protocol metadata from one adapter
-/// snapshot.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectionGraphSnapshot {
-    pub(crate) root: ProjectionScopedRowSnapshot,
-    pub(crate) includes: std::collections::BTreeMap<String, ProjectionGraphIncludeSnapshot>,
-}
-
-/// One exact command obligation evidence probe.
+/// One exact projection observation evidence key.
 ///
 /// The scope is already compiler-bound and canonical. A store must compare all
 /// of topology, partition, causation, model, observation kind, key bytes, and
@@ -420,54 +188,6 @@ impl ProjectionObligationEvidenceRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectionObligationEvidence {
-    Pending,
-    Observed(ProjectionObservation),
-    TerminalFailure(ProjectionFailure),
-}
-
-/// Bounded obligation probes evaluated from one adapter snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProjectionObligationEvidenceBatchRequest {
-    pub(crate) requests: Vec<ProjectionObligationEvidenceRequest>,
-}
-
-impl ProjectionObligationEvidenceBatchRequest {
-    pub(crate) fn new(
-        requests: Vec<ProjectionObligationEvidenceRequest>,
-    ) -> Result<Self, ProjectionProtocolError> {
-        let request = Self { requests };
-        request.validate()?;
-        Ok(request)
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
-        if self.requests.len() > MAX_PROJECTION_EVIDENCE_BATCH_ITEMS {
-            return Err(ProjectionProtocolError::InvalidBatch(format!(
-                "projection obligation evidence batch has {} probes; maximum is {}",
-                self.requests.len(),
-                MAX_PROJECTION_EVIDENCE_BATCH_ITEMS
-            )));
-        }
-        let mut exact = std::collections::HashSet::new();
-        for request in &self.requests {
-            request.validate()?;
-            if !exact.insert((request.causation_id.as_str(), &request.scope, request.kind)) {
-                return Err(ProjectionProtocolError::InvalidBatch(
-                    "projection obligation evidence batch repeats an exact probe".into(),
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ProjectionObligationEvidenceBatch {
-    pub(crate) evidence: Vec<ProjectionObligationEvidence>,
-}
-
 /// Bounded durable evidence discovered from one framework-minted causation.
 ///
 /// This server-only read exists for modeled projection receipts, whose ledger
@@ -481,6 +201,8 @@ pub(crate) struct ProjectionCausationEvidenceRequest {
 }
 
 impl ProjectionCausationEvidenceRequest {
+    // Only the GraphQL command path asks for evidence outside tests.
+    #[cfg_attr(not(feature = "graphql"), allow(dead_code))]
     pub(crate) fn new(
         causation_id: impl Into<String>,
         topologies: Vec<ProjectorTopologyId>,
@@ -539,7 +261,10 @@ pub(crate) struct ProjectionCausationEvidenceBatch {
 ///
 /// The registered codec supplies the topology, schema, and canonical key. The
 /// store may only return a live record after recovering its exact partition
-/// from durable metadata and proving that identity is unique.
+/// from durable metadata and proving that identity is unique. Only the SQL
+/// stores answer it, for the GraphQL query path.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "graphql"))]
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectionLiveRecordRequest {
     pub(crate) schema: Arc<TableSchema>,
@@ -549,6 +274,8 @@ pub(crate) struct ProjectionLiveRecordRequest {
     pub(crate) canonical_key_hash: [u8; 32],
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "graphql"))]
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 impl ProjectionLiveRecordRequest {
     pub(crate) fn new(
         codec: &ProjectionScopeCodec,
@@ -603,11 +330,16 @@ impl ProjectionLiveRecordRequest {
     }
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "graphql"))]
+// Only the GraphQL query path reads this outside tests.
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectionLiveRecordBatchRequest {
     pub(crate) requests: Vec<ProjectionLiveRecordRequest>,
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "graphql"))]
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 impl ProjectionLiveRecordBatchRequest {
     pub(crate) fn new(
         requests: Vec<ProjectionLiveRecordRequest>,
@@ -643,25 +375,26 @@ impl ProjectionLiveRecordBatchRequest {
 }
 
 /// Results are aligned positionally with the validated request batch.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "graphql"))]
+// Only the GraphQL query path reads this outside tests.
+#[cfg_attr(not(feature = "graphql"), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectionLiveRecordBatch {
     pub(crate) records: Vec<Option<ProjectionRecordMetadata>>,
 }
 
-/// Exact immutable identity that a repaired partition must retry first.
+/// The input a repaired partition must retry first, by message id.
 ///
 /// `failed_generation` identifies the generation that stopped. The enclosing
-/// runtime state carries the newly active generation under which this exact
-/// input must be retried.
+/// runtime state carries the newly active generation the input is retried
+/// under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionPendingRetry {
     pub(crate) failure_id: String,
-    pub(crate) input: ProjectionInputCursor,
     pub(crate) input_fingerprint: ProjectionInputFingerprint,
     pub(crate) message_id: String,
     pub(crate) causation_id: String,
     pub(crate) failed_generation: ProjectionGeneration,
-    pub(crate) gap_free: bool,
 }
 
 /// Runtime-visible fences for one exact projector partition.
@@ -684,23 +417,43 @@ pub struct ProjectionObservation {
     /// Canonical dependency scope when no record revision exists.
     pub scope: ProjectionRecordScope,
     pub change: ProjectionChangeCursor,
+    /// Semantic program identity recorded by the projector that authored this
+    /// observation. `None` is legacy/unversioned evidence and cannot satisfy a
+    /// modeled causal obligation.
+    pub program_id: Option<crate::projection::ProjectionProgramId>,
 }
 
 /// Durable terminal failure for one exact input and repair generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionFailure {
     pub failure_id: String,
-    pub input: ProjectionInputCursor,
+    pub topology: ProjectorTopologyId,
+    pub partition: PartitionId,
+    /// The failed input's stream version; `None` for an ingress failure,
+    /// whose delivery carried no readable occurrence.
+    pub version: Option<StreamVersion>,
     pub input_fingerprint: ProjectionInputFingerprint,
     pub message_id: String,
     pub causation_id: String,
     pub generation: ProjectionGeneration,
-    /// Whether the failed input source promised gap-free ordered delivery.
-    pub gap_free: bool,
     pub failure_code: String,
     pub failure_bytes: Vec<u8>,
     pub failure_digest: [u8; 32],
     pub change: ProjectionChangeCursor,
+    /// The message the projector stopped on; `None` for a failure recorded
+    /// without it (before migration 21, or by a store-level test).
+    pub input_message: Option<crate::bus::Message>,
+}
+
+/// A terminal failure that stops one partition, as
+/// `stopped_projection_failures` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoppedProjectionFailure {
+    pub(crate) failure_id: String,
+    /// The framework's closed code for the stage that failed
+    /// (`handler_error`, `typed_decode`, ...). Never the error text, which
+    /// can carry payload or tenant data.
+    pub(crate) failure_code: String,
 }
 
 /// Adapter-resolved exact scope for one globally unique projection failure ID.
@@ -711,14 +464,14 @@ pub struct ProjectionFailure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionFailureLocation {
     pub(crate) topology: ProjectorTopologyId,
-    pub(crate) partition: ProjectionPartition,
+    pub(crate) partition: PartitionId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProjectionChangeKind {
-    /// A successful input with no row/observation change. This makes the exact
-    /// checkpoint resumable without pretending an old change head was newly
-    /// allocated and allows gap-free barriers to advance.
+    /// A successful input with no row/observation change. Its receipt still
+    /// names a change, so one is appended rather than pretending an old
+    /// change head was newly allocated.
     Checkpoint,
     RecordUpsert,
     RecordDelete,
@@ -751,13 +504,18 @@ pub struct ProjectionChange {
     pub scope: Option<ProjectionRecordScope>,
     pub revision: Option<RecordRevision>,
     pub failure_id: Option<String>,
+    /// Semantic program identity recorded at commit time. It is deliberately
+    /// independent from the currently active projector binding.
+    pub program_id: Option<crate::projection::ProjectionProgramId>,
 }
 
 /// Result and exact evidence produced by an asynchronous projection commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionCommitResult {
     pub outcome: ProjectionCommitOutcome,
-    pub checkpoint: Option<ProjectionCheckpoint>,
+    /// The last change applying the input produced: this commit's, or for a
+    /// duplicate the one its receipt recorded.
+    pub change: Option<ProjectionChangeCursor>,
     pub records: Vec<ProjectionRecordMetadata>,
     pub changes: Vec<ProjectionChange>,
 }
@@ -765,12 +523,12 @@ pub struct ProjectionCommitResult {
 impl ProjectionCommitResult {
     pub(crate) fn not_applied(
         outcome: ProjectionCommitOutcome,
-        checkpoint: Option<ProjectionCheckpoint>,
+        change: Option<ProjectionChangeCursor>,
     ) -> Self {
         debug_assert!(outcome != ProjectionCommitOutcome::Applied);
         Self {
             outcome,
-            checkpoint,
+            change,
             records: Vec::new(),
             changes: Vec::new(),
         }

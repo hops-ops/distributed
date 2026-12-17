@@ -1,9 +1,5 @@
-export {
-	createReplicaDevelopmentCapability,
-	createReplicaDiagnostics,
-	inspectReplicaCommandArtifact,
-	inspectReplicaOperationArtifact
-} from './replica/diagnostics.js';
+export { createReplicaDevelopmentCapability, createReplicaDiagnostics } from './replica/diagnostics/event-log.js';
+export { inspectReplicaCommandArtifact, inspectReplicaOperationArtifact } from './replica/diagnostics/inspect.js';
 export type {
 	ReplicaArtifactSourceLocation,
 	ReplicaCommandArtifactInspection,
@@ -17,6 +13,7 @@ export type {
 	ReplicaDiagnosticIndexInput,
 	ReplicaDiagnosticLayer,
 	ReplicaDiagnosticLayerInput,
+	ReplicaDiagnosticMembershipsInput,
 	ReplicaDiagnosticReceipt,
 	ReplicaDiagnosticReceiptExpectationInput,
 	ReplicaDiagnosticReceiptInput,
@@ -33,4 +30,4 @@ export type {
 	ReplicaOperationArtifactInspection,
 	ReplicaOperationIndexInspection,
 	ReplicaOperationInjectedFieldInspection
-} from './replica/diagnostics.js';
+} from './replica/diagnostics/types.js';

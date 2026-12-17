@@ -13,3 +13,6 @@ path = "src/main.rs"
 distributed = { workspace = true }
 e2e-service = { path = "../service" }
 tokio = { workspace = true }
+# The framework's warnings (retried deliveries, lost leases, restarted
+# consumers) on stderr, so a CI log can tell a late projection from a lost one.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

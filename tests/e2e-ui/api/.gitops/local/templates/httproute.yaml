@@ -1,0 +1,23 @@
+{{- /* Browser entry on the hops machine cluster's shared Gateway (off in CI). */ -}}
+{{- if .Values.browserIngress.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Values.uiService.name }}
+  # Hops leaves a kind it does not know without a namespace.
+  namespace: {{ include "e2e-ui-api.releaseNamespace" . }}
+  labels:
+    {{- include "e2e-ui-api.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Values.browserIngress.gateway.name }}
+      namespace: {{ .Values.browserIngress.gateway.namespace }}
+  hostnames:
+    - {{ include "e2e-ui-api.browserHost" . | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ .Values.uiService.name }}
+          port: {{ .Values.uiService.port }}
+{{- end }}

@@ -50,6 +50,28 @@ credentials. Environment GitOps prune deletes the previous generation by invento
 {{- default "e2e-ui" .Values.identity.projectName -}}
 {{- end -}}
 
+{{/*
+Namespace of the shared Project, roles and Grants: identity.projectNamespace,
+else identity.mrNamespace, else the Environment namespace.
+*/}}
+{{- define "e2e-ui-ui.projectNamespace" -}}
+{{- .Values.identity.projectNamespace | default .Values.identity.mrNamespace | default (include "e2e-ui-ui.releaseNamespace" .) -}}
+{{- end -}}
+
+{{/* orgIdRef to identity.organization's Organization; empty when unset. */}}
+{{- define "e2e-ui-ui.orgIdRef" -}}
+{{- if .Values.identity.organization -}}
+orgIdRef:
+  name: {{ .Values.identity.organization }}
+  namespace: {{ include "e2e-ui-ui.projectNamespace" . }}
+{{- end -}}
+{{- end -}}
+
+{{/* Namespace of the demo humans and their password Secret. */}}
+{{- define "e2e-ui-ui.humansNamespace" -}}
+{{- .Values.identity.humansNamespace | default (include "e2e-ui-ui.projectNamespace" .) -}}
+{{- end -}}
+
 {{- define "e2e-ui-ui.identityLabels" -}}
 app.kubernetes.io/name: e2e-ui
 app.kubernetes.io/component: identity
@@ -71,6 +93,9 @@ Uses the release/workspace namespace so --name dogfood → e2e-ui-ui.dogfood.svc
 {{- define "e2e-ui-ui.uiBaseURL" -}}
 {{- if .Values.identity.uiBaseURL -}}
 {{- .Values.identity.uiBaseURL | trimSuffix "/" -}}
+{{- else if .Values.browserIngress.enabled -}}
+{{- $domain := required "browserIngress.enabled needs localDomain (injected by hops)" .Values.localDomain -}}
+{{- printf "http://ui.%s.%s" (include "e2e-ui-ui.releaseNamespace" .) $domain -}}
 {{- else -}}
 {{- $ns := include "e2e-ui-ui.releaseNamespace" . -}}
 {{- $svc := default (include "e2e-ui-ui.name" .) .Values.identity.uiService -}}

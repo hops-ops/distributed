@@ -26,6 +26,10 @@ const TRANSPORT_FAILURES_TOTAL_FAMILY: MetricFamily = MetricFamily::counter(
     metric_names::TRANSPORT_FAILURES_TOTAL,
     "Total transport failures by class and chosen action.",
 );
+const DEAD_LETTERS_RECORDED_TOTAL_FAMILY: MetricFamily = MetricFamily::counter(
+    metric_names::DEAD_LETTERS_RECORDED_TOTAL,
+    "Dead letters recorded in the service database, by message and failure class.",
+);
 const OUTBOX_MESSAGES_TOTAL_FAMILY: MetricFamily = MetricFamily::counter(
     metric_names::OUTBOX_MESSAGES_TOTAL,
     "Total outbox publish outcomes.",
@@ -49,7 +53,7 @@ const GRAPHQL_REQUEST_DURATION_FAMILY: MetricFamily = MetricFamily::histogram(
 
 static REGISTRY: OnceLock<MetricsRegistry> = OnceLock::new();
 
-pub(super) fn registry() -> &'static MetricsRegistry {
+pub(crate) fn registry() -> &'static MetricsRegistry {
     REGISTRY.get_or_init(MetricsRegistry::default)
 }
 
@@ -189,13 +193,78 @@ pub(crate) struct HistogramBucketSnapshot {
     pub(crate) count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Timing {
+    Claim,
+    Publish,
+    Age,
+    Receive,
+    InFlight,
+}
+
+impl Timing {
+    fn family(self) -> MetricFamily {
+        match self {
+            Self::Claim => MetricFamily::histogram(
+                "distributed_outbox_claim_duration_seconds",
+                "Duration of an outbox claim call in seconds.",
+            ),
+            Self::Publish => MetricFamily::histogram(
+                "distributed_outbox_publish_duration_seconds",
+                "Duration of an outbox publish attempt in seconds.",
+            ),
+            Self::Age => MetricFamily::histogram(
+                "distributed_outbox_message_age_seconds",
+                "Age at the start of an outbox publish attempt in seconds.",
+            ),
+            Self::Receive => MetricFamily::histogram(
+                "distributed_transport_receive_duration_seconds",
+                "Duration of a source receive call in seconds.",
+            ),
+            Self::InFlight => MetricFamily::histogram(
+                "distributed_transport_in_flight_duration_seconds",
+                "Time a delivery was held by the runner in seconds.",
+            ),
+        }
+    }
+
+    pub(crate) fn observe(
+        self,
+        service: Option<&str>,
+        dimensions: &[(&'static str, &str)],
+        duration: std::time::Duration,
+    ) {
+        let mut labels = service_labels(&crate::telemetry::service_label(service));
+        labels.extend(
+            dimensions
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), v.to_owned())),
+        );
+        let registry = registry();
+        registry
+            .lock(&registry.timings)
+            .entry(self)
+            .or_default()
+            .entry(labels)
+            .or_insert_with(Histogram::new)
+            .observe(duration.as_secs_f64());
+    }
+}
+
+type Labels = Vec<(String, String)>;
+
 #[derive(Default)]
-pub(super) struct MetricsRegistry {
+pub(crate) struct MetricsRegistry {
+    timings: Mutex<BTreeMap<Timing, BTreeMap<Labels, Histogram>>>,
+    http_requests: Mutex<BTreeMap<Labels, Histogram>>,
+    direct_failures: Mutex<BTreeMap<Labels, u64>>,
+    direct_publishes: Mutex<BTreeMap<Labels, Histogram>>,
     service_info: Mutex<BTreeMap<String, ()>>,
     dispatch_total: Mutex<BTreeMap<DispatchCounterKey, u64>>,
     dispatch_duration: Mutex<BTreeMap<DispatchHistogramKey, Histogram>>,
     transport_messages_total: Mutex<BTreeMap<TransportMessageKey, u64>>,
     transport_failures_total: Mutex<BTreeMap<TransportFailureKey, u64>>,
+    dead_letters_recorded_total: Mutex<BTreeMap<DeadLetterKey, u64>>,
     outbox_messages_total: Mutex<BTreeMap<OutboxMessageKey, u64>>,
     outbox_pending_messages: Mutex<BTreeMap<String, f64>>,
     outbox_oldest_pending_age_seconds: Mutex<BTreeMap<String, f64>>,
@@ -204,6 +273,66 @@ pub(super) struct MetricsRegistry {
 }
 
 impl MetricsRegistry {
+    #[cfg(feature = "http")]
+    pub(crate) fn http_request(
+        &self,
+        service: Option<&str>,
+        method: &'static str,
+        route: &'static str,
+        status: u16,
+        duration: std::time::Duration,
+    ) {
+        let service = crate::telemetry::service_label(service);
+        self.note_service(service.clone());
+        let labels = vec![
+            (metric_labels::SERVICE.into(), service),
+            ("method".into(), method.into()),
+            ("route".into(), route.into()),
+            ("status_code".into(), status.to_string()),
+        ];
+        self.lock(&self.http_requests)
+            .entry(labels)
+            .or_insert_with(Histogram::new)
+            .observe(duration.as_secs_f64());
+    }
+
+    pub(crate) fn direct_publish(
+        &self,
+        transport: &'static str,
+        kind: crate::bus::MessageKind,
+        duration: std::time::Duration,
+        error: Option<&crate::bus::TransportError>,
+    ) {
+        let mut labels = vec![
+            (metric_labels::TRANSPORT.into(), transport.into()),
+            (metric_labels::MESSAGE_KIND.into(), kind.as_str().into()),
+        ];
+        if let Some(error) = error {
+            let mut failures = labels.clone();
+            failures.push((
+                metric_labels::FAILURE_CLASS.into(),
+                error.kind().as_str().into(),
+            ));
+            *self
+                .lock(&self.direct_failures)
+                .entry(failures)
+                .or_default() += 1;
+        }
+        labels.push((
+            metric_labels::OUTCOME.into(),
+            if error.is_some() {
+                "failed"
+            } else {
+                "published"
+            }
+            .into(),
+        ));
+        self.lock(&self.direct_publishes)
+            .entry(labels)
+            .or_insert_with(Histogram::new)
+            .observe(duration.as_secs_f64());
+    }
+
     pub(super) fn describe_service(&self, service: String) {
         self.note_service(service);
     }
@@ -224,6 +353,15 @@ impl MetricsRegistry {
     pub(super) fn record_transport_message(&self, key: TransportMessageKey) {
         let service = key.service.clone();
         self.lock(&self.transport_messages_total)
+            .entry(key)
+            .and_modify(|value| *value += 1)
+            .or_insert(1);
+        self.note_service(service);
+    }
+
+    pub(super) fn record_dead_letter(&self, key: DeadLetterKey) {
+        let service = key.service.clone();
+        self.lock(&self.dead_letters_recorded_total)
             .entry(key)
             .and_modify(|value| *value += 1)
             .or_insert(1);
@@ -280,11 +418,14 @@ impl MetricsRegistry {
     }
 
     pub(super) fn snapshot(&self) -> MetricsSnapshot {
+        let http_requests = self.clone_locked(&self.http_requests);
+        let direct_publishes = self.clone_locked(&self.direct_publishes);
         let service_info = self.clone_locked(&self.service_info);
         let dispatch_total = self.clone_locked(&self.dispatch_total);
         let dispatch_duration = self.clone_locked(&self.dispatch_duration);
         let transport_messages_total = self.clone_locked(&self.transport_messages_total);
         let transport_failures_total = self.clone_locked(&self.transport_failures_total);
+        let dead_letters_recorded_total = self.clone_locked(&self.dead_letters_recorded_total);
         let outbox_messages_total = self.clone_locked(&self.outbox_messages_total);
         let outbox_pending_messages = self.clone_locked(&self.outbox_pending_messages);
         let outbox_oldest_pending_age_seconds =
@@ -292,7 +433,7 @@ impl MetricsRegistry {
         let graphql_request_total = self.clone_locked(&self.graphql_request_total);
         let graphql_request_duration = self.clone_locked(&self.graphql_request_duration);
 
-        MetricsSnapshot {
+        let mut snapshot = MetricsSnapshot {
             families: vec![
                 SERVICE_INFO_FAMILY.snapshot(
                     service_info
@@ -323,6 +464,56 @@ impl MetricsRegistry {
                         .map(|(key, histogram)| MetricSample::histogram(key.labels(), histogram))
                         .collect(),
                 ),
+                MetricFamily::counter(
+                    metric_names::HTTP_SERVER_REQUESTS_TOTAL,
+                    "Completed HTTP requests by route and status.",
+                )
+                .snapshot(
+                    http_requests
+                        .iter()
+                        .map(|(labels, h)| MetricSample::counter(labels.clone(), h.count))
+                        .collect(),
+                ),
+                MetricFamily::histogram(
+                    metric_names::HTTP_SERVER_REQUEST_DURATION_SECONDS,
+                    "HTTP time to response headers in seconds.",
+                )
+                .snapshot(
+                    http_requests
+                        .iter()
+                        .map(|(labels, h)| MetricSample::histogram(labels.clone(), h))
+                        .collect(),
+                ),
+                MetricFamily::counter(
+                    metric_names::TRANSPORT_PUBLISH_TOTAL,
+                    "Direct bus publish attempts.",
+                )
+                .snapshot(
+                    direct_publishes
+                        .iter()
+                        .map(|(labels, h)| MetricSample::counter(labels.clone(), h.count))
+                        .collect(),
+                ),
+                MetricFamily::histogram(
+                    metric_names::TRANSPORT_PUBLISH_DURATION_SECONDS,
+                    "Direct bus publish duration in seconds.",
+                )
+                .snapshot(
+                    direct_publishes
+                        .iter()
+                        .map(|(labels, h)| MetricSample::histogram(labels.clone(), h))
+                        .collect(),
+                ),
+                MetricFamily::counter(
+                    metric_names::TRANSPORT_PUBLISH_FAILURES_TOTAL,
+                    "Direct bus failures by transport error class.",
+                )
+                .snapshot(
+                    self.clone_locked(&self.direct_failures)
+                        .into_iter()
+                        .map(|(labels, count)| MetricSample::counter(labels, count))
+                        .collect(),
+                ),
                 TRANSPORT_MESSAGES_TOTAL_FAMILY.snapshot(
                     transport_messages_total
                         .iter()
@@ -331,6 +522,12 @@ impl MetricsRegistry {
                 ),
                 TRANSPORT_FAILURES_TOTAL_FAMILY.snapshot(
                     transport_failures_total
+                        .iter()
+                        .map(|(key, value)| MetricSample::counter(key.labels(), *value))
+                        .collect(),
+                ),
+                DEAD_LETTERS_RECORDED_TOTAL_FAMILY.snapshot(
+                    dead_letters_recorded_total
                         .iter()
                         .map(|(key, value)| MetricSample::counter(key.labels(), *value))
                         .collect(),
@@ -370,16 +567,39 @@ impl MetricsRegistry {
                         .collect(),
                 ),
             ],
+        };
+        let mut timings = self.clone_locked(&self.timings);
+        for timing in [
+            Timing::Claim,
+            Timing::Publish,
+            Timing::Age,
+            Timing::Receive,
+            Timing::InFlight,
+        ] {
+            let rows = timings.remove(&timing).unwrap_or_default();
+            snapshot.families.push(
+                timing.family().snapshot(
+                    rows.into_iter()
+                        .map(|(labels, h)| MetricSample::histogram(labels, &h))
+                        .collect(),
+                ),
+            );
         }
+        snapshot
     }
 
     #[cfg(test)]
     pub(super) fn reset(&self) {
+        self.lock(&self.timings).clear();
+        self.lock(&self.http_requests).clear();
+        self.lock(&self.direct_failures).clear();
+        self.lock(&self.direct_publishes).clear();
         self.lock(&self.service_info).clear();
         self.lock(&self.dispatch_total).clear();
         self.lock(&self.dispatch_duration).clear();
         self.lock(&self.transport_messages_total).clear();
         self.lock(&self.transport_failures_total).clear();
+        self.lock(&self.dead_letters_recorded_total).clear();
         self.lock(&self.outbox_messages_total).clear();
         self.lock(&self.outbox_pending_messages).clear();
         self.lock(&self.outbox_oldest_pending_age_seconds).clear();
@@ -499,6 +719,7 @@ impl TransportMessageKey {
 pub(super) struct TransportFailureKey {
     pub(super) service: String,
     pub(super) transport: String,
+    pub(super) message: String,
     pub(super) failure_class: String,
     pub(super) action: String,
 }
@@ -508,11 +729,32 @@ impl TransportFailureKey {
         vec![
             (metric_labels::SERVICE.to_string(), self.service.clone()),
             (metric_labels::TRANSPORT.to_string(), self.transport.clone()),
+            (metric_labels::MESSAGE.to_string(), self.message.clone()),
             (
                 metric_labels::FAILURE_CLASS.to_string(),
                 self.failure_class.clone(),
             ),
             (metric_labels::ACTION.to_string(), self.action.clone()),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DeadLetterKey {
+    pub(super) service: String,
+    pub(super) message: String,
+    pub(super) failure_class: String,
+}
+
+impl DeadLetterKey {
+    fn labels(&self) -> Vec<(String, String)> {
+        vec![
+            (metric_labels::SERVICE.to_string(), self.service.clone()),
+            (metric_labels::MESSAGE.to_string(), self.message.clone()),
+            (
+                metric_labels::FAILURE_CLASS.to_string(),
+                self.failure_class.clone(),
+            ),
         ]
     }
 }

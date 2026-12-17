@@ -11,7 +11,7 @@ use crate::bus::FailureAction;
 use crate::bus::Message;
 #[cfg(feature = "metrics")]
 use crate::bus::TransportErrorKind;
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 use crate::microsvc::HandlerError;
 
 #[cfg(feature = "metrics")]
@@ -20,8 +20,17 @@ pub(crate) mod metric_names {
     pub(crate) const MICROSVC_DISPATCH_TOTAL: &str = "distributed_microsvc_dispatch_total";
     pub(crate) const MICROSVC_DISPATCH_DURATION_SECONDS: &str =
         "distributed_microsvc_dispatch_duration_seconds";
+    pub(crate) const HTTP_SERVER_REQUESTS_TOTAL: &str = "distributed_http_server_requests_total";
+    pub(crate) const HTTP_SERVER_REQUEST_DURATION_SECONDS: &str =
+        "distributed_http_server_request_duration_seconds";
+    pub(crate) const TRANSPORT_PUBLISH_TOTAL: &str = "distributed_transport_publish_total";
+    pub(crate) const TRANSPORT_PUBLISH_DURATION_SECONDS: &str =
+        "distributed_transport_publish_duration_seconds";
+    pub(crate) const TRANSPORT_PUBLISH_FAILURES_TOTAL: &str =
+        "distributed_transport_publish_failures_total";
     pub(crate) const TRANSPORT_MESSAGES_TOTAL: &str = "distributed_transport_messages_total";
     pub(crate) const TRANSPORT_FAILURES_TOTAL: &str = "distributed_transport_failures_total";
+    pub(crate) const DEAD_LETTERS_RECORDED_TOTAL: &str = "distributed_dead_letters_recorded_total";
     pub(crate) const OUTBOX_MESSAGES_TOTAL: &str = "distributed_outbox_messages_total";
     pub(crate) const OUTBOX_PENDING_MESSAGES: &str = "distributed_outbox_pending_messages";
     pub(crate) const OUTBOX_OLDEST_PENDING_AGE_SECONDS: &str =
@@ -51,8 +60,9 @@ pub(crate) mod metric_values {
     pub(crate) const UNKNOWN_MESSAGE: &str = "unknown";
 }
 
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 pub(crate) mod dispatch_status {
+    #[cfg(feature = "metrics")]
     pub(crate) const SUCCESS: &str = "success";
     pub(crate) const UNKNOWN_COMMAND: &str = "unknown_command";
     pub(crate) const DECODE_FAILED: &str = "decode_failed";
@@ -68,7 +78,6 @@ pub(crate) mod transport_outcome {
     pub(crate) const ACK: &str = "ack";
     pub(crate) const NACK: &str = "nack";
     pub(crate) const DEAD_LETTER: &str = "dead_letter";
-    pub(crate) const PARK: &str = "park";
     pub(crate) const IGNORED: &str = "ignored";
     pub(crate) const LOG_AND_ACK: &str = "log_and_ack";
 }
@@ -82,14 +91,12 @@ pub(crate) mod failure_class {
 pub(crate) mod failure_action {
     pub(crate) const NACK: &str = "nack";
     pub(crate) const DEAD_LETTER: &str = "dead_letter";
-    pub(crate) const PARK: &str = "park";
     pub(crate) const LOG_AND_ACK: &str = "log_and_ack";
     pub(crate) const STOP: &str = "stop";
     pub(crate) const RECV_ERROR: &str = "recv_error";
     pub(crate) const SETTLE_ACK: &str = "settle_ack";
     pub(crate) const SETTLE_NACK: &str = "settle_nack";
     pub(crate) const SETTLE_DEAD_LETTER: &str = "settle_dead_letter";
-    pub(crate) const SETTLE_PARK: &str = "settle_park";
     pub(crate) const SETTLE_ERROR: &str = "settle_error";
 }
 
@@ -113,6 +120,11 @@ pub(crate) mod privacy_policy {
         super::metric_labels::OUTCOME,
         super::metric_labels::FAILURE_CLASS,
         super::metric_labels::ACTION,
+        "source",
+        "attempt_bucket",
+        "method",
+        "route",
+        "status_code",
         super::metric_labels::LE,
         // GraphQL query engine (specs/query-service-graphql).
         "root_field",
@@ -140,6 +152,18 @@ pub(crate) mod privacy_policy {
 }
 
 #[cfg(feature = "metrics")]
+pub(crate) fn attempt_bucket(attempt: u32) -> &'static str {
+    match attempt {
+        0 => "unknown",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4..=10 => "4-10",
+        _ => "11+",
+    }
+}
+
+#[cfg(feature = "metrics")]
 pub(crate) fn service_label(service: Option<&str>) -> String {
     service
         .filter(|value| !value.is_empty())
@@ -147,7 +171,7 @@ pub(crate) fn service_label(service: Option<&str>) -> String {
         .to_string()
 }
 
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 pub(crate) fn handler_error_status(error: &HandlerError) -> &'static str {
     match error {
         HandlerError::UnknownCommand(_) => dispatch_status::UNKNOWN_COMMAND,
@@ -162,7 +186,29 @@ pub(crate) fn handler_error_status(error: &HandlerError) -> &'static str {
         | HandlerError::ProjectionTerminalRecorded { .. }
         | HandlerError::ProjectionDeliveryHalted { .. } => dispatch_status::REPOSITORY_ERROR,
         HandlerError::GuardRejected(_) => dispatch_status::GUARD_REJECTED,
-        HandlerError::Other(_) => dispatch_status::OTHER_ERROR,
+        HandlerError::ApplicationReloading | HandlerError::Other(_) => dispatch_status::OTHER_ERROR,
+    }
+}
+
+/// The dispatch status of a typed command that did not succeed, in the
+/// vocabulary [`handler_error_status`] already uses.
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
+pub(crate) fn causal_error_status(error: &crate::microsvc::CausalDispatchError) -> &'static str {
+    use crate::microsvc::CausalDispatchError as Error;
+    match error {
+        Error::BadRequest(_) => dispatch_status::DECODE_FAILED,
+        Error::Unauthorized | Error::Forbidden => dispatch_status::UNAUTHORIZED,
+        Error::Rejected { status: 404, .. } => dispatch_status::NOT_FOUND,
+        Error::Rejected {
+            status: 401 | 403, ..
+        } => dispatch_status::UNAUTHORIZED,
+        Error::Rejected { status, .. } if *status < 500 => dispatch_status::REJECTED,
+        Error::CommandIdReuse | Error::Expired => dispatch_status::REJECTED,
+        Error::Handler(error) => handler_error_status(error),
+        Error::InProgress
+        | Error::ConcurrentWrite
+        | Error::Internal(_)
+        | Error::Rejected { .. } => dispatch_status::OTHER_ERROR,
     }
 }
 
@@ -187,7 +233,6 @@ pub(crate) fn failure_action_label(action: FailureAction) -> &'static str {
     match action {
         FailureAction::Nack => failure_action::NACK,
         FailureAction::DeadLetter => failure_action::DEAD_LETTER,
-        FailureAction::Park => failure_action::PARK,
         FailureAction::LogAndAck => failure_action::LOG_AND_ACK,
         FailureAction::Stop => failure_action::STOP,
     }
@@ -198,7 +243,6 @@ pub(crate) fn settle_failure_action(settle_action: &'static str) -> &'static str
         transport_outcome::ACK => failure_action::SETTLE_ACK,
         transport_outcome::NACK => failure_action::SETTLE_NACK,
         transport_outcome::DEAD_LETTER => failure_action::SETTLE_DEAD_LETTER,
-        transport_outcome::PARK => failure_action::SETTLE_PARK,
         _ => failure_action::SETTLE_ERROR,
     }
 }

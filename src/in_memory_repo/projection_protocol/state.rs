@@ -3,98 +3,53 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PartitionKey {
     pub(super) topology: ProjectorTopologyId,
-    pub(super) partition: ProjectionPartition,
+    pub(super) partition: PartitionId,
 }
 
 impl PartitionKey {
-    pub(super) fn new(topology: &ProjectorTopologyId, partition: &ProjectionPartition) -> Self {
+    pub(super) fn new(topology: &ProjectorTopologyId, partition: &PartitionId) -> Self {
         Self {
             topology: topology.clone(),
             partition: partition.clone(),
         }
     }
 
-    pub(super) fn from_input(input: &ProjectionInputCursor) -> Self {
-        Self::new(input.topology(), input.projection_partition())
+    pub(super) fn from_input(input: &TrustedProjectionInput) -> Self {
+        Self::new(&input.topology, &input.partition)
     }
 }
 
+/// A partition's receipt for one message id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct InputKey {
+pub(super) struct ReceiptKey {
     pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-    pub(super) generation: ProjectionGeneration,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct SourceCapabilityKey {
-    pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct CursorReceiptKey {
-    pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-    pub(super) source_epoch: ProjectionEpoch,
-    pub(super) source_position: u64,
-    pub(super) generation: ProjectionGeneration,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct CursorIdentityKey {
-    pub(super) partition: PartitionKey,
-    pub(super) source: ProjectionSource,
-    pub(super) source_epoch: ProjectionEpoch,
-    pub(super) source_position: u64,
-}
-
-impl CursorReceiptKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor, generation: ProjectionGeneration) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-            source_epoch: cursor.epoch().clone(),
-            source_position: cursor.position(),
-            generation,
-        }
-    }
-}
-
-impl CursorIdentityKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-            source_epoch: cursor.epoch().clone(),
-            source_position: cursor.position(),
-        }
-    }
-}
-
-impl SourceCapabilityKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-        }
-    }
-}
-
-impl InputKey {
-    pub(super) fn new(cursor: &ProjectionInputCursor, generation: ProjectionGeneration) -> Self {
-        Self {
-            partition: PartitionKey::from_input(cursor),
-            source: cursor.source().clone(),
-            generation,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct MessageKey {
-    pub(super) topology: ProjectorTopologyId,
     pub(super) message_id: String,
+}
+
+impl ReceiptKey {
+    pub(super) fn new(input: &TrustedProjectionInput) -> Self {
+        Self {
+            partition: PartitionKey::from_input(input),
+            message_id: input.message_id.clone(),
+        }
+    }
+}
+
+/// A partition's head of one stream, by the stream's canonical bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct HeadKey {
+    pub(super) partition: PartitionKey,
+    pub(super) stream: Vec<u8>,
+}
+
+impl HeadKey {
+    /// The head key of `input`'s stream; `None` for an unversioned input.
+    pub(super) fn new(input: &TrustedProjectionInput) -> Option<Self> {
+        Some(Self {
+            partition: PartitionKey::from_input(input),
+            stream: input.version.as_ref()?.stream_bytes(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -122,41 +77,6 @@ pub(super) struct ObservationKey {
     pub(super) kind: ProjectionObservationKind,
 }
 
-#[derive(Clone)]
-pub(super) struct StoredInput {
-    pub(super) cursor: ProjectionInputCursor,
-    pub(super) fingerprint: ProjectionInputFingerprint,
-    pub(super) message_id: String,
-    pub(super) causation_id: String,
-    pub(super) checkpoint: ProjectionCheckpoint,
-    pub(super) gap_free: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct MessageIdentity {
-    pub(super) cursor: ProjectionInputCursor,
-    pub(super) fingerprint: ProjectionInputFingerprint,
-    pub(super) causation_id: String,
-    pub(super) gap_free: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct InputIdentity {
-    pub(super) fingerprint: ProjectionInputFingerprint,
-    pub(super) message_id: String,
-    pub(super) causation_id: String,
-    pub(super) gap_free: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct AppliedInputReceipt {
-    pub(super) fingerprint: ProjectionInputFingerprint,
-    pub(super) message_id: String,
-    pub(super) causation_id: String,
-    pub(super) gap_free: bool,
-    pub(super) checkpoint: ProjectionCheckpoint,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GenerationLineage {
     pub(super) retry_of_generation: Option<ProjectionGeneration>,
@@ -180,37 +100,6 @@ impl GenerationLineage {
 }
 
 #[derive(Clone)]
-pub(super) struct FailedInputFence {
-    pub(super) cursor: ProjectionInputCursor,
-    pub(super) fingerprint: ProjectionInputFingerprint,
-    pub(super) message_id: String,
-    pub(super) causation_id: String,
-    pub(super) generation: ProjectionGeneration,
-    pub(super) gap_free: bool,
-}
-
-impl FailedInputFence {
-    pub(super) fn from_input(input: &TrustedProjectionInput) -> Self {
-        Self {
-            cursor: input.cursor.clone(),
-            fingerprint: input.fingerprint,
-            message_id: input.message_id.clone(),
-            causation_id: input.causation_id.clone(),
-            generation: input.generation,
-            gap_free: input.gap_free,
-        }
-    }
-
-    pub(super) fn matches_retry(&self, input: &TrustedProjectionInput) -> bool {
-        self.cursor == input.cursor
-            && self.fingerprint == input.fingerprint
-            && self.message_id == input.message_id
-            && self.causation_id == input.causation_id
-            && self.gap_free == input.gap_free
-    }
-}
-
-#[derive(Clone)]
 pub(super) struct PartitionState {
     pub(super) active_generation: ProjectionGeneration,
     pub(super) change_epoch: ProjectionEpoch,
@@ -228,6 +117,7 @@ pub(super) struct PendingChange {
     pub(super) scope: Option<ProjectionRecordScope>,
     pub(super) revision: Option<RecordRevision>,
     pub(super) failure_id: Option<String>,
+    pub(super) program_id: Option<crate::projection::ProjectionProgramId>,
 }
 
 impl PartitionState {
@@ -254,40 +144,15 @@ impl PartitionState {
 pub(in crate::in_memory_repo) struct InMemoryProjectionProtocolState {
     pub(super) partitions: HashMap<PartitionKey, PartitionState>,
     pub(super) generations: HashMap<GenerationKey, GenerationLineage>,
-    pub(super) inputs: HashMap<InputKey, StoredInput>,
-    pub(super) input_identities: HashMap<CursorIdentityKey, InputIdentity>,
-    pub(super) messages: HashMap<MessageKey, MessageIdentity>,
-    pub(super) applied_receipts: HashMap<CursorReceiptKey, AppliedInputReceipt>,
+    /// The receipt of every applied input, in any generation.
+    pub(super) receipts: HashMap<ReceiptKey, StoredReceipt>,
+    /// The newest position applied from each stream.
+    pub(super) heads: HashMap<HeadKey, StreamPosition>,
     pub(super) registered_topologies: HashSet<ProjectorTopologyId>,
     pub(super) registered_models: HashMap<RegisteredModelKey, String>,
     pub(super) authoritative_table_owners: HashMap<String, RegisteredModelKey>,
     pub(super) ownership: HashMap<OwnershipKey, String>,
-    pub(super) gap_free_capabilities: HashMap<SourceCapabilityKey, bool>,
     pub(super) records: HashMap<ProjectionRecordScope, ProjectionRecordMetadata>,
     pub(super) observations: HashMap<ObservationKey, ProjectionObservation>,
     pub(super) failures: HashMap<String, ProjectionFailure>,
-    pub(super) failure_inputs: HashMap<String, FailedInputFence>,
-}
-
-pub(in crate::in_memory_repo) fn reject_causal_owned_plans(
-    causal_tables: &HashSet<String>,
-    plans: &[TableWritePlan],
-) -> Result<(), TableStoreError> {
-    if let Some(table) = plans
-        .iter()
-        .flat_map(|plan| &plan.mutations)
-        .map(TableMutation::table_name)
-        .find(|table| causal_tables.contains(*table))
-    {
-        return Err(TableStoreError::CausalWriteRequired {
-            table: table.to_string(),
-        });
-    }
-    Ok(())
-}
-
-pub(super) enum InputDisposition {
-    New,
-    Duplicate(ProjectionCheckpoint),
-    Stale(ProjectionCheckpoint),
 }

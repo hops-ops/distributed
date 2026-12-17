@@ -1,31 +1,28 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import {
 	mkdtemp,
 	mkdir,
 	readFile,
+	readdir,
 	realpath,
 	rm,
 	symlink,
 	writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { Worker } from 'node:worker_threads';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { defineDistributedBoundaryBinding } from '../dist/sveltekit/index.js';
+import { TodosArtifact } from './fixtures/adapter-conformance.mjs';
 
 import {
 	analyzeDistributedSvelteKitBoundaries,
-	checkDistributedSvelteKit,
 	distributedSvelteKit,
 	distributedSvelteKitAliases,
-	generateDistributedSvelteKit,
-	generateDistributedSvelteKitLifecycle,
 	validateDistributedSvelteKitBoundaryPlan
-} from '../dist/sveltekit/vite.js';
-import {
-	distributedSvelteKit as distributedSvelteKitPublic,
-	distributedSvelteKitAliases as distributedSvelteKitAliasesPublic
 } from '../dist/sveltekit/public-vite.js';
 
 test('public Vite adapters require the application lifecycle', () => {
@@ -33,11 +30,11 @@ test('public Vite adapters require the application lifecycle', () => {
 	delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
 	try {
 		assert.throws(
-			() => distributedSvelteKitPublic({ clients: [] }),
+			() => distributedSvelteKit({ clients: [] }),
 			/run the UI through `distributed dev` or `distributed build`/
 		);
 		assert.throws(
-			() => distributedSvelteKitAliasesPublic({ clients: [] }),
+			() => distributedSvelteKitAliases({ clients: [] }),
 			/run the UI through `distributed dev` or `distributed build`/
 		);
 	} finally {
@@ -52,7 +49,6 @@ test('public Vite adapters require the application lifecycle', () => {
 const fakeDistributedSource = String.raw`
 import {
   appendFileSync,
-  existsSync,
   mkdirSync,
   writeFileSync
 } from 'node:fs';
@@ -82,14 +78,6 @@ const out = value('--out');
 const documents = args.flatMap((arg, index) =>
   arg === '--documents' ? [args[index + 1]] : []
 );
-if (args.includes('--check')) {
-  if (!existsSync(out + '/sveltekit.ts')) {
-    process.stderr.write('missing generated entrypoint');
-    process.exit(3);
-  }
-  process.stdout.write('fake client is current\n');
-  process.exit(0);
-}
 const delay = Number(process.env.DISTRIBUTED_FAKE_DELAY_MS ?? 0);
 if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
 mkdirSync(out, { recursive: true });
@@ -138,8 +126,14 @@ process.stdout.write('generated fake client\n');
 async function fixture(t) {
 	const root = await mkdtemp(join(tmpdir(), 'distributed-vite-test-'));
 	const script = join(root, 'fake-distributed.mjs');
+	const executable = join(root, 'fake-distributed');
 	const log = join(root, 'commands.log');
 	await writeFile(script, fakeDistributedSource, 'utf8');
+	await writeFile(
+		executable,
+		`#!/usr/bin/env node\nawait import(${JSON.stringify(pathToFileURL(script).href)});\n`,
+		{ encoding: 'utf8', mode: 0o755 }
+	);
 	await writeFile(log, '', 'utf8');
 	await mkdir(join(root, 'src/routes/todos'), { recursive: true });
 	await mkdir(join(root, 'src/routes/admin'), { recursive: true });
@@ -174,7 +168,7 @@ async function fixture(t) {
 		}
 		await rm(root, { recursive: true, force: true });
 	});
-	return { root, script, log };
+	return { root, script, executable, log };
 }
 
 function clients() {
@@ -333,15 +327,31 @@ test('boundary plans generate route-variable bindings and fail unprovable requir
 	await writeFile(
 		sidecar,
 		`import { defineGraphqlIslandBindings, searchParam } from ${JSON.stringify(helper)};\n` +
-			`export default defineGraphqlIslandBindings({ limit: searchParam('pageSize') });\n`
+			`export default defineGraphqlIslandBindings({ limit: searchParam('pageSize', 'Int') });\n`
 	);
 	const colocated = await analyzeDistributedSvelteKitBoundaries({
 		cwd: root,
 		clients: [{ module: '$distributed', inventory: required }]
 	});
 	assert.deepEqual(colocated[0].boundaries[0].islands[0].binding.sources, {
-		limit: { kind: 'search_param', name: 'pageSize', mode: 'first' }
+		limit: { kind: 'search_param', name: 'pageSize', scalar: 'Int', mode: 'first' }
 	});
+	const plannedBinding = colocated[0].boundaries[0].islands[0].binding;
+	const executable = defineDistributedBoundaryBinding({
+		...TodosArtifact,
+		id: required.islands[0].operationHash,
+		protocol: { ...TodosArtifact.protocol, operation: required.islands[0].operationHash },
+		variableCodec: {
+			version: 2,
+			limits: { maxDepth: 64, maxBoolWidth: 256, maxInList: 1000 },
+			variables: { limit: { kind: 'scalar', scalar: 'Int', codec: 'int32', nullable: false } },
+			defaults: {}, inputs: {}
+		}
+	}, plannedBinding.sources);
+	assert.equal(plannedBinding.version, 2);
+	assert.equal(plannedBinding.id, executable.id, 'generator and runtime share the exact v2 fingerprint');
+	assert.deepEqual(executable.resolve({ params: {}, search: new URLSearchParams('pageSize=20'), session: null, props: {} }), { limit: 20 });
+	assert.throws(() => validateDistributedSvelteKitBoundaryPlan({ ...colocated[0], version: 1 }), /boundary_plan_invalid/);
 	await assert.rejects(
 		analyzeDistributedSvelteKitBoundaries({
 			cwd: root,
@@ -364,6 +374,10 @@ test('boundary plans generate route-variable bindings and fail unprovable requir
 	);
 	await rm(sidecar);
 	for (const hostile of [
+		{ kind: 'search_param', name: 'pageSize' },
+		{ kind: 'search_param', name: 'pageSize', scalar: 'String' },
+		{ kind: 'search_param', name: 'pageSize', scalar: 'Int', mode: 'all' },
+		{ kind: 'search_param', name: 'pageSize', scalar: 'Int', fallback: 20 },
 		{ kind: 'trusted_session', path: ['__proto__'] },
 		{ kind: 'query_result', path: ['items', 'limit'] }
 	]) {
@@ -857,259 +871,314 @@ test('boundary diagnostics reject cycles, stale plans, and unbounded layout live
 	);
 	assert.throws(
 		() => validateDistributedSvelteKitBoundaryPlan(
-			{ version: 2, module: '$distributed', boundaries: [], unplaced: [] },
+			{ version: 1, module: '$distributed', boundaries: [], unplaced: [] },
 			'$distributed'
 		),
 		/\[distributed\.island\.boundary_plan_invalid\]/
 	);
 });
 
-test('Vite maps analyzed boundary plans by module rather than declaration order', async (t) => {
-	const { root, script } = await fixture(t);
-	const options = {
-		...pluginOptions(root, script),
-		clients: [...clients()].reverse()
-	};
+const lifecycleCompiler = fileURLToPath(
+	new URL('../dist/sveltekit/lifecycle-compiler.js', import.meta.url)
+);
 
-	await generateDistributedSvelteKit(options);
+/**
+ * Start the CLI-facing lifecycle compiler as `distributed build|dev` runs its
+ * `distributed.sveltekit-clients` executor: `node lifecycle-compiler.js
+ * <config>` in the stage, with the executor environment. `env` overrides it;
+ * an undefined value removes a variable.
+ */
+async function startLifecycleCompiler({ root, executable }, options, env = {}) {
+	const stage = join(root, '.distributed/lifecycle-stage');
+	await mkdir(stage, { recursive: true });
+	const config = join(root, 'distributed.config.mjs');
+	await writeFile(
+		config,
+		`export const distributedViteOptions = ${JSON.stringify(options)};\n`
+	);
+	const childEnv = {
+		...process.env,
+		DISTRIBUTED_LIFECYCLE_ROOT: root,
+		DISTRIBUTED_LIFECYCLE_STAGE: stage,
+		DISTRIBUTED_LIFECYCLE_NODE: 'distributed.sveltekit-clients',
+		DISTRIBUTED_LIFECYCLE_CHECK: '0',
+		DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: executable,
+		DISTRIBUTED_LIFECYCLE_CHANGED: undefined,
+		...env
+	};
+	for (const [name, value] of Object.entries(childEnv)) {
+		if (value === undefined) delete childEnv[name];
+	}
+	const child = spawn(process.execPath, [lifecycleCompiler, config], {
+		cwd: stage,
+		env: childEnv,
+		stdio: ['ignore', 'ignore', 'pipe']
+	});
+	let stderr = '';
+	child.stderr.on('data', (chunk) => {
+		stderr += chunk;
+	});
+	const exit = new Promise((resolvePromise) => {
+		child.once('close', (code) => resolvePromise({ code, stderr }));
+	});
+	return { child, stage, exit };
+}
+
+/** Run the lifecycle compiler to success; returns its stage. */
+async function compileLifecycle(f, options, env) {
+	const run = await startLifecycleCompiler(f, options, env);
+	const { code, stderr } = await run.exit;
+	assert.equal(code, 0, stderr);
+	return run.stage;
+}
+
+/** Set process environment for one test, as the CLI sets it for the UI. */
+function lifecycleEnv(t, values) {
+	const apply = (entries) => {
+		for (const [name, value] of Object.entries(entries)) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	const previous = Object.fromEntries(
+		Object.keys(values).map((name) => [name, process.env[name]])
+	);
+	apply(values);
+	t.after(() => apply(previous));
+}
+
+const adapterBoundaries = (root, module) =>
+	join(
+		root,
+		'.svelte-kit/distributed/clients',
+		Buffer.from(module).toString('base64url'),
+		'boundaries.json'
+	);
+
+test('lifecycle compiler maps analyzed boundary plans by module rather than declaration order', async (t) => {
+	const f = await fixture(t);
+	const stage = await compileLifecycle(f, {
+		...pluginOptions(f.root, f.script),
+		clients: [...clients()].reverse()
+	});
 
 	const admin = await readFile(
-		join(root, 'src/generated/admin/boundaries.ts'),
+		join(stage, 'src/generated/admin/boundaries.ts'),
 		'utf8'
 	);
 	const user = await readFile(
-		join(root, 'src/generated/user/boundaries.ts'),
+		join(stage, 'src/generated/user/boundaries.ts'),
 		'utf8'
 	);
 	assert.match(admin, /"module": "\$distributed\/admin"/);
 	assert.match(admin, /src\/routes\/admin\/\+page\.graphql/);
 	assert.match(user, /"module": "\$distributed"/);
 	assert.match(user, /src\/routes\/todos\/\+page\.graphql/);
-	await checkDistributedSvelteKit(options);
 });
 
 test('lifecycle generation writes only to the immutable candidate stage', async (t) => {
-	const { root, script } = await fixture(t);
-	const stage = join(root, '.distributed/lifecycle-stage');
-	await mkdir(stage, { recursive: true });
-
-	await generateDistributedSvelteKitLifecycle(pluginOptions(root, script), {
-		projectRoot: root,
-		stage
-	});
+	const f = await fixture(t);
+	const stage = await compileLifecycle(f, pluginOptions(f.root, f.script));
 
 	assert.match(
 		await readFile(join(stage, 'src/generated/user/sveltekit.ts'), 'utf8'),
 		/e2e-ui/
 	);
-	await assert.rejects(
-		readFile(join(root, 'src/generated/user/sveltekit.ts')),
-		(error) => error?.code === 'ENOENT'
-	);
 	assert.match(
-		await readFile(
-			join(
-				stage,
-				'.svelte-kit/distributed/clients',
-				Buffer.from('$distributed').toString('base64url'),
-				'boundaries.json'
-			),
-			'utf8'
-		),
-		/"module": "\$distributed"/
-	);
-});
-
-test('Vite compiles and resolves isolated user/admin physical entrypoints', async (t) => {
-	const { root, script, log } = await fixture(t);
-	const options = pluginOptions(root, script);
-	const plugin = distributedSvelteKit(options);
-	await plugin.configResolved({ root });
-
-	const aliases = distributedSvelteKitAliases({
-		cwd: root,
-		clients: options.clients
-	});
-	assert.deepEqual(aliases, {
-		'$distributed/admin': join(root, 'src/generated/admin/sveltekit.ts'),
-		$distributed: join(root, 'src/generated/user/sveltekit.ts')
-	});
-
-	const userId = plugin.resolveId('$distributed');
-	const adminId = plugin.resolveId('$distributed/admin');
-	assert.match(userId, /^\0@hops-ops\/distributed:sveltekit:/);
-	assert.match(adminId, /^\0@hops-ops\/distributed:sveltekit:/);
-	assert.match(
-		plugin.load(userId),
-		new RegExp(
-			JSON.stringify(join(root, 'src/generated/user/sveltekit.ts')).replace(
-				/[.*+?^${}()|[\]\\]/g,
-				'\\$&'
-			)
-		)
-	);
-	assert.match(
-		await readFile(join(root, 'src/generated/admin/sveltekit.ts'), 'utf8'),
+		await readFile(join(stage, 'src/generated/admin/sveltekit.ts'), 'utf8'),
 		/e2e-ui-admin/
 	);
-	const userBoundaryPath = join(
-		root,
-		'.svelte-kit/distributed/clients',
-		Buffer.from('$distributed').toString('base64url'),
-		'boundaries.json'
-	);
-	const userBoundaries = JSON.parse(await readFile(userBoundaryPath, 'utf8'));
+	const commands = await commandLog(f.log);
 	assert.deepEqual(
-		userBoundaries.boundaries.map(({ id }) => id),
-		['page:/todos'],
-		'adapter generation commits an inspectable boundary plan beside compiler output'
-	);
-
-	const initial = await commandLog(log);
-	assert.deepEqual(
-		initial.map((args) => args[0]),
+		commands.map((args) => args[0]),
 		['client-manifest', 'client', 'client-manifest', 'client']
 	);
 	assert.deepEqual(
-		initial
+		commands
 			.filter((args) => args[0] === 'client')
 			.map((args) => args[args.indexOf('--surface') + 1]),
 		['e2e-ui', 'e2e-ui-admin']
 	);
-
-	const added = [];
-	const messages = [];
-	const invalidated = [];
-	const modules = new Map([
-		[userId, { id: userId }],
-		[adminId, { id: adminId }]
-	]);
-	const server = {
-		watcher: { add: (paths) => added.push(paths) },
-		ws: { send: (message) => messages.push(message) },
-		moduleGraph: {
-			getModuleById: (id) => modules.get(id),
-			invalidateModule: (module) => invalidated.push(module.id)
-		}
-	};
-	plugin.configureServer(server);
-	assert.ok(added.flat().some((path) => path.includes('src/routes/')));
-
-	const change = {
-		file: join(root, 'src/routes/todos/+page.graphql'),
-		server
-	};
-	await Promise.all([
-		plugin.handleHotUpdate(change),
-		plugin.handleHotUpdate(change),
-		plugin.handleHotUpdate(change)
-	]);
-	const afterChanges = await commandLog(log);
-	assert.equal(
-		afterChanges.length,
-		12,
-		'three overlapping notifications coalesce into one active and one trailing transaction'
-	);
-	assert.deepEqual(invalidated, [userId, adminId]);
-	assert.equal(
-		messages.filter((message) => message.type === 'full-reload').length,
-		1,
-		'one successful coalesced generation issues one full reload'
-	);
-	assert.equal(
-		await plugin.handleHotUpdate({
-			file: join(root, 'src/generated/user/ignored.graphql'),
-			server
-		}),
-		undefined,
-		'generated output changes never trigger the compiler'
-	);
-	await plugin.closeBundle();
-
-	const beforeCheck = await readFile(
-		join(root, 'src/generated/user/sveltekit.ts'),
-		'utf8'
-	);
-	await rm(join(root, '.svelte-kit'), { recursive: true, force: true });
-	await checkDistributedSvelteKit(options);
-	assert.equal(
-		await readFile(join(root, 'src/generated/user/sveltekit.ts'), 'utf8'),
-		beforeCheck,
-		'the shared check runner validates durable output without requiring SvelteKit build state'
-	);
-	await generateDistributedSvelteKit(options);
-	assert.match(
-		await readFile(join(root, 'src/generated/user/sveltekit.ts'), 'utf8'),
-		/todos/
-	);
-	await writeFile(
-		join(
-			root,
-			'.svelte-kit/distributed/clients',
-			Buffer.from('$distributed').toString('base64url'),
-			'boundaries.json'
-		),
-		'{not-json}\n'
-	);
-	await assert.rejects(
-		checkDistributedSvelteKit(options),
-		/\[distributed\.island\.boundary_plan_invalid\]/,
-		'existing adapter build state still fails closed when it is invalid'
-	);
-	await generateDistributedSvelteKit(options);
-	await writeFile(join(root, 'src/routes/todos/+page.svelte'), '<p>changed</p>\n');
-	const pluginAfterGenerate = distributedSvelteKit(options);
-	await pluginAfterGenerate.configResolved({ root });
-	const svelteChangeStart = (await commandLog(log)).length;
-	await pluginAfterGenerate.watchChange(join(root, 'src/routes/todos/+page.svelte'));
-	assert.equal(
-		(await commandLog(log)).length,
-		svelteChangeStart + 4,
-		'Svelte import changes participate in the same coherent generation transaction'
-	);
-	await pluginAfterGenerate.closeBundle();
-});
-
-test('same-process Vite instances coalesce one shared startup generation', async (t) => {
-	const { root, script, log } = await fixture(t);
-	process.env.DISTRIBUTED_FAKE_DELAY_MS = '75';
-	const options = pluginOptions(root, script);
-	const first = distributedSvelteKit(options);
-	const second = distributedSvelteKit(options);
-
-	await Promise.all([
-		first.configResolved({ root }),
-		second.configResolved({ root })
-	]);
 	assert.deepEqual(
-		(await commandLog(log)).map((args) => args[0]),
-		[
-			'client-manifest',
-			'client',
-			'client-manifest',
-			'client'
-		],
-		'identical plugin instances compile one startup generation'
+		JSON.parse(
+			await readFile(adapterBoundaries(stage, '$distributed'), 'utf8')
+		).boundaries.map(({ id }) => id),
+		['page:/todos'],
+		'the stage carries an inspectable boundary plan beside compiler output'
 	);
-
-	await first.closeBundle();
-	await second.watchChange(join(root, 'src/routes/todos/+page.graphql'));
+	assert.equal(existsSync(join(f.root, 'src/generated')), false);
 	assert.equal(
-		(await commandLog(log)).length,
-		8,
-		'the remaining instance retains the shared project lock'
+		existsSync(join(f.root, '.svelte-kit')),
+		false,
+		'the project tree receives no compiler output or lock'
 	);
-	await second.closeBundle();
-	await checkDistributedSvelteKit(options);
 });
 
-test('supervised Vite defers generated-client compilation to the lifecycle', async (t) => {
+test('a verified dev stage rebuilds the affected clients and falls back on unknown inputs', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	// Two clients in one route, plus a glob whose newly added files have no
+	// previous inventory entry. Changes are relative to the containing project.
+	options.clients[0].documents.push('src/routes/reports/*/+page.graphql');
+	options.clients[1].documents = ['src/routes/todos/+page.admin.graphql'];
+	for (const [changed, expected] of [
+		[['src/routes/todos/+page.graphql'], ['user', 'admin']], // empty stage
+		[['src/routes/todos/+page.admin.graphql'], ['admin']],
+		[['src/routes/reports/new/+page.graphql'], ['user']],
+		[['src/routes/todos/+page.graphql.bindings.js'], []],
+		[['src/routes/todos/+page.graphql', 'src/lib/helper.js'], ['user', 'admin']],
+		[[], ['user', 'admin']]
+	]) {
+		await writeFile(f.log, '');
+		await compileLifecycle(f, options, {
+			DISTRIBUTED_LIFECYCLE_ROOT: dirname(f.root),
+			DISTRIBUTED_LIFECYCLE_CHANGED: JSON.stringify(changed.map((file) => `${basename(f.root)}/${file}`))
+		});
+		assert.deepEqual(
+			(await commandLog(f.log)).map((args) => args[0] === 'client-manifest' ? args.at(-1) : args[0]),
+			expected.flatMap((surface) => [surface, 'client']),
+			JSON.stringify(changed)
+		);
+	}
+});
+
+test('Svelte edits update both boundary files without recompiling or re-exporting a client', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	options.clients[0].documents = ['src/lib/Card.graphql'];
+	await mkdir(join(f.root, 'src/lib'));
+	await writeFile(join(f.root, 'src/lib/Card.svelte'), '<p>card</p>');
+	const stage = await compileLifecycle(f, options);
+	const client = join(stage, 'src/generated/user');
+	const entry = await readFile(join(client, 'sveltekit.ts'), 'utf8');
+	const plan = async () => JSON.parse(await readFile(adapterBoundaries(stage, '$distributed'), 'utf8'));
+	assert.deepEqual((await plan()).boundaries, []);
+
+	await writeFile(f.log, '');
+	const page = 'src/routes/todos/+page.svelte';
+	await writeFile(join(f.root, page), `<script>import Card from '$lib/Card.svelte';</script><Card />`);
+	await compileLifecycle(f, options, { DISTRIBUTED_LIFECYCLE_CHANGED: JSON.stringify([page]) });
+	assert.deepEqual(await commandLog(f.log), []);
+	assert.deepEqual((await plan()).boundaries.map(({ id }) => id), ['page:/todos']);
+	assert.match(await readFile(join(client, 'boundaries.ts'), 'utf8'), /page:\/todos/);
+	assert.equal(await readFile(join(client, 'sveltekit.ts'), 'utf8'), entry);
+});
+
+test('clients can share a manifest but cannot claim an island owned by a reused client', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	const [user, admin] = options.clients;
+	admin.manifest = user.manifest;
+	const stage = await compileLifecycle(f, options);
+	assert.deepEqual((await commandLog(f.log)).map(([name]) => name), ['client-manifest', 'client', 'client']);
+	const entry = join(stage, admin.out, 'sveltekit.ts');
+	const original = await readFile(entry, 'utf8');
+
+	// The fake compiler emits one island per input, simulating a newly
+	// discovered ownership conflict in the rebuilt inventory.
+	admin.documents.push(user.documents[0]);
+	await writeFile(f.log, '');
+	const run = await startLifecycleCompiler(f, options, {
+		DISTRIBUTED_LIFECYCLE_CHANGED: JSON.stringify([admin.documents[0]])
+	});
+	const { code, stderr } = await run.exit;
+	assert.equal(code, 1);
+	assert.match(stderr, /distributed\.island\.cross_surface/);
+	assert.deepEqual((await commandLog(f.log)).map(([name]) => name), ['client-manifest', 'client']);
+	assert.equal(await readFile(entry, 'utf8'), original);
+});
+
+test('lifecycle compiler uses the initiating absolute CLI over an older PATH binary', async (t) => {
+	const f = await fixture(t);
+	const pathRoot = join(f.root, 'cli with spaces');
+	const cli = join(pathRoot, 'distributed');
+	const oldPathLog = join(f.root, 'old-path.log');
+	await mkdir(pathRoot, { recursive: true });
+	await symlink(f.executable, cli);
+	const oldPath = join(f.root, 'older-path-bin');
+	await mkdir(oldPath, { recursive: true });
+	const oldDistributed = join(oldPath, 'distributed');
+	await writeFile(
+		oldDistributed,
+		`#!/bin/sh\nprintf '%s\\n' "$*" >> "${oldPathLog}"\nprintf '%s\\n' 'older distributed executable selected' >&2\nexit 91\n`,
+		{ encoding: 'utf8', mode: 0o755 }
+	);
+
+	await compileLifecycle(
+		f,
+		{
+			cwd: f.root,
+			command: oldDistributed,
+			commandArgs: [f.script],
+			clients: clients()
+		},
+		{
+			PATH: `${oldPath}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`,
+			DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: cli
+		}
+	);
+
+	assert.deepEqual(
+		(await commandLog(f.log)).map((args) => args[0]),
+		['client-manifest', 'client', 'client-manifest', 'client']
+	);
+	await assert.rejects(readFile(oldPathLog), (error) => error?.code === 'ENOENT');
+});
+
+test('lifecycle compiler invokes the initiating CLI without a configured launcher prefix', async (t) => {
+	const f = await fixture(t);
+	await compileLifecycle(f, {
+		cwd: f.root,
+		command: 'cargo',
+		commandArgs: [
+			'run',
+			'--quiet',
+			'--manifest-path',
+			join(f.root, 'Cargo.toml'),
+			'-p',
+			'distributed_cli',
+			'--bin',
+			'distributed',
+			'--',
+			f.script
+		],
+		clients: clients()
+	});
+
+	assert.deepEqual(
+		(await commandLog(f.log)).map((args) => args[0]),
+		['client-manifest', 'client', 'client-manifest', 'client']
+	);
+});
+
+test('lifecycle compilation fails closed when its initiating CLI identity is missing or relative', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	for (const executable of [undefined, 'relative/distributed']) {
+		const run = await startLifecycleCompiler(f, options, {
+			DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: executable
+		});
+		const { code, stderr } = await run.exit;
+		assert.equal(code, 1);
+		assert.match(stderr, /requires an absolute initiating executable identity/);
+	}
+	assert.deepEqual(await commandLog(f.log), []);
+
+	// The UI process under `distributed dev|build` holds the same requirement.
+	lifecycleEnv(t, {
+		DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE: '1',
+		DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: undefined
+	});
+	await assert.rejects(
+		distributedSvelteKit(options).configResolved({ root: f.root }),
+		/requires an absolute initiating executable identity/
+	);
+});
+
+test('lifecycle Vite serves the active generation and leaves compilation to the lifecycle', async (t) => {
 	const { root, script, log } = await fixture(t);
 	const lifecycleRoot = await mkdtemp(join(tmpdir(), 'distributed-supervisor-'));
 	t.after(() => rm(lifecycleRoot, { recursive: true, force: true }));
-	const previousLifecycle = process.env.DISTRIBUTED_LIFECYCLE_DIR;
-	const previousClientOwnership = process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
-	const previousProjectRoot = process.env.DISTRIBUTED_LIFECYCLE_PROJECT_ROOT;
 	const generation = `sha256:${'a'.repeat(64)}`;
 	const activePointer = join(lifecycleRoot, 'active.json');
 	await mkdir(join(lifecycleRoot, 'generations', generation, 'src/generated/user'), {
@@ -1123,28 +1192,30 @@ test('supervised Vite defers generated-client compilation to the lifecycle', asy
 		activePointer,
 		JSON.stringify({ schema_version: 1, generation_id: generation })
 	);
-	process.env.DISTRIBUTED_LIFECYCLE_DIR = lifecycleRoot;
-	process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = '1';
-	process.env.DISTRIBUTED_LIFECYCLE_PROJECT_ROOT = root;
-	t.after(() => {
-		if (previousLifecycle === undefined) {
-			delete process.env.DISTRIBUTED_LIFECYCLE_DIR;
-		} else {
-			process.env.DISTRIBUTED_LIFECYCLE_DIR = previousLifecycle;
-		}
-		if (previousClientOwnership === undefined) {
-			delete process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE;
-		} else {
-			process.env.DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE = previousClientOwnership;
-		}
-		if (previousProjectRoot === undefined) {
-			delete process.env.DISTRIBUTED_LIFECYCLE_PROJECT_ROOT;
-		} else {
-			process.env.DISTRIBUTED_LIFECYCLE_PROJECT_ROOT = previousProjectRoot;
-		}
+	lifecycleEnv(t, {
+		DISTRIBUTED_LIFECYCLE_DIR: lifecycleRoot,
+		DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE: '1',
+		DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: process.execPath,
+		DISTRIBUTED_LIFECYCLE_PROJECT_ROOT: root
 	});
+	const frameworkDist = join(root, 'node_modules/@hops-ops/distributed/dist');
+	await mkdir(join(frameworkDist, 'replica'), { recursive: true });
 	const plugin = distributedSvelteKit(pluginOptions(root, script));
 	await plugin.configResolved({ root });
+	const queryDir = join(await realpath(frameworkDist), 'query');
+	assert.equal(plugin.resolveId('@hops-ops/distributed/query'), join(queryDir, 'index.js'));
+	const lazyEntry = join(await realpath(frameworkDist), 'replica/lazy.js');
+	assert.equal(plugin.resolveId('@hops-ops/distributed/replica/lazy'), lazyEntry);
+	const aliases = distributedSvelteKitAliases({ cwd: root, clients: [clients()[0]] });
+	assert.equal(aliases['@hops-ops/distributed/replica/lazy'], lazyEntry);
+	assert.equal(aliases['@hops-ops/distributed/query'], queryDir);
+	const loadEntry = join(await realpath(frameworkDist), 'sveltekit/query-load.js');
+	assert.equal(plugin.resolveId('@hops-ops/distributed/query/sveltekit'), loadEntry);
+	assert.equal(aliases['@hops-ops/distributed/query/sveltekit'], loadEntry);
+	assert.equal(
+		aliases.$distributed,
+		join(lifecycleRoot, 'generations', generation, 'src/generated/user/sveltekit.ts')
+	);
 	await writeFile(activePointer, 'not-json');
 	assert.equal(
 		plugin.resolveId('./ordinary-relative-import.js', join(root, 'src/app.ts')),
@@ -1168,9 +1239,8 @@ test('supervised Vite defers generated-client compilation to the lifecycle', asy
 	};
 	plugin.configureServer(server);
 
-	const startupCommands = await commandLog(log);
 	assert.deepEqual(
-		startupCommands,
+		await commandLog(log),
 		[],
 		'lifecycle-owned startup serves the generation already built by the supervisor'
 	);
@@ -1200,100 +1270,65 @@ test('supervised Vite defers generated-client compilation to the lifecycle', asy
 		[],
 		'the browser lifecycle remains the sole coordinated reload authority'
 	);
-	assert.deepEqual(
+	for (const input of [
+		'src/routes/todos/+page.graphql',
+		'src/routes/todos/extra.gql',
+		'src/routes/todos/+page.graphql.bindings.js'
+	]) {
+		assert.deepEqual(
+			await plugin.handleHotUpdate({ file: join(root, input), server }),
+			[],
+			`${input} is held for the lifecycle-owned rebuild`
+		);
+	}
+	assert.equal(
 		await plugin.handleHotUpdate({
-			file: join(root, 'src/routes/todos/+page.graphql'),
+			file: join(root, 'src/generated/user/ignored.graphql'),
 			server
 		}),
-		[]
+		undefined,
+		'generated output is not a compiler input'
 	);
+	for (const file of ['+page.svelte', 'app.css', 'helpers.ts']) {
+		assert.equal(await plugin.handleHotUpdate({ file: join(root, 'src/routes/todos', file), server }),
+			undefined, 'native frontend HMR stays enabled');
+	}
 	await plugin.watchChange(join(root, 'src/routes/admin/+page.graphql'));
-	assert.deepEqual(await commandLog(log), startupCommands);
-	assert.deepEqual(
-		await plugin.handleHotUpdate({
-			file: join(root, 'src/routes/todos/+page.graphql.bindings.js'),
-			server
-		}),
-		[]
-	);
-	assert.deepEqual(
-		await commandLog(log),
-		startupCommands,
-		'binding sidecars are held for the same lifecycle-owned restart as documents'
-	);
+	assert.deepEqual(await commandLog(log), [], 'Vite never runs the client compiler');
 	await plugin.closeBundle();
 });
 
-test('SvelteKit config-probe workers never compile or contend for the project lock', async (t) => {
-	const { root, script, log } = await fixture(t);
-	const options = pluginOptions(root, script);
-	const moduleUrl = new URL('../dist/sveltekit/vite.js', import.meta.url).href;
-	const resolved = await new Promise((resolvePromise, rejectPromise) => {
-		const worker = new Worker(
-			String.raw`
-const { parentPort, workerData } = require('node:worker_threads');
-(async () => {
-  const { distributedSvelteKit } = await import(workerData.moduleUrl);
-  const plugin = distributedSvelteKit(workerData.options);
-  await plugin.configResolved({ root: workerData.options.cwd });
-  const resolved = plugin.resolveId('$distributed');
-  await plugin.closeBundle();
-  parentPort.postMessage({ resolved });
-})().catch((error) => {
-  parentPort.postMessage({ error: error?.stack ?? String(error) });
-});
-`,
-			{
-				eval: true,
-				env: { ...process.env, SVELTEKIT_FORK: 'true' },
-				workerData: { moduleUrl, options }
-			}
-		);
-		worker.once('message', (message) => {
-			if (message?.error !== undefined) {
-				rejectPromise(new Error(message.error));
-			} else {
-				resolvePromise(message.resolved);
-			}
-		});
-		worker.once('error', rejectPromise);
-	});
-
-	assert.match(resolved, /^\0@hops-ops\/distributed:sveltekit:/);
-	assert.deepEqual(await commandLog(log), []);
-});
-
 test('multi-surface failure leaves old outputs intact and redacts stdout', async (t) => {
-	const { root, script } = await fixture(t);
-	const userOut = join(root, 'src/generated/user');
-	const adminOut = join(root, 'src/generated/admin');
+	const f = await fixture(t);
+	const stage = join(f.root, '.distributed/lifecycle-stage');
+	const userOut = join(stage, 'src/generated/user');
+	const adminOut = join(stage, 'src/generated/admin');
 	await mkdir(userOut, { recursive: true });
 	await mkdir(adminOut, { recursive: true });
 	await writeFile(join(userOut, 'sveltekit.ts'), 'old-user\n');
 	await writeFile(join(adminOut, 'sveltekit.ts'), 'old-admin\n');
 	process.env.DISTRIBUTED_FAKE_FAIL_SURFACE = 'e2e-ui-admin';
 
-	const plugin = distributedSvelteKit(pluginOptions(root, script));
-	await assert.rejects(
-		plugin.configResolved({ root }),
-		(error) => {
-			assert.match(error.message, /synthetic compiler failure/);
-			assert.match(error.message, /argv: \[/);
-			assert.match(error.message, new RegExp(`cwd: ${root}`));
-			assert.doesNotMatch(error.message, /sensitive schema and policy payload/);
-			return true;
-		}
-	);
+	const run = await startLifecycleCompiler(f, pluginOptions(f.root, f.script));
+	const { code, stderr } = await run.exit;
+	assert.equal(code, 1);
+	assert.match(stderr, /synthetic compiler failure/);
+	assert.match(stderr, /argv: \[/);
+	assert.match(stderr, new RegExp(`cwd: ${f.root}`));
+	assert.doesNotMatch(stderr, /sensitive schema and policy payload/);
 	assert.equal(await readFile(join(userOut, 'sveltekit.ts'), 'utf8'), 'old-user\n');
 	assert.equal(
 		await readFile(join(adminOut, 'sveltekit.ts'), 'utf8'),
 		'old-admin\n'
 	);
-	await plugin.closeBundle();
 });
 
 test('configuration rejects ambiguous surfaces, aliases, and output containment hazards', async (t) => {
 	const { root, script } = await fixture(t);
+	lifecycleEnv(t, {
+		DISTRIBUTED_LIFECYCLE_OWNS_CLIENT_COMPILE: '1',
+		DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: process.execPath
+	});
 	assert.throws(
 		() =>
 			distributedSvelteKitAliases({
@@ -1386,55 +1421,30 @@ test('configuration rejects ambiguous surfaces, aliases, and output containment 
 	);
 });
 
-test('gql changes regenerate and cancellation before commit preserves old outputs', async (t) => {
-	const { root, script, log } = await fixture(t);
-	const options = pluginOptions(root, script);
-	const plugin = distributedSvelteKit(options);
-	await plugin.configResolved({ root });
-	const server = {
-		watcher: { add() {} },
-		ws: { send() {} },
-		moduleGraph: {
-			getModuleById: () => undefined,
-			invalidateModule() {}
-		}
-	};
-	const gql = join(root, 'src/routes/todos/extra.gql');
-	await writeFile(gql, 'query Extra { todos { id } }\n');
-	const beforeGql = (await commandLog(log)).length;
-	await plugin.handleHotUpdate({ file: gql, server });
-	assert.equal(
-		(await commandLog(log)).length,
-		beforeGql + 4,
-		'legacy .gql inputs receive the same compiler watch lifecycle'
-	);
-	await writeFile(join(root, 'package.json'), '{"type":"module"}\n');
-	const bindings = join(root, 'src/routes/todos/+page.graphql.bindings.js');
-	const helper = pathToFileURL(join(process.cwd(), 'dist/sveltekit/index.js')).href;
-	await writeFile(
-		bindings,
-		`import { defineGraphqlIslandBindings } from ${JSON.stringify(helper)};\n` +
-			'export default defineGraphqlIslandBindings({});\n'
-	);
-	const beforeBindings = (await commandLog(log)).length;
-	await plugin.handleHotUpdate({ file: bindings, server });
-	assert.equal(
-		(await commandLog(log)).length,
-		beforeBindings + 4,
-		'colocated GraphQL binding changes receive the compiler watch lifecycle'
-	);
-	await plugin.closeBundle();
-
-	const userOut = join(root, 'src/generated/user');
-	const adminOut = join(root, 'src/generated/admin');
+test('cancelling the lifecycle compiler before commit preserves old outputs', async (t) => {
+	const f = await fixture(t);
+	const stage = join(f.root, '.distributed/lifecycle-stage');
+	const userOut = join(stage, 'src/generated/user');
+	const adminOut = join(stage, 'src/generated/admin');
+	await mkdir(userOut, { recursive: true });
+	await mkdir(adminOut, { recursive: true });
 	await writeFile(join(userOut, 'sveltekit.ts'), 'stable-user\n');
 	await writeFile(join(adminOut, 'sveltekit.ts'), 'stable-admin\n');
 	process.env.DISTRIBUTED_FAKE_DELAY_MS = '5000';
-	const cancelling = distributedSvelteKit(options);
-	const startup = cancelling.configResolved({ root });
-	await waitFor(async () => (await commandLog(log)).at(-1)?.[0] === 'client');
-	await cancelling.closeBundle();
-	await assert.rejects(startup);
+
+	const started = Date.now();
+	const run = await startLifecycleCompiler(f, pluginOptions(f.root, f.script));
+	await waitFor(async () => (await commandLog(f.log)).at(-1)?.[0] === 'client');
+	run.child.kill('SIGTERM');
+	const { code, stderr } = await run.exit;
+	assert.equal(code, 1);
+	assert.match(stderr, /exit unknown \(SIGTERM\)/, 'SIGTERM cancels the running compiler');
+	assert.ok(Date.now() - started < 5_000, 'cancellation does not wait for the compiler');
+	assert.deepEqual(
+		(await readdir(f.root)).filter((name) => name.startsWith('.distributed-sveltekit-')),
+		[],
+		'the transaction directory is removed'
+	);
 	assert.equal(
 		await readFile(join(userOut, 'sveltekit.ts'), 'utf8'),
 		'stable-user\n'
@@ -1446,28 +1456,26 @@ test('gql changes regenerate and cancellation before commit preserves old output
 });
 
 test('overflowing compiler output is bounded and force-killed', async (t) => {
-	const { root, log } = await fixture(t);
-	const script = join(root, 'overflow.mjs');
+	const f = await fixture(t);
+	const overflow = join(f.root, 'overflow');
 	await writeFile(
-		script,
-		`process.on('SIGTERM', () => {});\n` +
+		overflow,
+		`#!/usr/bin/env node\n` +
+			`process.on('SIGTERM', () => {});\n` +
 			`const chunk = 'x'.repeat(1024 * 1024);\n` +
 			`for (let i = 0; i < 20; i += 1) process.stdout.write(chunk);\n` +
 			`setInterval(() => {}, 1000);\n`,
-		'utf8'
+		{ encoding: 'utf8', mode: 0o755 }
 	);
-	process.env.DISTRIBUTED_FAKE_LOG = log;
-	const plugin = distributedSvelteKit({
-		...pluginOptions(root, script),
-		clients: [clients()[0]]
-	});
 	const started = Date.now();
-	await assert.rejects(
-		plugin.configResolved({ root }),
-		/output exceeded 16777216 bytes/
+	const run = await startLifecycleCompiler(
+		{ root: f.root, executable: overflow },
+		{ ...pluginOptions(f.root, f.script), clients: [clients()[0]] }
 	);
+	const { code, stderr } = await run.exit;
+	assert.equal(code, 1);
+	assert.match(stderr, /output exceeded 16777216 bytes/);
 	assert.ok(Date.now() - started < 5_000, 'overflow kill is bounded');
-	await plugin.closeBundle();
 });
 
 async function waitFor(predicate) {

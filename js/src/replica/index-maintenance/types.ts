@@ -39,9 +39,35 @@ export type ReplicaIndexSemanticLayer = {
 	readonly changes: readonly ReplicaIndexSemanticChange[];
 };
 
+/**
+ * A row a confirmed command keeps listed in one index while that list
+ * catches up. It changes no field and never removes or reorders a member: it
+ * only inserts its confirmed row, where that row's fields place it, into the
+ * complete index that lacks it, if the row belongs there and the command put
+ * it there: the command created the row (`before` is absent), or the row's
+ * fields `before` the command do not belong to that list.
+ */
+export type ReplicaIndexMembershipHold = {
+	readonly model: string;
+	readonly key: string;
+	readonly before?: Readonly<Record<string, ReplicaValue>>;
+};
+
+/** The rows held in each index, by index key. */
+export type ReplicaIndexMembershipHolds = ReadonlyMap<
+	string,
+	readonly ReplicaIndexMembershipHold[]
+>;
+
+/**
+ * Confirmed state, read by key. Evaluation looks up the records its layers
+ * and affected indexes name, so its cost does not follow the cache size.
+ */
 export type ReplicaIndexMaintenanceSnapshot = {
-	readonly records: readonly ReplicaIndexMaintenanceRecord[];
-	readonly indexes: readonly ReplicaIndexMaintenanceIndex[];
+	record(key: string): ReplicaIndexMaintenanceRecord | undefined;
+	index(key: string): ReplicaIndexMaintenanceIndex | undefined;
+	/** Listed only when a change may affect every index of one parent field. */
+	indexes(): Iterable<ReplicaIndexMaintenanceIndex>;
 };
 
 export type ReplicaIndexMaintenanceReasonCode =
@@ -59,7 +85,7 @@ export type ReplicaIndexMaintenanceReasonCode =
 	| 'relationship_maintenance_revalidate'
 	| 'relationship_mapping_unknown'
 	| 'unsupported_cardinality'
-	| import('../query-plan.js').ReplicaQueryPlanReasonCode;
+	| import('../query-plan/types.js').ReplicaQueryPlanReasonCode;
 
 export type ReplicaIndexMaintenanceReason = {
 	readonly code: ReplicaIndexMaintenanceReasonCode;
@@ -97,7 +123,8 @@ export interface ReplicaIndexMaintenanceRegistry {
 	evaluate(
 		snapshot: ReplicaIndexMaintenanceSnapshot,
 		layers: readonly ReplicaIndexSemanticLayer[],
-		trustedPresets?: readonly DistributedTrustedPreset[]
+		trustedPresets?: readonly DistributedTrustedPreset[],
+		holds?: ReplicaIndexMembershipHolds
 	): readonly ReplicaIndexMaintenanceDecision[];
 	clear(): void;
 }

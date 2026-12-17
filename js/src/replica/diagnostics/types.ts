@@ -1,5 +1,5 @@
 import type { GraphqlVariables } from '../../types.js';
-import type { ReplicaCommandArtifact } from '../commands.js';
+import type { ReplicaCommandArtifact } from '../commands/types.js';
 import type {
 	ReplicaIndexCoverage,
 	ReplicaOperationArtifact,
@@ -131,13 +131,30 @@ export type ReplicaDiagnosticReceiptInput = Readonly<{
 	expectations: readonly ReplicaDiagnosticReceiptExpectationInput[];
 }>;
 
-/** Engine-independent state contract implemented by DistributedReplica. */
+/**
+ * Membership holds of proven Eventual commands: rows `held`, and (list, row)
+ * memberships `fenced`, i.e. shown only because a hold keeps them listed
+ * until that list's own read model catches up.
+ */
+export type ReplicaDiagnosticMembershipsInput = Readonly<{
+	held: number;
+	fenced: number;
+}>;
+
+/**
+ * Engine-independent state contract implemented by DistributedReplica.
+ *
+ * DistributedReplica computes `records` and `indexes` when they are first
+ * read, from the cache as it is then: one pass over the whole cache. A sink
+ * reads them when someone asks for its snapshot, not on every update.
+ */
 export type ReplicaDiagnosticStateInput = Readonly<{
 	scope: ReplicaDiagnosticScopeInput;
 	records: readonly ReplicaDiagnosticRecordInput[];
 	indexes: readonly ReplicaDiagnosticIndexInput[];
 	layers: readonly ReplicaDiagnosticLayerInput[];
 	receipts: readonly ReplicaDiagnosticReceiptInput[];
+	memberships: ReplicaDiagnosticMembershipsInput;
 }>;
 
 export type ReplicaDiagnosticEventInput =
@@ -145,7 +162,6 @@ export type ReplicaDiagnosticEventInput =
 			kind: 'normalization';
 			operation: string;
 			source: ReplicaWriteSource;
-			records: number;
 			indexes: number;
 			partial: boolean;
 	  }>
@@ -200,8 +216,7 @@ export type ReplicaDiagnosticEventInput =
 				| 'invalid'
 				| 'scope-mismatch'
 				| 'artifact-mismatch'
-				| 'active-scope-mismatch'
-				| 'metadata-mismatch';
+				| 'active-scope-mismatch';
 	  }>
 	| Readonly<{
 			kind: 'scope';
@@ -337,6 +352,7 @@ export type ReplicaDiagnosticsSnapshot = Readonly<{
 	indexes: readonly ReplicaDiagnosticIndex[];
 	layers: readonly ReplicaDiagnosticLayer[];
 	receipts: readonly ReplicaDiagnosticReceipt[];
+	memberships: ReplicaDiagnosticMembershipsInput;
 	artifacts: Readonly<{
 		operations: readonly ReplicaOperationArtifactInspection[];
 		commands: readonly ReplicaCommandArtifactInspection[];

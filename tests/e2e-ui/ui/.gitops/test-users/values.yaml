@@ -18,7 +18,21 @@ identity:
   humansNamespace: default
   mrNamespace: ""
   demoUsers: true
-  instanceLoginV2: true
+  # Zitadel login names of the demo humans. Login names are unique in a
+  # Zitadel instance; override them where the instance already has these.
+  demoUserNames:
+    alice: alice
+    bob: bob
+    admin: admin
+  # Empty: the identity resources live in the provider credential's
+  # organization. A name creates that Zitadel Organization in the project
+  # namespace and puts the Project, roles and OIDC app (and so the demo
+  # humans) in it.
+  organization: ""
+  # Instance Features are global on one AuthStack. Leave this false so each
+  # worktree keeps its own app-level Login V2 baseUri. One primary lane may
+  # set it true; a second true clobbers the first.
+  instanceLoginV2: false
   seedLocalOidcSecret: false
   localOidcSeed: {}
   seedLocalHumanPasswords: true
@@ -37,6 +51,12 @@ identity:
   providerConfigRef:
     name: default
     kind: ClusterProviderConfig
+
+# On the hops machine cluster the UI is served at
+# http://ui.<namespace>.<localDomain>; OIDC redirects and the Login V2 baseUri
+# follow it. Off in CI (service names).
+browserIngress:
+  enabled: false
 
 externalSecrets:
   enabled: false

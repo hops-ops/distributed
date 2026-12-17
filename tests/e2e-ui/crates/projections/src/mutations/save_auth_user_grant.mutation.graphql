@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR.
+# Not a public GraphQL schema field.
+mutation SaveAuthUserGrant {
+  upsert_auth_user_grants(object: $input.grant)
+}

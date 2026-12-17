@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::table::{TableKind, TableSchema};
+use crate::table::TableSchema;
 
 use super::naming::{
     causal_protocol_type_names, comparison_exp_name, include_postgres_json_comparison_ops,
@@ -58,16 +58,18 @@ impl SdlOptions {
 
 /// Render GraphQL SDL for the given tables (ReadModel only; operational filtered).
 ///
-/// Builds the shared [[surface]] IR first, then emits SDL only from that IR so
+/// Builds the shared [`Surface`](super::Surface) IR first, then emits SDL only from that IR so
 /// dialect ops and model set cannot diverge from `build_surface`.
-pub fn graphql_sdl_for_tables(tables: &[TableSchema]) -> Result<String, String> {
+pub fn graphql_sdl_for_tables(
+    tables: &[TableSchema],
+) -> Result<String, super::surface::SurfaceError> {
     graphql_sdl_for_tables_with_options(tables, &SdlOptions::default())
 }
 
 pub fn graphql_sdl_for_tables_with_options(
     tables: &[TableSchema],
     options: &SdlOptions,
-) -> Result<String, String> {
+) -> Result<String, super::surface::SurfaceError> {
     let surface_opts = super::surface::SurfaceOptions {
         dialect: if options.jsonb_operators {
             super::surface::SurfaceDialect::Postgres
@@ -84,7 +86,9 @@ pub fn graphql_sdl_for_tables_with_options(
 }
 
 /// Emit GraphQL SDL from a pre-built surface IR (role-filtered or full catalog).
-pub fn graphql_sdl_from_surface(surface: &super::surface::Surface) -> Result<String, String> {
+pub fn graphql_sdl_from_surface(
+    surface: &super::surface::Surface,
+) -> Result<String, super::surface::SurfaceError> {
     graphql_sdl_from_read_models(surface)
 }
 
@@ -95,13 +99,13 @@ pub fn graphql_sdl_from_surface(surface: &super::surface::Surface) -> Result<Str
 /// ```
 ///
 /// Prefer this over filtering full SDL as text. `grants` maps model_name →
-/// [`RoleGrant`](super::surface::RoleGrant) for the role.
+/// [`ReadPermission`](super::permissions::ReadPermission) for the role.
 pub fn graphql_sdl_for_role(
     tables: &[TableSchema],
     options: &SdlOptions,
     role: &str,
-    grants: &std::collections::BTreeMap<String, super::surface::RoleGrant>,
-) -> Result<String, String> {
+    grants: &std::collections::BTreeMap<String, super::permissions::ReadPermission>,
+) -> Result<String, super::surface::SurfaceError> {
     let surface_opts = super::surface::SurfaceOptions {
         dialect: if options.jsonb_operators {
             super::surface::SurfaceDialect::Postgres
@@ -118,8 +122,26 @@ pub fn graphql_sdl_for_role(
     graphql_sdl_from_surface(&role_surface)
 }
 
+fn external_root_sdl(root: &super::surface::ExternalRoot) -> String {
+    let arguments = if root.arguments.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "({})",
+            root.arguments
+                .iter()
+                .map(|argument| format!("{}: {}", argument.name, argument.graphql_type()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    format!("  {}{arguments}: {}\n", root.name, root.graphql_type())
+}
+
 /// Internal renderer over an already IR-filtered set of read models.
-fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<String, String> {
+fn graphql_sdl_from_read_models(
+    surface: &super::surface::Surface,
+) -> Result<String, super::surface::SurfaceError> {
     let has_causal_commands = !surface.commands.is_empty();
     // Type names and root field names are separate GraphQL namespaces (Hasura
     // reuses e.g. `players_aggregate` as both a root field and an object type).
@@ -138,13 +160,14 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
             }) {
                 return Err(format!(
                     "generated name `{reserved}` collides with a causal protocol type"
-                ));
+                )
+                .into());
             }
         }
     }
     for scalar in CUSTOM_SCALARS {
         if !is_valid_graphql_name(scalar) {
-            return Err(format!("scalar `{scalar}` is not a valid GraphQL name"));
+            return Err(format!("scalar `{scalar}` is not a valid GraphQL name").into());
         }
     }
 
@@ -167,7 +190,8 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
                 return Err(format!(
                     "model `{}` column `{}` is not a valid GraphQL name",
                     model.model_name, column.name
-                ));
+                )
+                .into());
             }
         }
         for relationship in &model.relationships {
@@ -175,7 +199,8 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
                 return Err(format!(
                     "model `{}` relationship `{}` is not a valid GraphQL name",
                     model.model_name, relationship.name
-                ));
+                )
+                .into());
             }
         }
     }
@@ -187,6 +212,21 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
     }
     for root in &surface.subscription_fields {
         claim_name(&mut subscription_fields, &root.name)?;
+    }
+    let external_roots = surface
+        .external
+        .iter()
+        .flat_map(|source| source.roots())
+        .collect::<Vec<_>>();
+    let external_types = super::surface::external::external_types(&surface.external);
+    for name in external_types.keys() {
+        claim_name(&mut type_names, name)?;
+    }
+    for root in &external_roots {
+        claim_name(&mut query_fields, &root.name)?;
+        if surface.subscriptions && root.live {
+            claim_name(&mut subscription_fields, &root.name)?;
+        }
     }
 
     let mut out = String::new();
@@ -228,6 +268,14 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
         }
     }
 
+    for ty in external_types.values() {
+        out.push_str(&format!("type {} {{\n", ty.name));
+        for field in &ty.fields {
+            out.push_str(&format!("  {}: {}\n", field.name, field.graphql_type()));
+        }
+        out.push_str("}\n\n");
+    }
+
     emit_command_types(&mut out, &surface.commands, &surface.models)?;
     if has_causal_commands {
         emit_causal_command_protocol_types(&mut out);
@@ -237,7 +285,7 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
     // schemas. This is what keeps hidden/partial by-PK identity and per-model
     // aggregate grants aligned with runtime and client manifest output.
     out.push_str("type Query {\n");
-    if surface.query_fields.is_empty() && !has_causal_commands {
+    if surface.query_fields.is_empty() && external_roots.is_empty() && !has_causal_commands {
         // async-graphql requires a non-empty Query object and the runtime uses
         // this same fail-closed sentinel for roles with no readable models.
         // It is intentionally not a client-manifest root.
@@ -247,6 +295,9 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
             out.push_str(&surface_root_sdl(field));
             out.push('\n');
         }
+        for root in &external_roots {
+            out.push_str(&external_root_sdl(root));
+        }
         if has_causal_commands {
             out.push_str(&format!(
                 "  {COMMAND_STATUS_ROOT_FIELD}(commandId: ID!): {DISTRIBUTED_COMMAND_STATUS_TYPE}!\n"
@@ -255,11 +306,18 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
     }
     out.push_str("}\n");
 
-    if !surface.subscription_fields.is_empty() {
+    let live_external_roots = external_roots
+        .iter()
+        .filter(|root| surface.subscriptions && root.live)
+        .collect::<Vec<_>>();
+    if !surface.subscription_fields.is_empty() || !live_external_roots.is_empty() {
         out.push_str("\ntype Subscription {\n");
         for field in &surface.subscription_fields {
             out.push_str(&surface_root_sdl(field));
             out.push('\n');
+        }
+        for root in live_external_roots {
+            out.push_str(&external_root_sdl(root));
         }
         out.push_str("}\n");
     }
@@ -273,7 +331,8 @@ fn graphql_sdl_from_read_models(surface: &super::surface::Surface) -> Result<Str
                     return Err(format!(
                         "command `{}` cannot declare an empty output",
                         command.command_name
-                    ));
+                    )
+                    .into());
                 }
                 super::surface::SurfaceCommandShape::Typed(definition) => &definition.name,
             };
@@ -364,7 +423,7 @@ fn emit_command_types(
     out: &mut String,
     commands: &[super::surface::SurfaceCommand],
     models: &BTreeMap<String, super::surface::SurfaceModel>,
-) -> Result<(), String> {
+) -> Result<(), super::surface::SurfaceError> {
     let mut inputs = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     for command in commands {
@@ -396,13 +455,14 @@ fn emit_command_types(
 fn collect_command_type(
     definition: &super::surface::SurfaceTypeDef,
     types: &mut BTreeMap<String, super::surface::SurfaceTypeDef>,
-) -> Result<(), String> {
+) -> Result<(), super::surface::SurfaceError> {
     if let Some(existing) = types.get(&definition.name) {
         if existing != definition {
             return Err(format!(
                 "command type `{}` has conflicting structural definitions",
                 definition.name
-            ));
+            )
+            .into());
         }
         return Ok(());
     }
@@ -435,16 +495,15 @@ fn emit_command_type(out: &mut String, keyword: &str, definition: &super::surfac
     out.push_str("}\n\n");
 }
 
-fn claim_name(names: &mut BTreeSet<String>, name: &str) -> Result<(), String> {
+fn claim_name(
+    names: &mut BTreeSet<String>,
+    name: &str,
+) -> Result<(), super::surface::SurfaceError> {
     if !is_valid_graphql_name(name) {
-        return Err(format!(
-            "generated name `{name}` is not a valid GraphQL name"
-        ));
+        return Err(format!("generated name `{name}` is not a valid GraphQL name").into());
     }
     if !names.insert(name.to_string()) {
-        return Err(format!(
-            "generated name `{name}` collides with another type or field"
-        ));
+        return Err(format!("generated name `{name}` collides with another type or field").into());
     }
     Ok(())
 }
@@ -456,7 +515,7 @@ fn emit_comparison_exp(out: &mut String, scalar: &str, operators: &[String]) {
         let operand = match operator.as_str() {
             "_in" | "_nin" => format!("[{scalar}!]"),
             "_is_null" => "Boolean".into(),
-            "_like" | "_ilike" | "_has_key" => "String".into(),
+            "_like" | "_ilike" | "_icontains" | "_has_key" => "String".into(),
             _ => scalar.to_string(),
         };
         out.push_str(&format!("  {operator}: {operand}\n"));
@@ -574,21 +633,10 @@ fn surface_arguments_sdl(arguments: &[super::surface::SurfaceArgument]) -> Strin
     format!("({arguments})")
 }
 
-/// Filter operational tables and render SDL for a read-model schema catalog.
-pub fn graphql_sdl_from_schemas(
-    schemas: impl IntoIterator<Item = TableSchema>,
-) -> Result<String, String> {
-    let tables: Vec<TableSchema> = schemas
-        .into_iter()
-        .filter(|t| matches!(t.kind, TableKind::ReadModel))
-        .collect();
-    graphql_sdl_for_tables(&tables)
-}
-
 #[cfg(test)]
 mod causal_command_sdl_tests {
     use super::*;
-    use crate::graphql::command_contract::{CommandConsistency, CommandEffects};
+    use crate::command::CommandConsistency;
     use crate::graphql::surface::{SurfaceCommandShape, SurfaceTypeDef};
 
     fn command_surface() -> crate::graphql::surface::Surface {
@@ -615,38 +663,40 @@ mod causal_command_sdl_tests {
                 input: SurfaceCommandShape::Typed(SurfaceTypeDef {
                     name: "CompleteTodoInput".into(),
                     fields: vec![crate::graphql::surface::SurfaceTypeField {
+                        unsigned_integer: None,
                         name: "id".into(),
                         type_name: "String".into(),
                         nullable: false,
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     }],
                 }),
                 output: SurfaceCommandShape::Typed(SurfaceTypeDef {
                     name: "CompleteTodoPayload".into(),
                     fields: vec![crate::graphql::surface::SurfaceTypeField {
+                        unsigned_integer: None,
                         name: "id".into(),
                         type_name: "String".into(),
                         nullable: false,
                         list: false,
                         item_nullable: false,
                         nested: None,
+                        json_type: None,
                     }],
                 }),
                 consistency: CommandConsistency::Succeeded,
                 input_defaults: Vec::new(),
-                effects: Some(CommandEffects::revalidate()),
-                confirmations: Vec::new(),
                 projected_model: None,
                 direct_projection: None,
                 projections: Default::default(),
-                confirmation_unavailable: false,
             }],
             commands_attached: true,
             projectors: Vec::new(),
             projectors_attached: false,
             service_binding: None,
+            external: Vec::new(),
         }
     }
 
@@ -694,7 +744,7 @@ mod causal_command_sdl_tests {
         });
         let error = graphql_sdl_from_surface(&root_collision).unwrap_err();
         assert!(
-            error.contains("commandStatus") && error.contains("collides"),
+            error.to_string().contains("commandStatus") && error.to_string().contains("collides"),
             "{error}"
         );
 
@@ -705,8 +755,8 @@ mod causal_command_sdl_tests {
         });
         let error = graphql_sdl_from_surface(&type_collision).unwrap_err();
         assert!(
-            error.contains(DISTRIBUTED_COMMAND_STATUS_TYPE)
-                && error.contains("causal protocol type"),
+            error.to_string().contains(DISTRIBUTED_COMMAND_STATUS_TYPE)
+                && error.to_string().contains("causal protocol type"),
             "{error}"
         );
     }

@@ -1,6 +1,9 @@
 use super::*;
 
-pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result<Surface, String> {
+pub fn build_surface(
+    tables: &[TableSchema],
+    options: &SurfaceOptions,
+) -> Result<Surface, SurfaceError> {
     let mut catalog = BTreeMap::new();
     let mut all_table_ids = BTreeSet::new();
     for schema in tables {
@@ -17,13 +20,15 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
             return Err(format!(
                 "duplicate table model id `{}` in Surface catalog",
                 schema.model_name
-            ));
+            )
+            .into());
         }
         if !all_table_ids.insert(schema.table_name.clone()) {
             return Err(format!(
                 "table id `{}` collides with another table in Surface catalog",
                 schema.table_name
-            ));
+            )
+            .into());
         }
     }
     let read_models: Vec<&TableSchema> = tables.iter().filter(|t| t.kind.is_read_model()).collect();
@@ -39,19 +44,21 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
             return Err(format!(
                 "duplicate read model id `{}` in Surface inventory",
                 schema.model_name
-            ));
+            )
+            .into());
         }
         if !table_ids.insert(schema.table_name.clone()) {
             return Err(format!(
                 "duplicate read-model table id `{}` in Surface inventory",
                 schema.table_name
-            ));
+            )
+            .into());
         }
         let object_id = object_type_name(schema).to_string();
         if !object_ids.insert(object_id.clone()) {
-            return Err(format!(
-                "duplicate GraphQL object id `{object_id}` in Surface inventory"
-            ));
+            return Err(
+                format!("duplicate GraphQL object id `{object_id}` in Surface inventory").into(),
+            );
         }
         let mut relationship_ids = BTreeSet::new();
         for relationship in &schema.relationships {
@@ -59,13 +66,15 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
                 return Err(format!(
                     "model `{}` has a relationship with an empty field id",
                     schema.model_name
-                ));
+                )
+                .into());
             }
             if !relationship_ids.insert(relationship.field_name.clone()) {
                 return Err(format!(
                     "model `{}` declares duplicate relationship field `{}`",
                     schema.model_name, relationship.field_name
-                ));
+                )
+                .into());
             }
             if matches!(relationship.kind, RelationshipKind::ManyToMany)
                 && relationship.through.is_none()
@@ -73,7 +82,8 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
                 return Err(format!(
                     "model `{}` relationship `{}` many-to-many must declare `through`",
                     schema.model_name, relationship.field_name
-                ));
+                )
+                .into());
             }
         }
     }
@@ -94,15 +104,14 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
     for schema in &read_models {
         let object_name = object_type_name(schema).to_string();
         if !is_valid_graphql_name(&object_name) {
-            return Err(format!(
-                "object type `{object_name}` is not a valid GraphQL name"
-            ));
+            return Err(format!("object type `{object_name}` is not a valid GraphQL name").into());
         }
         if !is_valid_graphql_name(root_list_field(schema)) {
             return Err(format!(
                 "root field `{}` is not a valid GraphQL name",
                 root_list_field(schema)
-            ));
+            )
+            .into());
         }
 
         let mut columns = Vec::new();
@@ -111,13 +120,15 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
                 return Err(format!(
                     "model `{}` column `{}` is not a valid GraphQL name",
                     schema.model_name, col.column_name
-                ));
+                )
+                .into());
             }
             let Some(scalar) = scalar_type_name(&col.column_type) else {
                 return Err(format!(
                     "model `{}` column `{}` has unsupported type",
                     schema.model_name, col.column_name
-                ));
+                )
+                .into());
             };
             used_scalars.insert(scalar.to_string());
             columns.push(ColumnField {
@@ -133,7 +144,8 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
                 return Err(format!(
                     "model `{}` relationship `{}` is not a valid GraphQL name",
                     schema.model_name, rel.field_name
-                ));
+                )
+                .into());
             }
             if !relationship_emitted(schema, rel, &by_model, &by_table) {
                 continue;
@@ -268,5 +280,6 @@ pub fn build_surface(tables: &[TableSchema], options: &SurfaceOptions) -> Result
         projectors: Vec::new(),
         projectors_attached: false,
         service_binding: None,
+        external: Vec::new(),
     })
 }

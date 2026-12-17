@@ -1,14 +1,14 @@
+import { cacheEngineWork } from '../../internal/cache-engine/work.js';
 import type { GraphqlVariables } from '../../types.js';
 import type { DistributedTrustedPreset } from '../../protocol.js';
 import {
+	recordKeyMatchesModel,
 	replicaIndexKey,
 	resolveArguments
-} from '../identity.js';
-import {
-	compareReplicaOrder,
-	decideReplicaPaginationMaintenance,
-	evaluateReplicaFilter
-} from '../query-plan.js';
+} from '../identity/keys.js';
+import { compareReplicaOrder } from '../query-plan/order.js';
+import { decideReplicaPaginationMaintenance } from '../query-plan/pagination.js';
+import { evaluateReplicaFilter } from '../query-plan/filter.js';
 import type {
 	ReplicaFilterArtifact,
 	ReplicaCoverageArtifact,
@@ -25,12 +25,15 @@ import type {
 	ReplicaValue
 } from '../types.js';
 import { compareCodeUnits } from '../../lib/compare-code-units.js';
+import { intersects } from '../../lib/intersects.js';
 import type {
 	ReplicaIndexMaintenanceDecision,
 	ReplicaIndexMaintenanceIndex,
 	ReplicaIndexMaintenanceReason,
 	ReplicaIndexMaintenanceReasonCode,
 	ReplicaIndexMaintenanceRecord,
+	ReplicaIndexMaintenanceSnapshot,
+	ReplicaIndexMembershipHold,
 	ReplicaIndexSemanticLayer
 } from './types.js';
 
@@ -60,12 +63,17 @@ export type RegisteredPlan = {
 export type MutableRecord = {
 	readonly key: string;
 	readonly model: string;
-	fields: Record<string, ReplicaValue>;
+	readonly fields: Readonly<Record<string, ReplicaValue>>;
+};
+
+/** Records by key, as `applyLayers` exposes them. */
+export type RecordLookup = {
+	get(key: string): MutableRecord | undefined;
 };
 
 export type AppliedChanges = {
-	readonly baseRecords: ReadonlyMap<string, MutableRecord>;
-	readonly records: Map<string, MutableRecord>;
+	readonly baseRecords: RecordLookup;
+	readonly records: RecordLookup;
 	readonly recordChanges: readonly ReplicaIndexRecordChange[];
 	readonly relationshipChanges: readonly ReplicaIndexRelationshipChange[];
 	readonly invalidatedDependencies: ReadonlySet<string>;
@@ -243,47 +251,143 @@ export function selectionModel(
 		: undefined;
 }
 
+/**
+ * Pair each plan with the confirmed indexes it could maintain for these
+ * changes. A root plan names its one index. A parent-scoped plan has one
+ * index per parent: every one of them when a change may reach them all, and
+ * otherwise only those of the parents the changes name.
+ */
 export function instantiatePlans(
 	plans: readonly RegisteredPlan[],
-	indexes: ReadonlyMap<string, ReplicaIndexMaintenanceIndex>
-): Map<string, RegisteredPlan[]> {
-	const result = new Map<string, RegisteredPlan[]>();
+	snapshot: ReplicaIndexMaintenanceSnapshot,
+	changes: AppliedChanges
+): Map<string, InstantiatedPlans> {
+	const result = new Map<string, InstantiatedPlans>();
+	let byField: Map<string, ReplicaIndexMaintenanceIndex[]> | undefined;
 	for (const value of plans) {
 		if (value.exactIndexKey !== undefined) {
-			if (indexes.has(value.exactIndexKey)) {
-				appendPlan(result, value.exactIndexKey, value);
+			const index = snapshot.index(value.exactIndexKey);
+			if (index !== undefined) appendPlan(result, index, value);
+			continue;
+		}
+		if (planAffectedForEveryParent(value, changes)) {
+			if (byField === undefined) {
+				byField = new Map();
+				for (const index of snapshot.indexes()) {
+					if (index.metadata.parent === undefined) continue;
+					const sameField = byField.get(index.metadata.field);
+					if (sameField === undefined) byField.set(index.metadata.field, [index]);
+					else sameField.push(index);
+				}
+			}
+			for (const index of byField.get(value.field) ?? []) {
+				if (planOwnsParentIndex(value, index)) appendPlan(result, index, value);
 			}
 			continue;
 		}
-		for (const index of indexes.values()) {
-			const parent = index.metadata.parent;
-			if (
-				parent === undefined ||
-				index.metadata.field !== value.field ||
+		for (const parent of changedParents(value, changes)) {
+			const index = snapshot.index(
 				replicaIndexKey({
 					parent,
 					field: value.field,
 					arguments: value.arguments
-				}) !== index.key ||
-				(value.parentModel !== undefined &&
-					!recordKeyMatchesModel(parent, value.parentModel))
-			) {
-				continue;
+				})
+			);
+			if (index !== undefined && planOwnsParentIndex(value, index)) {
+				appendPlan(result, index, value);
 			}
-			appendPlan(result, index.key, value);
 		}
 	}
 	return result;
 }
 
+/** The plans that maintain `index`. */
+export function plansForIndex(
+	plans: readonly RegisteredPlan[],
+	index: ReplicaIndexMaintenanceIndex
+): RegisteredPlan[] {
+	const result = new Map<string, InstantiatedPlans>();
+	for (const value of plans) {
+		if (
+			value.exactIndexKey === undefined
+				? planOwnsParentIndex(value, index)
+				: value.exactIndexKey === index.key
+		) {
+			appendPlan(result, index, value);
+		}
+	}
+	return result.get(index.key)?.plans ?? [];
+}
+
+export type InstantiatedPlans = {
+	readonly index: ReplicaIndexMaintenanceIndex;
+	readonly plans: RegisteredPlan[];
+};
+
+function planOwnsParentIndex(
+	value: RegisteredPlan,
+	index: ReplicaIndexMaintenanceIndex
+): boolean {
+	const parent = index.metadata.parent;
+	return (
+		parent !== undefined &&
+		index.metadata.field === value.field &&
+		replicaIndexKey({
+			parent,
+			field: value.field,
+			arguments: value.arguments
+		}) === index.key &&
+		(value.parentModel === undefined ||
+			recordKeyMatchesModel(parent, value.parentModel))
+	);
+}
+
+/** The cases of `planAffected` that do not depend on which parent an index has. */
+function planAffectedForEveryParent(
+	planValue: RegisteredPlan,
+	changes: AppliedChanges
+): boolean {
+	return (
+		(planValue.kind === 'snapshot' &&
+			intersects(planValue.dependencies, changes.allDependencies)) ||
+		intersects(planValue.dependencies, changes.invalidatedDependencies) ||
+		(planValue.targetModel !== undefined &&
+			changes.recordChanges.some(({ model }) => model === planValue.targetModel))
+	);
+}
+
+/** The parents whose index the remaining cases of `planAffected` can reach. */
+function changedParents(
+	planValue: RegisteredPlan,
+	changes: AppliedChanges
+): ReadonlySet<string> {
+	const parents = new Set<string>();
+	if (planValue.kind !== 'relationship') return parents;
+	for (const change of changes.recordChanges) {
+		if (change.model === planValue.parentModel) parents.add(change.key);
+	}
+	for (const change of changes.relationshipChanges) {
+		if (
+			planValue.parentModel === change.sourceModel &&
+			planValue.field === change.field &&
+			planValue.targetModel === change.targetModel
+		) {
+			parents.add(change.sourceKey);
+		}
+	}
+	return parents;
+}
+
 export function appendPlan(
-	output: Map<string, RegisteredPlan[]>,
-	key: string,
+	output: Map<string, InstantiatedPlans>,
+	index: ReplicaIndexMaintenanceIndex,
 	value: RegisteredPlan
 ): void {
-	const current = output.get(key) ?? [];
+	validateName(index.key, 'index key');
+	let current = output.get(index.key);
+	if (current === undefined) output.set(index.key, (current = { index, plans: [] }));
 	if (
-		current.some(
+		current.plans.some(
 			(candidate) =>
 				candidate.registration === value.registration &&
 				candidate.signature === value.signature
@@ -291,37 +395,27 @@ export function appendPlan(
 	) {
 		return;
 	}
-	current.push(value);
-	output.set(key, current);
+	current.plans.push(value);
 }
 
 export function applyLayers(
-	base: readonly ReplicaIndexMaintenanceRecord[],
+	base: (key: string) => ReplicaIndexMaintenanceRecord | undefined,
 	layers: readonly ReplicaIndexSemanticLayer[]
 ): AppliedChanges {
-	const records = new Map<string, MutableRecord>();
-	for (const input of base) {
-		validateName(input.key, 'record key');
-		validateName(input.model, 'record model');
-		if (records.has(input.key)) {
-			throw new TypeError(`duplicate maintenance record: ${input.key}`);
+	const baseRecords: RecordLookup = {
+		get(key) {
+			const record = base(key);
+			if (record === undefined) return undefined;
+			validateName(record.key, 'record key');
+			validateName(record.model, 'record model');
+			return record;
 		}
-		records.set(input.key, {
-			key: input.key,
-			model: input.model,
-			fields: { ...input.fields }
-		});
-	}
-	const baseRecords = new Map(
-		[...records].map(([key, record]) => [
-			key,
-			{
-				key: record.key,
-				model: record.model,
-				fields: { ...record.fields }
-			}
-		])
-	);
+	};
+	// Only the keys a layer changes are held here; `undefined` is a delete.
+	const changed = new Map<string, MutableRecord | undefined>();
+	const records: RecordLookup = {
+		get: (key) => (changed.has(key) ? changed.get(key) : baseRecords.get(key))
+	};
 	const recordChanges: ReplicaIndexRecordChange[] = [];
 	const relationshipChanges: ReplicaIndexRelationshipChange[] = [];
 	const invalidatedDependencies = new Set<string>();
@@ -360,7 +454,7 @@ export function applyLayers(
 			}
 			recordChanges.push(change);
 			if (change.kind === 'delete') {
-				records.delete(change.key);
+				changed.set(change.key, undefined);
 				continue;
 			}
 			const current = records.get(change.key);
@@ -372,7 +466,7 @@ export function applyLayers(
 			}
 			const fields = { ...(current?.fields ?? {}), ...change.fields };
 			for (const field of change.unset ?? []) delete fields[field];
-			records.set(change.key, {
+			changed.set(change.key, {
 				key: change.key,
 				model: change.model,
 				fields
@@ -387,20 +481,6 @@ export function applyLayers(
 		invalidatedDependencies,
 		allDependencies
 	};
-}
-
-export function validateIndexes(
-	input: readonly ReplicaIndexMaintenanceIndex[]
-): Map<string, ReplicaIndexMaintenanceIndex> {
-	const indexes = new Map<string, ReplicaIndexMaintenanceIndex>();
-	for (const index of input) {
-		validateName(index.key, 'index key');
-		if (indexes.has(index.key)) {
-			throw new TypeError(`duplicate maintenance index: ${index.key}`);
-		}
-		indexes.set(index.key, index);
-	}
-	return indexes;
 }
 
 export function planAffected(
@@ -429,7 +509,7 @@ export function planAffected(
 		planValue.kind === 'relationship' &&
 		planValue.parentModel !== undefined &&
 		changes.recordChanges.some((change) =>
-			parentRecordChangeAffectsRelationship(planValue, index, change)
+			parentRecordChangeAffectsRelationship(planValue, index, change, changes)
 		)
 	) {
 		return true;
@@ -562,7 +642,7 @@ export function maintainEntityIndex(
 	const relationshipOverrides = new Map<string, boolean>();
 	if (planValue.kind === 'relationship') {
 		const parentChanged = changes.recordChanges.some((change) =>
-			parentRecordChangeAffectsRelationship(planValue, index, change)
+			parentRecordChangeAffectsRelationship(planValue, index, change, changes)
 		);
 		if (parentChanged) {
 			return stale(
@@ -745,6 +825,136 @@ export function maintainEntityIndex(
 		: write(index.key, records);
 }
 
+/**
+ * Insert the held rows this index lacks into `decision`'s membership, each
+ * where its record places it. A row is placed only where it belongs by its
+ * confirmed fields and where its command put it (see
+ * `ReplicaIndexMembershipHold`). Holds never make an index stale: one this
+ * plan cannot maintain locally, or a row it cannot place, is left as it is.
+ */
+export function holdMemberships(
+	planValue: RegisteredPlan,
+	index: ReplicaIndexMaintenanceIndex,
+	decision: ReplicaIndexMaintenanceDecision,
+	changes: AppliedChanges,
+	holds: readonly ReplicaIndexMembershipHold[],
+	trustedPresets: readonly DistributedTrustedPreset[]
+): ReplicaIndexMaintenanceDecision {
+	const order = planValue.order;
+	if (
+		decision.kind === 'stale' ||
+		planValue.kind === 'snapshot' ||
+		planValue.cardinality !== 'many' ||
+		order === undefined ||
+		planValue.pagination === undefined ||
+		!index.complete ||
+		index.metadata.field !== planValue.field ||
+		!sameValue(index.metadata.arguments, planValue.arguments) ||
+		(planValue.kind === 'relationship' &&
+			planValue.relationship?.maintenance !== 'local') ||
+		certifyOffsetCoverage(planValue, index, index.records.length, 'insert') !==
+			undefined ||
+		decideReplicaPaginationMaintenance(
+			planValue.pagination,
+			index.metadata.coverage,
+			{ kind: 'insert' }
+		).decision === 'revalidate'
+	) {
+		return decision;
+	}
+	const current = decision.kind === 'write' ? decision.records : index.records;
+	let records: string[] | undefined;
+	for (const hold of holds) {
+		if (hold.model !== planValue.targetModel) continue;
+		if ((records ?? current).includes(hold.key)) continue;
+		const record = changes.records.get(hold.key);
+		if (
+			record === undefined ||
+			belongs(planValue, index, record, changes, trustedPresets) !== true ||
+			(hold.before !== undefined &&
+				belongs(
+					planValue,
+					index,
+					{ key: hold.key, model: hold.model, fields: hold.before },
+					changes,
+					trustedPresets
+				) === true)
+		) {
+			continue;
+		}
+		const at = insertionPoint(records ?? current, record, order, changes.records, planValue.variables);
+		if (at === undefined) return decision;
+		records ??= [...current];
+		records.splice(at, 0, hold.key);
+	}
+	if (records === undefined) return decision;
+	const coverage = index.metadata.coverage;
+	if (
+		planValue.pagination.kind === 'offset' &&
+		coverage.kind === 'offset' &&
+		coverage.offset === 0 &&
+		coverage.limit !== undefined &&
+		records.length > coverage.limit
+	) {
+		records = records.slice(0, coverage.limit);
+	}
+	return sameStringList(records, current)
+		? decision
+		: write(index.key, records);
+}
+
+/**
+ * Whether `record` is a member of `index` by its fields (and, for a
+ * relationship, its parent); `undefined` when that cannot be decided.
+ */
+function belongs(
+	planValue: RegisteredPlan,
+	index: ReplicaIndexMaintenanceIndex,
+	record: ReplicaIndexMaintenanceRecord,
+	changes: AppliedChanges,
+	trustedPresets: readonly DistributedTrustedPreset[]
+): boolean | undefined {
+	if (planValue.kind === 'relationship') {
+		const relation = relationshipMembership(
+			planValue,
+			index,
+			record,
+			changes.records
+		);
+		if ('reason' in relation) return undefined;
+		if (!relation.related) return false;
+	}
+	const filter = evaluateMembership(planValue, record, trustedPresets);
+	return 'reason' in filter ? undefined : filter.matches;
+}
+
+/**
+ * Where `record` sorts into `keys`, which the plan's order already sorts:
+ * a binary search, not a sort of the list. `undefined` when a comparison
+ * cannot be decided.
+ */
+function insertionPoint(
+	keys: readonly string[],
+	record: ReplicaIndexMaintenanceRecord,
+	order: ReplicaOrderArtifact,
+	records: RecordLookup,
+	variables: GraphqlVariables
+): number | undefined {
+	let low = 0;
+	let high = keys.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		const other = records.get(keys[middle]!);
+		if (other === undefined) return undefined;
+		cacheEngineWork.heldMembershipComparisons += 1;
+		const compared = compareReplicaOrder(order, record.fields, other.fields, variables);
+		if (compared.result === 'unknown' || compared.result === 'equal') return undefined;
+		if (compared.result === 'less') high = middle;
+		else low = middle + 1;
+	}
+	return low;
+}
+
 export function certifyOffsetCoverage(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
@@ -809,7 +1019,8 @@ export function certifyOffsetCoverage(
 export function parentRecordChangeAffectsRelationship(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
-	change: ReplicaIndexRecordChange
+	change: ReplicaIndexRecordChange,
+	changes: AppliedChanges
 ): boolean {
 	if (
 		change.model !== planValue.parentModel ||
@@ -828,8 +1039,10 @@ export function parentRecordChangeAffectsRelationship(
 	const mappingFields =
 		mapping.kind === 'embedded' ? Object.freeze([]) : mapping.local;
 	if (
-		mappingFields.some((field) =>
-			Object.prototype.hasOwnProperty.call(change.fields, field)
+		mappingFields.some(
+			(field) =>
+				Object.prototype.hasOwnProperty.call(change.fields, field) &&
+				!mappingFieldUnchanged(change.key, field, changes)
 		)
 	) {
 		return true;
@@ -840,11 +1053,33 @@ export function parentRecordChangeAffectsRelationship(
 	);
 }
 
-export function relationshipMembership(
+/*
+ * The stored relationship index was resolved from the base parent record. A
+ * layer that writes a key field with the value the base already holds (an
+ * optimistic create whose server row has landed, an edit repeating a field)
+ * leaves that resolution exact; only a value that differs makes it unknown.
+ */
+function mappingFieldUnchanged(
+	key: string,
+	field: string,
+	changes: AppliedChanges
+): boolean {
+	const base = changes.baseRecords.get(key);
+	const next = changes.records.get(key);
+	if (base === undefined || next === undefined) return false;
+	const hadField = Object.prototype.hasOwnProperty.call(base.fields, field);
+	const hasField = Object.prototype.hasOwnProperty.call(next.fields, field);
+	return (
+		hadField === hasField &&
+		(!hadField || sameValue(base.fields[field], next.fields[field]))
+	);
+}
+
+function relationshipMembership(
 	planValue: RegisteredPlan,
 	index: ReplicaIndexMaintenanceIndex,
 	target: MutableRecord | undefined,
-	records: ReadonlyMap<string, MutableRecord>
+	records: RecordLookup
 ):
 	| { readonly related: boolean }
 	| { readonly reason: ReplicaIndexMaintenanceReason } {
@@ -894,7 +1129,12 @@ export function relationshipMembership(
 				)
 			};
 		}
-		if (!sameValue(parent.fields[local], target.fields[remote])) {
+		// Direct SQL joins use equality, not IS NOT DISTINCT FROM: null never joins.
+		if (
+			parent.fields[local] === null ||
+			target.fields[remote] === null ||
+			!sameValue(parent.fields[local], target.fields[remote])
+		) {
 			return { related: false };
 		}
 	}
@@ -928,7 +1168,7 @@ export function evaluateMembership(
 export function sortRecords(
 	keys: readonly string[],
 	order: ReplicaOrderArtifact,
-	records: ReadonlyMap<string, MutableRecord>,
+	records: RecordLookup,
 	variables: GraphqlVariables,
 	path: readonly (string | number)[]
 ):
@@ -1003,17 +1243,6 @@ export function validateDependencies(value: readonly string[]): readonly string[
 		seen.add(dependency);
 	}
 	return value;
-}
-
-export function intersects(
-	left: readonly string[],
-	right: ReadonlySet<string>
-): boolean {
-	return left.some((value) => right.has(value));
-}
-
-export function recordKeyMatchesModel(key: string, model: string): boolean {
-	return key.startsWith(`record:${encodeURIComponent(model)}:`);
 }
 
 export function firstDuplicate(values: readonly string[]): string | undefined {

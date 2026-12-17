@@ -12,7 +12,7 @@ const DETERMINISTIC_FAILURE_ID_BYTES: usize = 64;
 /// unique deterministic failure ID. It never serializes a canonical projection
 /// partition, which may contain tenant identifiers. During repair, the owning
 /// store resolves and validates the exact durable topology/partition scope and
-/// the [`Service`](super::Service) verifies that topology is registered.
+/// the [`Service`](crate::microsvc::Service) verifies that topology is registered.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ProjectionRepairHandle {
     version: u8,
@@ -28,6 +28,12 @@ impl ProjectionRepairHandle {
         }
     }
 
+    /// The handle of a failure ID read from storage, if it has the shape the
+    /// framework mints.
+    pub(crate) fn for_stored_failure(failure_id: String) -> Option<Self> {
+        valid_deterministic_failure_id(&failure_id).then(|| Self::for_failure(failure_id))
+    }
+
     pub fn version(&self) -> u8 {
         self.version
     }
@@ -35,6 +41,23 @@ impl ProjectionRepairHandle {
     pub fn failure_id(&self) -> &str {
         &self.failure_id
     }
+}
+
+/// A projection that a durable failure has stopped, as
+/// [`Service::stopped_projections`](crate::microsvc::Service::stopped_projections)
+/// reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedProjection {
+    /// The stopped projector's topology name.
+    pub projection: String,
+    /// The framework's code for the stage that failed, such as
+    /// `handler_error`, `typed_decode` or `commit_projection`. The error's
+    /// own text is recorded with the failure but not reported here: it can
+    /// carry event payload or tenant data.
+    pub failure: String,
+    /// What [`Service::repair_projection`](crate::microsvc::Service::repair_projection)
+    /// takes to let it resume from its failed input.
+    pub repair: ProjectionRepairHandle,
 }
 
 impl fmt::Debug for ProjectionRepairHandle {

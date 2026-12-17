@@ -35,6 +35,8 @@ pub enum TableStoreError {
     NotFound { collection: String, id: String },
     /// Lock error.
     Lock(crate::lock::LockError),
+    /// A model declares a nullable primary-key column.
+    NullablePrimaryKey { model: String, column: String },
     /// Schema/metadata error.
     Metadata(String),
 }
@@ -73,6 +75,10 @@ impl fmt::Display for TableStoreError {
                 write!(f, "table row not found: {}:{}", collection, id)
             }
             TableStoreError::Lock(err) => write!(f, "table store lock error: {}", err),
+            TableStoreError::NullablePrimaryKey { model, column } => write!(
+                f,
+                "table metadata error: model `{model}` primary-key column `{column}` must be non-null"
+            ),
             TableStoreError::Metadata(msg) => write!(f, "table metadata error: {}", msg),
         }
     }

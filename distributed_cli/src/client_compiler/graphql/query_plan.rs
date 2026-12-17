@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn inject_wire_fields(
     members: &mut Vec<CompiledMember>,
-    model: &ManifestModel,
+    model: &ClientModel,
     document: &ClientDocument,
     position: Pos,
 ) -> Result<(), ClientCompileError> {
@@ -52,27 +52,28 @@ pub(super) fn inject_wire_fields(
             codec: "string".into(),
             nullable: false,
             expose: false,
+            json_type: None,
         }));
     }
     Ok(())
 }
 
 pub(super) fn query_plan_field_dependencies(
-    model: &ManifestModel,
-    filter: Option<&ManifestFilterSemantics>,
-    order: Option<&ManifestOrderSemantics>,
-    declared_arguments: &[ManifestArgument],
+    model: &ClientModel,
+    filter: Option<&ClientFilterSemantics>,
+    order: Option<&ClientOrderSemantics>,
+    declared_arguments: &[ClientArgument],
     compiled_arguments: &BTreeMap<String, CompiledArgument>,
 ) -> BTreeSet<String> {
     let mut fields = BTreeSet::new();
     let mut relationships = BTreeSet::new();
     if let Some(filter) = filter {
-        if let ManifestRowPolicy::Predicate { expression } = &filter.row_policy {
+        if let ClientRowPolicy::Predicate { expression } = &filter.row_policy {
             collect_policy_fields(expression, &mut fields, &mut relationships);
         }
         if let Some(argument) = declared_arguments
             .iter()
-            .find(|argument| argument.kind == ManifestArgumentKind::Filter)
+            .find(|argument| argument.kind == ClientArgumentKind::Filter)
             .and_then(|argument| compiled_arguments.get(&argument.name))
         {
             collect_filter_source_fields(argument, filter, &mut fields, &mut relationships);
@@ -81,7 +82,7 @@ pub(super) fn query_plan_field_dependencies(
     if let Some(order) = order {
         if let Some(argument) = declared_arguments
             .iter()
-            .find(|argument| argument.kind == ManifestArgumentKind::Order)
+            .find(|argument| argument.kind == ClientArgumentKind::Order)
             .and_then(|argument| compiled_arguments.get(&argument.name))
         {
             collect_order_source_fields(argument, order, &mut fields);
@@ -98,7 +99,7 @@ pub(super) fn query_plan_field_dependencies(
 
 pub(super) fn collect_filter_source_fields(
     source: &CompiledArgument,
-    semantics: &ManifestFilterSemantics,
+    semantics: &ClientFilterSemantics,
     fields: &mut BTreeSet<String>,
     relationships: &mut BTreeSet<String>,
 ) {
@@ -146,7 +147,7 @@ pub(super) fn collect_filter_source_fields(
 
 pub(super) fn collect_order_source_fields(
     source: &CompiledArgument,
-    semantics: &ManifestOrderSemantics,
+    semantics: &ClientOrderSemantics,
     fields: &mut BTreeSet<String>,
 ) {
     match source {
@@ -170,25 +171,23 @@ pub(super) fn collect_order_source_fields(
 }
 
 pub(super) fn collect_policy_fields(
-    expression: &ManifestFilterExpr,
+    expression: &FilterExpr,
     fields: &mut BTreeSet<String>,
     relationships: &mut BTreeSet<String>,
 ) {
     match expression {
-        ManifestFilterExpr::And(expressions) | ManifestFilterExpr::Or(expressions) => {
+        FilterExpr::And(expressions) | FilterExpr::Or(expressions) => {
             for expression in expressions {
                 collect_policy_fields(expression, fields, relationships);
             }
         }
-        ManifestFilterExpr::Not(expression) => {
-            collect_policy_fields(expression, fields, relationships)
-        }
-        ManifestFilterExpr::Cmp { column, .. }
-        | ManifestFilterExpr::In { column, .. }
-        | ManifestFilterExpr::IsNull { column, .. } => {
+        FilterExpr::Not(expression) => collect_policy_fields(expression, fields, relationships),
+        FilterExpr::Cmp { column, .. }
+        | FilterExpr::In { column, .. }
+        | FilterExpr::IsNull { column, .. } => {
             fields.insert(column.clone());
         }
-        ManifestFilterExpr::Rel { field, .. } => {
+        FilterExpr::Rel { field, .. } => {
             relationships.insert(field.clone());
         }
     }
@@ -196,7 +195,7 @@ pub(super) fn collect_policy_fields(
 
 pub(super) fn collect_client_filter_fields(
     value: &JsonValue,
-    semantics: &ManifestFilterSemantics,
+    semantics: &ClientFilterSemantics,
     fields: &mut BTreeSet<String>,
     relationships: &mut BTreeSet<String>,
 ) {
@@ -236,7 +235,7 @@ pub(super) fn collect_client_filter_fields(
 
 pub(super) fn inject_dependency_fields(
     selection: &mut CompiledObject,
-    model: &ManifestModel,
+    model: &ClientModel,
     dependencies: &BTreeSet<String>,
     document: &ClientDocument,
     position: Pos,
@@ -294,8 +293,8 @@ pub(super) fn allocate_wire_alias(field: &str, used: &mut BTreeSet<String>) -> S
 }
 
 pub(super) fn compile_coverage(
-    pagination: Option<&ManifestPagination>,
-    arguments: &[ManifestArgument],
+    pagination: Option<&ClientPaginationSemantics>,
+    arguments: &[ClientArgument],
     owner: &str,
     document: &ClientDocument,
     position: Pos,
@@ -318,11 +317,11 @@ pub(super) fn compile_coverage(
         kind: "offset".into(),
         offset_argument: arguments
             .iter()
-            .find(|argument| argument.kind == ManifestArgumentKind::Offset)
+            .find(|argument| argument.kind == ClientArgumentKind::Offset)
             .map(|argument| argument.name.clone()),
         limit_argument: arguments
             .iter()
-            .find(|argument| argument.kind == ManifestArgumentKind::Limit)
+            .find(|argument| argument.kind == ClientArgumentKind::Limit)
             .map(|argument| argument.name.clone()),
         default_limit: Some(pagination.default_limit),
         max_limit: Some(pagination.max_limit),
@@ -370,10 +369,10 @@ pub(super) fn compiled_pagination_plan(coverage: &CompiledCoverage) -> CompiledP
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compile_query_plans(
-    model: &ManifestModel,
-    filter: Option<&ManifestFilterSemantics>,
-    order: Option<&ManifestOrderSemantics>,
-    declared_arguments: &[ManifestArgument],
+    model: &ClientModel,
+    filter: Option<&ClientFilterSemantics>,
+    order: Option<&ClientOrderSemantics>,
+    declared_arguments: &[ClientArgument],
     compiled_arguments: &BTreeMap<String, CompiledArgument>,
     variables: &[CompiledVariable],
     manifest: &ClientManifest,
@@ -383,44 +382,30 @@ pub(super) fn compile_query_plans(
     filter_base_depth: u64,
     list_index: bool,
 ) -> Result<CompiledQueryPlans, ClientCompileError> {
-    let filter_argument = declared_arguments
-        .iter()
-        .find(|argument| argument.kind == ManifestArgumentKind::Filter);
-    let order_argument = declared_arguments
-        .iter()
-        .find(|argument| argument.kind == ManifestArgumentKind::Order);
+    let supplied_argument = |kind| {
+        let argument = declared_arguments.iter().find(|arg| arg.kind == kind)?;
+        let source = compiled_arguments.get(&argument.name)?;
+        let position = field
+            .arguments
+            .iter()
+            .find(|(name, _)| name.node.as_str() == argument.name)
+            .map_or(field.name.pos, |(_, value)| value.pos);
+        Some(QueryArgument {
+            source,
+            argument,
+            position,
+            variables,
+            manifest,
+            document,
+        })
+    };
 
     let filter_plan = match filter {
         Some(semantics) => {
             let mut variable_constraints = BTreeMap::new();
-            let input = filter_argument
-                .and_then(|argument| compiled_arguments.get(&argument.name))
-                .cloned();
+            let input = supplied_argument(ClientArgumentKind::Filter);
             if let Some(input) = &input {
-                let input_type = filter_argument
-                    .map(ManifestArgument::graphql_type)
-                    .ok_or_else(|| {
-                        ClientCompileError::manifest(
-                            "client.manifest.filter_argument",
-                            format!(
-                                "model `{}` has filter semantics without an argument",
-                                model.id
-                            ),
-                        )
-                    })?;
-                validate_filter_source(
-                    input,
-                    model,
-                    &model.filter_input,
-                    &input_type,
-                    variables,
-                    manifest,
-                    &manifest.execution,
-                    document,
-                    argument_position(field, filter_argument.map(|value| value.name.as_str())),
-                    filter_base_depth,
-                    &mut variable_constraints,
-                )?;
+                input.validate_filter(model, filter_base_depth, &mut variable_constraints)?;
             }
             let fields = semantics
                 .fields
@@ -463,7 +448,7 @@ pub(super) fn compile_query_plans(
                 })
                 .collect::<Result<Vec<_>, ClientCompileError>>()?;
             Some(CompiledFilterPlan {
-                input,
+                input: input.map(|arg| arg.source.clone()),
                 fields,
                 relationships,
                 row_policy: semantics.row_policy.clone(),
@@ -475,18 +460,9 @@ pub(super) fn compile_query_plans(
 
     let order_plan = match order {
         Some(semantics) => {
-            let input = order_argument
-                .and_then(|argument| compiled_arguments.get(&argument.name))
-                .cloned();
+            let input = supplied_argument(ClientArgumentKind::Order);
             if let Some(input) = &input {
-                validate_order_source(
-                    input,
-                    semantics,
-                    order_argument,
-                    variables,
-                    document,
-                    argument_position(field, order_argument.map(|value| value.name.as_str())),
-                )?;
+                input.validate_order(semantics)?;
             }
             let fields = semantics
                 .fields
@@ -500,7 +476,7 @@ pub(super) fn compile_query_plans(
                 .map(|identity| compiled_order_field(model, &identity.name))
                 .collect::<Result<Vec<_>, _>>()?;
             Some(CompiledOrderPlan {
-                input,
+                input: input.map(|arg| arg.source.clone()),
                 fields,
                 identity,
             })
@@ -528,7 +504,7 @@ pub(super) fn compile_query_plans(
 }
 
 pub(super) fn compiled_order_field(
-    model: &ManifestModel,
+    model: &ClientModel,
     name: &str,
 ) -> Result<CompiledOrderField, ClientCompileError> {
     let field = model.field(name).ok_or_else(|| {
@@ -546,15 +522,4 @@ pub(super) fn compiled_order_field(
         codec: field.codec.clone(),
         nullable: field.nullable,
     })
-}
-
-pub(super) fn argument_position(field: &Field, name: Option<&str>) -> Pos {
-    name.and_then(|name| {
-        field
-            .arguments
-            .iter()
-            .find(|(argument, _)| argument.node.as_str() == name)
-            .map(|(_, value)| value.pos)
-    })
-    .unwrap_or(field.name.pos)
 }

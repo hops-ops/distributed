@@ -10,9 +10,9 @@
   UUID from the shared Project status, so no live UUID belongs in GitOps.
 */ -}}
 {{- if and .Values.identity.enabled .Values.identity.demoUsers }}
-{{- $ns := .Values.identity.humansNamespace | default .Values.identity.projectNamespace | default .Values.identity.mrNamespace | default "default" -}}
+{{- $ns := include "e2e-ui-ui.humansNamespace" . -}}
 {{- $project := include "e2e-ui-ui.clusterProjectName" . -}}
-{{- $projectNs := .Values.identity.projectNamespace | default .Values.identity.mrNamespace | default "default" -}}
+{{- $projectNs := include "e2e-ui-ui.projectNamespace" . -}}
 {{- $pc := .Values.identity.providerConfigRef.name | default "default" -}}
 {{- $pck := .Values.identity.providerConfigRef.kind | default "ProviderConfig" -}}
 {{- $pwSecret := .Values.identity.passwordSecret.name | default "e2e-human-passwords" -}}
@@ -35,7 +35,7 @@ spec:
   orgIdRef:
     name: {{ $project | quote }}
     namespace: {{ $projectNs | quote }}
-  userName: {{ $user | quote }}
+  userName: {{ index $.Values.identity.demoUserNames $user | default $user | quote }}
   firstName: {{ $user | quote }}
   lastName: E2E
   displayName: {{ $user | quote }}

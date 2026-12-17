@@ -1,31 +1,38 @@
-//! Deterministic application lifecycle graph and generation records.
-//!
-//! This module composes the existing contract catalog. It never owns artifact
-//! payload semantics and never executes a catalog generator as a shell command.
+//! Application build plan, generation records and development supervisor.
 
 mod build;
 mod dev;
-mod graph;
+mod plan;
+pub(crate) mod program;
 mod project;
 mod receipt;
 mod release;
+pub(crate) mod runtime;
+
+/// Internal process contract carrying the canonical CLI that initiated a
+/// discovered lifecycle. It is deliberately not part of user-authored
+/// lifecycle configuration.
+pub(crate) const LIFECYCLE_CLI_EXECUTABLE_ENV: &str = "DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE";
+
+/// A file the CLI puts in a directory it generates inside the application
+/// source tree. Such a directory is a build product, never a lifecycle input:
+/// hashing and watching skip it, so writing it does not start another build.
+pub(crate) const GENERATED_DIRECTORY_MARKER: &str = ".distributed-generated";
 
 pub use build::{
-    activate_lifecycle_project_generation, run_lifecycle_build, run_lifecycle_project_build,
-    BuildDrift, LifecycleActivation, LifecycleBuildConfig, LifecycleBuildOptions,
-    LifecycleBuildReport, LifecycleBuildRequest, LifecycleCheckBaseline, LifecycleExecutor,
-    LifecycleProjectPlan, LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION,
+    activate_lifecycle_project_generation, run_lifecycle_project_build, BuildDrift,
+    LifecycleActivation, LifecycleBuildReport, LifecycleBuildRequest,
 };
 pub use dev::{
-    run_lifecycle_dev, run_lifecycle_project_dev, LifecycleDevConfig, LifecycleDevOptions,
-    LifecycleDevProbe, LifecycleDevProcess, LifecycleDevReport, LifecycleProjectDevOptions,
+    run_lifecycle_project_dev, LifecycleDevConfig, LifecycleDevProbe, LifecycleDevProcess,
+    LifecycleDevReport, LifecycleProjectDevOptions,
 };
-pub use graph::{
-    DistributedSourceIdentity, LifecycleConfig, LifecycleError, LifecycleGraph, LifecycleNode,
-    LIFECYCLE_CONFIG_SCHEMA_VERSION, LIFECYCLE_GRAPH_SCHEMA_VERSION, MAX_LIFECYCLE_NODES,
+pub use plan::{
+    DistributedSourceIdentity, LifecycleError, LifecycleExecutor, LifecycleProjectPlan,
+    LifecycleStep,
 };
 pub(crate) use project::discover_ui;
-pub use project::{discover_lifecycle_project, DiscoveredLifecycleProject};
+pub use project::{discover_lifecycle_project, DiscoveredLifecycleProject, UiAdapter};
 pub use receipt::{
     ArtifactNodeReceipt, GenerationManifest, GENERATION_MANIFEST_SCHEMA_VERSION,
     NODE_RECEIPT_SCHEMA_VERSION,
@@ -35,12 +42,7 @@ pub use release::{ReleaseManifest, ReleaseMember, RELEASE_MANIFEST_SCHEMA_VERSIO
 pub(crate) fn digest_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
 
-    let digest = Sha256::digest(bytes);
-    let hex = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("sha256:{hex}")
+    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 pub(crate) fn validate_stable_value(value: &str, label: &str) -> Result<(), LifecycleError> {
