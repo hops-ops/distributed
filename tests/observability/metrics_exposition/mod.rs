@@ -159,6 +159,18 @@ async fn exposition_covers_framework_families_and_passes_promtool() {
             expected
         );
     }
+    use distributed::bus::{Bus, InMemoryBus, MessageKind};
+    use distributed::outbox_worker::BusPublisher;
+    let bus = Arc::new(InMemoryBus::new());
+    bus.send("sensitive-command", vec![]).await.unwrap();
+    bus.publish("sensitive-event", vec![]).await.unwrap();
+    bus.publish("", vec![]).await.unwrap_err();
+    for kind in [MessageKind::Command, MessageKind::Event] {
+        BusPublisher::new(bus.clone())
+            .publish(Message::new("outbox-only", kind, vec![]))
+            .await
+            .unwrap();
+    }
     drive_outbox("orders-exposition").await;
 
     let scrape = client.get(format!("{base}/metrics")).send().await.unwrap();
@@ -176,7 +188,11 @@ async fn exposition_covers_framework_families_and_passes_promtool() {
 
     let body = scrape.text().await.unwrap();
     assert!(!body.contains("secret-raw"));
+    assert!(!body.contains("sensitive-"));
     for family in [
+        r#"distributed_transport_publish_total{transport="in_memory",message_kind="command",outcome="published"} 1"#,
+        r#"distributed_transport_publish_duration_seconds_count{transport="in_memory",message_kind="event",outcome="published"} 1"#,
+        r#"distributed_transport_publish_failures_total{transport="in_memory",message_kind="event",failure_class="permanent"} 1"#,
         r#"distributed_http_server_requests_total{service="orders-exposition",method="POST",route="/{command}",status_code="200"} 2"#,
         r#"distributed_http_server_request_duration_seconds_count{service="orders-exposition",method="POST",route="/{command}",status_code="415"} 1"#,
         r#"route="/health",status_code="405"} 1"#,

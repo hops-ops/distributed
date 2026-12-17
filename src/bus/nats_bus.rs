@@ -649,12 +649,14 @@ mod archive_tests {
 }
 
 impl Bus for NatsBus {
-    async fn send_message(&self, message: Message) -> Result<(), TransportError> {
+    super::bus::direct_producer!("nats");
+
+    async fn send_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         self.validated_namespace()?;
         self.cmd_publisher.publish(message).await
     }
 
-    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+    async fn publish_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         self.validated_namespace()?;
         self.evt_publisher.publish(message).await
     }

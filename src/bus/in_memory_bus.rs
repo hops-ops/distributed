@@ -189,12 +189,14 @@ fn validate_topic_retry(existing: &Message, retry: &Message) -> Result<(), Trans
 }
 
 impl Bus for InMemoryBus {
-    async fn send_message(&self, message: Message) -> Result<(), TransportError> {
+    super::bus::direct_producer!("in_memory");
+
+    async fn send_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         WireEnvelope::validate(&message)?;
         self.enqueue(message)
     }
 
-    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+    async fn publish_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         WireEnvelope::validate(&message)?;
         self.append(message)
     }

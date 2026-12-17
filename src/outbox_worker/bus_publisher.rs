@@ -44,8 +44,8 @@ impl<B> Clone for BusPublisher<B> {
 impl<B: Bus> MessagePublisher for BusPublisher<B> {
     async fn publish(&self, message: Message) -> Result<(), TransportError> {
         match message.kind {
-            MessageKind::Command => self.bus.send_message(message).await,
-            MessageKind::Event => self.bus.publish_message(message).await,
+            MessageKind::Command => self.bus.send_outbox_message(message).await,
+            MessageKind::Event => self.bus.publish_outbox_message(message).await,
         }
     }
 }

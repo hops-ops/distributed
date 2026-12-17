@@ -201,12 +201,14 @@ fn kind_suffix(kind: MessageKind) -> &'static str {
 }
 
 impl Bus for KafkaBus {
-    async fn send_message(&self, message: Message) -> Result<(), TransportError> {
+    super::bus::direct_producer!("kafka");
+
+    async fn send_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         let topic = self.topic(MessageKind::Command)?;
         self.publisher.send_to(&topic, message).await
     }
 
-    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+    async fn publish_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         let topic = self.topic(MessageKind::Event)?;
         self.publisher.send_to(&topic, message).await
     }

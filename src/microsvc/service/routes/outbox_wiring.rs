@@ -1,4 +1,4 @@
-use crate::bus::{Bus, Message, MessageKind, MessagePublisher, TransportError};
+use crate::bus::{Bus, Message, MessagePublisher, TransportError};
 use crate::microsvc::dependencies::{ConfigurableOutboxPublisher, HasOutboxStore};
 use crate::outbox::OutboxPublisherConfig;
 #[cfg(any(feature = "runtime-tokio", test))]
@@ -21,21 +21,12 @@ trait DynPublish: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'a>>;
 }
 
-struct BusDynPublisher<B> {
-    bus: Arc<B>,
-}
-
-impl<B: Bus> DynPublish for BusDynPublisher<B> {
+impl<B: Bus> DynPublish for crate::outbox_worker::BusPublisher<B> {
     fn publish<'a>(
         &'a self,
         message: Message,
     ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'a>> {
-        Box::pin(async move {
-            match message.kind {
-                MessageKind::Command => self.bus.send_message(message).await,
-                MessageKind::Event => self.bus.publish_message(message).await,
-            }
-        })
+        Box::pin(MessagePublisher::publish(self, message))
     }
 }
 
@@ -50,7 +41,7 @@ impl DynBusPublisher {
         B: Bus + 'static,
     {
         Self {
-            inner: Arc::new(BusDynPublisher { bus }),
+            inner: Arc::new(crate::outbox_worker::BusPublisher::new(bus)),
         }
     }
 }

@@ -399,7 +399,9 @@ impl RedisStreamBus {
 }
 
 impl Bus for RedisStreamBus {
-    async fn send_message(&self, message: Message) -> Result<(), TransportError> {
+    super::bus::direct_producer!("redis");
+
+    async fn send_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         let stream = self.stream(MessageKind::Command)?;
         self.publisher
             .publish_to(&stream, message)
@@ -407,7 +409,7 @@ impl Bus for RedisStreamBus {
             .map(|_| ())
     }
 
-    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+    async fn publish_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         let stream = self.stream(MessageKind::Event)?;
         self.publisher
             .publish_to(&stream, message)

@@ -23,6 +23,11 @@ pub(crate) mod metric_names {
     pub(crate) const HTTP_SERVER_REQUESTS_TOTAL: &str = "distributed_http_server_requests_total";
     pub(crate) const HTTP_SERVER_REQUEST_DURATION_SECONDS: &str =
         "distributed_http_server_request_duration_seconds";
+    pub(crate) const TRANSPORT_PUBLISH_TOTAL: &str = "distributed_transport_publish_total";
+    pub(crate) const TRANSPORT_PUBLISH_DURATION_SECONDS: &str =
+        "distributed_transport_publish_duration_seconds";
+    pub(crate) const TRANSPORT_PUBLISH_FAILURES_TOTAL: &str =
+        "distributed_transport_publish_failures_total";
     pub(crate) const TRANSPORT_MESSAGES_TOTAL: &str = "distributed_transport_messages_total";
     pub(crate) const TRANSPORT_FAILURES_TOTAL: &str = "distributed_transport_failures_total";
     pub(crate) const DEAD_LETTERS_RECORDED_TOTAL: &str = "distributed_dead_letters_recorded_total";
