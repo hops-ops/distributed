@@ -49,6 +49,7 @@ gateway-worker = ["gateway", "dep:worker", "dep:futures-channel"]
 # (snapshots, coalescing, live sharing; each still opt-in at runtime).
 gateway-graphql-native = ["gateway-native", "graphql", "dep:tokio-tungstenite"]
 metrics = []
+diagnostics = ["http", "failure-logs"]
 failure-logs = ["common/failure-logs"]
 http = ["dep:axum", "dep:reqwest", "runtime-tokio"]
 # Knative: `bus::KnativeBus` (and its manifests) and the CloudEvents

@@ -71,6 +71,8 @@ pub(crate) mod dead_letters;
 mod dependencies;
 pub(crate) use dependencies::CausalHostProjections;
 mod descriptor;
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
 mod error;
 pub mod guards;
 pub(crate) mod lifecycle;
@@ -79,6 +81,8 @@ mod projector;
 mod runtime;
 pub mod schedule;
 mod service;
+#[cfg(feature = "diagnostics")]
+pub use diagnostics::Diagnostics;
 mod session;
 mod stores;
 // Worker loops need a Tokio runtime (spawn/sleep); only compile when a feature
