@@ -80,8 +80,8 @@ export async function parseClientProgram(value: unknown): Promise<ClientProgram>
 }
 
 /**
- * Verify the whole target before authorizing navigation. Reloading the HTTP
- * cache warms lazy chunks. The host must serve immutable URLs even on eviction.
+ * Verify the whole target, including HTTP cache hits. A stable URL can still
+ * hold the previous release's bytes, so refresh just that asset on mismatch.
  */
 export async function stageClientProgram(program: ClientProgram, signal: AbortSignal): Promise<void> {
 	const controller = new AbortController();
@@ -91,15 +91,17 @@ export async function stageClientProgram(program: ClientProgram, signal: AbortSi
 	async function download() {
 		for (const asset of queue) {
 			stop.throwIfAborted();
-			const response = await fetch(asset.path, {
-				mode: 'same-origin',
-				credentials: 'omit',
-				redirect: 'error',
-				cache: 'reload',
-				signal: stop
-			});
-			if (await sha256(await readBytes(response, MAX_ASSET_BYTES, budget)) !== asset.sha256) {
-				throw new Error('Client asset digest mismatch');
+			for (const cache of ['default', 'reload'] as const) {
+				const response = await fetch(asset.path, {
+					mode: 'same-origin',
+					credentials: 'omit',
+					redirect: 'error',
+					cache,
+					signal: stop
+				});
+				const bytes = await readBytes(response, MAX_ASSET_BYTES, budget);
+				if (await sha256(bytes) === asset.sha256) break;
+				if (cache === 'reload') throw new Error('Client asset digest mismatch');
 			}
 		}
 	}

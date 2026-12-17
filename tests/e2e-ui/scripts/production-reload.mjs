@@ -21,7 +21,7 @@ const host = await openProgramHost(first, 1);
 let browser;
 let serve;
 let corrupt;
-let downloads = 0;
+const downloads = [];
 let documents = 0;
 
 const server = createServer((req, res) => {
@@ -34,8 +34,13 @@ const server = createServer((req, res) => {
 		return stream.pipe(res);
 	}
 	if (req.headers['sec-fetch-dest'] === 'document') documents++;
-	if (req.headers['sec-fetch-dest'] === 'empty') downloads++;
-	if (corrupt === req.url) return res.end('corrupt');
+	if (req.headers['sec-fetch-dest'] === 'empty' && req.url.startsWith('/_app/immutable/')) {
+		downloads.push(req.url);
+	}
+	if (corrupt === req.url) {
+		res.setHeader('Cache-Control', 'no-store');
+		return res.end('corrupt');
+	}
 	return serve(req, res);
 });
 server.listen(0, '127.0.0.1');
@@ -105,7 +110,11 @@ try {
 	const live = await tab(context, 'first');
 	const sleeping = await tab(context, 'second', true);
 	const b = await adapter(second, 2);
-	const bad = candidate.release.program.assets.find(asset => asset.path.endsWith('.js'));
+	// A shared chunk may already be cached by the first document.
+	const original = new Set(host.release.program.assets.map(asset => asset.path));
+	const bad = candidate.release.program.assets.find(({ path }) =>
+		path.startsWith('/_app/immutable/') && path.endsWith('.js') && !original.has(path));
+	assert.ok(bad, 'The edit must produce a new JS chunk');
 	corrupt = bad.path;
 	serve = b;
 	host.activate(candidate.release);
@@ -115,10 +124,12 @@ try {
 	corrupt = undefined;
 	await live.getByText('Retry update').click();
 	await restored(live, 'first', 'Release two');
+	assert.equal(downloads.filter(path => path === bad.path).length, 3, 'Bad response, refresh and user retry');
+	downloads.length = 0;
 	await sleeping.evaluate(() => window.dispatchEvent(new Event('online')));
 	await restored(sleeping, 'second', 'Release two');
 	assert.equal(documents, 4);
-	assert.ok(downloads >= 2 * candidate.release.program.assets.length);
+	assert.deepEqual(downloads, [], 'The second tab should reuse all staged immutable assets');
 	assert.throws(() => host.activate(host.release));
 	const verify = process.env.E2E_TEST_BEARER
 		? await (await import('./production-command.mjs')).prepareCommand(browser, origin)
@@ -130,7 +141,7 @@ try {
 	await Promise.all([restored(live, 'first', 'End to end'), restored(sleeping, 'second', 'End to end')]);
 	await verify?.();
 	assert.equal(documents, verify ? 10 : 6);
-	console.log('Production reload passed: two builds, corrupt asset, retry, SSE, missed hint, tab state and rollback');
+	console.log('Production reload passed with two builds, corrupt asset, retry, cache reuse, SSE, missed hint, tab state and rollback');
 } finally {
 	await browser?.close();
 	server.closeAllConnections();

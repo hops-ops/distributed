@@ -49,27 +49,42 @@ test('even a matching digest cannot allow aliased or unsafe asset paths', async 
 	}
 });
 
+test('staging reuses the HTTP cache and refreshes only a mismatched asset once', async (t) => {
+	const program = await parseClientProgram(descriptor());
+	const calls = [];
+	t.mock.method(globalThis, 'fetch', async (path, { cache }) => {
+		calls.push([path, cache]);
+		return new Response(path === '/icon.png' && cache === 'default' ? 'old icon' : path);
+	});
+	await stageClientProgram(program, new AbortController().signal);
+	assert.deepEqual(calls.filter(([, cache]) => cache === 'default').map(([path]) => path), paths);
+	assert.deepEqual(calls.filter(([, cache]) => cache !== 'default'), [['/icon.png', 'reload']]);
+});
+
 test('staging verifies every byte and refuses partial, missing, corrupt or cancelled downloads', async (t) => {
 	const program = await parseClientProgram(descriptor());
 	const calls = [];
 	let lastAsset = () => new Response(paths.at(-1));
 	t.mock.method(globalThis, 'fetch', async (path, options) => {
-		calls.push(path);
+		calls.push([path, options.cache]);
 		assert.equal(options.mode, 'same-origin');
 		assert.equal(options.credentials, 'omit');
-		assert.equal(options.cache, 'reload');
 		assert.equal(options.redirect, 'error');
 		return path === paths.at(-1) ? lastAsset() : new Response(path);
 	});
 	const stage = () => stageClientProgram(program, new AbortController().signal);
 	await stage();
-	assert.deepEqual(calls, paths);
+	assert.deepEqual(calls, paths.map(path => [path, 'default']));
 	for (const status of [206, 404]) {
 		lastAsset = () => new Response(paths.at(-1), { status });
 		await assert.rejects(stage(), /complete client program/);
 	}
+	calls.length = 0;
 	lastAsset = () => new Response('corrupt');
 	await assert.rejects(stage(), /digest mismatch/);
+	assert.deepEqual(calls.filter(([path]) => path === paths.at(-1)), [
+		[paths.at(-1), 'default'], [paths.at(-1), 'reload']
+	]);
 	calls.length = 0;
 	await assert.rejects(stageClientProgram(program, AbortSignal.abort()), { name: 'AbortError' });
 	assert.deepEqual(calls, []);
