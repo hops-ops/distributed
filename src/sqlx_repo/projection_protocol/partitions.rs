@@ -12,12 +12,10 @@ where
     for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let topology_bytes: Vec<u8> = row
-        .try_get("topology_bytes")
-        .map_err(|error| protocol_storage_error::<DB>("decode projection topology bytes", error))?;
-    let partition_bytes: Vec<u8> = row.try_get("partition_bytes").map_err(|error| {
-        protocol_storage_error::<DB>("decode projection partition bytes", error)
-    })?;
+    let topology_bytes: Vec<u8> =
+        row.field("topology_bytes", "decode projection topology bytes")?;
+    let partition_bytes: Vec<u8> =
+        row.field("partition_bytes", "decode projection partition bytes")?;
     verify_bytes(
         &topology_bytes,
         &topology.canonical_bytes(),
@@ -30,25 +28,20 @@ where
     )?;
 
     let active_generation = ProjectionGeneration::new(from_i64::<DB>(
-        row.try_get("active_generation").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection active generation", error)
-        })?,
+        row.field("active_generation", "decode projection active generation")?,
         "projection active generation",
     )?)?;
-    let change_epoch: String = row
-        .try_get("change_epoch")
-        .map_err(|error| protocol_storage_error::<DB>("decode projection change epoch", error))?;
+    let change_epoch: String = row.field("change_epoch", "decode projection change epoch")?;
     let change_epoch = ProjectionEpoch::new(change_epoch)?;
     let change_head = from_i64::<DB>(
-        row.try_get("change_head").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection change head", error)
-        })?,
+        row.field("change_head", "decode projection change head")?,
         "projection change head",
     )?;
     let compacted_through = from_i64::<DB>(
-        row.try_get("compacted_through").map_err(|error| {
-            protocol_storage_error::<DB>("decode projection compaction watermark", error)
-        })?,
+        row.field(
+            "compacted_through",
+            "decode projection compaction watermark",
+        )?,
         "projection compaction watermark",
     )?;
     if compacted_through > change_head {
@@ -56,12 +49,11 @@ where
             "projection compaction watermark exceeds change head",
         ));
     }
-    let stopped_failure_id = row.try_get("stop_failure_id").map_err(|error| {
-        protocol_storage_error::<DB>("decode stopped projection failure", error)
-    })?;
-    let pending_retry_failure_id = row
-        .try_get("pending_retry_failure_id")
-        .map_err(|error| protocol_storage_error::<DB>("decode pending projection retry", error))?;
+    let stopped_failure_id = row.field("stop_failure_id", "decode stopped projection failure")?;
+    let pending_retry_failure_id = row.field(
+        "pending_retry_failure_id",
+        "decode pending projection retry",
+    )?;
     Ok(PartitionState {
         active_generation,
         change_epoch,
@@ -136,9 +128,7 @@ where
          (topology_hash, partition_hash, generation, retry_of_generation, retry_of_failure_id) \
          VALUES (",
     );
-    generation.push_bind(topology_hash.as_slice());
-    generation.push(", ");
-    generation.push_bind(partition_hash.as_slice());
+    push_partition_values(&mut generation, topology, partition);
     generation.push(
         ", 1, NULL, NULL) ON CONFLICT (topology_hash, partition_hash, generation) DO NOTHING",
     );
@@ -167,14 +157,9 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let topology_hash = topology.digest();
-    let partition_hash = partition.digest();
-    let mut builder = QueryBuilder::<DB>::new(
-        "UPDATE projection_partitions SET topology_hash = topology_hash WHERE topology_hash = ",
-    );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
+    let mut builder =
+        QueryBuilder::<DB>::new("UPDATE projection_partitions SET topology_hash = topology_hash");
+    push_partition_filter(&mut builder, topology, partition);
     builder.push(
         " RETURNING topology_bytes, partition_bytes, active_generation, change_epoch, \
          change_head, compacted_through, pending_retry_failure_id, stop_failure_id",
@@ -188,49 +173,14 @@ where
         .transpose()
 }
 
-#[allow(dead_code)]
-pub(super) async fn load_partition<DB>(
-    pool: &Pool<DB>,
-    topology: &ProjectorTopologyId,
-    partition: &crate::projection_protocol::PartitionId,
-) -> Result<Option<PartitionState>, ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    let topology_hash = topology.digest();
-    let partition_hash = partition.digest();
-    let mut builder = QueryBuilder::<DB>::new(
-        "SELECT topology_bytes, partition_bytes, active_generation, change_epoch, \
-         change_head, compacted_through, pending_retry_failure_id, stop_failure_id \
-         FROM projection_partitions WHERE topology_hash = ",
-    );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
-    let row = builder
-        .build()
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| protocol_storage_error::<DB>("load projection partition", error))?;
-    row.map(|row| decode_partition_row::<DB>(&row, topology, partition))
-        .transpose()
-}
-
-pub(super) async fn load_partition_in_tx<DB>(
-    tx: &mut Transaction<'_, DB>,
+pub(super) async fn load_partition<'e, DB, E>(
+    executor: E,
     topology: &ProjectorTopologyId,
     partition: &PartitionId,
 ) -> Result<Option<PartitionState>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    E: Executor<'e, Database = DB>,
     DB::Arguments: IntoArguments<DB>,
     for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
@@ -238,37 +188,15 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    load_partition_in_connection(&mut **tx, topology, partition).await
-}
-
-pub(super) async fn load_partition_in_connection<DB>(
-    connection: &mut DB::Connection,
-    topology: &ProjectorTopologyId,
-    partition: &PartitionId,
-) -> Result<Option<PartitionState>, ProjectionProtocolError>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    let topology_hash = topology.digest();
-    let partition_hash = partition.digest();
     let mut builder = QueryBuilder::<DB>::new(
         "SELECT topology_bytes, partition_bytes, active_generation, change_epoch, \
          change_head, compacted_through, pending_retry_failure_id, stop_failure_id \
-         FROM projection_partitions WHERE topology_hash = ",
+         FROM projection_partitions",
     );
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
+    push_partition_filter(&mut builder, topology, partition);
     let row = builder
         .build()
-        .fetch_optional(&mut *connection)
+        .fetch_optional(executor)
         .await
         .map_err(|error| protocol_storage_error::<DB>("load projection partition", error))?;
     row.map(|row| decode_partition_row::<DB>(&row, topology, partition))
@@ -291,7 +219,7 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let Some(state) = load_partition_in_connection(connection, topology, partition).await? else {
+    let Some(state) = load_partition(&mut *connection, topology, partition).await? else {
         return Ok(ProjectionPartitionSnapshot {
             epoch: None,
             head: None,
@@ -373,10 +301,7 @@ where
                 ));
             }
             let failure_id = row
-                .try_get::<Option<String>, _>("retry_failure_id")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry failure ID", error)
-                })?
+                .field::<Option<String>>("retry_failure_id", "decode pending retry failure ID")?
                 .ok_or_else(|| {
                     corrupt_storage(format!(
                         "pending projection retry failure `{expected_failure_id}` is missing"
@@ -388,34 +313,25 @@ where
                 ));
             }
             let input_fingerprint = ProjectionInputFingerprint::from_digest(decode_digest(
-                row.try_get::<Option<Vec<u8>>, _>("retry_input_hash")
-                    .map_err(|error| {
-                        protocol_storage_error::<DB>("decode pending retry input hash", error)
-                    })?
-                    .ok_or_else(|| corrupt_storage("pending retry input hash is missing"))?,
+                row.field::<Option<Vec<u8>>>(
+                    "retry_input_hash",
+                    "decode pending retry input hash",
+                )?
+                .ok_or_else(|| corrupt_storage("pending retry input hash is missing"))?,
                 "pending retry input",
             )?);
             let message_id = row
-                .try_get::<Option<String>, _>("retry_message_id")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry message ID", error)
-                })?
+                .field::<Option<String>>("retry_message_id", "decode pending retry message ID")?
                 .ok_or_else(|| corrupt_storage("pending retry message ID is missing"))?;
             let causation_id = row
-                .try_get::<Option<String>, _>("retry_causation_id")
-                .map_err(|error| {
-                    protocol_storage_error::<DB>("decode pending retry causation ID", error)
-                })?
+                .field::<Option<String>>("retry_causation_id", "decode pending retry causation ID")?
                 .ok_or_else(|| corrupt_storage("pending retry causation ID is missing"))?;
             let failed_generation = ProjectionGeneration::new(from_i64::<DB>(
-                row.try_get::<Option<i64>, _>("retry_failed_generation")
-                    .map_err(|error| {
-                        protocol_storage_error::<DB>(
-                            "decode pending retry failed generation",
-                            error,
-                        )
-                    })?
-                    .ok_or_else(|| corrupt_storage("pending retry failed generation is missing"))?,
+                row.field::<Option<i64>>(
+                    "retry_failed_generation",
+                    "decode pending retry failed generation",
+                )?
+                .ok_or_else(|| corrupt_storage("pending retry failed generation is missing"))?,
                 "pending retry failed generation",
             )?)?;
             if failed_generation.checked_next()? != state.active_generation {
@@ -486,13 +402,8 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
 {
     let generation_value = to_i64::<DB>(generation.get(), "projection generation")?;
-    let topology_hash = topology.digest();
-    let partition_hash = partition.digest();
-    let mut builder =
-        QueryBuilder::<DB>::new("SELECT 1 FROM projection_generations WHERE topology_hash = ");
-    builder.push_bind(topology_hash.as_slice());
-    builder.push(" AND partition_hash = ");
-    builder.push_bind(partition_hash.as_slice());
+    let mut builder = QueryBuilder::<DB>::new("SELECT 1 FROM projection_generations");
+    push_partition_filter(&mut builder, topology, partition);
     builder.push(" AND generation = ");
     builder.push_bind(generation_value);
     builder.push(" LIMIT 1");

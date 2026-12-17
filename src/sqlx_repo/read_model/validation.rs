@@ -1,47 +1,8 @@
-use crate::table::{
-    key_fingerprint, validate_row_values, ExpectedVersion, RowKey, RowValue, RowValues,
-    TableColumn, TableSchema, TableStoreError,
-};
+pub(crate) use crate::read_model::plan::{row_concurrency_conflict, validate_row_expected_version};
+use crate::table::{RowKey, RowValue, RowValues, TableColumn, TableSchema, TableStoreError};
 
 pub(crate) fn initial_row_version() -> u64 {
     1
-}
-
-pub(crate) fn validate_row_expected_version(
-    schema: &TableSchema,
-    key: &RowKey,
-    expected_version: &ExpectedVersion,
-    current_version: Option<u64>,
-) -> Result<(), TableStoreError> {
-    match (expected_version, current_version) {
-        (ExpectedVersion::Any, _) => Ok(()),
-        (ExpectedVersion::Exact(expected), Some(actual)) if expected == &actual => Ok(()),
-        (ExpectedVersion::Exact(expected), Some(actual)) => {
-            Err(row_concurrency_conflict(schema, key, *expected, actual))
-        }
-        (ExpectedVersion::Exact(_), None) => Err(TableStoreError::NotFound {
-            collection: schema.table_name.clone(),
-            id: key_fingerprint(key),
-        }),
-        (ExpectedVersion::NotExists, None) => Ok(()),
-        (ExpectedVersion::NotExists, Some(actual)) => {
-            Err(row_concurrency_conflict(schema, key, 0, actual))
-        }
-    }
-}
-
-pub(crate) fn row_concurrency_conflict(
-    schema: &TableSchema,
-    key: &RowKey,
-    expected: u64,
-    actual: u64,
-) -> TableStoreError {
-    TableStoreError::ConcurrencyConflict {
-        collection: schema.table_name.clone(),
-        id: key_fingerprint(key),
-        expected,
-        actual,
-    }
 }
 
 pub(crate) fn row_values_from_key_and_patch(
@@ -49,33 +10,8 @@ pub(crate) fn row_values_from_key_and_patch(
     key: &RowKey,
     patch: crate::table::RowPatch,
 ) -> Result<RowValues, TableStoreError> {
-    let mut values = RowValues::new();
-    for (column, value) in key.iter() {
-        values.insert(column.to_string(), value.clone());
-    }
-    for (column, value) in patch.into_values() {
-        if schema
-            .primary_key
-            .columns
-            .iter()
-            .any(|primary_key| primary_key == &column)
-        {
-            let key_value = key.get(&column).ok_or_else(|| {
-                TableStoreError::Metadata(format!(
-                    "read model `{}` row key is missing primary-key column `{}`",
-                    schema.model_name, column
-                ))
-            })?;
-            if key_value != &value {
-                return Err(TableStoreError::Metadata(format!(
-                    "read model `{}` patch cannot change primary-key column `{}`",
-                    schema.model_name, column
-                )));
-            }
-        }
-        values.insert(column, value);
-    }
-    validate_row_values(schema, &values, true)?;
+    let values =
+        crate::read_model::plan::row_values_from_key_and_patch(schema, key, patch.into_values())?;
     validate_values_match_key(schema, key, &values)?;
     Ok(values)
 }

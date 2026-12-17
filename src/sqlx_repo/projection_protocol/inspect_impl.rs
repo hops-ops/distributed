@@ -44,7 +44,7 @@ where
             let mut tx = self.pool().begin().await.map_err(|error| {
                 protocol_storage_error::<DB>("begin projection record read", error)
             })?;
-            Ok(record_in_tx(&mut tx, scope, &state.change_epoch)
+            Ok(Self::record_in_tx(&mut tx, scope, &state.change_epoch)
                 .await?
                 .map(|record| record.metadata))
         }
@@ -66,7 +66,7 @@ where
             let mut tx = self.pool().begin().await.map_err(|error| {
                 protocol_storage_error::<DB>("begin projection observation read", error)
             })?;
-            observation_in_tx(&mut tx, causation_id, scope, kind, &state.change_epoch).await
+            Self::observation_in_tx(&mut tx, causation_id, scope, kind, &state.change_epoch).await
         }
     }
 
@@ -123,15 +123,10 @@ where
             if through.position() <= state.compacted_through {
                 return Ok(state.compacted_through);
             }
-            let topology_hash = topology.digest();
-            let partition_hash = partition.digest();
             let through_position =
                 to_i64::<DB>(through.position(), "projection compaction position")?;
-            let mut exact =
-                QueryBuilder::<DB>::new("SELECT 1 FROM projection_changes WHERE topology_hash = ");
-            exact.push_bind(topology_hash.as_slice());
-            exact.push(" AND partition_hash = ");
-            exact.push_bind(partition_hash.as_slice());
+            let mut exact = QueryBuilder::<DB>::new("SELECT 1 FROM projection_changes");
+            push_partition_filter(&mut exact, topology, partition);
             exact.push(" AND change_epoch = ");
             exact.push_bind(state.change_epoch.as_str());
             exact.push(" AND change_position = ");
@@ -152,11 +147,8 @@ where
                 )));
             }
 
-            let mut delete =
-                QueryBuilder::<DB>::new("DELETE FROM projection_changes WHERE topology_hash = ");
-            delete.push_bind(topology_hash.as_slice());
-            delete.push(" AND partition_hash = ");
-            delete.push_bind(partition_hash.as_slice());
+            let mut delete = QueryBuilder::<DB>::new("DELETE FROM projection_changes");
+            push_partition_filter(&mut delete, topology, partition);
             delete.push(" AND change_epoch = ");
             delete.push_bind(state.change_epoch.as_str());
             delete.push(" AND change_position <= ");
@@ -175,10 +167,7 @@ where
             let mut watermark =
                 QueryBuilder::<DB>::new("UPDATE projection_partitions SET compacted_through = ");
             watermark.push_bind(through_position);
-            watermark.push(" WHERE topology_hash = ");
-            watermark.push_bind(topology_hash.as_slice());
-            watermark.push(" AND partition_hash = ");
-            watermark.push_bind(partition_hash.as_slice());
+            push_partition_filter(&mut watermark, topology, partition);
             let result = watermark.build().execute(&mut *tx).await.map_err(|error| {
                 protocol_storage_error::<DB>("advance projection compaction watermark", error)
             })?;

@@ -225,7 +225,7 @@ async fn commit<S: ProjectionProtocolStore>(
     }
 }
 
-pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
+pub(in crate::microsvc) trait ProjectorDispatch<D>: Send + Sync {
     fn dispatch<'a>(
         &'a self,
         dependencies: &'a D,
@@ -241,7 +241,14 @@ pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
     ///
     /// [`MessageRouter::ordered`]: crate::bus::MessageRouter::ordered
     fn stream_ordered(&self) -> bool;
+}
 
+/// Register maintenance operations while the concrete store type is known.
+/// Route bundles can then hold projectors without requiring every dependency
+/// type to supply a projection store.
+pub(in crate::microsvc) trait ErasedProjectorHandler<D>:
+    ProjectorDispatch<D>
+{
     fn bootstrap<'a>(&'a self, dependencies: &'a D) -> ProjectorDispatchFuture<'a>;
 
     fn repair<'a>(
@@ -270,46 +277,16 @@ pub(in crate::microsvc) trait ErasedProjectorHandler<D>: Send + Sync {
     fn stopped<'a>(&'a self, dependencies: &'a D) -> ProjectorStoppedFuture<'a>;
 }
 
-#[derive(Clone)]
-pub(in crate::microsvc) struct ProjectorRegistration {
-    pub(in crate::microsvc) topology: ProjectorTopologyId,
-    pub(in crate::microsvc) ownership: Vec<ProjectionModelOwnership>,
-    /// The event names the projector consumes.
-    pub(in crate::microsvc) events: Vec<String>,
-    /// See [`ErasedProjectorHandler::stream_ordered`].
-    pub(in crate::microsvc) stream_ordered: bool,
-}
-
-pub(super) struct RegisteredProjector<I> {
-    pub(super) compiled: CompiledProjectionTopology,
-    pub(super) handle: Arc<ProjectorHandlerFn<I>>,
-}
-
-#[cfg(feature = "graphql")]
-pub(in crate::microsvc) struct RegisteredModeledProjector {
-    pub(in crate::microsvc) compiled: CompiledProjectionTopology,
-    pub(in crate::microsvc) executor: crate::projection::lower::ProjectionServerExecutorDescriptor,
-    pub(in crate::microsvc) handle: Option<Arc<ModeledProjectorHandlerFn>>,
-}
-
-#[cfg(feature = "graphql")]
-impl<D> ErasedProjectorHandler<D> for RegisteredModeledProjector
+impl<D, H> ErasedProjectorHandler<D> for H
 where
     D: CausalProjectionRouteDependencies + Send + Sync + 'static,
+    H: ProjectorDispatch<D>,
 {
-    fn compiled(&self) -> &CompiledProjectionTopology {
-        &self.compiled
-    }
-
-    fn stream_ordered(&self) -> bool {
-        !self.executor.source_snapshots()
-    }
-
     fn bootstrap<'a>(&'a self, dependencies: &'a D) -> ProjectorDispatchFuture<'a> {
         Box::pin(async move {
             dependencies
                 .__causal_projection_store()
-                .register_projection_models(self.compiled.topology(), self.compiled.ownership())
+                .register_projection_models(self.compiled().topology(), self.compiled().ownership())
                 .await?;
             Ok(())
         })
@@ -328,11 +305,11 @@ where
             else {
                 return Ok(None);
             };
-            if &location.topology != self.compiled.topology() {
+            if &location.topology != self.compiled().topology() {
                 return Ok(None);
             }
             store
-                .register_projection_models(self.compiled.topology(), self.compiled.ownership())
+                .register_projection_models(self.compiled().topology(), self.compiled().ownership())
                 .await?;
             let generation = store
                 .repair_projection(&location.topology, &location.partition, handle.failure_id())
@@ -349,7 +326,7 @@ where
     ) -> ProjectorDiscardFuture<'a> {
         Box::pin(discard_stopped_input(
             dependencies.__causal_projection_store(),
-            &self.compiled,
+            self.compiled(),
             handle,
             record,
         ))
@@ -367,15 +344,51 @@ where
                 .await?;
             Ok(location
                 .as_ref()
-                .is_some_and(|location| &location.topology == self.compiled.topology()))
+                .is_some_and(|location| &location.topology == self.compiled().topology()))
         })
     }
 
     fn stopped<'a>(&'a self, dependencies: &'a D) -> ProjectorStoppedFuture<'a> {
         Box::pin(stopped_failures(
             dependencies.__causal_projection_store(),
-            self.compiled.topology(),
+            self.compiled().topology(),
         ))
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::microsvc) struct ProjectorRegistration {
+    pub(in crate::microsvc) topology: ProjectorTopologyId,
+    pub(in crate::microsvc) ownership: Vec<ProjectionModelOwnership>,
+    /// The event names the projector consumes.
+    pub(in crate::microsvc) events: Vec<String>,
+    /// See [`ProjectorDispatch::stream_ordered`].
+    pub(in crate::microsvc) stream_ordered: bool,
+}
+
+pub(super) struct RegisteredProjector<I> {
+    pub(super) compiled: CompiledProjectionTopology,
+    pub(super) handle: Arc<ProjectorHandlerFn<I>>,
+}
+
+#[cfg(feature = "graphql")]
+pub(in crate::microsvc) struct RegisteredModeledProjector {
+    pub(in crate::microsvc) compiled: CompiledProjectionTopology,
+    pub(in crate::microsvc) executor: crate::projection::lower::ProjectionServerExecutorDescriptor,
+    pub(in crate::microsvc) handle: Option<Arc<ModeledProjectorHandlerFn>>,
+}
+
+#[cfg(feature = "graphql")]
+impl<D> ProjectorDispatch<D> for RegisteredModeledProjector
+where
+    D: CausalProjectionRouteDependencies + Send + Sync + 'static,
+{
+    fn compiled(&self) -> &CompiledProjectionTopology {
+        &self.compiled
+    }
+
+    fn stream_ordered(&self) -> bool {
+        !self.executor.source_snapshots()
     }
 
     fn dispatch<'a>(
@@ -514,7 +527,7 @@ where
     }
 }
 
-impl<D, I> ErasedProjectorHandler<D> for RegisteredProjector<I>
+impl<D, I> ProjectorDispatch<D> for RegisteredProjector<I>
 where
     D: CausalProjectionRouteDependencies + Send + Sync + 'static,
     I: serde::de::DeserializeOwned + Send + 'static,
@@ -526,79 +539,6 @@ where
     /// A closure projector's inputs are stream-ordered.
     fn stream_ordered(&self) -> bool {
         true
-    }
-
-    fn bootstrap<'a>(&'a self, dependencies: &'a D) -> ProjectorDispatchFuture<'a> {
-        Box::pin(async move {
-            dependencies
-                .__causal_projection_store()
-                .register_projection_models(self.compiled.topology(), self.compiled.ownership())
-                .await?;
-            Ok(())
-        })
-    }
-
-    fn repair<'a>(
-        &'a self,
-        dependencies: &'a D,
-        handle: &'a ProjectionRepairHandle,
-    ) -> ProjectorRepairFuture<'a> {
-        Box::pin(async move {
-            let store = dependencies.__causal_projection_store();
-            let Some(location) = store
-                .projection_failure_location(handle.failure_id())
-                .await?
-            else {
-                return Ok(None);
-            };
-            if &location.topology != self.compiled.topology() {
-                return Ok(None);
-            }
-            store
-                .register_projection_models(self.compiled.topology(), self.compiled.ownership())
-                .await?;
-            let generation = store
-                .repair_projection(&location.topology, &location.partition, handle.failure_id())
-                .await?;
-            Ok(Some(generation))
-        })
-    }
-
-    fn discard<'a>(
-        &'a self,
-        dependencies: &'a D,
-        handle: &'a ProjectionRepairHandle,
-        record: &'a DiscardedInputRecord<'a>,
-    ) -> ProjectorDiscardFuture<'a> {
-        Box::pin(discard_stopped_input(
-            dependencies.__causal_projection_store(),
-            &self.compiled,
-            handle,
-            record,
-        ))
-    }
-
-    fn locates_failure<'a>(
-        &'a self,
-        dependencies: &'a D,
-        handle: &'a ProjectionRepairHandle,
-    ) -> ProjectorRepairLookupFuture<'a> {
-        Box::pin(async move {
-            let location = dependencies
-                .__causal_projection_store()
-                .projection_failure_location(handle.failure_id())
-                .await?;
-            Ok(location
-                .as_ref()
-                .is_some_and(|location| &location.topology == self.compiled.topology()))
-        })
-    }
-
-    fn stopped<'a>(&'a self, dependencies: &'a D) -> ProjectorStoppedFuture<'a> {
-        Box::pin(stopped_failures(
-            dependencies.__causal_projection_store(),
-            self.compiled.topology(),
-        ))
     }
 
     fn dispatch<'a>(

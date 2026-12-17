@@ -10,8 +10,6 @@ use crate::command::{CommandOutcome, CompiledInputDefaults, TypedCommandContract
 use crate::microsvc::context::Context;
 use crate::microsvc::dependencies::CausalRouteDependencies;
 use crate::microsvc::error::HandlerError;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 /// Domain-owned command that can install itself onto a host [`Routes`] bundle.
@@ -186,15 +184,7 @@ where
     where
         F: for<'a> PreparedCommandHandler<'a, D::Aggregate, I, K> + 'static,
     {
-        self.routes.register_typed_handler(
-            self.route_name,
-            self.contract,
-            self.mount,
-            None,
-            boxed_prepared_handler(handler),
-            self.requires,
-            self.shard,
-        )
+        Routes::register_typed_handler(self, None, boxed_prepared_handler(handler))
     }
 
     /// Register a typed causal command handler with a synchronous guard.
@@ -204,15 +194,7 @@ where
         F: for<'a> PreparedCommandHandler<'a, D::Aggregate, I, K> + 'static,
     {
         let guard = boxed_causal_guard(guard);
-        self.routes.register_typed_handler(
-            self.route_name,
-            self.contract,
-            self.mount,
-            Some(guard),
-            boxed_prepared_handler(handler),
-            self.requires,
-            self.shard,
-        )
+        Routes::register_typed_handler(self, Some(guard), boxed_prepared_handler(handler))
     }
 }
 
@@ -370,25 +352,32 @@ where
     K: CommandOutcome,
 {
     fn finish(self, finish: Arc<ThinFinish<D::Aggregate, K>>) -> Routes<D> {
-        let handler = ThinHandler {
-            load: self.load,
-            transition: self
-                .transition
-                .expect("the Invoked phase always holds a transition"),
-            finish,
-            needs_principal: crate::application::command_roles_require_principal(
-                &self.inner.contract.roles,
-            ),
-        };
-        let inner = self.inner;
-        inner.routes.register_typed_handler(
-            inner.route_name,
-            inner.contract,
-            inner.mount,
+        let load = self.load;
+        let transition = self
+            .transition
+            .expect("the Invoked phase always holds a transition");
+        let needs_principal =
+            crate::application::command_roles_require_principal(&self.inner.contract.roles);
+        Routes::register_typed_handler(
+            self.inner,
             self.guard,
-            boxed_prepared_handler(handler),
-            inner.requires,
-            inner.shard,
+            Arc::new(move |ctx, input| {
+                let load = load.clone();
+                let transition = transition.clone();
+                let finish = finish.clone();
+                Box::pin(async move {
+                    let principal = if needs_principal {
+                        ctx.user_id()?.to_string()
+                    } else {
+                        String::new()
+                    };
+                    let mut checkout = super::super::load_for_command(ctx, load(&input)).await?;
+                    super::super::invoke_transition(&mut checkout, |checkout| {
+                        transition(checkout, &input, &principal)
+                    })?;
+                    finish(ctx, checkout, &principal)
+                })
+            }),
         )
     }
 }
@@ -435,50 +424,5 @@ where
             let body = payload(&checkout, principal);
             ctx.publish_events().commit(checkout)?.succeeded(body)
         }))
-    }
-}
-
-struct ThinHandler<A, I, K>
-where
-    A: Aggregate + Send + Sync + 'static,
-    K: CommandOutcome,
-{
-    load: Arc<dyn Fn(&I) -> super::super::CommandLoad + Send + Sync>,
-    transition: Arc<ThinTransition<A, I>>,
-    finish: Arc<ThinFinish<A, K>>,
-    needs_principal: bool,
-}
-
-impl<'a, A, I, K> PreparedCommandHandler<'a, A, I, K> for ThinHandler<A, I, K>
-where
-    A: Aggregate + Send + Sync + 'static,
-    I: serde::de::DeserializeOwned + Send + Sync + 'static,
-    K: CommandOutcome + 'static,
-{
-    type Future = Pin<
-        Box<
-            dyn Future<Output = Result<crate::command::PreparedCommand<K>, HandlerError>>
-                + Send
-                + 'a,
-        >,
-    >;
-
-    fn call(&self, ctx: &'a CausalCommandContext<'a, A>, input: I) -> Self::Future {
-        let load = self.load.clone();
-        let transition = self.transition.clone();
-        let finish = self.finish.clone();
-        let needs_principal = self.needs_principal;
-        Box::pin(async move {
-            let principal = if needs_principal {
-                ctx.user_id()?.to_string()
-            } else {
-                String::new()
-            };
-            let mut checkout = super::super::load_for_command(ctx, load(&input)).await?;
-            super::super::invoke_transition(&mut checkout, |checkout| {
-                transition(checkout, &input, &principal)
-            })?;
-            finish(ctx, checkout, &principal)
-        })
     }
 }

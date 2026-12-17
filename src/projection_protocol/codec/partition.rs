@@ -177,7 +177,7 @@ fn modeled_partition_digest(
             "modeled projection partition codec must be non-empty and versioned".into(),
         ));
     }
-    let canonical = canonical_json(expression);
+    let canonical = crate::canonical_json::sorted(expression.clone());
     let bytes = serde_json::to_vec(&canonical).map_err(|error| {
         ProjectionProtocolError::InvalidBatch(format!(
             "modeled projection partition expression cannot be serialized: {error}"
@@ -201,23 +201,4 @@ fn modeled_partition_digest(
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     ))
-}
-
-fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.iter().map(canonical_json).collect())
-        }
-        serde_json::Value::Object(object) => {
-            let mut entries = object.iter().collect::<Vec<_>>();
-            entries.sort_by_key(|(key, _)| *key);
-            serde_json::Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.clone(), canonical_json(value)))
-                    .collect(),
-            )
-        }
-        scalar => scalar.clone(),
-    }
 }

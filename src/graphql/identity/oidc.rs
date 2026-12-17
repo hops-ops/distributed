@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::RwLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
@@ -642,7 +642,10 @@ fn verified_principal(
         if value.is_null() || value.as_str().is_some_and(|value| value.trim().is_empty()) {
             return Err(ValidationError::TenantPartition);
         }
-        tenant_partitions.push((path.to_string(), canonical_json_value(value)));
+        tenant_partitions.push((
+            path.to_string(),
+            crate::canonical_json::sorted(value.clone()),
+        ));
     }
 
     Ok(VerifiedPrincipal::oidc(
@@ -663,23 +666,6 @@ fn claim_at_path<'a>(claims: &'a Value, path: &str) -> Option<&'a Value> {
         Some(current)
     } else {
         claims.get(path)
-    }
-}
-
-fn canonical_json_value(value: &Value) -> Value {
-    match value {
-        Value::Array(values) => Value::Array(values.iter().map(canonical_json_value).collect()),
-        Value::Object(values) => {
-            let mut ordered = values.iter().collect::<Vec<_>>();
-            ordered.sort_by_key(|(name, _)| *name);
-            Value::Object(
-                ordered
-                    .into_iter()
-                    .map(|(key, value)| (key.clone(), canonical_json_value(value)))
-                    .collect(),
-            )
-        }
-        scalar => scalar.clone(),
     }
 }
 

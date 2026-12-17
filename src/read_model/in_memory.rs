@@ -8,14 +8,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, RwLock};
 
+use super::plan::{
+    apply_patch_values_preserving_key, row_concurrency_conflict, row_values_from_key_and_patch,
+    validate_row_expected_version,
+};
 use super::{
     ReadModelIncludeRows, ReadModelLoadGraph, ReadModelLoadRequest, RelationalReadModel, Versioned,
 };
 use crate::repository::{ReadModelWritePlanStore, RelationalReadModelQueryStore};
-use crate::table::{has_many_join_columns, key_fingerprint, validate_key, validate_row_values};
+use crate::table::{key_fingerprint, validate_key};
 use crate::table::{
-    ExpectedVersion, PatchMode, RelationshipDef, RelationshipKind, RowKey, RowValue, RowValues,
-    RowWriteMode, TableMutation, TableSchema, TableSchemaRegistry, TableStoreError, TableWritePlan,
+    PatchMode, RowKey, RowValue, RowValues, RowWriteMode, TableMutation, TableSchema,
+    TableSchemaRegistry, TableStoreError, TableWritePlan,
 };
 
 #[derive(Clone)]
@@ -60,7 +64,7 @@ pub(crate) fn apply_read_model_write_plan(
                     current_version,
                 )?;
                 if matches!(mutation.mode, RowWriteMode::Insert) && current_version.is_some() {
-                    return Err(concurrency_conflict(
+                    return Err(row_concurrency_conflict(
                         mutation.schema,
                         &mutation.key,
                         0,
@@ -138,88 +142,6 @@ pub(crate) fn apply_read_model_write_plan(
 
 pub(crate) fn relational_storage_key(table_name: &str, key: &RowKey) -> String {
     format!("{}:{}", table_name, key_fingerprint(key))
-}
-
-fn row_values_from_key_and_patch(
-    schema: &TableSchema,
-    key: &RowKey,
-    patch_values: RowValues,
-) -> Result<RowValues, TableStoreError> {
-    let mut values = RowValues::new();
-    for (column, value) in key.iter() {
-        values.insert(column.to_string(), value.clone());
-    }
-    apply_patch_values_preserving_key(schema, key, &mut values, patch_values)?;
-    validate_row_values(schema, &values, true)?;
-    Ok(values)
-}
-
-fn apply_patch_values_preserving_key(
-    schema: &TableSchema,
-    key: &RowKey,
-    values: &mut RowValues,
-    patch_values: RowValues,
-) -> Result<(), TableStoreError> {
-    for (column, value) in patch_values {
-        if schema
-            .primary_key
-            .columns
-            .iter()
-            .any(|primary_key| primary_key == &column)
-        {
-            let key_value = key.get(&column).ok_or_else(|| {
-                TableStoreError::Metadata(format!(
-                    "read model `{}` row key is missing primary-key column `{}`",
-                    schema.model_name, column
-                ))
-            })?;
-            if key_value != &value {
-                return Err(TableStoreError::Metadata(format!(
-                    "read model `{}` patch cannot change primary-key column `{}`",
-                    schema.model_name, column
-                )));
-            }
-        }
-        values.insert(column, value);
-    }
-    Ok(())
-}
-
-fn validate_row_expected_version(
-    schema: &TableSchema,
-    key: &RowKey,
-    expected_version: &ExpectedVersion,
-    current_version: Option<u64>,
-) -> Result<(), TableStoreError> {
-    match (expected_version, current_version) {
-        (ExpectedVersion::Any, _) => Ok(()),
-        (ExpectedVersion::Exact(expected), Some(actual)) if expected == &actual => Ok(()),
-        (ExpectedVersion::Exact(expected), Some(actual)) => {
-            Err(concurrency_conflict(schema, key, *expected, actual))
-        }
-        (ExpectedVersion::Exact(_), None) => Err(TableStoreError::NotFound {
-            collection: schema.table_name.clone(),
-            id: key_fingerprint(key),
-        }),
-        (ExpectedVersion::NotExists, None) => Ok(()),
-        (ExpectedVersion::NotExists, Some(actual)) => {
-            Err(concurrency_conflict(schema, key, 0, actual))
-        }
-    }
-}
-
-fn concurrency_conflict(
-    schema: &TableSchema,
-    key: &RowKey,
-    expected: u64,
-    actual: u64,
-) -> TableStoreError {
-    TableStoreError::ConcurrencyConflict {
-        collection: schema.table_name.clone(),
-        id: key_fingerprint(key),
-        expected,
-        actual,
-    }
 }
 
 /// In-memory read model store backed by a HashMap.
@@ -308,13 +230,6 @@ impl ReadModelWritePlanStore for InMemoryReadModelStore {
     }
 }
 
-#[derive(Clone)]
-struct IncludeSpec {
-    name: String,
-    relationship: RelationshipDef,
-    target_schema: TableSchema,
-}
-
 impl RelationalReadModelQueryStore for InMemoryReadModelStore {
     fn scan_read_model(
         &self,
@@ -372,13 +287,16 @@ impl RelationalReadModelQueryStore for InMemoryReadModelStore {
         request: ReadModelLoadRequest,
     ) -> impl Future<Output = Result<ReadModelLoadGraph, TableStoreError>> + Send + '_ {
         async move {
-            let (root_schema, include_specs) = {
+            let root_schema = &request.schema;
+            let include_specs = {
                 let registry = self.schema_registry.read().map_err(|_| {
                     TableStoreError::Storage("schema registry lock poisoned".into())
                 })?;
-                resolve_request_schemas(&registry, &request)?
+                request.resolve_includes(&registry, |name| format!(
+                    "many-to-many relationship `{name}` includes are not supported until join metadata declares source and target keys"
+                ))?
             };
-            validate_key(&root_schema, &request.key)?;
+            validate_key(root_schema, &request.key)?;
 
             let rows = self
                 .relational_rows
@@ -394,16 +312,9 @@ impl RelationalReadModelQueryStore for InMemoryReadModelStore {
             };
 
             let mut includes = BTreeMap::new();
-            for spec in include_specs {
-                let loaded_rows = load_relationship_rows(&rows, &root_schema, &root.data, &spec)?;
-                includes.insert(
-                    spec.name,
-                    ReadModelIncludeRows {
-                        relationship: spec.relationship,
-                        target_schema: spec.target_schema,
-                        rows: loaded_rows,
-                    },
-                );
+            for mut include in include_specs {
+                include.rows = load_relationship_rows(&rows, root_schema, &root.data, &include)?;
+                includes.insert(include.relationship.field_name.clone(), include);
             }
 
             Ok(ReadModelLoadGraph {
@@ -414,130 +325,18 @@ impl RelationalReadModelQueryStore for InMemoryReadModelStore {
     }
 }
 
-fn resolve_request_schemas(
-    registry: &TableSchemaRegistry,
-    request: &ReadModelLoadRequest,
-) -> Result<(TableSchema, Vec<IncludeSpec>), TableStoreError> {
-    let root_schema = registry
-        .schema_for_model(&request.schema.model_name)
-        .cloned()
-        .or_else(|| {
-            if request.includes.is_empty() {
-                Some(request.schema.clone())
-            } else {
-                None
-            }
-        })
-        .ok_or_else(|| {
-            TableStoreError::Metadata(format!(
-                "read model `{}` is not registered for relationship includes",
-                request.schema.model_name
-            ))
-        })?;
-    if root_schema != request.schema {
-        return Err(TableStoreError::Metadata(format!(
-            "read model `{}` load request does not match registered schema",
-            request.schema.model_name
-        )));
-    }
-
-    let mut include_specs = Vec::with_capacity(request.includes.len());
-    for include_name in &request.includes {
-        let relationship = root_schema
-            .relationships
-            .iter()
-            .find(|relationship| relationship.field_name == *include_name)
-            .ok_or_else(|| {
-                TableStoreError::Metadata(format!(
-                    "read model `{}` has no relationship `{}`",
-                    root_schema.model_name, include_name
-                ))
-            })?;
-        if matches!(relationship.kind, RelationshipKind::ManyToMany) {
-            return Err(TableStoreError::Metadata(format!(
-                "many-to-many relationship `{}` includes are not supported until join metadata declares source and target keys",
-                relationship.field_name
-            )));
-        }
-        let target_schema = registry
-            .schema_for_model(&relationship.target_model)
-            .ok_or_else(|| {
-                TableStoreError::Metadata(format!(
-                    "read model `{}` relationship `{}` targets unregistered model `{}`",
-                    root_schema.model_name, relationship.field_name, relationship.target_model
-                ))
-            })?;
-
-        include_specs.push(IncludeSpec {
-            name: include_name.clone(),
-            relationship: relationship.clone(),
-            target_schema: target_schema.clone(),
-        });
-    }
-
-    Ok((root_schema, include_specs))
-}
-
 fn load_relationship_rows(
     rows: &HashMap<String, StoredRow>,
     root_schema: &TableSchema,
     root_row: &RowValues,
-    spec: &IncludeSpec,
+    include: &ReadModelIncludeRows,
 ) -> Result<Vec<Versioned<RowValues>>, TableStoreError> {
-    match spec.relationship.kind {
-        RelationshipKind::HasMany => load_has_many_rows(rows, root_schema, root_row, spec),
-        RelationshipKind::BelongsTo => load_belongs_to_rows(rows, root_schema, root_row, spec),
-        RelationshipKind::ManyToMany => Err(TableStoreError::Metadata(format!(
-            "many-to-many relationship `{}` includes are not supported yet",
-            spec.relationship.field_name
-        ))),
-    }
-}
-
-fn load_has_many_rows(
-    rows: &HashMap<String, StoredRow>,
-    root_schema: &TableSchema,
-    root_row: &RowValues,
-    spec: &IncludeSpec,
-) -> Result<Vec<Versioned<RowValues>>, TableStoreError> {
-    let (target_column, root_column) =
-        has_many_join_columns(root_schema, &spec.relationship, &spec.target_schema)?;
-    let root_value = root_row.get(&root_column).ok_or_else(|| {
-        TableStoreError::Metadata(format!(
-            "read model `{}` root row is missing relationship key `{}`",
-            root_schema.model_name, root_column
-        ))
-    })?;
+    let (column, value) = include.join_filter(root_schema, root_row)?;
     Ok(rows_matching_column(
         rows,
-        &spec.target_schema.table_name,
-        &target_column,
-        root_value,
-    ))
-}
-
-fn load_belongs_to_rows(
-    rows: &HashMap<String, StoredRow>,
-    root_schema: &TableSchema,
-    root_row: &RowValues,
-    spec: &IncludeSpec,
-) -> Result<Vec<Versioned<RowValues>>, TableStoreError> {
-    let (source_column, target_column) = crate::table::belongs_to_join_columns(
-        root_schema,
-        &spec.relationship,
-        &spec.target_schema,
-    )?;
-    let source_value = root_row.get(&source_column).ok_or_else(|| {
-        TableStoreError::Metadata(format!(
-            "read model `{}` root row is missing relationship key `{}`",
-            root_schema.model_name, source_column
-        ))
-    })?;
-    Ok(rows_matching_column(
-        rows,
-        &spec.target_schema.table_name,
-        &target_column,
-        source_value,
+        &include.target_schema.table_name,
+        &column,
+        value,
     ))
 }
 
@@ -572,8 +371,8 @@ fn rows_matching_column(
 mod tests {
     use super::*;
     use crate::table::{
-        ColumnType, DeleteTableRowMutation, PatchTableRowMutation, PrimaryKey, RowPatch,
-        TableColumn, TableRowMutation,
+        ColumnType, DeleteTableRowMutation, ExpectedVersion, PatchTableRowMutation, PrimaryKey,
+        RelationshipDef, RelationshipKind, RowPatch, TableColumn, TableRowMutation,
     };
 
     fn test_row_schema() -> &'static TableSchema {
@@ -643,8 +442,8 @@ mod tests {
             nullable: true,
             ..TableColumn::new("target_slug", "target_slug", ColumnType::Text)
         });
-        let spec = IncludeSpec {
-            name: "target".into(),
+        let spec = ReadModelIncludeRows {
+            rows: Vec::new(),
             target_schema: target.clone(),
             relationship: RelationshipDef {
                 field_name: "target".into(),
@@ -673,18 +472,18 @@ mod tests {
         }
         let mut root = RowValues::new();
         root.insert("target_slug", RowValue::String("chosen".into()));
-        let found = load_belongs_to_rows(&rows, &source, &root, &spec).unwrap();
+        let found = load_relationship_rows(&rows, &source, &root, &spec).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             found[0].data.get("id"),
             Some(&RowValue::String("opaque".into()))
         );
         root.insert("target_slug", RowValue::Null);
-        assert!(load_belongs_to_rows(&rows, &source, &root, &spec)
+        assert!(load_relationship_rows(&rows, &source, &root, &spec)
             .unwrap()
             .is_empty());
         root.insert("target_slug", RowValue::String("missing".into()));
-        assert!(load_belongs_to_rows(&rows, &source, &root, &spec)
+        assert!(load_relationship_rows(&rows, &source, &root, &spec)
             .unwrap()
             .is_empty());
     }
