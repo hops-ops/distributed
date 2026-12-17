@@ -24,12 +24,21 @@ test('unit · reject incompatible metadata before play', async () => {
 test('contract · required checks fail closed, optional capture stays visible', async () => {
 	const entry = registry([{scenario,driver}]).get('walk');
 	assert.equal((await runScenario(entry)).ok,false);
-	for (const [value, ok] of [[true,true],[false,false],['skipped',false],[undefined,false]]) {
+	for (const [value, status, evidence] of [
+		[true, 'passed', {observation:true}],
+		[false, 'failed', {observation:false}],
+		['skipped', 'skipped', {reason:'skipped-by-driver'}],
+		[undefined, 'unavailable', {reason:'missing-observation'}],
+		[{private:'omit'}, 'unavailable', {reason:'invalid-observation'}]
+	]) {
 		const report=await runScenario({scenario,driver:{...driver,run({step}){
 			step('go');return {checks:{arrived:value,photo:'skipped'},private:'omit'};
 		}}});
-		assert.equal(report.ok,ok);
-		assert.equal(report.checks[1].status,'skipped');
+		assert.equal(report.ok,value === true);
+		assert.deepEqual(report.checks, [
+			{id:'arrived', required:true, status, ...evidence},
+			{id:'photo', required:false, status:'skipped', reason:'skipped-by-driver'}
+		]);
 		assert.doesNotMatch(JSON.stringify(report),/omit/);
 	}
 	await assert.rejects(runScenario({scenario, driver:{...driver,run(){return {checks:{arrived:true}};}}}),/unfinished/);

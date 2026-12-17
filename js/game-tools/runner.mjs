@@ -62,10 +62,13 @@ export async function runScenario({scenario, driver}, {record = false} = {}) {
 		requireThat(!controller.signal.aborted, 'timeout');
 		requireThat(index === s.steps.length, 'unfinished-steps');
 		const checks = s.checks.map(({id, required}) => {
-			const value = Object.hasOwn(result.checks, id) ? result.checks[id] : undefined;
-			const status = value === true ? 'passed' : value === false ? 'failed'
-				: value === 'skipped' ? 'skipped' : 'unavailable';
-			return {id, required, status};
+			const value = Object.hasOwn(result.checks ?? {}, id) ? result.checks[id] : undefined;
+			if (typeof value === 'boolean')
+				return {id, required, status: value ? 'passed' : 'failed', observation: value};
+			if (value === 'skipped')
+				return {id, required, status: 'skipped', reason: 'skipped-by-driver'};
+			return {id, required, status: 'unavailable',
+				reason: value == null ? 'missing-observation' : 'invalid-observation'};
 		});
 		const ok = checks.every(c => c.status === 'passed' || (!c.required && c.status !== 'failed'));
 		return {version: 1, scenario: s.id, ok, checks, steps: s.steps.slice(),
