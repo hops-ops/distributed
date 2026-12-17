@@ -23,10 +23,10 @@ clap = { version = "4", features = ["derive", "env"] }
 ctrlc = { version = "3", features = ["termination"] }
 # `sqlite` and `postgres`: the operator commands (`dead-letters`,
 # `projections`, `outbox`) read and change a service's rows directly.
-distributed = { path = "..", default-features = false, features = ["sqlite", "postgres"] }
-distributed_game = { path = "../distributed_game" }
+distributed = { workspace = true, features = ["sqlite", "postgres"] }
+distributed_game = { workspace = true }
 # The client manifest's `leaderboards` section (`leaderboards.ts`).
-distributed_leaderboard = { path = "../distributed_leaderboard" }
+distributed_leaderboard = { workspace = true }
 dotenvy = "0.15"
 fs2 = "0.4"
 glob = "0.3"

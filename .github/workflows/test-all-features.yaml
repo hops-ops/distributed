@@ -36,6 +36,17 @@ jobs:
         with:
           shared-key: each-feature
           save-if: ${{ github.event_name != 'pull_request' }}
+      # Exercise VNext's root-only version edit in a disposable checkout.
+      # A normal workspace build accepts path-only dependencies that crates.io rejects.
+      - name: Rehearse the Cargo version bump and packaging
+        run: |
+          release_dir="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$release_dir"
+          cd "$release_dir"
+          sed -E 's|^version = "[^"]+"|version = "999.0.0"|' Cargo.toml > Cargo.toml.next
+          mv Cargo.toml.next Cargo.toml
+          cargo generate-lockfile
+          cargo publish --workspace --locked --dry-run --no-verify
       - uses: taiki-e/install-action@cargo-hack
       # The kafka feature alone compiles rdkafka; see above.
       - name: Install librdkafka build dependencies
