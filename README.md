@@ -1,6 +1,6 @@
 # Distributed
 
-**Distributed** is an end-to-end fullstack framework for building distributed systems and realtime applications with CQRS and Event Sourcing, with generated GraphQL query APIs over rust defined Read Models with RBAC, and automatic client side optimism via generated command clients and client side replica cache.
+**Distributed** is a toolkit, as well as an end-to-end full-stack framework for building distributed systems and realtime applications with CQRS and Event Sourcing, with generated GraphQL query APIs over rust defined Read Models with RBAC, and automatic client side optimism via generated command clients and client side replica cache. Use the pieces you need, or the framework as a whole for best results.
 
 ## Principles
 
