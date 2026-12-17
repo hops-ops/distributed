@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { openProgramHost } from '../dist/sveltekit/program-server.js';
 
 import {
 	MAX_PROGRAM_BYTES,
@@ -69,4 +73,23 @@ test('staging verifies every byte and refuses partial, missing, corrupt or cance
 	calls.length = 0;
 	await assert.rejects(stageClientProgram(program, AbortSignal.abort()), { name: 'AbortError' });
 	assert.deepEqual(calls, []);
+});
+
+test('idle program streams keep the proxy alive without announcing updates, then close', { timeout: 5000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), 'distributed-program-'));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	await writeFile(join(root, 'app.js'), '/app.js');
+	await writeFile(join(root, 'distributed-program.json'), JSON.stringify(descriptor(['/app.js'])));
+	const host = await openProgramHost(root, 1);
+	t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+	const request = new Request('https://example.test/__distributed/program/events');
+	const reader = host.respond(request).body.getReader();
+	const frame = async () => new TextDecoder().decode((await reader.read()).value);
+	assert.equal(await frame(), 'data: update\n\n');
+	for (let elapsed = 30; elapsed < 120; elapsed += 30) {
+		t.mock.timers.tick(30_000);
+		assert.match(await frame(), /^:[^\n]*\n\n$/);
+	}
+	t.mock.timers.tick(30_000);
+	assert.equal((await reader.read()).done, true);
 });
