@@ -364,7 +364,9 @@ async fn close(channel: Channel) {
 }
 
 impl Bus for RabbitBus {
-    async fn send_message(&self, mut message: Message) -> Result<(), TransportError> {
+    super::bus::direct_producer!("rabbitmq");
+
+    async fn send_outbox_message(&self, mut message: Message) -> Result<(), TransportError> {
         checked_name(message.name())?;
         // Default exchange routes by routing key == queue name; declare the queue
         // (once per process) so the command is retained until a listener consumes it.
@@ -374,7 +376,7 @@ impl Bus for RabbitBus {
         publish_confirmed(&self.channel, "", &queue, message).await
     }
 
-    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+    async fn publish_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         checked_name(message.name())?;
         if message.name() == DEAD_LETTER_EVENT {
             self.ensure_dead_letter_queue().await?;

@@ -198,6 +198,8 @@ type Labels = Vec<(String, String)>;
 #[derive(Default)]
 pub(crate) struct MetricsRegistry {
     http_requests: Mutex<BTreeMap<Labels, Histogram>>,
+    direct_failures: Mutex<BTreeMap<Labels, u64>>,
+    direct_publishes: Mutex<BTreeMap<Labels, Histogram>>,
     service_info: Mutex<BTreeMap<String, ()>>,
     dispatch_total: Mutex<BTreeMap<DispatchCounterKey, u64>>,
     dispatch_duration: Mutex<BTreeMap<DispatchHistogramKey, Histogram>>,
@@ -230,6 +232,43 @@ impl MetricsRegistry {
             ("status_code".into(), status.to_string()),
         ];
         self.lock(&self.http_requests)
+            .entry(labels)
+            .or_insert_with(Histogram::new)
+            .observe(duration.as_secs_f64());
+    }
+
+    pub(crate) fn direct_publish(
+        &self,
+        transport: &'static str,
+        kind: crate::bus::MessageKind,
+        duration: std::time::Duration,
+        error: Option<&crate::bus::TransportError>,
+    ) {
+        let mut labels = vec![
+            (metric_labels::TRANSPORT.into(), transport.into()),
+            (metric_labels::MESSAGE_KIND.into(), kind.as_str().into()),
+        ];
+        if let Some(error) = error {
+            let mut failures = labels.clone();
+            failures.push((
+                metric_labels::FAILURE_CLASS.into(),
+                error.kind().as_str().into(),
+            ));
+            *self
+                .lock(&self.direct_failures)
+                .entry(failures)
+                .or_default() += 1;
+        }
+        labels.push((
+            metric_labels::OUTCOME.into(),
+            if error.is_some() {
+                "failed"
+            } else {
+                "published"
+            }
+            .into(),
+        ));
+        self.lock(&self.direct_publishes)
             .entry(labels)
             .or_insert_with(Histogram::new)
             .observe(duration.as_secs_f64());
@@ -321,6 +360,7 @@ impl MetricsRegistry {
 
     pub(super) fn snapshot(&self) -> MetricsSnapshot {
         let http_requests = self.clone_locked(&self.http_requests);
+        let direct_publishes = self.clone_locked(&self.direct_publishes);
         let service_info = self.clone_locked(&self.service_info);
         let dispatch_total = self.clone_locked(&self.dispatch_total);
         let dispatch_duration = self.clone_locked(&self.dispatch_duration);
@@ -385,6 +425,36 @@ impl MetricsRegistry {
                         .map(|(labels, h)| MetricSample::histogram(labels.clone(), h))
                         .collect(),
                 ),
+                MetricFamily::counter(
+                    metric_names::TRANSPORT_PUBLISH_TOTAL,
+                    "Direct bus publish attempts.",
+                )
+                .snapshot(
+                    direct_publishes
+                        .iter()
+                        .map(|(labels, h)| MetricSample::counter(labels.clone(), h.count))
+                        .collect(),
+                ),
+                MetricFamily::histogram(
+                    metric_names::TRANSPORT_PUBLISH_DURATION_SECONDS,
+                    "Direct bus publish duration in seconds.",
+                )
+                .snapshot(
+                    direct_publishes
+                        .iter()
+                        .map(|(labels, h)| MetricSample::histogram(labels.clone(), h))
+                        .collect(),
+                ),
+                MetricFamily::counter(
+                    metric_names::TRANSPORT_PUBLISH_FAILURES_TOTAL,
+                    "Direct bus failures by transport error class.",
+                )
+                .snapshot(
+                    self.clone_locked(&self.direct_failures)
+                        .into_iter()
+                        .map(|(labels, count)| MetricSample::counter(labels, count))
+                        .collect(),
+                ),
                 TRANSPORT_MESSAGES_TOTAL_FAMILY.snapshot(
                     transport_messages_total
                         .iter()
@@ -444,6 +514,8 @@ impl MetricsRegistry {
     #[cfg(test)]
     pub(super) fn reset(&self) {
         self.lock(&self.http_requests).clear();
+        self.lock(&self.direct_failures).clear();
+        self.lock(&self.direct_publishes).clear();
         self.lock(&self.service_info).clear();
         self.lock(&self.dispatch_total).clear();
         self.lock(&self.dispatch_duration).clear();

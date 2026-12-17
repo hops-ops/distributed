@@ -22,3 +22,19 @@ Concrete command edges share `/{command}`. Unrecognized methods use
 `_OTHER`. Server spans use the same method and route, preserve an active
 local parent and otherwise accept incoming W3C trace context. No request URI,
 query string, credentials or payload is recorded by the HTTP middleware.
+
+## Direct producers
+
+Built-in buses record `distributed_transport_publish_total` and
+`distributed_transport_publish_duration_seconds` for each direct send or
+publish, including validation failures. Group by transport, message kind and
+outcome. For errors, `distributed_transport_publish_failures_total` distinguishes
+retryable and permanent failures. These buses have no service identity, so use
+the scrape target to identify the process. The `distributed.transport.publish`
+producer span records the transport and operation.
+
+`BusPublisher` and the service's outbox worker use the outbox-specific methods
+on `Bus`. This keeps outbox attempts out of the direct counts. A custom bus
+that wraps a built-in bus should delegate both outbox methods to the wrapped
+bus's corresponding methods. Their defaults preserve the ordinary send and
+publish behavior for existing implementations.

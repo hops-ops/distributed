@@ -153,9 +153,18 @@ async fn dispatch_span_reaches_collector_with_propagated_parent() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
+    use distributed::bus::{Bus, InMemoryBus};
+    InMemoryBus::new().send_message(message).await.unwrap();
     provider.force_flush().expect("flush spans to collector");
     provider.shutdown().expect("shutdown provider");
 
+    let producer = poll_for_span(
+        &traces_file,
+        &trace_id,
+        "distributed.transport.publish",
+        Duration::from_secs(20),
+    );
+    assert_eq!(producer["parentSpanId"], REMOTE_PARENT_SPAN_ID);
     let http = poll_for_span(
         &traces_file,
         &http_trace,

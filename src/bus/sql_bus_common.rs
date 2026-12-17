@@ -1263,12 +1263,14 @@ impl<DB: SqlBusStore> SqlBus<DB> {
 }
 
 impl<DB: SqlBusStore> Bus for SqlBus<DB> {
-    async fn send_message(&self, message: Message) -> Result<(), TransportError> {
+    super::bus::direct_producer!(DB::BACKEND);
+
+    async fn send_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         WireEnvelope::validate(&message)?;
         DB::enqueue(&self.pool, &message).await
     }
 
-    async fn publish_message(&self, message: Message) -> Result<(), TransportError> {
+    async fn publish_outbox_message(&self, message: Message) -> Result<(), TransportError> {
         WireEnvelope::validate(&message)?;
         DB::append(&self.pool, &message, self.log_epoch.as_ref()).await
     }
