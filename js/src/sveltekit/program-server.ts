@@ -53,6 +53,7 @@ export async function openProgramHost(root: string, sequence: number) {
 	let active = release;
 	const listeners = new Set<ReadableStreamDefaultController<Uint8Array>>();
 	const hint = new TextEncoder().encode('data: update\n\n');
+	const heartbeat = new TextEncoder().encode(': keepalive\n\n');
 
 	return {
 		release,
@@ -80,6 +81,7 @@ export async function openProgramHost(root: string, sequence: number) {
 			}
 			if (listeners.size >= 256) return new Response(null, { status: 204, headers });
 			headers.set('content-type', 'text/event-stream');
+			headers.set('cache-control', 'no-store, no-transform');
 			headers.set('x-accel-buffering', 'no');
 			let close: () => void;
 			const stream = new ReadableStream<Uint8Array>({
@@ -92,7 +94,14 @@ export async function openProgramHost(root: string, sequence: number) {
 						client.close();
 					}, 120_000);
 					timer.unref();
+					// The gateway closes idle reads after 60 s. SSE comments keep the
+					// stream alive without making browsers fetch the release pointer.
+					const keepAlive = setInterval(() => {
+						if (client.desiredSize) client.enqueue(heartbeat);
+					}, 30_000);
+					keepAlive.unref();
 					close = () => {
+						clearInterval(keepAlive);
 						clearTimeout(timer);
 						listeners.delete(client);
 					};
