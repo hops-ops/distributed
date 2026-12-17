@@ -112,7 +112,12 @@ pub(crate) async fn dispatch_wait_path(
             code: "UNAUTHORIZED",
             status: 401,
             message: "durable commands require a verified transport identity".into(),
-        })?;
+        });
+    #[cfg(feature = "failure-logs")]
+    if let Err(error) = &principal {
+        service.record_failure(crate::failure::Failure::causal(error));
+    }
+    let principal = principal?;
     service
         .dispatch_causal_with_receipt(command, command_id, input, session, principal)
         .await

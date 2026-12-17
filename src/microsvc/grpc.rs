@@ -186,6 +186,9 @@ impl CommandService for GrpcHandler {
         let input: serde_json::Value = match serde_json::from_str(&req.input) {
             Ok(value) => value,
             Err(e) => {
+                #[cfg(feature = "failure-logs")]
+                self.service
+                    .record_failure(crate::failure::Failure::decode("grpc"));
                 return Ok(Response::new(GrpcResponse {
                     status: 400,
                     body: json!({ "error": format!("invalid JSON input: {e}") }).to_string(),
@@ -202,6 +205,9 @@ impl CommandService for GrpcHandler {
         let (command_id, input) = match super::wait_path::parse_wait_path_body(&input) {
             Ok(wait_path) => wait_path,
             Err(error) => {
+                #[cfg(feature = "failure-logs")]
+                self.service
+                    .record_failure(crate::failure::Failure::decode("grpc"));
                 return Ok(Response::new(GrpcResponse {
                     status: 400,
                     body: json!({ "code": "BAD_REQUEST", "error": error }).to_string(),
@@ -225,6 +231,7 @@ impl CommandService for GrpcHandler {
                 // Mirror the HTTP transport: the error body never carries
                 // internal error detail (SQL/driver text).
                 let status = e.status_code();
+                #[cfg(not(feature = "failure-logs"))]
                 if status >= 500 {
                     tracing::error!(command = %req.command, error = %e, "microsvc command failed");
                 }

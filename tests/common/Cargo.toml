@@ -23,6 +23,7 @@ publish = false
 # `distributed/kafka` (CI's `cargo check --workspace --all-targets` fails if
 # one does).
 [features]
+failure-logs = ["distributed/failure-logs"]
 sqlite = ["distributed/sqlite", "sqlx/sqlite"]
 postgres = ["distributed/postgres", "sqlx/postgres"]
 kafka = ["distributed/kafka", "dep:rdkafka"]

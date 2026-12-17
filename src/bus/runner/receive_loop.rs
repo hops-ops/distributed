@@ -242,6 +242,16 @@ async fn finish<S: MessageSource>(
     let finished = source.finish().await;
     match (outcome, finished) {
         (Err(error), Err(finish_error)) => {
+            #[cfg(feature = "failure-logs")]
+            crate::failure::Failure::new(
+                "transport",
+                "finish",
+                "transport",
+                "stop",
+                finish_error.kind().as_str(),
+            )
+            .emit(None);
+            #[cfg(not(feature = "failure-logs"))]
             tracing::warn!(%finish_error, "a source failed to finish after its run failed");
             Err(error)
         }
@@ -292,6 +302,15 @@ async fn next_delivery<S: MessageSource>(
 ) -> Result<Option<S::Received>, TransportError> {
     yield_now().await;
     let recv_error = |error: TransportError| {
+        #[cfg(feature = "failure-logs")]
+        crate::failure::Failure::new(
+            "transport",
+            "receive",
+            "transport",
+            "stop",
+            error.kind().as_str(),
+        )
+        .emit(service);
         record_transport_failure(
             service,
             transport,
@@ -495,16 +514,28 @@ impl<M: ReceivedMessage> FailedDelivery<'_, M> {
     /// Nothing is rate-limited or suppressed: a retried delivery logs once
     /// per attempt, as often as the backoff allows.
     fn log(&self, action: FailureAction, backoff: Option<Duration>) {
+        #[cfg(not(feature = "failure-logs"))]
         let message = self.received.message();
+        #[cfg(feature = "failure-logs")]
+        let _ = self.received;
         let (consumer, subscriber, error) = (
             self.consumer.unwrap_or_default(),
             self.subscriber,
             self.error,
         );
+        #[cfg(not(feature = "failure-logs"))]
         let (message_name, message_id) = (message.name(), message.id().unwrap_or_default());
         let (attempt, error_kind) = (self.attempt, error.kind().as_str());
         macro_rules! log {
-            ($level:ident, $($rest:tt)+) => {
+            ($level:ident, $($rest:tt)+) => {{
+                #[cfg(feature="failure-logs")]
+                tracing::$level!(
+                    target: "distributed.failure", schema_version = 1u64,
+                    component = "transport", operation = "delivery", category = "transport",
+                    action = crate::telemetry::failure_action_label(action),
+                    consumer, subscriber, attempt, error_kind, $($rest)+
+                );
+                #[cfg(not(feature="failure-logs"))]
                 tracing::$level!(
                     consumer,
                     subscriber,
@@ -515,7 +546,7 @@ impl<M: ReceivedMessage> FailedDelivery<'_, M> {
                     %error,
                     $($rest)+
                 )
-            };
+            }};
         }
         match action {
             FailureAction::Nack => log!(
@@ -937,6 +968,15 @@ where
             Ok(())
         }
         Err(error) => {
+            #[cfg(feature = "failure-logs")]
+            crate::failure::Failure::new(
+                "transport",
+                "settle",
+                "transport",
+                crate::telemetry::settle_failure_action(settle_action),
+                error.kind().as_str(),
+            )
+            .emit(service);
             record_transport_failure(
                 service,
                 transport,

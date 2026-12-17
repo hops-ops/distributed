@@ -490,7 +490,7 @@ bus.listen(
   the line is the same on every bus. A delivery that will be retried logs at
   `warn` ("a delivery failed; it will be redelivered after the backoff"); one
   that is dead-lettered, dropped (`LogAndAck`) or stops the consumer logs at
-  `error`. Fields: `consumer` (the group with its scope), `subscriber` (the
+  `error`. With [structured failures](observability.md#structured-failures) enabled, the delivery event omits the message name, ID and error text. The default fields include `consumer` (the group with its scope), `subscriber` (the
   projector, for a projector's consumer), `message_name`, `message_id`,
   `attempt`, `error`, `error_kind` (`retryable` or `permanent`) and, for a
   retry, `backoff_ms`. Nothing is rate-limited: a delivery that keeps
