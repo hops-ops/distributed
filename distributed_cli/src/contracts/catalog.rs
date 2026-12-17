@@ -1,24 +1,18 @@
 use super::diagnostic::is_secret_like;
-use super::{
-    ArtifactIdentity, ArtifactPredecessor, ArtifactProvenance, ContractArtifactKind,
-    ContractDiagnosticCode,
-};
+use super::ContractDiagnosticCode;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
 
-/// Version of the repository catalog wire format.
-pub const CONTRACT_CATALOG_SCHEMA_VERSION: u32 = 1;
 /// Version of the declarative client inventory wire format.
 const CLIENT_DECLARATION_SCHEMA_VERSION: u32 = 1;
-/// Maximum accepted catalog or client-inventory source size.
+/// Maximum accepted client-inventory source size.
 const MAX_CATALOG_BYTES: usize = 1024 * 1024;
-/// Maximum number of entries in one catalog.
-const MAX_CATALOG_ENTRIES: usize = 256;
+const MAX_ARRAY_ITEMS: usize = 8192;
 /// Maximum matches permitted for one catalog source glob.
 pub const MAX_CATALOG_GLOB_MATCHES: usize = 2_048;
 
@@ -61,265 +55,6 @@ impl std::fmt::Display for ContractError {
 }
 
 impl std::error::Error for ContractError {}
-
-/// A stable logical scope in the contract catalog.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContractScope {
-    /// Stable scope ID; it is not a filesystem path.
-    pub id: String,
-}
-
-/// One reference-only artifact declaration.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContractEntry {
-    /// Stable catalog entry ID.
-    #[serde(default)]
-    pub id: String,
-    /// Artifact kind owned by another semantic module.
-    pub kind: ContractArtifactKind,
-    /// Logical scope containing this artifact.
-    pub scope: ContractScope,
-    /// Authoritative semantic owner ID.
-    pub owner: String,
-    /// Canonical artifact identity or producer reference.
-    pub identity: ArtifactIdentity,
-    /// Source and generator provenance, without semantic payloads.
-    pub provenance: ArtifactProvenance,
-    /// Immediate predecessor identity, when this artifact has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub predecessor: Option<ArtifactPredecessor>,
-    /// Derived output ID to catalog-relative path.
-    #[serde(default)]
-    pub outputs: BTreeMap<String, String>,
-    /// Lifecycle phases that may consume this reference.
-    #[serde(default)]
-    pub lifecycle: BTreeSet<String>,
-}
-
-/// The lifecycle catalog a project derives in memory. Its map representation
-/// is canonical JSON.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContractCatalog {
-    /// Catalog schema version.
-    pub schema_version: u32,
-    /// Entries keyed by stable entry ID.
-    pub entries: BTreeMap<String, ContractEntry>,
-}
-
-impl ContractCatalog {
-    /// Serialize sorted catalog maps/sets as canonical bytes.
-    pub fn canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
-        self.validate_structure()?;
-        serde_json::to_vec(self).map_err(|error| {
-            ContractError::new(
-                ContractDiagnosticCode::CatalogInvalid,
-                format!("serialize canonical catalog: {error}"),
-            )
-        })
-    }
-
-    fn validate_structure(&self) -> Result<(), ContractError> {
-        if self.schema_version != CONTRACT_CATALOG_SCHEMA_VERSION {
-            return Err(ContractError::new(
-                ContractDiagnosticCode::CatalogInvalid,
-                format!(
-                    "unsupported catalog schema version {}; expected {}",
-                    self.schema_version, CONTRACT_CATALOG_SCHEMA_VERSION
-                ),
-            ));
-        }
-        if self.entries.is_empty() {
-            return Err(ContractError::new(
-                ContractDiagnosticCode::CatalogInvalid,
-                "catalog must declare at least one entry",
-            ));
-        }
-        if self.entries.len() > MAX_CATALOG_ENTRIES {
-            return Err(ContractError::new(
-                ContractDiagnosticCode::CatalogInputLimit,
-                format!(
-                    "catalog declares {} entries; maximum is {MAX_CATALOG_ENTRIES}",
-                    self.entries.len()
-                ),
-            ));
-        }
-
-        let mut scopes = BTreeMap::<&str, &str>::new();
-        let mut owners = BTreeMap::<&str, &str>::new();
-        let mut outputs = BTreeMap::<&str, (&str, &str)>::new();
-        let mut output_paths = BTreeMap::<&str, (&str, &str)>::new();
-
-        for (entry_id, entry) in &self.entries {
-            validate_identifier(entry_id, "catalog entry ID")?;
-            if entry.id != *entry_id {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::CatalogInvalid,
-                    format!(
-                        "entry key `{entry_id}` does not match entry ID `{}`",
-                        entry.id
-                    ),
-                ));
-            }
-            validate_identifier(&entry.scope.id, "contract scope ID")?;
-            validate_identifier(&entry.owner, "contract owner ID")?;
-            if let Some(previous) = scopes.insert(&entry.scope.id, entry_id) {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::CatalogDuplicateScope,
-                    format!(
-                        "scope `{}` is declared by both `{previous}` and `{entry_id}`",
-                        entry.scope.id
-                    ),
-                ));
-            }
-            if let Some(previous) = owners.insert(&entry.owner, entry_id) {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::CatalogDuplicateOwner,
-                    format!(
-                        "owner `{}` is declared by both `{previous}` and `{entry_id}`",
-                        entry.owner
-                    ),
-                ));
-            }
-            if entry.identity.kind != entry.kind {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::ChainKindMismatch,
-                    format!("entry `{entry_id}` identity kind does not match its artifact kind"),
-                ));
-            }
-            validate_stable_value(&entry.identity.value, "artifact identity")?;
-            if entry.provenance.sources.is_empty() {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::CatalogInvalid,
-                    format!("entry `{entry_id}` must declare at least one source"),
-                ));
-            }
-            validate_stable_value(&entry.provenance.generator, "generator identity")?;
-            if let Some(limit) = entry.provenance.glob_limit {
-                if limit == 0 || limit > MAX_CATALOG_GLOB_MATCHES {
-                    return Err(ContractError::new(
-                        ContractDiagnosticCode::CatalogInputLimit,
-                        format!(
-                            "source glob limit {limit} is outside 1..={MAX_CATALOG_GLOB_MATCHES}"
-                        ),
-                    ));
-                }
-            }
-            for source in &entry.provenance.sources {
-                validate_catalog_path(source, true)?;
-                if contains_glob(source) {
-                    validate_bounded_glob(source)?;
-                    if entry.provenance.glob_limit.is_none() {
-                        return Err(ContractError::new(
-                            ContractDiagnosticCode::CatalogUnboundedGlob,
-                            format!("source glob `{source}` has no finite match limit"),
-                        ));
-                    }
-                }
-            }
-            if entry.outputs.is_empty() {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::CatalogInvalid,
-                    format!("entry `{entry_id}` must declare at least one output"),
-                ));
-            }
-            if entry.outputs.len() > MAX_CATALOG_ENTRIES {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::CatalogInputLimit,
-                    format!("entry `{entry_id}` declares too many outputs"),
-                ));
-            }
-            for (output_id, output_path) in &entry.outputs {
-                validate_identifier(output_id, "catalog output ID")?;
-                validate_catalog_path(output_path, false)?;
-                if let Some((previous_entry, previous_path)) =
-                    outputs.insert(output_id, (entry_id, output_path))
-                {
-                    return Err(ContractError::new(
-                        ContractDiagnosticCode::CatalogDuplicateOutput,
-                        format!(
-                            "output ID `{output_id}` is declared by `{previous_entry}` ({previous_path}) and `{entry_id}` ({output_path})"
-                        ),
-                    ));
-                }
-                if let Some((previous_entry, previous_id)) =
-                    output_paths.insert(output_path, (entry_id, output_id))
-                {
-                    return Err(ContractError::new(
-                        ContractDiagnosticCode::CatalogDuplicateOutput,
-                        format!(
-                            "output path `{output_path}` is declared by `{previous_entry}` ({previous_id}) and `{entry_id}` ({output_id})"
-                        ),
-                    ));
-                }
-            }
-            for lifecycle in &entry.lifecycle {
-                validate_identifier(lifecycle, "lifecycle policy")?;
-            }
-            if let Some(predecessor) = &entry.predecessor {
-                validate_identifier(&predecessor.entry_id, "predecessor entry ID")?;
-                validate_stable_value(&predecessor.identity.value, "predecessor identity")?;
-            }
-        }
-
-        self.validate_predecessors()
-    }
-
-    fn validate_predecessors(&self) -> Result<(), ContractError> {
-        for (entry_id, entry) in &self.entries {
-            let Some(predecessor) = &entry.predecessor else {
-                continue;
-            };
-            let Some(predecessor_entry) = self.entries.get(&predecessor.entry_id) else {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::ChainMissingPredecessor,
-                    format!(
-                        "entry `{entry_id}` references missing predecessor `{}`",
-                        predecessor.entry_id
-                    ),
-                ));
-            };
-            if predecessor.identity.kind != predecessor_entry.kind {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::ChainKindMismatch,
-                    format!(
-                        "entry `{entry_id}` predecessor `{}` declares kind {} but the entry is {}",
-                        predecessor.entry_id, predecessor.identity.kind, predecessor_entry.kind
-                    ),
-                ));
-            }
-            if predecessor.identity.value != predecessor_entry.identity.value {
-                return Err(ContractError::new(
-                    ContractDiagnosticCode::ChainIdentityMismatch,
-                    format!(
-                        "entry `{entry_id}` predecessor `{}` has a stale identity",
-                        predecessor.entry_id
-                    ),
-                ));
-            }
-        }
-
-        for start in self.entries.keys() {
-            let mut seen = BTreeSet::new();
-            let mut current = start.as_str();
-            while let Some(entry) = self.entries.get(current) {
-                if !seen.insert(current.to_string()) {
-                    return Err(ContractError::new(
-                        ContractDiagnosticCode::ChainCycle,
-                        format!("predecessor chain cycles at `{current}`"),
-                    ));
-                }
-                let Some(predecessor) = &entry.predecessor else {
-                    break;
-                };
-                current = &predecessor.entry_id;
-            }
-        }
-        Ok(())
-    }
-}
 
 /// One stable client declaration shared by Rust validation and the Vite config.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -513,7 +248,7 @@ fn validate_json_value(
             }
         }
         Value::Array(array) => {
-            if array.len() > MAX_CATALOG_ENTRIES * 32 {
+            if array.len() > MAX_ARRAY_ITEMS {
                 return Err(ContractError::new(
                     ContractDiagnosticCode::CatalogInputLimit,
                     format!("{label} array at {path} is too large"),
@@ -602,40 +337,7 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), ContractError> {
     Ok(())
 }
 
-fn validate_stable_value(value: &str, label: &str) -> Result<(), ContractError> {
-    if value.is_empty() || value.trim() != value || value.len() > MAX_CATALOG_STRING_BYTES {
-        return Err(ContractError::new(
-            ContractDiagnosticCode::CatalogInvalid,
-            format!("{label} must be a non-empty trimmed value"),
-        ));
-    }
-    if is_secret_like(value)
-        || value.contains('\0')
-        || value.contains('\\')
-        || value.starts_with('/')
-        || value.starts_with('~')
-        || value.contains("/Users/")
-        || value.contains("/home/")
-        || value.contains("\\Users\\")
-        || value.contains("\\home\\")
-        || looks_like_timestamp(value)
-    {
-        return Err(ContractError::new(
-            ContractDiagnosticCode::EnvironmentValue,
-            format!("{label} contains non-portable or sensitive material"),
-        ));
-    }
-    Ok(())
-}
-
-fn looks_like_timestamp(value: &str) -> bool {
-    value.len() >= 20
-        && value.as_bytes().get(4) == Some(&b'-')
-        && value.as_bytes().get(7) == Some(&b'-')
-        && value.as_bytes().get(10) == Some(&b'T')
-}
-
-fn validate_catalog_path(value: &str, allow_glob: bool) -> Result<(), ContractError> {
+pub(crate) fn validate_catalog_path(value: &str, allow_glob: bool) -> Result<(), ContractError> {
     if is_secret_like(value) {
         return Err(ContractError::new(
             ContractDiagnosticCode::EnvironmentValue,
@@ -769,7 +471,7 @@ fn contains_glob(value: &str) -> bool {
         .any(|byte| matches!(byte, b'*' | b'?' | b'[' | b']' | b'{'))
 }
 
-fn validate_bounded_glob(value: &str) -> Result<(), ContractError> {
+pub(crate) fn validate_bounded_glob(value: &str) -> Result<(), ContractError> {
     if value.contains("**") {
         return Err(ContractError::new(
             ContractDiagnosticCode::CatalogUnboundedGlob,

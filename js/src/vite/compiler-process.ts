@@ -166,14 +166,15 @@ export async function runCommand(
 	integration: CompilerCommand,
 	args: readonly string[],
 	children: Set<ChildProcess>,
-	signal: AbortSignal
+	signal: AbortSignal,
+	env = process.env
 ): Promise<{ stdout: string; stderr: string }> {
 	throwIfAborted(signal);
 	const argv = [...integration.commandArgs, ...args];
 	return await new Promise((resolvePromise, rejectPromise) => {
 		const child = spawn(integration.command, argv, {
 			cwd: integration.cwd,
-			env: process.env,
+			env,
 			shell: false,
 			detached: process.platform !== 'win32',
 			stdio: ['ignore', 'pipe', 'pipe']

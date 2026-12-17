@@ -17,6 +17,7 @@
 //! unchanged step is not rebuilt and `--check` can verify a build is current
 //! without compiling.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use crate::game_client::{predict_wasm_path, surface_module};
 use crate::wasm_pures::{cargo_metadata, ensure_real_directory_path, package_source_identity};
 
 const TARGET: &str = "wasm32-unknown-unknown";
-const STAMP_VERSION: u32 = 2;
+const STAMP_VERSION: u32 = 3;
 const MAX_MODULE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// What to build.
@@ -52,6 +53,7 @@ struct Stamp {
     exports: Vec<String>,
     abi: u32,
     source_identity: String,
+    assets: BTreeMap<PathBuf, String>,
     compiler_identity: String,
     module_sha256: String,
 }
@@ -113,6 +115,7 @@ pub(crate) fn run_game_wasm(
         exports: plan.exports.clone(),
         abi: plan.abi,
         source_identity: package_source_identity(&metadata, &package.id)?,
+        assets: BTreeMap::new(),
         compiler_identity: compiler_identity()?,
         module_sha256: String::new(),
     };
@@ -175,6 +178,7 @@ pub(crate) fn run_game_wasm(
     check_module(&module, &plan.exports)
         .map_err(|error| format!("{}: {error}", artifact.display()))?;
     expected.module_sha256 = format!("{:x}", Sha256::digest(&module));
+    expected.assets = compiled_assets(&artifact)?;
 
     let wasm_dir = module_path.parent().expect("module path has a directory");
     fs::create_dir_all(options.out)?;
@@ -187,6 +191,35 @@ pub(crate) fn run_game_wasm(
     Ok(GameWasmOutcome::Built(module_path))
 }
 
+// Cargo records include_bytes!, include_str! and include! inputs in the
+// artifact's dep-info, even when they live outside the Rust workspace.
+fn compiled_assets(artifact: &Path) -> Result<BTreeMap<PathBuf, String>, Box<dyn Error>> {
+    let deps = fs::read_to_string(artifact.with_extension("d"))?;
+    let (_, files) = deps
+        .split_once(": ")
+        .ok_or("missing WASM dep-info target")?;
+    let mut assets = BTreeMap::new();
+    // Cargo escapes spaces in its Makefile rule. NUL cannot occur in a path.
+    for file in files.replace("\\ ", "\0").split_ascii_whitespace() {
+        if file.ends_with(".rs") {
+            continue;
+        }
+        let path = Path::new(&file.replace('\0', " ")).canonicalize()?;
+        let hash = asset_hash(&path)?;
+        assets.insert(path, hash);
+    }
+    Ok(assets)
+}
+
+fn asset_hash(path: &Path) -> Result<String, Box<dyn Error>> {
+    if !path.is_file() {
+        return Err(format!("WASM asset {} must be a regular file", path.display()).into());
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn stamp_is_current(
     stamp_path: &Path,
     module_path: &Path,
@@ -195,18 +228,19 @@ fn stamp_is_current(
     let Ok(text) = fs::read_to_string(stamp_path) else {
         return Ok(false);
     };
-    let Ok(stamp) = serde_json::from_str::<Stamp>(&text) else {
+    let Ok(mut stamp) = serde_json::from_str::<Stamp>(&text) else {
         return Ok(false);
     };
     let Ok(module) = fs::read(module_path) else {
         return Ok(false);
     };
-    let actual = format!("{:x}", Sha256::digest(&module));
-    Ok(stamp.module_sha256 == actual
-        && Stamp {
-            module_sha256: actual,
-            ..expected.clone()
-        } == stamp)
+    let assets = std::mem::take(&mut stamp.assets);
+    let hash = std::mem::take(&mut stamp.module_sha256);
+    Ok(stamp == *expected
+        && hash == format!("{:x}", Sha256::digest(&module))
+        && assets
+            .iter()
+            .all(|(path, hash)| asset_hash(path).is_ok_and(|actual| actual == *hash)))
 }
 
 /// `rustc -vV` (the toolchain cargo will use, including rustup overrides).
@@ -219,7 +253,16 @@ fn compiler_identity() -> Result<String, Box<dyn Error>> {
     if !output.status.success() {
         return Err("`rustc -vV` failed".into());
     }
-    Ok(format!("sha256:{:x}", Sha256::digest(&output.stdout)))
+    // Vite enables incremental release compilation for the dev server.
+    // A packaging build must not reuse a module built under that override.
+    let mut digest = Sha256::new();
+    digest.update(output.stdout);
+    for key in ["CARGO_INCREMENTAL", "CARGO_PROFILE_RELEASE_INCREMENTAL"] {
+        if let Ok(value) = std::env::var(key) {
+            digest.update(format!("\n{key}={value}"));
+        }
+    }
+    Ok(format!("sha256:{:x}", digest.finalize()))
 }
 
 /// The module imports nothing and exports the ABI plus every function in
@@ -370,6 +413,43 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn cargo_assets_invalidate_a_module_without_rust_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let wasm = temp.path().join("sim.wasm");
+        let stamp = wasm.with_extension("stamp.json");
+        let asset = temp.path().join("shared map.bin");
+        fs::write(&asset, [0, 1]).unwrap();
+        fs::write(&wasm, b"module").unwrap();
+        let escaped = asset.to_string_lossy().replace(' ', "\\ ");
+        fs::write(
+            wasm.with_extension("d"),
+            format!("sim.wasm: src/lib.rs {escaped}\n"),
+        )
+        .unwrap();
+        let expected = Stamp {
+            version: STAMP_VERSION,
+            package: "sim".into(),
+            exports: vec![],
+            abi: 1,
+            source_identity: String::new(),
+            assets: BTreeMap::new(),
+            compiler_identity: String::new(),
+            module_sha256: String::new(),
+        };
+        let built = Stamp {
+            assets: compiled_assets(&wasm).unwrap(),
+            module_sha256: format!("{:x}", Sha256::digest(b"module")),
+            ..expected.clone()
+        };
+        fs::write(&stamp, serde_json::to_vec(&built).unwrap()).unwrap();
+        assert!(stamp_is_current(&stamp, &wasm, &expected).unwrap());
+        fs::write(&asset, [0, 2]).unwrap();
+        assert!(!stamp_is_current(&stamp, &wasm, &expected).unwrap());
+        fs::remove_file(asset).unwrap();
+        assert!(!stamp_is_current(&stamp, &wasm, &expected).unwrap());
     }
 
     #[test]

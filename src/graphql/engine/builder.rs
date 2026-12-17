@@ -9,6 +9,7 @@ impl GraphqlEngineBuilder {
             client_applications: BTreeMap::new(),
             command_binding: None,
             lifecycle: crate::microsvc::LifecycleGate::always_open(),
+            client_contract: None,
             causal_storage_identity: source.causal_storage_identity,
             pool: source.pool,
             #[cfg(feature = "gateway")]
@@ -50,6 +51,19 @@ impl GraphqlEngineBuilder {
     /// wins: later settings are often invalid only because of it.
     fn reject(&mut self, error: impl Into<GraphqlBuildError>) {
         self.pending_error.get_or_insert(error.into());
+    }
+
+    /// Require the loaded program's contract ID for every mutation. HTTP
+    /// clients send `x-distributed-contract`. WebSocket and direct callers
+    /// set `extensions.distributedContract`. Reads remain available for
+    /// status recovery. This compatibility check confers no authority.
+    pub fn client_contract(mut self, id: impl Into<String>) -> Self {
+        let id = id.into();
+        if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            self.reject("client contract ID must be 64 lowercase hex digits");
+        }
+        self.client_contract = Some(id);
+        self
     }
 
     /// Include live roots in the runtime schema and generated client surface.
@@ -1105,6 +1119,7 @@ impl GraphqlEngineBuilder {
             service_id: self.service_id,
             command_binding: self.command_binding,
             lifecycle: self.lifecycle,
+            client_contract: self.client_contract,
             causal_storage_identity: self.causal_storage_identity,
             pool: self.pool,
             #[cfg(feature = "gateway")]

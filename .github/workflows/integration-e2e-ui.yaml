@@ -129,6 +129,14 @@ jobs:
       - name: Build application with Distributed
         run: ../../target/debug/distributed build . --output json
 
+      - name: Install Playwright + Chromium
+        run: |
+          npm install
+          npx playwright install chromium --with-deps
+
+      - name: Exercise production updates and lost command responses
+        run: make test-production-reload
+
       - name: Start application with Distributed dev
         run: |
           set -euo pipefail
@@ -167,11 +175,6 @@ jobs:
           grep -F 'lifecycle dev: process api ready http://127.0.0.1:8791' .distributed-dev.log
           grep -F 'lifecycle dev: process ui ready http://localhost:8791' .distributed-dev.log
           tail -40 .distributed-dev.log
-
-      - name: Install Playwright + Chromium
-        run: |
-          npm install
-          npx playwright install chromium --with-deps
 
       - name: Verify candidate-key SSR and live delivery end to end
         run: 'cargo test --manifest-path ../../Cargo.toml --features graphql,sqlite --test graphql graphql_unique_key_live::projected_candidate_keys_reach_chromium_over_http_and_websocket -- --ignored --exact --nocapture'

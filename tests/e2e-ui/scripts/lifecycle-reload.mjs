@@ -10,6 +10,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const frameworkRoot = resolve(root, '../../js');
 const application = resolve(root, 'crates/todo-domain/src/commands/force_archive.rs');
 const clientPage = resolve(root, 'ui/src/routes/todos/+page.svelte');
+const publicDocument = resolve(root, 'ui/src/routes/chat/+layout.public.graphql');
 const framework = resolve(frameworkRoot, 'src/sveltekit/lifecycle.ts');
 const lifecycleFile = resolve(root, '.distributed/lifecycle/dev.json');
 const baseURL = process.env.PUBLIC_ORIGIN || process.env.E2E_UI_ORIGIN || 'http://localhost:8791';
@@ -88,6 +89,7 @@ const fixtureIO = kubeWorkload
 const original = fixtureIO.read(application);
 const frameworkOriginal = fixtureIO.read(framework);
 const clientOriginal = fixtureIO.read(clientPage);
+const publicOriginal = fixtureIO.read(publicDocument);
 
 async function waitFor(predicate, label, timeout = timeoutMs) {
 	const started = Date.now();
@@ -161,6 +163,7 @@ async function transition(page, path, source, expectedReplicaRestore, assertGate
 		if ((request.postData() ?? '').includes('todos_create')) mutationRequests += 1;
 	};
 	page.on('request', onRequest);
+	const editStarted = performance.now();
 	fixtureIO.write(path, source);
 
 	if (assertGate) {
@@ -223,6 +226,7 @@ async function transition(page, path, source, expectedReplicaRestore, assertGate
 	});
 	assert.equal(restored.replicaCaptured, true, 'authenticated replica must participate');
 	assert.equal(restored.replicaRestored, expectedReplicaRestore);
+	console.log('lifecycle-reload:', path, 'edit to restored document', Math.round(performance.now() - editStarted), 'ms');
 	assert.equal(
 		documentRequests.length,
 		1,
@@ -329,8 +333,27 @@ try {
 	await page.evaluate(() => {
 		globalThis.__distributedReloadState.value = 'preserve-me';
 	});
-	for (const suffix of ['first', 'second']) {
-		await transition(page, clientPage, `${clientOriginal}\n<!-- client-only reload ${suffix} -->\n`, true);
+	// Markup is Vite's responsibility. A full navigation would lose this
+	// in-memory value even if the browser restored the declared reload state.
+	await page.evaluate(() => { globalThis.hmrMarker = 'same document'; });
+	const markup = clientOriginal.replace('Capture something that needs doing…', 'Warm edit');
+	assert.notEqual(markup, clientOriginal);
+	const markupStarted = performance.now();
+	fixtureIO.write(clientPage, markup);
+	await page.getByPlaceholder('Warm edit').waitFor();
+	console.log('lifecycle-reload: markup visible in', Math.round(performance.now() - markupStarted), 'ms');
+	assert.equal(await page.evaluate(() => globalThis.hmrMarker), 'same document');
+	assert.equal((await lifecycleState()).active.generationId, baseline.active.generationId);
+	assert.equal(preparingEvents.length, 0);
+	fixtureIO.write(clientPage, clientOriginal);
+	await page.getByPlaceholder('Capture something that needs doing…').waitFor();
+
+	// Two different client contracts live in this route. Only the public
+	// query changes, so the Rust API stays up across both transitions.
+	for (const limit of [26, 27]) {
+		const document = publicOriginal.replace('Int! = 25', 'Int! = ' + limit);
+		assert.notEqual(document, publicOriginal);
+		await transition(page, publicDocument, document, false);
 		assert.deepEqual((await lifecycleState()).members.api, baseline.members.api,
 			'client-only reload must retain the same verified API instance');
 	}
@@ -352,6 +375,7 @@ try {
 	fixtureIO.write(application, original);
 	fixtureIO.write(framework, frameworkOriginal);
 	fixtureIO.write(clientPage, clientOriginal);
+	fixtureIO.write(publicDocument, publicOriginal);
 	await waitFor(async () => {
 		const state = await lifecycleState();
 		return state?.phase === 'active' &&

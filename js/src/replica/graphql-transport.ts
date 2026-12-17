@@ -116,7 +116,8 @@ export function createReplicaGraphqlTransport(
 	const post = async <TData, TVariables extends GraphqlVariables>(
 		document: string,
 		variables: TVariables,
-		requestOptions: RequestGraphqlOptions
+		requestOptions: RequestGraphqlOptions,
+		onWire?: (state: 'waiting' | 'sending') => void
 	): Promise<GqlResult<TData>> => {
 		const send = async (auth: GqlAuth) =>
 			requestGraphql<TData, TVariables>(
@@ -126,14 +127,16 @@ export function createReplicaGraphqlTransport(
 				variables,
 				{
 					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-					...requestOptions
+					...requestOptions,
+					beforeSend: () => onWire?.('sending')
 				}
 			);
+		onWire?.('waiting');
 		const auth = await options.getAuth();
 		const result = await send(auth);
-		if (result.status !== 401 || !(await renewAuth(auth).catch(() => false))) {
-			return result;
-		}
+		if (result.status !== 401) return result;
+		onWire?.('waiting');
+		if (!(await renewAuth(auth).catch(() => false))) return result;
 		return send(await options.getAuth());
 	};
 
@@ -158,15 +161,15 @@ export function createReplicaGraphqlTransport(
 	};
 
 	const execute = async (
-		document: string,
-		variables: Readonly<Record<string, unknown>>,
-		extensions: Readonly<Record<string, unknown>>,
-		signal?: AbortSignal
+		request: ReplicaCommandTransportRequest | ReplicaCommandStatusRequest,
+		onWire?: (state: 'waiting' | 'sending') => void
 	): Promise<ReplicaCommandTransportResult> => {
+		const { document, variables, extensions, signal } = request;
 		const result = await post<Record<string, unknown>, GraphqlVariables>(document, variables, {
 			extensions,
+			...(request.operation === 'mutation' ? { contractId: request.contractId } : {}),
 			...(signal === undefined ? {} : { signal })
-		});
+		}, onWire);
 		return Object.freeze({
 			...(result.data === undefined ? {} : { data: result.data }),
 			...(result.errors === undefined ? {} : { errors: result.errors }),
@@ -230,27 +233,8 @@ export function createReplicaGraphqlTransport(
 			);
 		},
 
-		dispatch(
-			request: ReplicaCommandTransportRequest
-		): Promise<ReplicaCommandTransportResult> {
-			return execute(
-				request.document,
-				request.variables,
-				request.extensions,
-				request.signal
-			);
-		},
-
-		status(
-			request: ReplicaCommandStatusRequest
-		): Promise<ReplicaCommandTransportResult> {
-			return execute(
-				request.document,
-				request.variables,
-				request.extensions,
-				request.signal
-			);
-		}
+		dispatch: execute,
+		status: execute
 	});
 }
 

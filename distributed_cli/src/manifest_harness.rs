@@ -96,14 +96,18 @@ pub(crate) fn run_manifest_harness(
         .join("distributed-manifest-harness")
         .join(&package.name);
     let harness_dir = harness_root.join(mode.cache_key());
-    fs::create_dir_all(harness_dir.join("src"))?;
-    // One harness directory serves every entrypoint of this package and mode:
-    // hold it from writing `main.rs` until its output is read, or a concurrent
-    // run (a dev-server watcher next to a manual regenerate) swaps entrypoints
-    // under us and both print the last writer's export.
+    // Cargo can share compiled dependencies with the application. Give each
+    // export its own binary so alternating surfaces never relink one another.
+    let identity = crate::lifecycle::digest_bytes(
+        format!("{}:{entrypoint}", package.directory.display()).as_bytes(),
+    );
+    let binary = format!("distributed-{}-{}", mode.cache_key(), &identity[7..23]);
+    fs::create_dir_all(harness_dir.join("src/bin"))?;
+    // Feature selection is still shared by exports of the same package.
     let lock = fs::File::create(harness_root.join(format!("{}.lock", mode.cache_key())))?;
     fs2::FileExt::lock_exclusive(&lock)?;
-    fs::write(
+    seed_lockfile(&package.workspace_root, &harness_dir)?;
+    write_if_changed(
         harness_dir.join("Cargo.toml"),
         harness_cargo_toml(
             &format!("distributed-manifest-harness-{}", mode.cache_key()),
@@ -115,21 +119,29 @@ pub(crate) fn run_manifest_harness(
             options.no_default_features,
         ),
     )?;
-    fs::write(
-        harness_dir.join("src/main.rs"),
+    write_if_changed(
+        harness_dir.join("src/bin").join(format!("{binary}.rs")),
         harness_main_rs(&entrypoint, mode),
     )?;
 
     let manifest_path = harness_dir.join("Cargo.toml");
+    // A build script's parent Cargo already holds the target directory lock.
+    let target = if std::env::var_os("OUT_DIR").is_some() {
+        harness_root.join("target")
+    } else {
+        package.target_directory
+    };
     let mut command = Command::new("cargo");
     command
         .args([
             "run",
             "--quiet",
+            "--bin",
+            &binary,
             "--manifest-path",
             manifest_path.to_string_lossy().as_ref(),
         ])
-        .env("CARGO_TARGET_DIR", harness_root.join("target"));
+        .env("CARGO_TARGET_DIR", target);
     let output = crate::process::output(&mut command, stop)?.ok_or_else(|| {
         format!(
             "manifest harness for package `{}` was stopped",
@@ -148,6 +160,31 @@ pub(crate) fn run_manifest_harness(
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+// Resolve against the application's versions so Cargo can reuse compiled
+// dependencies. Cargo trims the copy to the harness's dependency graph.
+fn seed_lockfile(workspace: &Path, harness: &Path) -> std::io::Result<()> {
+    let source = workspace.join("Cargo.lock");
+    if !source.try_exists()? {
+        return Ok(());
+    }
+    let bytes = fs::read(source)?;
+    let digest = crate::lifecycle::digest_bytes(&bytes);
+    let stamp = harness.join("workspace-lock.sha256");
+    let lock = harness.join("Cargo.lock");
+    if !lock.is_file() || fs::read_to_string(&stamp).ok().as_ref() != Some(&digest) {
+        fs::write(lock, bytes)?;
+        fs::write(stamp, digest)?;
+    }
+    Ok(())
+}
+
+fn write_if_changed(path: PathBuf, content: String) -> std::io::Result<()> {
+    if fs::read(&path).is_ok_and(|bytes| bytes == content.as_bytes()) {
+        return Ok(());
+    }
+    fs::write(path, content)
 }
 
 fn manifest_harness_error(stderr: &str) -> String {
@@ -292,6 +329,7 @@ pub(crate) fn resolve_target_manifest_path(
 struct CargoPackage {
     name: String,
     directory: PathBuf,
+    workspace_root: PathBuf,
     target_directory: PathBuf,
 }
 
@@ -347,6 +385,7 @@ fn cargo_package(
     Ok(CargoPackage {
         name: selected.name,
         directory,
+        workspace_root: metadata.workspace_root,
         target_directory,
     })
 }
@@ -354,6 +393,7 @@ fn cargo_package(
 #[derive(Debug, Deserialize)]
 struct CargoMetadata {
     packages: Vec<CargoMetadataPackage>,
+    workspace_root: PathBuf,
     target_directory: String,
 }
 
@@ -402,6 +442,27 @@ fn toml_string(value: impl AsRef<str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harness_keeps_cargos_resolution_until_the_app_lock_changes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = tempfile::tempdir().unwrap();
+        let seed = || seed_lockfile(workspace.path(), harness.path()).unwrap();
+        let app = workspace.path().join("Cargo.lock");
+        let copy = harness.path().join("Cargo.lock");
+        seed();
+        assert!(!copy.exists());
+        fs::write(&app, "original").unwrap();
+        seed();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "original");
+        fs::write(&copy, "trimmed").unwrap();
+        seed();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "trimmed");
+        assert_eq!(fs::read_to_string(&app).unwrap(), "original");
+        fs::write(&app, "updated").unwrap();
+        seed();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "updated");
+    }
 
     #[test]
     fn harness_is_standalone_inside_cached_target_directory() {

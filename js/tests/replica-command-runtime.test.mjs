@@ -7,6 +7,7 @@ import {
 	createReplicaCommandRuntime,
 	createReplicaDevelopmentCapability,
 	createReplicaDiagnostics,
+	createReplicaGraphqlTransport,
 	prepareReplicaCommand,
 	replicaRecordKey,
 	ReplicaCommandContractError,
@@ -1633,6 +1634,114 @@ test('HTTP reload gate rolls back optimism and reports a reload, not an invalid 
 		assert.equal(harness.layer(COMMAND_A), undefined);
 		runtime.dispose();
 	}
+});
+
+test('activation during credential lookup or renewal prevents the next HTTP send', async () => {
+	for (const renew of [false, true]) {
+		const harness = commandReplica();
+		const auth = deferred();
+		let blocked = false;
+		let sends = 0;
+		const transport = createReplicaGraphqlTransport({
+			getUrl: () => '/graphql',
+			getAuth: () => renew ? {} : auth.promise,
+			renewAuth: () => auth.promise,
+			async fetch() {
+				sends++;
+				return Response.json({}, { status: 401 });
+			}
+		});
+		const runtime = createReplicaCommandRuntime(harness.replica, transport,
+			{ change: artifact() },
+			{ status: STATUS, lifecycle: {
+				assertDispatchOpen() { if (blocked) throw new Error('reload'); }
+			} }
+		);
+		const call = runtime.commands.change(
+			{ id: 'todo-1', title: 'wait' }, { commandId: COMMAND_A, transportRetries: 1 }
+		);
+		await tick();
+		assert.deepEqual(runtime.pendingCommandIds(), []);
+		blocked = true;
+		auth.resolve(renew ? true : {});
+		await assert.rejects(call, { code: 'REPLICA_COMMAND_RELOADING' });
+		assert.equal(sends, renew ? 1 : 0);
+		assert.equal(harness.layer(COMMAND_A), undefined);
+		runtime.dispose();
+	}
+});
+
+test('a gated retry leaves only the first, uncertain send eligible for recovery', async () => {
+	const harness = commandReplica();
+	const first = deferred();
+	let blocked = false;
+	const sent = [];
+	const runtime = createReplicaCommandRuntime(harness.replica, {
+		dispatch({ commandId }) { sent.push(commandId); return first.promise; },
+		status: async () => assert.fail('unexpected status')
+	}, { change: artifact() }, { status: STATUS, lifecycle: {
+		assertDispatchOpen() { if (blocked) throw new Error('reload'); }
+	} });
+	const change = commandId => runtime.commands.change(
+		{ id: 'todo-1', title: 'queued' }, { commandId, transportRetries: 1 }
+	);
+	const a = change(COMMAND_A);
+	const b = change(COMMAND_B);
+	await tick();
+	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
+	blocked = true;
+	first.reject(new Error('lost response'));
+	await assert.rejects(a, { code: 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' });
+	await assert.rejects(b, { code: 'REPLICA_COMMAND_RELOADING' });
+	assert.deepEqual(runtime.pendingCommandIds(), [COMMAND_A]);
+	assert.deepEqual(sent, [COMMAND_A]);
+	assert.equal(harness.layer(COMMAND_B), undefined);
+	runtime.dispose();
+});
+
+test('stale HTTP contract closes writes while scoped ID-only status remains available', async () => {
+	const harness = commandReplica();
+	const contract = 'c'.repeat(64);
+	let blocked = false;
+	const calls = [];
+	const transport = createReplicaGraphqlTransport({
+		getUrl: () => '/graphql',
+		getAuth: () => ({}),
+		async fetch(_url, { body, headers }) {
+			const { query, variables } = JSON.parse(body);
+			calls.push({ query, variables, contract: headers['x-distributed-contract'] });
+			if (query === STATUS.document) {
+				const metadata = commandMetadata({ commandId: COMMAND_A }, {
+					state: 'in_progress', projection: false
+				});
+				return Response.json(statusEnvelope(variables, metadata));
+			}
+			return Response.json({ errors: [{ message: 'update', extensions: {
+				code: 'CLIENT_UPDATE_REQUIRED'
+			} }] }, { status: 409 });
+		}
+	});
+	const runtime = lazyRuntime(harness.replica, transport, undefined, { lifecycle: {
+		assertDispatchOpen() { if (blocked) throw new Error('reload'); },
+		contractId: () => contract,
+		updateRequired() { blocked = true; }
+	} });
+	await assert.rejects(runtime.commands.todo.upsert(
+		{ id: 'todo-1', title: 'stale' }, { commandId: COMMAND_A }
+	), { code: 'REPLICA_COMMAND_RELOADING' });
+	assert.ok(blocked);
+	assert.equal(calls[0].contract, contract);
+	assert.deepEqual(runtime.pendingCommandIds(), []);
+	assert.deepEqual(await runtime.recoverPendingCommands([COMMAND_A, COMMAND_A]),
+		[{ commandId: COMMAND_A, state: 'in_progress' }]);
+	assert.deepEqual(calls[1], {
+		query: STATUS.document, variables: { commandId: COMMAND_A }, contract: undefined
+	});
+	await assert.rejects(runtime.recoverPendingCommands([COMMAND_B]),
+		{ code: 'REPLICA_COMMAND_PROTOCOL_INVALID' });
+	assert.equal(calls.length, 3);
+	assert.equal(harness.layer(COMMAND_A), undefined);
+	runtime.dispose();
 });
 
 test('actual delta rebases later optimism while same-record dispatch retains invocation order', async () => {

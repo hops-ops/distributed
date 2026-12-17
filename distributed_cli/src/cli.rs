@@ -6,7 +6,6 @@
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -21,6 +20,7 @@ use crate::client_compiler::{
     ClientSurfaceIdentity,
 };
 use crate::js_framework::watch_local_javascript;
+use crate::lifecycle::program::{self, UiOutput};
 use crate::lifecycle::{
     activate_lifecycle_project_generation, discover_lifecycle_project, run_lifecycle_project_build,
     run_lifecycle_project_dev, DiscoveredLifecycleProject, LifecycleActivation,
@@ -44,6 +44,8 @@ pub struct DistributedArgs {
 pub enum DistributedCommands {
     /// Build one coherent application generation
     Build(BuildArgs),
+    /// Seal a finished UI for production hot code reload
+    Seal(SealArgs),
     /// Run one coherent local application supervisor
     Dev(DevArgs),
     /// Print a service's explicit ApplicationManifest as JSON
@@ -110,6 +112,24 @@ pub struct BuildArgs {
     /// Output format
     #[arg(long, value_enum, default_value = "human")]
     pub output: LifecycleOutput,
+}
+
+#[derive(Args, Debug)]
+pub struct SealArgs {
+    /// Project with an active generation, defaults to the current directory
+    pub project: Option<PathBuf>,
+    /// SvelteKit adapter-node output containing client/ (defaults to the project's UI build/)
+    #[arg(long, conflicts_with = "assets")]
+    pub build: Option<PathBuf>,
+    /// Static Vite output directory
+    #[arg(long)]
+    pub assets: Option<PathBuf>,
+    /// Package without a project using an explicit application name and contract
+    #[arg(long, requires = "contract_id", conflicts_with = "project")]
+    pub application: Option<String>,
+    /// Generated contract SHA-256 as 64 lowercase hex digits
+    #[arg(long, requires = "application")]
+    pub contract_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -420,6 +440,7 @@ pub enum SchemaFormat {
 pub fn run(args: &DistributedArgs) -> Result<(), Box<dyn Error>> {
     match &args.command {
         DistributedCommands::Build(build) => run_build(build),
+        DistributedCommands::Seal(seal) => run_seal(seal),
         DistributedCommands::Dev(dev) => run_dev(dev),
         DistributedCommands::Describe(describe) => run_describe(describe),
         DistributedCommands::Client(client) => run_client(client),
@@ -532,6 +553,29 @@ fn stop_on_signals() -> Result<Arc<AtomicBool>, Box<dyn Error>> {
     Ok(stop)
 }
 
+fn run_seal(args: &SealArgs) -> Result<(), Box<dyn Error>> {
+    let output = args
+        .build
+        .clone()
+        .map(UiOutput::Adapter)
+        .or_else(|| args.assets.clone().map(UiOutput::Static));
+    if let (Some(application), Some(contract_id)) = (&args.application, &args.contract_id) {
+        let output = output.ok_or("provide --build or --assets when sealing without a project")?;
+        program::seal(&output, application, contract_id)
+    } else {
+        let project = resolve_lifecycle_project(args.project.as_deref(), None)?;
+        let output = output
+            .or_else(|| {
+                project
+                    .ui
+                    .as_ref()
+                    .map(|ui| UiOutput::Adapter(ui.root.join("build")))
+            })
+            .ok_or("project has no UI, provide --build or --assets")?;
+        program::seal_project(&output, &project.plan, None)
+    }
+}
+
 fn run_build(args: &BuildArgs) -> Result<(), Box<dyn Error>> {
     let project = resolve_lifecycle_project(args.project.as_deref(), args.out.as_deref())?;
     let project = &project;
@@ -544,13 +588,6 @@ fn run_build(args: &BuildArgs) -> Result<(), Box<dyn Error>> {
         if let Some(ui) = &project.ui {
             prepare_ui_dependencies(project, ui, &stop)?;
         }
-        prepare_project_wasm_pures(project, &stop).map_err(|error| {
-            contextualize_project_generation_error(
-                project,
-                ProjectGenerationPhase::ApplicationPreflight,
-                error,
-            )
-        })?;
     }
     eprintln!(
         "distributed build: introspecting typed application {} (the first run may compile its harness)",
@@ -561,21 +598,21 @@ fn run_build(args: &BuildArgs) -> Result<(), Box<dyn Error>> {
         &LifecycleBuildRequest {
             check: args.check,
             lock_timeout: Duration::from_millis(args.lock_timeout_ms),
-            nodes: None,
+            incremental: false,
             activation_inputs: None,
             cancel: Some(Arc::clone(&stop)),
             activation: LifecycleActivation::Deferred,
         },
     )
-    .map_err(|error| {
-        contextualize_project_generation_error(
-            project,
-            ProjectGenerationPhase::LifecycleBuild,
-            error,
-        )
-    })?;
+    .map_err(|error| contextualize_project_generation_error(project, error))?;
     if !args.check {
         build_project_ui(project, &report, &stop)?;
+        if let Some(ui) = &project.ui {
+            let build = ui.root.join("build");
+            if !ui.build.is_empty() && build.join("client").try_exists()? {
+                program::seal_project(&UiOutput::Adapter(build), &project.plan, Some(&report))?;
+            }
+        }
         activate_lifecycle_project_generation(
             &project.plan,
             &report,
@@ -629,34 +666,23 @@ fn build_project_runtime(
         "distributed build: compiling Rust runtime {} ({})",
         project.runtime_binary, project.runtime_package
     );
-    run_project_command(
+    let mut command = crate::lifecycle::runtime::runtime_build(
         &project.cargo_root,
-        "cargo",
-        &[
-            OsString::from("build"),
-            OsString::from("--package"),
-            OsString::from(&project.runtime_package),
-            OsString::from("--bin"),
-            OsString::from(&project.runtime_binary),
-        ],
+        &project.runtime_package,
+        &project.runtime_binary,
+    );
+    finish_project_command(
+        crate::process::run(&mut command, Some(stop))?,
         "Rust runtime build",
-        stop,
     )
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ProjectGenerationPhase {
-    ApplicationPreflight,
-    LifecycleBuild,
 }
 
 fn contextualize_project_generation_error(
     project: &DiscoveredLifecycleProject,
-    phase: ProjectGenerationPhase,
     error: impl std::fmt::Display,
 ) -> Box<dyn Error> {
     let error = error.to_string();
-    if is_application_introspection_failure(phase, &error) {
+    if is_application_introspection_failure(&error) {
         return format!(
             "typed application `{}` could not be introspected through `{}`; the selected application crate must publicly export a zero-argument function returning `distributed::application::ApplicationManifest` (or select another export with `[package.metadata.distributed.application] entrypoint = \"...\"`):\n{error}",
             project.application_package, project.application_entrypoint
@@ -670,43 +696,8 @@ fn contextualize_project_generation_error(
     .into()
 }
 
-fn is_application_introspection_failure(phase: ProjectGenerationPhase, error: &str) -> bool {
-    match phase {
-        ProjectGenerationPhase::ApplicationPreflight => {
-            error.contains("manifest harness failed for package")
-        }
-        ProjectGenerationPhase::LifecycleBuild => error.contains("lifecycle node `application`"),
-    }
-}
-
-fn prepare_project_wasm_pures(
-    project: &DiscoveredLifecycleProject,
-    stop: &AtomicBool,
-) -> Result<(), Box<dyn Error>> {
-    if project.ui.is_none() {
-        return Ok(());
-    }
-    let json = run_manifest_harness(
-        &HarnessOptions {
-            path: project.cargo_root.clone(),
-            manifest_path: Some(project.cargo_root.join("Cargo.toml")),
-            package: Some(project.application_package.clone()),
-            features: Vec::new(),
-            no_default_features: false,
-            entrypoint: Some(project.application_entrypoint.clone()),
-            distributed_path: Some(project.distributed_root.clone()),
-        },
-        HarnessMode::DescribeJson,
-        Some(stop),
-    )?;
-    let manifest: serde_json::Value = serde_json::from_str(&json)?;
-    validate_manifest_json(&manifest)?;
-    build_declared_wasm_pures(
-        &manifest,
-        &project.cargo_root.join("Cargo.toml"),
-        Some(stop),
-    )?;
-    Ok(())
+fn is_application_introspection_failure(error: &str) -> bool {
+    error.contains("lifecycle node `application`")
 }
 
 fn build_project_ui(
@@ -817,20 +808,6 @@ fn install_ui_dependencies(ui: &UiAdapter, stop: &AtomicBool) -> Result<(), Box<
     )
 }
 
-/// Run a build step of the session: in its own process group, until it exits
-/// or the session is stopped.
-fn run_project_command(
-    cwd: &Path,
-    program: &str,
-    args: &[OsString],
-    label: &str,
-    stop: &AtomicBool,
-) -> Result<(), Box<dyn Error>> {
-    let mut command = Command::new(program);
-    command.args(args).current_dir(cwd);
-    finish_project_command(crate::process::run(&mut command, Some(stop))?, label)
-}
-
 fn finish_project_command(
     status: Option<std::process::ExitStatus>,
     label: &str,
@@ -864,7 +841,7 @@ fn run_dev(args: &DevArgs) -> Result<(), Box<dyn Error>> {
         build: LifecycleBuildRequest {
             check: false,
             lock_timeout: Duration::from_millis(args.lock_timeout_ms),
-            nodes: None,
+            incremental: false,
             activation_inputs: None,
             cancel: Some(Arc::clone(&stop)),
             activation: LifecycleActivation::Immediate,
@@ -1781,16 +1758,8 @@ mod tests {
     #[test]
     fn project_generation_errors_preserve_the_failing_phase() {
         let harness_error = "manifest harness failed for package `client-surface`";
+        assert!(!is_application_introspection_failure(harness_error));
         assert!(is_application_introspection_failure(
-            ProjectGenerationPhase::ApplicationPreflight,
-            harness_error
-        ));
-        assert!(!is_application_introspection_failure(
-            ProjectGenerationPhase::LifecycleBuild,
-            harness_error
-        ));
-        assert!(is_application_introspection_failure(
-            ProjectGenerationPhase::LifecycleBuild,
             "lifecycle node `application` executor failed"
         ));
     }

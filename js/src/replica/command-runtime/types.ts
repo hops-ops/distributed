@@ -97,6 +97,8 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 
 export type ReplicaCommandTransportRequest = Readonly<{
 	operation: 'mutation';
+	/** Contract of the program that prepared this mutation. */
+	contractId?: string;
 	commandName: string;
 	commandId: string;
 	mutationField: string;
@@ -141,8 +143,10 @@ export type ReplicaCommandTransportResult = Readonly<{
 }>;
 
 export interface ReplicaCommandTransport {
+	/** Deferred transports report credential waits and recheck admission at each send. */
 	dispatch(
-		request: ReplicaCommandTransportRequest
+		request: ReplicaCommandTransportRequest,
+		onWire?: (state: 'waiting' | 'sending') => void
 	): Promise<ReplicaCommandTransportResult>;
 	/** Execute the exact compiler-owned command-status operation. */
 	status?(
@@ -343,8 +347,11 @@ export type ReplicaCommandRuntimeOptions = Readonly<{
 	 * Generated clients ship their inventory; apps do not invent board sims ad hoc.
 	 */
 	pureFunctions?: Readonly<Record<string, ReplicaPureFunction>>;
-	/** Framework lifecycle fence checked immediately before command preparation. */
-	lifecycle?: Readonly<{ assertDispatchOpen(): void }>;
+	lifecycle?: Readonly<{
+		assertDispatchOpen(): void;
+		contractId?(): string | undefined;
+		updateRequired?(): void;
+	}>;
 }>;
 
 export interface ReplicaCommandRuntime<
@@ -360,6 +367,10 @@ export interface ReplicaCommandRuntime<
 	observeResult(envelope: ReplicaResultEnvelope<unknown>): void;
 	/** Opaque receipt identities safe to carry across a controlled reload. */
 	pendingCommandIds(): readonly string[];
+	/** Look up saved IDs under the current scope without replaying any writes. */
+	recoverPendingCommands(
+		ids: readonly string[]
+	): Promise<readonly Pick<ReplicaCommandStatus, 'commandId' | 'state'>[]>;
 	dispose(): void;
 }
 

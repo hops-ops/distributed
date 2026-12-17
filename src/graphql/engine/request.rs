@@ -103,29 +103,72 @@ impl AfterExecution {
     }
 }
 
+pub(crate) enum MutationRefusal {
+    Reloading,
+    ClientUpdateRequired,
+}
+
+impl MutationRefusal {
+    fn response(self) -> Response {
+        let error = match self {
+            Self::Reloading => ServerError::new(
+                "application generation is reloading; mutation dispatch is unavailable",
+                None,
+            ),
+            Self::ClientUpdateRequired => {
+                let mut error = ServerError::new("client update required", None);
+                let mut extensions = async_graphql::ErrorExtensionValues::default();
+                extensions.set("code", "CLIENT_UPDATE_REQUIRED");
+                error.extensions = Some(extensions);
+                error
+            }
+        };
+        Response::from_errors(vec![error])
+    }
+}
+
 impl GraphqlEngine {
-    /// Whether `request` is a mutation this engine must not run: the bound
-    /// service's lifecycle gate is closed.
-    ///
-    /// The service checks the same gate for every write it runs. The engine
-    /// checks too because its mutations may go to a command host with no
-    /// service in this process, and because the refusal is a GraphQL
-    /// response, not a resolver error.
-    pub(crate) fn refuses_mutation(&self, request: &mut Request) -> bool {
-        !self.inner.lifecycle.mutations_open()
-            && selected_operation_type(request)
-                == Some(async_graphql::parser::types::OperationType::Mutation)
+    /// Guard mutations before any resolver can dispatch, including when
+    /// the command host runs in a separate process.
+    pub(crate) fn mutation_refusal(
+        &self,
+        request: &mut Request,
+        headers: Option<&axum::http::HeaderMap>,
+    ) -> Option<MutationRefusal> {
+        let open = self.inner.lifecycle.mutations_open();
+        let contract = self.inner.client_contract.as_deref();
+        if (open && contract.is_none())
+            || selected_operation_type(request)
+                != Some(async_graphql::parser::types::OperationType::Mutation)
+        {
+            return None;
+        }
+        if !open {
+            return Some(MutationRefusal::Reloading);
+        }
+        let expected = contract?;
+        let matches = match headers {
+            Some(headers) => headers
+                .get_all("x-distributed-contract")
+                .iter()
+                .eq([expected]),
+            None => matches!(
+                request.extensions.get("distributedContract"),
+                Some(async_graphql::Value::String(id)) if id == expected
+            ),
+        };
+        (!matches).then_some(MutationRefusal::ClientUpdateRequired)
     }
 
     pub async fn execute(&self, session: &Session, mut request: Request) -> Response {
-        if self.refuses_mutation(&mut request) {
-            return lifecycle_mutation_rejected();
+        if let Some(reason) = self.mutation_refusal(&mut request, None) {
+            return reason.response();
         }
         self.execute_admitted(session, request).await
     }
 
     /// [`Self::execute`] for a caller that has already asked
-    /// [`Self::refuses_mutation`] and answered a refusal its own way.
+    /// [`Self::mutation_refusal`] and answered a refusal its own way.
     pub(crate) async fn execute_admitted(&self, session: &Session, request: Request) -> Response {
         #[cfg(feature = "gateway")]
         if delivery::action(&request).as_deref() == Some("validate") {
@@ -149,8 +192,8 @@ impl GraphqlEngine {
         session: &Session,
         mut request: Request,
     ) -> BoxStream<'static, async_graphql::Response> {
-        if self.refuses_mutation(&mut request) {
-            return stream::once(async { lifecycle_mutation_rejected() }).boxed();
+        if let Some(reason) = self.mutation_refusal(&mut request, None) {
+            return stream::once(async move { reason.response() }).boxed();
         }
         let Prepared {
             schema,
@@ -432,13 +475,6 @@ pub(super) fn metric_root_field(request: &mut Request, surface: Option<&Arc<Surf
         .find(|root| *root == field)
         .map_or("_", |root| root)
         .to_owned()
-}
-
-fn lifecycle_mutation_rejected() -> Response {
-    Response::from_errors(vec![ServerError::new(
-        "application generation is reloading; mutation dispatch is unavailable",
-        None,
-    )])
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ import {
 	writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { defineDistributedBoundaryBinding } from '../dist/sveltekit/index.js';
@@ -903,6 +903,7 @@ async function startLifecycleCompiler({ root, executable }, options, env = {}) {
 		DISTRIBUTED_LIFECYCLE_NODE: 'distributed.sveltekit-clients',
 		DISTRIBUTED_LIFECYCLE_CHECK: '0',
 		DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE: executable,
+		DISTRIBUTED_LIFECYCLE_CHANGED: undefined,
 		...env
 	};
 	for (const [name, value] of Object.entries(childEnv)) {
@@ -1011,6 +1012,80 @@ test('lifecycle generation writes only to the immutable candidate stage', async 
 		false,
 		'the project tree receives no compiler output or lock'
 	);
+});
+
+test('a verified dev stage rebuilds the affected clients and falls back on unknown inputs', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	// Two clients in one route, plus a glob whose newly added files have no
+	// previous inventory entry. Changes are relative to the containing project.
+	options.clients[0].documents.push('src/routes/reports/*/+page.graphql');
+	options.clients[1].documents = ['src/routes/todos/+page.admin.graphql'];
+	for (const [changed, expected] of [
+		[['src/routes/todos/+page.graphql'], ['user', 'admin']], // empty stage
+		[['src/routes/todos/+page.admin.graphql'], ['admin']],
+		[['src/routes/reports/new/+page.graphql'], ['user']],
+		[['src/routes/todos/+page.graphql.bindings.js'], []],
+		[['src/routes/todos/+page.graphql', 'src/lib/helper.js'], ['user', 'admin']],
+		[[], ['user', 'admin']]
+	]) {
+		await writeFile(f.log, '');
+		await compileLifecycle(f, options, {
+			DISTRIBUTED_LIFECYCLE_ROOT: dirname(f.root),
+			DISTRIBUTED_LIFECYCLE_CHANGED: JSON.stringify(changed.map((file) => `${basename(f.root)}/${file}`))
+		});
+		assert.deepEqual(
+			(await commandLog(f.log)).map((args) => args[0] === 'client-manifest' ? args.at(-1) : args[0]),
+			expected.flatMap((surface) => [surface, 'client']),
+			JSON.stringify(changed)
+		);
+	}
+});
+
+test('Svelte edits update both boundary files without recompiling or re-exporting a client', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	options.clients[0].documents = ['src/lib/Card.graphql'];
+	await mkdir(join(f.root, 'src/lib'));
+	await writeFile(join(f.root, 'src/lib/Card.svelte'), '<p>card</p>');
+	const stage = await compileLifecycle(f, options);
+	const client = join(stage, 'src/generated/user');
+	const entry = await readFile(join(client, 'sveltekit.ts'), 'utf8');
+	const plan = async () => JSON.parse(await readFile(adapterBoundaries(stage, '$distributed'), 'utf8'));
+	assert.deepEqual((await plan()).boundaries, []);
+
+	await writeFile(f.log, '');
+	const page = 'src/routes/todos/+page.svelte';
+	await writeFile(join(f.root, page), `<script>import Card from '$lib/Card.svelte';</script><Card />`);
+	await compileLifecycle(f, options, { DISTRIBUTED_LIFECYCLE_CHANGED: JSON.stringify([page]) });
+	assert.deepEqual(await commandLog(f.log), []);
+	assert.deepEqual((await plan()).boundaries.map(({ id }) => id), ['page:/todos']);
+	assert.match(await readFile(join(client, 'boundaries.ts'), 'utf8'), /page:\/todos/);
+	assert.equal(await readFile(join(client, 'sveltekit.ts'), 'utf8'), entry);
+});
+
+test('clients can share a manifest but cannot claim an island owned by a reused client', async (t) => {
+	const f = await fixture(t);
+	const options = pluginOptions(f.root, f.script);
+	const [user, admin] = options.clients;
+	admin.manifest = user.manifest;
+	const stage = await compileLifecycle(f, options);
+	assert.deepEqual((await commandLog(f.log)).map(([name]) => name), ['client-manifest', 'client', 'client']);
+	const entry = join(stage, admin.out, 'sveltekit.ts');
+	const original = await readFile(entry, 'utf8');
+
+	// The fake compiler emits one island per input, simulating a newly
+	// discovered ownership conflict in the rebuilt inventory.
+	admin.documents.push(user.documents[0]);
+	await writeFile(f.log, '');
+	const run = await startLifecycleCompiler(f, options, {
+		DISTRIBUTED_LIFECYCLE_CHANGED: JSON.stringify([admin.documents[0]])
+	});
+	const { code, stderr } = await run.exit;
+	assert.equal(code, 1);
+	assert.match(stderr, /distributed\.island\.cross_surface/);
+	assert.deepEqual((await commandLog(f.log)).map(([name]) => name), ['client-manifest', 'client']);
+	assert.equal(await readFile(entry, 'utf8'), original);
 });
 
 test('lifecycle compiler uses the initiating absolute CLI over an older PATH binary', async (t) => {
@@ -1192,8 +1267,7 @@ test('lifecycle Vite serves the active generation and leaves compilation to the 
 	for (const input of [
 		'src/routes/todos/+page.graphql',
 		'src/routes/todos/extra.gql',
-		'src/routes/todos/+page.graphql.bindings.js',
-		'src/routes/todos/+page.svelte'
+		'src/routes/todos/+page.graphql.bindings.js'
 	]) {
 		assert.deepEqual(
 			await plugin.handleHotUpdate({ file: join(root, input), server }),
@@ -1209,6 +1283,10 @@ test('lifecycle Vite serves the active generation and leaves compilation to the 
 		undefined,
 		'generated output is not a compiler input'
 	);
+	for (const file of ['+page.svelte', 'app.css', 'helpers.ts']) {
+		assert.equal(await plugin.handleHotUpdate({ file: join(root, 'src/routes/todos', file), server }),
+			undefined, 'native frontend HMR stays enabled');
+	}
 	await plugin.watchChange(join(root, 'src/routes/admin/+page.graphql'));
 	assert.deepEqual(await commandLog(log), [], 'Vite never runs the client compiler');
 	await plugin.closeBundle();

@@ -17,7 +17,7 @@ use futures_util::stream::BoxStream;
 use crate::command_dispatch::SharedCommandHost;
 use crate::microsvc::{Service, Session, MAX_HTTP_BODY_BYTES, USER_ID_KEY};
 
-use super::engine::GraphqlEngine;
+use super::engine::{GraphqlEngine, MutationRefusal};
 use super::identity::{AuthError, IdentityConfig, ResolvedIdentity};
 use crate::command_dispatch::VerifiedPrincipal;
 
@@ -190,19 +190,15 @@ fn websocket_operation_type(request: &Request) -> Result<OperationType, &'static
     Ok(operation.node.ty)
 }
 
-fn request_with_principal(request: Request, principal: Option<VerifiedPrincipal>) -> Request {
-    match principal {
-        Some(principal) => request.data(principal),
-        None => request,
-    }
-}
-
 fn request_with_context(
     request: Request,
     principal: Option<VerifiedPrincipal>,
     host: Option<SharedCommandHost>,
 ) -> Request {
-    let request = request_with_principal(request, principal);
+    let request = match principal {
+        Some(principal) => request.data(principal),
+        None => request,
+    };
     match host {
         Some(host) => request.data(host),
         None => request,
@@ -211,19 +207,12 @@ fn request_with_context(
 
 /// Standalone GraphQL router with its own body limit.
 pub fn graphql_router(engine: Arc<GraphqlEngine>) -> Router {
-    let graphiql = engine.graphiql_enabled();
-    let mut router = Router::new().route(
-        "/graphql",
-        post(graphql_handler).get(move || async move {
-            if graphiql {
-                graphiql_page().into_response()
-            } else {
-                axum::http::StatusCode::METHOD_NOT_ALLOWED.into_response()
-            }
-        }),
-    );
-    router = router.layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES));
-    router.with_state(engine)
+    GraphqlHttpState {
+        engine,
+        host: None,
+        filter: None,
+    }
+    .router(false)
 }
 
 /// GraphQL router that wait-dispatches through a local [`Service`], the
@@ -248,26 +237,12 @@ pub fn graphql_router_composed(
     host: Option<SharedCommandHost>,
     filter: Option<GraphqlOperationFilter>,
 ) -> Router {
-    let graphiql = engine.graphiql_enabled();
-    let state = GraphqlHttpState {
+    GraphqlHttpState {
         engine,
         host,
         filter,
-    };
-    let mut router = Router::new()
-        .route(
-            "/graphql",
-            post(graphql_handler_with_service).get(move || async move {
-                if graphiql {
-                    graphiql_page().into_response()
-                } else {
-                    axum::http::StatusCode::METHOD_NOT_ALLOWED.into_response()
-                }
-            }),
-        )
-        .route("/graphql/ws", get(graphql_ws_with_host));
-    router = router.layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES));
-    router.with_state(state)
+    }
+    .router(true)
 }
 
 #[derive(Clone)]
@@ -275,6 +250,28 @@ struct GraphqlHttpState {
     engine: Arc<GraphqlEngine>,
     host: Option<SharedCommandHost>,
     filter: Option<GraphqlOperationFilter>,
+}
+
+impl GraphqlHttpState {
+    fn router(self, websocket: bool) -> Router {
+        let graphiql = self.engine.graphiql_enabled();
+        let mut router = Router::new().route(
+            "/graphql",
+            post(graphql_handler).get(move || async move {
+                if graphiql {
+                    graphiql_page().into_response()
+                } else {
+                    StatusCode::METHOD_NOT_ALLOWED.into_response()
+                }
+            }),
+        );
+        if websocket {
+            router = router.route("/graphql/ws", get(graphql_ws_with_host));
+        }
+        router
+            .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+            .with_state(self)
+    }
 }
 
 fn unauthorized_response() -> Response {
@@ -286,76 +283,60 @@ fn unauthorized_response() -> Response {
         .into_response()
 }
 
-fn lifecycle_reloading_response() -> Response {
-    (
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        [("content-type", "application/json")],
-        r#"{"errors":[{"message":"application generation is reloading","extensions":{"code":"APPLICATION_RELOADING"}}]}"#,
-    )
-        .into_response()
-}
-
-// Gateway-delivered WS operations carry the original connection_init payload.
-// Only the origin's own identity resolver decides authority; the gateway
-// neither decodes roles nor fabricates a provider identity.
-async fn resolve_http_identity(
-    engine: &GraphqlEngine,
-    headers: &HeaderMap,
-    request: &Request,
-) -> Result<ResolvedIdentity, AuthError> {
-    #[cfg(feature = "gateway")]
-    if let Some(init) = request
-        .extensions
-        .get("gatewayDelivery")
-        .and_then(|value| serde_json::to_value(value).ok())
-        .and_then(|value| value.get("connectionInit").cloned())
-    {
-        return resolve_ws_identity(engine, headers, &init).await;
+impl IntoResponse for MutationRefusal {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            Self::Reloading => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "APPLICATION_RELOADING",
+                "application generation is reloading",
+            ),
+            Self::ClientUpdateRequired => (
+                StatusCode::CONFLICT,
+                "CLIENT_UPDATE_REQUIRED",
+                "client update required",
+            ),
+        };
+        let body =
+            serde_json::json!({"errors": [{"message": message, "extensions": {"code": code}}]});
+        (status, axum::Json(body)).into_response()
     }
-    let _ = request;
-    engine.identity().resolve_identity(headers).await
 }
 
 async fn graphql_handler(
-    State(engine): State<Arc<GraphqlEngine>>,
-    headers: axum::http::HeaderMap,
-    req: GraphQLRequest,
-) -> Response {
-    let mut request = req.into_inner();
-    if engine.refuses_mutation(&mut request) {
-        return lifecycle_reloading_response();
-    }
-    let identity = match resolve_http_identity(&engine, &headers, &request).await {
-        Ok(identity) => identity,
-        Err(AuthError::Unauthorized) => return unauthorized_response(),
-    };
-    let (session, principal) = identity.into_parts();
-    let request = request_with_principal(request, principal);
-    let response = engine.execute_admitted(&session, request).await;
-    GraphQLResponse::from(response).into_response()
-}
-
-async fn graphql_handler_with_service(
     State(state): State<GraphqlHttpState>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
     req: GraphQLRequest,
 ) -> Response {
     let mut request = req.into_inner();
-    if state.engine.refuses_mutation(&mut request) {
-        return lifecycle_reloading_response();
+    // Gateway-delivered WebSocket operations carry the original connection_init
+    // and per-operation contract. The origin resolves the caller's authority.
+    #[cfg(feature = "gateway")]
+    let init = request
+        .extensions
+        .get("gatewayDelivery")
+        .and_then(|value| serde_json::to_value(value).ok())
+        .and_then(|value| value.get("connectionInit").cloned());
+    #[cfg(not(feature = "gateway"))]
+    let init = None;
+    if let Some(reason) = state
+        .engine
+        .mutation_refusal(&mut request, init.is_none().then_some(&headers))
+    {
+        return reason.into_response();
     }
-    let identity = match resolve_http_identity(&state.engine, &headers, &request).await {
-        Ok(identity) => identity,
-        Err(AuthError::Unauthorized) => return unauthorized_response(),
+    let identity = match init {
+        Some(init) => resolve_ws_identity(&state.engine, &headers, &init).await,
+        None => state.engine.identity().resolve_identity(&headers).await,
     };
-    let (session, principal) = identity.into_parts();
+    let Ok(identity) = identity else {
+        return unauthorized_response();
+    };
     if let Some(Err(error)) = state.filter.as_ref().map(|filter| filter(&request)) {
         return GraphQLResponse::from(GqlResponse::from_errors(vec![error])).into_response();
     }
-    let mut request = request_with_principal(request, principal);
-    if let Some(host) = &state.host {
-        request = request.data(Arc::clone(host));
-    }
+    let (session, principal) = identity.into_parts();
+    let request = request_with_context(request, principal, state.host);
     let response = state.engine.execute_admitted(&session, request).await;
     GraphQLResponse::from(response).into_response()
 }
@@ -363,25 +344,17 @@ async fn graphql_handler_with_service(
 /// Handler used when GraphQL is mounted on the microsvc router.
 pub async fn microsvc_graphql_handler(
     State(service): State<Arc<Service>>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
     req: GraphQLRequest,
 ) -> Response {
-    let mut request = req.into_inner();
-    let engine = service
-        .graphql_engine()
-        .expect("graphql route mounted without engine");
-    if engine.refuses_mutation(&mut request) {
-        return lifecycle_reloading_response();
-    }
-    let identity = match resolve_http_identity(&engine, &headers, &request).await {
-        Ok(identity) => identity,
-        Err(AuthError::Unauthorized) => return unauthorized_response(),
+    let state = GraphqlHttpState {
+        engine: service
+            .graphql_engine()
+            .expect("graphql route mounted without engine"),
+        host: Some(service),
+        filter: None,
     };
-    let (session, principal) = identity.into_parts();
-    let host: SharedCommandHost = Arc::clone(&service) as SharedCommandHost;
-    let request = request_with_principal(request, principal).data(host);
-    let response = engine.execute_admitted(&session, request).await;
-    GraphQLResponse::from(response).into_response()
+    graphql_handler(State(state), headers, req).await
 }
 
 /// `GET /graphql` — GraphiQL HTML when not a WebSocket upgrade.

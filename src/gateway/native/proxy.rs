@@ -89,6 +89,15 @@ pub(super) async fn forward(
         Ok(permit) => permit,
         Err(_) => return response(StatusCode::SERVICE_UNAVAILABLE),
     };
+    // An idle EventSource holds a permit for the entire response. Reserve
+    // half the pool for ordinary traffic, including fetching the new UI.
+    // A 204 stops EventSource reconnects. The tab still checks the pointer.
+    if request.uri().path() == "/__distributed/program/events"
+        && request.method() == "GET"
+        && inner.permits.available_permits() < inner.options.limits.concurrent_requests.div_ceil(2)
+    {
+        return response(StatusCode::NO_CONTENT);
+    }
     forward_with_permit(
         inner,
         origin,
