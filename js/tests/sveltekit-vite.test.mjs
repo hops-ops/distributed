@@ -1202,10 +1202,16 @@ test('lifecycle Vite serves the active generation and leaves compilation to the 
 	await mkdir(join(frameworkDist, 'replica'), { recursive: true });
 	const plugin = distributedSvelteKit(pluginOptions(root, script));
 	await plugin.configResolved({ root });
+	const queryDir = join(await realpath(frameworkDist), 'query');
+	assert.equal(plugin.resolveId('@hops-ops/distributed/query'), join(queryDir, 'index.js'));
 	const lazyEntry = join(await realpath(frameworkDist), 'replica/lazy.js');
 	assert.equal(plugin.resolveId('@hops-ops/distributed/replica/lazy'), lazyEntry);
 	const aliases = distributedSvelteKitAliases({ cwd: root, clients: [clients()[0]] });
 	assert.equal(aliases['@hops-ops/distributed/replica/lazy'], lazyEntry);
+	assert.equal(aliases['@hops-ops/distributed/query'], queryDir);
+	const loadEntry = join(await realpath(frameworkDist), 'sveltekit/query-load.js');
+	assert.equal(plugin.resolveId('@hops-ops/distributed/query/sveltekit'), loadEntry);
+	assert.equal(aliases['@hops-ops/distributed/query/sveltekit'], loadEntry);
 	assert.equal(
 		aliases.$distributed,
 		join(lifecycleRoot, 'generations', generation, 'src/generated/user/sveltekit.ts')

@@ -162,9 +162,9 @@ the example disables subscriptions, the compiler rejects `@live` with
 
 | Capability | Adoption boundary |
 |---|---|
-| Ordinary query | Use the generated document and data/variable types with your own transport. The canonical document can request extra authorized identity fields under wire aliases. Select the public result shape if returning it directly. |
-| Caching and deduplication | The normalized replica deduplicates in-flight reads and reuses complete results in an authorized scope. It rejects a response missing `extensions.distributed`. Plain reads need application-managed caching, partitioned by effective authority, or a separate protocol-enabled endpoint. |
-| SvelteKit islands and `@load` | The compiler can emit bindings and boundary metadata. Built-in SSR normalization, dehydration and first-request reuse require protocol responses and matching server-issued hydration authority. Ordinary SvelteKit loaders can call an application endpoint directly. |
+| Ordinary query | [Execute a generated role query](query-client.md) with the HTTP adapter or a custom transport. The decoder removes wire-only fields. |
+| Caching and deduplication | Use a scoped query client for complete results. The normalized replica requires `extensions.distributed`. |
+| SvelteKit islands and `@load` | [Load ordinary islands](query-client.md#sveltekit-islands) and hydrate a matching query client. Replica hydration requires protocol responses and server-issued authority. |
 | `@live` | Managed subscriptions re-execute on change notifications. An external writer must publish relevant changes after commit, for example via `change_hub().publish(...)` or a change stream, covering every serving instance. SQL writes alone emit no notification. |
 | Causal state | Visible keys can identify normalized objects. Comparable revisions, tombstones, resumable cursors and command confirmation need the corresponding projection ownership, durable evidence and protocol participation. Invalidation alone cannot supply those guarantees. |
 

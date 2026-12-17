@@ -83,6 +83,8 @@ function inspectPackageContract(packageJson) {
 		'./game',
 		'./game/vite',
 		'./package.json',
+		'./query',
+		'./query/sveltekit',
 		'./replica',
 		'./replica/lazy',
 		'./sveltekit',
@@ -164,6 +166,8 @@ import {
   requestGraphql,
   type GqlAuth
 } from '@hops-ops/distributed';
+import { createQueryClient, createQueryTransport } from '@hops-ops/distributed/query';
+import { createQueryLoad, watchQueryIsland } from '@hops-ops/distributed/query/sveltekit';
 import {
   createDistributedReplica,
   createReplicaGraphqlTransport,
@@ -269,11 +273,14 @@ const transport = createReplicaGraphqlTransport({
   getAuth: () => auth
 });
 const replica = createDistributedReplica({ transport, diagnostics });
+const ordinary = createQueryClient({ scope: 'public', transport: createQueryTransport({ url: '/graphql' }) });
+ordinary.watch(operation, { limit: 10 }).subscribe(value => value.data?.todos.map(todo => todo.title));
 const snapshot: ReplicaSnapshot<TodosData> = replica.read(operation, { limit: 10 });
 const sparse: ReplicaSparse<TodosData> = {};
 if (snapshot.complete) snapshot.data.todos.map((todo) => todo.title);
 
 void [
+  createQueryLoad, watchQueryIsland,
   DISTRIBUTED_PROTOCOL_VERSION,
   parseDistributedProtocolEnvelope,
   requestGraphql<TodosData, TodosVariables>('/graphql', operation.document, auth, { limit: 10 }),

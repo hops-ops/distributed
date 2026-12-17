@@ -1,7 +1,5 @@
-import {
-	canonicalizeOperationVariables,
-	type ReplicaOperationArtifact
-} from '../replica/index.js';
+import { canonicalizeOperationVariables } from '../replica/identity/codec.js';
+import type { ReplicaOperationArtifact } from '../replica/types.js';
 import { fnv1a64 } from '../lib/fnv1a64.js';
 import type { GraphqlVariables } from '../types.js';
 import type { ReplicaVariableInputRef } from '../replica/types.js';

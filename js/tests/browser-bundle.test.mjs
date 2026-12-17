@@ -19,7 +19,7 @@ const bundle = (entry) =>
 	});
 
 test('browser entry points carry no Node, compiler or GraphQL printer code', async () => {
-	for (const entry of ['src/index.ts', 'src/replica/index.ts', 'src/sveltekit/index.ts']) {
+	for (const entry of ['src/index.ts', 'src/query/index.ts', 'src/sveltekit/query-load.ts', 'src/replica/index.ts', 'src/sveltekit/index.ts']) {
 		const inputs = Object.keys((await bundle(entry)).metafile.inputs);
 		assert.deepEqual(
 			inputs.filter(
@@ -34,6 +34,16 @@ test('browser entry points carry no Node, compiler or GraphQL printer code', asy
 			[],
 			entry
 		);
+	}
+});
+
+test('ordinary queries and loaders are independent of the replica and WebSocket runtime', async () => {
+	for (const entry of ['src/query/index.ts', 'src/sveltekit/query-load.ts']) {
+		const inputs = Object.keys((await bundle(entry)).metafile.inputs);
+		assert.deepEqual(inputs.filter(path =>
+			path.includes('/distributed-replica/') || path.includes('/command-runtime/') ||
+			path.endsWith('/websocket.ts') || path.endsWith('/cache-engine.ts')
+		), []);
 	}
 });
 
