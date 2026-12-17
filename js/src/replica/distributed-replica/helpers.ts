@@ -11,7 +11,6 @@ import type { GqlError, GraphqlVariables } from '../../types.js';
 import { GraphqlHttpError } from '../../request.js';
 import { GraphqlWsError } from '../../websocket.js';
 import {
-	isDistributedTrustedPresetCodec,
 	type DistributedQuerySnapshot,
 	type DistributedRecordRevision,
 	type DistributedTrustedPreset
@@ -30,7 +29,11 @@ import type {
 	ReplicaIndexSemanticLayer
 } from '../index-maintenance/types.js';
 import type { MaterializedReplicaResult } from '../materialize.js';
-import { validateReplicaOperationBinding as validatedArtifactBinding } from '../operation-binding.js';
+import {
+	validateReplicaOperationBinding as validatedArtifactBinding,
+	validateReplicaSurfaceIdentity,
+	canonicalTrustedPresetDescriptors
+} from '../operation-binding.js';
 import {
 	embeddedRecordKey,
 	runtimeRoot,
@@ -632,36 +635,8 @@ export function validatedCommandAuthorityContract(
 	) {
 		throw new TypeError('replica command authority contract is invalid');
 	}
-	const surfaceIdentity = validatedSurfaceIdentity(value.surface);
-	const names = new Set<string>();
-	const trustedPresets = Object.freeze(
-		value.trustedPresets
-			.map((descriptor) => {
-				if (
-					descriptor === null ||
-					typeof descriptor !== 'object' ||
-					typeof descriptor.name !== 'string' ||
-					descriptor.name.length === 0 ||
-					descriptor.name.length > 128 ||
-					descriptor.name.trim() !== descriptor.name ||
-					/[\u0000-\u001f\u007f-\u009f]/.test(descriptor.name) ||
-					names.has(descriptor.name) ||
-					!isDistributedTrustedPresetCodec(descriptor.codec)
-				) {
-					throw new TypeError(
-						'replica command trusted preset contract is invalid'
-					);
-				}
-				names.add(descriptor.name);
-				return Object.freeze({
-					name: descriptor.name,
-					codec: descriptor.codec
-				});
-			})
-			.sort(({ name: left }, { name: right }) =>
-				left < right ? -1 : left > right ? 1 : 0
-			)
-	);
+	const surfaceIdentity = validateReplicaSurfaceIdentity(value.surface);
+	const trustedPresets = canonicalTrustedPresetDescriptors(value.trustedPresets, 'command');
 	const fingerprint = JSON.stringify([
 		2,
 		value.schemaHash,
@@ -713,52 +688,6 @@ export function operationKey<TData, TVariables extends GraphqlVariables>(
 		artifact.id
 	]);
 	return `protocol:${artifactIdentity}:${canonicalVariables(variables)}`;
-}
-
-function validatedSurfaceIdentity(
-	value: NonNullable<ReplicaOperationArtifact['protocol']>['surface']
-): string {
-	if (
-		value === null ||
-		typeof value !== 'object' ||
-		typeof value.name !== 'string' ||
-		value.name.length === 0
-	) {
-		throw new TypeError('replica artifact client surface is invalid');
-	}
-	if (value.kind === 'role') {
-		return JSON.stringify(['role', value.name]);
-	}
-	if (
-		value.kind !== 'application' ||
-		!Array.isArray(value.eligible_roles) ||
-		!Array.isArray(value.schema_roles) ||
-		value.eligible_roles.length === 0 ||
-		value.schema_roles.length === 0 ||
-		value.eligible_roles.some(
-			(role) => typeof role !== 'string' || role.length === 0
-		) ||
-		value.schema_roles.some(
-			(role) => typeof role !== 'string' || role.length === 0
-		) ||
-		new Set(value.eligible_roles).size !== value.eligible_roles.length ||
-		new Set(value.schema_roles).size !== value.schema_roles.length ||
-		[...value.eligible_roles].sort().some(
-			(role, index) => role !== value.eligible_roles[index]
-		) ||
-		[...value.schema_roles].sort().some(
-			(role, index) => role !== value.schema_roles[index]
-		) ||
-		value.schema_roles.some((role) => !value.eligible_roles.includes(role))
-	) {
-		throw new TypeError('replica artifact client surface is invalid');
-	}
-	return JSON.stringify([
-		'application',
-		value.name,
-		value.eligible_roles,
-		value.schema_roles
-	]);
 }
 
 export function snapshotFrom<TData>(
