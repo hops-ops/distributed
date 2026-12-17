@@ -68,3 +68,6 @@ jobs:
     with:
       useDeployKey: true
       rust: true
+      # The binary release passes CHANGELOG.md as a single action input.
+      # For a large release, commit shorter notes and opt out of overwriting them.
+      changelog: ${{ !contains(github.event.head_commit.message, '[keep-changelog]') }}
