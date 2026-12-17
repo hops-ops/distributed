@@ -958,6 +958,11 @@ impl Service {
         .await
     }
 
+    #[cfg(feature = "failure-logs")]
+    pub(crate) fn record_failure(&self, failure: crate::failure::Failure) {
+        failure.emit(self.name());
+    }
+
     /// Every typed dispatch that is not a transport delivery: it records the
     /// dispatch metric and runs inside the dispatch span. A transport
     /// delivery is measured by [`dispatch_lane_message`](Self::dispatch_lane_message).
@@ -997,6 +1002,14 @@ impl Service {
         let result = self.in_dispatch_span(&span_message, work).await;
         #[cfg(not(feature = "otel"))]
         let result = work.await;
+        #[cfg(feature = "failure-logs")]
+        if let Err(error) = &result {
+            let mut failure = crate::failure::Failure::causal(error);
+            if self.typed_command_routes(command).is_err() {
+                failure.category = "unknown_command";
+            }
+            self.record_failure(failure);
+        }
         #[cfg(feature = "metrics")]
         {
             // An unregistered name is a caller's string: one fixed label.
@@ -1167,6 +1180,10 @@ impl Service {
         #[cfg(feature = "metrics")]
         let started = Instant::now();
         let result = self.dispatch_message_inner(message, lane).await;
+        #[cfg(feature = "failure-logs")]
+        if let Err(error) = &result {
+            self.record_failure(crate::failure::Failure::handler(error));
+        }
         #[cfg(feature = "metrics")]
         {
             let error = result.as_ref().err();
@@ -1258,6 +1275,10 @@ impl Service {
             }
             Err(error) => Err(error),
         };
+        #[cfg(feature = "failure-logs")]
+        if let Err(error) = &result {
+            self.record_failure(crate::failure::Failure::handler(error));
+        }
         #[cfg(feature = "metrics")]
         {
             let error = result.as_ref().err();
@@ -1352,6 +1373,9 @@ impl Service {
                 status,
                 message: reason,
             }) if status < 500 && code != "UNAUTHORIZED" => {
+                #[cfg(feature = "failure-logs")]
+                let _ = reason;
+                #[cfg(not(feature = "failure-logs"))]
                 tracing::info!(
                     command = message.name(),
                     message_id,

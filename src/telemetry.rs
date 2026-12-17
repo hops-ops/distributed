@@ -11,7 +11,7 @@ use crate::bus::FailureAction;
 use crate::bus::Message;
 #[cfg(feature = "metrics")]
 use crate::bus::TransportErrorKind;
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 use crate::microsvc::HandlerError;
 
 #[cfg(feature = "metrics")]
@@ -60,8 +60,9 @@ pub(crate) mod metric_values {
     pub(crate) const UNKNOWN_MESSAGE: &str = "unknown";
 }
 
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 pub(crate) mod dispatch_status {
+    #[cfg(feature = "metrics")]
     pub(crate) const SUCCESS: &str = "success";
     pub(crate) const UNKNOWN_COMMAND: &str = "unknown_command";
     pub(crate) const DECODE_FAILED: &str = "decode_failed";
@@ -170,7 +171,7 @@ pub(crate) fn service_label(service: Option<&str>) -> String {
         .to_string()
 }
 
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 pub(crate) fn handler_error_status(error: &HandlerError) -> &'static str {
     match error {
         HandlerError::UnknownCommand(_) => dispatch_status::UNKNOWN_COMMAND,
@@ -191,7 +192,7 @@ pub(crate) fn handler_error_status(error: &HandlerError) -> &'static str {
 
 /// The dispatch status of a typed command that did not succeed, in the
 /// vocabulary [`handler_error_status`] already uses.
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "failure-logs"))]
 pub(crate) fn causal_error_status(error: &crate::microsvc::CausalDispatchError) -> &'static str {
     use crate::microsvc::CausalDispatchError as Error;
     match error {

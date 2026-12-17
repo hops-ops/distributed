@@ -592,6 +592,7 @@ pub async fn retried_delivery_is_logged<H: BusHarness>(harness: &H, kind: Messag
     let line = &retried[0];
     assert_eq!(line.level, Level::WARN);
     assert_failed_delivery(line, kind, "flaky", "retryable");
+    #[cfg(not(feature = "failure-logs"))]
     assert!(line.field("error").unwrap().contains("not yet"), "{line:?}");
     // `until_idle` redelivers at once.
     assert_eq!(line.field("backoff_ms"), Some("0"));
@@ -602,8 +603,19 @@ pub async fn retried_delivery_is_logged<H: BusHarness>(harness: &H, kind: Messag
 fn assert_failed_delivery(line: &LogLine, kind: MessageKind, id: &str, error_kind: &str) {
     assert_eq!(line.field("consumer"), Some(GROUP), "{line:?}");
     assert_eq!(line.field("subscriber"), None, "{line:?}");
-    assert_eq!(line.field("message_name"), Some(name_for(kind)), "{line:?}");
-    assert_eq!(line.field("message_id"), Some(id), "{line:?}");
+    #[cfg(not(feature = "failure-logs"))]
+    {
+        assert_eq!(line.field("message_name"), Some(name_for(kind)), "{line:?}");
+        assert_eq!(line.field("message_id"), Some(id), "{line:?}");
+    }
+    #[cfg(feature = "failure-logs")]
+    {
+        let _ = (kind, id);
+        assert_eq!(line.field("operation"), Some("delivery"));
+        for key in ["message_name", "message_id", "error"] {
+            assert_eq!(line.field(key), None);
+        }
+    }
     assert_eq!(line.field("attempt"), Some("1"), "{line:?}");
     assert_eq!(line.field("error_kind"), Some(error_kind), "{line:?}");
 }

@@ -158,22 +158,24 @@ fn command_routes(service: &Service) -> Router<Arc<Service>> {
                     let command = command.clone();
                     let edge = Arc::clone(&edge);
                     async move {
-                        let result = match request_json(&body) {
-                            Ok(body) => match edge(&headers, body) {
-                                Ok(dispatch) => {
-                                    service
-                                        .dispatch_causal_with_receipt(
-                                            &command,
-                                            &dispatch.command_id,
-                                            dispatch.input,
-                                            dispatch.session,
-                                            dispatch.principal,
-                                        )
-                                        .await
-                                }
-                                Err(error) => Err(error),
-                            },
-                            Err(error) => Err(error),
+                        let result = match request_json(&body).and_then(|body| edge(&headers, body))
+                        {
+                            Ok(dispatch) => {
+                                service
+                                    .dispatch_causal_with_receipt(
+                                        &command,
+                                        &dispatch.command_id,
+                                        dispatch.input,
+                                        dispatch.session,
+                                        dispatch.principal,
+                                    )
+                                    .await
+                            }
+                            Err(error) => {
+                                #[cfg(feature = "failure-logs")]
+                                service.record_failure(crate::failure::Failure::causal(&error));
+                                Err(error)
+                            }
                         };
                         command_response(&command, result)
                     }
@@ -282,6 +284,8 @@ async fn command_handler(
     let (command_id, input) = match super::wait_path::parse_wait_path_body(&body) {
         Ok(wait_path) => wait_path,
         Err(error) => {
+            #[cfg(feature = "failure-logs")]
+            service.record_failure(crate::failure::Failure::decode("http"));
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "code": "BAD_REQUEST", "error": error })),
@@ -318,6 +322,9 @@ fn command_response(
         Err(err) => {
             let status = StatusCode::from_u16(err.status_code())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            #[cfg(feature = "failure-logs")]
+            let _ = command;
+            #[cfg(not(feature = "failure-logs"))]
             if status.is_server_error() {
                 tracing::error!(%command, error = %err, "microsvc command failed");
             }

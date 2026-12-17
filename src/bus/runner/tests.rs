@@ -902,11 +902,22 @@ fn every_failed_delivery_logs_one_line_naming_what_happens_next() {
         assert_eq!(line.level, case.level, "{line:?}");
         assert_eq!(line.field("consumer"), Some("billing-ledger"));
         assert_eq!(line.field("subscriber"), Some("ledger"));
+        #[cfg(not(feature = "failure-logs"))]
         assert_eq!(line.field("message_name"), Some(case.name));
+        #[cfg(not(feature = "failure-logs"))]
         assert_eq!(line.field("message_id"), Some("m1"));
         let attempt = case.attempts.to_string();
         assert_eq!(line.field("attempt"), Some(attempt.as_str()));
         assert_eq!(line.field("error_kind"), Some(case.error_kind));
+        #[cfg(feature = "failure-logs")]
+        {
+            assert_eq!(line.field("schema_version"), Some("1"));
+            assert_eq!(line.field("component"), Some("transport"));
+            for key in ["error", "message_name", "message_id"] {
+                assert_eq!(line.field(key), None);
+            }
+        }
+        #[cfg(not(feature = "failure-logs"))]
         assert!(line.field("error").is_some_and(|e| !e.is_empty()));
         assert_eq!(line.field("backoff_ms"), case.backoff_ms, "{line:?}");
     }

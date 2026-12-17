@@ -119,6 +119,15 @@ impl From<OutboxMessage> for Message {
     }
 }
 
+#[cfg(feature = "failure-logs")]
+fn store_failure(service: Option<&str>, operation: &'static str, error: &RepositoryError) {
+    let kind = match error.kind() {
+        crate::lock::RetryClass::Retryable => "retryable",
+        crate::lock::RetryClass::Permanent => "permanent",
+    };
+    crate::failure::Failure::new("outbox", operation, "repository", "return", kind).emit(service);
+}
+
 pub(super) async fn claim_rows<S: OutboxStore>(
     store: &S,
     request: ClaimOutboxMessages,
@@ -144,6 +153,10 @@ pub(super) async fn claim_rows<S: OutboxStore>(
         (span.clone(), work.instrument(span))
     };
     let result = work.await;
+    #[cfg(feature = "failure-logs")]
+    if let Err(error) = &result {
+        store_failure(service, "claim", error);
+    }
     #[cfg(feature = "otel")]
     if let Ok(rows) = &result {
         span.record("distributed.outbox.claim.claimed", rows.len());
@@ -302,7 +315,12 @@ where
             self.publish_concurrency,
             self.service_name.as_deref(),
         )
-        .await?;
+        .await;
+        #[cfg(feature = "failure-logs")]
+        if let Err(error) = &settled {
+            store_failure(self.service_name.as_deref(), "settle", error);
+        }
+        let settled = settled?;
         self.record_outbox_outcomes(&settled);
         Ok(OutboxDispatchOutcome {
             requested: 0,
@@ -485,15 +503,31 @@ where
             match result {
                 Publish::Published => published.push(claim),
                 Publish::Failed(publish_error) => {
-                    match store
+                    let action = store
                         .record_failure(
                             &claim,
                             &publish_error.to_string(),
                             publish_error.is_retryable(),
                             max_attempts,
                         )
-                        .await?
+                        .await?;
+                    #[cfg(feature = "failure-logs")]
                     {
+                        let action = match action {
+                            OutboxPublishFailureAction::Released => "release",
+                            OutboxPublishFailureAction::Failed => "fail",
+                        };
+                        let mut failure = crate::failure::Failure::new(
+                            "outbox",
+                            "publish",
+                            "transport",
+                            action,
+                            publish_error.kind().as_str(),
+                        );
+                        failure.attempt = Some(claim.attempt);
+                        failure.emit(service);
+                    }
+                    match action {
                         OutboxPublishFailureAction::Released => outcome.released += 1,
                         OutboxPublishFailureAction::Failed => outcome.failed += 1,
                     }
@@ -771,6 +805,25 @@ mod tests {
         let row = load(&repo, &id);
         assert!(row.is_pending());
         assert_eq!(row.attempts, 1);
+    }
+
+    #[cfg(feature = "failure-logs")]
+    #[test]
+    fn logs_the_settled_action_without_the_publish_error_or_message_id() {
+        let repo = InMemoryRepository::new();
+        let id = store_message(&repo, outbox("private-id"));
+        let logs = common::logs::Logs::new();
+        let dispatcher = dispatcher(&repo, true, 1);
+        tracing::dispatcher::with_default(&logs.dispatch(), || {
+            block_on(dispatcher.dispatch_ids(&[id]))
+        })
+        .unwrap();
+        let events = logs.containing("distributed.failure");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].field("action"), Some("release"));
+        assert_eq!(events[0].field("attempt"), Some("1"));
+        assert!(!format!("{events:?}").contains("private-id"));
+        assert!(!format!("{events:?}").contains("publish failed"));
     }
 
     #[test]

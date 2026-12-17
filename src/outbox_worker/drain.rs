@@ -174,7 +174,7 @@ where
                         match self.dispatcher.dispatch_ids(&ids).await {
                             Ok(_) => backoff = self.error_backoff,
                             Err(error) => {
-                                tracing::warn!(%error, "outbox drain failed; backing off");
+                                log_drain_error(error);
                                 backoff = backoff.saturating_mul(2).min(self.max_error_backoff);
                                 sleep_for = backoff;
                             }
@@ -195,7 +195,7 @@ where
                     };
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "outbox drain failed; backing off");
+                    log_drain_error(error);
                     sleep_for = backoff;
                     backoff = backoff.saturating_mul(2).min(self.max_error_backoff);
                 }
@@ -289,6 +289,14 @@ impl OutboxDrainHandle {
             ))),
         }
     }
+}
+
+// In structured mode the dispatcher already reported the failed operation.
+fn log_drain_error(error: TransportError) {
+    #[cfg(feature = "failure-logs")]
+    let _ = error;
+    #[cfg(not(feature = "failure-logs"))]
+    tracing::warn!(%error, "outbox drain failed; backing off");
 }
 
 #[cfg(test)]

@@ -96,7 +96,11 @@ async fn ingress_handler(
 ) -> Response {
     let message = match decode_cloud_event(&headers, &body) {
         Ok(message) => message,
-        Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
+        Err(reason) => {
+            #[cfg(feature = "failure-logs")]
+            service.record_failure(crate::failure::Failure::decode("knative"));
+            return (StatusCode::BAD_REQUEST, reason).into_response();
+        }
     };
 
     match service.dispatch_message(&message).await {
@@ -112,6 +116,7 @@ async fn ingress_handler(
             // Mask internal faults (the same redaction the HTTP ingress applies):
             // `err.to_string()` can carry SQL/driver/path detail. Log the real
             // error server-side; return only a safe message on the wire.
+            #[cfg(not(feature = "failure-logs"))]
             if err.status_code() >= 500 {
                 tracing::error!(message = message.name(), error = %err, "knative ingress failed");
             }
@@ -156,7 +161,11 @@ async fn dead_letter_handler(
     };
     let mut message = match decode_cloud_event(&headers, &body) {
         Ok(message) => message,
-        Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
+        Err(reason) => {
+            #[cfg(feature = "failure-logs")]
+            service.record_failure(crate::failure::Failure::decode("knative"));
+            return (StatusCode::BAD_REQUEST, reason).into_response();
+        }
     };
     let mut attribute = |name: &str| {
         let index = message.metadata.iter().position(|(key, _)| key == name)?;
@@ -208,6 +217,18 @@ async fn dead_letter_handler(
     match recorder.record(&id, &dead).await {
         Ok(_) => StatusCode::OK.into_response(),
         Err(error) => {
+            #[cfg(feature = "failure-logs")]
+            {
+                let _ = error;
+                service.record_failure(crate::failure::Failure::new(
+                    "knative",
+                    "dead_letter",
+                    "store",
+                    "retry",
+                    "retryable",
+                ));
+            }
+            #[cfg(not(feature = "failure-logs"))]
             tracing::error!(dead_letter_id = %id, %error, "a knative dead letter could not be recorded");
             (
                 StatusCode::SERVICE_UNAVAILABLE,

@@ -58,3 +58,23 @@ counter report the trait default of one. Compare publish attempts with
 `distributed_outbox_messages_total`, which counts settled rows. A successful
 publish followed by a failed settlement can lead to redelivery. The pending
 count and oldest pending age remain activity-driven gauges.
+
+## Structured failures
+
+Enable `failure-logs` and subscribe to the tracing target `distributed.failure`.
+Each version 1 event has `schema_version`, `component`, `operation`, `category`,
+`action` and `error_kind` (retryable or permanent). Service, status and attempt
+are included when available. Delivery events retain consumer, subscriber and
+retry backoff. For example, an outbox publish can report a retryable error
+with action `release`. The action reflects the store's decision.
+
+Dispatch logs a returned handler error once. HTTP, gRPC and Knative also log
+explicit decoding failures before dispatch. Axum extractor rejections are
+visible in HTTP metrics. A transport policy decision or failed settlement is
+a separate operation. Filter by operation when counting failures.
+
+These events omit error text, payloads, request metadata and message IDs.
+The feature changes the failed-delivery fields described in the
+[bus guide](bus-and-outbox.md). It leaves the client's response, retry policy,
+dead-letter storage and other tracing targets unchanged. Existing spans,
+other logs and stored dead letters can contain sensitive details.
