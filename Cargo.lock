@@ -1357,7 +1357,7 @@ dependencies = [
  "opentelemetry_sdk",
  "proptest",
  "prost",
- "rand 0.8.8",
+ "rand 0.10.4",
  "rdkafka",
  "redis",
  "reqwest",
