@@ -16,6 +16,10 @@ pub struct BroadcastMessage {
     pub payload: Value,
     /// Hub-assigned id, used as SSE `id` / `Last-Event-ID`.
     pub id: String,
+    /// Stable domain occurrence or bus message id, when the event came from
+    /// the bus. Clients use this to apply notifications idempotently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
     /// RFC 3339 UTC timestamp of publication.
     pub timestamp: String,
 }
@@ -72,6 +76,9 @@ pub enum ServerFrame {
         payload: Value,
         /// Event id.
         id: String,
+        /// Stable domain occurrence or bus message id, when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence_id: Option<String>,
         /// RFC 3339 UTC timestamp.
         timestamp: String,
     },
@@ -92,6 +99,7 @@ impl ServerFrame {
             event: message.event.clone(),
             payload: message.payload.clone(),
             id: message.id.clone(),
+            occurrence_id: message.occurrence_id.clone(),
             timestamp: message.timestamp.clone(),
         }
     }

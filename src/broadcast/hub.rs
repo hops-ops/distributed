@@ -54,6 +54,7 @@ struct ChannelState {
     members: HashMap<String, PresenceMember>,
     subscribers: usize,
     idle_seq: u64,
+    seen_occurrences: HashSet<String>,
 }
 
 /// Who is currently on a presence channel.
@@ -263,6 +264,11 @@ impl BroadcastHub {
 
     /// Map a bus event onto matching channels and publish locally.
     ///
+    /// A canonical [`DomainEventOccurrence`] is decoded first: routes
+    /// interpolate against its typed body, and the occurrence id is kept so a
+    /// broker retry is not a second client-visible event. Payloads that are
+    /// not occurrences are treated as raw integration events.
+    ///
     /// Literal routes always fire. Template routes fire when every `{field}`
     /// is present on a JSON object payload. A non-JSON payload still fires
     /// literal routes, with the raw bytes wrapped as a JSON string.
@@ -270,19 +276,25 @@ impl BroadcastHub {
         if message.kind != MessageKind::Event {
             return;
         }
-        let payload = decode_payload(&message.payload);
+        let decoded = decode_bus_event(message);
         for route in self
             .routes
             .iter()
-            .filter(|route| route.event == message.name)
+            .filter(|route| route.event == decoded.event)
         {
-            let Some(channel) = interpolate_channel(&route.channel, &payload) else {
+            let Some(channel) = interpolate_channel(&route.channel, &decoded.payload) else {
                 continue;
             };
             if ChannelName::parse(&channel).is_err() {
                 continue;
             }
-            let _ = self.publish(&channel, message.name.clone(), payload.clone());
+            let _ = self.publish_with_identity(
+                &channel,
+                decoded.event.clone(),
+                decoded.payload.clone(),
+                decoded.occurrence_id.clone(),
+                decoded.timestamp.clone(),
+            );
         }
     }
 
@@ -304,16 +316,43 @@ impl BroadcastHub {
         event: String,
         payload: Value,
     ) -> Result<Arc<BroadcastMessage>, BroadcastError> {
+        self.publish_with_identity(
+            channel,
+            event,
+            payload,
+            None,
+            rfc3339_utc(crate::time::now()),
+        )
+    }
+
+    fn publish_with_identity(
+        &self,
+        channel: &str,
+        event: String,
+        payload: Value,
+        occurrence_id: Option<String>,
+        timestamp: String,
+    ) -> Result<Arc<BroadcastMessage>, BroadcastError> {
         let message = Arc::new(BroadcastMessage {
             channel: channel.to_string(),
             event,
             payload,
             id: Uuid::now_v7().to_string(),
-            timestamp: rfc3339_utc(crate::time::now()),
+            occurrence_id: occurrence_id.clone(),
+            timestamp,
         });
         let mut channels = lock(&self.channels);
         self.ensure_channel(&mut channels, channel)?;
         let state = channels.get_mut(channel).expect("channel inserted above");
+        if let Some(occurrence_id) = occurrence_id.as_deref() {
+            if !state.seen_occurrences.insert(occurrence_id.to_string()) {
+                return Ok(message);
+            }
+            if state.seen_occurrences.len() > self.history_limit.max(self.capacity).max(1) * 4 {
+                state.seen_occurrences.clear();
+                state.seen_occurrences.insert(occurrence_id.to_string());
+            }
+        }
         state.history.push_back(Arc::clone(&message));
         while state.history.len() > self.history_limit {
             state.history.pop_front();
@@ -401,6 +440,7 @@ impl ChannelState {
             members: HashMap::new(),
             subscribers: 0,
             idle_seq: 0,
+            seen_occurrences: HashSet::new(),
         }
     }
 }
@@ -552,6 +592,37 @@ impl Drop for ConnectionSubscriptions {
         for channel in self.channels.drain() {
             self.hub.unsubscribe(&channel, &self.connection_id);
         }
+    }
+}
+
+struct DecodedBusEvent {
+    event: String,
+    payload: Value,
+    occurrence_id: Option<String>,
+    timestamp: String,
+}
+
+fn decode_bus_event(message: &Message) -> DecodedBusEvent {
+    if let Ok(occurrence) =
+        crate::domain_event::DomainEventOccurrence::from_canonical_bytes(&message.payload)
+    {
+        let payload = decode_payload(occurrence.body_bytes());
+        let timestamp = rfc3339_utc(
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis(occurrence.occurred_at_unix_ms()),
+        );
+        return DecodedBusEvent {
+            event: occurrence.descriptor().name.to_string(),
+            payload,
+            occurrence_id: Some(occurrence.id().to_string()),
+            timestamp,
+        };
+    }
+    DecodedBusEvent {
+        event: message.name.clone(),
+        payload: decode_payload(&message.payload),
+        occurrence_id: message.id.clone(),
+        timestamp: rfc3339_utc(crate::time::now()),
     }
 }
 

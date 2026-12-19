@@ -304,6 +304,64 @@ fn connection_subscription_limit_is_enforced() {
     assert_eq!(error, BroadcastError::TooManySubscriptions);
 }
 
+#[tokio::test]
+async fn ingest_decodes_domain_occurrence_body_and_dedupes_retries() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use crate::domain_event::{
+        DomainEventBodyDescriptor, DomainEventDescriptor, DomainEventEnvelope,
+        DomainEventOccurrence,
+    };
+
+    let descriptor = DomainEventDescriptor {
+        name: "todo.created".into(),
+        version: 1,
+        body: DomainEventBodyDescriptor::distributed_json(
+            crate::domain_event::DomainEventBodyKind::Event,
+            "TodoCreated",
+            1,
+            "todo-created-v1",
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+    };
+    let occurrence = DomainEventOccurrence::capture(
+        descriptor,
+        DomainEventEnvelope {
+            aggregate_type: "todo".into(),
+            aggregate_id: "todo-1".into(),
+            aggregate_sequence: 1,
+            publication_ordinal: 0,
+            occurred_at: UNIX_EPOCH + Duration::from_secs(1),
+            metadata: Default::default(),
+        },
+        &json!({"owner_id": "alice", "title": "milk"}),
+    )
+    .unwrap();
+    let bytes = occurrence.canonical_bytes().unwrap();
+
+    let hub = BroadcastHub::builder()
+        .route("todo.created", "public:todos")
+        .route("todo.created", "user:{owner_id}")
+        .build();
+    let anonymous = Session::new();
+    let alice = session_user("alice");
+    let mut public = hub.subscribe(&anonymous, "public:todos", "p").unwrap();
+    let mut user = hub.subscribe(&alice, "user:alice", "u").unwrap();
+
+    let message = Message::new("todo.created", MessageKind::Event, bytes).with_id(occurrence.id());
+    hub.ingest(&message);
+    hub.ingest(&message);
+
+    let public_event = public.recv().await.unwrap();
+    let user_event = user.recv().await.unwrap();
+    assert_eq!(public_event.payload["title"], "milk");
+    assert_eq!(public_event.payload["owner_id"], "alice");
+    assert_eq!(public_event.occurrence_id.as_deref(), Some(occurrence.id()));
+    assert_eq!(user_event.occurrence_id, public_event.occurrence_id);
+    assert!(public.try_recv().is_err());
+    assert!(user.try_recv().is_err());
+}
+
 #[test]
 fn client_frame_parses_subscribe_unsubscribe_ping() {
     assert_eq!(

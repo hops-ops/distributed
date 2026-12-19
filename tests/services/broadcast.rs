@@ -100,6 +100,7 @@ async fn websocket_subscribe_receive_unsubscribe_round_trip() {
             payload,
             id,
             timestamp,
+            ..
         } => {
             assert_eq!(channel, "public:news");
             assert_eq!(event, "news.posted");
@@ -295,6 +296,108 @@ async fn sse_denies_private_channel_without_session() {
         .await
         .unwrap();
     assert_eq!(response.status(), 403);
+}
+
+#[tokio::test]
+async fn published_domain_occurrence_routes_body_fields_through_outbox_and_bus() {
+    use std::time::Duration;
+
+    use distributed::domain_event::DomainState;
+    use distributed::microsvc::HasOutboxStore;
+    use distributed::outbox_worker::{BusPublisher, OutboxDispatcher, OutboxStore};
+    use distributed::{sourced, AggregateBuilder, Entity, InMemoryRepository, Queueable};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainState)]
+    #[domain_state(version = 1)]
+    struct BroadcastTodoState {
+        todo_id: String,
+        owner_id: String,
+        title: String,
+    }
+
+    #[derive(Default)]
+    struct BroadcastTodo {
+        entity: Entity,
+        owner_id: String,
+        title: String,
+    }
+
+    impl From<&BroadcastTodo> for BroadcastTodoState {
+        fn from(todo: &BroadcastTodo) -> Self {
+            Self {
+                todo_id: todo.entity.id().to_owned(),
+                owner_id: todo.owner_id.clone(),
+                title: todo.title.clone(),
+            }
+        }
+    }
+
+    #[sourced(
+        entity,
+        events = "BroadcastTodoEvent",
+        aggregate_type = "todo",
+        domain_state = BroadcastTodoState
+    )]
+    impl BroadcastTodo {
+        #[event("todo.created", version = 1, domain)]
+        fn create(&mut self, todo_id: String, owner_id: String, title: String) {
+            self.entity.set_id(todo_id);
+            self.owner_id = owner_id;
+            self.title = title;
+        }
+    }
+
+    let repo = InMemoryRepository::new()
+        .queued()
+        .aggregate::<BroadcastTodo>();
+    let mut todo = BroadcastTodo::default();
+    todo.create("todo-1".into(), "alice".into(), "milk".into())
+        .unwrap();
+    repo.publish_events().commit(&mut todo).await.unwrap();
+    let pending = repo.outbox_store().pending(usize::MAX).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let occurrence_bytes = pending[0].payload.clone();
+    let occurrence_id = pending[0].id().to_string();
+
+    let bus = InMemoryBus::new();
+    let dispatcher = OutboxDispatcher::new(
+        repo.outbox_store(),
+        BusPublisher::new(Arc::new(bus.clone())),
+        "broadcast-outbox",
+        Duration::from_secs(30),
+        3,
+    );
+    dispatcher.dispatch_batch(10).await.unwrap();
+
+    let hub = Arc::new(
+        BroadcastHub::builder()
+            .route("todo.created", "public:todos")
+            .route("todo.created", "user:{owner_id}")
+            .build(),
+    );
+    let mut alice = distributed::microsvc::Session::new();
+    alice.set(distributed::microsvc::USER_ID_KEY, "alice");
+    let mut user = hub.subscribe(&alice, "user:alice", "u").unwrap();
+
+    bus.subscribe(Arc::clone(&hub), RunOptions::until_idle())
+        .await
+        .unwrap();
+    let first = user.recv().await.unwrap();
+    assert_eq!(first.event, "todo.created");
+    assert_eq!(first.payload["owner_id"], "alice");
+    assert_eq!(first.payload["title"], "milk");
+    assert_eq!(first.occurrence_id.as_deref(), Some(occurrence_id.as_str()));
+
+    hub.ingest(
+        &distributed::bus::Message::new(
+            "todo.created",
+            distributed::bus::MessageKind::Event,
+            occurrence_bytes,
+        )
+        .with_id(occurrence_id),
+    );
+    assert!(user.try_recv().is_err());
 }
 
 #[tokio::test]

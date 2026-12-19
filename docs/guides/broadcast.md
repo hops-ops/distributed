@@ -44,7 +44,11 @@ let app = router(Arc::clone(&hub));
 ```
 
 `{field}` templates are filled from the JSON event payload. A missing field
-skips that rule.
+skips that rule. A framework domain event is decoded as a
+`DomainEventOccurrence` first, so templates see the typed body rather than
+the envelope. Raw integration-event JSON is still accepted. The hub keeps
+the occurrence id on each delivered frame and drops a broker retry of the
+same occurrence on the same channel. The SSE `id` remains a local cursor.
 
 Each process that pushes to its own sockets needs its own bus consumer
 group (the hub generates one). Run it like any other subscriber:
