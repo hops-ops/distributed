@@ -53,6 +53,7 @@
 import {
 	watchZones,
 	type EntityFields,
+	type FieldValue,
 	type FreezeMessage,
 	type GameSocketFactory,
 	type RenderedEntity,
@@ -391,6 +392,17 @@ export type MobPitClientOptions = Readonly<{
 	pinContent?: boolean;
 	/** The world's live version, for a reload no room named (default ''). */
 	liveVersion?: () => Promise<string>;
+	/**
+	 * Replace the scratch-buffer `pit_step`. The generated client skips loading
+	 * that module when this is set (`predict` on the generated options). Zone
+	 * watches, doorway handoffs and `handoffFrame` stay on this client. The
+	 * WebGPU shell passes a step that calls `pit_step` inside its renderer.
+	 */
+	predict?: (
+		state: EntityFields,
+		input: pit.PitInput,
+		dtMs: number
+	) => Readonly<Record<string, FieldValue>>;
 }>;
 
 export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
@@ -412,9 +424,14 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		pingIntervalMs: 500,
 		handoffRecovery: 'rejoin-source',
 		inputDtMs: 1000 / 30,
-		// Prediction: the generated default, `pit_step` compiled to WASM,
-		// carried on through doorways in the next room's frame.
-		prediction: { handoffFrame: pitHandoffFrame }
+		// Prediction: the generated scratch-buffer step, unless the caller
+		// supplies `predict` (the WebGPU renderer calls `pit_step` in-process).
+		// Either way the doorway handoff rewrites the capsule into the next
+		// room's frame.
+		prediction: {
+			handoffFrame: pitHandoffFrame,
+			...(options.predict === undefined ? {} : { predict: options.predict })
+		}
 	});
 	typedRef = typed;
 	// ---- live content ----
@@ -458,8 +475,10 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		(h) => typed.on('hello', h),
 		(value) => typed.client.setControlledEntity(value.entity)
 	);
-	// The predicted step's context is the room (its seeded obstacles are
+	// The scratch-buffer step's context is the room (its seeded obstacles are
 	// generated inside the step): follow the authority and the world seed.
+	// A custom `predict` has no generated module (`typed.prediction` is
+	// undefined); that caller reads the room itself on each step.
 	const setRoomContext = () => {
 		const room = parseRoom(typed.client.authority?.zoneId ?? '');
 		if (room === undefined) return;

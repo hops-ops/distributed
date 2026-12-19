@@ -72,6 +72,27 @@ Ports:
 `GAME_DEMOS_PORT`, `GAME_DEMOS_CLIENT_PORT`. Open a second browser (or
 `?player=two`) to see another player interpolated.
 
+**WebGPU (three-rs-wasm).** A second page draws the same rooms with
+[`takahirox/three-rs-wasm`](https://github.com/takahirox/three-rs-wasm)
+pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. It is its own crate,
+`examples/game/renderer` (Rust 1.100, excluded from this repo's workspace
+and from CI's Rust 1.83). Babylon at `/mobpit/` is unchanged.
+
+```sh
+examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
+examples/game/run.sh mobpit
+# → http://localhost:5173/mobpit/webgpu/
+```
+
+The page keeps `client.ts` for watches, handoffs and the input pacer. The
+predicted step and the room meshes call `pit_step` / `pit_room` / `terrain`
+inside the renderer. Proximity wake and the bow path still use the generated
+pure module. Needs a WebGPU browser; there is no WebGL2 fallback. Build,
+caveats (the wgpu vendor patch Cargo will not apply, `Light::Sun`, shadows)
+and what is not drawn yet are in `examples/game/renderer/README.md`.
+`npm run check` and the default `vite build` do not require the wasm
+artifact. `WEBGPU=1 npx vite build` includes the page after `build.sh`.
+
 **The celld dev state only grows.** `celld dev` keeps every write
 (`MOBPIT_DATA_DIR/celld/.celld/dev`; epoch GC, `CELLD_LTX_RETENTION_SECS`,
 stalls rooms by ~20 % of their ticks while it deletes, so it stays off).
