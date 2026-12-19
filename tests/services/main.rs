@@ -4,6 +4,8 @@
 //! module, so `cargo test --test services <name>::` runs what `--test <name>` ran.
 
 mod bomberman;
+#[cfg(feature = "broadcast")]
+mod broadcast;
 mod celld;
 mod e2e_ui_celld_nats_profile;
 mod microsvc;

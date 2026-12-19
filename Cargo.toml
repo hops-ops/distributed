@@ -71,6 +71,9 @@ metrics = []
 diagnostics = ["http", "failure-logs"]
 failure-logs = ["common/failure-logs"]
 http = ["dep:axum", "dep:reqwest", "runtime-tokio"]
+# WebSocket and SSE broadcaster (`distributed::broadcast`): channel fan-out
+# on the event bus, Session-authorized subscribe, Axum routes.
+broadcast = ["http", "axum?/ws", "futures-util/sink"]
 # Knative: `bus::KnativeBus` (and its manifests) and the CloudEvents
 # ingress `microsvc::cloud_events_router`.
 knative = ["http"]
