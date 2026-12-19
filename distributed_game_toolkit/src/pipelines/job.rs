@@ -55,6 +55,8 @@ pub const CANCEL: &str = "generation_job.cancel";
 pub const SAGA_GENERATE: &str = "generation_job.saga_generate";
 /// Saga participant: verify artifacts and reply with the outcome.
 pub const SAGA_VERIFY: &str = "generation_job.saga_verify";
+/// Saga participant: persist moderation approval and mark the job ready.
+pub const SAGA_READY: &str = "generation_job.saga_ready";
 /// Saga participant: cancel the job and reply.
 pub const SAGA_CANCEL: &str = "generation_job.saga_cancel";
 
@@ -1089,6 +1091,42 @@ async fn handle_saga_verify(
     }
 }
 
+async fn handle_saga_ready(
+    ctx: &CausalCommandContext<'_, GenerationJob>,
+    input: AttachReviewInput,
+) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
+    let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
+    let review_id = require_id("review_id", &input.review_id).map_err(rejected)?;
+    let pending = PendingSagaReply::from_context(ctx)?
+        .ok_or_else(|| rejected("saga ready requires a saga command"))?;
+    let repo = ctx.repo();
+    let mut job = load_job(ctx, &job_id).await?;
+    if job.status == STATUS_READY {
+        let reply = pending.succeeded()?;
+        return commit_job(repo, job, Some(reply)).await;
+    }
+    if job.status != STATUS_PENDING_MODERATION {
+        let reply = pending.failed("job is not pending moderation")?;
+        return commit_job(repo, job, Some(reply)).await;
+    }
+    if review_id != job.job_id {
+        let reply = pending.failed("review id must match the job id")?;
+        return commit_job(repo, job, Some(reply)).await;
+    }
+    if job.moderation_review_id != review_id {
+        job.review_attached(review_id.clone()).map_err(rejected)?;
+    }
+    let revision = job.artifact_revision.clone();
+    require_job_review(&job, &review_id, &revision)?;
+    if job.moderation_status != "approved" {
+        job.moderation_recorded("approved".into())
+            .map_err(rejected)?;
+    }
+    job.marked_ready().map_err(rejected)?;
+    let reply = pending.succeeded()?;
+    commit_job(repo, job, Some(reply)).await
+}
+
 async fn handle_saga_cancel(
     ctx: &CausalCommandContext<'_, GenerationJob>,
     input: JobReasonInput,
@@ -1243,6 +1281,14 @@ job_command!(
     handle_saga_verify
 );
 job_command!(
+    SagaReady,
+    SAGA_READY,
+    AttachReviewInput,
+    [distributed::microsvc::TRANSPORT_ROLE],
+    is_transport,
+    handle_saga_ready
+);
+job_command!(
     SagaCancel,
     SAGA_CANCEL,
     JobReasonInput,
@@ -1270,6 +1316,7 @@ where
         .mount(Cancel)
         .mount(SagaGenerate)
         .mount(SagaVerify)
+        .mount(SagaReady)
         .mount(SagaCancel)
 }
 
@@ -1288,6 +1335,7 @@ pub fn mount_generation_job(cell: AggregateCell<GenerationJob>) -> AggregateCell
         .mount(Cancel)
         .mount(SagaGenerate)
         .mount(SagaVerify)
+        .mount(SagaReady)
         .mount(SagaCancel)
 }
 

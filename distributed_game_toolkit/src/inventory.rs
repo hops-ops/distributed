@@ -983,6 +983,20 @@ impl Inventory {
             .ok_or_else(|| "delivery was not recorded".to_string())
     }
 
+    /// Commit and finalize a prepared transfer. Idempotent recovery after the
+    /// session commit decision.
+    pub fn recover_transfer(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+    ) -> Result<(), String> {
+        let op_id = require_op_id("op_id", op_id)?;
+        self.commit_transfer(player_id, &format!("{op_id}:c"), transfer_id)?;
+        self.finalize_outgoing(player_id, &format!("{op_id}:o"), transfer_id)?;
+        self.finalize_incoming(player_id, &format!("{op_id}:i"), transfer_id)
+    }
+
     /// Grant the committed incoming reservation. Idempotent per transfer.
     pub fn finalize_incoming(
         &mut self,
@@ -1525,6 +1539,8 @@ pub const FINALIZE_OUTGOING: &str = "inventory.finalize_outgoing";
 pub const FINALIZE_INCOMING: &str = "inventory.finalize_incoming";
 /// Reserve incoming capacity (transport).
 pub const RESERVE_INCOMING: &str = "inventory.reserve_incoming";
+/// Commit and finalize a transfer after the session decision (transport).
+pub const RECOVER_TRANSFER: &str = "inventory.recover_transfer";
 
 /// Transport input for inventory settlement steps.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
@@ -1652,6 +1668,9 @@ fn apply_inventory_transfer(
                 &incoming,
             )
         }
+        RECOVER_TRANSFER => {
+            inventory.recover_transfer(&input.player_id, &input.op_id, &input.transfer_id)
+        }
         other => Err(format!("unknown inventory transfer command {other}")),
     }
 }
@@ -1683,6 +1702,7 @@ inventory_transfer_command!(AbortInventoryTransfer, ABORT_TRANSFER);
 inventory_transfer_command!(FinalizeOutgoing, FINALIZE_OUTGOING);
 inventory_transfer_command!(FinalizeIncoming, FINALIZE_INCOMING);
 inventory_transfer_command!(ReserveIncoming, RESERVE_INCOMING);
+inventory_transfer_command!(RecoverInventoryTransfer, RECOVER_TRANSFER);
 
 /// Install every inventory command on service routes.
 pub fn install_inventory<D>(routes: Routes<D>) -> Routes<D>
@@ -1704,6 +1724,7 @@ where
         .mount(FinalizeOutgoing)
         .mount(FinalizeIncoming)
         .mount(ReserveIncoming)
+        .mount(RecoverInventoryTransfer)
 }
 
 /// Mount every inventory command.
@@ -1722,6 +1743,7 @@ pub fn mount_inventory(cell: AggregateCell<Inventory>) -> AggregateCell<Inventor
         .mount(FinalizeOutgoing)
         .mount(FinalizeIncoming)
         .mount(ReserveIncoming)
+        .mount(RecoverInventoryTransfer)
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ use distributed_game_toolkit::inventory::{
 use distributed_game_toolkit::trade::session::install_trade_session;
 use distributed_game_toolkit::trade::{
     ProposeOfferInput, TradeIdInput, TradeItemLineInput, TradeOffer, TradeOfferInput, TradeSession,
-    TradeSettlement, TradeSettlementData,
+    TradeSettlement, TradeSettlementData, TRADE_COMPLETED,
 };
 use distributed_game_toolkit::wallet::{install_wallet, Wallet, WalletAmountInput};
 
@@ -297,6 +297,7 @@ impl World {
             session_version: trade.version(),
             initiator_locked_json: String::new(),
             counterparty_locked_json: String::new(),
+            committed: false,
         }
     }
 
@@ -527,6 +528,109 @@ async fn timeout_and_reply_loss_after_each_step_conserves_value() {
         let _ = SagaOutcome::Applied;
         let _ = TradeOffer::default();
     }
+}
+
+#[tokio::test]
+async fn post_commit_timeout_recovers_the_committed_trade() {
+    let world = World::new("t-post-commit-to", 10, 10).await;
+    world
+        .saga
+        .start("t-post-commit-to", world.data().await)
+        .await
+        .unwrap();
+    loop {
+        let session = world
+            .session
+            .repo
+            .get("t-post-commit-to")
+            .await
+            .unwrap()
+            .unwrap();
+        if session.state().status == "committed" {
+            break;
+        }
+        let mut batch = Vec::new();
+        batch.extend(world.take_due(&world.saga_outbox).await);
+        batch.extend(world.take_due(&world.inv[0].outbox).await);
+        batch.extend(world.take_due(&world.inv[1].outbox).await);
+        batch.extend(world.take_due(&world.wallets[0].outbox).await);
+        batch.extend(world.take_due(&world.wallets[1].outbox).await);
+        batch.extend(world.take_due(&world.session.outbox).await);
+        assert!(!batch.is_empty(), "settlement stalled before commit");
+        for message in batch {
+            world.deliver(&message).await;
+        }
+    }
+    world.set_down("Inventory:p1", true);
+    world.pump().await;
+    world.clock.advance(Duration::from_secs(16));
+    world.pump().await;
+    world.set_down("Inventory:p1", false);
+    world.pump().await;
+    let session = world
+        .session
+        .repo
+        .get("t-post-commit-to")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.state().status, TRADE_COMPLETED);
+    assert_eq!(world.inv[0].qty(P1, "potion").await, 0);
+    assert_eq!(world.inv[1].qty(P2, "potion").await, 2);
+    assert_eq!(world.wallets[0].gold(P1).await, 9);
+    assert_eq!(world.wallets[1].gold(P2).await, 6);
+}
+
+#[tokio::test]
+async fn failed_commit_after_the_session_decision_recovers_forward() {
+    let world = World::new("t-commit-fail", 10, 10).await;
+    world
+        .saga
+        .start("t-commit-fail", world.data().await)
+        .await
+        .unwrap();
+    loop {
+        let mut batch = Vec::new();
+        batch.extend(world.take_due(&world.saga_outbox).await);
+        batch.extend(world.take_due(&world.inv[0].outbox).await);
+        batch.extend(world.take_due(&world.inv[1].outbox).await);
+        batch.extend(world.take_due(&world.wallets[0].outbox).await);
+        batch.extend(world.take_due(&world.wallets[1].outbox).await);
+        batch.extend(world.take_due(&world.session.outbox).await);
+        if batch.is_empty() {
+            break;
+        }
+        for message in batch {
+            if message.event_type == "inventory.commit_transfer"
+                && message.destination.as_deref() == Some("Inventory:p1")
+            {
+                let reply = distributed::saga::SagaReply::from_outbox(&message)
+                    .unwrap()
+                    .failed("injected commit failure")
+                    .unwrap();
+                world
+                    .saga
+                    .handle(&SagaMessage::from_outbox(&reply).unwrap())
+                    .await
+                    .unwrap();
+                continue;
+            }
+            world.deliver(&message).await;
+        }
+    }
+    world.pump().await;
+    let session = world
+        .session
+        .repo
+        .get("t-commit-fail")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.state().status, TRADE_COMPLETED);
+    assert_eq!(world.inv[0].qty(P1, "potion").await, 0);
+    assert_eq!(world.inv[1].qty(P2, "potion").await, 2);
+    assert_eq!(world.wallets[0].gold(P1).await, 9);
+    assert_eq!(world.wallets[1].gold(P2).await, 6);
 }
 
 fn destination_for(step: &str, trade_id: &str) -> String {

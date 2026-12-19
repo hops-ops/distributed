@@ -135,6 +135,44 @@ impl SeasonPass {
     fn tier(&self, tier: u32) -> Option<&SeasonTier> {
         self.tiers.iter().find(|t| t.tier == tier)
     }
+
+    /// Claim one unlocked tier reward. The same claim is a no-op.
+    pub fn claim(
+        &mut self,
+        actor: &str,
+        admin: bool,
+        tier: u32,
+        track: &str,
+        now_ms: u64,
+    ) -> Result<SeasonPassState, String> {
+        if self.player_id != actor && !admin {
+            return Err("not your season pass".into());
+        }
+        let track = track.trim();
+        if track != TRACK_FREE && track != TRACK_PREMIUM {
+            return Err("track must be free or premium".into());
+        }
+        let Some(def) = self.tier(tier) else {
+            return Err("no such tier".into());
+        };
+        if self.xp < def.xp_required {
+            return Err("tier is locked".into());
+        }
+        if track == TRACK_PREMIUM && !self.premium {
+            return Err("premium track is locked".into());
+        }
+        let already = if track == TRACK_PREMIUM {
+            self.claimed_premium.contains(&tier)
+        } else {
+            self.claimed_free.contains(&tier)
+        };
+        if already {
+            return Ok(self.state());
+        }
+        self.reward_claimed(track.to_string(), tier, now_ms)
+            .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
 }
 
 #[sourced(
@@ -337,40 +375,25 @@ async fn handle_claim(
     input: ClaimPassInput,
 ) -> Result<PreparedCommand<Succeeded<SeasonPassState>>, HandlerError> {
     let pass_id = require_id("pass_id", &input.pass_id).map_err(rejected)?;
-    let track = input.track.trim();
-    if track != TRACK_FREE && track != TRACK_PREMIUM {
-        return Err(rejected("track must be free or premium"));
-    }
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut pass = repo
         .get(&pass_id)
         .await?
         .ok_or_else(|| rejected("no season pass"))?;
-    if pass.player_id != ctx.user_id()? && !ctx.session().has_role(ADMIN_ROLE) {
-        return Err(rejected("not your season pass"));
-    }
-    let Some(tier) = pass.tier(input.tier) else {
-        return Err(rejected("no such tier"));
-    };
-    if pass.xp < tier.xp_required {
-        return Err(rejected("tier is locked"));
-    }
-    if track == TRACK_PREMIUM && !pass.premium {
-        return Err(rejected("premium track is locked"));
-    }
-    let already = if track == TRACK_PREMIUM {
-        pass.claimed_premium.contains(&input.tier)
-    } else {
-        pass.claimed_free.contains(&input.tier)
-    };
-    if already {
-        let state = pass.state();
+    let before = pass.state();
+    let state = pass
+        .claim(
+            ctx.user_id()?,
+            ctx.session().has_role(ADMIN_ROLE),
+            input.tier,
+            &input.track,
+            now,
+        )
+        .map_err(rejected)?;
+    if state == before {
         return repo.commit(pass)?.succeeded(state);
     }
-    pass.reward_claimed(track.to_string(), input.tier, now)
-        .map_err(rejected)?;
-    let state = pass.state();
     repo.publish_events().commit(pass)?.succeeded(state)
 }
 
@@ -470,9 +493,14 @@ mod tests {
         assert_eq!(pass.unlocked_tier(), 0);
         pass.xp_granted("g1".into(), 50, 2).unwrap();
         assert_eq!(pass.unlocked_tier(), 1);
-        pass.reward_claimed(TRACK_FREE.into(), 1, 3).unwrap();
-        pass.reward_claimed(TRACK_FREE.into(), 1, 4).unwrap();
-        assert_eq!(pass.claimed_free, vec![1]);
+        let claimed = pass.claim("p1", false, 1, TRACK_FREE, 3).unwrap();
+        assert_eq!(claimed.last_claim_reward, "free-1");
+        let replay = pass.claim("p1", false, 1, TRACK_FREE, 4).unwrap();
+        assert_eq!(replay.claimed_free, vec![1]);
+        assert_eq!(
+            pass.claim("p2", false, 1, TRACK_FREE, 5).unwrap_err(),
+            "not your season pass"
+        );
         assert!(!pass.premium);
     }
 }

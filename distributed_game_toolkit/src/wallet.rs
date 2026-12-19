@@ -756,6 +756,20 @@ impl Wallet {
         Ok(())
     }
 
+    /// Commit, capture, and credit a prepared transfer. Idempotent recovery
+    /// after the session commit decision.
+    pub fn recover_transfer(
+        &mut self,
+        player_id: &str,
+        transaction_id: &str,
+        transfer_id: &str,
+    ) -> Result<(), String> {
+        let transaction_id = require_op_id("transaction_id", transaction_id)?;
+        self.commit_transfer(player_id, &format!("{transaction_id}:c"), transfer_id)?;
+        self.finalize_capture(player_id, &format!("{transaction_id}:p"), transfer_id)?;
+        self.finalize_credit(player_id, &format!("{transaction_id}:r"), transfer_id)
+    }
+
     fn record(
         &mut self,
         transaction_id: String,
@@ -827,6 +841,8 @@ pub const ABORT_TRANSFER: &str = "wallet.abort_transfer";
 pub const FINALIZE_CAPTURE: &str = "wallet.finalize_capture";
 /// Credit committed proceeds (transport).
 pub const FINALIZE_CREDIT: &str = "wallet.finalize_credit";
+/// Commit, capture, and credit after the session decision (transport).
+pub const RECOVER_TRANSFER: &str = "wallet.recover_transfer";
 
 /// Transport input for wallet settlement.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
@@ -890,6 +906,9 @@ async fn handle_wallet_transfer(
         FINALIZE_CREDIT => {
             wallet.finalize_credit(&input.player_id, &input.transaction_id, &input.transfer_id)
         }
+        RECOVER_TRANSFER => {
+            wallet.recover_transfer(&input.player_id, &input.transaction_id, &input.transfer_id)
+        }
         other => Err(format!("unknown wallet transfer command {other}")),
     };
     let receipt = WalletTransferReceipt {
@@ -933,6 +952,7 @@ wallet_transfer_command!(CommitWalletTransfer, COMMIT_TRANSFER);
 wallet_transfer_command!(AbortWalletTransfer, ABORT_TRANSFER);
 wallet_transfer_command!(FinalizeCapture, FINALIZE_CAPTURE);
 wallet_transfer_command!(FinalizeCredit, FINALIZE_CREDIT);
+wallet_transfer_command!(RecoverWalletTransfer, RECOVER_TRANSFER);
 
 /// Install every wallet command on service routes.
 pub fn install_wallet<D>(routes: Routes<D>) -> Routes<D>
@@ -950,6 +970,7 @@ where
         .mount(AbortWalletTransfer)
         .mount(FinalizeCapture)
         .mount(FinalizeCredit)
+        .mount(RecoverWalletTransfer)
 }
 
 /// Mount every wallet command.
@@ -964,6 +985,7 @@ pub fn mount_wallet(cell: AggregateCell<Wallet>) -> AggregateCell<Wallet> {
         .mount(AbortWalletTransfer)
         .mount(FinalizeCapture)
         .mount(FinalizeCredit)
+        .mount(RecoverWalletTransfer)
 }
 
 #[cfg(test)]

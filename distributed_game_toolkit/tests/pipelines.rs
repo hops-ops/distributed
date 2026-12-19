@@ -6,6 +6,8 @@ mod support;
 
 use std::time::{Duration, SystemTime};
 
+use distributed::microsvc::{Session, TRANSPORT_MESSAGE_ID_CLAIM, TRANSPORT_ROLE};
+use distributed::outbox::OutboxMessage;
 use distributed::saga::{
     Saga, SagaAction, SagaDefinition, SagaReply, SagaStatus, SagaTimeout, SAGA_TIMEOUT_SCHEDULE,
 };
@@ -19,9 +21,9 @@ use distributed_game_toolkit::pipelines::{
     mount_generation_job, ArtifactRef, AssetGenerationSaga, GenerationSagaData,
     InMemoryGenerationWorker, PipelineKind, VoiceGenerationSaga, WorldCompileSaga, ATTACH_REVIEW,
     CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, HEARTBEAT, MARK_READY, RECORD_DISPATCH,
-    RECORD_MODERATION, RETRY, SAGA_CANCEL, SAGA_GENERATE, SAGA_VERIFY, STATUS_CANCELLED,
-    STATUS_DISPATCHED, STATUS_FAILED, STATUS_GENERATING, STATUS_PENDING_MODERATION, STATUS_READY,
-    STATUS_REQUESTED, STATUS_VERIFYING, SUBMIT, VERIFY,
+    RECORD_MODERATION, RETRY, SAGA_CANCEL, SAGA_GENERATE, SAGA_READY, SAGA_VERIFY,
+    STATUS_CANCELLED, STATUS_DISPATCHED, STATUS_FAILED, STATUS_GENERATING,
+    STATUS_PENDING_MODERATION, STATUS_READY, STATUS_REQUESTED, STATUS_VERIFYING, SUBMIT, VERIFY,
 };
 use distributed_game_toolkit::GENERATION_WORKER_ROLE;
 use serde_json::json;
@@ -403,6 +405,46 @@ fn saga_now() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_millis(support::T0)
 }
 
+fn saga_session(command: &OutboxMessage) -> Session {
+    let mut session = session("saga", TRANSPORT_ROLE);
+    session.set(TRANSPORT_MESSAGE_ID_CLAIM, command.id());
+    for (key, value) in &command.metadata {
+        session.set(key, value);
+    }
+    session
+}
+
+fn reply_for(
+    cell_outbox: Vec<OutboxMessage>,
+    command: &OutboxMessage,
+) -> distributed::saga::SagaMessage {
+    let reply = cell_outbox
+        .into_iter()
+        .find(|message| {
+            message.event_type == "saga-reply"
+                && message
+                    .metadata
+                    .get("saga-command-id")
+                    .is_some_and(|id| id == command.id())
+        })
+        .unwrap_or_else(|| panic!("participant stages a saga reply for {}", command.id()));
+    distributed::saga::SagaMessage::from_outbox(&reply).unwrap()
+}
+
+async fn dispatch_saga<A: distributed::Aggregate + Send + Sync + 'static>(
+    cell: &distributed::microsvc::cell_host::AggregateCell<A>,
+    command: &OutboxMessage,
+) {
+    dispatch(
+        cell,
+        &command.event_type,
+        serde_json::from_slice(&command.payload).unwrap(),
+        saga_session(command),
+    )
+    .await
+    .unwrap();
+}
+
 fn succeeded(command: &distributed::outbox::OutboxMessage) -> distributed::saga::SagaMessage {
     let reply = SagaReply::from_outbox(command)
         .unwrap()
@@ -454,55 +496,44 @@ async fn asset_generation_saga_opens_review_and_stages_release() {
     let mut data = GenerationSagaData::new("job-saga", PipelineKind::Avatar3D, "p1");
     data.external_run_id = receipt.external_run_id.clone();
     let started = saga.start("saga-avatar", data, saga_now()).unwrap();
-    let dispatch_cmd = single_command(&started.messages);
+    let dispatch_cmd = single_command(&started.messages).clone();
     assert_eq!(dispatch_cmd.event_type, SAGA_GENERATE);
 
-    dispatch(
-        &jobs,
-        RECORD_DISPATCH,
-        json!({ "job_id": "job-saga", "external_run_id": receipt.external_run_id }),
-        worker(),
-    )
-    .await
-    .unwrap();
+    dispatch_saga(&jobs, &dispatch_cmd).await;
+    drive_after_dispatch(&jobs, "job-saga").await;
+    let verify = saga
+        .handle(
+            &reply_for(jobs.durable_outbox().unwrap(), &dispatch_cmd),
+            saga_now(),
+        )
+        .unwrap();
+    let verify_cmd = single_command(&verify.messages).clone();
+    assert_eq!(verify_cmd.event_type, SAGA_VERIFY);
+    dispatch_saga(&jobs, &verify_cmd).await;
     assert_eq!(
         jobs.load().await.unwrap().unwrap().state().status,
-        STATUS_DISPATCHED
+        STATUS_PENDING_MODERATION
     );
-    drive_after_dispatch(&jobs, "job-saga").await;
 
-    let verify = saga.handle(&succeeded(dispatch_cmd), saga_now()).unwrap();
-    let verify_cmd = single_command(&verify.messages);
-    assert_eq!(verify_cmd.event_type, SAGA_VERIFY);
-    dispatch(&jobs, VERIFY, json!({ "job_id": "job-saga" }), worker())
-        .await
+    let moderate = saga
+        .handle(
+            &reply_for(jobs.durable_outbox().unwrap(), &verify_cmd),
+            saga_now(),
+        )
         .unwrap();
-
-    let moderate = saga.handle(&succeeded(verify_cmd), saga_now()).unwrap();
-    let moderate_cmd = single_command(&moderate.messages);
+    let moderate_cmd = single_command(&moderate.messages).clone();
     assert_eq!(
         moderate_cmd.event_type,
         distributed_game_toolkit::content_review::SAGA_SUBMIT
     );
-    dispatch(
-        &reviews,
-        REVIEW_SUBMIT,
-        json!({ "review_id": "job-saga", "content_id": "job-saga" }),
-        session("p1", "player"),
-    )
-    .await
-    .unwrap();
-    dispatch(
-        &jobs,
-        ATTACH_REVIEW,
-        json!({ "job_id": "job-saga", "review_id": "job-saga" }),
-        worker(),
-    )
-    .await
-    .unwrap();
+    dispatch_saga(&reviews, &moderate_cmd).await;
     assert_eq!(
         reviews.load().await.unwrap().unwrap().state().status,
         STATUS_PENDING
+    );
+    assert_eq!(
+        jobs.load().await.unwrap().unwrap().state().status,
+        STATUS_PENDING_MODERATION
     );
 
     dispatch(
@@ -513,27 +544,37 @@ async fn asset_generation_saga_opens_review_and_stages_release() {
     )
     .await
     .unwrap();
-    approve_and_ready(&jobs, "job-saga").await;
+    let ready = saga
+        .handle(
+            &reply_for(reviews.durable_outbox().unwrap(), &moderate_cmd),
+            saga_now(),
+        )
+        .unwrap();
+    let ready_cmd = single_command(&ready.messages).clone();
+    assert_eq!(ready_cmd.event_type, SAGA_READY);
+    dispatch_saga(&jobs, &ready_cmd).await;
+    assert_eq!(
+        jobs.load().await.unwrap().unwrap().state().status,
+        STATUS_READY
+    );
 
-    let stage = saga.handle(&succeeded(moderate_cmd), saga_now()).unwrap();
-    let stage_cmd = single_command(&stage.messages);
+    let stage = saga
+        .handle(
+            &reply_for(jobs.durable_outbox().unwrap(), &ready_cmd),
+            saga_now(),
+        )
+        .unwrap();
+    let stage_cmd = single_command(&stage.messages).clone();
     assert_eq!(
         stage_cmd.event_type,
         distributed_game_toolkit::content_release::SAGA_PROMOTE
     );
-    dispatch(
-        &releases,
-        PROMOTE,
-        json!({
-            "channel": "staging",
-            "version": "job-saga",
-            "notes": "staged generation job job-saga"
-        }),
-        session("rel", "content-admin"),
+    dispatch_saga(&releases, &stage_cmd).await;
+    saga.handle(
+        &reply_for(releases.durable_outbox().unwrap(), &stage_cmd),
+        saga_now(),
     )
-    .await
     .unwrap();
-    saga.handle(&succeeded(stage_cmd), saga_now()).unwrap();
 
     assert_eq!(saga.status(), SagaStatus::Completed);
     assert_eq!(
@@ -641,8 +682,19 @@ async fn voice_and_world_sagas_stage_release_on_the_happy_path() {
     .await
     .unwrap();
     approve_and_ready(&voice_jobs, "job-voice").await;
-    let stage = voice
+    let ready = voice
         .handle(&succeeded(single_command(&moderate.messages)), saga_now())
+        .unwrap();
+    assert_eq!(single_command(&ready.messages).event_type, SAGA_READY);
+    dispatch_saga(&voice_jobs, single_command(&ready.messages)).await;
+    let stage = voice
+        .handle(
+            &reply_for(
+                voice_jobs.durable_outbox().unwrap(),
+                single_command(&ready.messages),
+            ),
+            saga_now(),
+        )
         .unwrap();
     dispatch(
         &voice_releases,

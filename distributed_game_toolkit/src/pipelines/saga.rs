@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::job::{
     AttachReviewInput, JobIdInput, JobReasonInput, RecordDispatchInput, ATTACH_REVIEW, SAGA_CANCEL,
-    SAGA_GENERATE, SAGA_VERIFY,
+    SAGA_GENERATE, SAGA_READY, SAGA_VERIFY,
 };
 use super::kind::PipelineKind;
 use crate::content_release::{PromoteReleaseInput, CONTENT_RELEASE};
@@ -133,6 +133,18 @@ fn attach_review_compensation(data: &GenerationSagaData) -> Result<SagaCommand, 
     )
 }
 
+fn ready_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
+    SagaCommand::json(
+        data.job_cell(),
+        SAGA_READY,
+        &AttachReviewInput {
+            job_id: data.job_id.clone(),
+            review_id: data.review_id.clone(),
+        },
+    )
+    .map(Into::into)
+}
+
 fn stage_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
     SagaCommand::json(
         data.release_cell(),
@@ -177,6 +189,7 @@ impl SagaDefinition for AssetGenerationSaga {
             SagaStep::new("dispatch", GENERATE_TIMEOUT),
             SagaStep::new("verify", STEP_TIMEOUT),
             SagaStep::new("moderate", STEP_TIMEOUT),
+            SagaStep::new("ready", STEP_TIMEOUT),
             SagaStep::new("stage", STEP_TIMEOUT),
         ];
         STEPS
@@ -187,6 +200,7 @@ impl SagaDefinition for AssetGenerationSaga {
             "dispatch" => dispatch_action(saga_id, data),
             "verify" => verify_action(data),
             "moderate" => moderate_action(data),
+            "ready" => ready_action(data),
             "stage" => stage_action(data),
             other => Err(unknown_step(other)),
         }
@@ -202,6 +216,7 @@ impl SagaDefinition for AssetGenerationSaga {
             "dispatch" => cancel_job(data, "generation dispatch compensated"),
             "verify" => cancel_job(data, "license or hash verification compensated"),
             "moderate" => cancel_job(data, "moderation compensated"),
+            "ready" => cancel_job(data, "ready transition compensated"),
             "stage" => Ok(None),
             other => Err(unknown_step(other)),
         }
@@ -332,6 +347,10 @@ mod tests {
             crate::content_review::SAGA_SUBMIT
         );
         assert_eq!(
+            command_type(AssetGenerationSaga::action("ready", "s1", &data).unwrap()),
+            SAGA_READY
+        );
+        assert_eq!(
             command_type(AssetGenerationSaga::action("stage", "s1", &data).unwrap()),
             crate::content_release::SAGA_PROMOTE
         );
@@ -343,7 +362,7 @@ mod tests {
 
     #[test]
     fn voice_saga_reuses_the_asset_steps() {
-        assert_eq!(VoiceGenerationSaga::steps().len(), 4);
+        assert_eq!(VoiceGenerationSaga::steps().len(), 5);
         assert_eq!(VoiceGenerationSaga::SAGA_TYPE, VOICE_GENERATION_SAGA);
         let data = data(PipelineKind::VoiceAndFoley);
         assert_eq!(
