@@ -2,7 +2,7 @@
 //!
 //! Multiple games (Meridian, Mob Pit, Dungeon Crawler, and future titles)
 //! share these [`sourced`](distributed::sourced) domains instead of copying
-//! identity, social, matchmaking, and content-review cells:
+//! identity, social, matchmaking, economy, and content-review cells:
 //!
 //! | Area | Aggregates |
 //! |---|---|
@@ -11,6 +11,8 @@
 //! | Match flow | [`MatchmakingPool`], [`SkillRating`], [`Lobby`] |
 //! | Content and review | [`ContentReview`], [`ContentRelease`] |
 //! | Generation pipelines | [`GenerationJob`] plus asset, voice, and world-compile sagas |
+//! | Economy | [`Inventory`], [`Wallet`], [`TradeSession`], [`AuctionListing`] |
+//! | Store | [`ItemCatalog`], [`StoreOffer`], [`RedemptionCode`], [`LootRoll`] |
 //!
 //! Zone runtime primitives stay in `distributed_game`: `ZoneLease`,
 //! `ZoneState`, `ZoneActivity`, `ContentRollout`, and `PlayerPresence` are
@@ -29,6 +31,7 @@ pub mod content_release;
 pub mod content_review;
 pub mod error;
 pub mod guild;
+pub mod inventory;
 pub mod lobby;
 pub mod matchmaking;
 pub mod party;
@@ -37,7 +40,10 @@ pub mod play_session;
 pub mod player_profile;
 pub mod roles;
 pub mod skill_rating;
+pub mod store;
+pub mod trade;
 pub mod views;
+pub mod wallet;
 
 pub use clock::{now_ms, rejected};
 pub use communication::{
@@ -56,6 +62,10 @@ pub use content_review::{
 pub use guild::{
     mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
     SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
+};
+pub use inventory::{
+    mount_inventory, ConsumeItemInput, CraftItemInput, EquipItemInput, GrantItemInput, Inventory,
+    InventoryState, LockItemInput, UnequipItemInput, UnlockItemInput, INVENTORY,
 };
 pub use lobby::{
     mount_lobby, CreateLobbyInput, JoinLobbyInput, Lobby, LobbyBackfillInput, LobbyIdInput,
@@ -95,7 +105,18 @@ pub use skill_rating::{
     SeasonSoftResetInput, SkillRating, SkillRatingState, ALGORITHM_ELO, ALGORITHM_GLICKO2,
     SKILL_RATING,
 };
-pub use views::{
-    projectors, read_model_catalog, ContentReleases, ContentReviews, GenerationJobs, Guilds,
-    Lobbies, MatchmakingPools, Parties, PlaySessions, PlayerProfiles, SkillRatings, APPLICATION,
+pub use store::{
+    mount_item_catalog, mount_loot_roll, mount_redemption_code, mount_store_offer, roll_loot,
+    ItemCatalog, ItemCatalogState, LootRoll, LootRollState, RedemptionCode, RedemptionCodeState,
+    StoreOffer, StoreOfferState, ITEM_CATALOG, LOOT_ROLL, REDEMPTION_CODE, STORE_OFFER,
 };
+pub use trade::{
+    mount_auction_listing, mount_trade_session, AuctionListing, AuctionListingState, TradeSession,
+    TradeSessionState, TradeSettlement, AUCTION_LISTING, TRADE_SESSION,
+};
+pub use views::{
+    projectors, read_model_catalog, AuctionListings, ContentReleases, ContentReviews, GenerationJobs,
+    Guilds, Inventories, ItemCatalogs, Lobbies, LootRolls, MatchmakingPools, Parties, PlaySessions,
+    PlayerProfiles, RedemptionCodes, SkillRatings, StoreOffers, TradeSessions, Wallets, APPLICATION,
+};
+pub use wallet::{mount_wallet, Wallet, WalletState, WALLET};

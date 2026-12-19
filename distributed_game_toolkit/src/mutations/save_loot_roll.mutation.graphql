@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the roll's post-transition `LootRollState`.
+mutation SaveLootRoll {
+  upsert_loot_rolls(object: $input.roll)
+}

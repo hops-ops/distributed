@@ -27,11 +27,25 @@ primitives.
 | Review | `ContentReview` | Moderator approve/reject with reason and audit trail |
 | Release | `ContentRelease` | Channel/version promotion record |
 | Pipelines | `GenerationJob` | Avatar, biome-kit, voice/foley, and world-chunk generation jobs |
+| Economy | `Inventory` | Stackable and unique items, equipment, escrow locks |
+| Economy | `Wallet` | Multi-currency available/held balances and a double-entry ledger |
+| Economy | `TradeSession` | Two-player offer / lock / confirm / cancel protocol |
+| Economy | `AuctionListing` | Escrow-backed bids, buyout, cancel, settlement, house fee |
+| Store | `ItemCatalog` | Versioned item definitions and loot tables |
+| Store | `StoreOffer` | Time-boxed offers with purchase limits and entitlements |
+| Store | `RedemptionCode` | Single-use or capped promo/creator codes |
+| Store | `LootRoll` | Weighted rolls with the seed recorded on the event |
 
 `AssetGenerationSaga`, `VoiceGenerationSaga`, and `WorldCompileSaga` coordinate
 a job with `ContentReview` (UGC and avatars) and `ContentRelease` (staging).
 Native hosts dispatch workers through `GenerationWorkerClient`; the aggregate
 itself stays `wasm32`-clean.
+
+Cross-cell trade settlement is [`TradeSettlement`](src/trade/mod.rs), a
+`SagaDefinition` that prepares both inventories and wallets, records a
+durable commit on the confirmed session, then finalizes the transfer.
+Compensation before commit aborts the reservation; after commit it re-runs
+the idempotent finalize.
 
 Each aggregate publishes its post-transition state as a domain event.
 [`views`](src/views.rs) projects those events into GraphQL read-model rows.

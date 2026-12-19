@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the wallet's post-transition `WalletState`.
+mutation SaveWallet {
+  upsert_wallets(object: $input.wallet)
+}

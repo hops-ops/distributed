@@ -22,9 +22,12 @@ use distributed_game_toolkit::play_session::{
     mount_play_session, DISCONNECT, HEARTBEAT, LOGIN, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
 use distributed_game_toolkit::player_profile::mount_player_profile;
+use distributed_game_toolkit::roles::ENTITLEMENTS_CLAIM;
 use distributed_game_toolkit::skill_rating::{
     mount_skill_rating, ALGORITHM_ELO, APPLY_MATCH_OUTCOME, INITIALIZE,
 };
+use distributed_game_toolkit::store::{mount_store_offer, CREATE_OFFER, PURCHASE};
+use distributed_game_toolkit::trade::{mount_auction_listing, CREATE_LISTING, PLACE_BID};
 use serde_json::json;
 use support::{cell, clock, dispatch, dispatch_id, rejected_with, session};
 
@@ -1028,4 +1031,161 @@ async fn content_release_promotion_requires_content_admin_and_is_idempotent() {
     .unwrap();
     assert_eq!(next["previous_version"], "1.2.0");
     assert_eq!(next["promotions"], 2);
+}
+
+#[tokio::test]
+async fn store_purchase_uses_host_clock_and_session_entitlements() {
+    let clock = clock();
+    let cell = mount_store_offer(cell("StoreOffer", "starter", &clock));
+    dispatch(
+        &cell,
+        CREATE_OFFER,
+        json!({
+            "offer_id": "starter",
+            "item_def_id": "potion",
+            "quantity": 1,
+            "currency": "gold",
+            "price": 5,
+            "starts_at_ms": support::T0,
+            "ends_at_ms": support::T0 + 1_000,
+            "purchase_limit": 1,
+            "entitlement": "founder"
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let forged = dispatch(
+        &cell,
+        PURCHASE,
+        json!({
+            "offer_id": "starter",
+            "purchase_id": "buy-forged",
+            "entitlements": ["founder"],
+            "now_ms": support::T0
+        }),
+        session("p1", "player"),
+    )
+    .await;
+    assert!(forged.is_err(), "{forged:?}");
+
+    let missing = dispatch(
+        &cell,
+        PURCHASE,
+        json!({ "offer_id": "starter", "purchase_id": "buy-1" }),
+        session("p1", "player"),
+    )
+    .await;
+    assert!(rejected_with(
+        missing.as_ref().unwrap_err(),
+        "entitlement required"
+    ));
+
+    let mut entitled = session("p1", "player");
+    entitled.set(ENTITLEMENTS_CLAIM, "founder");
+    dispatch(
+        &cell,
+        PURCHASE,
+        json!({ "offer_id": "starter", "purchase_id": "buy-1" }),
+        entitled.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cell.load().await.unwrap().unwrap().purchases_of("p1"), 1);
+
+    clock.advance(std::time::Duration::from_millis(1_000));
+    let mut late_session = session("p2", "player");
+    late_session.set(ENTITLEMENTS_CLAIM, "founder");
+    let ended = dispatch(
+        &cell,
+        PURCHASE,
+        json!({ "offer_id": "starter", "purchase_id": "buy-late" }),
+        late_session,
+    )
+    .await;
+    assert!(rejected_with(ended.as_ref().unwrap_err(), "ended"));
+}
+
+#[tokio::test]
+async fn auction_deadline_is_enforced_on_the_host_clock() {
+    let clock = clock();
+    let cell = mount_auction_listing(cell("AuctionListing", "l-deadline", &clock));
+    dispatch(
+        &cell,
+        CREATE_LISTING,
+        json!({
+            "listing_id": "l-deadline",
+            "item_def_id": "sword",
+            "instance_id": "",
+            "quantity": 1,
+            "currency": "gold",
+            "min_bid": 10,
+            "buyout": 40,
+            "house_fee_bps": 0,
+            "ends_at_ms": support::T0 + 50
+        }),
+        session("seller", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        PLACE_BID,
+        json!({
+            "listing_id": "l-deadline",
+            "amount": 10,
+            "hold_id": "h1"
+        }),
+        session("b1", "player"),
+    )
+    .await
+    .unwrap();
+    clock.advance(std::time::Duration::from_millis(50));
+    let late = dispatch(
+        &cell,
+        PLACE_BID,
+        json!({
+            "listing_id": "l-deadline",
+            "amount": 12,
+            "hold_id": "h2"
+        }),
+        session("b2", "player"),
+    )
+    .await;
+    assert!(rejected_with(late.as_ref().unwrap_err(), "has ended"));
+}
+
+#[tokio::test]
+async fn player_cannot_debit_another_players_wallet() {
+    let clock = clock();
+    let cell = distributed_game_toolkit::wallet::mount_wallet(cell("Wallet", "p1", &clock));
+    dispatch(
+        &cell,
+        "wallet.credit",
+        json!({
+            "player_id": "p1",
+            "transaction_id": "mint-1",
+            "currency": "gold",
+            "amount": 20
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    let stolen = dispatch(
+        &cell,
+        "wallet.debit",
+        json!({
+            "player_id": "p1",
+            "transaction_id": "steal-1",
+            "currency": "gold",
+            "amount": 5
+        }),
+        session("p2", "player"),
+    )
+    .await;
+    assert!(stolen.is_err(), "{stolen:?}");
+    let wallet = cell.load().await.unwrap().unwrap();
+    assert_eq!(wallet.available("gold"), 20);
 }
