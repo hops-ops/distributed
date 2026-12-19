@@ -483,8 +483,9 @@ game, and zones spread across servers with handoff, hibernation and live
 content updates. Start with **[`distributed_game/README.md`](distributed_game/README.md)**;
 eight runnable demos are in [`examples/game`](examples/game/README.md).
 Shared non-zone game-service aggregates (profiles, sessions, guilds,
-parties, matchmaking, skill ratings, lobbies, content review, generation
-pipelines) live in
+parties, matchmaking, skill ratings, lobbies, friends, mail, progression,
+leaderboards, sanctions, content review, generation pipelines, inventory,
+wallet, trade, and store) live in
 [`distributed_game_toolkit`](distributed_game_toolkit/README.md).
 
 ---
@@ -744,7 +745,7 @@ The principles above are the short version. The guides are the reference.
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
-| [Game toolkit](distributed_game_toolkit/README.md) | `distributed_game_toolkit`: profiles, sessions, guilds, parties, matchmaking, skill ratings, lobbies, content review, generation pipelines, inventory, wallet, trade, store |
+| [Game toolkit](distributed_game_toolkit/README.md) | `distributed_game_toolkit`: profiles, sessions, guilds, parties, matchmaking, skill ratings, lobbies, friends, mail, progression, leaderboards, sanctions, content review, generation pipelines, inventory, wallet, trade, store |
 
 Contracts and limits, one topic each:
 [bus contract](docs/bus-contract.md) ·

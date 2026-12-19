@@ -61,6 +61,51 @@ use crate::matchmaking::{
     MatchmakingPoolReadyCheckExpiredDomainEvent, MatchmakingPoolSoloEnqueuedDomainEvent,
     MatchmakingPoolTicketCancelledDomainEvent,
 };
+use crate::leaderboard::board::{
+    LeaderboardFrozenDomainEvent, LeaderboardOpenedDomainEvent,
+    LeaderboardScoreSubmittedDomainEvent,
+};
+use crate::leaderboard::season_rollover::{
+    SeasonRolloverClosedDomainEvent, SeasonRolloverConfiguredDomainEvent,
+};
+use crate::progression::achievement::{
+    AchievementClaimedDomainEvent, AchievementInitializedDomainEvent,
+    AchievementProgressedDomainEvent,
+};
+use crate::progression::quest_tracker::{
+    QuestTrackerAbandonedDomainEvent, QuestTrackerAcceptedDomainEvent,
+    QuestTrackerAdvancedDomainEvent, QuestTrackerCompletedDomainEvent,
+    QuestTrackerInitializedDomainEvent, QuestTrackerResetDomainEvent,
+};
+use crate::progression::season_pass::{
+    SeasonPassOpenedDomainEvent, SeasonPassPremiumUnlockedDomainEvent,
+    SeasonPassRewardClaimedDomainEvent, SeasonPassXpGrantedDomainEvent,
+};
+use crate::progression::track::{
+    ProgressionLeveledUpDomainEvent, ProgressionOpenedDomainEvent, ProgressionXpGrantedDomainEvent,
+};
+use crate::sanctions::player_report::{
+    PlayerReportResolvedDomainEvent, PlayerReportSubmittedDomainEvent,
+};
+use crate::sanctions::sanction::{
+    SanctionAppealedDomainEvent, SanctionAppliedDomainEvent, SanctionExpiredDomainEvent,
+    SanctionInitializedDomainEvent, SanctionRevokedDomainEvent,
+};
+use crate::social::player_mail::{
+    PlayerMailAttachmentsClaimedDomainEvent, PlayerMailDeletedDomainEvent,
+    PlayerMailDeliveredDomainEvent, PlayerMailExpiredDomainEvent, PlayerMailInitializedDomainEvent,
+    PlayerMailReadDomainEvent,
+};
+use crate::social::relationship::{
+    RelationshipBlockedDomainEvent, RelationshipFriendRecordedDomainEvent,
+    RelationshipFriendRemovedDomainEvent, RelationshipFriendRequestAcceptedDomainEvent,
+    RelationshipFriendRequestDeclinedDomainEvent, RelationshipFriendRequestReceivedDomainEvent,
+    RelationshipFriendRequestSentDomainEvent, RelationshipInitializedDomainEvent,
+    RelationshipMutedDomainEvent, RelationshipOutgoingCancelledDomainEvent,
+    RelationshipPeerClearedDomainEvent, RelationshipUnblockedDomainEvent,
+    RelationshipUnmutedDomainEvent,
+};
+
 use crate::party::{
     PartyCreatedDomainEvent, PartyDisbandedDomainEvent, PartyInviteAcceptedDomainEvent,
     PartyInviteDeclinedDomainEvent, PartyInviteRevokedDomainEvent, PartyInvitedDomainEvent,
@@ -593,6 +638,214 @@ pub struct ContentReleases {
     pub promotions: i64,
 }
 
+/// One `relationships` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("relationships")]
+pub struct Relationships {
+    /// Principal.
+    #[id("player_id")]
+    pub player_id: String,
+    /// Friends.
+    pub friends: Vec<String>,
+    /// Incoming requests.
+    pub incoming: Vec<String>,
+    /// Outgoing requests.
+    pub outgoing: Vec<String>,
+    /// Blocked players.
+    pub blocked: Vec<String>,
+    /// Muted players.
+    pub muted: Vec<String>,
+}
+
+/// One `player_mail` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("player_mail")]
+pub struct PlayerMail {
+    /// Principal.
+    #[id("player_id")]
+    pub player_id: String,
+    /// Message count.
+    pub message_count: i64,
+    /// Unread count.
+    pub unread_count: i64,
+    /// Unclaimed attachment count.
+    pub unclaimed_count: i64,
+    /// Inbox JSON.
+    pub messages_json: String,
+    /// Last claimed mail id.
+    pub last_claimed_mail_id: String,
+    /// Last claim grants JSON.
+    pub last_claim_grants_json: String,
+}
+
+/// One `progressions` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("progressions")]
+pub struct Progressions {
+    /// Track id.
+    #[id("progression_id")]
+    pub progression_id: String,
+    /// Player.
+    pub player_id: String,
+    /// Track name.
+    pub track: String,
+    /// Total XP.
+    pub xp: i64,
+    /// Level.
+    pub level: i64,
+    /// Last grant amount.
+    pub last_grant_xp: i64,
+    /// Levels gained by the last grant.
+    pub last_levels_gained: i64,
+    /// Last update.
+    pub updated_at_ms: i64,
+}
+
+/// One `quest_trackers` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("quest_trackers")]
+pub struct QuestTrackers {
+    /// Principal.
+    #[id("player_id")]
+    pub player_id: String,
+    /// Active quests.
+    pub active_ids: Vec<String>,
+    /// Completed quests.
+    pub complete_ids: Vec<String>,
+    /// Quest log JSON.
+    pub quests_json: String,
+}
+
+/// One `season_passes` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("season_passes")]
+pub struct SeasonPasses {
+    /// Pass id.
+    #[id("pass_id")]
+    pub pass_id: String,
+    /// Player.
+    pub player_id: String,
+    /// Season.
+    pub season_id: String,
+    /// Season XP.
+    pub xp: i64,
+    /// Highest unlocked tier.
+    pub unlocked_tier: i64,
+    /// Premium unlocked.
+    pub premium: bool,
+    /// Claimed free tiers.
+    pub claimed_free: Vec<i64>,
+    /// Claimed premium tiers.
+    pub claimed_premium: Vec<i64>,
+    /// Last claimed reward.
+    pub last_claim_reward: String,
+}
+
+/// One `achievements` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("achievements")]
+pub struct Achievements {
+    /// Principal.
+    #[id("player_id")]
+    pub player_id: String,
+    /// Unlocked ids.
+    pub unlocked_ids: Vec<String>,
+    /// Claimed ids.
+    pub claimed_ids: Vec<String>,
+    /// Progress JSON.
+    pub entries_json: String,
+    /// Last claimed reward.
+    pub last_claim_reward: String,
+}
+
+/// One `leaderboards` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("leaderboards")]
+pub struct Leaderboards {
+    /// Board id.
+    #[id("board_id")]
+    pub board_id: String,
+    /// Sort order.
+    pub sort_order: String,
+    /// Score policy.
+    pub score_policy: String,
+    /// Scope kind.
+    pub scope: String,
+    /// Scope qualifier.
+    pub scope_id: String,
+    /// Frozen.
+    pub frozen: bool,
+    /// Entry count.
+    pub entry_count: i64,
+    /// Ranked entries JSON.
+    pub entries_json: String,
+}
+
+/// One `season_rollovers` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("season_rollovers")]
+pub struct SeasonRollovers {
+    /// Season id.
+    #[id("season_id")]
+    pub season_id: String,
+    /// Board id.
+    pub board_id: String,
+    /// `open` or `closed`.
+    pub status: String,
+    /// Snapshot JSON.
+    pub snapshot_json: String,
+    /// Reward intents JSON.
+    pub rewards_json: String,
+    /// Close time.
+    pub closed_at_ms: i64,
+}
+
+/// One `player_reports` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("player_reports")]
+pub struct PlayerReports {
+    /// Report id.
+    #[id("report_id")]
+    pub report_id: String,
+    /// Reporter.
+    pub reporter_id: String,
+    /// Subject.
+    pub subject_id: String,
+    /// Category.
+    pub category: String,
+    /// Dedup key.
+    pub dedup_key: String,
+    /// Status.
+    pub status: String,
+    /// Evidence JSON.
+    pub evidence_json: String,
+    /// Resolution.
+    pub resolution: String,
+    /// Resolver.
+    pub resolver_id: String,
+}
+
+/// One `sanctions` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("sanctions")]
+pub struct Sanctions {
+    /// Principal.
+    #[id("player_id")]
+    pub player_id: String,
+    /// Active kinds.
+    pub active_kinds: Vec<String>,
+    /// Mute active.
+    pub muted: bool,
+    /// Queue cooldown active.
+    pub queue_cooldown: bool,
+    /// Ban active.
+    pub banned: bool,
+    /// Records JSON.
+    pub records_json: String,
+    /// Trail length.
+    pub trail_len: i64,
+}
+
 impl AuthorizedReadModel for PlayerProfiles {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new().grant(PLAYER_ROLE, read().all_columns())
@@ -753,6 +1006,96 @@ impl AuthorizedReadModel for LootRolls {
     }
 }
 
+impl AuthorizedReadModel for Relationships {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(
+            PLAYER_ROLE,
+            read()
+                .all_columns()
+                .rows(col("player_id").eq(claim("x-user-id"))),
+        )
+    }
+}
+
+impl AuthorizedReadModel for PlayerMail {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(
+            PLAYER_ROLE,
+            read()
+                .all_columns()
+                .rows(col("player_id").eq(claim("x-user-id"))),
+        )
+    }
+}
+
+impl AuthorizedReadModel for Progressions {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(PLAYER_ROLE, read().all_columns())
+    }
+}
+
+impl AuthorizedReadModel for QuestTrackers {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(
+            PLAYER_ROLE,
+            read()
+                .all_columns()
+                .rows(col("player_id").eq(claim("x-user-id"))),
+        )
+    }
+}
+
+impl AuthorizedReadModel for SeasonPasses {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(PLAYER_ROLE, read().all_columns())
+    }
+}
+
+impl AuthorizedReadModel for Achievements {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(
+            PLAYER_ROLE,
+            read()
+                .all_columns()
+                .rows(col("player_id").eq(claim("x-user-id"))),
+        )
+    }
+}
+
+impl AuthorizedReadModel for Leaderboards {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(PLAYER_ROLE, read().all_columns())
+    }
+}
+
+impl AuthorizedReadModel for SeasonRollovers {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant(PLAYER_ROLE, read().all_columns())
+    }
+}
+
+impl AuthorizedReadModel for PlayerReports {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(MODERATOR_ROLE, read().all_columns())
+            .grant(ADMIN_ROLE, read().all_columns())
+    }
+}
+
+impl AuthorizedReadModel for Sanctions {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                PLAYER_ROLE,
+                read()
+                    .all_columns()
+                    .rows(col("player_id").eq(claim("x-user-id"))),
+            )
+            .grant(MODERATOR_ROLE, read().all_columns())
+            .grant(ADMIN_ROLE, read().all_columns())
+    }
+}
+
 /// Upsert a [`PlayerProfiles`] row.
 #[allow(non_snake_case)]
 pub fn SavePlayerProfile() -> Mutation<()> {
@@ -865,6 +1208,66 @@ pub fn SaveRedemptionCode() -> Mutation<()> {
 #[allow(non_snake_case)]
 pub fn SaveLootRoll() -> Mutation<()> {
     mutation_file!("src/mutations/save_loot_roll.mutation.graphql")
+}
+
+/// Upsert a [`Relationships`] row.
+#[allow(non_snake_case)]
+pub fn SaveRelationship() -> Mutation<()> {
+    mutation_file!("src/mutations/save_relationship.mutation.graphql")
+}
+
+/// Upsert a [`PlayerMail`] row.
+#[allow(non_snake_case)]
+pub fn SavePlayerMail() -> Mutation<()> {
+    mutation_file!("src/mutations/save_player_mail.mutation.graphql")
+}
+
+/// Upsert a [`Progressions`] row.
+#[allow(non_snake_case)]
+pub fn SaveProgression() -> Mutation<()> {
+    mutation_file!("src/mutations/save_progression.mutation.graphql")
+}
+
+/// Upsert a [`QuestTrackers`] row.
+#[allow(non_snake_case)]
+pub fn SaveQuestTracker() -> Mutation<()> {
+    mutation_file!("src/mutations/save_quest_tracker.mutation.graphql")
+}
+
+/// Upsert a [`SeasonPasses`] row.
+#[allow(non_snake_case)]
+pub fn SaveSeasonPass() -> Mutation<()> {
+    mutation_file!("src/mutations/save_season_pass.mutation.graphql")
+}
+
+/// Upsert an [`Achievements`] row.
+#[allow(non_snake_case)]
+pub fn SaveAchievement() -> Mutation<()> {
+    mutation_file!("src/mutations/save_achievement.mutation.graphql")
+}
+
+/// Upsert a [`Leaderboards`] row.
+#[allow(non_snake_case)]
+pub fn SaveLeaderboard() -> Mutation<()> {
+    mutation_file!("src/mutations/save_leaderboard.mutation.graphql")
+}
+
+/// Upsert a [`SeasonRollovers`] row.
+#[allow(non_snake_case)]
+pub fn SaveSeasonRollover() -> Mutation<()> {
+    mutation_file!("src/mutations/save_season_rollover.mutation.graphql")
+}
+
+/// Upsert a [`PlayerReports`] row.
+#[allow(non_snake_case)]
+pub fn SavePlayerReport() -> Mutation<()> {
+    mutation_file!("src/mutations/save_player_report.mutation.graphql")
+}
+
+/// Upsert a [`Sanctions`] row.
+#[allow(non_snake_case)]
+pub fn SaveSanction() -> Mutation<()> {
+    mutation_file!("src/mutations/save_sanction.mutation.graphql")
 }
 
 distributed::projection! {
@@ -1267,6 +1670,203 @@ distributed::projection! {
     };
 }
 
+distributed::projection! {
+    pub const RELATIONSHIPS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_relationships",
+        version: 1,
+        model: Relationships,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                RelationshipInitializedDomainEvent,
+                RelationshipFriendRequestSentDomainEvent,
+                RelationshipFriendRequestReceivedDomainEvent,
+                RelationshipFriendRequestAcceptedDomainEvent,
+                RelationshipFriendRequestDeclinedDomainEvent,
+                RelationshipFriendRemovedDomainEvent,
+                RelationshipFriendRecordedDomainEvent,
+                RelationshipPeerClearedDomainEvent,
+                RelationshipOutgoingCancelledDomainEvent,
+                RelationshipBlockedDomainEvent,
+                RelationshipUnblockedDomainEvent,
+                RelationshipMutedDomainEvent,
+                RelationshipUnmutedDomainEvent,
+            ],
+            mutation: SaveRelationship,
+            input: { relationship: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const PLAYER_MAIL: ProjectionDescriptor<EventualOnly> = {
+        name: "project_player_mail",
+        version: 1,
+        model: PlayerMail,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                PlayerMailInitializedDomainEvent,
+                PlayerMailDeliveredDomainEvent,
+                PlayerMailReadDomainEvent,
+                PlayerMailAttachmentsClaimedDomainEvent,
+                PlayerMailDeletedDomainEvent,
+                PlayerMailExpiredDomainEvent,
+            ],
+            mutation: SavePlayerMail,
+            input: { mail: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const PROGRESSIONS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_progressions",
+        version: 1,
+        model: Progressions,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                ProgressionOpenedDomainEvent,
+                ProgressionXpGrantedDomainEvent,
+                ProgressionLeveledUpDomainEvent,
+            ],
+            mutation: SaveProgression,
+            input: { progression: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const QUEST_TRACKERS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_quest_trackers",
+        version: 1,
+        model: QuestTrackers,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                QuestTrackerInitializedDomainEvent,
+                QuestTrackerAcceptedDomainEvent,
+                QuestTrackerAdvancedDomainEvent,
+                QuestTrackerCompletedDomainEvent,
+                QuestTrackerAbandonedDomainEvent,
+                QuestTrackerResetDomainEvent,
+            ],
+            mutation: SaveQuestTracker,
+            input: { tracker: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const SEASON_PASSES: ProjectionDescriptor<EventualOnly> = {
+        name: "project_season_passes",
+        version: 1,
+        model: SeasonPasses,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                SeasonPassOpenedDomainEvent,
+                SeasonPassXpGrantedDomainEvent,
+                SeasonPassPremiumUnlockedDomainEvent,
+                SeasonPassRewardClaimedDomainEvent,
+            ],
+            mutation: SaveSeasonPass,
+            input: { pass: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const ACHIEVEMENTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_achievements",
+        version: 1,
+        model: Achievements,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                AchievementInitializedDomainEvent,
+                AchievementProgressedDomainEvent,
+                AchievementClaimedDomainEvent,
+            ],
+            mutation: SaveAchievement,
+            input: { achievement: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const LEADERBOARDS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_leaderboards",
+        version: 1,
+        model: Leaderboards,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                LeaderboardOpenedDomainEvent,
+                LeaderboardScoreSubmittedDomainEvent,
+                LeaderboardFrozenDomainEvent,
+            ],
+            mutation: SaveLeaderboard,
+            input: { leaderboard: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const SEASON_ROLLOVERS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_season_rollovers",
+        version: 1,
+        model: SeasonRollovers,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                SeasonRolloverConfiguredDomainEvent,
+                SeasonRolloverClosedDomainEvent,
+            ],
+            mutation: SaveSeasonRollover,
+            input: { rollover: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const PLAYER_REPORTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_player_reports",
+        version: 1,
+        model: PlayerReports,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                PlayerReportSubmittedDomainEvent,
+                PlayerReportResolvedDomainEvent,
+            ],
+            mutation: SavePlayerReport,
+            input: { report: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const SANCTIONS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_sanctions",
+        version: 1,
+        model: Sanctions,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                SanctionInitializedDomainEvent,
+                SanctionAppliedDomainEvent,
+                SanctionAppealedDomainEvent,
+                SanctionRevokedDomainEvent,
+                SanctionExpiredDomainEvent,
+            ],
+            mutation: SaveSanction,
+            input: { sanction: body },
+        },
+    };
+}
+
 /// Physical read-model catalog.
 pub fn read_model_catalog() -> ReadModelCatalog {
     ReadModelCatalog::new(APPLICATION)
@@ -1289,10 +1889,20 @@ pub fn read_model_catalog() -> ReadModelCatalog {
         .table_schema(StoreOffers::schema().clone())
         .table_schema(RedemptionCodes::schema().clone())
         .table_schema(LootRolls::schema().clone())
+        .table_schema(Relationships::schema().clone())
+        .table_schema(PlayerMail::schema().clone())
+        .table_schema(Progressions::schema().clone())
+        .table_schema(QuestTrackers::schema().clone())
+        .table_schema(SeasonPasses::schema().clone())
+        .table_schema(Achievements::schema().clone())
+        .table_schema(Leaderboards::schema().clone())
+        .table_schema(SeasonRollovers::schema().clone())
+        .table_schema(PlayerReports::schema().clone())
+        .table_schema(Sanctions::schema().clone())
 }
 
 /// Modeled projectors for every toolkit view, in catalog order.
-pub fn projectors() -> [SurfaceProjector; 19] {
+pub fn projectors() -> [SurfaceProjector; 29] {
     let mounts = LocalProjectionMounts::builder(APPLICATION, "ordered-domain-events")
         .eventual(PLAYER_PROFILES)
         .eventual(PLAY_SESSIONS)
@@ -1313,6 +1923,16 @@ pub fn projectors() -> [SurfaceProjector; 19] {
         .eventual(STORE_OFFERS)
         .eventual(REDEMPTION_CODES)
         .eventual(LOOT_ROLLS)
+        .eventual(RELATIONSHIPS)
+        .eventual(PLAYER_MAIL)
+        .eventual(PROGRESSIONS)
+        .eventual(QUEST_TRACKERS)
+        .eventual(SEASON_PASSES)
+        .eventual(ACHIEVEMENTS)
+        .eventual(LEADERBOARDS)
+        .eventual(SEASON_ROLLOVERS)
+        .eventual(PLAYER_REPORTS)
+        .eventual(SANCTIONS)
         .build()
         .expect("game toolkit projections");
     [
@@ -1335,6 +1955,16 @@ pub fn projectors() -> [SurfaceProjector; 19] {
         mounts.projector(STORE_OFFERS),
         mounts.projector(REDEMPTION_CODES),
         mounts.projector(LOOT_ROLLS),
+        mounts.projector(RELATIONSHIPS),
+        mounts.projector(PLAYER_MAIL),
+        mounts.projector(PROGRESSIONS),
+        mounts.projector(QUEST_TRACKERS),
+        mounts.projector(SEASON_PASSES),
+        mounts.projector(ACHIEVEMENTS),
+        mounts.projector(LEADERBOARDS),
+        mounts.projector(SEASON_ROLLOVERS),
+        mounts.projector(PLAYER_REPORTS),
+        mounts.projector(SANCTIONS),
     ]
 }
 
@@ -1344,9 +1974,9 @@ mod tests {
 
     #[test]
     fn catalog_and_projectors_compile_against_every_outward_event() {
-        assert_eq!(read_model_catalog().tables.len(), 19);
+        assert_eq!(read_model_catalog().tables.len(), 29);
         let projectors = projectors();
-        assert_eq!(projectors.len(), 19);
+        assert_eq!(projectors.len(), 29);
     }
 
     #[test]

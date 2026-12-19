@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the rollover's post-transition `SeasonRolloverState`.
+mutation SaveSeasonRollover {
+  upsert_season_rollovers(object: $input.rollover)
+}

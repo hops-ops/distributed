@@ -17,8 +17,9 @@ on the same version.
 - **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
   support authoritative multiplayer zones. Leaderboards have moved to
   `distributed_leaderboard`. Shared server-side game-service aggregates
-  live in `distributed_game_toolkit`, including matchmaking pools, skill
-  ratings, and lobbies.
+  live in `distributed_game_toolkit`: identity, sessions, social, matchmaking,
+  lobbies, economy, store, progression, leaderboards, sanctions, content
+  review, and generation pipelines.
 
 ## Before upgrading
 

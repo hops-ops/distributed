@@ -1,6 +1,6 @@
 [package]
 name = "distributed_game_toolkit"
-description = "Server-side, renderer-agnostic game-service aggregates for `distributed`: player identity, sessions, social safety, guilds, parties, matchmaking, skill ratings, lobbies, content review, generation pipelines, inventory, wallet, trade, and store."
+description = "Server-side, renderer-agnostic game-service aggregates for `distributed`: player identity, sessions, social safety, guilds, parties, matchmaking, skill ratings, lobbies, content review, generation pipelines, inventory, wallet, trade, store, progression, leaderboards, and sanctions."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -27,3 +27,4 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 distributed = { path = "..", default-features = false, features = ["sqlite", "graphql", "http"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1", features = ["full", "test-util"] }
+base64 = "0.23.0"

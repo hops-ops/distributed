@@ -2,12 +2,16 @@
 //!
 //! Multiple games (Meridian, Mob Pit, Dungeon Crawler, and future titles)
 //! share these [`sourced`](distributed::sourced) domains instead of copying
-//! identity, social, matchmaking, economy, and content-review cells:
+//! identity, social, matchmaking, economy, progression, and content-review cells:
 //!
 //! | Area | Aggregates |
 //! |---|---|
 //! | Identity and sessions | [`PlayerProfile`], [`PlaySession`] |
 //! | Social and safety | [`CommunicationPreferences`], [`Guild`], [`Party`] |
+//! | Friends and mail | [`Relationship`], [`PlayerMail`] |
+//! | Progression | [`Progression`], [`QuestTracker`], [`SeasonPass`], [`Achievement`] |
+//! | Leaderboards | [`Leaderboard`], [`SeasonRollover`] |
+//! | Sanctions | [`PlayerReport`], [`Sanction`] |
 //! | Match flow | [`MatchmakingPool`], [`SkillRating`], [`Lobby`] |
 //! | Content and review | [`ContentReview`], [`ContentRelease`] |
 //! | Generation pipelines | [`GenerationJob`] plus asset, voice, and world-compile sagas |
@@ -18,7 +22,8 @@
 //! `ZoneState`, `ZoneActivity`, `ContentRollout`, and `PlayerPresence` are
 //! not redefined here. This crate has no WebGPU, WASM, or renderer
 //! dependency. External async jobs use the core `Bus`, `Saga`, `Schedule`,
-//! and `.with_http_command` primitives.
+//! and `.with_http_command` primitives. Cross-cell friendship, mail
+//! delivery, and season close are [`sagas`].
 //!
 //! Each aggregate publishes its post-transition state as a domain event.
 //! [`views`] projects those events into GraphQL read-model rows.
@@ -31,6 +36,7 @@ pub mod content_release;
 pub mod content_review;
 pub mod error;
 pub mod guild;
+pub mod leaderboard;
 pub mod inventory;
 pub mod lobby;
 pub mod matchmaking;
@@ -38,7 +44,11 @@ pub mod party;
 pub mod pipelines;
 pub mod play_session;
 pub mod player_profile;
+pub mod progression;
 pub mod roles;
+pub mod sagas;
+pub mod sanctions;
+pub mod social;
 pub mod skill_rating;
 pub mod store;
 pub mod trade;
@@ -62,6 +72,10 @@ pub use content_review::{
 pub use guild::{
     mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
     SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
+};
+pub use leaderboard::{
+    mount_leaderboard, mount_season_rollover, Leaderboard, LeaderboardState, SeasonRollover,
+    SeasonRolloverState, LEADERBOARD, SEASON_ROLLOVER,
 };
 pub use inventory::{
     mount_inventory, ConsumeItemInput, CraftItemInput, EquipItemInput, GrantItemInput, Inventory,
@@ -97,8 +111,21 @@ pub use player_profile::{
     mount_player_profile, EntitlementInput, MetadataInput, PlayerProfile, PlayerProfileState,
     RegisterProfileInput, RemoveMetadataInput, RenameProfileInput, SetHandleInput, PLAYER_PROFILE,
 };
+pub use progression::{
+    mount_achievement, mount_progression, mount_quest_tracker, mount_season_pass, Achievement,
+    AchievementState, Progression, ProgressionState, QuestTracker, QuestTrackerState, SeasonPass,
+    SeasonPassState, ACHIEVEMENT, PROGRESSION, QUEST_TRACKER, SEASON_PASS,
+};
 pub use roles::{
     ADMIN_ROLE, CONTENT_ADMIN_ROLE, GENERATION_WORKER_ROLE, MODERATOR_ROLE, PLAYER_ROLE,
+};
+pub use sanctions::{
+    active_sanctions, mount_player_report, mount_sanction, PlayerReport, PlayerReportState,
+    Sanction, SanctionState, PLAYER_REPORT, SANCTION,
+};
+pub use social::{
+    mount_player_mail, mount_relationship, PlayerMail, PlayerMailState, Relationship,
+    RelationshipState, PLAYER_MAIL, RELATIONSHIP,
 };
 pub use skill_rating::{
     mount_skill_rating, ApplyMatchOutcomeInput, InitializeRatingInput, MatchOpponent,
@@ -115,8 +142,10 @@ pub use trade::{
     TradeSessionState, TradeSettlement, AUCTION_LISTING, TRADE_SESSION,
 };
 pub use views::{
-    projectors, read_model_catalog, AuctionListings, ContentReleases, ContentReviews, GenerationJobs,
-    Guilds, Inventories, ItemCatalogs, Lobbies, LootRolls, MatchmakingPools, Parties, PlaySessions,
-    PlayerProfiles, RedemptionCodes, SkillRatings, StoreOffers, TradeSessions, Wallets, APPLICATION,
+    projectors, read_model_catalog, Achievements, AuctionListings, ContentReleases, ContentReviews,
+    GenerationJobs, Guilds, Inventories, ItemCatalogs, Leaderboards, Lobbies, LootRolls,
+    MatchmakingPools, Parties, PlayerProfiles, PlayerReports, PlaySessions,
+    Progressions, QuestTrackers, RedemptionCodes, Relationships, Sanctions, SeasonPasses,
+    SeasonRollovers, SkillRatings, StoreOffers, TradeSessions, Wallets, APPLICATION,
 };
 pub use wallet::{mount_wallet, Wallet, WalletState, WALLET};

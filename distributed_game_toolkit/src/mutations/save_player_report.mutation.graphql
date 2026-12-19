@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the report's post-transition `PlayerReportState`.
+mutation SavePlayerReport {
+  upsert_player_reports(object: $input.report)
+}
