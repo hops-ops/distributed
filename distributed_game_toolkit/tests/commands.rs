@@ -668,3 +668,37 @@ async fn auction_deadline_is_enforced_on_the_host_clock() {
     .await;
     assert!(rejected_with(late.as_ref().unwrap_err(), "has ended"));
 }
+
+#[tokio::test]
+async fn player_cannot_debit_another_players_wallet() {
+    let clock = clock();
+    let cell = distributed_game_toolkit::wallet::mount_wallet(cell("Wallet", "p1", &clock));
+    dispatch(
+        &cell,
+        "wallet.credit",
+        json!({
+            "player_id": "p1",
+            "transaction_id": "mint-1",
+            "currency": "gold",
+            "amount": 20
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    let stolen = dispatch(
+        &cell,
+        "wallet.debit",
+        json!({
+            "player_id": "p1",
+            "transaction_id": "steal-1",
+            "currency": "gold",
+            "amount": 5
+        }),
+        session("p2", "player"),
+    )
+    .await;
+    assert!(stolen.is_err(), "{stolen:?}");
+    let wallet = cell.load().await.unwrap().unwrap();
+    assert_eq!(wallet.available("gold"), 20);
+}

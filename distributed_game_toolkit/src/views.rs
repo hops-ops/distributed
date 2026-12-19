@@ -38,11 +38,14 @@ use crate::guild::{
     GuildLeftDomainEvent, GuildRoleChangedDomainEvent,
 };
 use crate::inventory::{
+    InventoryDeliveryReplayedDomainEvent, InventoryIncomingReceivedDomainEvent,
     InventoryItemEquippedDomainEvent, InventoryItemUnequippedDomainEvent,
     InventoryItemsConsumedDomainEvent, InventoryItemsCraftedDomainEvent,
     InventoryItemsGrantedDomainEvent, InventoryItemsLockedDomainEvent,
     InventoryItemsUnlockedDomainEvent, InventoryLockTombstonedDomainEvent,
     InventoryLockedDeliveredDomainEvent, InventoryOpRecordedDomainEvent,
+    InventoryTransferAbortedDomainEvent, InventoryTransferCommittedDomainEvent,
+    InventoryTransferPreparedDomainEvent,
 };
 use crate::party::{
     PartyCreatedDomainEvent, PartyDisbandedDomainEvent, PartyInviteAcceptedDomainEvent,
@@ -70,14 +73,17 @@ use crate::trade::auction::{
     AuctionListingSettledDomainEvent,
 };
 use crate::trade::session::{
-    TradeSessionCancelledDomainEvent, TradeSessionCompletedDomainEvent,
-    TradeSessionConfirmedDomainEvent, TradeSessionOfferLockedDomainEvent,
-    TradeSessionOfferProposedDomainEvent, TradeSessionOpenedDomainEvent,
+    TradeSessionCancelledDomainEvent, TradeSessionCommittedDomainEvent,
+    TradeSessionCompletedDomainEvent, TradeSessionConfirmedDomainEvent,
+    TradeSessionOfferLockedDomainEvent, TradeSessionOfferProposedDomainEvent,
+    TradeSessionOpenedDomainEvent,
 };
 use crate::wallet::{
     WalletCreditedDomainEvent, WalletDebitedDomainEvent, WalletHeldDomainEvent,
     WalletHoldCapturedDomainEvent, WalletHoldReleasedDomainEvent, WalletHoldTombstonedDomainEvent,
-    WalletTxRecordedDomainEvent,
+    WalletTransferAbortedDomainEvent, WalletTransferCapturedDomainEvent,
+    WalletTransferCommittedDomainEvent, WalletTransferCreditedDomainEvent,
+    WalletTransferPreparedDomainEvent, WalletTxRecordedDomainEvent,
 };
 
 /// Application of the read model (catalog and projector owner).
@@ -769,6 +775,11 @@ distributed::projection! {
                 InventoryItemsCraftedDomainEvent,
                 InventoryLockedDeliveredDomainEvent,
                 InventoryOpRecordedDomainEvent,
+                InventoryDeliveryReplayedDomainEvent,
+                InventoryTransferPreparedDomainEvent,
+                InventoryTransferCommittedDomainEvent,
+                InventoryTransferAbortedDomainEvent,
+                InventoryIncomingReceivedDomainEvent,
             ],
             mutation: SaveInventory,
             input: { inventory: body },
@@ -791,6 +802,11 @@ distributed::projection! {
                 WalletHoldReleasedDomainEvent,
                 WalletHoldTombstonedDomainEvent,
                 WalletTxRecordedDomainEvent,
+                WalletTransferPreparedDomainEvent,
+                WalletTransferCommittedDomainEvent,
+                WalletTransferAbortedDomainEvent,
+                WalletTransferCapturedDomainEvent,
+                WalletTransferCreditedDomainEvent,
             ],
             mutation: SaveWallet,
             input: { wallet: body },
@@ -812,6 +828,7 @@ distributed::projection! {
                 TradeSessionConfirmedDomainEvent,
                 TradeSessionCancelledDomainEvent,
                 TradeSessionCompletedDomainEvent,
+                TradeSessionCommittedDomainEvent,
             ],
             mutation: SaveTradeSession,
             input: { trade: body },

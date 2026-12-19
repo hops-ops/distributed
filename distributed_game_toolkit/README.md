@@ -32,9 +32,11 @@ primitives.
 | Store | `RedemptionCode` | Single-use or capped promo/creator codes |
 | Store | `LootRoll` | Weighted rolls with the seed recorded on the event |
 
-Cross-cell trade settlement is [`TradeSettlement`](src/trade.rs), a
-`SagaDefinition` that locks inventory and holds currency on both sides and
-compensates by unlocking and releasing.
+Cross-cell trade settlement is [`TradeSettlement`](src/trade/mod.rs), a
+`SagaDefinition` that prepares both inventories and wallets, records a
+durable commit on the confirmed session, then finalizes the transfer.
+Compensation before commit aborts the reservation; after commit it re-runs
+the idempotent finalize.
 
 Each aggregate publishes its post-transition state as a domain event.
 [`views`](src/views.rs) projects those events into GraphQL read-model rows.

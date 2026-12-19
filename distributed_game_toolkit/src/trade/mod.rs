@@ -27,10 +27,17 @@ pub use session::{
 use std::time::Duration;
 
 use crate::inventory::{
-    DeliverLockedInput, DeliverLockedReceipt, GrantItemInput, GrantedItems, Inventory,
-    LockItemInput, StackLineInput, UnlockItemInput,
+    GrantedItems, Inventory, InventoryTransferInput, LockItemInput, StackLineInput,
+    ABORT_TRANSFER as INVENTORY_ABORT, COMMIT_TRANSFER as INVENTORY_COMMIT, FINALIZE_INCOMING,
+    FINALIZE_OUTGOING, PREPARE_TRANSFER as INVENTORY_PREPARE,
 };
-use crate::wallet::{WalletAmountInput, WalletHoldInput, WalletHoldRefInput};
+use crate::trade::session::{
+    SettlementCommitInput, ABORT_SETTLEMENT, COMMIT_SETTLEMENT, COMPLETE_SETTLEMENT,
+};
+use crate::wallet::{
+    WalletTransferInput, ABORT_TRANSFER as WALLET_ABORT, COMMIT_TRANSFER as WALLET_COMMIT,
+    FINALIZE_CAPTURE, FINALIZE_CREDIT, PREPARE_TRANSFER as WALLET_PREPARE,
+};
 use distributed::saga::{SagaAction, SagaCommand, SagaDefinition, SagaError, SagaStep};
 use serde::{Deserialize, Serialize};
 
@@ -47,15 +54,20 @@ pub struct TradeSettlementData {
     pub initiator_offer: TradeOffer,
     /// Counterparty offer.
     pub counterparty_offer: TradeOffer,
-    /// Authoritative items delivered from the initiator lock.
-    pub initiator_delivered_json: String,
-    /// Authoritative items delivered from the counterparty lock.
-    pub counterparty_delivered_json: String,
+    /// Confirmed `TradeSession` version the settlement is bound to.
+    pub session_version: u64,
+    /// Authoritative items prepared from the initiator inventory.
+    pub initiator_locked_json: String,
+    /// Authoritative items prepared from the counterparty inventory.
+    pub counterparty_locked_json: String,
 }
 
-/// Cross-cell trade settlement: lock both inventories, hold both wallets,
-/// deliver locked items, grant received items, capture holds, credit the
-/// other side. Compensation unlocks and releases.
+/// Cross-cell trade settlement.
+///
+/// Prepare reserves both inventories and wallets. Commit records a durable
+/// decision on the confirmed session. Finalize delivers, grants, captures,
+/// and credits. Compensation before commit aborts the reservation; after
+/// commit, compensation re-runs the idempotent finalize.
 pub struct TradeSettlement;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -68,129 +80,173 @@ impl SagaDefinition for TradeSettlement {
 
     fn steps() -> &'static [SagaStep] {
         const STEPS: &[SagaStep] = &[
-            SagaStep::new("lock_initiator_items", STEP_TIMEOUT),
-            SagaStep::new("lock_counterparty_items", STEP_TIMEOUT),
-            SagaStep::new("hold_initiator_funds", STEP_TIMEOUT),
-            SagaStep::new("hold_counterparty_funds", STEP_TIMEOUT),
-            SagaStep::new("deliver_initiator_items", STEP_TIMEOUT),
-            SagaStep::new("receive_counterparty_items", STEP_TIMEOUT),
-            SagaStep::new("deliver_counterparty_items", STEP_TIMEOUT),
-            SagaStep::new("receive_initiator_items", STEP_TIMEOUT),
-            SagaStep::new("capture_initiator_hold", STEP_TIMEOUT),
-            SagaStep::new("credit_counterparty", STEP_TIMEOUT),
-            SagaStep::new("capture_counterparty_hold", STEP_TIMEOUT),
-            SagaStep::new("credit_initiator", STEP_TIMEOUT),
+            SagaStep::new("prepare_initiator_inventory", STEP_TIMEOUT),
+            SagaStep::new("prepare_counterparty_inventory", STEP_TIMEOUT),
+            SagaStep::new("reserve_counterparty_inventory", STEP_TIMEOUT),
+            SagaStep::new("reserve_initiator_inventory", STEP_TIMEOUT),
+            SagaStep::new("prepare_initiator_wallet", STEP_TIMEOUT),
+            SagaStep::new("prepare_counterparty_wallet", STEP_TIMEOUT),
+            SagaStep::new("commit_session", STEP_TIMEOUT),
+            SagaStep::new("commit_initiator_inventory", STEP_TIMEOUT),
+            SagaStep::new("commit_counterparty_inventory", STEP_TIMEOUT),
+            SagaStep::new("commit_initiator_wallet", STEP_TIMEOUT),
+            SagaStep::new("commit_counterparty_wallet", STEP_TIMEOUT),
+            SagaStep::new("finalize_initiator_outgoing", STEP_TIMEOUT),
+            SagaStep::new("finalize_counterparty_incoming", STEP_TIMEOUT),
+            SagaStep::new("finalize_counterparty_outgoing", STEP_TIMEOUT),
+            SagaStep::new("finalize_initiator_incoming", STEP_TIMEOUT),
+            SagaStep::new("finalize_initiator_capture", STEP_TIMEOUT),
+            SagaStep::new("finalize_counterparty_credit", STEP_TIMEOUT),
+            SagaStep::new("finalize_counterparty_capture", STEP_TIMEOUT),
+            SagaStep::new("finalize_initiator_credit", STEP_TIMEOUT),
+            SagaStep::new("complete_session", STEP_TIMEOUT),
         ];
         STEPS
     }
 
     fn action(step: &str, saga_id: &str, data: &Self::Data) -> Result<SagaAction, SagaError> {
-        let lock_i = format!("{saga_id}:i");
-        let lock_c = format!("{saga_id}:c");
         match step {
-            "lock_initiator_items" => json_cmd(
+            "prepare_initiator_inventory" => json_cmd(
                 inventory_dest(&data.initiator_id),
-                "inventory.lock",
-                &lock_input(&data.initiator_id, saga_id, &lock_i, &data.initiator_offer),
-            ),
-            "lock_counterparty_items" => json_cmd(
-                inventory_dest(&data.counterparty_id),
-                "inventory.lock",
-                &lock_input(
-                    &data.counterparty_id,
-                    &format!("{saga_id}:lock-c"),
-                    &lock_c,
-                    &data.counterparty_offer,
-                ),
-            ),
-            "hold_initiator_funds" => json_cmd(
-                wallet_dest(&data.initiator_id),
-                "wallet.hold",
-                &hold_input(&data.initiator_id, saga_id, &lock_i, &data.initiator_offer),
-            ),
-            "hold_counterparty_funds" => json_cmd(
-                wallet_dest(&data.counterparty_id),
-                "wallet.hold",
-                &hold_input(
-                    &data.counterparty_id,
-                    &format!("{saga_id}:hold-c"),
-                    &lock_c,
-                    &data.counterparty_offer,
-                ),
-            ),
-            "deliver_initiator_items" => json_cmd(
-                inventory_dest(&data.initiator_id),
-                "inventory.deliver_locked",
-                &DeliverLockedInput {
-                    player_id: data.initiator_id.clone(),
-                    op_id: format!("{saga_id}:del-i"),
-                    lock_id: lock_i,
-                },
-            ),
-            "receive_counterparty_items" => json_cmd(
-                inventory_dest(&data.counterparty_id),
-                "inventory.grant",
-                &grant_from_delivery(
-                    &data.counterparty_id,
-                    &format!("{saga_id}:rcv-c"),
-                    &data.initiator_delivered_json,
-                    &data.initiator_offer,
-                )?,
-            ),
-            "deliver_counterparty_items" => json_cmd(
-                inventory_dest(&data.counterparty_id),
-                "inventory.deliver_locked",
-                &DeliverLockedInput {
-                    player_id: data.counterparty_id.clone(),
-                    op_id: format!("{saga_id}:del-c"),
-                    lock_id: lock_c,
-                },
-            ),
-            "receive_initiator_items" => json_cmd(
-                inventory_dest(&data.initiator_id),
-                "inventory.grant",
-                &grant_from_delivery(
+                INVENTORY_PREPARE,
+                &inventory_prepare(
                     &data.initiator_id,
-                    &format!("{saga_id}:rcv-i"),
-                    &data.counterparty_delivered_json,
-                    &data.counterparty_offer,
-                )?,
+                    &format!("{saga_id}:pi"),
+                    saga_id,
+                    &data.initiator_offer,
+                    "",
+                ),
             ),
-            "capture_initiator_hold" => json_cmd(
-                wallet_dest(&data.initiator_id),
-                "wallet.capture_hold",
-                &WalletHoldRefInput {
-                    player_id: data.initiator_id.clone(),
-                    transaction_id: format!("{saga_id}:cap-i"),
-                    hold_id: lock_i,
-                },
-            ),
-            "credit_counterparty" => json_cmd(
-                wallet_dest(&data.counterparty_id),
-                "wallet.credit",
-                &credit_input(
+            "prepare_counterparty_inventory" => json_cmd(
+                inventory_dest(&data.counterparty_id),
+                INVENTORY_PREPARE,
+                &inventory_prepare(
                     &data.counterparty_id,
-                    &format!("{saga_id}:pay-c"),
+                    &format!("{saga_id}:pc"),
+                    saga_id,
+                    &data.counterparty_offer,
+                    "",
+                ),
+            ),
+            "reserve_counterparty_inventory" => json_cmd(
+                inventory_dest(&data.counterparty_id),
+                crate::inventory::RESERVE_INCOMING,
+                &inventory_prepare(
+                    &data.counterparty_id,
+                    &format!("{saga_id}:rc"),
+                    saga_id,
+                    &empty_offer(),
+                    &data.initiator_locked_json,
+                ),
+            ),
+            "reserve_initiator_inventory" => json_cmd(
+                inventory_dest(&data.initiator_id),
+                crate::inventory::RESERVE_INCOMING,
+                &inventory_prepare(
+                    &data.initiator_id,
+                    &format!("{saga_id}:ri"),
+                    saga_id,
+                    &empty_offer(),
+                    &data.counterparty_locked_json,
+                ),
+            ),
+            "prepare_initiator_wallet" => json_cmd(
+                wallet_dest(&data.initiator_id),
+                WALLET_PREPARE,
+                &wallet_prepare(
+                    &data.initiator_id,
+                    &format!("{saga_id}:pwi"),
+                    saga_id,
+                    &data.initiator_offer,
+                    &data.counterparty_offer,
+                ),
+            ),
+            "prepare_counterparty_wallet" => json_cmd(
+                wallet_dest(&data.counterparty_id),
+                WALLET_PREPARE,
+                &wallet_prepare(
+                    &data.counterparty_id,
+                    &format!("{saga_id}:pwc"),
+                    saga_id,
+                    &data.counterparty_offer,
                     &data.initiator_offer,
                 ),
             ),
-            "capture_counterparty_hold" => json_cmd(
-                wallet_dest(&data.counterparty_id),
-                "wallet.capture_hold",
-                &WalletHoldRefInput {
-                    player_id: data.counterparty_id.clone(),
-                    transaction_id: format!("{saga_id}:cap-c"),
-                    hold_id: lock_c,
+            "commit_session" => json_cmd(
+                session_dest(&data.trade_id),
+                COMMIT_SETTLEMENT,
+                &SettlementCommitInput {
+                    trade_id: data.trade_id.clone(),
+                    session_version: data.session_version,
                 },
             ),
-            "credit_initiator" => json_cmd(
+            "commit_initiator_inventory" => json_cmd(
+                inventory_dest(&data.initiator_id),
+                INVENTORY_COMMIT,
+                &inventory_ref(&data.initiator_id, &format!("{saga_id}:cii"), saga_id),
+            ),
+            "commit_counterparty_inventory" => json_cmd(
+                inventory_dest(&data.counterparty_id),
+                INVENTORY_COMMIT,
+                &inventory_ref(&data.counterparty_id, &format!("{saga_id}:cic"), saga_id),
+            ),
+            "commit_initiator_wallet" => json_cmd(
                 wallet_dest(&data.initiator_id),
-                "wallet.credit",
-                &credit_input(
-                    &data.initiator_id,
-                    &format!("{saga_id}:pay-i"),
-                    &data.counterparty_offer,
-                ),
+                WALLET_COMMIT,
+                &wallet_ref(&data.initiator_id, &format!("{saga_id}:cwi"), saga_id),
+            ),
+            "commit_counterparty_wallet" => json_cmd(
+                wallet_dest(&data.counterparty_id),
+                WALLET_COMMIT,
+                &wallet_ref(&data.counterparty_id, &format!("{saga_id}:cwc"), saga_id),
+            ),
+            "finalize_initiator_outgoing" => json_cmd(
+                inventory_dest(&data.initiator_id),
+                FINALIZE_OUTGOING,
+                &inventory_ref(&data.initiator_id, &format!("{saga_id}:fio"), saga_id),
+            ),
+            "finalize_counterparty_incoming" => json_cmd(
+                inventory_dest(&data.counterparty_id),
+                FINALIZE_INCOMING,
+                &inventory_ref(&data.counterparty_id, &format!("{saga_id}:fci"), saga_id),
+            ),
+            "finalize_counterparty_outgoing" => json_cmd(
+                inventory_dest(&data.counterparty_id),
+                FINALIZE_OUTGOING,
+                &inventory_ref(&data.counterparty_id, &format!("{saga_id}:fco"), saga_id),
+            ),
+            "finalize_initiator_incoming" => json_cmd(
+                inventory_dest(&data.initiator_id),
+                FINALIZE_INCOMING,
+                &inventory_ref(&data.initiator_id, &format!("{saga_id}:fii"), saga_id),
+            ),
+            "finalize_initiator_capture" => json_cmd(
+                wallet_dest(&data.initiator_id),
+                FINALIZE_CAPTURE,
+                &wallet_ref(&data.initiator_id, &format!("{saga_id}:fcap-i"), saga_id),
+            ),
+            "finalize_counterparty_credit" => json_cmd(
+                wallet_dest(&data.counterparty_id),
+                FINALIZE_CREDIT,
+                &wallet_ref(&data.counterparty_id, &format!("{saga_id}:fcr-c"), saga_id),
+            ),
+            "finalize_counterparty_capture" => json_cmd(
+                wallet_dest(&data.counterparty_id),
+                FINALIZE_CAPTURE,
+                &wallet_ref(&data.counterparty_id, &format!("{saga_id}:fcap-c"), saga_id),
+            ),
+            "finalize_initiator_credit" => json_cmd(
+                wallet_dest(&data.initiator_id),
+                FINALIZE_CREDIT,
+                &wallet_ref(&data.initiator_id, &format!("{saga_id}:fcr-i"), saga_id),
+            ),
+            "complete_session" => json_cmd(
+                session_dest(&data.trade_id),
+                COMPLETE_SETTLEMENT,
+                &SettlementCommitInput {
+                    trade_id: data.trade_id.clone(),
+                    session_version: data.session_version,
+                },
             ),
             other => Err(SagaError::Definition(format!("unknown step {other}"))),
         }
@@ -202,74 +258,73 @@ impl SagaDefinition for TradeSettlement {
         saga_id: &str,
         data: &Self::Data,
     ) -> Result<Option<SagaCommand>, SagaError> {
-        let lock_i = format!("{saga_id}:i");
-        let lock_c = format!("{saga_id}:c");
         let command = match step {
-            "lock_initiator_items" => Some(SagaCommand::json(
-                inventory_dest(&data.initiator_id),
-                "inventory.unlock",
-                &UnlockItemInput {
-                    player_id: data.initiator_id.clone(),
-                    op_id: format!("{saga_id}:un-i"),
-                    lock_id: lock_i,
-                },
-            )?),
-            "lock_counterparty_items" => Some(SagaCommand::json(
-                inventory_dest(&data.counterparty_id),
-                "inventory.unlock",
-                &UnlockItemInput {
-                    player_id: data.counterparty_id.clone(),
-                    op_id: format!("{saga_id}:un-c"),
-                    lock_id: lock_c,
-                },
-            )?),
-            "hold_initiator_funds" => Some(SagaCommand::json(
+            "prepare_initiator_inventory" | "reserve_initiator_inventory" => {
+                Some(SagaCommand::json(
+                    inventory_dest(&data.initiator_id),
+                    INVENTORY_ABORT,
+                    &inventory_ref(&data.initiator_id, &format!("{saga_id}:ai"), saga_id),
+                )?)
+            }
+            "prepare_counterparty_inventory" | "reserve_counterparty_inventory" => {
+                Some(SagaCommand::json(
+                    inventory_dest(&data.counterparty_id),
+                    INVENTORY_ABORT,
+                    &inventory_ref(&data.counterparty_id, &format!("{saga_id}:ac"), saga_id),
+                )?)
+            }
+            "prepare_initiator_wallet" => Some(SagaCommand::json(
                 wallet_dest(&data.initiator_id),
-                "wallet.release_hold",
-                &WalletHoldRefInput {
-                    player_id: data.initiator_id.clone(),
-                    transaction_id: format!("{saga_id}:rel-i"),
-                    hold_id: lock_i,
-                },
+                WALLET_ABORT,
+                &wallet_ref(&data.initiator_id, &format!("{saga_id}:awi"), saga_id),
             )?),
-            "hold_counterparty_funds" => Some(SagaCommand::json(
+            "prepare_counterparty_wallet" => Some(SagaCommand::json(
                 wallet_dest(&data.counterparty_id),
-                "wallet.release_hold",
-                &WalletHoldRefInput {
-                    player_id: data.counterparty_id.clone(),
-                    transaction_id: format!("{saga_id}:rel-c"),
-                    hold_id: lock_c,
+                WALLET_ABORT,
+                &wallet_ref(&data.counterparty_id, &format!("{saga_id}:awc"), saga_id),
+            )?),
+            "commit_session" => Some(SagaCommand::json(
+                session_dest(&data.trade_id),
+                ABORT_SETTLEMENT,
+                &SettlementCommitInput {
+                    trade_id: data.trade_id.clone(),
+                    session_version: data.session_version,
                 },
             )?),
-            // Delivery / capture / credit are the point of no return for that
-            // asset; earlier steps compensate. A failed grant after deliver is
-            // retried by the saga runner rather than inventing items.
-            _ => None,
+            // After the durable commit, compensation re-runs finalize.
+            "commit_initiator_inventory"
+            | "commit_counterparty_inventory"
+            | "commit_initiator_wallet"
+            | "commit_counterparty_wallet"
+            | "complete_session" => None,
+            other => {
+                return Self::action(other, saga_id, data).map(|action| match action {
+                    SagaAction::Single(command) => Some(command),
+                    SagaAction::FanOut(_) => None,
+                })
+            }
         };
         Ok(command)
     }
 
     fn on_step_succeeded(step: &str, _member: usize, data: &mut Self::Data, output: &[u8]) {
-        let delivered = delivered_json_from_output(output);
+        let locked = outgoing_json_from_output(output);
         match step {
-            "deliver_initiator_items" => data.initiator_delivered_json = delivered,
-            "deliver_counterparty_items" => data.counterparty_delivered_json = delivered,
+            "prepare_initiator_inventory" => data.initiator_locked_json = locked,
+            "prepare_counterparty_inventory" => data.counterparty_locked_json = locked,
             _ => {}
         }
     }
 }
 
-fn delivered_json_from_output(output: &[u8]) -> String {
-    if let Ok(receipt) = serde_json::from_slice::<DeliverLockedReceipt>(output) {
-        return receipt.delivered_json;
+fn outgoing_json_from_output(output: &[u8]) -> String {
+    if let Ok(receipt) =
+        serde_json::from_slice::<crate::inventory::InventoryTransferReceipt>(output)
+    {
+        return receipt.outgoing_json;
     }
     if let Ok(value) = serde_json::from_slice::<serde_json::Value>(output) {
-        if let Some(inner) = value.get("succeeded").or_else(|| value.get("payload")) {
-            if let Ok(receipt) = serde_json::from_value::<DeliverLockedReceipt>(inner.clone()) {
-                return receipt.delivered_json;
-            }
-        }
-        if let Some(json) = value.get("delivered_json").and_then(|v| v.as_str()) {
+        if let Some(json) = value.get("outgoing_json").and_then(|v| v.as_str()) {
             return json.to_string();
         }
     }
@@ -290,6 +345,81 @@ fn inventory_dest(player_id: &str) -> String {
 
 fn wallet_dest(player_id: &str) -> String {
     format!("Wallet:{player_id}")
+}
+
+fn session_dest(trade_id: &str) -> String {
+    format!("TradeSession:{trade_id}")
+}
+
+fn empty_offer() -> TradeOffer {
+    TradeOffer::default()
+}
+
+fn inventory_prepare(
+    player_id: &str,
+    op_id: &str,
+    transfer_id: &str,
+    offer: &TradeOffer,
+    incoming_json: &str,
+) -> InventoryTransferInput {
+    let lock = lock_input(player_id, op_id, transfer_id, offer);
+    InventoryTransferInput {
+        player_id: player_id.into(),
+        op_id: op_id.into(),
+        transfer_id: transfer_id.into(),
+        stacks: lock.stacks,
+        instance_ids: lock.instance_ids,
+        incoming_json: incoming_json.into(),
+    }
+}
+
+fn inventory_ref(player_id: &str, op_id: &str, transfer_id: &str) -> InventoryTransferInput {
+    InventoryTransferInput {
+        player_id: player_id.into(),
+        op_id: op_id.into(),
+        transfer_id: transfer_id.into(),
+        stacks: vec![],
+        instance_ids: vec![],
+        incoming_json: String::new(),
+    }
+}
+
+fn wallet_prepare(
+    player_id: &str,
+    transaction_id: &str,
+    transfer_id: &str,
+    outgoing: &TradeOffer,
+    incoming: &TradeOffer,
+) -> WalletTransferInput {
+    WalletTransferInput {
+        player_id: player_id.into(),
+        transaction_id: transaction_id.into(),
+        transfer_id: transfer_id.into(),
+        hold_currency: currency_or_gold(&outgoing.currency),
+        hold_amount: outgoing.amount,
+        credit_currency: currency_or_gold(&incoming.currency),
+        credit_amount: incoming.amount,
+    }
+}
+
+fn wallet_ref(player_id: &str, transaction_id: &str, transfer_id: &str) -> WalletTransferInput {
+    WalletTransferInput {
+        player_id: player_id.into(),
+        transaction_id: transaction_id.into(),
+        transfer_id: transfer_id.into(),
+        hold_currency: "gold".into(),
+        hold_amount: 0,
+        credit_currency: "gold".into(),
+        credit_amount: 0,
+    }
+}
+
+fn currency_or_gold(currency: &str) -> String {
+    if currency.is_empty() {
+        "gold".into()
+    } else {
+        currency.into()
+    }
 }
 
 fn lock_input(player_id: &str, op_id: &str, lock_id: &str, offer: &TradeOffer) -> LockItemInput {
@@ -315,58 +445,6 @@ fn lock_input(player_id: &str, op_id: &str, lock_id: &str, offer: &TradeOffer) -
     }
 }
 
-fn hold_input(player_id: &str, tx: &str, hold_id: &str, offer: &TradeOffer) -> WalletHoldInput {
-    WalletHoldInput {
-        player_id: player_id.into(),
-        transaction_id: tx.into(),
-        hold_id: hold_id.into(),
-        currency: if offer.currency.is_empty() {
-            "gold".into()
-        } else {
-            offer.currency.clone()
-        },
-        amount: offer.amount,
-    }
-}
-
-fn grant_from_delivery(
-    player_id: &str,
-    op_id: &str,
-    delivered_json: &str,
-    offer: &TradeOffer,
-) -> Result<GrantItemInput, SagaError> {
-    if offer.items.is_empty() {
-        return Ok(GrantItemInput {
-            player_id: player_id.into(),
-            op_id: op_id.into(),
-            stacks: vec![],
-            instances: vec![],
-        });
-    }
-    let granted: GrantedItems = serde_json::from_str(delivered_json).map_err(|err| {
-        SagaError::Definition(format!("delivered items are not authoritative: {err}"))
-    })?;
-    if granted.stacks.is_empty() && granted.instances.is_empty() {
-        return Err(SagaError::Definition(
-            "delivery receipt is missing escrowed items".into(),
-        ));
-    }
-    Ok(Inventory::grant_input(player_id, op_id, &granted))
-}
-
-fn credit_input(player_id: &str, tx: &str, offer: &TradeOffer) -> WalletAmountInput {
-    WalletAmountInput {
-        player_id: player_id.into(),
-        transaction_id: tx.into(),
-        currency: if offer.currency.is_empty() {
-            "gold".into()
-        } else {
-            offer.currency.clone()
-        },
-        amount: offer.amount,
-    }
-}
-
 /// Apply a confirmed trade against in-memory inventories and wallets.
 /// Either both sides transfer or both holds release.
 pub fn settle_trade_in_memory(
@@ -383,107 +461,129 @@ pub fn settle_trade_in_memory(
     let initiator_id = initiator.player_id().to_string();
     let counterparty_id = counterparty.player_id().to_string();
 
-    lock_offer_now(initiator, &initiator_id, trade_id, &lock_i, initiator_offer)?;
-    let lock_cp = lock_offer_now(
+    let prepared = prepare_in_memory(
+        trade_id,
+        initiator,
         counterparty,
+        initiator_wallet,
+        counterparty_wallet,
+        &initiator_id,
         &counterparty_id,
-        &format!("{trade_id}:lc"),
-        &lock_c,
+        initiator_offer,
         counterparty_offer,
     );
-    if let Err(err) = lock_cp {
-        let _ = initiator.unlock(
-            &initiator_id,
-            UnlockItemInput {
-                player_id: initiator_id.clone(),
-                op_id: format!("{trade_id}:ui"),
-                lock_id: lock_i,
-            },
-        );
-        return Err(err);
-    }
-    if let Err(err) = hold_offer_now(
-        initiator_wallet,
-        &initiator_id,
-        trade_id,
-        &lock_i,
-        initiator_offer,
-    ) {
-        release_both(
+    if let Err(err) = prepared {
+        abort_in_memory(
+            trade_id,
             initiator,
             counterparty,
             initiator_wallet,
             counterparty_wallet,
             &initiator_id,
             &counterparty_id,
-            trade_id,
-            &lock_i,
-            &lock_c,
         );
         return Err(err);
     }
-    if let Err(err) = hold_offer_now(
-        counterparty_wallet,
+    initiator.commit_transfer(&initiator_id, &format!("{trade_id}:ci"), trade_id)?;
+    counterparty.commit_transfer(&counterparty_id, &format!("{trade_id}:cc"), trade_id)?;
+    initiator_wallet.commit_transfer(&initiator_id, &format!("{trade_id}:cwi"), trade_id)?;
+    counterparty_wallet.commit_transfer(&counterparty_id, &format!("{trade_id}:cwc"), trade_id)?;
+    initiator.finalize_outgoing(&initiator_id, &format!("{trade_id}:fio"), trade_id)?;
+    counterparty.finalize_incoming(&counterparty_id, &format!("{trade_id}:fci"), trade_id)?;
+    counterparty.finalize_outgoing(&counterparty_id, &format!("{trade_id}:fco"), trade_id)?;
+    initiator.finalize_incoming(&initiator_id, &format!("{trade_id}:fii"), trade_id)?;
+    initiator_wallet.finalize_capture(&initiator_id, &format!("{trade_id}:fcap-i"), trade_id)?;
+    counterparty_wallet.finalize_credit(
         &counterparty_id,
-        &format!("{trade_id}:hc"),
-        &lock_c,
-        counterparty_offer,
-    ) {
-        release_both(
-            initiator,
-            counterparty,
-            initiator_wallet,
-            counterparty_wallet,
-            &initiator_id,
-            &counterparty_id,
-            trade_id,
-            &lock_i,
-            &lock_c,
-        );
-        return Err(err);
-    }
-
-    deliver_and_grant(
-        initiator,
-        counterparty,
-        &initiator_id,
-        &counterparty_id,
+        &format!("{trade_id}:fcr-c"),
         trade_id,
-        &lock_i,
-        initiator_offer,
-        "i",
     )?;
-    deliver_and_grant(
-        counterparty,
-        initiator,
+    counterparty_wallet.finalize_capture(
         &counterparty_id,
-        &initiator_id,
+        &format!("{trade_id}:fcap-c"),
         trade_id,
-        &lock_c,
-        counterparty_offer,
-        "c",
     )?;
-    capture_and_credit(
-        initiator_wallet,
-        counterparty_wallet,
-        &initiator_id,
-        &counterparty_id,
-        trade_id,
-        &lock_i,
-        initiator_offer,
-        "i",
-    )?;
-    capture_and_credit(
-        counterparty_wallet,
-        initiator_wallet,
-        &counterparty_id,
-        &initiator_id,
-        trade_id,
-        &lock_c,
-        counterparty_offer,
-        "c",
-    )?;
+    initiator_wallet.finalize_credit(&initiator_id, &format!("{trade_id}:fcr-i"), trade_id)?;
+    let _ = (lock_i, lock_c);
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_in_memory(
+    trade_id: &str,
+    initiator: &mut Inventory,
+    counterparty: &mut Inventory,
+    initiator_wallet: &mut crate::wallet::Wallet,
+    counterparty_wallet: &mut crate::wallet::Wallet,
+    initiator_id: &str,
+    counterparty_id: &str,
+    initiator_offer: &TradeOffer,
+    counterparty_offer: &TradeOffer,
+) -> Result<(), String> {
+    validate_offer_against_inventory(initiator, initiator_offer)?;
+    validate_offer_against_inventory(counterparty, counterparty_offer)?;
+    let initiator_locked = initiator.prepare_transfer(
+        initiator_id,
+        &format!("{trade_id}:pi"),
+        trade_id,
+        &lock_input(initiator_id, trade_id, trade_id, initiator_offer),
+        &GrantedItems::default(),
+    )?;
+    let counterparty_locked = counterparty.prepare_transfer(
+        counterparty_id,
+        &format!("{trade_id}:pc"),
+        trade_id,
+        &lock_input(counterparty_id, trade_id, trade_id, counterparty_offer),
+        &GrantedItems::default(),
+    )?;
+    counterparty.reserve_incoming(
+        counterparty_id,
+        &format!("{trade_id}:rc"),
+        trade_id,
+        &initiator_locked,
+    )?;
+    initiator.reserve_incoming(
+        initiator_id,
+        &format!("{trade_id}:ri"),
+        trade_id,
+        &counterparty_locked,
+    )?;
+    initiator_wallet.prepare_transfer(&crate::wallet::WalletTransferInput {
+        player_id: initiator_id.into(),
+        transaction_id: format!("{trade_id}:pwi"),
+        transfer_id: trade_id.into(),
+        hold_currency: currency_or_gold(&initiator_offer.currency),
+        hold_amount: initiator_offer.amount,
+        credit_currency: currency_or_gold(&counterparty_offer.currency),
+        credit_amount: counterparty_offer.amount,
+    })?;
+    counterparty_wallet.prepare_transfer(&crate::wallet::WalletTransferInput {
+        player_id: counterparty_id.into(),
+        transaction_id: format!("{trade_id}:pwc"),
+        transfer_id: trade_id.into(),
+        hold_currency: currency_or_gold(&counterparty_offer.currency),
+        hold_amount: counterparty_offer.amount,
+        credit_currency: currency_or_gold(&initiator_offer.currency),
+        credit_amount: initiator_offer.amount,
+    })?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn abort_in_memory(
+    trade_id: &str,
+    initiator: &mut Inventory,
+    counterparty: &mut Inventory,
+    initiator_wallet: &mut crate::wallet::Wallet,
+    counterparty_wallet: &mut crate::wallet::Wallet,
+    initiator_id: &str,
+    counterparty_id: &str,
+) {
+    let _ = initiator.abort_transfer(initiator_id, &format!("{trade_id}:ai"), trade_id);
+    let _ = counterparty.abort_transfer(counterparty_id, &format!("{trade_id}:ac"), trade_id);
+    let _ = initiator_wallet.abort_transfer(initiator_id, &format!("{trade_id}:awi"), trade_id);
+    let _ =
+        counterparty_wallet.abort_transfer(counterparty_id, &format!("{trade_id}:awc"), trade_id);
 }
 
 fn validate_offer_against_inventory(
@@ -504,147 +604,6 @@ fn validate_offer_against_inventory(
             ));
         }
     }
-    Ok(())
-}
-
-fn lock_offer_now(
-    inventory: &mut crate::inventory::Inventory,
-    player_id: &str,
-    op_id: &str,
-    lock_id: &str,
-    offer: &TradeOffer,
-) -> Result<(), String> {
-    if offer.items.is_empty() {
-        return Ok(());
-    }
-    validate_offer_against_inventory(inventory, offer)?;
-    inventory
-        .lock(player_id, lock_input(player_id, op_id, lock_id, offer))
-        .map(|_| ())
-}
-
-fn hold_offer_now(
-    wallet: &mut crate::wallet::Wallet,
-    player_id: &str,
-    tx: &str,
-    hold_id: &str,
-    offer: &TradeOffer,
-) -> Result<(), String> {
-    if offer.amount == 0 {
-        return Ok(());
-    }
-    wallet
-        .hold(player_id, hold_input(player_id, tx, hold_id, offer))
-        .map(|_| ())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn release_both(
-    initiator: &mut crate::inventory::Inventory,
-    counterparty: &mut crate::inventory::Inventory,
-    initiator_wallet: &mut crate::wallet::Wallet,
-    counterparty_wallet: &mut crate::wallet::Wallet,
-    initiator_id: &str,
-    counterparty_id: &str,
-    trade_id: &str,
-    lock_i: &str,
-    lock_c: &str,
-) {
-    let _ = initiator.unlock(
-        initiator_id,
-        UnlockItemInput {
-            player_id: initiator_id.into(),
-            op_id: format!("{trade_id}:rel-i"),
-            lock_id: lock_i.into(),
-        },
-    );
-    let _ = counterparty.unlock(
-        counterparty_id,
-        UnlockItemInput {
-            player_id: counterparty_id.into(),
-            op_id: format!("{trade_id}:rel-c"),
-            lock_id: lock_c.into(),
-        },
-    );
-    let _ = initiator_wallet.release_hold(
-        initiator_id,
-        WalletHoldRefInput {
-            player_id: initiator_id.into(),
-            transaction_id: format!("{trade_id}:wr-i"),
-            hold_id: lock_i.into(),
-        },
-    );
-    let _ = counterparty_wallet.release_hold(
-        counterparty_id,
-        WalletHoldRefInput {
-            player_id: counterparty_id.into(),
-            transaction_id: format!("{trade_id}:wr-c"),
-            hold_id: lock_c.into(),
-        },
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn deliver_and_grant(
-    from: &mut crate::inventory::Inventory,
-    to: &mut crate::inventory::Inventory,
-    from_id: &str,
-    to_id: &str,
-    trade_id: &str,
-    lock_id: &str,
-    offer: &TradeOffer,
-    side: &str,
-) -> Result<(), String> {
-    if offer.items.is_empty() {
-        return Ok(());
-    }
-    let granted = from.escrow_grant(lock_id)?;
-    from.deliver_locked(
-        "admin",
-        DeliverLockedInput {
-            player_id: from_id.into(),
-            op_id: format!("{trade_id}:d{side}"),
-            lock_id: lock_id.into(),
-        },
-    )?;
-    to.grant(
-        "admin",
-        Inventory::grant_input(to_id, &format!("{trade_id}:g{side}"), &granted),
-    )?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn capture_and_credit(
-    from: &mut crate::wallet::Wallet,
-    to: &mut crate::wallet::Wallet,
-    from_id: &str,
-    to_id: &str,
-    trade_id: &str,
-    hold_id: &str,
-    offer: &TradeOffer,
-    side: &str,
-) -> Result<(), String> {
-    if offer.amount == 0 {
-        return Ok(());
-    }
-    from.capture_hold(
-        "admin",
-        WalletHoldRefInput {
-            player_id: from_id.into(),
-            transaction_id: format!("{trade_id}:c{side}"),
-            hold_id: hold_id.into(),
-        },
-    )?;
-    to.credit(
-        "admin",
-        WalletAmountInput {
-            player_id: to_id.into(),
-            transaction_id: format!("{trade_id}:p{side}"),
-            currency: offer.currency.clone(),
-            amount: offer.amount,
-        },
-    )?;
     Ok(())
 }
 
@@ -731,6 +690,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(trade.state().status, TRADE_SETTLING);
+        let cancel_settling = trade.cancel_trade(
+            "p1",
+            TradeIdInput {
+                trade_id: "t1".into(),
+            },
+        );
+        assert!(cancel_settling.unwrap_err().contains("settling"));
         let cancel_done = {
             let mut done = trade.clone();
             done.complete_trade(
@@ -1062,22 +1028,28 @@ mod tests {
                 currency: "gold".into(),
                 amount: 4,
             },
-            initiator_delivered_json: String::new(),
-            counterparty_delivered_json: String::new(),
+            session_version: 4,
+            initiator_locked_json: String::new(),
+            counterparty_locked_json: String::new(),
         };
-        let action = TradeSettlement::action("lock_initiator_items", "t1", &data).unwrap();
+        let action = TradeSettlement::action("prepare_initiator_inventory", "t1", &data).unwrap();
         match action {
             SagaAction::Single(cmd) => {
-                assert_eq!(cmd.command_type, "inventory.lock");
+                assert_eq!(cmd.command_type, "inventory.prepare_transfer");
                 assert_eq!(cmd.destination, "Inventory:p1");
             }
             SagaAction::FanOut(_) => panic!("expected single command"),
         }
-        let compensation = TradeSettlement::compensation("hold_counterparty_funds", 0, "t1", &data)
+        let compensation =
+            TradeSettlement::compensation("prepare_counterparty_wallet", 0, "t1", &data)
+                .unwrap()
+                .unwrap();
+        assert_eq!(compensation.command_type, "wallet.abort_transfer");
+        let finalize = TradeSettlement::compensation("finalize_initiator_outgoing", 0, "t1", &data)
             .unwrap()
             .unwrap();
-        assert_eq!(compensation.command_type, "wallet.release_hold");
-        assert_eq!(TradeSettlement::steps().len(), 12);
+        assert_eq!(finalize.command_type, "inventory.finalize_outgoing");
+        assert_eq!(TradeSettlement::steps().len(), 20);
     }
 
     #[test]

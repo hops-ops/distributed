@@ -8,9 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+    TRANSPORT_ROLE,
+};
+use distributed::saga::SagaReply;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
+
+use crate::clock::rejected;
 
 use crate::error::{
     require_id, require_op_id, require_quantity, require_slot, INVENTORY_SLOTS_MAX, OFFER_LINES_MAX,
@@ -90,8 +98,40 @@ pub struct Inventory {
     /// Unlock tombstones: a late lock with this id is rejected.
     tombstones: BTreeSet<String>,
     applied_ops: BTreeSet<String>,
-    /// Last delivered escrow payload, so a retried deliver can re-grant it.
-    last_delivery: Option<GrantedItems>,
+    /// Delivery evidence keyed by the lock that consumed the escrow.
+    deliveries: BTreeMap<String, GrantedItems>,
+    /// `op_id` → lock id for a completed delivery.
+    delivery_ops: BTreeMap<String, String>,
+    /// Settlement transfers keyed by transfer id.
+    transfers: BTreeMap<String, InventoryTransfer>,
+    /// Incoming capacity reserved by transfer id.
+    reservations: BTreeMap<String, GrantedItems>,
+}
+
+/// Transfer is prepared: assets or capacity are reserved.
+pub const TRANSFER_PREPARED: &str = "prepared";
+/// Transfer commit is durable; abort must not restore assets.
+pub const TRANSFER_COMMITTED: &str = "committed";
+/// Transfer was aborted before commit.
+pub const TRANSFER_ABORTED: &str = "aborted";
+
+/// One inventory side of a trade settlement.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryTransfer {
+    /// Transfer / trade id.
+    pub transfer_id: String,
+    /// `prepared`, `committed`, or `aborted`.
+    pub phase: String,
+    /// Outgoing escrow lock, if this side offered items.
+    pub lock_id: String,
+    /// Items this inventory will receive.
+    pub incoming: GrantedItems,
+    /// Items this inventory locked to send.
+    pub outgoing: GrantedItems,
+    /// Outgoing escrow has been delivered.
+    pub outgoing_done: bool,
+    /// Incoming grant has been applied.
+    pub incoming_done: bool,
 }
 
 /// Post-transition inventory: one `inventories` read-model row.
@@ -247,18 +287,19 @@ impl Inventory {
     /// lock id is rejected so a late lock after unlock cannot escrow items.
     #[command(
         "inventory.lock",
-        shard = player_id,
+        shard = principal,
         load = required,
         outcome = succeeded,
-        roles = ["player", "admin"]
+        roles = ["player"]
     )]
     pub fn lock(
         &mut self,
-        #[principal] actor: &str,
+        #[principal] principal: &str,
         input: LockItemInput,
     ) -> Result<InventoryState, String> {
         let player_id = require_id("player_id", &input.player_id)?;
-        self.require_actor(actor, &player_id)?;
+        self.require_owner(principal)?;
+        self.require_actor(principal, &player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         let lock_id = require_op_id("lock_id", &input.lock_id)?;
         if self.already_applied(&op_id) {
@@ -288,19 +329,20 @@ impl Inventory {
     /// Unlock `lock_id`. Missing lock records a tombstone (idempotent).
     #[command(
         "inventory.unlock",
-        shard = player_id,
-        load = or_create,
+        shard = principal,
+        load = required,
         outcome = succeeded,
-        roles = ["player", "admin"]
+        roles = ["player"]
     )]
     pub fn unlock(
         &mut self,
-        #[principal] actor: &str,
+        #[principal] principal: &str,
         input: UnlockItemInput,
     ) -> Result<InventoryState, String> {
         let player_id = require_id("player_id", &input.player_id)?;
+        self.require_owner(principal)?;
         self.bind_player(&player_id)?;
-        self.require_actor(actor, &player_id)?;
+        self.require_actor(principal, &player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         let lock_id = require_op_id("lock_id", &input.lock_id)?;
         if self.already_applied(&op_id) {
@@ -435,20 +477,28 @@ impl Inventory {
         self.require_owner_id(&player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         let lock_id = require_op_id("lock_id", &input.lock_id)?;
-        if self.already_applied(&op_id) {
-            return Ok(self.delivery_receipt());
+        if let Some(recorded) = self.delivery_ops.get(&op_id) {
+            if recorded != &lock_id {
+                return Err("op_id already delivered a different lock".into());
+            }
+            return self.delivery_receipt(&lock_id);
+        }
+        if let Some(delivered) = self.deliveries.get(&lock_id) {
+            let _ = delivered;
+            self.delivery_replayed(op_id, lock_id.clone())
+                .map_err(|e| e.to_string())?;
+            return self.delivery_receipt(&lock_id);
         }
         let Some(lock) = self.locks.get(&lock_id).cloned() else {
             if self.tombstones.contains(&lock_id) {
                 return Err("lock was cancelled".into());
             }
-            self.op_recorded(op_id).map_err(|e| e.to_string())?;
-            return Ok(self.delivery_receipt());
+            return Err("unknown lock".into());
         };
         let delivered = self.grant_payload_for_lock(&lock)?;
         self.locked_delivered(op_id, lock, delivered)
             .map_err(|e| e.to_string())?;
-        Ok(self.delivery_receipt())
+        self.delivery_receipt(&lock_id)
     }
 
     #[event("inventory.items_granted", version = 1, domain)]
@@ -534,7 +584,10 @@ impl Inventory {
 
     #[event("inventory.locked_delivered", version = 1, domain)]
     fn locked_delivered(&mut self, op_id: String, lock: InventoryLock, delivered: GrantedItems) {
-        self.last_delivery = Some(delivered);
+        self.deliveries
+            .insert(lock.lock_id.clone(), delivered.clone());
+        self.delivery_ops
+            .insert(op_id.clone(), lock.lock_id.clone());
         for (item_def_id, quantity) in &lock.stacks {
             if let Some(stack) = self.stacks.get_mut(item_def_id) {
                 stack.locked = stack.locked.saturating_sub(*quantity);
@@ -551,12 +604,79 @@ impl Inventory {
             }
         }
         self.locks.remove(&lock.lock_id);
-        self.tombstones.insert(lock.lock_id);
+        self.tombstones.insert(lock.lock_id.clone());
+        if let Some(transfer) = self.transfers.get_mut(&lock.lock_id) {
+            transfer.outgoing = delivered;
+            transfer.outgoing_done = true;
+        }
         self.applied_ops.insert(op_id);
     }
 
     #[event("inventory.op_recorded", version = 1, domain)]
     fn op_recorded(&mut self, op_id: String) {
+        self.applied_ops.insert(op_id);
+    }
+
+    #[event("inventory.delivery_replayed", version = 1, domain)]
+    fn delivery_replayed(&mut self, op_id: String, lock_id: String) {
+        self.delivery_ops.insert(op_id.clone(), lock_id);
+        self.applied_ops.insert(op_id);
+    }
+
+    #[event("inventory.transfer_prepared", version = 1, domain)]
+    fn transfer_prepared(&mut self, player_id: String, op_id: String, transfer: InventoryTransfer) {
+        if self.player_id.is_empty() {
+            self.entity.set_id(&player_id);
+            self.player_id = player_id;
+        }
+        if !transfer.incoming.stacks.is_empty() || !transfer.incoming.instances.is_empty() {
+            self.reservations
+                .insert(transfer.transfer_id.clone(), transfer.incoming.clone());
+        }
+        self.transfers
+            .insert(transfer.transfer_id.clone(), transfer);
+        self.applied_ops.insert(op_id);
+    }
+
+    #[event("inventory.transfer_committed", version = 1, domain)]
+    fn transfer_committed(&mut self, op_id: String, transfer_id: String) {
+        if let Some(transfer) = self.transfers.get_mut(&transfer_id) {
+            transfer.phase = TRANSFER_COMMITTED.to_string();
+        }
+        self.applied_ops.insert(op_id);
+    }
+
+    #[event("inventory.transfer_aborted", version = 1, domain)]
+    fn transfer_aborted(&mut self, player_id: String, op_id: String, transfer_id: String) {
+        if self.player_id.is_empty() {
+            self.entity.set_id(&player_id);
+            self.player_id = player_id;
+        }
+        if let Some(transfer) = self.transfers.get(&transfer_id).cloned() {
+            if !transfer.lock_id.is_empty() && self.locks.contains_key(&transfer.lock_id) {
+                self.release_lock(&transfer.lock_id);
+                self.tombstones.insert(transfer.lock_id);
+            }
+        }
+        self.reservations.remove(&transfer_id);
+        self.transfers.insert(
+            transfer_id.clone(),
+            InventoryTransfer {
+                transfer_id,
+                phase: TRANSFER_ABORTED.to_string(),
+                ..InventoryTransfer::default()
+            },
+        );
+        self.applied_ops.insert(op_id);
+    }
+
+    #[event("inventory.incoming_received", version = 1, domain)]
+    fn incoming_received(&mut self, op_id: String, transfer_id: String, granted: GrantedItems) {
+        self.reservations.remove(&transfer_id);
+        self.apply_grant(&granted);
+        if let Some(transfer) = self.transfers.get_mut(&transfer_id) {
+            transfer.incoming_done = true;
+        }
         self.applied_ops.insert(op_id);
     }
 }
@@ -664,12 +784,298 @@ impl Inventory {
         self.grant_payload_for_lock(lock)
     }
 
-    fn delivery_receipt(&self) -> DeliverLockedReceipt {
-        DeliverLockedReceipt {
-            player_id: self.player_id.clone(),
-            delivered_json: serde_json::to_string(&self.last_delivery.clone().unwrap_or_default())
-                .unwrap_or_else(|_| "{}".into()),
+    /// Reserve outgoing items and incoming capacity for `transfer_id`.
+    pub fn prepare_transfer(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+        outgoing: &LockItemInput,
+        incoming: &GrantedItems,
+    ) -> Result<GrantedItems, String> {
+        let player_id = require_id("player_id", player_id)?;
+        self.bind_player(&player_id)?;
+        let op_id = require_op_id("op_id", op_id)?;
+        let transfer_id = require_op_id("transfer_id", transfer_id)?;
+        if let Some(existing) = self.transfers.get(&transfer_id) {
+            if existing.phase == TRANSFER_ABORTED {
+                return Err("transfer was cancelled".into());
+            }
+            return Ok(existing.outgoing.clone());
         }
+        if self.already_applied(&op_id) {
+            return Ok(GrantedItems::default());
+        }
+        if !incoming.stacks.is_empty() || !incoming.instances.is_empty() {
+            self.plan_incoming(incoming, Some(&transfer_id))?;
+        }
+        let mut locked = GrantedItems::default();
+        if !outgoing.stacks.is_empty() || !outgoing.instance_ids.is_empty() {
+            let lock_input = LockItemInput {
+                player_id: player_id.clone(),
+                op_id: op_id.clone(),
+                lock_id: transfer_id.clone(),
+                stacks: outgoing.stacks.clone(),
+                instance_ids: outgoing.instance_ids.clone(),
+            };
+            let planned = self.plan_lock(&lock_input)?;
+            locked = self.grant_payload_for_lock(&planned)?;
+            self.items_locked(op_id.clone(), planned)
+                .map_err(|e| e.to_string())?;
+        }
+        let transfer = InventoryTransfer {
+            transfer_id: transfer_id.clone(),
+            phase: TRANSFER_PREPARED.to_string(),
+            lock_id: if locked.stacks.is_empty() && locked.instances.is_empty() {
+                String::new()
+            } else {
+                transfer_id
+            },
+            incoming: incoming.clone(),
+            outgoing: locked.clone(),
+            outgoing_done: locked.stacks.is_empty() && locked.instances.is_empty(),
+            incoming_done: false,
+        };
+        self.transfer_prepared(player_id, op_id, transfer)
+            .map_err(|e| e.to_string())?;
+        Ok(locked)
+    }
+
+    /// Reserve capacity for items this inventory will receive.
+    pub fn reserve_incoming(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+        incoming: &GrantedItems,
+    ) -> Result<(), String> {
+        let player_id = require_id("player_id", player_id)?;
+        self.bind_player(&player_id)?;
+        let op_id = require_op_id("op_id", op_id)?;
+        let transfer_id = require_op_id("transfer_id", transfer_id)?;
+        let transfer = self
+            .transfers
+            .get(&transfer_id)
+            .cloned()
+            .ok_or_else(|| "unknown transfer".to_string())?;
+        if transfer.phase == TRANSFER_ABORTED {
+            return Err("transfer was cancelled".into());
+        }
+        if transfer.incoming_done
+            || !transfer.incoming.stacks.is_empty()
+            || !transfer.incoming.instances.is_empty()
+            || self.already_applied(&op_id)
+        {
+            return Ok(());
+        }
+        if incoming.stacks.is_empty() && incoming.instances.is_empty() {
+            self.op_recorded(op_id).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        self.plan_incoming(incoming, Some(&transfer_id))?;
+        let mut updated = transfer;
+        updated.incoming = incoming.clone();
+        updated.incoming_done = false;
+        self.transfer_prepared(player_id, op_id, updated)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Record the durable commit decision. Abort after this is a no-op.
+    pub fn commit_transfer(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+    ) -> Result<(), String> {
+        let player_id = require_id("player_id", player_id)?;
+        self.require_owner_id(&player_id)?;
+        let op_id = require_op_id("op_id", op_id)?;
+        let transfer_id = require_op_id("transfer_id", transfer_id)?;
+        let transfer = self
+            .transfers
+            .get(&transfer_id)
+            .ok_or_else(|| "unknown transfer".to_string())?;
+        if transfer.phase == TRANSFER_ABORTED {
+            return Err("transfer was cancelled".into());
+        }
+        if transfer.phase == TRANSFER_COMMITTED || self.already_applied(&op_id) {
+            return Ok(());
+        }
+        self.transfer_committed(op_id, transfer_id)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Abort a prepared transfer. A committed transfer is left untouched.
+    pub fn abort_transfer(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+    ) -> Result<(), String> {
+        let player_id = require_id("player_id", player_id)?;
+        self.bind_player(&player_id)?;
+        let op_id = require_op_id("op_id", op_id)?;
+        let transfer_id = require_op_id("transfer_id", transfer_id)?;
+        if self.already_applied(&op_id) {
+            return Ok(());
+        }
+        if let Some(transfer) = self.transfers.get(&transfer_id) {
+            if transfer.phase == TRANSFER_COMMITTED {
+                self.op_recorded(op_id).map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            if transfer.phase == TRANSFER_ABORTED {
+                self.op_recorded(op_id).map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
+        self.transfer_aborted(player_id, op_id, transfer_id)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Deliver the committed outgoing escrow. Idempotent per transfer.
+    pub fn finalize_outgoing(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+    ) -> Result<GrantedItems, String> {
+        let player_id = require_id("player_id", player_id)?;
+        self.require_owner_id(&player_id)?;
+        let transfer_id = require_op_id("transfer_id", transfer_id)?;
+        let transfer = self
+            .transfers
+            .get(&transfer_id)
+            .cloned()
+            .ok_or_else(|| "unknown transfer".to_string())?;
+        if transfer.phase != TRANSFER_COMMITTED {
+            return Err("transfer is not committed".into());
+        }
+        if transfer.lock_id.is_empty() {
+            return Ok(GrantedItems::default());
+        }
+        if let Some(delivered) = self.deliveries.get(&transfer.lock_id) {
+            return Ok(delivered.clone());
+        }
+        self.deliver_locked(
+            "admin",
+            DeliverLockedInput {
+                player_id,
+                op_id: op_id.into(),
+                lock_id: transfer.lock_id.clone(),
+            },
+        )?;
+        self.deliveries
+            .get(&transfer.lock_id)
+            .cloned()
+            .ok_or_else(|| "delivery was not recorded".to_string())
+    }
+
+    /// Grant the committed incoming reservation. Idempotent per transfer.
+    pub fn finalize_incoming(
+        &mut self,
+        player_id: &str,
+        op_id: &str,
+        transfer_id: &str,
+    ) -> Result<(), String> {
+        let player_id = require_id("player_id", player_id)?;
+        self.require_owner_id(&player_id)?;
+        let op_id = require_op_id("op_id", op_id)?;
+        let transfer_id = require_op_id("transfer_id", transfer_id)?;
+        let transfer = self
+            .transfers
+            .get(&transfer_id)
+            .cloned()
+            .ok_or_else(|| "unknown transfer".to_string())?;
+        if transfer.phase != TRANSFER_COMMITTED {
+            return Err("transfer is not committed".into());
+        }
+        if transfer.incoming_done || self.already_applied(&op_id) {
+            return Ok(());
+        }
+        if transfer.incoming.stacks.is_empty() && transfer.incoming.instances.is_empty() {
+            self.op_recorded(op_id).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        self.plan_incoming(&transfer.incoming, Some(&transfer_id))?;
+        self.incoming_received(op_id, transfer_id, transfer.incoming)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn reserved_quantity(&self, item_def_id: &str, except: Option<&str>) -> u32 {
+        self.reservations
+            .iter()
+            .filter(|(transfer_id, _)| except != Some(transfer_id.as_str()))
+            .flat_map(|(_, granted)| granted.stacks.iter())
+            .filter(|line| line.item_def_id == item_def_id)
+            .map(|line| line.quantity)
+            .sum()
+    }
+
+    fn reserved_new_stacks(&self, except: Option<&str>) -> usize {
+        self.reservations
+            .iter()
+            .filter(|(transfer_id, _)| except != Some(transfer_id.as_str()))
+            .flat_map(|(_, granted)| granted.stacks.iter())
+            .filter(|line| !self.stacks.contains_key(&line.item_def_id))
+            .count()
+    }
+
+    fn reserved_instances(&self, except: Option<&str>) -> usize {
+        self.reservations
+            .iter()
+            .filter(|(transfer_id, _)| except != Some(transfer_id.as_str()))
+            .map(|(_, granted)| granted.instances.len())
+            .sum()
+    }
+
+    fn plan_incoming(&self, incoming: &GrantedItems, except: Option<&str>) -> Result<(), String> {
+        for line in &incoming.stacks {
+            let current = self.stacks.get(&line.item_def_id);
+            let cap = current
+                .map(|stack| stack.stack_cap)
+                .unwrap_or(line.stack_cap);
+            let held = current
+                .map(|stack| stack.quantity + stack.locked)
+                .unwrap_or(0);
+            let reserved = self.reserved_quantity(&line.item_def_id, except);
+            if held + reserved + line.quantity > cap {
+                return Err(format!("stack {} exceeds cap {cap}", line.item_def_id));
+            }
+        }
+        let new_instances = incoming.instances.len();
+        if self.instances.len() + self.reserved_instances(except) + new_instances
+            > INVENTORY_SLOTS_MAX
+        {
+            return Err(format!("inventory is full ({INVENTORY_SLOTS_MAX})"));
+        }
+        Ok(())
+    }
+
+    /// Delivery receipt for the lock that consumed the escrow.
+    pub fn delivery_receipt(&self, lock_id: &str) -> Result<DeliverLockedReceipt, String> {
+        let delivered = self
+            .deliveries
+            .get(lock_id)
+            .ok_or_else(|| format!("no delivery recorded for lock {lock_id}"))?;
+        Ok(DeliverLockedReceipt {
+            player_id: self.player_id.clone(),
+            delivered_json: serde_json::to_string(delivered).unwrap_or_else(|_| "{}".into()),
+        })
+    }
+
+    /// Recorded delivery for `lock_id`, if that escrow was consumed.
+    pub fn delivery(&self, lock_id: &str) -> Option<&GrantedItems> {
+        self.deliveries.get(lock_id)
+    }
+
+    /// Settlement transfer, if recorded.
+    pub fn transfer(&self, transfer_id: &str) -> Option<&InventoryTransfer> {
+        self.transfers.get(transfer_id)
     }
 
     fn already_applied(&self, op_id: &str) -> bool {
@@ -708,8 +1114,7 @@ impl Inventory {
         if actor == player_id {
             Ok(())
         } else {
-            // Admin / saga settlement commands still name the owner in `player_id`.
-            Ok(())
+            Err("not your inventory".into())
         }
     }
 
@@ -734,10 +1139,14 @@ impl Inventory {
             let held = current
                 .map(|stack| stack.quantity + stack.locked)
                 .unwrap_or(0);
-            if held + quantity > cap {
+            let reserved = self.reserved_quantity(&item_def_id, None);
+            if held + reserved + quantity > cap {
                 return Err(format!("stack {item_def_id} exceeds cap {cap}"));
             }
-            if current.is_none() && self.stacks.len() + stacks.len() >= INVENTORY_SLOTS_MAX {
+            if current.is_none()
+                && self.stacks.len() + self.reserved_new_stacks(None) + stacks.len()
+                    >= INVENTORY_SLOTS_MAX
+            {
                 return Err(format!("inventory is full ({INVENTORY_SLOTS_MAX})"));
             }
             stacks.push(StackGrant {
@@ -757,7 +1166,9 @@ impl Inventory {
             {
                 return Err(format!("instance {instance_id} already exists"));
             }
-            if self.instances.len() + instances.len() >= INVENTORY_SLOTS_MAX {
+            if self.instances.len() + self.reserved_instances(None) + instances.len()
+                >= INVENTORY_SLOTS_MAX
+            {
                 return Err(format!("inventory is full ({INVENTORY_SLOTS_MAX})"));
             }
             let attributes_json = if line.attributes_json.trim().is_empty() {
@@ -1085,6 +1496,198 @@ pub struct DeliverLockedReceipt {
     pub delivered_json: String,
 }
 
+/// Prepare a settlement transfer (transport).
+pub const PREPARE_TRANSFER: &str = "inventory.prepare_transfer";
+/// Commit a settlement transfer (transport).
+pub const COMMIT_TRANSFER: &str = "inventory.commit_transfer";
+/// Abort a settlement transfer (transport).
+pub const ABORT_TRANSFER: &str = "inventory.abort_transfer";
+/// Deliver committed outgoing escrow (transport).
+pub const FINALIZE_OUTGOING: &str = "inventory.finalize_outgoing";
+/// Grant committed incoming items (transport).
+pub const FINALIZE_INCOMING: &str = "inventory.finalize_incoming";
+/// Reserve incoming capacity (transport).
+pub const RESERVE_INCOMING: &str = "inventory.reserve_incoming";
+
+/// Transport input for inventory settlement steps.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryTransferInput {
+    /// Inventory owner.
+    pub player_id: String,
+    /// Idempotency id.
+    pub op_id: String,
+    /// Transfer id.
+    pub transfer_id: String,
+    /// Outgoing stacks to lock.
+    pub stacks: Vec<StackLineInput>,
+    /// Outgoing unique instances to lock.
+    pub instance_ids: Vec<String>,
+    /// Incoming [`GrantedItems`] JSON reserved for this transfer.
+    pub incoming_json: String,
+}
+
+/// Prepare reply: authoritative outgoing items.
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    distributed::command::CommandOutput,
+)]
+pub struct InventoryTransferReceipt {
+    /// Owner.
+    pub player_id: String,
+    /// Transfer id.
+    pub transfer_id: String,
+    /// Outgoing [`GrantedItems`] JSON.
+    pub outgoing_json: String,
+}
+
+async fn handle_inventory_transfer(
+    ctx: &CausalCommandContext<'_, Inventory>,
+    input: InventoryTransferInput,
+) -> Result<PreparedCommand<Succeeded<InventoryTransferReceipt>>, HandlerError> {
+    let reply = SagaReply::from_session(ctx.session()).map_err(rejected)?;
+    let player_id = require_id("player_id", &input.player_id).map_err(rejected)?;
+    let mut inventory = match ctx.get(&player_id).await? {
+        Some(inventory) => inventory,
+        None => ctx.repo().create(),
+    };
+    let command = ctx.command_name();
+    let outcome = apply_inventory_transfer(&mut inventory, command, &input);
+    let receipt = InventoryTransferReceipt {
+        player_id: player_id.clone(),
+        transfer_id: input.transfer_id.clone(),
+        outgoing_json: inventory
+            .transfer(&input.transfer_id)
+            .map(|transfer| {
+                serde_json::to_string(&transfer.outgoing).unwrap_or_else(|_| "{}".into())
+            })
+            .unwrap_or_else(|| "{}".into()),
+    };
+    let reply = match &outcome {
+        Ok(()) => reply.succeeded_json(&receipt),
+        Err(reason) => reply.failed(reason.clone()),
+    }
+    .map_err(rejected)?;
+    ctx.publish_events()
+        .outbox(reply)
+        .commit(inventory)?
+        .succeeded(receipt)
+}
+
+fn apply_inventory_transfer(
+    inventory: &mut Inventory,
+    command: &str,
+    input: &InventoryTransferInput,
+) -> Result<(), String> {
+    match command {
+        PREPARE_TRANSFER => {
+            let incoming = if input.incoming_json.trim().is_empty() {
+                GrantedItems::default()
+            } else {
+                serde_json::from_str(&input.incoming_json)
+                    .map_err(|_| "incoming_json must be GrantedItems".to_string())?
+            };
+            inventory.prepare_transfer(
+                &input.player_id,
+                &input.op_id,
+                &input.transfer_id,
+                &LockItemInput {
+                    player_id: input.player_id.clone(),
+                    op_id: input.op_id.clone(),
+                    lock_id: input.transfer_id.clone(),
+                    stacks: input.stacks.clone(),
+                    instance_ids: input.instance_ids.clone(),
+                },
+                &incoming,
+            )?;
+            Ok(())
+        }
+        COMMIT_TRANSFER => {
+            inventory.commit_transfer(&input.player_id, &input.op_id, &input.transfer_id)
+        }
+        ABORT_TRANSFER => {
+            inventory.abort_transfer(&input.player_id, &input.op_id, &input.transfer_id)
+        }
+        FINALIZE_OUTGOING => {
+            inventory.finalize_outgoing(&input.player_id, &input.op_id, &input.transfer_id)?;
+            Ok(())
+        }
+        FINALIZE_INCOMING => {
+            inventory.finalize_incoming(&input.player_id, &input.op_id, &input.transfer_id)
+        }
+        RESERVE_INCOMING => {
+            let incoming = if input.incoming_json.trim().is_empty() {
+                GrantedItems::default()
+            } else {
+                serde_json::from_str(&input.incoming_json)
+                    .map_err(|_| "incoming_json must be GrantedItems".to_string())?
+            };
+            inventory.reserve_incoming(
+                &input.player_id,
+                &input.op_id,
+                &input.transfer_id,
+                &incoming,
+            )
+        }
+        other => Err(format!("unknown inventory transfer command {other}")),
+    }
+}
+
+macro_rules! inventory_transfer_command {
+    ($name:ident, $command:expr) => {
+        struct $name;
+        impl<D> PortableCommand<D> for $name
+        where
+            D: CausalRouteDependencies<Aggregate = Inventory> + Send + Sync + 'static,
+        {
+            fn install(self, routes: Routes<D>) -> Routes<D> {
+                routes
+                    .typed_command(typed_command::<
+                        InventoryTransferInput,
+                        Succeeded<InventoryTransferReceipt>,
+                    >($command))
+                    .roles([TRANSPORT_ROLE])
+                    .handle(handle_inventory_transfer)
+            }
+        }
+    };
+}
+
+inventory_transfer_command!(PrepareTransfer, PREPARE_TRANSFER);
+inventory_transfer_command!(CommitInventoryTransfer, COMMIT_TRANSFER);
+inventory_transfer_command!(AbortInventoryTransfer, ABORT_TRANSFER);
+inventory_transfer_command!(FinalizeOutgoing, FINALIZE_OUTGOING);
+inventory_transfer_command!(FinalizeIncoming, FINALIZE_INCOMING);
+inventory_transfer_command!(ReserveIncoming, RESERVE_INCOMING);
+
+/// Install every inventory command on service routes.
+pub fn install_inventory<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Inventory> + Send + Sync + 'static,
+{
+    routes
+        .mount(Grant)
+        .mount(Consume)
+        .mount(Lock)
+        .mount(Unlock)
+        .mount(Equip)
+        .mount(Unequip)
+        .mount(Craft)
+        .mount(DeliverLocked)
+        .mount(PrepareTransfer)
+        .mount(CommitInventoryTransfer)
+        .mount(AbortInventoryTransfer)
+        .mount(FinalizeOutgoing)
+        .mount(FinalizeIncoming)
+        .mount(ReserveIncoming)
+}
+
 /// Mount every inventory command.
 pub fn mount_inventory(cell: AggregateCell<Inventory>) -> AggregateCell<Inventory> {
     cell.mount(Grant)
@@ -1095,6 +1698,12 @@ pub fn mount_inventory(cell: AggregateCell<Inventory>) -> AggregateCell<Inventor
         .mount(Unequip)
         .mount(Craft)
         .mount(DeliverLocked)
+        .mount(PrepareTransfer)
+        .mount(CommitInventoryTransfer)
+        .mount(AbortInventoryTransfer)
+        .mount(FinalizeOutgoing)
+        .mount(FinalizeIncoming)
+        .mount(ReserveIncoming)
 }
 
 #[cfg(test)]
@@ -1375,6 +1984,21 @@ mod tests {
             .unwrap();
         assert_eq!(inventory.stack_quantity("potion"), 1);
         assert_eq!(inventory.stack_locked("potion"), 3);
+        let other_player = inventory.lock(
+            "p2",
+            LockItemInput {
+                player_id: "p1".into(),
+                op_id: "lk-other".into(),
+                lock_id: "stolen".into(),
+                stacks: vec![StackLineInput {
+                    item_def_id: "potion".into(),
+                    quantity: 1,
+                    stack_cap: 0,
+                }],
+                instance_ids: vec![],
+            },
+        );
+        assert!(other_player.unwrap_err().contains("not your inventory"));
         let consume = inventory.consume(
             "p1",
             ConsumeItemInput {
@@ -1388,5 +2012,86 @@ mod tests {
             },
         );
         assert!(consume.is_err());
+    }
+
+    #[test]
+    fn delivery_retries_are_keyed_to_the_lock_that_consumed_the_escrow() {
+        let mut inventory = Inventory::default();
+        grant_stack(&mut inventory, "g1", "potion", 4, 10);
+        grant_stack(&mut inventory, "g2", "rag", 2, 10);
+        inventory
+            .lock(
+                "p1",
+                LockItemInput {
+                    player_id: "p1".into(),
+                    op_id: "lk-a".into(),
+                    lock_id: "trade-a".into(),
+                    stacks: vec![StackLineInput {
+                        item_def_id: "potion".into(),
+                        quantity: 2,
+                        stack_cap: 0,
+                    }],
+                    instance_ids: vec![],
+                },
+            )
+            .unwrap();
+        inventory
+            .lock(
+                "p1",
+                LockItemInput {
+                    player_id: "p1".into(),
+                    op_id: "lk-b".into(),
+                    lock_id: "trade-b".into(),
+                    stacks: vec![StackLineInput {
+                        item_def_id: "rag".into(),
+                        quantity: 1,
+                        stack_cap: 0,
+                    }],
+                    instance_ids: vec![],
+                },
+            )
+            .unwrap();
+        let first = inventory
+            .deliver_locked(
+                "admin",
+                DeliverLockedInput {
+                    player_id: "p1".into(),
+                    op_id: "del-a".into(),
+                    lock_id: "trade-a".into(),
+                },
+            )
+            .unwrap();
+        inventory
+            .deliver_locked(
+                "admin",
+                DeliverLockedInput {
+                    player_id: "p1".into(),
+                    op_id: "del-b".into(),
+                    lock_id: "trade-b".into(),
+                },
+            )
+            .unwrap();
+        let retry = inventory
+            .deliver_locked(
+                "admin",
+                DeliverLockedInput {
+                    player_id: "p1".into(),
+                    op_id: "del-a-retry".into(),
+                    lock_id: "trade-a".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(retry.delivered_json, first.delivered_json);
+        assert!(retry.delivered_json.contains("potion"));
+        assert!(!retry.delivered_json.contains("rag"));
+        let missing = inventory.deliver_locked(
+            "admin",
+            DeliverLockedInput {
+                player_id: "p1".into(),
+                op_id: "del-missing".into(),
+                lock_id: "no-such-lock".into(),
+            },
+        );
+        assert_eq!(missing.unwrap_err(), "unknown lock");
     }
 }

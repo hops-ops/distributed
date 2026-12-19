@@ -2,9 +2,17 @@
 
 #![allow(missing_docs)]
 
+use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+    TRANSPORT_ROLE,
+};
+use distributed::saga::SagaReply;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
+
+use crate::clock::rejected;
 
 use crate::error::{require_currency, require_id, require_quantity, OFFER_LINES_MAX};
 
@@ -17,6 +25,8 @@ pub const TRADE_OPEN: &str = "open";
 pub const TRADE_LOCKED: &str = "locked";
 /// Both sides confirmed; settlement should run.
 pub const TRADE_SETTLING: &str = "settling";
+/// Settlement commit is durable.
+pub const TRADE_COMMITTED: &str = "committed";
 /// Settlement completed.
 pub const TRADE_COMPLETED: &str = "completed";
 /// Cancelled; holds must be released.
@@ -58,6 +68,8 @@ pub struct TradeSession {
     counterparty_locked: bool,
     initiator_confirmed: bool,
     counterparty_confirmed: bool,
+    /// Aggregate version recorded when both sides confirmed.
+    settling_version: u64,
 }
 
 /// Post-transition trade: one `trade_sessions` row.
@@ -234,6 +246,9 @@ impl TradeSession {
         if self.status == TRADE_COMPLETED {
             return Err("trade already completed".into());
         }
+        if self.status == TRADE_SETTLING || self.status == TRADE_COMMITTED {
+            return Err("trade is settling".into());
+        }
         let actor = require_id("player_id", actor)?;
         self.require_party(&actor)?;
         self.trade_cancelled(actor).map_err(|e| e.to_string())?;
@@ -257,11 +272,62 @@ impl TradeSession {
         if self.status == TRADE_COMPLETED {
             return Ok(self.state());
         }
-        if self.status != TRADE_SETTLING {
+        if self.status != TRADE_COMMITTED && self.status != TRADE_SETTLING {
             return Err("trade is not settling".into());
         }
         self.trade_completed().map_err(|e| e.to_string())?;
         Ok(self.state())
+    }
+
+    /// Durable settlement commit bound to the confirmed session version.
+    pub fn commit_settlement(
+        &mut self,
+        trade_id: &str,
+        session_version: u64,
+    ) -> Result<TradeSessionState, String> {
+        let trade_id = require_id("trade_id", trade_id)?;
+        if self.trade_id != trade_id {
+            return Err("trade id mismatch".into());
+        }
+        if self.status == TRADE_COMMITTED || self.status == TRADE_COMPLETED {
+            return Ok(self.state());
+        }
+        if self.status == TRADE_CANCELLED {
+            return Err("trade is cancelled".into());
+        }
+        if self.status != TRADE_SETTLING {
+            return Err("trade is not settling".into());
+        }
+        if session_version != 0 && session_version != self.entity.version() {
+            return Err("trade session version mismatch".into());
+        }
+        self.trade_committed().map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Abort settlement only before the commit decision.
+    pub fn abort_settlement(&mut self, trade_id: &str) -> Result<TradeSessionState, String> {
+        let trade_id = require_id("trade_id", trade_id)?;
+        if self.trade_id != trade_id {
+            return Err("trade id mismatch".into());
+        }
+        if self.status == TRADE_COMMITTED || self.status == TRADE_COMPLETED {
+            return Ok(self.state());
+        }
+        if self.status == TRADE_CANCELLED {
+            return Ok(self.state());
+        }
+        if self.status != TRADE_SETTLING {
+            return Err("trade is not settling".into());
+        }
+        self.trade_cancelled("settlement".into())
+            .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Current aggregate version.
+    pub fn version(&self) -> u64 {
+        self.entity.version()
     }
 
     #[event("trade.opened", version = 1, domain)]
@@ -315,7 +381,13 @@ impl TradeSession {
         }
         if self.initiator_confirmed && self.counterparty_confirmed {
             self.status = TRADE_SETTLING.to_string();
+            self.settling_version = self.entity.version().saturating_add(1);
         }
+    }
+
+    #[event("trade.committed", version = 1, domain)]
+    fn trade_committed(&mut self) {
+        self.status = TRADE_COMMITTED.to_string();
     }
 
     #[event("trade.cancelled", version = 1, domain)]
@@ -362,7 +434,7 @@ impl TradeSession {
             TRADE_OPEN | TRADE_LOCKED => Ok(()),
             TRADE_CANCELLED => Err("trade is cancelled".into()),
             TRADE_COMPLETED => Err("trade already completed".into()),
-            TRADE_SETTLING => Err("trade is settling".into()),
+            TRADE_SETTLING | TRADE_COMMITTED => Err("trade is settling".into()),
             _ => Err("trade is not open".into()),
         }
     }
@@ -477,6 +549,100 @@ pub struct TradeIdInput {
     pub trade_id: String,
 }
 
+/// Commit settlement (transport).
+pub const COMMIT_SETTLEMENT: &str = "trade.commit_settlement";
+/// Abort settlement before commit (transport).
+pub const ABORT_SETTLEMENT: &str = "trade.abort_settlement";
+/// Complete a committed settlement (transport).
+pub const COMPLETE_SETTLEMENT: &str = "trade.complete_settlement";
+
+/// Transport input for session settlement.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct SettlementCommitInput {
+    /// Trade id.
+    pub trade_id: String,
+    /// Confirmed session version the saga was started against.
+    pub session_version: u64,
+}
+
+async fn handle_session_settlement(
+    ctx: &CausalCommandContext<'_, TradeSession>,
+    input: SettlementCommitInput,
+) -> Result<PreparedCommand<Succeeded<TradeSessionState>>, HandlerError> {
+    let reply = SagaReply::from_session(ctx.session()).map_err(rejected)?;
+    let trade_id = require_id("trade_id", &input.trade_id).map_err(rejected)?;
+    let mut trade = ctx
+        .get(&trade_id)
+        .await?
+        .ok_or_else(|| rejected("trade does not exist"))?;
+    let outcome = match ctx.command_name() {
+        COMMIT_SETTLEMENT => trade
+            .commit_settlement(&trade_id, input.session_version)
+            .map(|_| ()),
+        ABORT_SETTLEMENT => trade.abort_settlement(&trade_id).map(|_| ()),
+        COMPLETE_SETTLEMENT => trade
+            .complete_trade(
+                "admin",
+                TradeIdInput {
+                    trade_id: trade_id.clone(),
+                },
+            )
+            .map(|_| ()),
+        other => Err(format!("unknown trade settlement command {other}")),
+    };
+    let state = trade.state();
+    let reply = match &outcome {
+        Ok(()) => reply.succeeded_json(&state),
+        Err(reason) => reply.failed(reason.clone()),
+    }
+    .map_err(rejected)?;
+    ctx.publish_events()
+        .outbox(reply)
+        .commit(trade)?
+        .succeeded(state)
+}
+
+macro_rules! session_settlement_command {
+    ($name:ident, $command:expr) => {
+        struct $name;
+        impl<D> PortableCommand<D> for $name
+        where
+            D: CausalRouteDependencies<Aggregate = TradeSession> + Send + Sync + 'static,
+        {
+            fn install(self, routes: Routes<D>) -> Routes<D> {
+                routes
+                    .typed_command(typed_command::<
+                        SettlementCommitInput,
+                        Succeeded<TradeSessionState>,
+                    >($command))
+                    .roles([TRANSPORT_ROLE])
+                    .handle(handle_session_settlement)
+            }
+        }
+    };
+}
+
+session_settlement_command!(CommitSettlement, COMMIT_SETTLEMENT);
+session_settlement_command!(AbortSettlement, ABORT_SETTLEMENT);
+session_settlement_command!(CompleteSettlement, COMPLETE_SETTLEMENT);
+
+/// Install every trade-session command on service routes.
+pub fn install_trade_session<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = TradeSession> + Send + Sync + 'static,
+{
+    routes
+        .mount(ProposeOffer)
+        .mount(LockOffer)
+        .mount(Confirm)
+        .mount(Cancel)
+        .mount(Complete)
+        .mount(CommitSettlement)
+        .mount(AbortSettlement)
+        .mount(CompleteSettlement)
+}
+
 /// Mount every trade-session command.
 pub fn mount_trade_session(cell: AggregateCell<TradeSession>) -> AggregateCell<TradeSession> {
     cell.mount(ProposeOffer)
@@ -484,6 +650,9 @@ pub fn mount_trade_session(cell: AggregateCell<TradeSession>) -> AggregateCell<T
         .mount(Confirm)
         .mount(Cancel)
         .mount(Complete)
+        .mount(CommitSettlement)
+        .mount(AbortSettlement)
+        .mount(CompleteSettlement)
 }
 
 /// Generated command mount names follow the method names.
