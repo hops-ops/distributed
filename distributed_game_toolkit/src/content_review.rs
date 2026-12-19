@@ -185,6 +185,87 @@ impl ContentReview {
     pub fn trail(&self) -> &[ReviewDecision] {
         &self.trail
     }
+
+    /// Submit content for review at trusted time `now_ms`.
+    pub fn submit(
+        &mut self,
+        submitter_id: &str,
+        review_id: &str,
+        content_id: &str,
+        now_ms: u64,
+    ) -> Result<ContentReviewState, String> {
+        let review_id = require_id("review_id", review_id)?;
+        let content_id = require_id("content_id", content_id)?;
+        let submitter_id = require_id("submitter_id", submitter_id)?;
+        if !self.review_id.is_empty() {
+            if self.submitter_id == submitter_id && self.content_id == content_id {
+                return Ok(self.state());
+            }
+            return Err("review already exists".into());
+        }
+        self.submitted(review_id, content_id, submitter_id, now_ms)
+            .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Approve a pending review at trusted time `now_ms`.
+    pub fn approve(
+        &mut self,
+        actor_id: &str,
+        review_id: &str,
+        reason: &str,
+        now_ms: u64,
+    ) -> Result<ContentReviewState, String> {
+        self.decide(actor_id, review_id, reason, now_ms, true)
+    }
+
+    /// Reject a pending review at trusted time `now_ms`.
+    pub fn reject(
+        &mut self,
+        actor_id: &str,
+        review_id: &str,
+        reason: &str,
+        now_ms: u64,
+    ) -> Result<ContentReviewState, String> {
+        self.decide(actor_id, review_id, reason, now_ms, false)
+    }
+
+    fn decide(
+        &mut self,
+        actor_id: &str,
+        review_id: &str,
+        reason: &str,
+        now_ms: u64,
+        approve: bool,
+    ) -> Result<ContentReviewState, String> {
+        let review_id = require_id("review_id", review_id)?;
+        if self.review_id.is_empty() || self.review_id != review_id {
+            return Err("no review".into());
+        }
+        let reason = clip_reason(reason);
+        if reason.is_empty() {
+            return Err("reason must not be empty".into());
+        }
+        let target = if approve {
+            STATUS_APPROVED
+        } else {
+            STATUS_REJECTED
+        };
+        if self.status == target {
+            return Ok(self.state());
+        }
+        if self.status != STATUS_PENDING {
+            return Err("review is already decided".into());
+        }
+        if approve {
+            self.approved(actor_id.to_string(), reason, now_ms)
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.rejected_review(actor_id.to_string(), reason, now_ms)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(self.state())
+    }
 }
 
 /// [`SUBMIT`] input.
@@ -226,27 +307,22 @@ async fn handle_submit(
     ctx: &CausalCommandContext<'_, ContentReview>,
     input: SubmitReviewInput,
 ) -> Result<PreparedCommand<Succeeded<ContentReviewState>>, HandlerError> {
-    let review_id = require_id("review_id", &input.review_id).map_err(rejected)?;
-    let content_id = require_id("content_id", &input.content_id).map_err(rejected)?;
     let submitter = ctx.user_id()?.to_string();
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
-    let mut review = match repo.get(&review_id).await? {
+    let mut review = match repo.get(&input.review_id).await? {
         Some(review) => review,
         None => repo.create(),
     };
-    if !review.review_id.is_empty() {
-        if review.submitter_id == submitter && review.content_id == content_id {
-            let state = review.state();
-            return repo.commit(review)?.succeeded(state);
-        }
-        return Err(rejected("review already exists"));
-    }
-    review
-        .submitted(review_id, content_id, submitter, now)
+    let already_submitted = !review.review_id.is_empty();
+    let state = review
+        .submit(&submitter, &input.review_id, &input.content_id, now)
         .map_err(rejected)?;
-    let state = review.state();
-    repo.publish_events().commit(review)?.succeeded(state)
+    if already_submitted {
+        repo.commit(review)?.succeeded(state)
+    } else {
+        repo.publish_events().commit(review)?.succeeded(state)
+    }
 }
 
 async fn decide(
@@ -254,46 +330,40 @@ async fn decide(
     input: DecideReviewInput,
     approve: bool,
 ) -> Result<PreparedCommand<Succeeded<ContentReviewState>>, HandlerError> {
-    let review_id = require_id("review_id", &input.review_id).map_err(rejected)?;
-    let reason = clip_reason(&input.reason);
-    if reason.is_empty() {
-        return Err(rejected("reason must not be empty"));
-    }
     let actor = ctx.user_id()?.to_string();
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut review = repo
-        .get(&review_id)
+        .get(&input.review_id)
         .await?
         .ok_or_else(|| rejected("no review"))?;
-    let target = if approve {
-        STATUS_APPROVED
-    } else {
-        STATUS_REJECTED
-    };
-    if review.status == target {
-        let state = review.state();
-        return repo.commit(review)?.succeeded(state);
-    }
-    if review.status != STATUS_PENDING {
-        return Err(rejected("review is already decided"));
-    }
+    let already_decided = review.status != STATUS_PENDING;
     if approve {
-        review.approved(actor, reason, now).map_err(rejected)?;
+        review
+            .approve(&actor, &input.review_id, &input.reason, now)
+            .map_err(rejected)?;
     } else {
         review
-            .rejected_review(actor, reason, now)
+            .reject(&actor, &input.review_id, &input.reason, now)
             .map_err(rejected)?;
     }
     let reply = match review.pending_saga.as_ref() {
-        Some(pending) if approve => Some(pending.succeeded().map_err(rejected)?),
-        Some(pending) => Some(pending.failed("review rejected").map_err(rejected)?),
-        None => None,
+        Some(_) if already_decided => None,
+        Some(pending) if review.status == STATUS_APPROVED => {
+            Some(pending.succeeded().map_err(rejected)?)
+        }
+        Some(pending) if review.status == STATUS_REJECTED => {
+            Some(pending.failed("review rejected").map_err(rejected)?)
+        }
+        _ => None,
     };
     if reply.is_some() {
         review.saga_cleared().map_err(rejected)?;
     }
     let state = review.state();
+    if reply.is_none() && already_decided {
+        return repo.commit(review)?.succeeded(state);
+    }
     let mut commit = repo.publish_events();
     if let Some(reply) = reply {
         commit = commit.outbox(reply);
@@ -305,20 +375,18 @@ async fn handle_saga_submit(
     ctx: &CausalCommandContext<'_, ContentReview>,
     input: SubmitReviewInput,
 ) -> Result<PreparedCommand<Succeeded<ContentReviewState>>, HandlerError> {
-    let review_id = require_id("review_id", &input.review_id).map_err(rejected)?;
-    let content_id = require_id("content_id", &input.content_id).map_err(rejected)?;
     let pending = PendingSagaReply::from_context(ctx)?
         .ok_or_else(|| rejected("saga submit requires a saga command"))?;
     let submitter = ctx.user_id()?.to_string();
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
-    let mut review = match repo.get(&review_id).await? {
+    let mut review = match repo.get(&input.review_id).await? {
         Some(review) => review,
         None => repo.create(),
     };
     if review.review_id.is_empty() {
         review
-            .submitted(review_id, content_id, submitter, now)
+            .submit(&submitter, &input.review_id, &input.content_id, now)
             .map_err(rejected)?;
     }
     if review.status == STATUS_APPROVED {
@@ -362,7 +430,7 @@ async fn handle_reject(
 
 macro_rules! review_command_roles {
     ($name:ident, $command:expr, $input:ty, $roles:expr, $guard:expr, $handler:expr) => {
-        struct $name;
+        pub struct $name;
         impl<D> PortableCommand<D> for $name
         where
             D: CausalRouteDependencies<Aggregate = ContentReview> + Send + Sync + 'static,
@@ -372,6 +440,7 @@ macro_rules! review_command_roles {
                     .typed_command(typed_command::<$input, Succeeded<ContentReviewState>>(
                         $command,
                     ))
+                    .shard_by(|input: &$input| input.review_id.clone())
                     .roles($roles)
                     .requires(Capability::Clock)
                     .guarded($guard, $handler)
@@ -419,4 +488,23 @@ pub fn mount_content_review(cell: AggregateCell<ContentReview>) -> AggregateCell
         .mount(Approve)
         .mount(Reject)
         .mount(SagaSubmit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submit_approve_and_reject_are_domain_transitions() {
+        let mut review = ContentReview::default();
+        review.submit("author", "r1", "map-1", 10).unwrap();
+        assert_eq!(review.state().status, STATUS_PENDING);
+        review.approve("mod", "r1", "looks good", 20).unwrap();
+        assert_eq!(review.state().status, STATUS_APPROVED);
+        assert_eq!(review.trail().len(), 2);
+        assert_eq!(
+            review.reject("mod", "r1", "too late", 30).unwrap_err(),
+            "review is already decided"
+        );
+    }
 }

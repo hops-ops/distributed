@@ -1129,6 +1129,7 @@ macro_rules! job_command {
                     .typed_command(typed_command::<$input, Succeeded<GenerationJobState>>(
                         $command,
                     ))
+                    .shard_by(|input: &$input| input.job_id.clone())
                     .roles($roles)
                     .requires(Capability::Clock)
                     .guarded($guard, $handler)

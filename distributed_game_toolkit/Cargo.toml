@@ -20,6 +20,6 @@ async-trait = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
-distributed = { path = "..", default-features = false, features = ["sqlite", "graphql"] }
+distributed = { path = "..", default-features = false, features = ["sqlite", "graphql", "http"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1", features = ["full", "test-util"] }
