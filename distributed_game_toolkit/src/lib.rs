@@ -9,6 +9,8 @@
 //! | Identity and sessions | [`PlayerProfile`], [`PlaySession`] |
 //! | Social and safety | [`CommunicationPreferences`], [`Guild`], [`Party`] |
 //! | Content and review | [`ContentReview`], [`ContentRelease`] |
+//! | Economy | [`Inventory`], [`Wallet`], [`TradeSession`], [`AuctionListing`] |
+//! | Store | [`ItemCatalog`], [`StoreOffer`], [`RedemptionCode`], [`LootRoll`] |
 //!
 //! Zone runtime primitives stay in `distributed_game`: `ZoneLease`,
 //! `ZoneState`, `ZoneActivity`, `ContentRollout`, and `PlayerPresence` are
@@ -27,11 +29,15 @@ pub mod content_release;
 pub mod content_review;
 pub mod error;
 pub mod guild;
+pub mod inventory;
 pub mod party;
 pub mod play_session;
 pub mod player_profile;
 pub mod roles;
+pub mod store;
+pub mod trade;
 pub mod views;
+pub mod wallet;
 
 pub use clock::{now_ms, rejected};
 pub use communication::{
@@ -51,6 +57,10 @@ pub use guild::{
     mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
     SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
 };
+pub use inventory::{
+    mount_inventory, ConsumeItemInput, CraftItemInput, EquipItemInput, GrantItemInput, Inventory,
+    InventoryState, LockItemInput, UnequipItemInput, UnlockItemInput, INVENTORY,
+};
 pub use party::{
     mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,
     SetReadyInput, PARTY,
@@ -64,7 +74,18 @@ pub use player_profile::{
     RegisterProfileInput, RemoveMetadataInput, RenameProfileInput, SetHandleInput, PLAYER_PROFILE,
 };
 pub use roles::{ADMIN_ROLE, CONTENT_ADMIN_ROLE, MODERATOR_ROLE, PLAYER_ROLE};
-pub use views::{
-    projectors, read_model_catalog, ContentReleases, ContentReviews, Guilds, Parties, PlaySessions,
-    PlayerProfiles, APPLICATION,
+pub use store::{
+    mount_item_catalog, mount_loot_roll, mount_redemption_code, mount_store_offer, roll_loot,
+    ItemCatalog, ItemCatalogState, LootRoll, LootRollState, RedemptionCode, RedemptionCodeState,
+    StoreOffer, StoreOfferState, ITEM_CATALOG, LOOT_ROLL, REDEMPTION_CODE, STORE_OFFER,
 };
+pub use trade::{
+    mount_auction_listing, mount_trade_session, AuctionListing, AuctionListingState, TradeSession,
+    TradeSessionState, TradeSettlement, AUCTION_LISTING, TRADE_SESSION,
+};
+pub use views::{
+    projectors, read_model_catalog, AuctionListings, ContentReleases, ContentReviews, Guilds,
+    Inventories, ItemCatalogs, LootRolls, Parties, PlaySessions, PlayerProfiles, RedemptionCodes,
+    StoreOffers, TradeSessions, Wallets, APPLICATION,
+};
+pub use wallet::{mount_wallet, Wallet, WalletState, WALLET};

@@ -23,6 +23,18 @@ primitives.
 | Social | `Party` | Leader, members, invites, ready state |
 | Review | `ContentReview` | Moderator approve/reject with reason and audit trail |
 | Release | `ContentRelease` | Channel/version promotion record |
+| Economy | `Inventory` | Stackable and unique items, equipment, escrow locks |
+| Economy | `Wallet` | Multi-currency available/held balances and a double-entry ledger |
+| Economy | `TradeSession` | Two-player offer / lock / confirm / cancel protocol |
+| Economy | `AuctionListing` | Escrow-backed bids, buyout, cancel, settlement, house fee |
+| Store | `ItemCatalog` | Versioned item definitions and loot tables |
+| Store | `StoreOffer` | Time-boxed offers with purchase limits and entitlements |
+| Store | `RedemptionCode` | Single-use or capped promo/creator codes |
+| Store | `LootRoll` | Weighted rolls with the seed recorded on the event |
+
+Cross-cell trade settlement is [`TradeSettlement`](src/trade.rs), a
+`SagaDefinition` that locks inventory and holds currency on both sides and
+compensates by unlocking and releasing.
 
 Each aggregate publishes its post-transition state as a domain event.
 [`views`](src/views.rs) projects those events into GraphQL read-model rows.

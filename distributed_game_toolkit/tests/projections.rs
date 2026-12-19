@@ -18,13 +18,20 @@ use distributed_game_toolkit::communication::mount_communication_preferences;
 use distributed_game_toolkit::content_release::{mount_content_release, PROMOTE};
 use distributed_game_toolkit::content_review::{mount_content_review, APPROVE, SUBMIT};
 use distributed_game_toolkit::guild::mount_guild;
+use distributed_game_toolkit::inventory::mount_inventory;
 use distributed_game_toolkit::party::mount_party;
 use distributed_game_toolkit::play_session::{mount_play_session, LOGIN};
 use distributed_game_toolkit::player_profile::mount_player_profile;
-use distributed_game_toolkit::views::{
-    projectors, read_model_catalog, APPLICATION, COMMUNICATION_PREFERENCES, CONTENT_RELEASES,
-    CONTENT_REVIEWS, GUILDS, PARTIES, PLAYER_PROFILES, PLAY_SESSIONS,
+use distributed_game_toolkit::store::{
+    mount_item_catalog, mount_loot_roll, mount_redemption_code, mount_store_offer,
 };
+use distributed_game_toolkit::trade::{mount_auction_listing, mount_trade_session};
+use distributed_game_toolkit::views::{
+    projectors, read_model_catalog, APPLICATION, AUCTION_LISTINGS, COMMUNICATION_PREFERENCES,
+    CONTENT_RELEASES, CONTENT_REVIEWS, GUILDS, INVENTORIES, ITEM_CATALOGS, LOOT_ROLLS, PARTIES,
+    PLAYER_PROFILES, PLAY_SESSIONS, REDEMPTION_CODES, STORE_OFFERS, TRADE_SESSIONS, WALLETS,
+};
+use distributed_game_toolkit::wallet::mount_wallet;
 use serde_json::json;
 use support::{cell, clock, dispatch, session};
 
@@ -69,6 +76,54 @@ async fn project_releases(
     projection: ModeledProjection,
 ) -> Result<(), HandlerError> {
     projection.apply(CONTENT_RELEASES, &context).await
+}
+async fn project_inventories(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(INVENTORIES, &context).await
+}
+async fn project_wallets(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(WALLETS, &context).await
+}
+async fn project_trades(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(TRADE_SESSIONS, &context).await
+}
+async fn project_auctions(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(AUCTION_LISTINGS, &context).await
+}
+async fn project_catalogs(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(ITEM_CATALOGS, &context).await
+}
+async fn project_offers(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(STORE_OFFERS, &context).await
+}
+async fn project_codes(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(REDEMPTION_CODES, &context).await
+}
+async fn project_rolls(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(LOOT_ROLLS, &context).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -154,6 +209,146 @@ async fn every_aggregate_projects_its_post_transition_row() {
     .await
     .unwrap();
 
+    let inventories = mount_inventory(cell("Inventory", "p1", &clock));
+    dispatch(
+        &inventories,
+        "inventory.grant",
+        json!({
+            "player_id": "p1",
+            "op_id": "g1",
+            "stacks": [{ "item_def_id": "potion", "quantity": 2, "stack_cap": 10 }],
+            "instances": []
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let wallets = mount_wallet(cell("Wallet", "p1", &clock));
+    dispatch(
+        &wallets,
+        "wallet.credit",
+        json!({
+            "player_id": "p1",
+            "transaction_id": "mint-1",
+            "currency": "gold",
+            "amount": 25
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let trades = mount_trade_session(cell("TradeSession", "t1", &clock));
+    dispatch(
+        &trades,
+        "trade.propose_offer",
+        json!({
+            "trade_id": "t1",
+            "counterparty_id": "p2",
+            "offer": { "items": [], "currency": "gold", "amount": 5 }
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let auctions = mount_auction_listing(cell("AuctionListing", "l1", &clock));
+    dispatch(
+        &auctions,
+        "auction.create",
+        json!({
+            "listing_id": "l1",
+            "item_def_id": "sword",
+            "instance_id": "sword-1",
+            "quantity": 1,
+            "currency": "gold",
+            "min_bid": 10,
+            "buyout": 40,
+            "house_fee_bps": 500,
+            "ends_at_ms": 0
+        }),
+        session("seller", "player"),
+    )
+    .await
+    .unwrap();
+
+    let catalogs = mount_item_catalog(cell("ItemCatalog", "main", &clock));
+    dispatch(
+        &catalogs,
+        "catalog.publish",
+        json!({
+            "catalog_id": "main",
+            "items": [{
+                "item_def_id": "potion",
+                "stackable": true,
+                "stack_cap": 20,
+                "soulbound": false
+            }],
+            "loot_tables": []
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let offers = mount_store_offer(cell("StoreOffer", "starter", &clock));
+    dispatch(
+        &offers,
+        "store.create_offer",
+        json!({
+            "offer_id": "starter",
+            "item_def_id": "potion",
+            "quantity": 1,
+            "currency": "gold",
+            "price": 5,
+            "starts_at_ms": 0,
+            "ends_at_ms": 0,
+            "purchase_limit": 2,
+            "entitlement": ""
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let codes = mount_redemption_code(cell("RedemptionCode", "welcome", &clock));
+    dispatch(
+        &codes,
+        "code.create",
+        json!({
+            "code_id": "welcome",
+            "max_uses": 1,
+            "expires_at_ms": 0,
+            "reward_item_def_id": "potion",
+            "reward_quantity": 1,
+            "reward_currency": "",
+            "reward_amount": 0
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let rolls = mount_loot_roll(cell("LootRoll", "r1", &clock));
+    dispatch(
+        &rolls,
+        "loot.roll",
+        json!({
+            "roll_id": "r1",
+            "table_id": "chest",
+            "player_id": "p1",
+            "seed": 42,
+            "entries": [
+                { "item_def_id": "potion", "weight": 3, "quantity": 1 },
+                { "item_def_id": "sword", "weight": 1, "quantity": 1 }
+            ]
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
     let dir = std::env::temp_dir().join(format!(
         "game-toolkit-proj-{}-{}",
         std::process::id(),
@@ -173,8 +368,16 @@ async fn every_aggregate_projects_its_post_transition_row() {
     messages.extend(parties.durable_outbox().unwrap());
     messages.extend(reviews.durable_outbox().unwrap());
     messages.extend(releases.durable_outbox().unwrap());
+    messages.extend(inventories.durable_outbox().unwrap());
+    messages.extend(wallets.durable_outbox().unwrap());
+    messages.extend(trades.durable_outbox().unwrap());
+    messages.extend(auctions.durable_outbox().unwrap());
+    messages.extend(catalogs.durable_outbox().unwrap());
+    messages.extend(offers.durable_outbox().unwrap());
+    messages.extend(codes.durable_outbox().unwrap());
+    messages.extend(rolls.durable_outbox().unwrap());
     assert!(
-        messages.len() >= 8,
+        messages.len() >= 16,
         "expected outward events from every aggregate, got {}",
         messages.len()
     );
@@ -191,7 +394,8 @@ async fn every_aggregate_projects_its_post_transition_row() {
         .unwrap();
     let read_models = repo.clone();
     spawn_service_consumer_loop(move || {
-        let [profiles, sessions, preferences, guilds, parties, reviews, releases] = projectors();
+        let [profiles, sessions, preferences, guilds, parties, reviews, releases, inventories, wallets, trades, auctions, catalogs, offers, codes, rolls] =
+            projectors();
         Service::new()
             .named(APPLICATION)
             .routes(
@@ -210,7 +414,23 @@ async fn every_aggregate_projects_its_post_transition_row() {
                     .modeled_projector(reviews)
                     .handle(project_reviews)
                     .modeled_projector(releases)
-                    .handle(project_releases),
+                    .handle(project_releases)
+                    .modeled_projector(inventories)
+                    .handle(project_inventories)
+                    .modeled_projector(wallets)
+                    .handle(project_wallets)
+                    .modeled_projector(trades)
+                    .handle(project_trades)
+                    .modeled_projector(auctions)
+                    .handle(project_auctions)
+                    .modeled_projector(catalogs)
+                    .handle(project_catalogs)
+                    .modeled_projector(offers)
+                    .handle(project_offers)
+                    .modeled_projector(codes)
+                    .handle(project_codes)
+                    .modeled_projector(rolls)
+                    .handle(project_rolls),
             )
             .with_bus(SqliteBus::new(pool.clone()))
     });
@@ -259,6 +479,54 @@ async fn every_aggregate_projects_its_post_transition_row() {
                 .fetch_optional(repo.pool())
                 .await
                 .unwrap();
+        let inventories: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM inventories WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let wallets: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM wallets WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let trades: Option<(String, String)> =
+            sqlx::query_as("SELECT trade_id, status FROM trade_sessions WHERE trade_id = ?")
+                .bind("t1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let auctions: Option<(String, String)> =
+            sqlx::query_as("SELECT listing_id, status FROM auction_listings WHERE listing_id = ?")
+                .bind("l1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let catalogs: Option<(String, i64)> =
+            sqlx::query_as("SELECT catalog_id, version FROM item_catalogs WHERE catalog_id = ?")
+                .bind("main")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let offers: Option<(String,)> =
+            sqlx::query_as("SELECT offer_id FROM store_offers WHERE offer_id = ?")
+                .bind("starter")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let codes: Option<(String,)> =
+            sqlx::query_as("SELECT code_id FROM redemption_codes WHERE code_id = ?")
+                .bind("welcome")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let rolls: Option<(String, i64)> =
+            sqlx::query_as("SELECT roll_id, seed FROM loot_rolls WHERE roll_id = ?")
+                .bind("r1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
         if profiles.as_ref().is_some_and(|(_, handle)| handle == "ada")
             && sessions
                 .as_ref()
@@ -272,12 +540,22 @@ async fn every_aggregate_projects_its_post_transition_row() {
             && releases
                 .as_ref()
                 .is_some_and(|(_, version)| version == "1.0.0")
+            && inventories.is_some()
+            && wallets.is_some()
+            && trades.as_ref().is_some_and(|(_, status)| status == "open")
+            && auctions
+                .as_ref()
+                .is_some_and(|(_, status)| status == "active")
+            && catalogs.as_ref().is_some_and(|(_, version)| *version == 1)
+            && offers.is_some()
+            && codes.is_some()
+            && rolls.as_ref().is_some_and(|(_, seed)| *seed == 42)
         {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(20),
-            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?}"
+            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?} inventories={inventories:?} wallets={wallets:?} trades={trades:?} auctions={auctions:?} catalogs={catalogs:?} offers={offers:?} codes={codes:?} rolls={rolls:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the trade's post-transition `TradeSessionState`.
+mutation SaveTradeSession {
+  upsert_trade_sessions(object: $input.trade)
+}

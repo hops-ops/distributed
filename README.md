@@ -743,7 +743,7 @@ The principles above are the short version. The guides are the reference.
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
-| [Game toolkit](distributed_game_toolkit/README.md) | `distributed_game_toolkit`: profiles, sessions, guilds, parties, content review |
+| [Game toolkit](distributed_game_toolkit/README.md) | `distributed_game_toolkit`: profiles, sessions, guilds, parties, content review, inventory, wallet, trade, store |
 
 Contracts and limits, one topic each:
 [bus contract](docs/bus-contract.md) ·
