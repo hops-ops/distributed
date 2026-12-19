@@ -39,13 +39,13 @@ pub use communication::{
     CommunicationPreferencesState, EmptyInput, TargetInput, COMMUNICATION_PREFERENCES,
 };
 pub use content_release::{
-    mount_content_release, ContentRelease, ContentReleaseState, PromoteReleaseInput,
+    mount_content_release, ContentRelease, ContentReleaseState, Promote, PromoteReleaseInput,
     CONTENT_RELEASE, PROMOTE,
 };
 pub use content_review::{
-    mount_content_review, ContentReview, ContentReviewState, DecideReviewInput, ReviewDecision,
-    SubmitReviewInput, APPROVE, CONTENT_REVIEW, REJECT, STATUS_APPROVED, STATUS_PENDING,
-    STATUS_REJECTED, SUBMIT,
+    mount_content_review, Approve, ContentReview, ContentReviewState, DecideReviewInput, Reject,
+    ReviewDecision, Submit, SubmitReviewInput, APPROVE, CONTENT_REVIEW, REJECT, STATUS_APPROVED,
+    STATUS_PENDING, STATUS_REJECTED, SUBMIT,
 };
 pub use guild::{
     mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
@@ -56,8 +56,9 @@ pub use party::{
     SetReadyInput, DECLINE, PARTY, REVOKE,
 };
 pub use play_session::{
-    mount_play_session, LoginInput, PlaySession, PlaySessionState, SessionIdInput, DISCONNECT,
-    HEARTBEAT, LOGIN, PLAY_SESSION, STATUS_CONNECTED, STATUS_DISCONNECTED,
+    mount_play_session, Disconnect, Heartbeat, Login, LoginInput, PlaySession, PlaySessionState,
+    SessionIdInput, DISCONNECT, HEARTBEAT, LOGIN, PLAY_SESSION, STATUS_CONNECTED,
+    STATUS_DISCONNECTED,
 };
 pub use player_profile::{
     mount_player_profile, EntitlementInput, MetadataInput, PlayerProfile, PlayerProfileState,

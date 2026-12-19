@@ -114,6 +114,31 @@ impl ContentRelease {
     pub fn state(&self) -> ContentReleaseState {
         ContentReleaseState::from(self)
     }
+
+    /// Promote `version` onto `channel` at trusted time `now_ms`.
+    pub fn promote(
+        &mut self,
+        actor_id: &str,
+        channel: &str,
+        version: &str,
+        notes: &str,
+        now_ms: u64,
+    ) -> Result<ContentReleaseState, String> {
+        let channel = require_id("channel", channel)?;
+        let version = validate_version(version)?;
+        if self.version == version {
+            return Ok(self.state());
+        }
+        self.promoted(
+            channel,
+            version,
+            clip_reason(notes),
+            actor_id.to_string(),
+            now_ms,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
 }
 
 /// [`PROMOTE`] input.
@@ -136,28 +161,26 @@ async fn handle_promote(
     ctx: &CausalCommandContext<'_, ContentRelease>,
     input: PromoteReleaseInput,
 ) -> Result<PreparedCommand<Succeeded<ContentReleaseState>>, HandlerError> {
-    let channel = require_id("channel", &input.channel).map_err(rejected)?;
-    let version = validate_version(&input.version).map_err(rejected)?;
-    let notes = clip_reason(&input.notes);
     let actor = ctx.user_id()?.to_string();
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
-    let mut release = match repo.get(&channel).await? {
+    let mut release = match repo.get(&input.channel).await? {
         Some(release) => release,
         None => repo.create(),
     };
-    if release.version == version {
-        let state = release.state();
-        return repo.commit(release)?.succeeded(state);
-    }
-    release
-        .promoted(channel, version, notes, actor, now)
+    let before = release.version.clone();
+    let state = release
+        .promote(&actor, &input.channel, &input.version, &input.notes, now)
         .map_err(rejected)?;
-    let state = release.state();
-    repo.publish_events().commit(release)?.succeeded(state)
+    if before == state.version {
+        repo.commit(release)?.succeeded(state)
+    } else {
+        repo.publish_events().commit(release)?.succeeded(state)
+    }
 }
 
-struct Promote;
+/// Portable mount for [`PROMOTE`].
+pub struct Promote;
 impl<D> PortableCommand<D> for Promote
 where
     D: CausalRouteDependencies<Aggregate = ContentRelease> + Send + Sync + 'static,
@@ -168,6 +191,7 @@ where
                 PromoteReleaseInput,
                 Succeeded<ContentReleaseState>,
             >(PROMOTE))
+            .shard_by(|input: &PromoteReleaseInput| input.channel.clone())
             .roles([CONTENT_ADMIN_ROLE, ADMIN_ROLE])
             .requires(Capability::Clock)
             .guarded(is_content_admin, handle_promote)
@@ -177,4 +201,28 @@ where
 /// Mount every content-release command.
 pub fn mount_content_release(cell: AggregateCell<ContentRelease>) -> AggregateCell<ContentRelease> {
     cell.mount(Promote)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn promote_records_channel_version_and_is_idempotent() {
+        let mut release = ContentRelease::default();
+        let first = release
+            .promote("rel", "stable", "1.2.0", "ships", 10)
+            .unwrap();
+        assert_eq!(first.version, "1.2.0");
+        assert_eq!(first.promotions, 1);
+        let same = release
+            .promote("rel", "stable", "1.2.0", "ships", 20)
+            .unwrap();
+        assert_eq!(same.promotions, 1);
+        let next = release
+            .promote("rel", "stable", "1.3.0", "hotfix", 30)
+            .unwrap();
+        assert_eq!(next.previous_version, "1.2.0");
+        assert_eq!(next.promotions, 2);
+    }
 }
