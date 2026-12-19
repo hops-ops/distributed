@@ -740,6 +740,7 @@ The principles above are the short version. The guides are the reference.
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
+| [Assets](distributed_assets/README.md) | `distributed_assets`: content-addressed assets and packs on S3/R2 |
 
 Contracts and limits, one topic each:
 [bus contract](docs/bus-contract.md) ·
@@ -767,6 +768,7 @@ distributed_macros/       # its proc macros (re-exported by `distributed`)
 distributed_cli/          # the `distributed` CLI; also a library
 distributed_game/         # multiplayer zone runtime (+ distributed_game_macros/)
 distributed_leaderboard/  # sorted-set leaderboards as a projection target
+distributed_assets/       # content-addressed assets and packs on S3/R2
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
 examples/quickstart/      # the no-Docker quickstart
 examples/graphiql.rs      # GraphQL engine over a seeded table, no commands

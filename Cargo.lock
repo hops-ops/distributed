@@ -1405,6 +1405,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_assets"
+version = "0.1.0"
+dependencies = [
+ "async-graphql",
+ "async-trait",
+ "base64 0.23.1",
+ "common",
+ "distributed",
+ "hmac 0.12.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "distributed_cli"
 version = "0.1.0"
 dependencies = [

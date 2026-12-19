@@ -1,0 +1,39 @@
+[package]
+name = "distributed_assets"
+description = "Content-addressed asset and asset-pack registry for `distributed`: immutable binary metadata, RBAC, GraphQL read models, and S3/R2-compatible presigned storage."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+# GraphQL read-model permissions and engine wiring (`Assets`, packs, tags).
+graphql = ["distributed/graphql"]
+# SQLite stores for projections and integration tests.
+sqlite = ["distributed/sqlite"]
+# S3/R2-compatible SigV4 presigner and object GET for sha256 verification.
+s3 = ["dep:reqwest", "dep:hmac", "dep:base64"]
+
+[dependencies]
+async-trait = "0.1"
+base64 = { version = "0.23", optional = true }
+distributed = { workspace = true }
+hmac = { version = "0.12", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
+serde = { version = "1.0.210", features = ["derive"] }
+serde_json = "1.0.128"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+async-graphql = "7"
+common = { path = "../tests/common" }
+distributed = { path = "..", features = ["graphql", "sqlite"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1", features = ["full", "test-util"] }
