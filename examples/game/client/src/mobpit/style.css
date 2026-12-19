@@ -332,3 +332,8 @@
 .pit-rooms .c-mob {
 	color: #ff8a65;
 }
+
+.webgpu-hud dd {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}

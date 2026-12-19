@@ -1,7 +1,7 @@
 # Mob Pit WebGPU renderer
 
-A `three-rs-wasm` scene for the Mob Pit demo. The Babylon.js page at
-`/mobpit/` is unchanged. This crate is a separate workspace
+A `three-rs-wasm` scene for the Mob Pit demo. It uses the same procedural
+world, presentation, and HUD as the Babylon.js page at `/mobpit/`. This crate is a separate workspace
 (`examples/game/renderer`), excluded from the framework workspace and from
 `examples/game/server`, because `three-rs-wasm` is edition 2024 and pins
 Rust 1.100 (`rust-toolchain.toml` here). The framework workspace never
@@ -16,7 +16,10 @@ still builds the rest of the repo.
 | Predicted `pit_step` | This crate, `step_components`, called from the page's `predict` hook. The generated scratch-buffer module is not loaded. |
 | Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room |
 | Proximity wake (`roomsInReach`) and bow path (`laserPath`) | Still the generated pure module inside `client.ts` |
-| Canvas, keys, HUD, WebSocket | `client/src/mobpit/webgpu.ts` |
+| Scene meshes, fog, lights, camera, HUD projection and combat effects | This crate, in Rust and WebGPU |
+| Canvas, keys, network statistics and effects events | `client/src/mobpit/webgpu.ts` |
+| Minimap, durable facts, XP, leaderboard, world events and admin UI | `client/src/mobpit/panels.ts`, shared with Babylon |
+| Weather palette and biome light tint | `client/src/mobpit/presentation.ts`, shared with Babylon |
 
 The step crossing is a flat `f64` slice (`x y vx vy dash cd z vz air buf held`,
 then `mx my buttons yaw pitch shot delayMs`), not the 64 KiB `dg_predict_*`
@@ -63,6 +66,7 @@ Native checks, no GPU:
 cd examples/game/renderer
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
 The page needs a browser with WebGPU. `three-rs-wasm` has no WebGL2
@@ -100,17 +104,19 @@ commit, not of this demo.
   directional light whose direction is `(position - target)`.
 - **Shadow maps stay off.** `cast_shadow` defaults to false. Turning them on
   needs a configured shadow map; an unconfigured one fails the frame.
-- **No `CylinderGeometry`.** Columns and trees are boxes; boulders and mobs
-  are `SphereGeometry`. `BufferGeometry` covers the terrain mesh and ramp
-  wedges.
+- **No `CylinderGeometry`.** The renderer builds cylinders, cones and capsules
+  from indexed `BufferGeometry`, with distance-based detail for props and
+  round mobs. `BufferGeometry` also covers terrain, ramp wedges and draped
+  slam warnings.
 - **Tone mapping is `None`.** The offscreen target uses the canvas format's
   sRGB view (`add_srgb_suffix`) with `encode_srgb: false`, then
   `blit_with_tone_mapping(..., ToneMapping::None)`. Encoding in the shader
   and in an sRGB attachment would apply the transfer twice.
 - **Coordinates.** The game plane is x, y with height z. three-rs is Y-up:
-  three x = game x, three y = height, three z = game y. Room `(x, y)` sits
-  at `(x, y) * ROOM_SIZE`. Facing uses `Quaternion::from_rotation_y(-face)`
-  so yaw 0 looks along +game x.
+  three x = game x, three y = height, three z = -game y. Room meshes are
+  mirrored in Z and positioned relative to the authority room (floating
+  origin). Entity yaw uses `Quaternion::from_rotation_y(face)` so yaw 0
+  looks along +game x and camera-relative movement agrees with Babylon.
 - **`Object3D` is `Copy`.** Handles are cheap. Page-lifetime input closures
   are `Closure::forget`d; they leak for the life of the tab, which is the
   usual wasm-bindgen pattern.
@@ -118,9 +124,16 @@ commit, not of this demo.
   rapier3d 0.36. Authoritative movement stays `pit_step`. Rapier is linked
   by `three-rs-wasm` and not called.
 
-## Still open
+## Presentation
 
-Beams, nameplates, weather, fog, the minimap, hit-stop, and screen shake
-stay on the Babylon page. The WebGPU page sends bow shots (the wire path
-through `aimShot`) and does not draw the beam. Proximity wake and the laser
-query still go through the generated scratch-buffer pure module.
+Both pages show biome-tinted grid floors and walls, round props, tier-specific
+mobs and player capsules, health bars, names and doors, predicted and
+confirmed laser paths, impact marks, swings and terrain-draped slam warnings.
+Weather and boss proximity affect fog and lighting. The camera supports orbit
+and first person, with camera-relative controls, hit stop and shake.
+
+The WebGPU page renders the replicated entities and the predicted local
+player in Rust. Its shader lighting and antialiasing differ slightly from
+Babylon's WebGL engine. The server ghost appears when the authoritative and
+predicted poses differ visibly. Proximity wake and the laser query still go
+through the generated scratch-buffer pure module.

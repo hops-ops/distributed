@@ -6,20 +6,20 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use game_sim::arena::HALF;
+use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
-    pit_room, terrain, PitRoomContext, Ramp, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
-    WALL_THICKNESS,
+    floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, Ramp, RoomTerrain, DOOR_HALF,
+    ROOM_SIZE, WALL_HEIGHT, WALL_THICKNESS,
 };
 use serde::Deserialize;
 use three_rs_wasm::attribute::BufferAttribute;
 use three_rs_wasm::camera::{Camera, PerspectiveCamera};
 use three_rs_wasm::geometry::{Attribute, BoxGeometry, BufferGeometry, SphereGeometry};
-use three_rs_wasm::material::{Material, MeshStandardMaterial};
-use three_rs_wasm::math::{Color, Quaternion, Vector3};
+use three_rs_wasm::material::{Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture};
+use three_rs_wasm::math::{Color, Frustum, Quaternion, Vector3};
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
 use three_rs_wasm::renderer::Renderer;
-use three_rs_wasm::scene::{Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
+use three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
@@ -89,15 +89,91 @@ impl PitRenderer {
     /// Camera look-at point. `x` / `y` are world metres on the floor; `up` is
     /// height.
     #[wasm_bindgen(js_name = setFollow)]
-    pub fn set_follow(&self, x: f64, up: f64, y: f64) {
-        self.inner.borrow_mut().follow = Vector3::new(x, up, y);
+    pub fn set_follow(&self, x: f64, up: f64, y: f64, dt_ms: f64) {
+        let mut inner = self.inner.borrow_mut();
+        let at = inner.world(x, up, y);
+        if inner.first_person {
+            inner.follow = at;
+        } else {
+            let k = 1.0 - (-dt_ms / 120.0).exp();
+            inner.follow = inner.follow.lerp(at, k);
+        }
+    }
+
+    /// Weather and lighting are shared with the Babylon page.
+    #[wasm_bindgen(js_name = setSky)]
+    pub fn set_sky(
+        &self,
+        color: u32,
+        tint: u32,
+        clear_m: f64,
+        fade_m: f64,
+        light: f64,
+        dt_ms: f64,
+    ) {
+        let mut inner = self.inner.borrow_mut();
+        let k = 1.0 - (-dt_ms / 600.0).exp();
+        let desired = Color::from_hex(color);
+        let shade = Color::from_hex(tint);
+        inner.sky.color = Color(inner.sky.color.0.lerp(desired.0, k));
+        inner.sky.tint = Color(inner.sky.tint.0.lerp(shade.0, k));
+        inner.sky.clear_m += (clear_m - inner.sky.clear_m) * k;
+        inner.sky.fade_m += (fade_m - inner.sky.fade_m) * k;
+        inner.sky.light += (light - inner.sky.light) * k;
+    }
+
+    #[wasm_bindgen(js_name = setLod)]
+    pub fn set_lod(&self, on: bool) {
+        self.inner.borrow_mut().lod = on;
+    }
+
+    pub fn shake(&self, x: f64, y: f64, roll: f64) {
+        self.inner.borrow_mut().shake = Vector3::new(x, y, roll);
+    }
+
+    /// Project a game point onto the CSS canvas, using the last rendered camera.
+    pub fn project(&self, x: f64, up: f64, y: f64) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let Ok(node) = inner.scene.get(inner.camera) else {
+            return Vec::new();
+        };
+        let NodeKind::Camera(Camera::Perspective(camera)) = &node.kind else {
+            return Vec::new();
+        };
+        let Ok(projection) = camera.projection_matrix() else {
+            return Vec::new();
+        };
+        let clip = projection * node.matrix_world.inverse() * inner.world(x, up, y).extend(1.0);
+        if clip.w <= 0.0 {
+            return Vec::new();
+        }
+        let ndc = clip / clip.w;
+        if ndc.z < 0.0 || ndc.z > 1.0 || ndc.x.abs() > 1.05 || ndc.y.abs() > 1.05 {
+            return Vec::new();
+        }
+        vec![
+            (ndc.x + 1.0) * 0.5 * inner.canvas.client_width() as f64,
+            (1.0 - ndc.y) * 0.5 * inner.canvas.client_height() as f64,
+        ]
+    }
+
+    #[wasm_bindgen(js_name = setTint)]
+    pub fn set_tint(&self, tint: u32) {
+        self.inner.borrow_mut().tint = tint;
     }
 
     /// # Errors
     ///
     /// A string when `json` is not the entity array the shell sends.
-    pub fn sync(&self, json: &str) -> Result<(), JsValue> {
-        self.with(|inner| inner.sync(json))
+    pub fn sync(&self, json: &str, dt_ms: f64) -> Result<(), JsValue> {
+        self.with(|inner| inner.sync(json, dt_ms))
+    }
+
+    /// Synchronize live beam segments, impact discs and shot markers.
+    /// # Errors
+    /// Returns a string for malformed effect input or a scene error.
+    pub fn effects(&self, json: &str) -> Result<(), JsValue> {
+        self.with(|inner| inner.sync_effects(json))
     }
 
     /// # Errors
@@ -145,6 +221,45 @@ impl PitRenderer {
         self.inner.borrow_mut().look(dx, dy);
     }
 
+    #[wasm_bindgen(js_name = lodCounts)]
+    pub fn lod_counts(&self) -> Vec<usize> {
+        self.inner.borrow().lod_counts.to_vec()
+    }
+
+    /// Number of triangles in the visible meshes intersecting the camera frustum.
+    pub fn triangles(&self) -> usize {
+        let inner = self.inner.borrow();
+        let Ok(camera_node) = inner.scene.get(inner.camera) else {
+            return 0;
+        };
+        let NodeKind::Camera(Camera::Perspective(camera)) = &camera_node.kind else {
+            return 0;
+        };
+        let Ok(projection) = camera.projection_matrix() else {
+            return 0;
+        };
+        let frustum = Frustum::from_projection(projection * camera_node.matrix_world.inverse());
+        inner
+            .scene
+            .roots()
+            .into_iter()
+            .filter_map(|root| inner.scene.traverse(root, true).ok())
+            .flatten()
+            .filter_map(|handle| inner.scene.get(handle).ok())
+            .filter_map(|node| {
+                let geometry = node.geometry()?;
+                if node.frustum_culled
+                    && geometry.bounding_sphere.is_some_and(|sphere| {
+                        !frustum.intersects_sphere(sphere.transformed(node.matrix_world))
+                    })
+                {
+                    return None;
+                }
+                Some(geometry.draw_count() / 3)
+            })
+            .sum()
+    }
+
     pub fn info(&self) -> String {
         let frames = self.inner.borrow().frames;
         format!(
@@ -162,11 +277,28 @@ impl PitRenderer {
 struct RoomChunk {
     root: Object3D,
     terrain: RoomTerrain,
+    lods: Vec<LodMesh>,
+}
+
+struct LodMesh {
+    node: Object3D,
+    levels: [Arc<BufferGeometry>; 3],
+    level: usize,
 }
 
 struct Body {
     root: Object3D,
+    mesh: Object3D,
+    nose: Option<Object3D>,
+    blade: Option<Object3D>,
+    swing: Option<Object3D>,
+    tele: Option<(Object3D, Object3D)>,
+    bar: Option<(Object3D, Object3D)>,
+    ring: Option<Object3D>,
     appearance: String,
+    hp_shown: f64,
+    lod_level: Option<usize>,
+    slam: Option<SlamArea>,
 }
 
 struct Inner {
@@ -179,12 +311,28 @@ struct Inner {
     camera: Object3D,
     box_geom: Arc<BufferGeometry>,
     sphere_geom: Arc<BufferGeometry>,
+    boulders: [Arc<BufferGeometry>; 3],
+    capsule_geom: Arc<BufferGeometry>,
+    columns: [Arc<BufferGeometry>; 3],
+    trees: [Arc<BufferGeometry>; 3],
+    grid: Arc<Texture>,
+    hemi: Object3D,
+    sun: Object3D,
+    sky: Sky,
+    tint: u32,
+    interest_geom: Arc<BufferGeometry>,
+    swing_geom: Arc<BufferGeometry>,
+    mob_round: [[Arc<BufferGeometry>; 3]; 2],
+    lod: bool,
+    lod_counts: [usize; 3],
+    shake: Vector3,
+    effects: HashMap<String, Effect>,
+    beam_geom: Arc<BufferGeometry>,
+    spark_geom: Arc<BufferGeometry>,
     materials: HashMap<u32, Arc<Material>>,
     rooms: HashMap<(i32, i32), RoomChunk>,
     bodies: HashMap<String, Body>,
     focus: Option<(u32, i32, i32)>,
-    /// Entity key of the local player, hidden in first person.
-    mine: Option<String>,
     follow: Vector3,
     orbit_yaw: f64,
     orbit_pitch: f64,
@@ -221,7 +369,7 @@ impl Inner {
             width,
             height,
             RenderTargetOptions {
-                samples: 1,
+                samples: 4,
                 format: configuration.format.add_srgb_suffix(),
                 // The sRGB view format encodes once. Encoding in the shader as
                 // well would bake sRGB into an sRGB target.
@@ -236,29 +384,43 @@ impl Inner {
         scene.background = Color::from_hex(0x120f14);
         let camera = scene.insert(NodeKind::Camera(Camera::Perspective(PerspectiveCamera {
             aspect: (width as f64) / (height as f64),
-            fov: 50.0,
+            fov: 0.8_f64.to_degrees(),
             near: 0.05,
             far: 4000.0,
             ..Default::default()
         })));
         let hemi = scene.insert(NodeKind::Light(Light::Hemisphere {
-            sky: Color::from_hex(0xc5d4e8),
-            ground: Color::from_hex(0x3a2a22),
-            intensity: 0.7,
+            sky: Color::WHITE,
+            ground: Color::BLACK,
+            intensity: 0.65,
         }));
         scene.get_mut(hemi).map_err(|err| err.to_string())?.position = Vector3::Y;
         let sun = scene.insert(NodeKind::Light(Light::Directional {
-            color: Color::from_hex(0xfff1d6),
-            intensity: 0.85,
+            color: Color::WHITE,
+            intensity: 0.6,
             target: Vector3::ZERO,
         }));
         scene.get_mut(sun).map_err(|err| err.to_string())?.position =
-            Vector3::new(-30.0, 50.0, 20.0);
+            Vector3::new(20.0, 50.0, 15.0);
 
-        let box_geom = Arc::new(BoxGeometry::build(1.0, 1.0, 1.0).map_err(|err| err.to_string())?);
-        let sphere_geom =
-            Arc::new(SphereGeometry::build(0.5, 12, 8).map_err(|err| err.to_string())?);
+        let mut box_geometry = BoxGeometry::build(1.0, 1.0, 1.0).map_err(|err| err.to_string())?;
+        box_geometry
+            .compute_bounding_sphere()
+            .map_err(|err| err.to_string())?;
+        let box_geom = Arc::new(box_geometry);
+        let sphere_geom = sphere_geometry(12)?;
 
+        let capsule_geom = Arc::new(capsule()?);
+        let columns = round_levels(0.5, 0.5, 2.4)?;
+        let trees = round_levels(0.8, 0.0, 3.2)?;
+        let grid = Arc::new(grid_texture()?);
+        let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
+        let swing_geom = Arc::new(disc(
+            2.2 + PLAYER_RADIUS as f64,
+            -std::f64::consts::PI / 3.0,
+            2.0 * std::f64::consts::PI / 3.0,
+        )?);
+        let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         Ok(Self {
             canvas,
             renderer,
@@ -269,16 +431,37 @@ impl Inner {
             camera,
             box_geom,
             sphere_geom,
+            boulders: [
+                sphere_geometry(16)?,
+                sphere_geometry(8)?,
+                sphere_geometry(4)?,
+            ],
+            capsule_geom,
+            columns,
+            trees,
+            grid,
+            hemi,
+            sun,
+            sky: Sky::default(),
+            tint: 0,
+            interest_geom,
+            swing_geom,
+            mob_round,
+            lod: true,
+            lod_counts: [0; 3],
+            shake: Vector3::ZERO,
+            effects: HashMap::new(),
+            beam_geom: Arc::new(cylinder(1.0, 1.0, 1.0, 6)?),
+            spark_geom: Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?),
             materials: HashMap::new(),
             rooms: HashMap::new(),
             bodies: HashMap::new(),
             focus: None,
-            mine: None,
-            follow: Vector3::new(0.0, 1.2, 0.0),
+            follow: Vector3::ZERO,
             // Camera sits south of the player, looking toward +game y.
-            orbit_yaw: std::f64::consts::PI,
-            orbit_pitch: 0.65,
-            distance: 22.0,
+            orbit_yaw: 0.0,
+            orbit_pitch: std::f64::consts::FRAC_PI_2 - 0.95,
+            distance: 20.0,
             first_person: false,
             look_yaw: std::f64::consts::FRAC_PI_2,
             look_pitch: 0.0,
@@ -287,9 +470,26 @@ impl Inner {
         })
     }
 
+    fn world(&self, x: f64, up: f64, y: f64) -> Vector3 {
+        let (_, rx, ry) = self.focus.unwrap_or((0, 0, 0));
+        Vector3::new(
+            x - rx as f64 * ROOM_SIZE as f64,
+            up,
+            -(y - ry as f64 * ROOM_SIZE as f64),
+        )
+    }
+
     fn set_focus(&mut self, seed: u32, x: i32, y: i32) -> Result<(), String> {
         if self.focus == Some((seed, x, y)) {
             return Ok(());
+        }
+        let old = self.focus;
+        if let Some((_, ox, oy)) = old {
+            self.follow += Vector3::new(
+                (ox - x) as f64 * ROOM_SIZE as f64,
+                0.0,
+                (y - oy) as f64 * ROOM_SIZE as f64,
+            );
         }
         self.focus = Some((seed, x, y));
         let mut wanted = HashSet::new();
@@ -302,7 +502,9 @@ impl Inner {
             .rooms
             .keys()
             .copied()
-            .filter(|room| !wanted.contains(room))
+            .filter(|room| {
+                !wanted.contains(room) || old.is_some_and(|(previous, _, _)| seed != previous)
+            })
             .collect();
         for room in stale {
             if let Some(chunk) = self.rooms.remove(&room) {
@@ -318,6 +520,16 @@ impl Inner {
             let chunk = self.build_room(seed, room.0, room.1)?;
             self.rooms.insert(room, chunk);
         }
+        for (&(rx, ry), chunk) in &self.rooms {
+            self.scene
+                .get_mut(chunk.root)
+                .map_err(|err| err.to_string())?
+                .position = Vector3::new(
+                (rx - x) as f64 * ROOM_SIZE as f64,
+                0.0,
+                -(ry - y) as f64 * ROOM_SIZE as f64,
+            );
+        }
         Ok(())
     }
 
@@ -329,24 +541,29 @@ impl Inner {
         {
             let node = self.scene.get_mut(root).map_err(|err| err.to_string())?;
             node.name = format!("pit.{x}.{y}");
-            node.position = Vector3::new(
-                (x as f64) * (ROOM_SIZE as f64),
-                0.0,
-                (y as f64) * (ROOM_SIZE as f64),
-            );
+            node.scale.z = -1.0;
         }
         let floor = mesh_from_terrain(&ground)?;
         let biome = BIOMES
             .get(usize::from(layout.biome))
             .copied()
             .unwrap_or(0x8a8f99);
-        self.spawn(root, Arc::new(floor), biome, Pose::default())?;
+        let mut material = MeshPhongMaterial::default();
+        material.properties.color = scaled_color(biome, 0.42);
+        material.properties.map = Some(Arc::clone(&self.grid));
+        material.specular = Color::BLACK;
+        self.spawn_material(
+            root,
+            Arc::new(floor),
+            Arc::new(Material::Phong(material)),
+            Pose::default(),
+        )?;
 
         let segment = (HALF - DOOR_HALF) as f64;
         let off = (DOOR_HALF as f64) + segment / 2.0;
         let out = (HALF as f64) + (WALL_THICKNESS as f64) / 2.0;
         let wall_h = WALL_HEIGHT as f64;
-        let wall_color = 0x4b5668;
+        let wall_color = scale_hex(biome, 0.55);
         let open = layout.open;
         for side in [-1.0, 1.0] {
             let open_across = open & (if side > 0.0 { 4 } else { 8 }) != 0;
@@ -408,51 +625,60 @@ impl Inner {
             }
         }
 
+        let mut lods = Vec::new();
         for obstacle in &layout.obstacles {
             let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
-            let radius = obstacle.r as f64;
-            match obstacle.look {
-                1 => self.sphere(
-                    root,
+            let r = obstacle.r as f64;
+            let (levels, color, height, scale) = match obstacle.look {
+                1 => (
+                    &self.boulders,
                     0x6e6a62,
-                    Pose {
-                        position: Vector3::new(
-                            obstacle.x as f64,
-                            base + radius * 0.55,
-                            obstacle.y as f64,
-                        ),
-                        scale: Vector3::new(radius * 2.0, radius * 1.3, radius * 2.0),
-                        ..Pose::default()
-                    },
-                )?,
-                2 => self.block(
-                    root,
+                    r * 0.55,
+                    Vector3::new(r * 2.0, r * 1.3, r * 2.0),
+                ),
+                2 => (
+                    &self.trees,
                     0x2f6b3a,
-                    Pose {
-                        position: Vector3::new(obstacle.x as f64, base + 1.6, obstacle.y as f64),
-                        scale: Vector3::new(radius * 1.6, 3.2, radius * 1.6),
-                        ..Pose::default()
-                    },
-                )?,
-                3 => self.block(
-                    root,
-                    0x7fe3ff,
-                    Pose {
-                        position: Vector3::new(obstacle.x as f64, base + radius, obstacle.y as f64),
-                        scale: Vector3::new(radius * 1.4, radius * 2.0, radius * 1.4),
-                        yaw: 0.6,
-                    },
-                )?,
-                _ => self.block(
-                    root,
-                    0x6a7382,
-                    Pose {
-                        position: Vector3::new(obstacle.x as f64, base + 1.2, obstacle.y as f64),
-                        scale: Vector3::new(radius * 2.0, 2.4, radius * 2.0),
-                        ..Pose::default()
-                    },
-                )?,
-            }
+                    1.6,
+                    Vector3::new(r * 1.25, 1.0, r * 1.25),
+                ),
+                3 => {
+                    self.block(
+                        root,
+                        0x7fe3ff,
+                        Pose {
+                            position: Vector3::new(obstacle.x as f64, base + r, obstacle.y as f64),
+                            scale: Vector3::new(r * 1.4, r * 2.0, r * 1.4),
+                            yaw: 0.6,
+                        },
+                    )?;
+                    continue;
+                }
+                _ => (
+                    &self.columns,
+                    0x5d5566,
+                    1.2,
+                    Vector3::new(r * 2.0, 1.0, r * 2.0),
+                ),
+            };
+            let levels = levels.clone();
+            let material = self.material(color);
+            let position = Vector3::new(obstacle.x as f64, base + height, obstacle.y as f64);
+            let node = self.spawn_material(
+                root,
+                Arc::clone(&levels[0]),
+                material,
+                Pose {
+                    position,
+                    scale,
+                    ..Pose::default()
+                },
+            )?;
+            lods.push(LodMesh {
+                node,
+                levels,
+                level: 0,
+            });
         }
         for hole in &layout.holes {
             let width = (hole.x1 - hole.x0) as f64;
@@ -505,18 +731,19 @@ impl Inner {
         Ok(RoomChunk {
             root,
             terrain: ground,
+            lods,
         })
     }
 
-    fn sync(&mut self, json: &str) -> Result<(), String> {
+    fn sync(&mut self, json: &str, dt_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         let mut seen = HashSet::new();
         for entity in drawn {
-            if entity.kind != "player" && entity.kind != "mob" {
+            if entity.kind != "player" && entity.kind != "mob" && entity.kind != "ghost" {
                 continue;
             }
             seen.insert(entity.k.clone());
-            self.upsert(entity)?;
+            self.upsert(entity, dt_ms)?;
         }
         let stale: Vec<String> = self
             .bodies
@@ -534,15 +761,26 @@ impl Inner {
         Ok(())
     }
 
-    fn upsert(&mut self, entity: Drawn) -> Result<(), String> {
-        let appearance = format!(
-            "{}:{}:{}:{}",
-            entity.kind, entity.tier, entity.mine, entity.dead
-        );
+    fn upsert(&mut self, entity: Drawn, dt_ms: f64) -> Result<(), String> {
+        let mob = entity.kind == "mob";
+        let ghost = entity.kind == "ghost";
+        let color = if mob {
+            mix_hex(mob_color(entity.tier), self.tint)
+        } else if ghost {
+            0xffffff
+        } else if entity.dead {
+            0x555555
+        } else if entity.mine {
+            0x6cc4ff
+        } else {
+            0xf2a65a
+        };
+        let appearance = format!("{}:{}:{}", entity.kind, entity.tier, color);
         let rebuild = self
             .bodies
             .get(&entity.k)
             .is_none_or(|body| body.appearance != appearance);
+        let height = if mob { mob_height(entity.tier) } else { 1.8 };
         if rebuild {
             if let Some(previous) = self.bodies.remove(&entity.k) {
                 self.scene
@@ -550,108 +788,479 @@ impl Inner {
                     .map_err(|err| err.to_string())?;
             }
             let root = self.scene.insert(NodeKind::Group);
-            self.scene
-                .get_mut(root)
-                .map_err(|err| err.to_string())?
-                .name = entity.k.clone();
-            if entity.kind == "mob" {
-                let radius = mob_radius(entity.tier);
-                self.sphere(
-                    root,
-                    if entity.dead {
-                        0x666666
-                    } else {
-                        mob_color(entity.tier)
-                    },
-                    Pose {
-                        scale: Vector3::splat(radius * 2.0),
-                        ..Pose::default()
-                    },
-                )?;
-                self.block(
-                    root,
-                    0xffe08a,
-                    Pose {
-                        position: Vector3::new(radius + 0.12, 0.1, 0.0),
-                        scale: Vector3::new(0.24, 0.16, 0.16),
-                        ..Pose::default()
-                    },
-                )?;
-            } else {
-                let color = if entity.dead {
-                    0x666666
-                } else if entity.mine {
-                    0x6cb6ff
+            let (geometry, scale) = if mob {
+                let r = mob_radius(entity.tier);
+                if entity.tier >= 3 {
+                    (
+                        Arc::clone(&self.mob_round[usize::from(entity.tier == 4)][0]),
+                        Vector3::ONE,
+                    )
                 } else {
-                    0xd7dde6
-                };
-                self.block(
+                    (
+                        Arc::clone(&self.box_geom),
+                        Vector3::new(r * 2.0, height, r * 2.0),
+                    )
+                }
+            } else {
+                (Arc::clone(&self.capsule_geom), Vector3::ONE)
+            };
+            let material = if ghost {
+                let mut mat = MeshBasicMaterial::default();
+                mat.properties.color = Color::from_hex(0xa3c4d6);
+                mat.properties.opacity = 0.16;
+                mat.properties.depth_write = false;
+                mat.properties.transparent = true;
+                mat.properties.wireframe = true;
+                Arc::new(Material::Basic(mat))
+            } else {
+                self.material(color)
+            };
+            let mesh = self.spawn_material(
+                root,
+                geometry,
+                material,
+                Pose {
+                    scale,
+                    position: Vector3::new(0.0, height / 2.0, 0.0),
+                    ..Pose::default()
+                },
+            )?;
+            let (nose, blade, swing) = if !mob && !ghost {
+                let mat = self.material(0xe8eef7);
+                let nose = self.spawn_material(
                     root,
-                    color,
+                    Arc::clone(&self.box_geom),
+                    Arc::clone(&mat),
                     Pose {
-                        scale: Vector3::new(0.9, 1.6, 0.9),
+                        scale: Vector3::new(0.35, 0.15, 0.2),
                         ..Pose::default()
                     },
                 )?;
-                self.block(
+                let blade = self.spawn_material(
                     root,
-                    0xffe08a,
+                    Arc::clone(&self.box_geom),
+                    mat,
                     Pose {
-                        position: Vector3::new(0.55, 0.2, 0.0),
-                        scale: Vector3::new(0.35, 0.18, 0.18),
+                        scale: Vector3::new(1.6, 0.08, 0.14),
                         ..Pose::default()
                     },
                 )?;
-            }
-            self.bodies
-                .insert(entity.k.clone(), Body { root, appearance });
+                let swing = self.spawn_material(
+                    root,
+                    Arc::clone(&self.swing_geom),
+                    overlay(0x4da3ff, 0.3),
+                    Pose::default(),
+                )?;
+                (Some(nose), Some(blade), Some(swing))
+            } else {
+                (None, None, None)
+            };
+            let tele = if mob {
+                let geom = Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?);
+                let outline = self.spawn_material(
+                    root,
+                    Arc::clone(&geom),
+                    overlay(0xff3b3b, 0.25),
+                    Pose::default(),
+                )?;
+                let fill =
+                    self.spawn_material(root, geom, overlay(0xff3b3b, 0.45), Pose::default())?;
+                Some((outline, fill))
+            } else {
+                None
+            };
+            let bar = if ghost {
+                None
+            } else {
+                let group = self.scene.insert(NodeKind::Group);
+                self.scene.add(root, group).map_err(|err| err.to_string())?;
+                self.spawn_material(
+                    group,
+                    Arc::clone(&self.box_geom),
+                    overlay(0x1b1b1b, 1.0),
+                    Pose {
+                        scale: Vector3::new(1.2, 0.14, 0.02),
+                        ..Pose::default()
+                    },
+                )?;
+                let fill = self.spawn_material(
+                    group,
+                    Arc::clone(&self.box_geom),
+                    overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0),
+                    Pose::default(),
+                )?;
+                Some((group, fill))
+            };
+            let ring = if entity.mine && !ghost {
+                Some(self.spawn_material(
+                    root,
+                    Arc::clone(&self.interest_geom),
+                    overlay(0x6cc4ff, 0.65),
+                    Pose::default(),
+                )?)
+            } else {
+                None
+            };
+            self.bodies.insert(
+                entity.k.clone(),
+                Body {
+                    root,
+                    mesh,
+                    nose,
+                    blade,
+                    swing,
+                    tele,
+                    bar,
+                    ring,
+                    appearance,
+                    hp_shown: entity.hp / 100.0,
+                    lod_level: (mob && entity.tier >= 3).then_some(0),
+                    slam: None,
+                },
+            );
         }
-        let root = self
-            .bodies
-            .get(&entity.k)
-            .map(|body| body.root)
-            .ok_or_else(|| format!("missing body {}", entity.k))?;
-        // `pit_step` stores feet height in `z` (terrain included). Mobs have
-        // no height of their own, so they sit on the room's terrain.
-        let ground = if entity.kind == "mob" {
+        let base = if mob {
             self.rooms
                 .get(&(entity.rx, entity.ry))
-                .map(|room| sample_height(&room.terrain, entity.x, entity.y))
+                .map(|r| sample_height(&r.terrain, entity.x, entity.y) as f64)
                 .unwrap_or(0.0)
         } else {
-            0.0
+            entity.z as f64
         };
-        let half = if entity.kind == "mob" {
-            mob_radius(entity.tier)
-        } else if entity.dead {
-            0.2
-        } else {
-            0.8
-        };
-        let up = (entity.z as f64) + (ground as f64) + half;
-        if entity.mine {
-            self.mine = Some(entity.k.clone());
-        }
-        let node = self.scene.get_mut(root).map_err(|err| err.to_string())?;
-        node.position = Vector3::new(
-            (entity.rx as f64) * (ROOM_SIZE as f64) + (entity.x as f64),
-            up,
-            (entity.ry as f64) * (ROOM_SIZE as f64) + (entity.y as f64),
+        let position = self.world(
+            entity.rx as f64 * ROOM_SIZE as f64 + entity.x as f64,
+            base,
+            entity.ry as f64 * ROOM_SIZE as f64 + entity.y as f64,
         );
-        // Game yaw 0 faces +x. Positive yaw turns toward +game y, which is +Z here.
-        node.quaternion = Quaternion::from_rotation_y(-(entity.face as f64));
-        if entity.dead {
-            node.scale = Vector3::new(1.0, 0.35, 1.0);
-        } else {
-            node.scale = Vector3::ONE;
+        let eye = self
+            .scene
+            .get(self.camera)
+            .map_err(|err| err.to_string())?
+            .position;
+        let body = self
+            .bodies
+            .get_mut(&entity.k)
+            .ok_or_else(|| format!("missing body {}", entity.k))?;
+        let root = self
+            .scene
+            .get_mut(body.root)
+            .map_err(|err| err.to_string())?;
+        root.position = position;
+        root.visible = true;
+        let hide = entity.mine && self.first_person;
+        let mesh = self
+            .scene
+            .get_mut(body.mesh)
+            .map_err(|err| err.to_string())?;
+        mesh.visible = !hide;
+        mesh.quaternion = Quaternion::from_rotation_y(entity.face as f64);
+        if mob {
+            let tele = if entity.state == 2 {
+                1.0 + 0.15 * entity.tele / 255.0
+            } else {
+                1.0
+            };
+            if entity.tier >= 3 {
+                mesh.scale = Vector3::splat(tele);
+                let level = lod_level(
+                    body.lod_level.unwrap_or(0),
+                    eye.distance(position),
+                    self.lod,
+                );
+                body.lod_level = Some(level);
+                if let NodeKind::Mesh(m) = &mut mesh.kind {
+                    m.geometry = Arc::clone(&self.mob_round[usize::from(entity.tier == 4)][level]);
+                }
+            } else {
+                mesh.scale = Vector3::new(
+                    mob_radius(entity.tier) * 2.0,
+                    height,
+                    mob_radius(entity.tier) * 2.0,
+                ) * tele;
+            }
+        }
+        let face = entity.face as f64;
+        if let Some(nose) = body.nose {
+            let node = self.scene.get_mut(nose).map_err(|err| err.to_string())?;
+            node.visible = !hide && !entity.dead;
+            node.position = Vector3::new(face.cos() * 0.5, 1.3, -face.sin() * 0.5);
+            node.quaternion = Quaternion::from_rotation_y(face);
+        }
+        if let Some(blade) = body.blade {
+            let sweep = if entity.swing > 0 {
+                ((6.0 - entity.swing as f64) / 6.0) * 2.0 * std::f64::consts::PI / 3.0
+                    - std::f64::consts::PI / 3.0
+            } else {
+                -std::f64::consts::PI / 2.5
+            };
+            let a = face + sweep;
+            let node = self.scene.get_mut(blade).map_err(|err| err.to_string())?;
+            node.visible = !entity.dead;
+            node.position = Vector3::new(a.cos() * 0.8, 1.0, -a.sin() * 0.8);
+            node.quaternion = Quaternion::from_rotation_y(a);
+        }
+        if let Some(swing) = body.swing {
+            let node = self.scene.get_mut(swing).map_err(|err| err.to_string())?;
+            node.visible = entity.swing > 0 && !entity.dead;
+            node.position.y = 0.05 - base;
+            node.quaternion = Quaternion::from_rotation_y(face);
+        }
+        if let Some((outline, fill)) = body.tele {
+            let winding = entity.state == 2;
+            let seed = self.focus.map(|f| f.0).unwrap_or(0);
+            let patch = FloorPatch {
+                seed,
+                room_x: entity.rx,
+                room_y: entity.ry,
+                x: entity.x,
+                y: entity.y,
+                radius: entity.tele_radius as f32,
+                rings: SLAM_RINGS as u8,
+                segments: SLAM_SEGMENTS as u8,
+            };
+            for handle in [outline, fill] {
+                self.scene
+                    .get_mut(handle)
+                    .map_err(|err| err.to_string())?
+                    .visible = winding;
+            }
+            if winding {
+                let changed = body
+                    .slam
+                    .as_ref()
+                    .is_none_or(|area| !area.matches(&patch, base));
+                if changed {
+                    let area = SlamArea {
+                        heights: floor_patch(&patch),
+                        patch,
+                        base,
+                        progress: -1.0,
+                    };
+                    let geom = area.geometry(1.0, 0.05)?;
+                    if let NodeKind::Mesh(mesh) = &mut self
+                        .scene
+                        .get_mut(outline)
+                        .map_err(|err| err.to_string())?
+                        .kind
+                    {
+                        mesh.geometry = Arc::new(geom);
+                    }
+                    body.slam = Some(area);
+                }
+                if let Some(area) = &mut body.slam {
+                    let progress = (entity.tele / 255.0).max(0.05);
+                    if (progress - area.progress).abs() > 0.001 {
+                        let geom = area.geometry(progress, 0.06)?;
+                        if let NodeKind::Mesh(mesh) = &mut self
+                            .scene
+                            .get_mut(fill)
+                            .map_err(|err| err.to_string())?
+                            .kind
+                        {
+                            mesh.geometry = Arc::new(geom);
+                        }
+                        area.progress = progress;
+                    }
+                }
+            } else {
+                body.slam = None;
+            }
+        }
+        if let Some((bar, fill)) = body.bar {
+            let target = if entity.dead {
+                0.0
+            } else {
+                (entity.hp / 100.0).clamp(0.0, 1.0)
+            };
+            body.hp_shown += (target - body.hp_shown) * (1.0 - (-dt_ms / 90.0).exp());
+            let node = self.scene.get_mut(bar).map_err(|err| err.to_string())?;
+            node.position.y = if mob { height + 0.35 } else { 2.05 };
+            node.visible = !hide;
+            let node = self.scene.get_mut(fill).map_err(|err| err.to_string())?;
+            node.position = Vector3::new(-0.58 + 0.58 * body.hp_shown, 0.0, 0.02);
+            node.scale = Vector3::new((1.16 * body.hp_shown).max(0.001), 0.1, 0.02);
+            node.visible = body.hp_shown > 0.002;
+        }
+        if let Some(ring) = body.ring {
+            let node = self.scene.get_mut(ring).map_err(|err| err.to_string())?;
+            node.visible = entity.interest > 0.0;
+            node.scale = Vector3::splat(entity.interest);
+            node.position.y = 0.03 - base;
+        }
+        Ok(())
+    }
+
+    fn sync_effects(&mut self, json: &str) -> Result<(), String> {
+        let effects: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        let mut seen = HashSet::new();
+        for row in effects {
+            let Some(first) = row.points.first() else {
+                continue;
+            };
+            seen.insert(row.id.clone());
+            let key = (row.color, row.radius.to_bits(), row.born.to_bits());
+            let rebuild = self.effects.get(&row.id).is_none_or(|e| e.key != key);
+            let origin = self.world(first[0], first[2], first[1]);
+            if rebuild {
+                if let Some(e) = self.effects.remove(&row.id) {
+                    self.scene.dispose(e.root).map_err(|err| err.to_string())?;
+                }
+                let root = self.scene.insert(NodeKind::Group);
+                let mut meshes = Vec::new();
+                let material = overlay(row.color, row.opacity);
+                if row.points.len() == 1 {
+                    let geometry = if row.normal.is_some() {
+                        Arc::clone(&self.spark_geom)
+                    } else {
+                        Arc::clone(&self.sphere_geom)
+                    };
+                    let size = if row.normal.is_some() {
+                        row.radius
+                    } else {
+                        row.radius * 2.0
+                    };
+                    let mesh = self.spawn_material(
+                        root,
+                        geometry,
+                        Arc::clone(&material),
+                        Pose {
+                            scale: Vector3::splat(size),
+                            ..Pose::default()
+                        },
+                    )?;
+                    if let Some(n) = row.normal {
+                        let normal = Vector3::new(n[0], n[2], -n[1]).normalize_or_zero();
+                        if normal.length_squared() > 0.0 {
+                            let node = self.scene.get_mut(mesh).map_err(|err| err.to_string())?;
+                            node.position = normal * 0.02;
+                            node.quaternion = Quaternion::from_rotation_arc(Vector3::Y, normal);
+                        }
+                    }
+                    meshes.push(mesh);
+                } else {
+                    for pair in row.points.windows(2) {
+                        let a = self.world(pair[0][0], pair[0][2], pair[0][1]) - origin;
+                        let b = self.world(pair[1][0], pair[1][2], pair[1][1]) - origin;
+                        let length = a.distance(b);
+                        if length < 0.0001 {
+                            continue;
+                        }
+                        let mesh = self.spawn_material(
+                            root,
+                            Arc::clone(&self.beam_geom),
+                            Arc::clone(&material),
+                            Pose {
+                                position: (a + b) / 2.0,
+                                scale: Vector3::new(row.radius, length, row.radius),
+                                ..Pose::default()
+                            },
+                        )?;
+                        self.scene
+                            .get_mut(mesh)
+                            .map_err(|err| err.to_string())?
+                            .quaternion =
+                            Quaternion::from_rotation_arc(Vector3::Y, (b - a) / length);
+                        meshes.push(mesh);
+                    }
+                }
+                self.effects.insert(
+                    row.id.clone(),
+                    Effect {
+                        root,
+                        meshes,
+                        key,
+                        opacity: row.opacity,
+                    },
+                );
+            }
+            if let Some(effect) = self.effects.get_mut(&row.id) {
+                self.scene
+                    .get_mut(effect.root)
+                    .map_err(|err| err.to_string())?
+                    .position = origin;
+                if (effect.opacity - row.opacity).abs() > 0.02 {
+                    let mat = overlay(row.color, row.opacity);
+                    for &mesh in &effect.meshes {
+                        if let NodeKind::Mesh(m) = &mut self
+                            .scene
+                            .get_mut(mesh)
+                            .map_err(|err| err.to_string())?
+                            .kind
+                        {
+                            m.materials[0] = Arc::clone(&mat);
+                        }
+                    }
+                    effect.opacity = row.opacity;
+                }
+            }
+        }
+        let stale: Vec<_> = self
+            .effects
+            .keys()
+            .filter(|k| !seen.contains(*k))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(e) = self.effects.remove(&key) {
+                self.scene.dispose(e.root).map_err(|err| err.to_string())?;
+            }
         }
         Ok(())
     }
 
     fn render_frame(&mut self) -> Result<(), String> {
         self.resize()?;
-        self.hide_self();
         self.place_camera()?;
+        self.update_lods()?;
+        let camera_position = self
+            .scene
+            .get(self.camera)
+            .map_err(|err| err.to_string())?
+            .position;
+        for body in self.bodies.values() {
+            if let Some((bar, _)) = body.bar {
+                self.scene
+                    .look_at(bar, camera_position)
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+        let sky = self.sky;
+        self.scene.background = sky.color;
+        let near = sky.clear_m
+            + if self.first_person {
+                0.0
+            } else {
+                self.distance
+            };
+        self.scene.fog = Some(Fog::Linear {
+            color: sky.color,
+            near,
+            far: near + sky.fade_m,
+        });
+        if let NodeKind::Light(Light::Hemisphere {
+            sky: color,
+            intensity,
+            ..
+        }) = &mut self
+            .scene
+            .get_mut(self.hemi)
+            .map_err(|err| err.to_string())?
+            .kind
+        {
+            *color = sky.tint;
+            *intensity = 1.05 * sky.light;
+        }
+        if let NodeKind::Light(Light::Directional {
+            color, intensity, ..
+        }) = &mut self
+            .scene
+            .get_mut(self.sun)
+            .map_err(|err| err.to_string())?
+            .kind
+        {
+            *color = sky.tint;
+            *intensity = 0.85 * sky.light;
+        }
         self.renderer
             .render(&mut self.scene, self.camera, &self.target)
             .map_err(|err| err.to_string())?;
@@ -676,6 +1285,44 @@ impl Inner {
         Ok(())
     }
 
+    fn update_lods(&mut self) -> Result<(), String> {
+        let eye = self
+            .scene
+            .get(self.camera)
+            .map_err(|err| err.to_string())?
+            .position;
+        self.lod_counts = [0; 3];
+        for room in self.rooms.values_mut() {
+            let root = self
+                .scene
+                .get(room.root)
+                .map_err(|err| err.to_string())?
+                .position;
+            for prop in &mut room.lods {
+                let node = self
+                    .scene
+                    .get_mut(prop.node)
+                    .map_err(|err| err.to_string())?;
+                let position =
+                    root + Vector3::new(node.position.x, node.position.y, -node.position.z);
+                let level = lod_level(prop.level, eye.distance(position), self.lod);
+                self.lod_counts[level] += 1;
+                if level != prop.level {
+                    prop.level = level;
+                    if let NodeKind::Mesh(mesh) = &mut node.kind {
+                        mesh.geometry = Arc::clone(&prop.levels[level]);
+                    }
+                }
+            }
+        }
+        for body in self.bodies.values() {
+            if let Some(level) = body.lod_level {
+                self.lod_counts[level] += 1;
+            }
+        }
+        Ok(())
+    }
+
     fn resize(&mut self) -> Result<(), String> {
         let (width, height) = pixel_size(&self.canvas);
         if width == self.configuration.width && height == self.configuration.height {
@@ -693,20 +1340,6 @@ impl Inner {
         Ok(())
     }
 
-    fn hide_self(&mut self) {
-        let Some(key) = self.mine.clone() else {
-            return;
-        };
-        let Some(body) = self.bodies.get(&key) else {
-            return;
-        };
-        let root = body.root;
-        let hide = self.first_person;
-        if let Ok(node) = self.scene.get_mut(root) {
-            node.visible = !hide;
-        }
-    }
-
     fn place_camera(&mut self) -> Result<(), String> {
         let (width, height) = (self.configuration.width, self.configuration.height);
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
@@ -716,15 +1349,20 @@ impl Inner {
             .kind
         {
             camera.aspect = (width as f64) / (height as f64).max(1.0);
+            camera.fov = if self.first_person { 1.2_f64 } else { 0.8_f64 }.to_degrees();
         }
-        let target = self.follow;
+        let target = if self.first_person {
+            self.follow
+        } else {
+            Vector3::new(self.follow.x, 0.0, self.follow.z)
+        };
         if self.first_person {
             let eye = target + Vector3::new(0.0, EYE - 1.2, 0.0);
             let flat = self.look_pitch.cos();
             let dir = Vector3::new(
                 self.look_yaw.cos() * flat,
                 self.look_pitch.sin(),
-                self.look_yaw.sin() * flat,
+                -self.look_yaw.sin() * flat,
             );
             self.scene
                 .get_mut(self.camera)
@@ -748,6 +1386,12 @@ impl Inner {
                 .look_at(self.camera, target)
                 .map_err(|err| err.to_string())?;
         }
+        let camera = self
+            .scene
+            .get_mut(self.camera)
+            .map_err(|err| err.to_string())?;
+        camera.position += camera.quaternion * Vector3::new(self.shake.x, self.shake.y, 0.0);
+        camera.quaternion *= Quaternion::from_rotation_z(self.shake.z);
         Ok(())
     }
 
@@ -760,7 +1404,7 @@ impl Inner {
         } else {
             let horizontal = self.orbit_pitch.cos();
             let x = -horizontal * self.orbit_yaw.sin();
-            let y = -horizontal * self.orbit_yaw.cos();
+            let y = horizontal * self.orbit_yaw.cos();
             let length = x.hypot(y).max(1e-6);
             (x / length, y / length)
         }
@@ -782,16 +1426,20 @@ impl Inner {
             self.look_yaw = y.atan2(x);
             self.look_pitch = 0.0;
         }
+        if !first && self.first_person {
+            self.orbit_yaw = (-self.look_yaw.cos()).atan2(self.look_yaw.sin());
+        }
         self.first_person = first;
     }
 
     fn look(&mut self, dx: f64, dy: f64) {
         if self.first_person {
-            self.look_yaw += dx * 0.0025;
+            self.look_yaw -= dx * 0.0025;
             self.look_pitch = (self.look_pitch - dy * 0.0025).clamp(-1.3, 1.3);
         } else {
             self.orbit_yaw -= dx * 0.005;
-            self.orbit_pitch = (self.orbit_pitch + dy * 0.005).clamp(0.2, 1.35);
+            self.orbit_pitch =
+                (self.orbit_pitch + dy * 0.005).clamp(std::f64::consts::FRAC_PI_2 - 1.45, 1.55);
         }
     }
 
@@ -799,21 +1447,37 @@ impl Inner {
         if let Some(found) = self.materials.get(&hex) {
             return Arc::clone(found);
         }
-        let mut standard = MeshStandardMaterial::default();
+        let mut standard = MeshPhongMaterial::default();
         standard.properties.color = Color::from_hex(hex);
-        standard.roughness = 0.92;
-        standard.metalness = 0.0;
-        let material = Arc::new(Material::Standard(standard));
+        standard.specular = Color::linear(0.1, 0.1, 0.1);
+        if hex == 0x4dd0e1 {
+            standard.emissive = Color::from_hex(hex);
+            standard.properties.opacity = 0.55;
+            standard.properties.transparent = true;
+        } else if hex == 0x7fe3ff {
+            standard.emissive = Color::from_hex(0x2a6f88);
+            standard.properties.opacity = 0.85;
+            standard.properties.transparent = true;
+        } else if hex == 0xe8eef7 {
+            standard.emissive = Color::from_srgb(0.6, 0.6, 0.7);
+        } else if hex == 0x555555 {
+            standard.properties.opacity = 0.4;
+            standard.properties.transparent = true;
+            standard.properties.depth_write = false;
+        } else if hex == 0x9a9384 || hex == 0xb5653b {
+            standard.properties.side = Side::Double;
+            standard.specular = Color::BLACK;
+        } else if hex == 0x07050a {
+            standard.properties.side = Side::Back;
+            standard.specular = Color::BLACK;
+        }
+        let material = Arc::new(Material::Phong(standard));
         self.materials.insert(hex, Arc::clone(&material));
         material
     }
 
     fn block(&mut self, parent: Object3D, color: u32, pose: Pose) -> Result<(), String> {
         self.spawn(parent, Arc::clone(&self.box_geom), color, pose)
-    }
-
-    fn sphere(&mut self, parent: Object3D, color: u32, pose: Pose) -> Result<(), String> {
-        self.spawn(parent, Arc::clone(&self.sphere_geom), color, pose)
     }
 
     fn spawn(
@@ -824,6 +1488,17 @@ impl Inner {
         pose: Pose,
     ) -> Result<(), String> {
         let material = self.material(color);
+        self.spawn_material(parent, geometry, material, pose)
+            .map(|_| ())
+    }
+
+    fn spawn_material(
+        &mut self,
+        parent: Object3D,
+        geometry: Arc<BufferGeometry>,
+        material: Arc<Material>,
+        pose: Pose,
+    ) -> Result<Object3D, String> {
         let handle = self
             .scene
             .insert(NodeKind::Mesh(Mesh::new(geometry, material)));
@@ -834,7 +1509,7 @@ impl Inner {
         node.position = pose.position;
         node.scale = pose.scale;
         node.quaternion = Quaternion::from_rotation_y(pose.yaw);
-        Ok(())
+        Ok(handle)
     }
 }
 
@@ -857,6 +1532,24 @@ impl Default for Pose {
 
 const BIOMES: [u32; 4] = [0x8a8f99, 0xc9a86a, 0x3f7d4e, 0x7fbf6a];
 
+struct Effect {
+    root: Object3D,
+    meshes: Vec<Object3D>,
+    key: (u32, u64, u64),
+    opacity: f64,
+}
+
+#[derive(Deserialize)]
+struct EffectRow {
+    id: String,
+    points: Vec<[f64; 3]>,
+    color: u32,
+    radius: f64,
+    born: f64,
+    opacity: f64,
+    normal: Option<[f64; 3]>,
+}
+
 #[derive(Deserialize)]
 struct Drawn {
     k: String,
@@ -875,14 +1568,26 @@ struct Drawn {
     mine: bool,
     #[serde(default)]
     dead: bool,
+    #[serde(default)]
+    hp: f64,
+    #[serde(default)]
+    swing: u8,
+    #[serde(default)]
+    state: u8,
+    #[serde(default)]
+    tele: f64,
+    #[serde(default, rename = "teleRadius")]
+    tele_radius: f64,
+    #[serde(default)]
+    interest: f64,
 }
 
 fn mob_radius(tier: u8) -> f64 {
     match tier {
-        2 => 0.65,
-        3 => 0.85,
+        2 => 0.7,
+        3 => 0.8,
         4 => 1.2,
-        _ => 0.45,
+        _ => 0.5,
     }
 }
 
@@ -893,6 +1598,328 @@ fn mob_color(tier: u8) -> u32 {
         4 => 0xff2d55,
         _ => 0x9ad16b,
     }
+}
+
+fn scaled_color(hex: u32, factor: f64) -> Color {
+    Color::from_hex(scale_hex(hex, factor))
+}
+
+fn scale_hex(hex: u32, factor: f64) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |result, shift| {
+        result | ((((hex >> shift) & 255) as f64 * factor).round() as u32) << shift
+    })
+}
+
+fn grid_texture() -> Result<Texture, String> {
+    const SIZE: u32 = 1024;
+    let lines = (HALF * 2.0) as u32;
+    let stripe = |p: u32| {
+        let m = (p as f64 + 0.5) * lines as f64 / SIZE as f64;
+        let line = m.round();
+        let distance = (m - line).abs() * SIZE as f64 / lines as f64;
+        let major = (line as u32).is_multiple_of(5);
+        let width = if major { 3.0 } else { 1.5 };
+        let coverage = (width / 2.0 + 0.5 - distance).clamp(0.0, 1.0);
+        let color = if major {
+            [154, 160, 170]
+        } else {
+            [200, 204, 210]
+        };
+        (coverage, color)
+    };
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        let (v, vc) = stripe(y);
+        for x in 0..SIZE {
+            let (h, hc) = stripe(x);
+            for c in 0..3 {
+                let sample = (255.0 * (1.0 - h) + hc[c] as f64 * h) * (1.0 - v) + vc[c] as f64 * v;
+                rgba.push(sample.round() as u8);
+            }
+            rgba.push(255);
+        }
+    }
+    let mut texture = Texture::from_rgba(SIZE, SIZE, rgba, true).map_err(|err| err.to_string())?;
+    texture.anisotropy = 8;
+    texture.min_filter = Some(three_rs_wasm::material::Filter::Linear);
+    texture.mipmap_filter = Some(three_rs_wasm::material::Filter::Linear);
+    Ok(texture)
+}
+
+fn revolved(profile: &[(f64, f64)], segments: usize) -> Result<BufferGeometry, String> {
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    for (row, &(r, y)) in profile.iter().enumerate() {
+        for k in 0..=segments {
+            let a = std::f64::consts::TAU * k as f64 / segments as f64;
+            positions.extend([(r * a.cos()) as f32, y as f32, (r * a.sin()) as f32]);
+            uvs.extend([
+                k as f32 / segments as f32,
+                row as f32 / (profile.len() - 1) as f32,
+            ]);
+        }
+    }
+    for row in 0..profile.len() - 1 {
+        for k in 0..segments {
+            let a = (row * (segments + 1) + k) as u32;
+            let b = a + segments as u32 + 1;
+            indices.extend([a, b, a + 1, b, b + 1, a + 1]);
+        }
+    }
+    mesh_from(positions, uvs, indices)
+}
+
+fn cylinder(bottom: f64, top: f64, height: f64, segments: usize) -> Result<BufferGeometry, String> {
+    let y = height / 2.0;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    let point = |r: f64, h: f64, a: f64| [(r * a.cos()) as f32, h as f32, (r * a.sin()) as f32];
+    for k in 0..=segments {
+        let a = std::f64::consts::TAU * k as f64 / segments as f64;
+        let normal = Vector3::new(a.cos(), (bottom - top) / height, a.sin()).normalize();
+        for (r, h) in [(bottom, -y), (top, y)] {
+            positions.extend(point(r, h, a));
+            normals.extend([normal.x as f32, normal.y as f32, normal.z as f32]);
+        }
+        if k > 0 {
+            let i = ((k - 1) * 2) as u32;
+            if top > 0.0 {
+                indices.extend([i, i + 1, i + 3]);
+            }
+            if bottom > 0.0 {
+                indices.extend([i, i + 3, i + 2]);
+            }
+        }
+    }
+    for (r, h, up) in [(bottom, -y, -1.0), (top, y, 1.0)] {
+        if r == 0.0 {
+            continue;
+        }
+        let center = (positions.len() / 3) as u32;
+        positions.extend([0.0, h as f32, 0.0]);
+        normals.extend([0.0, up, 0.0]);
+        for k in 0..=segments {
+            let a = std::f64::consts::TAU * k as f64 / segments as f64;
+            positions.extend(point(r, h, a));
+            normals.extend([0.0, up, 0.0]);
+            if k > 0 {
+                let i = center + k as u32;
+                if up > 0.0 {
+                    indices.extend([center, i + 1, i]);
+                } else {
+                    indices.extend([center, i, i + 1]);
+                }
+            }
+        }
+    }
+    let uv = vec![0.0; positions.len() / 3 * 2];
+    let mut geom = mesh_from(positions, uv, indices)?;
+    geom.set_attribute(
+        "normal",
+        Attribute::F32(BufferAttribute::new(normals, 3, false).map_err(|err| err.to_string())?),
+    );
+    Ok(geom)
+}
+
+fn lod_level(mut level: usize, distance: f64, enabled: bool) -> usize {
+    if !enabled {
+        return 0;
+    }
+    const AT: [f64; 2] = [18.0, 45.0];
+    while level < 2 && distance > AT[level] * 1.05 {
+        level += 1;
+    }
+    while level > 0 && distance < AT[level - 1] * 0.95 {
+        level -= 1;
+    }
+    level
+}
+
+fn round_levels(bottom: f64, top: f64, height: f64) -> Result<[Arc<BufferGeometry>; 3], String> {
+    Ok([
+        Arc::new(cylinder(bottom, top, height, 40)?),
+        Arc::new(cylinder(bottom, top, height, 12)?),
+        Arc::new(cylinder(bottom, top, height, 4)?),
+    ])
+}
+
+fn capsule() -> Result<BufferGeometry, String> {
+    let r = PLAYER_RADIUS as f64;
+    let straight = 0.9 - r;
+    let mut profile = Vec::new();
+    for k in 0..=8 {
+        let a = std::f64::consts::FRAC_PI_2 * k as f64 / 8.0;
+        profile.push((r * a.sin(), -straight - r * a.cos()));
+    }
+    for k in 0..=8 {
+        let a = std::f64::consts::FRAC_PI_2 * k as f64 / 8.0;
+        profile.push((r * a.cos(), straight + r * a.sin()));
+    }
+    revolved(&profile, 24)
+}
+
+fn disc(radius: f64, start: f64, angle: f64) -> Result<BufferGeometry, String> {
+    let mut positions = vec![0.0, 0.0, 0.0];
+    let mut indices = Vec::new();
+    for k in 0..=48 {
+        let a = start + angle * k as f64 / 48.0;
+        positions.extend([(radius * a.cos()) as f32, 0.0, (radius * a.sin()) as f32]);
+        if k > 0 {
+            indices.extend([0, k + 1, k]);
+        }
+    }
+    let uvs = vec![0.0; positions.len() / 3 * 2];
+    mesh_from(positions, uvs, indices)
+}
+
+#[derive(Clone, Copy)]
+struct Sky {
+    color: Color,
+    tint: Color,
+    clear_m: f64,
+    fade_m: f64,
+    light: f64,
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            color: Color::from_hex(0x1c2230),
+            tint: Color::WHITE,
+            clear_m: 12.0,
+            fade_m: 34.0,
+            light: 0.7,
+        }
+    }
+}
+
+fn mob_height(tier: u8) -> f64 {
+    match tier {
+        2 => 1.5,
+        3 => 2.0,
+        4 => 2.8,
+        _ => 0.9,
+    }
+}
+
+fn mix_hex(base: u32, tint: u32) -> u32 {
+    if tint == 0 {
+        return base;
+    }
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let a = ((base >> shift) & 255) as f64;
+        let b = ((tint >> shift) & 255) as f64;
+        color | (((0.4 * a + 0.6 * b).round() as u32) << shift)
+    })
+}
+
+fn overlay(hex: u32, opacity: f64) -> Arc<Material> {
+    let mut material = MeshBasicMaterial::default();
+    material.properties.color = Color::from_hex(hex);
+    material.properties.opacity = opacity;
+    material.properties.transparent = opacity < 1.0;
+    material.properties.depth_write = opacity >= 1.0;
+    material.properties.side = Side::Double;
+    Arc::new(Material::Basic(material))
+}
+
+fn ring(inner: f64, outer: f64, segments: u32) -> Result<BufferGeometry, String> {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for k in 0..=segments {
+        let a = std::f64::consts::TAU * k as f64 / segments as f64;
+        for radius in [inner, outer] {
+            vertices.extend([(radius * a.cos()) as f32, 0.0, (radius * a.sin()) as f32]);
+        }
+        if k > 0 {
+            let i = (k - 1) * 2;
+            indices.extend([i, i + 2, i + 1, i + 1, i + 2, i + 3]);
+        }
+    }
+    let uvs = vec![0.0; vertices.len() / 3 * 2];
+    mesh_from(vertices, uvs, indices)
+}
+
+const SLAM_RINGS: u32 = 6;
+const SLAM_SEGMENTS: u32 = 32;
+
+struct SlamArea {
+    patch: FloorPatch,
+    heights: Vec<f32>,
+    base: f64,
+    progress: f64,
+}
+
+impl SlamArea {
+    fn matches(&self, patch: &FloorPatch, base: f64) -> bool {
+        self.patch.seed == patch.seed
+            && self.patch.room_x == patch.room_x
+            && self.patch.room_y == patch.room_y
+            && self.patch.radius == patch.radius
+            && (self.patch.x - patch.x).hypot(self.patch.y - patch.y) < 0.05
+            && (self.base - base).abs() < 0.05
+    }
+
+    fn geometry(&self, scale: f64, lift: f64) -> Result<BufferGeometry, String> {
+        let index = |r: u32, k: u32| {
+            if r == 0 {
+                0
+            } else {
+                1 + (r - 1) * SLAM_SEGMENTS + k % SLAM_SEGMENTS
+            }
+        };
+        let at = |r, k| {
+            let h = self.heights[index(r, k) as usize];
+            if h < -100.0 {
+                self.heights[0] as f64 - 3.0
+            } else {
+                h as f64
+            }
+        };
+        let height = |ring: f64, k: u32| {
+            let r = (ring.floor() as u32).min(SLAM_RINGS - 1);
+            let fraction = (ring - r as f64).min(1.0);
+            at(r, k) + (at(r + 1, k) - at(r, k)) * fraction - self.base + lift
+        };
+        let mut vertices = vec![0.0, height(0.0, 0) as f32, 0.0];
+        let mut indices = Vec::new();
+        for r in 1..=SLAM_RINGS {
+            for k in 0..SLAM_SEGMENTS {
+                let a = std::f64::consts::TAU * k as f64 / SLAM_SEGMENTS as f64;
+                let d = self.patch.radius as f64 * r as f64 * scale / SLAM_RINGS as f64;
+                vertices.extend([
+                    (d * a.cos()) as f32,
+                    height(r as f64 * scale, k) as f32,
+                    (-d * a.sin()) as f32,
+                ]);
+                if r == 1 {
+                    indices.extend([0, index(r, k), index(r, k + 1)]);
+                } else {
+                    indices.extend([
+                        index(r - 1, k),
+                        index(r, k),
+                        index(r, k + 1),
+                        index(r - 1, k),
+                        index(r, k + 1),
+                        index(r - 1, k + 1),
+                    ]);
+                }
+            }
+        }
+        let uvs = vec![0.0; vertices.len() / 3 * 2];
+        mesh_from(vertices, uvs, indices)
+    }
+}
+
+fn sphere_geometry(segments: u32) -> Result<Arc<BufferGeometry>, String> {
+    let mut geometry =
+        SphereGeometry::build(0.5, segments, segments).map_err(|err| err.to_string())?;
+    geometry
+        .compute_bounding_sphere()
+        .map_err(|err| err.to_string())?;
+    Ok(Arc::new(geometry))
 }
 
 fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
@@ -956,11 +1983,11 @@ fn mesh_from_terrain(terrain: &RoomTerrain) -> Result<BufferGeometry, String> {
             }
             indices.extend([
                 a,
+                a + nx as u32 + 1,
                 a + 1,
-                a + nx as u32 + 1,
                 a,
-                a + nx as u32 + 1,
                 a + nx as u32,
+                a + nx as u32 + 1,
             ]);
         }
     }
@@ -994,7 +2021,7 @@ fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
         for point in quad {
             positions.extend(point);
         }
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
     };
     let top: [[f32; 3]; 4] = std::array::from_fn(|index| {
         let (x, y) = corners[index];
@@ -1031,6 +2058,9 @@ fn mesh_from(
     geometry.set_index(Some(indices));
     geometry
         .compute_vertex_normals()
+        .map_err(|err| err.to_string())?;
+    geometry
+        .compute_bounding_sphere()
         .map_err(|err| err.to_string())?;
     Ok(geometry)
 }
