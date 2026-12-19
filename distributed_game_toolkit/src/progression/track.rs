@@ -171,8 +171,12 @@ pub struct GrantXpInput {
     pub amount: u64,
 }
 
-fn is_granter(ctx: &CausalCommandContext<'_, Progression>) -> bool {
+fn is_player(ctx: &CausalCommandContext<'_, Progression>) -> bool {
     ctx.session().has_role(PLAYER_ROLE) || ctx.session().has_role(ADMIN_ROLE)
+}
+
+fn is_admin(ctx: &CausalCommandContext<'_, Progression>) -> bool {
+    ctx.session().has_role(ADMIN_ROLE)
 }
 
 async fn handle_open(
@@ -250,7 +254,7 @@ async fn handle_grant(
 }
 
 macro_rules! progression_command {
-    ($name:ident, $command:expr, $input:ty, $handler:expr) => {
+    ($name:ident, $command:expr, $input:ty, $roles:expr, $guard:expr, $handler:expr) => {
         struct $name;
         impl<D> PortableCommand<D> for $name
         where
@@ -260,18 +264,32 @@ macro_rules! progression_command {
                 routes
                     .typed_command(
                         typed_command::<$input, Succeeded<ProgressionState>>($command)
-                            .roles([PLAYER_ROLE, ADMIN_ROLE]),
+                            .roles($roles),
                     )
                     .shard_by(|input: &$input| input.progression_id.clone())
                     .requires(Capability::Clock)
-                    .guarded(is_granter, $handler)
+                    .guarded($guard, $handler)
             }
         }
     };
 }
 
-progression_command!(Open, OPEN, OpenProgressionInput, handle_open);
-progression_command!(GrantXp, GRANT_XP, GrantXpInput, handle_grant);
+progression_command!(
+    Open,
+    OPEN,
+    OpenProgressionInput,
+    [PLAYER_ROLE, ADMIN_ROLE],
+    is_player,
+    handle_open
+);
+progression_command!(
+    GrantXp,
+    GRANT_XP,
+    GrantXpInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_grant
+);
 
 /// Mount every progression command.
 pub fn mount_progression(cell: AggregateCell<Progression>) -> AggregateCell<Progression> {

@@ -708,6 +708,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
         &clock,
     ));
     let player = session("p1", "player");
+    let admin = session("admin", "admin");
     dispatch(
         &xp,
         "progression.open",
@@ -716,11 +717,19 @@ async fn progression_quest_and_season_pass_are_idempotent() {
     )
     .await
     .unwrap();
-    dispatch(
+    let player_grant = dispatch(
         &xp,
         "progression.grant_xp",
         json!({ "progression_id": "p1:combat", "grant_id": "g1", "amount": 250 }),
         player.clone(),
+    )
+    .await;
+    assert!(matches!(player_grant, Err(CausalDispatchError::Forbidden)));
+    dispatch(
+        &xp,
+        "progression.grant_xp",
+        json!({ "progression_id": "p1:combat", "grant_id": "g1", "amount": 250 }),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -728,7 +737,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
         &xp,
         "progression.grant_xp",
         json!({ "progression_id": "p1:combat", "grant_id": "g1", "amount": 250 }),
-        player.clone(),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -757,7 +766,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
             "cadence": "daily",
             "objectives": [{ "objective_id": "kills", "current": 0, "target": 1 }]
         }),
-        player.clone(),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -771,7 +780,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
             "amount": 1,
             "event_id": "e1"
         }),
-        player.clone(),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -785,7 +794,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
             "amount": 1,
             "event_id": "e1"
         }),
-        player.clone(),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -816,7 +825,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
                 "premium_reward": "prem-1"
             }]
         }),
-        player.clone(),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -824,7 +833,7 @@ async fn progression_quest_and_season_pass_are_idempotent() {
         &pass,
         "season_pass.grant_xp",
         json!({ "pass_id": "p1:s1", "grant_id": "sx1", "amount": 10 }),
-        player.clone(),
+        admin.clone(),
     )
     .await
     .unwrap();

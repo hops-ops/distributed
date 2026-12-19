@@ -18,7 +18,7 @@ use crate::clock::{now_ms, rejected};
 use crate::error::{
     contains_id, insert_sorted, require_id, IDEMPOTENCY_KEYS_MAX, OBJECTIVES_MAX, QUESTS_MAX,
 };
-use crate::roles::PLAYER_ROLE;
+use crate::roles::{ADMIN_ROLE, PLAYER_ROLE};
 
 /// Aggregate type (cell `QuestTracker:{player_id}`).
 pub const QUEST_TRACKER: &str = "QuestTracker";
@@ -286,6 +286,10 @@ fn is_player(ctx: &CausalCommandContext<'_, QuestTracker>) -> bool {
     ctx.session().has_role(PLAYER_ROLE)
 }
 
+fn is_admin(ctx: &CausalCommandContext<'_, QuestTracker>) -> bool {
+    ctx.session().has_role(ADMIN_ROLE)
+}
+
 fn period_key(cadence: &str, now: u64) -> String {
     match cadence {
         CADENCE_DAILY => format!("d:{}", now / DAY_MS),
@@ -354,7 +358,6 @@ async fn handle_accept(
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut tracker = load_tracker(ctx, &player_id).await?;
-    tracker.require_owner(ctx.user_id()?).map_err(rejected)?;
     if tracker.player_id.is_empty() {
         tracker.initialized(player_id.clone()).map_err(rejected)?;
     }
@@ -399,7 +402,6 @@ async fn handle_advance(
         .get(&player_id)
         .await?
         .ok_or_else(|| rejected("no quest tracker"))?;
-    tracker.require_owner(ctx.user_id()?).map_err(rejected)?;
     if contains_id(&tracker.applied_events, &event_id) {
         let state = tracker.state();
         return repo.commit(tracker)?.succeeded(state);
@@ -517,7 +519,7 @@ async fn handle_reset(
 }
 
 macro_rules! quest_command {
-    ($name:ident, $command:expr, $input:ty, $handler:expr) => {
+    ($name:ident, $command:expr, $input:ty, $roles:expr, $guard:expr, $handler:expr) => {
         struct $name;
         impl<D> PortableCommand<D> for $name
         where
@@ -527,22 +529,64 @@ macro_rules! quest_command {
                 routes
                     .typed_command(
                         typed_command::<$input, Succeeded<QuestTrackerState>>($command)
-                            .roles([PLAYER_ROLE]),
+                            .roles($roles),
                     )
                     .shard_by(|input: &$input| input.player_id.clone())
                     .requires(Capability::Clock)
-                    .guarded(is_player, $handler)
+                    .guarded($guard, $handler)
             }
         }
     };
 }
 
-quest_command!(Initialize, INITIALIZE, QuestPlayerInput, handle_initialize);
-quest_command!(Accept, ACCEPT, AcceptQuestInput, handle_accept);
-quest_command!(Advance, ADVANCE, AdvanceQuestInput, handle_advance);
-quest_command!(Complete, COMPLETE, QuestIdInput, handle_complete);
-quest_command!(Abandon, ABANDON, QuestIdInput, handle_abandon);
-quest_command!(Reset, RESET, ResetQuestsInput, handle_reset);
+quest_command!(
+    Initialize,
+    INITIALIZE,
+    QuestPlayerInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_initialize
+);
+quest_command!(
+    Accept,
+    ACCEPT,
+    AcceptQuestInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_accept
+);
+quest_command!(
+    Advance,
+    ADVANCE,
+    AdvanceQuestInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_advance
+);
+quest_command!(
+    Complete,
+    COMPLETE,
+    QuestIdInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_complete
+);
+quest_command!(
+    Abandon,
+    ABANDON,
+    QuestIdInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_abandon
+);
+quest_command!(
+    Reset,
+    RESET,
+    ResetQuestsInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_reset
+);
 
 /// Mount every quest-tracker command.
 pub fn mount_quest_tracker(cell: AggregateCell<QuestTracker>) -> AggregateCell<QuestTracker> {

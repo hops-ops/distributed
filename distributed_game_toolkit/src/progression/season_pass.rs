@@ -240,6 +240,10 @@ fn is_player(ctx: &CausalCommandContext<'_, SeasonPass>) -> bool {
     ctx.session().has_role(PLAYER_ROLE) || ctx.session().has_role(ADMIN_ROLE)
 }
 
+fn is_admin(ctx: &CausalCommandContext<'_, SeasonPass>) -> bool {
+    ctx.session().has_role(ADMIN_ROLE)
+}
+
 async fn handle_open(
     ctx: &CausalCommandContext<'_, SeasonPass>,
     input: OpenSeasonPassInput,
@@ -258,7 +262,11 @@ async fn handle_open(
         require_id("premium_reward", &tier.premium_reward).map_err(rejected)?;
     }
     tiers.sort_by_key(|t| t.tier);
-    let player_id = ctx.user_id()?.to_string();
+    let player_id = pass_id
+        .split_once(':')
+        .map(|(player, _)| player.to_string())
+        .filter(|player| !player.is_empty())
+        .ok_or_else(|| rejected("pass_id must be {player_id}:{season_id}"))?;
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut pass = match repo.get(&pass_id).await? {
@@ -368,7 +376,7 @@ async fn handle_claim(
 }
 
 macro_rules! pass_command {
-    ($name:ident, $command:expr, $input:ty, $handler:expr) => {
+    ($name:ident, $command:expr, $input:ty, $roles:expr, $guard:expr, $handler:expr) => {
         struct $name;
         impl<D> PortableCommand<D> for $name
         where
@@ -377,21 +385,48 @@ macro_rules! pass_command {
             fn install(self, routes: Routes<D>) -> Routes<D> {
                 routes
                     .typed_command(
-                        typed_command::<$input, Succeeded<SeasonPassState>>($command)
-                            .roles([PLAYER_ROLE, ADMIN_ROLE]),
+                        typed_command::<$input, Succeeded<SeasonPassState>>($command).roles($roles),
                     )
                     .shard_by(|input: &$input| input.pass_id.clone())
                     .requires(Capability::Clock)
-                    .guarded(is_player, $handler)
+                    .guarded($guard, $handler)
             }
         }
     };
 }
 
-pass_command!(Open, OPEN, OpenSeasonPassInput, handle_open);
-pass_command!(GrantXp, GRANT_XP, GrantPassXpInput, handle_grant);
-pass_command!(UnlockPremium, UNLOCK_PREMIUM, PassIdInput, handle_premium);
-pass_command!(Claim, CLAIM, ClaimPassInput, handle_claim);
+pass_command!(
+    Open,
+    OPEN,
+    OpenSeasonPassInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_open
+);
+pass_command!(
+    GrantXp,
+    GRANT_XP,
+    GrantPassXpInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_grant
+);
+pass_command!(
+    UnlockPremium,
+    UNLOCK_PREMIUM,
+    PassIdInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_premium
+);
+pass_command!(
+    Claim,
+    CLAIM,
+    ClaimPassInput,
+    [PLAYER_ROLE, ADMIN_ROLE],
+    is_player,
+    handle_claim
+);
 
 /// Mount every season-pass command.
 pub fn mount_season_pass(cell: AggregateCell<SeasonPass>) -> AggregateCell<SeasonPass> {

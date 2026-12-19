@@ -17,7 +17,7 @@ use crate::clock::rejected;
 use crate::error::{
     contains_id, insert_sorted, require_id, ACHIEVEMENTS_MAX, IDEMPOTENCY_KEYS_MAX,
 };
-use crate::roles::PLAYER_ROLE;
+use crate::roles::{ADMIN_ROLE, PLAYER_ROLE};
 
 /// Aggregate type (cell `Achievement:{player_id}`).
 pub const ACHIEVEMENT: &str = "Achievement";
@@ -216,6 +216,10 @@ fn is_player(ctx: &CausalCommandContext<'_, Achievement>) -> bool {
     ctx.session().has_role(PLAYER_ROLE)
 }
 
+fn is_admin(ctx: &CausalCommandContext<'_, Achievement>) -> bool {
+    ctx.session().has_role(ADMIN_ROLE)
+}
+
 async fn handle_initialize(
     ctx: &CausalCommandContext<'_, Achievement>,
     input: AchievementPlayerInput,
@@ -248,9 +252,6 @@ async fn handle_progress(
     let event_id = require_id("event_id", &input.event_id).map_err(rejected)?;
     if input.amount == 0 || input.target == 0 {
         return Err(rejected("amount and target must be at least 1"));
-    }
-    if ctx.user_id()? != player_id {
-        return Err(rejected("not your achievements"));
     }
     let repo = ctx.repo();
     let mut log = match repo.get(&player_id).await? {
@@ -313,7 +314,7 @@ async fn handle_claim(
 }
 
 macro_rules! achievement_command {
-    ($name:ident, $command:expr, $input:ty, $handler:expr) => {
+    ($name:ident, $command:expr, $input:ty, $roles:expr, $guard:expr, $handler:expr) => {
         struct $name;
         impl<D> PortableCommand<D> for $name
         where
@@ -323,11 +324,11 @@ macro_rules! achievement_command {
                 routes
                     .typed_command(
                         typed_command::<$input, Succeeded<AchievementState>>($command)
-                            .roles([PLAYER_ROLE]),
+                            .roles($roles),
                     )
                     .shard_by(|input: &$input| input.player_id.clone())
                     .requires(Capability::Clock)
-                    .guarded(is_player, $handler)
+                    .guarded($guard, $handler)
             }
         }
     };
@@ -337,15 +338,26 @@ achievement_command!(
     Initialize,
     INITIALIZE,
     AchievementPlayerInput,
+    [PLAYER_ROLE],
+    is_player,
     handle_initialize
 );
 achievement_command!(
     Progress,
     PROGRESS,
     ProgressAchievementInput,
+    [ADMIN_ROLE],
+    is_admin,
     handle_progress
 );
-achievement_command!(Claim, CLAIM, ClaimAchievementInput, handle_claim);
+achievement_command!(
+    Claim,
+    CLAIM,
+    ClaimAchievementInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_claim
+);
 
 /// Mount every achievement command.
 pub fn mount_achievement(cell: AggregateCell<Achievement>) -> AggregateCell<Achievement> {
