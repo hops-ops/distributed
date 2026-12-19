@@ -1,0 +1,34 @@
+# distributed_assets
+
+Content-addressed asset and asset-pack registry built on `distributed`.
+Games and apps register immutable binary metadata, verify `sha256` on
+commit, and serve GraphQL read models. Bytes live in S3/R2 (or the
+in-memory test double), never in Postgres or a cell.
+
+The crate is content-agnostic: MIME type, size, tags, license and hashes
+only. Rendering, Blender and game-specific packing stay in the caller.
+
+## Pieces
+
+- [`Asset`](src/asset.rs) — `#[sourced]` aggregate keyed by lowercase hex
+  SHA-256. Tracks MIME type, byte size, storage key/URL, tags, license,
+  uploader and verification status.
+- [`AssetPack`](src/pack.rs) — immutable versioned bundle of asset IDs and
+  hashes (a biome kit, a character pack, a pipeline output set).
+- Read models `assets`, `asset_tags`, `asset_pack_versions` and
+  `asset_pack_members` for lookup by ID, hash, tag or pack version.
+- Roles `asset-publisher` and `asset-admin`.
+- [`StoragePresigner`](src/storage.rs) with [`InMemoryObjectStore`](src/memory.rs)
+  and, under feature `s3`, [`S3CompatibleStore`](src/s3.rs) for AWS S3 and
+  Cloudflare R2.
+
+## Upload flow
+
+1. Publisher calls `asset.register` with the expected `sha256`, MIME type,
+   size, tags and license. The aggregate is `pending`.
+2. The storage adapter issues a presigned PUT for `assets/{sha256}`.
+3. The client uploads bytes to object storage.
+4. `asset.commit` reads the object, hashes it, and records `verified` or
+   rejects a mismatch (`failed`).
+
+See the crate docs in `src/lib.rs`.

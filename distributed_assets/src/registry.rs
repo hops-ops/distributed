@@ -1,0 +1,143 @@
+//! Upload helpers: presign, verify object bytes, then commit.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::asset::{Asset, AssetState, STATUS_VERIFIED};
+use crate::error::AssetError;
+use crate::ids::{parse_sha256, storage_key_for};
+use crate::rbac::can_publish_assets;
+use crate::storage::{PresignUpload, PresignedUrl, StoragePresigner, DEFAULT_PRESIGN_TTL};
+use distributed::microsvc::Session;
+
+/// Coordinates aggregate decisions with object storage.
+pub struct AssetRegistry<S> {
+    storage: Arc<S>,
+}
+
+impl<S: StoragePresigner> AssetRegistry<S> {
+    /// Wrap a storage adapter.
+    pub fn new(storage: S) -> Self {
+        Self {
+            storage: Arc::new(storage),
+        }
+    }
+
+    /// Storage adapter.
+    pub fn storage(&self) -> &S {
+        &self.storage
+    }
+
+    /// Presign a PUT for a registered asset. The session must be a publisher or admin.
+    pub async fn presign_upload(
+        &self,
+        session: &Session,
+        asset: &Asset,
+        expires: Duration,
+    ) -> Result<PresignedUrl, AssetError> {
+        if !can_publish_assets(session) {
+            return Err(AssetError::forbidden(
+                "presign requires asset-publisher or asset-admin",
+            ));
+        }
+        if asset.sha256().is_empty() {
+            return Err(AssetError::invalid("asset is not registered"));
+        }
+        let state = asset.state();
+        self.storage
+            .presign_upload(PresignUpload {
+                key: state.storage_key,
+                content_type: state.mime_type,
+                sha256: state.sha256,
+                byte_size: state.byte_size,
+                expires,
+            })
+            .await
+    }
+
+    /// Verify object bytes, then mark the asset verified (or fail on mismatch).
+    pub async fn commit_verified(
+        &self,
+        session: &Session,
+        asset: &mut Asset,
+        storage_url: Option<String>,
+    ) -> Result<AssetState, AssetError> {
+        if !can_publish_assets(session) {
+            return Err(AssetError::forbidden(
+                "commit requires asset-publisher or asset-admin",
+            ));
+        }
+        let actor = session
+            .user_id()
+            .ok_or_else(|| AssetError::forbidden("commit requires a principal"))?;
+        let state = asset.state();
+        let key = if state.storage_key.is_empty() {
+            storage_key_for(&state.sha256)
+        } else {
+            state.storage_key.clone()
+        };
+        match self
+            .storage
+            .verify_sha256(&key, &state.sha256, state.byte_size)
+            .await
+        {
+            Ok(verified) => {
+                let observed = parse_sha256(&verified.sha256)?;
+                let commit = if session.has_role(crate::ASSET_ADMIN_ROLE) {
+                    asset.admin_commit(
+                        actor,
+                        &state.asset_id,
+                        &observed,
+                        verified.byte_size,
+                        storage_url,
+                    )
+                } else {
+                    asset.commit(
+                        actor,
+                        &state.asset_id,
+                        &observed,
+                        verified.byte_size,
+                        storage_url,
+                    )
+                };
+                commit.map_err(|e| AssetError::invalid(e.to_string()))?;
+                let state = asset.state();
+                if state.verification_status != STATUS_VERIFIED {
+                    return Err(AssetError::invalid(state.failure_reason.clone()));
+                }
+                Ok(state)
+            }
+            Err(error) if error.kind() == crate::AssetErrorKind::Invalid => {
+                let _ = asset.fail(actor, &state.asset_id, error.message());
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Presign a GET for a verified asset.
+    pub async fn presign_download(
+        &self,
+        asset: &Asset,
+        expires: Duration,
+    ) -> Result<PresignedUrl, AssetError> {
+        if asset.verification_status() != STATUS_VERIFIED {
+            return Err(AssetError::invalid("asset is not verified"));
+        }
+        self.storage
+            .presign_download(&asset.state().storage_key, expires)
+            .await
+    }
+}
+
+impl<S: StoragePresigner> AssetRegistry<S> {
+    /// Default-TTL upload presign.
+    pub async fn presign_upload_default(
+        &self,
+        session: &Session,
+        asset: &Asset,
+    ) -> Result<PresignedUrl, AssetError> {
+        self.presign_upload(session, asset, DEFAULT_PRESIGN_TTL)
+            .await
+    }
+}

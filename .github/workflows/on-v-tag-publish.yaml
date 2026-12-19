@@ -35,7 +35,7 @@ jobs:
             jq -e --arg version "${RELEASE_TAG#v}" '
               [.packages[] | select(.publish != [])] |
               (map(.name) | sort) == [
-                "distributed", "distributed_cli", "distributed_game",
+                "distributed", "distributed_assets", "distributed_cli", "distributed_game",
                 "distributed_game_macros", "distributed_leaderboard", "distributed_macros"
               ] and all(.version == $version)'
 
@@ -76,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [distributed_game, distributed_leaderboard]
+        crate: [distributed_assets, distributed_game, distributed_leaderboard]
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
