@@ -128,7 +128,7 @@ impl<S: StoragePresigner> AssetRegistry<S> {
         }
     }
 
-    /// Presign a GET for a verified asset.
+    /// Presign a GET for a verified asset after re-hashing the stored object.
     pub async fn presign_download(
         &self,
         asset: &Asset,
@@ -137,8 +137,15 @@ impl<S: StoragePresigner> AssetRegistry<S> {
         if asset.verification_status() != STATUS_VERIFIED {
             return Err(AssetError::invalid("asset is not verified"));
         }
+        let state = asset.state();
+        // A still-valid upload URL can replace bytes after commit. Re-hash
+        // before issuing a download so a verified asset cannot serve a
+        // different object under the same key.
         self.storage
-            .presign_download(&asset.state().storage_key, expires)
+            .verify_sha256(&state.storage_key, &state.sha256, state.byte_size)
+            .await?;
+        self.storage
+            .presign_download(&state.storage_key, expires)
             .await
     }
 }

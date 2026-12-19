@@ -78,6 +78,7 @@ fn verified_member(sha: &str) -> AssetState {
         storage_key: storage_key_for(sha),
         storage_url: format!("memory://{}", storage_key_for(sha)),
         tags: vec!["hero".into()],
+        previous_tags: Vec::new(),
         tags_csv: ",hero,".into(),
         license: "CC-BY-4.0".into(),
         uploader: "alice".into(),
@@ -537,6 +538,44 @@ async fn registry_commit_verifies_object_bytes() {
         .await
         .unwrap_err();
     assert_eq!(denied.kind(), distributed_assets::AssetErrorKind::Forbidden);
+}
+
+#[tokio::test]
+async fn download_rejects_bytes_replaced_after_verification() {
+    let bytes = b"hello-asset";
+    let sha = sha256_hex(bytes);
+    let mut asset = Asset::default();
+    asset
+        .register(
+            "alice",
+            &sha,
+            &sha,
+            "image/png",
+            bytes.len() as u64,
+            vec!["hero".into()],
+            "CC-BY-4.0",
+        )
+        .unwrap();
+    let store = InMemoryObjectStore::new();
+    store.put(storage_key_for(&sha), bytes.to_vec());
+    let registry = distributed_assets::AssetRegistry::new(store);
+    let session = session(Some("alice"), Some(ASSET_PUBLISHER_ROLE));
+    registry
+        .commit_verified(&session, &mut asset)
+        .await
+        .unwrap();
+    registry
+        .presign_download(&asset, std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    registry
+        .storage()
+        .put(storage_key_for(&sha), b"replaced!!!".to_vec());
+    let err = registry
+        .presign_download(&asset, std::time::Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("sha256 mismatch"), "{err}");
 }
 
 #[test]

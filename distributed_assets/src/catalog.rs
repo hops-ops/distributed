@@ -99,6 +99,7 @@ where
             storage_key: loaded.data.storage_key,
             storage_url: loaded.data.storage_url,
             tags: loaded.data.tags,
+            previous_tags: Vec::new(),
             tags_csv: loaded.data.tags_csv,
             license: loaded.data.license,
             uploader: loaded.data.uploader,

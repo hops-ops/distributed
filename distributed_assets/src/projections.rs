@@ -1,11 +1,14 @@
 //! Snapshot projections from asset and pack domain events into read models.
 #![allow(missing_docs)]
 
+use distributed::domain_event::DomainEventOccurrence;
 use distributed::mutation::Mutation;
 use distributed::projection::lower::{EventualOnly, ProjectionDescriptor};
 use distributed::projection::LocalProjectionMounts;
-use distributed::read_model::RelationalReadModel;
-use distributed::table::ReadModelCatalog;
+use distributed::read_model::{ReadModelWorkspaceExt, RelationalReadModel};
+use distributed::table::{ReadModelCatalog, RowKey, RowValue};
+
+use crate::error::AssetError;
 
 use crate::asset::AssetState;
 use crate::asset::{
@@ -114,4 +117,73 @@ pub fn projection_mounts() -> LocalProjectionMounts {
         .eventual(ASSET_PACK_VERSIONS)
         .build()
         .expect("asset projection catalog")
+}
+
+/// Write `asset_tags` and `asset_pack_members` from one domain-event occurrence.
+///
+/// The snapshot projections above own `assets` and `asset_pack_versions`.
+/// Lookup tables are maintained here because a tag or member list is
+/// variable-length, and a retag must delete memberships that left the asset.
+pub async fn apply_lookup_occurrence<S>(
+    store: &S,
+    occurrence: &DomainEventOccurrence,
+) -> Result<(), AssetError>
+where
+    S: ReadModelWorkspaceExt,
+{
+    match occurrence.descriptor().name.as_ref() {
+        "asset.registered" | "asset.verified" | "asset.failed" | "asset.retagged" => {
+            let state: AssetState = serde_json::from_slice(occurrence.body_bytes())
+                .map_err(|error| AssetError::invalid(error.to_string()))?;
+            apply_asset_lookup(store, &state).await
+        }
+        "asset_pack.published" => {
+            let state: AssetPackState = serde_json::from_slice(occurrence.body_bytes())
+                .map_err(|error| AssetError::invalid(error.to_string()))?;
+            apply_pack_lookup(store, &state).await
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn apply_asset_lookup<S>(store: &S, state: &AssetState) -> Result<(), AssetError>
+where
+    S: ReadModelWorkspaceExt,
+{
+    let mut workspace = store.workspace();
+    for tag in &state.previous_tags {
+        if !state.tags.iter().any(|current| current == tag) {
+            workspace
+                .delete::<AssetTags>(RowKey::new([
+                    ("tag", RowValue::String(tag.clone())),
+                    ("asset_id", RowValue::String(state.asset_id.clone())),
+                ]))
+                .map_err(|error| AssetError::unavailable(error.to_string()))?;
+        }
+    }
+    for row in asset_tag_rows(state) {
+        workspace
+            .upsert(&row)
+            .map_err(|error| AssetError::unavailable(error.to_string()))?;
+    }
+    workspace
+        .commit()
+        .await
+        .map_err(|error| AssetError::unavailable(error.to_string()))
+}
+
+async fn apply_pack_lookup<S>(store: &S, state: &AssetPackState) -> Result<(), AssetError>
+where
+    S: ReadModelWorkspaceExt,
+{
+    let mut workspace = store.workspace();
+    for row in pack_member_rows(state) {
+        workspace
+            .upsert(&row)
+            .map_err(|error| AssetError::unavailable(error.to_string()))?;
+    }
+    workspace
+        .commit()
+        .await
+        .map_err(|error| AssetError::unavailable(error.to_string()))
 }

@@ -79,6 +79,9 @@ pub struct Asset {
     storage_key: String,
     storage_url: String,
     tags: Vec<String>,
+    /// Tags removed by the latest retag, used to drop lookup rows.
+    #[serde(default)]
+    previous_tags: Vec<String>,
     license: String,
     uploader: String,
     verification_status: String,
@@ -113,6 +116,9 @@ pub struct AssetState {
     pub storage_url: String,
     /// Metadata tags.
     pub tags: Vec<String>,
+    /// Tags removed by the latest retag. Empty on every other event.
+    #[serde(default)]
+    pub previous_tags: Vec<String>,
     /// Comma-wrapped tags for read-model `_icontains` queries.
     pub tags_csv: String,
     /// License identifier or URL.
@@ -135,6 +141,7 @@ impl From<&Asset> for AssetState {
             storage_key: asset.storage_key.clone(),
             storage_url: asset.storage_url.clone(),
             tags: asset.tags.clone(),
+            previous_tags: asset.previous_tags.clone(),
             tags_csv: tags_csv(&asset.tags),
             license: asset.license.clone(),
             uploader: asset.uploader.clone(),
@@ -517,6 +524,7 @@ impl Asset {
         self.storage_key = storage_key;
         self.storage_url = storage_url;
         self.tags = tags;
+        self.previous_tags.clear();
         self.license = license;
         self.uploader = uploader;
         self.verification_status = STATUS_PENDING.into();
@@ -527,6 +535,7 @@ impl Asset {
     fn verified(&mut self, storage_url: String) {
         self.verification_status = STATUS_VERIFIED.into();
         self.failure_reason.clear();
+        self.previous_tags.clear();
         if !storage_url.is_empty() {
             self.storage_url = storage_url;
         }
@@ -536,10 +545,12 @@ impl Asset {
     fn failed(&mut self, reason: String) {
         self.verification_status = STATUS_FAILED.into();
         self.failure_reason = reason;
+        self.previous_tags.clear();
     }
 
     #[event("asset.retagged", version = 1, domain)]
     fn retagged(&mut self, tags: Vec<String>) {
+        self.previous_tags = self.tags.clone();
         self.tags = tags;
     }
 }

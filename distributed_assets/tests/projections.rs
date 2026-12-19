@@ -6,9 +6,9 @@ use distributed::outbox::OutboxMessage;
 use distributed::read_model::ReadModelWorkspaceExt;
 use distributed::table::{RowKey, RowValue};
 use distributed_assets::{
-    asset_tag_rows, pack_member_rows, projection_mounts, read_model_catalog, sha256_hex, Asset,
-    AssetPack, AssetPackMembers, AssetPackVersions, AssetTags, Assets, PackMember, APPLICATION,
-    ASSETS, ASSET_PACK_VERSIONS,
+    apply_lookup_occurrence, projection_mounts, read_model_catalog, sha256_hex, Asset, AssetPack,
+    AssetPackMembers, AssetPackVersions, AssetTags, Assets, PackMember, APPLICATION, ASSETS,
+    ASSET_PACK_VERSIONS,
 };
 
 #[tokio::test]
@@ -40,6 +40,9 @@ async fn registered_and_verified_events_upsert_the_assets_row() {
 
     let bus = InMemoryBus::new();
     for occurrence in asset.pending_domain_events() {
+        apply_lookup_occurrence(&stores.read_models, occurrence)
+            .await
+            .unwrap();
         let message: Message = OutboxMessage::from_domain_event_occurrence(occurrence)
             .unwrap()
             .into();
@@ -70,24 +73,6 @@ async fn registered_and_verified_events_upsert_the_assets_row() {
     assert_eq!(row.data.uploader, "alice");
     assert!(row.data.tags_csv.contains(",hero,"));
 
-    let mut workspace = stores.read_models.workspace();
-    for tag in asset_tag_rows(&distributed_assets::AssetState {
-        asset_id: row.data.asset_id.clone(),
-        sha256: row.data.sha256.clone(),
-        mime_type: row.data.mime_type.clone(),
-        byte_size: row.data.byte_size as u64,
-        storage_key: row.data.storage_key.clone(),
-        storage_url: row.data.storage_url.clone(),
-        tags: row.data.tags.clone(),
-        tags_csv: row.data.tags_csv.clone(),
-        license: row.data.license.clone(),
-        uploader: row.data.uploader.clone(),
-        verification_status: row.data.verification_status.clone(),
-        failure_reason: row.data.failure_reason.clone(),
-    }) {
-        workspace.upsert(&tag).unwrap();
-    }
-    workspace.commit().await.unwrap();
     let tagged = stores
         .read_models
         .workspace()
@@ -130,6 +115,9 @@ async fn pack_publish_projects_a_version_row() {
 
     let bus = InMemoryBus::new();
     for occurrence in pack.pending_domain_events() {
+        apply_lookup_occurrence(&stores.read_models, occurrence)
+            .await
+            .unwrap();
         let message: Message = OutboxMessage::from_domain_event_occurrence(occurrence)
             .unwrap()
             .into();
@@ -162,18 +150,6 @@ async fn pack_publish_projects_a_version_row() {
     assert_eq!(row.data.member_count, 1);
     assert_eq!(row.data.published_by, "alice");
 
-    let mut workspace = stores.read_models.workspace();
-    for member in pack_member_rows(&distributed_assets::AssetPackState {
-        pack_id: row.data.pack_id.clone(),
-        version: row.data.version.clone(),
-        manifest_sha256: row.data.manifest_sha256.clone(),
-        published_by: row.data.published_by.clone(),
-        member_count: row.data.member_count as u64,
-        members: row.data.members.clone(),
-    }) {
-        workspace.upsert(&member).unwrap();
-    }
-    workspace.commit().await.unwrap();
     let stored = stores
         .read_models
         .workspace()
@@ -189,4 +165,62 @@ async fn pack_publish_projects_a_version_row() {
         .await
         .unwrap();
     assert!(stored.is_some());
+}
+
+#[tokio::test]
+async fn retag_replaces_asset_tag_lookup_rows() {
+    let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+    stores
+        .bootstrap_read_models(&read_model_catalog())
+        .await
+        .unwrap();
+
+    let sha = sha256_hex(b"hello-asset");
+    let mut asset = Asset::default();
+    asset.set_causation_id("command-retag");
+    asset
+        .register(
+            "alice",
+            &sha,
+            &sha,
+            "image/png",
+            11,
+            vec!["hero".into(), "biome".into()],
+            "CC-BY-4.0",
+        )
+        .unwrap();
+    for occurrence in asset.pending_domain_events() {
+        apply_lookup_occurrence(&stores.read_models, occurrence)
+            .await
+            .unwrap();
+    }
+    asset.retag("alice", &sha, vec!["biome".into()]).unwrap();
+    for occurrence in asset.pending_domain_events() {
+        apply_lookup_occurrence(&stores.read_models, occurrence)
+            .await
+            .unwrap();
+    }
+
+    let hero = stores
+        .read_models
+        .workspace()
+        .load::<AssetTags>(RowKey::new([
+            ("tag", RowValue::String("hero".into())),
+            ("asset_id", RowValue::String(sha.clone())),
+        ]))
+        .one()
+        .await
+        .unwrap();
+    assert!(hero.is_none());
+    let biome = stores
+        .read_models
+        .workspace()
+        .load::<AssetTags>(RowKey::new([
+            ("tag", RowValue::String("biome".into())),
+            ("asset_id", RowValue::String(sha)),
+        ]))
+        .one()
+        .await
+        .unwrap();
+    assert!(biome.is_some());
 }

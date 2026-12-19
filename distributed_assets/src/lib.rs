@@ -66,8 +66,8 @@ pub use pack::{
     VerifiedAssetAttestation, ASSET_PACK, PUBLISH,
 };
 pub use projections::{
-    asset_tag_rows, pack_member_rows, projection_mounts, read_model_catalog, SaveAsset,
-    SaveAssetPackVersion, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
+    apply_lookup_occurrence, asset_tag_rows, pack_member_rows, projection_mounts,
+    read_model_catalog, SaveAsset, SaveAssetPackVersion, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
 };
 pub use rbac::{
     can_publish_assets, is_asset_admin, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE, ASSET_WRITE_ROLES,
