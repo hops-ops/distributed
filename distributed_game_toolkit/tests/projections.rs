@@ -22,8 +22,10 @@ use distributed_game_toolkit::party::mount_party;
 use distributed_game_toolkit::play_session::{mount_play_session, LOGIN};
 use distributed_game_toolkit::player_profile::mount_player_profile;
 use distributed_game_toolkit::views::{
-    projectors, read_model_catalog, APPLICATION, COMMUNICATION_PREFERENCES, CONTENT_RELEASES,
-    CONTENT_REVIEWS, GUILDS, PARTIES, PLAYER_PROFILES, PLAY_SESSIONS,
+    projectors, read_model_catalog, ACHIEVEMENTS, APPLICATION, COMMUNICATION_PREFERENCES,
+    CONTENT_RELEASES, CONTENT_REVIEWS, GUILDS, LEADERBOARDS, PARTIES, PLAYER_MAIL, PLAYER_PROFILES,
+    PLAYER_REPORTS, PLAY_SESSIONS, PROGRESSIONS, QUEST_TRACKERS, RELATIONSHIPS, SANCTIONS,
+    SEASON_PASSES, SEASON_ROLLOVERS,
 };
 use serde_json::json;
 use support::{cell, clock, dispatch, session};
@@ -69,6 +71,66 @@ async fn project_releases(
     projection: ModeledProjection,
 ) -> Result<(), HandlerError> {
     projection.apply(CONTENT_RELEASES, &context).await
+}
+async fn project_relationships(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(RELATIONSHIPS, &context).await
+}
+async fn project_mail(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(PLAYER_MAIL, &context).await
+}
+async fn project_progressions(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(PROGRESSIONS, &context).await
+}
+async fn project_quests(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(QUEST_TRACKERS, &context).await
+}
+async fn project_passes(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(SEASON_PASSES, &context).await
+}
+async fn project_achievements(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(ACHIEVEMENTS, &context).await
+}
+async fn project_leaderboards(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(LEADERBOARDS, &context).await
+}
+async fn project_rollovers(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(SEASON_ROLLOVERS, &context).await
+}
+async fn project_reports(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(PLAYER_REPORTS, &context).await
+}
+async fn project_sanctions(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(SANCTIONS, &context).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -191,7 +253,8 @@ async fn every_aggregate_projects_its_post_transition_row() {
         .unwrap();
     let read_models = repo.clone();
     spawn_service_consumer_loop(move || {
-        let [profiles, sessions, preferences, guilds, parties, reviews, releases] = projectors();
+        let [profiles, sessions, preferences, guilds, parties, reviews, releases, relationships, mail, progressions, quests, passes, achievements, leaderboards, rollovers, reports, sanctions] =
+            projectors();
         Service::new()
             .named(APPLICATION)
             .routes(
@@ -210,7 +273,27 @@ async fn every_aggregate_projects_its_post_transition_row() {
                     .modeled_projector(reviews)
                     .handle(project_reviews)
                     .modeled_projector(releases)
-                    .handle(project_releases),
+                    .handle(project_releases)
+                    .modeled_projector(relationships)
+                    .handle(project_relationships)
+                    .modeled_projector(mail)
+                    .handle(project_mail)
+                    .modeled_projector(progressions)
+                    .handle(project_progressions)
+                    .modeled_projector(quests)
+                    .handle(project_quests)
+                    .modeled_projector(passes)
+                    .handle(project_passes)
+                    .modeled_projector(achievements)
+                    .handle(project_achievements)
+                    .modeled_projector(leaderboards)
+                    .handle(project_leaderboards)
+                    .modeled_projector(rollovers)
+                    .handle(project_rollovers)
+                    .modeled_projector(reports)
+                    .handle(project_reports)
+                    .modeled_projector(sanctions)
+                    .handle(project_sanctions),
             )
             .with_bus(SqliteBus::new(pool.clone()))
     });

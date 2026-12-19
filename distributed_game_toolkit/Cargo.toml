@@ -1,6 +1,6 @@
 [package]
 name = "distributed_game_toolkit"
-description = "Server-side, renderer-agnostic game-service aggregates for `distributed`: player identity, sessions, social safety, guilds, parties, and content review."
+description = "Server-side, renderer-agnostic game-service aggregates for `distributed`: player identity, sessions, social safety, guilds, parties, progression, leaderboards, sanctions, and content review."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
