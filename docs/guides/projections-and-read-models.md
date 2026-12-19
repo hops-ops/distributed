@@ -630,7 +630,10 @@ let loaded = repo
   [`CachedReadModelStore`](../../src/read_model/cache.rs). Loads and scans
   are served from a TTL + LRU cache. A successful
   `ReadModelWritePlanBuilder::commit` through the wrapper invalidates every
-  key the plan wrote. Bind domain events with `ReadModelCache::bind_event`
+  cached load or scan that depends on a written table, including parent
+  graphs that included that table. A miss records the cache generation
+  before reading the store and skips the insert if a write invalidated in
+  between. Bind domain events with `ReadModelCache::bind_event`
   and call `invalidate_event` when a projector writes through another path.
   `stats()` reports hits, misses, invalidations, and evictions.
 - **Schema lifecycle:** `ReadModels::catalog()` returns the `ReadModelCatalog`;

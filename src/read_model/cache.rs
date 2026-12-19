@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 use super::{ReadModelLoadGraph, ReadModelLoadRequest, ReadModelScanPage, ReadModelScanRequest};
 use crate::clock::{Clock, SystemClock};
 use crate::repository::{ReadModelWritePlanStore, RelationalReadModelQueryStore};
-use crate::table::{key_fingerprint, TableMutation, TableStoreError, TableWritePlan};
+use crate::table::{key_fingerprint, TableStoreError, TableWritePlan};
 
 /// TTL and capacity for a [`ReadModelCache`].
 #[derive(Clone, Debug)]
@@ -104,6 +104,8 @@ enum CacheValue {
 struct CacheEntry {
     value: CacheValue,
     expires_at: SystemTime,
+    /// Tables this entry depends on: the root/scan table plus included targets.
+    tables: HashSet<String>,
 }
 
 struct CacheInner {
@@ -111,6 +113,8 @@ struct CacheInner {
     order: VecDeque<CacheKey>,
     /// Event type → table whose rows that event updates.
     event_tables: HashMap<String, String>,
+    /// Bumped on every invalidation so a miss cannot reinsert a pre-write value.
+    generation: u64,
 }
 
 /// Shared cache state. Clone to share invalidation between a query wrapper
@@ -138,6 +142,7 @@ impl ReadModelCache {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
                 event_tables: HashMap::new(),
+                generation: 0,
             })),
             counters: Arc::new(Counters::default()),
         }
@@ -157,17 +162,20 @@ impl ReadModelCache {
             .insert(event_type.into(), table.into());
     }
 
-    /// Drop cached loads of `table`/`entity_key` and every scan of `table`.
+    /// Drop cached loads of `table`/`entity_key`, every scan of `table`, and
+    /// every load whose includes depend on `table`.
     pub fn invalidate_entity(&self, table: &str, entity_key: &str) {
-        self.invalidate_matching(|key| match key {
-            CacheKey::Load { table: t, key, .. } => t == table && key == entity_key,
+        self.invalidate_matching(|key, entry| match key {
+            CacheKey::Load {
+                table: root, key, ..
+            } => (root == table && key == entity_key) || entry.tables.contains(table),
             CacheKey::Scan { table: t, .. } => t == table,
         });
     }
 
-    /// Drop every cached load and scan of `table`.
+    /// Drop every cached load and scan that depends on `table`.
     pub fn invalidate_table(&self, table: &str) {
-        self.invalidate_matching(|key| key.table() == table);
+        self.invalidate_matching(|key, entry| key.table() == table || entry.tables.contains(table));
     }
 
     /// Invalidate using a binding registered with [`bind_event`](Self::bind_event).
@@ -179,22 +187,17 @@ impl ReadModelCache {
         }
     }
 
-    /// Drop every entry that `plan` writes, plus scans of those tables.
+    /// Drop every entry that depends on a table `plan` writes.
+    ///
+    /// A child-table write also drops parent loads that included that table.
     pub fn invalidate_write_plan(&self, plan: &TableWritePlan) {
-        let mut tables = HashSet::new();
-        let mut entities = Vec::new();
-        for mutation in &plan.mutations {
-            tables.insert(mutation.table_name().to_string());
-            entities.push((
-                mutation.table_name().to_string(),
-                mutation_key_fingerprint(mutation),
-            ));
-        }
-        self.invalidate_matching(|key| match key {
-            CacheKey::Load { table, key, .. } => {
-                entities.iter().any(|(t, k)| t == table && k == key)
-            }
-            CacheKey::Scan { table, .. } => tables.contains(table),
+        let tables: HashSet<String> = plan
+            .mutations
+            .iter()
+            .map(|mutation| mutation.table_name().to_string())
+            .collect();
+        self.invalidate_matching(|_, entry| {
+            entry.tables.iter().any(|table| tables.contains(table))
         });
     }
 
@@ -204,11 +207,16 @@ impl ReadModelCache {
         let dropped = inner.entries.len() as u64;
         inner.entries.clear();
         inner.order.clear();
+        inner.generation = inner.generation.wrapping_add(1);
         if dropped > 0 {
             self.counters
                 .invalidations
                 .fetch_add(dropped, Ordering::Relaxed);
         }
+    }
+
+    fn generation(&self) -> u64 {
+        self.lock().generation
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CacheInner> {
@@ -217,12 +225,13 @@ impl ReadModelCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn invalidate_matching(&self, predicate: impl Fn(&CacheKey) -> bool) {
+    fn invalidate_matching(&self, predicate: impl Fn(&CacheKey, &CacheEntry) -> bool) {
         let mut inner = self.lock();
         let before = inner.entries.len();
-        inner.entries.retain(|key, _| !predicate(key));
+        inner.entries.retain(|key, entry| !predicate(key, entry));
         let remaining: HashSet<CacheKey> = inner.entries.keys().cloned().collect();
         inner.order.retain(|key| remaining.contains(key));
+        inner.generation = inner.generation.wrapping_add(1);
         let dropped = before.saturating_sub(inner.entries.len()) as u64;
         if dropped > 0 {
             self.counters
@@ -270,7 +279,13 @@ impl ReadModelCache {
         }
     }
 
-    fn insert(&self, key: CacheKey, value: CacheValue) {
+    fn insert_if_current(
+        &self,
+        key: CacheKey,
+        value: CacheValue,
+        tables: HashSet<String>,
+        generation: u64,
+    ) {
         if self.config.capacity == 0 {
             return;
         }
@@ -280,10 +295,18 @@ impl ReadModelCache {
             .checked_add(self.config.ttl)
             .unwrap_or(self.clock.now());
         let mut inner = self.lock();
+        if inner.generation != generation {
+            return;
+        }
         if inner.entries.contains_key(&key) {
-            inner
-                .entries
-                .insert(key.clone(), CacheEntry { value, expires_at });
+            inner.entries.insert(
+                key.clone(),
+                CacheEntry {
+                    value,
+                    expires_at,
+                    tables,
+                },
+            );
             touch(&mut inner.order, &key);
             return;
         }
@@ -297,7 +320,14 @@ impl ReadModelCache {
             }
         }
         inner.order.push_back(key.clone());
-        inner.entries.insert(key, CacheEntry { value, expires_at });
+        inner.entries.insert(
+            key,
+            CacheEntry {
+                value,
+                expires_at,
+                tables,
+            },
+        );
     }
 }
 
@@ -306,15 +336,6 @@ fn touch(order: &mut VecDeque<CacheKey>, key: &CacheKey) {
         order.remove(index);
     }
     order.push_back(key.clone());
-}
-
-fn mutation_key_fingerprint(mutation: &TableMutation) -> String {
-    // `lock_key` is `{table}:{fingerprint}`.
-    mutation
-        .lock_key()
-        .split_once(':')
-        .map(|(_, key)| key.to_string())
-        .unwrap_or_else(|| mutation.lock_key())
 }
 
 fn load_cache_key(request: &ReadModelLoadRequest) -> CacheKey {
@@ -420,9 +441,15 @@ where
             if let Some(page) = self.cache.get_scan(&key) {
                 return Ok(page);
             }
+            let generation = self.cache.generation();
+            let table = request.schema.table_name.clone();
             let page = self.inner.scan_read_model(request).await?;
-            self.cache
-                .insert(key, CacheValue::Scan(Box::new(page.clone())));
+            self.cache.insert_if_current(
+                key,
+                CacheValue::Scan(Box::new(page.clone())),
+                HashSet::from([table]),
+                generation,
+            );
             Ok(page)
         }
     }
@@ -436,8 +463,15 @@ where
             if let Some(graph) = self.cache.get_load(&key) {
                 return Ok(graph);
             }
+            let generation = self.cache.generation();
+            let root_table = request.schema.table_name.clone();
             let graph = self.inner.load_graph(request).await?;
-            self.cache.insert(key, CacheValue::Load(graph.clone()));
+            let mut tables = HashSet::from([root_table]);
+            for include in graph.includes.values() {
+                tables.insert(include.target_schema.table_name.clone());
+            }
+            self.cache
+                .insert_if_current(key, CacheValue::Load(graph.clone()), tables, generation);
             Ok(graph)
         }
     }
