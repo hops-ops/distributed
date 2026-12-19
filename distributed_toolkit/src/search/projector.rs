@@ -142,7 +142,9 @@ impl<I: SearchIndex> SearchProjector<I> {
                 projector.seen.insert(receipt.occurrence_id);
                 projector
                     .versions
-                    .insert((receipt.index, receipt.document_id), receipt.version);
+                    .entry((receipt.index, receipt.document_id))
+                    .and_modify(|version| *version = (*version).max(receipt.version))
+                    .or_insert(receipt.version);
             }
         }
         projector
@@ -313,5 +315,33 @@ mod tests {
         receipt.mark_applied("occ-2", "todos", "1", 2).unwrap();
         let restored = SearchProjector::restore(InMemorySearchIndex::new(), [receipt]);
         assert!(restored.seen.contains("occ-2"));
+    }
+
+    #[test]
+    fn restore_keeps_the_highest_document_version() {
+        let mut newer = SearchIndexReceipt::default();
+        newer.mark_applied("occ-3", "todos", "1", 3).unwrap();
+        let mut older = SearchIndexReceipt::default();
+        older.mark_applied("occ-1", "todos", "1", 1).unwrap();
+        let mut projector = SearchProjector::restore(InMemorySearchIndex::new(), [newer, older]);
+        projector
+            .apply("occ-seed", IndexOp::Upsert(doc(3, "current")))
+            .unwrap();
+        assert!(!projector
+            .apply("occ-2", IndexOp::Upsert(doc(2, "stale")))
+            .unwrap());
+        let result = projector
+            .index()
+            .query(&SearchQuery::new("todos", "current"))
+            .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(
+            projector
+                .index()
+                .query(&SearchQuery::new("todos", "stale"))
+                .unwrap()
+                .total,
+            0
+        );
     }
 }

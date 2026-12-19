@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [distributed_game, distributed_identity, distributed_leaderboard, distributed_toolkit]
+        crate: [distributed_game, distributed_identity, distributed_leaderboard]
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
@@ -85,8 +85,17 @@ jobs:
       manifest_path: ${{ matrix.crate }}/Cargo.toml
       cargo_publish_args: "--locked"
 
-  publish-cli:
+  publish-toolkit:
     needs: publish-extensions
+    uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
+    secrets:
+      crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
+    with:
+      manifest_path: distributed_toolkit/Cargo.toml
+      cargo_publish_args: "--locked"
+
+  publish-cli:
+    needs: publish-toolkit
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}

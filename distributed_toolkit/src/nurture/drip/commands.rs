@@ -1,12 +1,16 @@
 //! Portable drip commands: schedule the next step and stage notification intents
 //! in the same commit as the enrollment transition.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::schedule::schedule_guard;
 use distributed::microsvc::{
-    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand,
+    PreparedCommandHandler, Routes, TRANSPORT_ROLE,
 };
 use distributed::outbox::OutboxMessage;
 use distributed::schedule::{Capability, Schedule};
@@ -16,8 +20,17 @@ use super::campaign::DripStep;
 use super::campaign::{NotificationIntent, DRIP_CANCEL_NOTIFY_COMMAND, DRIP_NOTIFY_COMMAND};
 use super::enrollment::{DripCampaignSaga, DripEnrollmentStatus};
 use crate::error::ToolkitError;
+use crate::notifications::{
+    dispatch, Channel, DispatchRuntime, Notification, NotificationTemplate, QueueNotification,
+};
 use crate::rbac::{authenticated, ROLE_ADMIN, ROLE_USER};
 use crate::time::{from_unix_ms, unix_ms};
+
+/// Host-resolved marketing consent for one contact. Callers must not supply
+/// this flag themselves.
+pub type ContactConsent = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Host-resolved delivery address for one contact.
+pub type ContactDestination = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub const DRIP_ENROLL: &str = "nurture.drip.enroll";
 pub const DRIP_TICK: &str = "nurture.drip.tick";
@@ -31,7 +44,6 @@ pub struct EnrollInput {
     pub contact_id: String,
     pub conversion_goal: String,
     pub steps: Vec<DripStep>,
-    pub marketing_allowed: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, distributed::command::CommandInput)]
@@ -112,23 +124,52 @@ fn notify_message(
     .map_err(|error| HandlerError::Rejected(error.to_string()))
 }
 
-/// Mount drip enroll, tick, cancel, and notification participant commands.
-pub fn mount_drip<D>(routes: Routes<D>) -> Routes<D>
+/// Mount drip enroll, tick, and cancel. Consent is resolved by the host.
+pub fn mount_drip<D>(routes: Routes<D>, consent: ContactConsent) -> Routes<D>
 where
     D: CausalRouteDependencies<Aggregate = DripCampaignSaga> + Send + Sync + 'static,
 {
     let mut routes = routes;
-    routes = DripEnroll.install(routes);
+    routes = DripEnroll(consent).install(routes);
     routes = DripTick.install(routes);
-    routes = DripCancel.install(routes);
-    routes = DripNotify.install(routes);
+    DripCancel.install(routes)
+}
+
+/// Mount transport participants that turn drip intents into durable notifications.
+pub fn mount_drip_notifications<D>(
+    routes: Routes<D>,
+    templates: Vec<NotificationTemplate>,
+    transport: Arc<dyn crate::notifications::NotificationTransport>,
+    consent: ContactConsent,
+    destination: ContactDestination,
+) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Notification> + Send + Sync + 'static,
+{
+    let runtime = DripNotifyRuntime {
+        dispatch: DispatchRuntime {
+            templates,
+            transport,
+        },
+        consent,
+        destination,
+    };
+    let mut routes = routes;
+    routes = DripNotify(runtime.clone()).install(routes);
     DripCancelNotify.install(routes)
 }
 
-struct DripEnroll;
+#[derive(Clone)]
+struct DripNotifyRuntime {
+    dispatch: DispatchRuntime,
+    consent: ContactConsent,
+    destination: ContactDestination,
+}
+
+struct DripEnroll(ContactConsent);
 struct DripTick;
 struct DripCancel;
-struct DripNotify;
+struct DripNotify(DripNotifyRuntime);
 struct DripCancelNotify;
 
 impl<D> PortableCommand<D> for DripEnroll
@@ -136,6 +177,7 @@ where
     D: CausalRouteDependencies<Aggregate = DripCampaignSaga> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
+        let consent = self.0;
         routes
             .typed_command(
                 typed_command::<EnrollInput, Succeeded<DripPayload>>(DRIP_ENROLL)
@@ -146,7 +188,7 @@ where
             .shard_by(|input: &EnrollInput| input.saga_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, DripCampaignSaga>| authenticated(ctx),
-                handle_enroll,
+                BoundEnroll(consent),
             )
     }
 }
@@ -188,47 +230,122 @@ where
 
 impl<D> PortableCommand<D> for DripNotify
 where
-    D: CausalRouteDependencies<Aggregate = DripCampaignSaga> + Send + Sync + 'static,
+    D: CausalRouteDependencies<Aggregate = Notification> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
         routes
-            .typed_command(typed_command::<
-                NotificationIntent,
-                Succeeded<NotificationIntent>,
-            >(DRIP_NOTIFY_COMMAND))
+            .typed_command(
+                typed_command::<NotificationIntent, Succeeded<NotificationIntent>>(
+                    DRIP_NOTIFY_COMMAND,
+                )
+                .roles([TRANSPORT_ROLE]),
+            )
+            .requires(Capability::Clock)
             .shard_by(|input: &NotificationIntent| {
                 format!("{}:{}", input.campaign_id, input.contact_id)
             })
             .guarded(
-                |_ctx: &CausalCommandContext<'_, DripCampaignSaga>| true,
-                handle_notify,
+                |_ctx: &CausalCommandContext<'_, Notification>| true,
+                BoundNotify(self.0),
             )
     }
 }
 
 impl<D> PortableCommand<D> for DripCancelNotify
 where
-    D: CausalRouteDependencies<Aggregate = DripCampaignSaga> + Send + Sync + 'static,
+    D: CausalRouteDependencies<Aggregate = Notification> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
         routes
-            .typed_command(typed_command::<
-                NotificationIntent,
-                Succeeded<NotificationIntent>,
-            >(DRIP_CANCEL_NOTIFY_COMMAND))
+            .typed_command(
+                typed_command::<NotificationIntent, Succeeded<NotificationIntent>>(
+                    DRIP_CANCEL_NOTIFY_COMMAND,
+                )
+                .roles([TRANSPORT_ROLE]),
+            )
+            .requires(Capability::Clock)
             .shard_by(|input: &NotificationIntent| {
                 format!("{}:{}", input.campaign_id, input.contact_id)
             })
             .guarded(
-                |_ctx: &CausalCommandContext<'_, DripCampaignSaga>| true,
-                handle_cancel_notify,
+                |_ctx: &CausalCommandContext<'_, Notification>| true,
+                BoundCancelNotify,
             )
+    }
+}
+
+struct BoundEnroll(ContactConsent);
+struct BoundNotify(DripNotifyRuntime);
+struct BoundCancelNotify;
+
+impl<'a> PreparedCommandHandler<'a, DripCampaignSaga, EnrollInput, Succeeded<DripPayload>>
+    for BoundEnroll
+{
+    type Future = Pin<
+        Box<
+            dyn Future<Output = Result<PreparedCommand<Succeeded<DripPayload>>, HandlerError>>
+                + Send
+                + 'a,
+        >,
+    >;
+
+    fn call(
+        &self,
+        ctx: &'a CausalCommandContext<'a, DripCampaignSaga>,
+        input: EnrollInput,
+    ) -> Self::Future {
+        let consent = self.0.clone();
+        Box::pin(async move { handle_enroll(ctx, input, consent.as_ref()).await })
+    }
+}
+
+impl<'a> PreparedCommandHandler<'a, Notification, NotificationIntent, Succeeded<NotificationIntent>>
+    for BoundNotify
+{
+    type Future = Pin<
+        Box<
+            dyn Future<
+                    Output = Result<PreparedCommand<Succeeded<NotificationIntent>>, HandlerError>,
+                > + Send
+                + 'a,
+        >,
+    >;
+
+    fn call(
+        &self,
+        ctx: &'a CausalCommandContext<'a, Notification>,
+        input: NotificationIntent,
+    ) -> Self::Future {
+        let runtime = self.0.clone();
+        Box::pin(async move { handle_notify(ctx, input, &runtime).await })
+    }
+}
+
+impl<'a> PreparedCommandHandler<'a, Notification, NotificationIntent, Succeeded<NotificationIntent>>
+    for BoundCancelNotify
+{
+    type Future = Pin<
+        Box<
+            dyn Future<
+                    Output = Result<PreparedCommand<Succeeded<NotificationIntent>>, HandlerError>,
+                > + Send
+                + 'a,
+        >,
+    >;
+
+    fn call(
+        &self,
+        ctx: &'a CausalCommandContext<'a, Notification>,
+        input: NotificationIntent,
+    ) -> Self::Future {
+        Box::pin(async move { handle_cancel_notify(ctx, input).await })
     }
 }
 
 async fn handle_enroll(
     ctx: &CausalCommandContext<'_, DripCampaignSaga>,
     input: EnrollInput,
+    consent: &(dyn Fn(&str) -> bool + Send + Sync),
 ) -> Result<PreparedCommand<Succeeded<DripPayload>>, HandlerError> {
     let now = ctx.now()?;
     let repo = ctx.repo();
@@ -236,6 +353,7 @@ async fn handle_enroll(
         Some(existing) => existing,
         None => repo.create(),
     };
+    let marketing_allowed = consent(&input.contact_id);
     saga.start(
         input.saga_id.clone(),
         input.campaign_id,
@@ -243,7 +361,7 @@ async fn handle_enroll(
         input.conversion_goal,
         input.steps,
         unix_ms(now).map_err(reject)?,
-        input.marketing_allowed,
+        marketing_allowed,
     )
     .map_err(reject)?;
     if let Some(due) = saga.next_run_ms {
@@ -323,22 +441,79 @@ async fn handle_cancel(
     repo.publish_events().commit(saga)?.succeeded(payload)
 }
 
+fn drip_notification_id(intent: &NotificationIntent) -> String {
+    format!(
+        "drip:{}:{}:{}",
+        intent.campaign_id, intent.contact_id, intent.step_index
+    )
+}
+
 async fn handle_notify(
-    ctx: &CausalCommandContext<'_, DripCampaignSaga>,
+    ctx: &CausalCommandContext<'_, Notification>,
     input: NotificationIntent,
+    runtime: &DripNotifyRuntime,
 ) -> Result<PreparedCommand<Succeeded<NotificationIntent>>, HandlerError> {
+    if !(runtime.consent)(&input.contact_id) {
+        return Err(HandlerError::Rejected(
+            "contact is not allowed to receive marketing".into(),
+        ));
+    }
+    let destination = (runtime.destination)(&input.contact_id).ok_or_else(|| {
+        HandlerError::Rejected(format!("no destination for contact {}", input.contact_id))
+    })?;
+    let channel = Channel::parse(&input.channel)
+        .map_err(|error| HandlerError::Rejected(error.to_string()))?;
+    let notification_id = drip_notification_id(&input);
     let repo = ctx.repo();
-    let saga = repo.create();
-    repo.commit(saga)?.succeeded(input)
+    let mut notification = match repo.get(&notification_id).await? {
+        Some(existing) => existing,
+        None => repo.create(),
+    };
+    let now_ms = unix_ms(ctx.now()?).map_err(|error| HandlerError::Rejected(error.to_string()))?;
+    if !notification.is_created() {
+        notification
+            .queue(QueueNotification {
+                notification_id: notification_id.clone(),
+                principal_id: input.contact_id.clone(),
+                category: "nurture".into(),
+                channel,
+                destination,
+                template_key: input.template.clone(),
+                template_vars: Default::default(),
+                queued_at_ms: now_ms,
+            })
+            .map_err(|error| HandlerError::Rejected(error.to_string()))?;
+    }
+    dispatch(
+        &mut notification,
+        None,
+        &runtime.dispatch.templates,
+        runtime.dispatch.transport.as_ref(),
+        now_ms,
+    )
+    .map_err(|error| HandlerError::Rejected(error.to_string()))?;
+    repo.publish_events().commit(notification)?.succeeded(input)
 }
 
 async fn handle_cancel_notify(
-    ctx: &CausalCommandContext<'_, DripCampaignSaga>,
+    ctx: &CausalCommandContext<'_, Notification>,
     input: NotificationIntent,
 ) -> Result<PreparedCommand<Succeeded<NotificationIntent>>, HandlerError> {
+    let notification_id = drip_notification_id(&input);
     let repo = ctx.repo();
-    let saga = repo.create();
-    repo.commit(saga)?.succeeded(input)
+    let Some(mut notification) = repo.get(&notification_id).await? else {
+        let empty = repo.create();
+        return repo.commit(empty)?.succeeded(input);
+    };
+    if notification.status == crate::notifications::DeliveryStatus::Queued {
+        let now_ms =
+            unix_ms(ctx.now()?).map_err(|error| HandlerError::Rejected(error.to_string()))?;
+        notification
+            .mark_failed("drip cancelled", now_ms)
+            .map_err(|error| HandlerError::Rejected(error.to_string()))?;
+        return repo.publish_events().commit(notification)?.succeeded(input);
+    }
+    repo.commit(notification)?.succeeded(input)
 }
 
 #[allow(dead_code)]

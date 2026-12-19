@@ -84,6 +84,7 @@ pub fn apply_verified_webhook(
     receipt: &mut BillingWebhookReceipt,
     account: &BillingAccount,
     subscription: &mut Subscription,
+    mut previous_entitlement: Option<&mut Entitlement>,
     entitlement: &mut Entitlement,
     event: &BillingWebhookEvent,
     now_ms: i64,
@@ -94,7 +95,16 @@ pub fn apply_verified_webhook(
     let previous_plan = subscription.is_created().then(|| subscription.plan.clone());
     apply_subscription_event(account, subscription, event)?;
     for action in entitlement_sync(account, subscription, previous_plan.as_deref())? {
-        apply_entitlement_sync(entitlement, &action)?;
+        match &action {
+            crate::billing::EntitlementSync::Revoke { entitlement_id }
+                if previous_entitlement.as_ref().is_some_and(|previous| {
+                    previous.is_created() && previous.entitlement_id == *entitlement_id
+                }) =>
+            {
+                apply_entitlement_sync(previous_entitlement.as_deref_mut().unwrap(), &action)?;
+            }
+            _ => apply_entitlement_sync(entitlement, &action)?,
+        }
     }
     receipt.mark_processed(
         event.provider,
@@ -153,6 +163,7 @@ mod tests {
             &mut receipt,
             &broken,
             &mut subscription,
+            None,
             &mut entitlement,
             &event,
             10,
@@ -166,6 +177,7 @@ mod tests {
                 &mut receipt,
                 &account,
                 &mut subscription,
+                None,
                 &mut entitlement,
                 &event,
                 11,
@@ -180,6 +192,7 @@ mod tests {
                 &mut receipt,
                 &account,
                 &mut subscription,
+                None,
                 &mut entitlement,
                 &event,
                 12,
@@ -187,5 +200,47 @@ mod tests {
             .unwrap(),
             BillingApplyOutcome::AlreadyApplied
         );
+    }
+
+    #[test]
+    fn plan_change_revokes_the_previous_entitlement_then_grants_the_new_plan() {
+        let account = account();
+        let mut subscription = Subscription::default();
+        let mut pro = Entitlement::default();
+        let mut team = Entitlement::default();
+        let mut receipt = BillingWebhookReceipt::default();
+        apply_verified_webhook(
+            &mut receipt,
+            &account,
+            &mut subscription,
+            None,
+            &mut pro,
+            &checkout_event(),
+            10,
+        )
+        .unwrap();
+
+        let mut update = checkout_event();
+        update.event_id = "evt_2".into();
+        update.kind = WebhookKind::SubscriptionUpdated;
+        update.plan = Some("team".into());
+        let mut receipt = BillingWebhookReceipt::default();
+        // Crash window: previous plan revoked, new plan not yet granted.
+        pro.revoke().unwrap();
+        assert!(!pro.is_active_at(10));
+        apply_verified_webhook(
+            &mut receipt,
+            &account,
+            &mut subscription,
+            Some(&mut pro),
+            &mut team,
+            &update,
+            11,
+        )
+        .unwrap();
+        assert!(!pro.is_active_at(11));
+        assert_eq!(team.kind, "team");
+        assert!(team.is_active_at(11));
+        assert!(receipt.is_processed());
     }
 }

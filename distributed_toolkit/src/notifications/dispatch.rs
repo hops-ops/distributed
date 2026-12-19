@@ -1,10 +1,13 @@
 //! Outbox staging and transport dispatch for queued notifications.
 
-use std::sync::{Arc, RwLock};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::{
-    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand,
+    PreparedCommandHandler, Routes, TRANSPORT_ROLE,
 };
 use distributed::outbox::OutboxMessage;
 use distributed::schedule::Capability;
@@ -35,24 +38,11 @@ pub struct DispatchRequest {
     pub notification_id: String,
 }
 
-struct DispatchRuntime {
-    templates: Vec<NotificationTemplate>,
-    transport: Arc<dyn NotificationTransport>,
-}
-
-static RUNTIME: RwLock<Option<DispatchRuntime>> = RwLock::new(None);
-
-fn current_runtime() -> Result<DispatchRuntime, HandlerError> {
-    RUNTIME
-        .read()
-        .ok()
-        .and_then(|guard| {
-            guard.as_ref().map(|runtime| DispatchRuntime {
-                templates: runtime.templates.clone(),
-                transport: runtime.transport.clone(),
-            })
-        })
-        .ok_or_else(|| HandlerError::Rejected("notification dispatch is not mounted".into()))
+/// Templates and transport captured by one notification mount.
+#[derive(Clone)]
+pub struct DispatchRuntime {
+    pub templates: Vec<NotificationTemplate>,
+    pub transport: Arc<dyn NotificationTransport>,
 }
 
 /// Stage a dispatch command for a queued notification.
@@ -141,6 +131,9 @@ pub fn dispatch(
 }
 
 /// Mount the transport-only dispatch command for queued notifications.
+///
+/// Templates and the transport stay on this mount. A second service can use a
+/// different provider without replacing the first.
 pub fn mount_notification_dispatch<D>(
     routes: Routes<D>,
     templates: Vec<NotificationTemplate>,
@@ -149,16 +142,14 @@ pub fn mount_notification_dispatch<D>(
 where
     D: CausalRouteDependencies<Aggregate = Notification> + Send + Sync + 'static,
 {
-    if let Ok(mut slot) = RUNTIME.write() {
-        *slot = Some(DispatchRuntime {
-            templates,
-            transport,
-        });
-    }
-    NotificationDispatch.install(routes)
+    NotificationDispatch(DispatchRuntime {
+        templates,
+        transport,
+    })
+    .install(routes)
 }
 
-struct NotificationDispatch;
+struct NotificationDispatch(DispatchRuntime);
 
 impl<D> PortableCommand<D> for NotificationDispatch
 where
@@ -167,22 +158,46 @@ where
     fn install(self, routes: Routes<D>) -> Routes<D> {
         routes
             .typed_command(
-                typed_command::<DispatchRequest, Succeeded<DispatchRequest>>(DISPATCH_COMMAND),
+                typed_command::<DispatchRequest, Succeeded<DispatchRequest>>(DISPATCH_COMMAND)
+                    .roles([TRANSPORT_ROLE]),
             )
             .requires(Capability::Clock)
             .shard_by(|input: &DispatchRequest| input.notification_id.clone())
             .guarded(
                 |_ctx: &CausalCommandContext<'_, Notification>| true,
-                handle_dispatch,
+                BoundDispatch(self.0),
             )
+    }
+}
+
+struct BoundDispatch(DispatchRuntime);
+
+impl<'a> PreparedCommandHandler<'a, Notification, DispatchRequest, Succeeded<DispatchRequest>>
+    for BoundDispatch
+{
+    type Future = Pin<
+        Box<
+            dyn Future<Output = Result<PreparedCommand<Succeeded<DispatchRequest>>, HandlerError>>
+                + Send
+                + 'a,
+        >,
+    >;
+
+    fn call(
+        &self,
+        ctx: &'a CausalCommandContext<'a, Notification>,
+        input: DispatchRequest,
+    ) -> Self::Future {
+        let runtime = self.0.clone();
+        Box::pin(async move { handle_dispatch(ctx, input, &runtime).await })
     }
 }
 
 async fn handle_dispatch(
     ctx: &CausalCommandContext<'_, Notification>,
     input: DispatchRequest,
+    runtime: &DispatchRuntime,
 ) -> Result<PreparedCommand<Succeeded<DispatchRequest>>, HandlerError> {
-    let runtime = current_runtime()?;
     let repo = ctx.repo();
     let mut notification = repo
         .get(&input.notification_id)

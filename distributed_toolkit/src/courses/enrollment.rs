@@ -53,6 +53,7 @@ pub struct EnrollmentState {
     pub percent_complete: u8,
     pub quizzes_passed: bool,
     pub completed_lesson_ids: Vec<String>,
+    pub passed_quiz_ids: Vec<String>,
 }
 
 /// A principal's enrollment in a course.
@@ -70,6 +71,7 @@ pub struct Enrollment {
     pub percent_complete: u8,
     pub quizzes_passed: bool,
     pub completed_lesson_ids: Vec<String>,
+    pub passed_quiz_ids: Vec<String>,
 }
 
 impl From<&Enrollment> for EnrollmentState {
@@ -84,6 +86,7 @@ impl From<&Enrollment> for EnrollmentState {
             percent_complete: enrollment.percent_complete,
             quizzes_passed: enrollment.quizzes_passed,
             completed_lesson_ids: enrollment.completed_lesson_ids.clone(),
+            passed_quiz_ids: enrollment.passed_quiz_ids.clone(),
         }
     }
 }
@@ -181,6 +184,15 @@ pub fn course_progress(
     })
 }
 
+fn required_quizzes_passed(course: &Course, passed_quiz_ids: &[String]) -> bool {
+    course
+        .modules
+        .iter()
+        .flat_map(|module| module.lessons.iter())
+        .filter(|lesson| lesson.kind == LessonKind::Quiz && lesson.required)
+        .all(|lesson| passed_quiz_ids.iter().any(|id| id == &lesson.lesson_id))
+}
+
 fn entitlement_ok(course: &Course, has_entitlement: bool) -> bool {
     course
         .required_entitlement
@@ -252,6 +264,7 @@ impl Enrollment {
         self.percent_complete = 0;
         self.quizzes_passed = false;
         self.completed_lesson_ids = Vec::new();
+        self.passed_quiz_ids = Vec::new();
     }
 
     pub fn sync_progress(&mut self, course: &Course, rows: &[LessonProgress]) -> ToolkitResult<()> {
@@ -271,23 +284,35 @@ impl Enrollment {
                 completed_lesson_ids.push(lesson_id);
             }
         }
+        let mut passed_quiz_ids = self.passed_quiz_ids.clone();
+        for row in rows {
+            if row.quiz_passed && !passed_quiz_ids.iter().any(|done| done == &row.lesson_id) {
+                passed_quiz_ids.push(row.lesson_id.clone());
+            }
+        }
         let required = course.required_lesson_ids();
         let completed_required = required
             .iter()
             .filter(|id| completed_lesson_ids.iter().any(|done| done == *id))
             .count() as u32;
         let percent_complete = percent_complete(completed_required, required.len() as u32);
-        let quizzes_passed = self.quizzes_passed || progress.quizzes_passed;
+        let quizzes_passed = required_quizzes_passed(course, &passed_quiz_ids);
         if self.percent_complete == percent_complete
             && self.quizzes_passed == quizzes_passed
             && self.completed_lesson_ids == completed_lesson_ids
+            && self.passed_quiz_ids == passed_quiz_ids
             && (percent_complete < 100
                 || !quizzes_passed
                 || self.status == EnrollmentStatus::Completed)
         {
             return Ok(());
         }
-        self.record_progress_synced(percent_complete, quizzes_passed, completed_lesson_ids)?;
+        self.record_progress_synced(
+            percent_complete,
+            quizzes_passed,
+            completed_lesson_ids,
+            passed_quiz_ids,
+        )?;
         if percent_complete == 100 && quizzes_passed && self.status == EnrollmentStatus::Active {
             self.record_completed()?;
         }
@@ -300,10 +325,12 @@ impl Enrollment {
         percent_complete: u8,
         quizzes_passed: bool,
         completed_lesson_ids: Vec<String>,
+        passed_quiz_ids: Vec<String>,
     ) {
         self.percent_complete = percent_complete;
         self.quizzes_passed = quizzes_passed;
         self.completed_lesson_ids = completed_lesson_ids;
+        self.passed_quiz_ids = passed_quiz_ids;
     }
 
     #[event("toolkit.enrollment.completed", version = 1, domain)]
@@ -514,5 +541,86 @@ mod tests {
         assert_eq!(enrollment.percent_complete, 100);
         assert_eq!(enrollment.status, EnrollmentStatus::Completed);
         assert_eq!(enrollment.completed_lesson_ids.len(), 2);
+    }
+
+    #[test]
+    fn partial_quiz_sync_accumulates_passes_before_completion() {
+        let mut course = Course::default();
+        course
+            .create(CreateCourse {
+                course_id: "c-quiz".into(),
+                org_id: "org-1".into(),
+                title: "Quizzes".into(),
+                description: String::new(),
+                required_entitlement: None,
+                min_member_level: None,
+                sequential: false,
+            })
+            .unwrap();
+        course
+            .set_modules(vec![CourseModule {
+                module_id: "m1".into(),
+                title: "Week 1".into(),
+                drip_delay_days: None,
+                lessons: vec![
+                    Lesson {
+                        lesson_id: "q1".into(),
+                        title: "Quiz 1".into(),
+                        kind: LessonKind::Quiz,
+                        content_ref: "quiz:1".into(),
+                        drip_delay_days: None,
+                        required: true,
+                        quiz_pass_percent: Some(70),
+                    },
+                    Lesson {
+                        lesson_id: "q2".into(),
+                        title: "Quiz 2".into(),
+                        kind: LessonKind::Quiz,
+                        content_ref: "quiz:2".into(),
+                        drip_delay_days: None,
+                        required: true,
+                        quiz_pass_percent: Some(70),
+                    },
+                ],
+            }])
+            .unwrap();
+        course.publish().unwrap();
+
+        let mut enrollment = Enrollment::default();
+        enrollment.enroll(&course, "alice", 1, true, 1).unwrap();
+
+        let mut first = LessonProgress::default();
+        first
+            .start("q1", access(&course, &enrollment, 2, &[]))
+            .unwrap();
+        first
+            .record_quiz(80, access(&course, &enrollment, 3, &[]))
+            .unwrap();
+        first
+            .complete(access(&course, &enrollment, 3, &[]))
+            .unwrap();
+        enrollment.sync_progress(&course, &[first.clone()]).unwrap();
+        assert_eq!(enrollment.percent_complete, 50);
+        assert!(!enrollment.quizzes_passed);
+        assert_eq!(enrollment.status, EnrollmentStatus::Active);
+
+        let mut second = LessonProgress::default();
+        second
+            .start("q2", access(&course, &enrollment, 4, &[]))
+            .unwrap();
+        second
+            .record_quiz(90, access(&course, &enrollment, 5, &[]))
+            .unwrap();
+        second
+            .complete(access(&course, &enrollment, 5, &[]))
+            .unwrap();
+        enrollment.sync_progress(&course, &[second]).unwrap();
+        assert_eq!(enrollment.percent_complete, 100);
+        assert!(enrollment.quizzes_passed);
+        assert_eq!(enrollment.status, EnrollmentStatus::Completed);
+        assert_eq!(
+            enrollment.passed_quiz_ids,
+            vec!["q1".to_string(), "q2".to_string()]
+        );
     }
 }

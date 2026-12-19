@@ -237,6 +237,7 @@ fn verified_webhook_workflow_marks_receipt_after_entitlement_sync() {
             &mut receipt,
             &account,
             &mut subscription,
+            None,
             &mut entitlement,
             &event,
             now * 1000,

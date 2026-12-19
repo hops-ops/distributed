@@ -96,7 +96,9 @@ impl Certificate {
             return Err(ToolkitError::rejected("enrollment is withdrawn"));
         }
         let progress = course_progress(course, enrollment, rows)?;
-        if progress.percent_complete < 100 || !progress.quizzes_passed {
+        let complete = enrollment.status == EnrollmentStatus::Completed
+            || (progress.percent_complete == 100 && enrollment.quizzes_passed);
+        if !complete {
             return Err(ToolkitError::rejected(
                 "required lessons and quizzes are not complete",
             ));
@@ -229,8 +231,18 @@ mod tests {
     #[test]
     fn certificate_issues_once_with_deterministic_code_and_revokes() {
         let (course, enrollment, rows) = finished();
+        let mut incomplete_enrollment = Enrollment::default();
+        incomplete_enrollment
+            .enroll(&course, "bob", 1, true, 1)
+            .unwrap();
         let mut incomplete = Certificate::default();
-        assert!(incomplete.issue(&course, &enrollment, &[], 4).is_err());
+        assert!(incomplete
+            .issue(&course, &incomplete_enrollment, &[], 4)
+            .is_err());
+        // A completed enrollment already holds the lesson facts, so a later
+        // partial row batch can still issue the certificate.
+        let mut from_enrollment = Certificate::default();
+        from_enrollment.issue(&course, &enrollment, &[], 4).unwrap();
 
         let mut certificate = Certificate::default();
         certificate.issue(&course, &enrollment, &rows, 4).unwrap();

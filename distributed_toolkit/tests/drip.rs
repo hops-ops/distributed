@@ -32,6 +32,7 @@ async fn service() -> (
     let routes = mount_drip(
         distributed::microsvc::Routes::new()
             .with_repo(repo.clone().queued().aggregate::<DripCampaignSaga>()),
+        std::sync::Arc::new(|contact_id: &str| contact_id == "c1"),
     );
     let service = Arc::new(Service::new().named("toolkit-drip").routes(routes));
     let handle = worker.spawn(service.clone());
@@ -51,7 +52,6 @@ async fn enroll_and_opt_out_cancel_commit_with_the_enrollment() {
                 "campaign_id": "camp-1",
                 "contact_id": "c1",
                 "conversion_goal": "toolkit.contact.converted",
-                "marketing_allowed": true,
                 "steps": [
                     {"delay_ms": 0, "channel": "email", "template": "welcome"},
                     {"delay_ms": 86400000, "channel": "email", "template": "day-2"}
@@ -107,6 +107,58 @@ async fn enroll_and_opt_out_cancel_commit_with_the_enrollment() {
     assert_eq!(cancelled.cancel_reason.as_deref(), Some("opt_out"));
     assert!(cancelled.next_run_ms.is_none());
     let _ = worker;
+}
+
+#[tokio::test]
+async fn drip_notify_transport_writes_a_durable_notification() {
+    use std::sync::Arc;
+
+    use distributed::microsvc::Service;
+    use distributed_toolkit::notifications::{
+        Channel, DeliveryStatus, DevInbox, DevInboxTransport, Notification, NotificationTemplate,
+    };
+    use distributed_toolkit::nurture::DRIP_NOTIFY_COMMAND;
+    use distributed_toolkit::nurture::{mount_drip_notifications, NotificationIntent};
+
+    let store = InMemoryRepository::new();
+    let inbox = DevInbox::new();
+    let routes = mount_drip_notifications(
+        distributed::microsvc::Routes::new().with_repo(store.clone().aggregate::<Notification>()),
+        vec![NotificationTemplate {
+            key: "welcome".into(),
+            channel: Channel::Email,
+            subject: "Welcome".into(),
+            body: "Hello".into(),
+        }],
+        Arc::new(DevInboxTransport::new(inbox.clone())),
+        Arc::new(|contact_id: &str| contact_id == "c1"),
+        Arc::new(|contact_id: &str| Some(format!("{contact_id}@example.com"))),
+    );
+    let service = Service::new().named("toolkit-drip-notify").routes(routes);
+    let intent = NotificationIntent {
+        campaign_id: "camp-1".into(),
+        contact_id: "c1".into(),
+        step_index: 0,
+        channel: "email".into(),
+        template: "welcome".into(),
+    };
+    let mut message = distributed::bus::Message::new(
+        DRIP_NOTIFY_COMMAND,
+        distributed::bus::MessageKind::Command,
+        serde_json::to_vec(&intent).unwrap(),
+    );
+    message.id = Some("enr-1:step:0:nurture.notify".into());
+    service.dispatch_message(&message).await.unwrap();
+    service.dispatch_message(&message).await.unwrap();
+
+    assert_eq!(inbox.messages().unwrap().len(), 1);
+    let stored = store
+        .aggregate::<Notification>()
+        .get("drip:camp-1:c1:0")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, DeliveryStatus::Delivered);
 }
 
 #[allow(dead_code)]
