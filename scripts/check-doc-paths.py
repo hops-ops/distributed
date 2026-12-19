@@ -35,6 +35,7 @@ TOP_LEVEL_DIRS = {
     "distributed_cli",
     "distributed_game",
     "distributed_game_macros",
+    "distributed_game_toolkit",
     "distributed_leaderboard",
     "distributed_macros",
     "docs",

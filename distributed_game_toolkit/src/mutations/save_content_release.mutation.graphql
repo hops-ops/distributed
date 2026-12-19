@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the release's post-transition `ContentReleaseState`.
+mutation SaveContentRelease {
+  upsert_content_releases(object: $input.release)
+}
