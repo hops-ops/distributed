@@ -630,6 +630,7 @@ macro_rules! match_command {
             fn install(self, routes: Routes<D>) -> Routes<D> {
                 routes
                     .typed_command(typed_command::<$input, Succeeded<MatchReceipt>>($command))
+                    .shard_by(|input: &$input| input.match_id.clone())
                     .handle($handler)
             }
         }
@@ -664,6 +665,24 @@ match_command!(
 );
 match_command!(Settle, handle_settle, SETTLE, SettleInput);
 match_command!(Abort, handle_abort, ABORT, AbortInput);
+
+/// Mount every match command on native [`Routes`] (a `Service` that
+/// [`route_aggregate`](distributed::microsvc::cell_host::CelldCommandHost::route_aggregate)
+/// will address as `MatchInstance/{match_id}`).
+pub fn match_instance_routes<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = MatchAggregate> + Send + Sync + 'static,
+{
+    routes
+        .mount(Request)
+        .mount(BeginAllocate)
+        .mount(RecordAllocation)
+        .mount(Checkpoint)
+        .mount(InitiateFailover)
+        .mount(CompleteFailover)
+        .mount(Settle)
+        .mount(Abort)
+}
 
 /// Mount every match command on a `MatchInstance` cell.
 pub fn mount_match_instance(cell: AggregateCell<MatchAggregate>) -> AggregateCell<MatchAggregate> {

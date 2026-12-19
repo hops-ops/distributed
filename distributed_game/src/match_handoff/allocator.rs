@@ -271,14 +271,11 @@ impl MatchAllocator for InMemoryAllocator {
         &'a self,
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
+        // Hold the attempt map across lookup and insert so two concurrent
+        // callers with the same attempt id cannot both miss and allocate.
+        let mut attempts = self.by_attempt.lock().expect("attempts");
         if !request.attempt_id.is_empty() {
-            if let Some(existing_id) = self
-                .by_attempt
-                .lock()
-                .expect("attempts")
-                .get(&request.attempt_id)
-                .cloned()
-            {
+            if let Some(existing_id) = attempts.get(&request.attempt_id).cloned() {
                 if let Some(endpoint) = self.live.lock().expect("live").get(&existing_id).cloned() {
                     return Box::pin(async move { Ok(endpoint) });
                 }
@@ -303,21 +300,16 @@ impl MatchAllocator for InMemoryAllocator {
             .expect("live")
             .insert(endpoint.allocation_id.clone(), endpoint.clone());
         if !request.attempt_id.is_empty() {
-            self.by_attempt
-                .lock()
-                .expect("attempts")
-                .insert(request.attempt_id.clone(), endpoint.allocation_id.clone());
+            attempts.insert(request.attempt_id.clone(), endpoint.allocation_id.clone());
         }
         Box::pin(async move { Ok(endpoint) })
     }
 
     fn release<'a>(&'a self, allocation_id: &'a str) -> BoxFuture<'a, Result<(), AllocatorError>> {
+        let mut attempts = self.by_attempt.lock().expect("attempts");
         let removed = self.live.lock().expect("live").remove(allocation_id);
         if removed.is_some() {
-            self.by_attempt
-                .lock()
-                .expect("attempts")
-                .retain(|_, id| id != allocation_id);
+            attempts.retain(|_, id| id != allocation_id);
         }
         Box::pin(async move {
             match removed {
@@ -876,6 +868,23 @@ mod tests {
         let first = block(allocator.allocate(req.clone())).unwrap();
         let again = block(allocator.allocate(req)).unwrap();
         assert_eq!(first, again);
+        assert_eq!(allocator.live().len(), 1);
+    }
+
+    #[test]
+    fn concurrent_allocates_with_the_same_attempt_share_one_server() {
+        let allocator = std::sync::Arc::new(InMemoryAllocator::new("local"));
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = "m-1:2".into();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let allocator = allocator.clone();
+                let req = req.clone();
+                std::thread::spawn(move || block(allocator.allocate(req)).unwrap())
+            })
+            .collect();
+        let endpoints: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(endpoints.iter().all(|endpoint| endpoint == &endpoints[0]));
         assert_eq!(allocator.live().len(), 1);
     }
 

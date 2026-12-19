@@ -44,9 +44,9 @@ match-alloc = ["runtime", "dep:reqwest"]
 # `world::FencedLeaseOwnership`: zone ownership over `distributed::lease`.
 lease = ["dep:distributed"]
 # HS256 LiveKit access JWTs (`proximity_voice::LiveKitVoiceProvider`).
-# Pulls the same HMAC/SHA-256/base64 crates as `ticket`. The router and
-# in-memory provider compile without it.
-voice = ["dep:hmac", "dep:sha2", "dep:base64"]
+# HMAC/SHA-256/base64 are already crate dependencies for match join tickets.
+# The router and in-memory provider compile without this feature.
+voice = []
 # Browser HRTF engine (`spatial_audio::web_audio`). Compiles only on
 # wasm32; native builds ignore the module even when the feature is on.
 web-audio = ["dep:web-sys", "dep:wasm-bindgen"]

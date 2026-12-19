@@ -2,18 +2,21 @@
 //! fenced allocation, and resume Spot failover after a lost provider
 //! response or a coordinator restart.
 
-use distributed::microsvc::cell_host::{AggregateCell, CellCommandIdentity, CellStreamStore};
-use distributed::microsvc::{Session, USER_ID_KEY};
-use distributed::StreamIdentity;
+use std::sync::Arc;
+
+use distributed::microsvc::cell_host::{
+    AggregateCell, CellCommandIdentity, CellStreamStore, CelldCommandHost, InternalHttpSecret,
+};
+use distributed::microsvc::{Routes, Service, Session, USER_ID_KEY};
+use distributed::{AggregateRepository, StreamIdentity};
 use distributed_game::cell::command_id_for;
 use distributed_game::match_handoff::cell::{
-    durable_spot_failover, mount_match_instance, MatchAggregate, BEGIN_ALLOCATE, COMPLETE_FAILOVER,
-    INITIATE_FAILOVER, RECORD_ALLOCATION, REQUEST,
+    durable_spot_failover, match_instance_routes, mount_match_instance, MatchAggregate,
+    BEGIN_ALLOCATE, COMPLETE_FAILOVER, INITIATE_FAILOVER, RECORD_ALLOCATION, REQUEST,
 };
 use distributed_game::match_handoff::{
-    allocation_attempt_id, AllocatedEndpoint, AllocationRequest, AllocatorError,
-    InMemoryAllocator, JoinTicketKey, MatchAllocator, MatchCheckpoint, MatchId, MatchPhase,
-    RosterEntry,
+    allocation_attempt_id, AllocatedEndpoint, AllocationRequest, AllocatorError, InMemoryAllocator,
+    JoinTicketKey, MatchAllocator, MatchCheckpoint, MatchId, MatchPhase, RosterEntry,
 };
 use serde_json::{json, Value};
 
@@ -235,4 +238,134 @@ async fn complete_failover_rejects_a_stale_attempt() {
         load(&cell).await.instance().phase(),
         MatchPhase::FailingOver
     );
+}
+
+#[test]
+fn route_aggregate_addresses_the_match_shard() {
+    let store = CellStreamStore::for_identity(StreamIdentity::new("MatchInstance", "m-1").unwrap());
+    let repo = AggregateRepository::<_, MatchAggregate>::new(store);
+    let service = Arc::new(
+        Service::new()
+            .named("match-route")
+            .routes(match_instance_routes(Routes::new().with_repo(repo))),
+    );
+    CelldCommandHost::new(
+        "http://127.0.0.1:1",
+        service,
+        InternalHttpSecret::new("test-only-internal-secret-32-bytes").unwrap(),
+    )
+    .unwrap()
+    .route_aggregate::<MatchAggregate>()
+    .expect("match commands declare the match_id shard");
+}
+
+#[tokio::test]
+async fn concurrent_begin_allocate_keeps_one_attempt() {
+    let cell = Arc::new(cell());
+    dispatch(
+        &cell,
+        "req",
+        REQUEST,
+        json!({
+            "match_id": "m-1",
+            "zone_id": "chunk.0.0",
+            "party_id": null,
+            "fleet_tier": "spot_standard",
+            "roster": roster(),
+            "requested_at": 1
+        }),
+    )
+    .await;
+    let left = {
+        let cell = cell.clone();
+        tokio::spawn(async move {
+            dispatch(
+                &cell,
+                "begin-a",
+                BEGIN_ALLOCATE,
+                json!({ "match_id": "m-1" }),
+            )
+            .await
+        })
+    };
+    let right = {
+        let cell = cell.clone();
+        tokio::spawn(async move {
+            dispatch(
+                &cell,
+                "begin-b",
+                BEGIN_ALLOCATE,
+                json!({ "match_id": "m-1" }),
+            )
+            .await
+        })
+    };
+    let first = left.await.unwrap();
+    let second = right.await.unwrap();
+    assert_eq!(first["attempt_id"], "m-1:1");
+    assert_eq!(second["attempt_id"], "m-1:1");
+    let loaded = load(&cell).await;
+    assert_eq!(loaded.instance().phase(), MatchPhase::Allocating);
+    assert_eq!(loaded.instance().allocation_attempt(), Some("m-1:1"));
+}
+
+#[tokio::test]
+async fn concurrent_durable_failovers_share_one_replacement() {
+    let cell = Arc::new(cell());
+    requested_active(&cell).await;
+    let allocator = Arc::new(InMemoryAllocator::new("local"));
+    let checkpoint = MatchCheckpoint {
+        generation: 1,
+        tick: 9,
+        state_blob: b"ckpt".to_vec(),
+        saved_at: 10,
+    };
+    let left = {
+        let cell = cell.clone();
+        let allocator = allocator.clone();
+        let checkpoint = checkpoint.clone();
+        tokio::spawn(async move {
+            let key = JoinTicketKey::new("secret");
+            durable_spot_failover(
+                &cell,
+                allocator.as_ref(),
+                &key,
+                checkpoint,
+                20,
+                |step| command_id_for("t", &format!("left-{step}")),
+                session(),
+            )
+            .await
+        })
+    };
+    let right = {
+        let cell = cell.clone();
+        let allocator = allocator.clone();
+        tokio::spawn(async move {
+            let key = JoinTicketKey::new("secret");
+            durable_spot_failover(
+                &cell,
+                allocator.as_ref(),
+                &key,
+                checkpoint,
+                21,
+                |step| command_id_for("t", &format!("right-{step}")),
+                session(),
+            )
+            .await
+        })
+    };
+    let first = left.await.unwrap();
+    let second = right.await.unwrap();
+    assert!(
+        first.is_ok() || second.is_ok(),
+        "at least one coordinator must finish failover"
+    );
+    assert_eq!(allocator.live().len(), 1);
+    let done = load(&cell).await;
+    assert_eq!(done.instance().phase(), MatchPhase::Active);
+    assert_eq!(done.instance().generation(), 2);
+    if let (Ok(a), Ok(b)) = (&first, &second) {
+        assert_eq!(a.allocation_id, b.allocation_id);
+    }
 }
