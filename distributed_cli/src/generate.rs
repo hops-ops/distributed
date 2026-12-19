@@ -19,6 +19,8 @@ pub enum GenerateKind {
     Projection,
     /// `Routes::for_aggregate` module mounting commands and a projector.
     Route,
+    /// SvelteKit query, mutation document, bindings, island declaration, and view.
+    Component,
 }
 
 impl GenerateKind {
@@ -29,6 +31,7 @@ impl GenerateKind {
             Self::Saga => "saga",
             Self::Projection => "projection",
             Self::Route => "route",
+            Self::Component => "component",
         }
     }
 }
@@ -268,6 +271,7 @@ pub fn generate(kind: GenerateKind, name: &GenerateName) -> GeneratedProject {
             format!("src/routes/{}.rs", name.snake),
             route_source(name),
         )],
+        GenerateKind::Component => component_files(name),
     };
     GeneratedProject {
         files,
@@ -909,6 +913,144 @@ pub fn require_user(user_id: Option<&str>) -> bool {{
     )
 }
 
+/// Document glob the component generator registers in `distributed.clients.json`.
+pub fn component_document_glob(name: &GenerateName) -> String {
+    format!("src/lib/{}/*.query.graphql", name.plural)
+}
+
+fn component_files(name: &GenerateName) -> Vec<GeneratedFile> {
+    let dir = format!("src/lib/{}", name.plural);
+    let model = &name.model;
+    vec![
+        file(
+            format!("{dir}/distributed-sveltekit.js"),
+            "// Project-local re-export. The island resolver loads this file's\n\
+             // directory; a bare package import alone does not name it.\n\
+             export {\n\
+             \tdefineGraphqlIslandBindings,\n\
+             \tsessionClaim,\n\
+             } from '@hops-ops/distributed/sveltekit';\n"
+                .into(),
+        ),
+        file(
+            format!("{dir}/{model}.query.graphql"),
+            component_query(name),
+        ),
+        file(
+            format!("{dir}/{model}.query.graphql.bindings.js"),
+            component_bindings(),
+        ),
+        file(
+            format!("{dir}/{model}Create.mutation.graphql"),
+            component_mutation(name),
+        ),
+        file(format!("{dir}/{model}.island.json"), component_island(name)),
+        file(format!("{dir}/{model}.svelte"), component_view(name)),
+    ]
+}
+
+fn component_query(name: &GenerateName) -> String {
+    let model = &name.model;
+    let plural = &name.plural;
+    let id = &name.id_field;
+    format!(
+        "# Named read for the generated `{plural}` surface. `@load` seeds SSR;\n\
+         # `@live` follows later projection updates. `$ownerId` comes from the\n\
+         # session binding, never from a URL or form value.\n\
+         query {model}($ownerId: String!) @load @live {{\n\
+         \x20 {plural}(where: {{ owner_id: {{ _eq: $ownerId }} }}) {{\n\
+         \x20   {id}\n\
+         \x20   owner_id\n\
+         \x20   title\n\
+         \x20 }}\n\
+         }}\n"
+    )
+}
+
+fn component_bindings() -> String {
+    "import { defineGraphqlIslandBindings, sessionClaim } from './distributed-sveltekit.js';\n\
+     \n\
+     // The owner is the verified session principal. SSR, hydration, and live\n\
+     // work reuse this binding; the presentational component does not supply it.\n\
+     export default defineGraphqlIslandBindings({\n\
+     \townerId: sessionClaim('user', 'id'),\n\
+     });\n"
+        .into()
+}
+
+fn component_mutation(name: &GenerateName) -> String {
+    let model = &name.model;
+    let plural = &name.plural;
+    let id = &name.id_field;
+    let snake = &name.snake;
+    format!(
+        "# Named create command for `{snake}`. The client compiler reads query\n\
+         # documents only; the app invokes `{plural}_create` through the generated\n\
+         # command client. This file names that operation and its input fields.\n\
+         mutation {model}Create(${id}: String!, $title: String!) {{\n\
+         \x20 {plural}_create(input: {{ {id}: ${id}, title: $title }}) {{\n\
+         \x20   {id}\n\
+         \x20   title\n\
+         \x20 }}\n\
+         }}\n"
+    )
+}
+
+fn component_island(name: &GenerateName) -> String {
+    let model = &name.model;
+    let plural = &name.plural;
+    format!(
+        "{{\n\
+         \x20 \"operation\": \"{model}\",\n\
+         \x20 \"document\": \"src/lib/{plural}/{model}.query.graphql\",\n\
+         \x20 \"bindings\": \"src/lib/{plural}/{model}.query.graphql.bindings.js\",\n\
+         \x20 \"mutation\": \"src/lib/{plural}/{model}Create.mutation.graphql\",\n\
+         \x20 \"load\": true,\n\
+         \x20 \"live\": true\n\
+         }}\n"
+    )
+}
+
+fn component_view(name: &GenerateName) -> String {
+    let model = &name.model;
+    let plural = &name.plural;
+    let id = &name.id_field;
+    format!(
+        "<script lang=\"ts\">\n\
+         \t// Replaceable view. Client generation, routing, and credentials stay\n\
+         \t// with the app. `$distributed` is the configured client alias.\n\
+         \timport {{ {model}, useCommands }} from '$distributed';\n\
+         \n\
+         \tconst rows = {model}.use();\n\
+         \tconst commands = useCommands();\n\
+         \tconst items = $derived($rows.complete ? $rows.data.{plural} : []);\n\
+         \n\
+         \tasync function create(event: Event) {{\n\
+         \t\tevent.preventDefault();\n\
+         \t\tconst form = event.currentTarget as HTMLFormElement;\n\
+         \t\tconst data = new FormData(form);\n\
+         \t\tawait commands.{snake}.create({{\n\
+         \t\t\t{id}: String(data.get('{id}') ?? ''),\n\
+         \t\t\ttitle: String(data.get('title') ?? ''),\n\
+         \t\t}});\n\
+         \t\tform.reset();\n\
+         \t}}\n\
+         </script>\n\
+         \n\
+         <form onsubmit={{create}}>\n\
+         \t<input name=\"{id}\" aria-label=\"id\" />\n\
+         \t<input name=\"title\" aria-label=\"title\" />\n\
+         \t<button type=\"submit\">Create</button>\n\
+         </form>\n\
+         <ul data-testid=\"{plural}\" data-live={{$rows.live}}>\n\
+         \t{{#each items as row (row.{id})}}\n\
+         \t\t<li>{{row.title}}</li>\n\
+         \t{{/each}}\n\
+         </ul>\n",
+        snake = name.snake,
+    )
+}
+
 fn pluralize(snake: &str) -> String {
     if snake.ends_with('s') {
         format!("{snake}es")
@@ -1031,6 +1173,19 @@ mod tests {
         assert_eq!(
             generate(GenerateKind::Route, &name).files[0].path,
             "src/routes/order.rs"
+        );
+        let component = generate(GenerateKind::Component, &name);
+        assert!(component
+            .files
+            .iter()
+            .any(|file| file.path == "src/lib/orders/Orders.query.graphql"));
+        assert!(component.files.iter().any(|file| {
+            file.path == "src/lib/orders/Orders.query.graphql.bindings.js"
+                && file.contents.contains("./distributed-sveltekit.js")
+        }));
+        assert_eq!(
+            component_document_glob(&name),
+            "src/lib/orders/*.query.graphql"
         );
     }
 

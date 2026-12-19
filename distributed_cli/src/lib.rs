@@ -29,9 +29,9 @@ pub use atlas::{render_atlas_schema, AtlasDatabaseUrl, AtlasSchemaError, AtlasSc
 pub use cli::{
     run, AgentHarness, BuildArgs, ClientArgs, ClientManifestArgs, DescribeArgs, DevArgs,
     DistributedArgs, DistributedCommands, GameClientArgs, GameManifestArgs, GameWasmArgs,
-    GenerateArgs, GenerateCommands, JavascriptWatchArgs, LifecycleOutput, ManifestFormat,
-    ProbeArgs, SchemaArgs, SchemaDialect, SchemaFormat, SealArgs, SkillsArgs, SkillsCommands,
-    SkillsInitArgs,
+    GenerateArgs, GenerateCommands, GenerateComponentArgs, JavascriptWatchArgs, LifecycleOutput,
+    ManifestFormat, ProbeArgs, SchemaArgs, SchemaDialect, SchemaFormat, SealArgs, SkillsArgs,
+    SkillsCommands, SkillsInitArgs,
 };
 pub use client_compiler::{
     compile_client, ClientCompileError, ClientCompileInput, ClientDocument, ClientSourceLocation,
@@ -41,7 +41,7 @@ pub use client_compiler::{
     GeneratedOperationSummary,
 };
 pub use game_client::{generate_game_client, validate_game_surface, ImportExtension};
-pub use generate::{generate, parse_name, GenerateKind, GenerateName};
+pub use generate::{component_document_glob, generate, parse_name, GenerateKind, GenerateName};
 pub use lifecycle::{
     activate_lifecycle_project_generation, discover_lifecycle_project, run_lifecycle_project_build,
     run_lifecycle_project_dev, ArtifactNodeReceipt, BuildDrift, DiscoveredLifecycleProject,

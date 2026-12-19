@@ -162,6 +162,7 @@ distributed generate aggregate Order     # src/models/order.rs
 distributed g saga Transfer              # src/sagas/transfer.rs
 distributed generate projection Order    # src/read_models/order.rs
 distributed generate route Order         # src/routes/order.rs
+distributed generate component Order --manifest client-manifest.json --role user
 distributed generate aggregate Order --dry-run
 ```
 
@@ -174,7 +175,12 @@ Generated aggregates use `#[sourced]`, `#[event(..., version = 1)]`,
 `SagaDefinition` with compensating commands. Projections declare a
 `projection!` with `source: aggregate_snapshot`, and keep
 `ReadModelWritePlanBuilder` for hand-staged writes. Routes start at
-`Routes::for_aggregate` and mount that projection.
+`Routes::for_aggregate` and mount that projection. The component pilot writes a
+named query, a named mutation document, project-local session bindings, an
+island declaration, and a replaceable Svelte view, then registers the query
+glob in `distributed.clients.json` and checks the documents against the
+selected surface. Client generation, routing, and credentials stay with the
+app.
 
 ## `distributed skills init` — extract agent skills into a project
 
