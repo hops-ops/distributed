@@ -49,7 +49,7 @@ permission/scope list the caller must hold.
 | Adapter | Use |
 |---|---|
 | `RbacPrincipal` | `distributed` RBAC: subject + roles on the command `Session` |
-| `MachineUserPrincipal` | Machine-user id + entitlements/scopes (the upcoming `distributed_identity` shape) |
+| `MachineUserPrincipal` | Machine-user id + entitlements/scopes. Call `with_roles` to assert `distributed` command roles. |
 | `BearerApiKeyAuthenticator` | `Authorization: Bearer`, `Authorization: ApiKey`, or `X-Api-Key` |
 
 A permission matches a role **or** a scope. `tools/list` and
@@ -70,7 +70,9 @@ JSON-RPC 2.0 methods: `initialize`, `notifications/initialized`, `ping`,
 
 - **Streamable HTTP** (feature `http`): `distributed_mcp::mcp_router(server)`
   serves `POST /mcp` on axum. Identity comes from `Authorization` or
-  `X-Api-Key`.
+  `X-Api-Key`. A request that sends `Origin` is accepted only when that
+  value is in `McpServerBuilder::allowed_origins`; native clients omit the
+  header. `GET /mcp` is 405 (no standalone SSE stream).
 - **Stdio**: `server.serve_stdio(principal).await` for a local CLI or agent.
   The process owner configures the principal.
 

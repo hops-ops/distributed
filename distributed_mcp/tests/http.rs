@@ -162,3 +162,35 @@ async fn api_key_header_authenticates_a_machine_user() {
         .collect();
     assert_eq!(names, vec!["notes_list"]);
 }
+
+#[tokio::test]
+async fn browser_origin_is_rejected_unless_allowlisted() {
+    let app = mcp_router(server(notes_store()));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer writer-token")
+                .header("origin", "https://evil.example")
+                .body(Body::from(rpc(1, "ping", json!({})).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn jsonrpc_response_only_post_is_accepted() {
+    let app = mcp_router(server(notes_store()));
+    let (status, body) = post(
+        app,
+        Some("writer-token"),
+        json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, Value::Null);
+}

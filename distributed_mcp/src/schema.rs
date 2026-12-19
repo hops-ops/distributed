@@ -26,23 +26,26 @@ impl InputSchema {
     ///
     /// # Errors
     ///
-    /// When `value` is not a JSON object.
+    /// When `value` is not a JSON object whose root `type` is `"object"`.
     pub fn from_value(value: Value) -> Result<Self, crate::McpError> {
-        if !value.is_object() {
+        if !is_object_root(&value) {
             return Err(crate::McpError::Invalid(
-                "tool input schema must be a JSON object".into(),
+                "tool input schema must be a JSON object with type \"object\"".into(),
             ));
         }
         Ok(Self { value })
     }
 
     /// Derive a JSON Schema from `T`. Requires the `schemars` feature.
+    ///
+    /// # Errors
+    ///
+    /// When `T` does not produce an object-root schema.
     #[cfg(feature = "schemars")]
-    pub fn of<T: schemars::JsonSchema>() -> Self {
+    pub fn of<T: schemars::JsonSchema>() -> Result<Self, crate::McpError> {
         let schema = schemars::schema_for!(T);
-        Self {
-            value: serde_json::to_value(schema).unwrap_or_else(|_| json!({ "type": "object" })),
-        }
+        let value = serde_json::to_value(schema).unwrap_or_else(|_| json!({ "type": "object" }));
+        Self::from_value(value)
     }
 
     /// The schema as JSON.
@@ -68,6 +71,14 @@ impl From<InputSchema> for Value {
     }
 }
 
+fn is_object_root(value: &Value) -> bool {
+    value
+        .as_object()
+        .and_then(|object| object.get("type"))
+        .and_then(Value::as_str)
+        == Some("object")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +86,7 @@ mod tests {
     #[test]
     fn from_value_rejects_non_objects() {
         assert!(InputSchema::from_value(serde_json::json!("nope")).is_err());
+        assert!(InputSchema::from_value(serde_json::json!({ "type": "string" })).is_err());
         assert!(InputSchema::from_value(serde_json::json!({ "type": "object" })).is_ok());
     }
 
@@ -86,7 +98,8 @@ mod tests {
         struct Create {
             id: String,
         }
-        let schema = InputSchema::of::<Create>();
+        let schema = InputSchema::of::<Create>().unwrap();
         assert_eq!(schema.as_value()["type"], "object");
+        assert!(InputSchema::of::<String>().is_err());
     }
 }

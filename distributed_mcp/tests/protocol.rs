@@ -208,3 +208,54 @@ async fn unknown_method_is_method_not_found() {
     let response = as_token(&server, "writer-token", rpc(1, "prompts/list", json!({}))).await;
     assert_eq!(response["error"]["code"], -32601);
 }
+
+#[tokio::test]
+async fn jsonrpc_batch_returns_one_response_per_request() {
+    let server = server(notes_store());
+    let principal = server
+        .authenticator()
+        .authenticate(&McpCredential::Bearer("writer-token".into()))
+        .await
+        .unwrap();
+    let response = server
+        .handle_message(
+            principal,
+            json!([
+                { "jsonrpc": "2.0", "id": 1, "method": "ping" },
+                { "jsonrpc": "2.0", "method": "notifications/initialized" }
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.as_array().unwrap().len(), 1);
+    assert_eq!(response[0]["id"], 1);
+}
+
+#[tokio::test]
+async fn invalid_request_id_is_rejected_before_dispatch() {
+    let server = server(notes_store());
+    let response = as_token(
+        &server,
+        "writer-token",
+        json!({ "jsonrpc": "2.0", "id": {}, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32600);
+    assert_eq!(response["id"], Value::Null);
+}
+
+#[tokio::test]
+async fn tools_call_rejects_non_object_arguments() {
+    let server = server(notes_store());
+    let response = as_token(
+        &server,
+        "reader-token",
+        rpc(
+            1,
+            "tools/call",
+            json!({ "name": "notes_list", "arguments": "" }),
+        ),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32602);
+}

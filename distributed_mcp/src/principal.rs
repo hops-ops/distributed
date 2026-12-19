@@ -64,7 +64,7 @@ impl RbacPrincipal {
     ///
     /// # Errors
     ///
-    /// When `subject` is empty.
+    /// When `subject` is empty, or a role cannot round-trip through `Session`.
     pub fn new(
         subject: impl Into<String>,
         roles: impl IntoIterator<Item = impl Into<String>>,
@@ -84,10 +84,11 @@ impl RbacPrincipal {
         roles: impl IntoIterator<Item = impl Into<String>>,
         scopes: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<Self, McpAuthError> {
+        let subject = normalize_subject(&subject)?;
         let verified = VerifiedPrincipal::internal(&subject).map_err(invalid_principal)?;
         Ok(Self {
             subject,
-            roles: unique(roles),
+            roles: unique_roles(roles)?,
             scopes: unique(scopes),
             verified,
         })
@@ -108,7 +109,12 @@ impl McpPrincipal for RbacPrincipal {
     }
 
     fn session(&self) -> Session {
-        session_for(&self.subject, &self.roles)
+        let mut session = Session::new();
+        session.set(USER_ID_KEY, &self.subject);
+        if !self.roles.is_empty() {
+            session.set(ROLE_KEY, self.roles.join(","));
+        }
+        session
     }
 
     fn verified_principal(&self) -> Result<VerifiedPrincipal, McpAuthError> {
@@ -138,17 +144,23 @@ impl MachineUserPrincipal {
         let entitlements = unique(entitlements);
         let inner = RbacPrincipal::build(
             machine_user_id.into(),
-            entitlements.iter().cloned(),
-            entitlements.iter().cloned(),
+            std::iter::empty::<String>(),
+            entitlements,
         )?;
         Ok(Self { inner })
     }
 
     /// Also assert `distributed` RBAC roles on the command session.
-    #[must_use]
-    pub fn with_roles(mut self, roles: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.inner.roles = unique(roles);
-        self
+    ///
+    /// # Errors
+    ///
+    /// When a role contains a comma.
+    pub fn with_roles(
+        mut self,
+        roles: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, McpAuthError> {
+        self.inner.roles = unique_roles(roles)?;
+        Ok(self)
     }
 }
 
@@ -175,13 +187,51 @@ impl McpPrincipal for MachineUserPrincipal {
 }
 
 /// Build a command session from a subject and RBAC roles.
-pub fn session_for(subject: &str, roles: &[String]) -> Session {
+///
+/// # Errors
+///
+/// When the subject is empty or a role contains a comma.
+pub fn session_for(subject: &str, roles: &[String]) -> Result<Session, McpAuthError> {
+    let subject = normalize_subject(subject)?;
+    let roles = unique_roles(roles.iter().cloned())?;
     let mut session = Session::new();
     session.set(USER_ID_KEY, subject);
     if !roles.is_empty() {
         session.set(ROLE_KEY, roles.join(","));
     }
-    session
+    Ok(session)
+}
+
+fn normalize_subject(subject: &str) -> Result<String, McpAuthError> {
+    let subject = subject.trim();
+    if subject.is_empty() {
+        return Err(McpAuthError::Principal(
+            "principal subject must not be empty".into(),
+        ));
+    }
+    Ok(subject.to_string())
+}
+
+fn unique_roles(
+    values: impl IntoIterator<Item = impl Into<String>>,
+) -> Result<Vec<String>, McpAuthError> {
+    let mut out = Vec::new();
+    for value in values {
+        let value = value.into();
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains(',') {
+            return Err(McpAuthError::Principal(format!(
+                "role `{trimmed}` must not contain a comma"
+            )));
+        }
+        if !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn unique(values: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
@@ -218,14 +268,21 @@ mod tests {
         assert!(principal.allows(&[]));
         assert_eq!(principal.session().user_id(), Some("alice"));
         assert_eq!(principal.session().roles(), vec!["user"]);
+        let trimmed = RbacPrincipal::new(" alice ", ["user"]).unwrap();
+        assert_eq!(trimmed.subject(), "alice");
+        assert!(RbacPrincipal::new("alice", ["reader,admin"]).is_err());
     }
 
     #[test]
     fn machine_user_entitlements_are_scopes_and_roles() {
         let principal = MachineUserPrincipal::new("bot-1", ["todo.create", "todos:read"]).unwrap();
         assert!(principal.has_permission("todo.create"));
+        assert!(principal.roles().is_empty());
         assert_eq!(principal.session().user_id(), Some("bot-1"));
+        assert!(principal.session().roles().is_empty());
         assert!(principal.verified_principal().is_ok());
+        let with_roles = principal.with_roles(["writer"]).unwrap();
+        assert_eq!(with_roles.session().roles(), vec!["writer"]);
     }
 
     #[test]

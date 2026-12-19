@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::auth::McpAuthenticator;
 use crate::catalog::{validate_name, CommandTool, QueryTool, ReadModelResource, RegisteredTool};
 use crate::principal::SharedPrincipal;
-use crate::protocol::{handle_bytes, handle_message};
+use crate::protocol::{handle_bytes, handle_message, templates_overlap};
 use crate::McpError;
 
 /// Built MCP server: curated catalog, authenticator, optional command host.
@@ -20,6 +20,7 @@ pub struct McpServer {
     command_host: Option<SharedCommandHost>,
     tools: Arc<Vec<RegisteredTool>>,
     resources: Arc<Vec<ReadModelResource>>,
+    allowed_origins: Arc<Vec<String>>,
 }
 
 impl McpServer {
@@ -49,6 +50,12 @@ impl McpServer {
 
     pub(crate) fn resources(&self) -> &[ReadModelResource] {
         &self.resources
+    }
+
+    /// Browser origins allowed on the HTTP transport. Empty means any request
+    /// that sends `Origin` is rejected; native clients omit the header.
+    pub fn allowed_origins(&self) -> &[String] {
+        &self.allowed_origins
     }
 
     /// Handle one JSON-RPC value as `principal`. Notifications return `None`.
@@ -110,6 +117,7 @@ pub struct McpServerBuilder {
     command_host: Option<SharedCommandHost>,
     tools: Vec<RegisteredTool>,
     resources: Vec<ReadModelResource>,
+    allowed_origins: Vec<String>,
 }
 
 impl McpServerBuilder {
@@ -122,7 +130,23 @@ impl McpServerBuilder {
             command_host: None,
             tools: Vec::new(),
             resources: Vec::new(),
+            allowed_origins: Vec::new(),
         }
+    }
+
+    /// Allow these browser `Origin` values on the HTTP transport.
+    ///
+    /// Requests without `Origin` (native MCP clients) stay allowed. A present
+    /// `Origin` that is not in this list is rejected with HTTP 403.
+    #[must_use]
+    pub fn allowed_origins(mut self, origins: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.allowed_origins = origins
+            .into_iter()
+            .map(Into::into)
+            .map(|origin| origin.trim().to_string())
+            .filter(|origin| !origin.is_empty())
+            .collect();
+        self
     }
 
     /// Override `serverInfo.version`.
@@ -226,6 +250,15 @@ impl McpServerBuilder {
                     resource.name
                 )));
             }
+            if self.resources.iter().any(|other| {
+                other.name != resource.name
+                    && templates_overlap(&other.uri_template, &resource.uri_template)
+            }) {
+                return Err(McpError::Invalid(format!(
+                    "resource `{}` URI template overlaps another resource",
+                    resource.name
+                )));
+            }
             resource_names.push(resource.name.clone());
         }
         Ok(McpServer {
@@ -235,6 +268,7 @@ impl McpServerBuilder {
             command_host: self.command_host,
             tools: Arc::new(self.tools),
             resources: Arc::new(self.resources),
+            allowed_origins: Arc::new(self.allowed_origins),
         })
     }
 }
