@@ -14,6 +14,7 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `distributed_macros/` | Proc macros, re-exported by `distributed`. Generated code names `distributed::…` paths, so it only works from another crate. |
 | `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `describe`, `schema`, …) and its library. |
 | `distributed_game/`, `distributed_game_macros/` | The multiplayer zone runtime. |
+| `distributed_game_three/` | Reusable `three-rs-wasm` client renderer (scene, camera, mesh, WebGPU loop). |
 | `distributed_leaderboard/` | Leaderboards as a projection target. |
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |

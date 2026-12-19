@@ -74,9 +74,12 @@ Ports:
 
 **WebGPU (three-rs-wasm).** A second page draws the same rooms with
 [`takahirox/three-rs-wasm`](https://github.com/takahirox/three-rs-wasm)
-pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. It is its own crate,
-`examples/game/renderer` (Rust 1.100, excluded from this repo's workspace
-and from CI's Rust 1.83). Babylon at `/mobpit/` is unchanged.
+pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. The reusable scene,
+camera, mesh, lighting and frame loop live in
+[`distributed_game_three`](../../distributed_game_three/README.md).
+`examples/game/renderer` is the Mob Pit wasm-bindgen page on top of that
+crate (Rust 1.100, excluded from this repo's workspace). Babylon at
+`/mobpit/` is unchanged.
 
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/

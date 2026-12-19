@@ -1,12 +1,14 @@
 # Mob Pit WebGPU renderer
 
-A `three-rs-wasm` scene for the Mob Pit demo. The Babylon.js page at
+A Mob Pit page on [`distributed_game_three`](../../../distributed_game_three),
+the shared `three-rs-wasm` client renderer. The Babylon.js page at
 `/mobpit/` is unchanged. This crate is a separate workspace
 (`examples/game/renderer`), excluded from the framework workspace and from
-`examples/game/server`, because `three-rs-wasm` is edition 2024 and pins
-Rust 1.100 (`rust-toolchain.toml` here). The framework workspace never
-builds this crate, so a checkout whose default `rustc` is older than 1.94
-still builds the rest of the repo.
+`examples/game/server`, because it is a wasm-pack cdylib and
+`three-rs-wasm` is edition 2024 and pins Rust 1.100
+(`rust-toolchain.toml` here). Scene, camera, mesh, lighting, material,
+input and the WebGPU frame loop come from `distributed_game_three`; this
+crate keeps `pit_step`, `pit_room` / `terrain` meshes and the JS bindings.
 
 ## What runs where
 
@@ -14,7 +16,7 @@ still builds the rest of the repo.
 |---|---|
 | Zone watches, doorway handoffs, `handoffFrame`, `InputPacer` | `client/src/mobpit/client.ts` (unchanged networking) |
 | Predicted `pit_step` | This crate, `step_components`, called from the page's `predict` hook. The generated scratch-buffer module is not loaded. |
-| Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room |
+| Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room. GPU upload goes through `distributed_game_three`. |
 | Proximity wake (`roomsInReach`) and bow path (`laserPath`) | Still the generated pure module inside `client.ts` |
 | Canvas, keys, HUD, WebSocket | `client/src/mobpit/webgpu.ts` |
 
