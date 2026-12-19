@@ -159,6 +159,35 @@ impl CameraRig {
     pub fn distance(&self) -> f64 {
         self.distance
     }
+
+    /// Orbit yaw in the rig's Y-up convention.
+    #[must_use]
+    pub fn orbit_yaw(&self) -> f64 {
+        self.orbit_yaw
+    }
+
+    /// Orbit pitch in the rig's Y-up convention.
+    #[must_use]
+    pub fn orbit_pitch(&self) -> f64 {
+        self.orbit_pitch
+    }
+
+    /// Babylon `ArcRotateCamera` alpha, beta and radius for the same view.
+    #[must_use]
+    pub fn babylon_orbit(&self) -> (f64, f64, f64) {
+        (
+            self.orbit_yaw - std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2 - self.orbit_pitch,
+            self.distance,
+        )
+    }
+
+    /// Place the orbit from Babylon alpha, beta and radius.
+    pub fn set_babylon_orbit(&mut self, alpha: f64, beta: f64, radius: f64) {
+        self.orbit_yaw = alpha + std::f64::consts::FRAC_PI_2;
+        self.orbit_pitch = (std::f64::consts::FRAC_PI_2 - beta).clamp(0.2, 1.35);
+        self.distance = radius.clamp(self.config.distance_min, self.config.distance_max);
+    }
 }
 
 impl Default for CameraRig {
@@ -205,6 +234,17 @@ mod tests {
             camera.zoom(-1.0);
         }
         assert_eq!(camera.distance(), 6.0);
+    }
+
+    #[test]
+    fn babylon_orbit_round_trips_the_default_view() {
+        let mut camera = CameraRig::default();
+        let (alpha, beta, radius) = camera.babylon_orbit();
+        camera.set_babylon_orbit(alpha, beta, radius);
+        let again = camera.babylon_orbit();
+        assert!((again.0 - alpha).abs() < 1e-12);
+        assert!((again.1 - beta).abs() < 1e-12);
+        assert!((again.2 - radius).abs() < 1e-12);
     }
 
     #[test]

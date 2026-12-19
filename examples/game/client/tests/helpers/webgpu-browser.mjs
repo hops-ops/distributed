@@ -28,7 +28,7 @@ export async function startBrowserPit() {
 		}
 		await vite.listen();
 		const args = ['--enable-unsafe-webgpu'];
-		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-angle=swiftshader');
+		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-gl=angle', '--use-angle=swiftshader');
 		browser = await chromium.launch({
 			channel: 'chromium',
 			executablePath: process.env.MOBPIT_CHROMIUM,

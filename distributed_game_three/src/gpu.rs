@@ -101,6 +101,7 @@ pub struct GpuApp {
     srgb: bool,
     hemi: Object3D,
     sun: Object3D,
+    device: String,
 }
 
 impl GpuApp {
@@ -124,6 +125,7 @@ impl GpuApp {
                 "WebGPU adapter unavailable ({err}). three-rs-wasm has no WebGL2 fallback"
             ))
         })?;
+        let device = adapter_label(&renderer.adapter);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..Default::default()
@@ -211,6 +213,7 @@ impl GpuApp {
             srgb: config.srgb,
             hemi,
             sun,
+            device,
         })
     }
 
@@ -242,12 +245,18 @@ impl GpuApp {
         self.frames
     }
 
-    /// HUD line naming the pin and the frame counter.
+    /// Adapter backend, name and device type recorded at mount.
+    #[must_use]
+    pub fn device_info(&self) -> &str {
+        &self.device
+    }
+
+    /// HUD line naming the pin, the adapter and the frame counter.
     #[must_use]
     pub fn info(&self) -> String {
         format!(
-            "three-rs-wasm {THREE_RS_REV} · wgpu 26 WebGPU (vendor depthSlice patch not applied) · frame {}",
-            self.frames
+            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}",
+            self.device, self.frames
         )
     }
 
@@ -521,6 +530,28 @@ impl GpuApp {
         self.draw_and_blit()
     }
 
+    /// Draw the current camera and copy the offscreen colour target to CPU
+    /// pixels. Canvas screenshots can stay blank when the swapchain does not
+    /// present; this reads the rendered target instead.
+    ///
+    /// The first eight bytes are width and height, little-endian, then
+    /// tightly packed RGBA8.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the target cannot be copied or mapped.
+    pub fn begin_readback(&mut self) -> Result<PendingReadback, GpuError> {
+        self.resize()?;
+        self.place_camera()?;
+        // A previous present may have aliased the canvas texture over the
+        // offscreen colour attachment. Read the owned target, not the canvas.
+        self.target.restore_color();
+        self.renderer
+            .render(&mut self.scene, self.camera_node, &self.target)
+            .map_err(|err| GpuError(err.to_string()))?;
+        begin_target_copy(&self.renderer, &self.target)
+    }
+
     fn draw_and_blit(&mut self) -> Result<(), GpuError> {
         self.renderer
             .render(&mut self.scene, self.camera_node, &self.target)
@@ -630,7 +661,13 @@ impl GpuApp {
 
 /// Orbit listeners owned by the caller. Dropping the guard removes the
 /// canvas callbacks and releases the [`GpuApp`] they captured.
-pub struct OrbitListeners {
+pub struct OrbitListeners(
+    #[expect(dead_code, reason = "held so CanvasListeners drops with the guard")] CanvasListeners,
+);
+
+/// Pointer and wheel callbacks owned by the caller. Dropping the guard
+/// removes the canvas listeners so a remount sees one response per gesture.
+pub struct CanvasListeners {
     canvas: HtmlCanvasElement,
     down: Closure<dyn FnMut(PointerEvent)>,
     pointer_move: Closure<dyn FnMut(PointerEvent)>,
@@ -638,7 +675,7 @@ pub struct OrbitListeners {
     wheel: Closure<dyn FnMut(WheelEvent)>,
 }
 
-impl Drop for OrbitListeners {
+impl Drop for CanvasListeners {
     fn drop(&mut self) {
         let _ = self
             .canvas
@@ -659,74 +696,25 @@ impl Drop for OrbitListeners {
     }
 }
 
-/// Attach orbit, drag and wheel listeners. Keep the returned guard for as
-/// long as the canvas should drive `app`.
+/// Attach pointer and wheel callbacks. Keep the returned guard for as long
+/// as the canvas should drive the scene.
 ///
 /// # Errors
 ///
 /// [`GpuError`] when the canvas rejects a listener.
-pub fn listen_orbit(
+pub fn listen_canvas(
     canvas: &HtmlCanvasElement,
-    app: &Rc<RefCell<GpuApp>>,
-) -> Result<OrbitListeners, GpuError> {
-    let drag_state = Rc::clone(app);
-    let drag_canvas = canvas.clone();
-    let down = Closure::wrap(Box::new(move |event: PointerEvent| {
-        if event.button() != 0 {
-            return;
-        }
-        let Ok(mut state) = drag_state.try_borrow_mut() else {
-            return;
-        };
-        let camera = state.camera.clone();
-        state.input.pointer_down(
-            &camera,
-            event.pointer_id(),
-            event.client_x(),
-            event.client_y(),
-        );
-        if state.input.dragging() {
-            let _ = drag_canvas.set_pointer_capture(event.pointer_id());
-        }
-    }) as Box<dyn FnMut(PointerEvent)>);
-
-    let move_state = Rc::clone(app);
-    let pointer_move = Closure::wrap(Box::new(move |event: PointerEvent| {
-        let Ok(mut state) = move_state.try_borrow_mut() else {
-            return;
-        };
-        if let Some((dx, dy)) =
-            state
-                .input
-                .pointer_move(event.pointer_id(), event.client_x(), event.client_y())
-        {
-            state.camera.look(dx, dy);
-        }
-    }) as Box<dyn FnMut(PointerEvent)>);
-
-    let up_state = Rc::clone(app);
-    let up = Closure::wrap(Box::new(move |event: PointerEvent| {
-        let Ok(mut state) = up_state.try_borrow_mut() else {
-            return;
-        };
-        state.input.pointer_up(event.pointer_id());
-    }) as Box<dyn FnMut(PointerEvent)>);
-
-    let wheel_state = Rc::clone(app);
-    let wheel = Closure::wrap(Box::new(move |event: WheelEvent| {
-        event.prevent_default();
-        let Ok(mut state) = wheel_state.try_borrow_mut() else {
-            return;
-        };
-        state.camera.zoom(event.delta_y());
-    }) as Box<dyn FnMut(WheelEvent)>);
-
-    let listeners = OrbitListeners {
+    on_down: impl FnMut(PointerEvent) + 'static,
+    on_move: impl FnMut(PointerEvent) + 'static,
+    on_up: impl FnMut(PointerEvent) + 'static,
+    on_wheel: impl FnMut(WheelEvent) + 'static,
+) -> Result<CanvasListeners, GpuError> {
+    let listeners = CanvasListeners {
         canvas: canvas.clone(),
-        down,
-        pointer_move,
-        up,
-        wheel,
+        down: Closure::wrap(Box::new(on_down) as Box<dyn FnMut(PointerEvent)>),
+        pointer_move: Closure::wrap(Box::new(on_move) as Box<dyn FnMut(PointerEvent)>),
+        up: Closure::wrap(Box::new(on_up) as Box<dyn FnMut(PointerEvent)>),
+        wheel: Closure::wrap(Box::new(on_wheel) as Box<dyn FnMut(WheelEvent)>),
     };
     canvas
         .add_event_listener_with_callback("pointerdown", listeners.down.as_ref().unchecked_ref())
@@ -753,6 +741,235 @@ pub fn listen_orbit(
         )
         .map_err(|err| GpuError(format!("{err:?}")))?;
     Ok(listeners)
+}
+
+/// Attach orbit, drag and wheel listeners. Keep the returned guard for as
+/// long as the canvas should drive `app`.
+///
+/// # Errors
+///
+/// [`GpuError`] when the canvas rejects a listener.
+pub fn listen_orbit(
+    canvas: &HtmlCanvasElement,
+    app: &Rc<RefCell<GpuApp>>,
+) -> Result<OrbitListeners, GpuError> {
+    let drag_state = Rc::clone(app);
+    let drag_canvas = canvas.clone();
+    let move_state = Rc::clone(app);
+    let up_state = Rc::clone(app);
+    let wheel_state = Rc::clone(app);
+    let inner = listen_canvas(
+        canvas,
+        move |event: PointerEvent| {
+            if event.button() != 0 {
+                return;
+            }
+            let Ok(mut state) = drag_state.try_borrow_mut() else {
+                return;
+            };
+            let camera = state.camera.clone();
+            state.input.pointer_down(
+                &camera,
+                event.pointer_id(),
+                event.client_x(),
+                event.client_y(),
+            );
+            if state.input.dragging() {
+                let _ = drag_canvas.set_pointer_capture(event.pointer_id());
+            }
+        },
+        move |event: PointerEvent| {
+            let Ok(mut state) = move_state.try_borrow_mut() else {
+                return;
+            };
+            if let Some((dx, dy)) =
+                state
+                    .input
+                    .pointer_move(event.pointer_id(), event.client_x(), event.client_y())
+            {
+                state.camera.look(dx, dy);
+            }
+        },
+        move |event: PointerEvent| {
+            let Ok(mut state) = up_state.try_borrow_mut() else {
+                return;
+            };
+            state.input.pointer_up(event.pointer_id());
+        },
+        move |event: WheelEvent| {
+            event.prevent_default();
+            let Ok(mut state) = wheel_state.try_borrow_mut() else {
+                return;
+            };
+            state.camera.zoom(event.delta_y());
+        },
+    )?;
+    Ok(OrbitListeners(inner))
+}
+
+/// In-flight colour-target copy. [`Self::finish`] maps the buffer after the
+/// [`GpuApp`] borrow is released.
+pub struct PendingReadback {
+    buffer: wgpu::Buffer,
+    queue: wgpu::Queue,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: wgpu::TextureFormat,
+}
+
+impl PendingReadback {
+    /// Wait for the GPU map and return width, height and RGBA8 bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the map fails or times out.
+    pub async fn finish(self) -> Result<Vec<u8>, GpuError> {
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+        self.queue.on_submitted_work_done(move || {
+            let _ = done_tx.send(());
+        });
+        wait_channel(&done_rx)
+            .await
+            .map_err(|_| GpuError("readback copy timed out".to_owned()))?;
+        yield_timeout().await;
+        let (sender, receiver) = futures_channel_oneshot();
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result.map_err(|err| err.to_string()));
+            });
+        receiver
+            .wait()
+            .await
+            .map_err(|_| GpuError("readback map cancelled".to_owned()))?
+            .map_err(|err| GpuError(format!("readback map failed ({:?}): {err}", self.format)))?;
+        let slice = self.buffer.slice(..);
+        let mapped = slice.get_mapped_range();
+        let mut pixels = Vec::with_capacity((self.width * self.height * 4) as usize + 8);
+        pixels.extend(self.width.to_le_bytes());
+        pixels.extend(self.height.to_le_bytes());
+        let bgra = matches!(
+            self.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        for row in mapped.chunks_exact(self.stride as usize) {
+            for texel in row[..(self.width * 4) as usize].as_chunks::<4>().0 {
+                if bgra {
+                    pixels.extend([texel[2], texel[1], texel[0], texel[3]]);
+                } else {
+                    pixels.extend(texel);
+                }
+            }
+        }
+        drop(mapped);
+        self.buffer.unmap();
+        Ok(pixels)
+    }
+}
+
+fn begin_target_copy(
+    renderer: &Renderer,
+    target: &three_rs_wasm::render_target::RenderTarget,
+) -> Result<PendingReadback, GpuError> {
+    let width = target.width;
+    let height = target.height;
+    let format = target.texture.format();
+    let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("distributed_game_three readback"),
+        size: u64::from(stride) * u64::from(height),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = renderer
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("distributed_game_three readback"),
+        });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &target.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    renderer.queue.submit([encoder.finish()]);
+    Ok(PendingReadback {
+        buffer,
+        queue: renderer.queue.clone(),
+        width,
+        height,
+        stride,
+        format,
+    })
+}
+
+fn futures_channel_oneshot() -> (std::sync::mpsc::SyncSender<Result<(), String>>, MapReceiver) {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    (sender, MapReceiver { receiver })
+}
+
+struct MapReceiver {
+    receiver: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
+impl MapReceiver {
+    async fn wait(self) -> Result<Result<(), String>, ()> {
+        for _ in 0..120 {
+            match self.receiver.try_recv() {
+                Ok(result) => return Ok(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => yield_timeout().await,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(()),
+            }
+        }
+        Err(())
+    }
+}
+
+async fn wait_channel<T>(receiver: &std::sync::mpsc::Receiver<T>) -> Result<T, ()> {
+    for _ in 0..120 {
+        match receiver.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(std::sync::mpsc::TryRecvError::Empty) => yield_timeout().await,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(()),
+        }
+    }
+    Err(())
+}
+
+async fn yield_timeout() {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 16);
+        } else {
+            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+fn adapter_label(adapter: &wgpu::Adapter) -> String {
+    let info = adapter.get_info();
+    format!(
+        "{:?} · {} · {:?}",
+        info.backend, info.name, info.device_type
+    )
 }
 
 fn pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {

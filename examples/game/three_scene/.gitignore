@@ -1,0 +1,5 @@
+/target/
+/pkg/
+# The root .gitignore drops nested lockfiles. This crate is its own
+# workspace and pins distributed_game_three, so the lock stays.
+!Cargo.lock

@@ -70,6 +70,7 @@ type PitView = {
 	render(dtMs: number): void;
 	effectStats(): Uint32Array;
 	cameraState(): Float64Array;
+	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
 	aimYaw(): number;
@@ -78,6 +79,9 @@ type PitView = {
 	setView(view: string): void;
 	look(dx: number, dy: number): void;
 	info(): string;
+	dispose(): void;
+	free(): void;
+	readback(): Promise<Uint8Array>;
 };
 
 type RendererGlue = {
@@ -122,7 +126,7 @@ function fail(message: string): void {
 
 const num = (value: FieldValue | undefined): number => (typeof value === 'number' ? value : 0);
 
-async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; view: PitView }> {
+async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; view: PitView; glue: RendererGlue }> {
 	// Vite rewrites `import()` and then refuses to transform a file under
 	// `public/` (`?import` → 500). A runtime import fetches the static file,
 	// and tsc never resolves the gitignored wasm package.
@@ -139,7 +143,7 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 	}
 	try {
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
-		return { step: glue.pitStepFields, view };
+		return { step: glue.pitStepFields, view, glue };
 	} catch (error) {
 		throw new Error(`WebGPU mount failed (${String(error)}). three-rs-wasm has no WebGL2 fallback; use /mobpit/ on this browser.`);
 	}
@@ -248,10 +252,12 @@ const api = new DevApi({ name: () => name });
 const pitApi = new MobPitApi();
 
 void loadRenderer()
-	.then(({ step, view }) => start(step, view))
+	.then(({ step, view, glue }) => start(step, view, glue))
 	.catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
 
-function start(step: RendererGlue['pitStepFields'], view: PitView): void {
+function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
+	let view = initial;
+	let remounting = false;
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
@@ -485,6 +491,10 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	let last = performance.now();
 	let lastTriangleSample = 0;
 	const frame = (now: number): void => {
+		if (remounting) {
+			requestAnimationFrame(frame);
+			return;
+		}
 		const dt = Math.min(now - last, 50) / 1000;
 		last = now;
 		const stick = rightStick();
@@ -661,6 +671,10 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		view.shake(shake.x, shake.y, shake.roll);
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
+		if (remounting) {
+			requestAnimationFrame(frame);
+			return;
+		}
 		try {
 			view.sync(JSON.stringify(drawn), dt * 1000);
 			for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
@@ -781,6 +795,25 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		rooms: panels.rooms,
 		boards: panels.boards,
 		renderer: view,
+		cameraState: () => Array.from(view.cameraState()),
+		setCamera: (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius),
+		async remountRenderer() {
+			remounting = true;
+			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+			view.dispose();
+			view.free();
+			view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
+			remounting = false;
+			const page = window.mobpit as {
+				renderer: PitView;
+				cameraState: () => number[];
+				setCamera: (alpha: number, beta: number, radius: number) => void;
+			};
+			page.renderer = view;
+			page.cameraState = () => Array.from(view.cameraState());
+			page.setCamera = (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius);
+			return view.info();
+		},
 		feel: () => ({
 			trauma: trauma.value,
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,

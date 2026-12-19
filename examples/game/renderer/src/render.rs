@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use distributed_game_three::gpu::GpuApp;
+use distributed_game_three::gpu::{listen_canvas, CanvasListeners, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
 use distributed_game_three::three_rs_wasm::camera::Camera;
 use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry, SphereGeometry};
@@ -25,7 +25,6 @@ use game_sim::mobpit::{
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 use crate::step::step_components;
@@ -63,6 +62,7 @@ pub fn pit_step_fields(
 #[wasm_bindgen]
 pub struct PitRenderer {
     inner: Rc<RefCell<Inner>>,
+    listeners: Option<CanvasListeners>,
 }
 
 #[wasm_bindgen]
@@ -78,8 +78,30 @@ impl PitRenderer {
             .await
             .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
-        listen(&canvas, &inner)?;
-        Ok(Self { inner })
+        let listeners = listen(&canvas, &inner)?;
+        Ok(Self {
+            inner,
+            listeners: Some(listeners),
+        })
+    }
+
+    /// Drop canvas listeners so a later [`Self::mount`] on the same canvas
+    /// sees one response per gesture.
+    pub fn dispose(&mut self) {
+        self.listeners.take();
+    }
+
+    /// Pin Babylon alpha/beta/radius and clear inertial orbit.
+    #[wasm_bindgen(js_name = setCamera)]
+    pub fn set_camera(&self, alpha: f64, beta: f64, radius: f64) {
+        let mut inner = self.inner.borrow_mut();
+        inner.orbit_yaw = alpha + std::f64::consts::FRAC_PI_2;
+        inner.orbit_pitch = (std::f64::consts::FRAC_PI_2 - beta).clamp(
+            std::f64::consts::FRAC_PI_2 - 1.45,
+            std::f64::consts::FRAC_PI_2 - 0.01,
+        );
+        inner.distance = radius.clamp(6.0, 60.0);
+        inner.orbit_pending = Vector3::ZERO;
     }
 
     /// # Errors
@@ -305,10 +327,31 @@ impl PitRenderer {
     }
 
     pub fn info(&self) -> String {
-        let frames = self.inner.borrow().frames;
+        let inner = self.inner.borrow();
         format!(
-            "three-rs-wasm {THREE_RS_REV} · wgpu 26 WebGPU (vendor depthSlice patch not applied) · frame {frames}"
+            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}",
+            inner.gpu.device_info(),
+            inner.frames
         )
+    }
+
+    /// Offscreen RGBA8 of the current camera. Width and height are the first
+    /// eight bytes, little-endian, then tightly packed pixels.
+    ///
+    /// # Errors
+    ///
+    /// A string when the target cannot be copied.
+    pub async fn readback(&self) -> Result<Vec<u8>, JsValue> {
+        let pending = self
+            .inner
+            .borrow_mut()
+            .gpu
+            .begin_readback()
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        pending
+            .finish()
+            .await
+            .map_err(|err| JsValue::from_str(&err.to_string()))
     }
 }
 
@@ -2284,79 +2327,66 @@ fn mesh_from(
     Ok(geometry)
 }
 
-/// Page-lifetime listeners. The closures are forgotten so the canvas can keep
-/// calling them; the renderer lives as long as the page.
-fn listen(canvas: &HtmlCanvasElement, inner: &Rc<RefCell<Inner>>) -> Result<(), JsValue> {
+/// Canvas listeners owned by [`PitRenderer`]. Dropping the guard removes
+/// them so a remount sees one orbit response per gesture.
+fn listen(
+    canvas: &HtmlCanvasElement,
+    inner: &Rc<RefCell<Inner>>,
+) -> Result<CanvasListeners, JsValue> {
     let drag_state = Rc::clone(inner);
     let drag_canvas = canvas.clone();
-    let down = Closure::wrap(Box::new(move |event: PointerEvent| {
-        if event.button() != 0 {
-            return;
-        }
-        let Ok(mut state) = drag_state.try_borrow_mut() else {
-            return;
-        };
-        if state.first_person {
-            return;
-        }
-        state.dragging = Some((event.pointer_id(), event.client_x(), event.client_y()));
-        let _ = drag_canvas.set_pointer_capture(event.pointer_id());
-    }) as Box<dyn FnMut(PointerEvent)>);
-    canvas.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())?;
-    down.forget();
-
     let move_state = Rc::clone(inner);
-    let pointer_move = Closure::wrap(Box::new(move |event: PointerEvent| {
-        let Ok(mut state) = move_state.try_borrow_mut() else {
-            return;
-        };
-        let Some((id, x, y)) = state.dragging else {
-            return;
-        };
-        if event.pointer_id() != id {
-            return;
-        }
-        let dx = (event.client_x() - x) as f64;
-        let dy = (event.client_y() - y) as f64;
-        state.dragging = Some((id, event.client_x(), event.client_y()));
-        state.drag(dx, dy);
-    }) as Box<dyn FnMut(PointerEvent)>);
-    canvas
-        .add_event_listener_with_callback("pointermove", pointer_move.as_ref().unchecked_ref())?;
-    pointer_move.forget();
-
     let up_state = Rc::clone(inner);
-    let up = Closure::wrap(Box::new(move |event: PointerEvent| {
-        let Ok(mut state) = up_state.try_borrow_mut() else {
-            return;
-        };
-        if state
-            .dragging
-            .is_some_and(|(id, _, _)| id == event.pointer_id())
-        {
-            state.dragging = None;
-        }
-    }) as Box<dyn FnMut(PointerEvent)>);
-    canvas.add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref())?;
-    canvas.add_event_listener_with_callback("pointercancel", up.as_ref().unchecked_ref())?;
-    up.forget();
-
     let wheel_state = Rc::clone(inner);
-    let wheel = Closure::wrap(Box::new(move |event: WheelEvent| {
-        event.prevent_default();
-        let Ok(mut state) = wheel_state.try_borrow_mut() else {
-            return;
-        };
-        let scale = if event.delta_mode() == 1 { 40.0 } else { 1.0 };
-        state.zoom(event.delta_y() * scale);
-    }) as Box<dyn FnMut(WheelEvent)>);
-    let options = web_sys::AddEventListenerOptions::new();
-    options.set_passive(false);
-    canvas.add_event_listener_with_callback_and_add_event_listener_options(
-        "wheel",
-        wheel.as_ref().unchecked_ref(),
-        &options,
-    )?;
-    wheel.forget();
-    Ok(())
+    listen_canvas(
+        canvas,
+        move |event: PointerEvent| {
+            if event.button() != 0 {
+                return;
+            }
+            let Ok(mut state) = drag_state.try_borrow_mut() else {
+                return;
+            };
+            if state.first_person {
+                return;
+            }
+            state.dragging = Some((event.pointer_id(), event.client_x(), event.client_y()));
+            let _ = drag_canvas.set_pointer_capture(event.pointer_id());
+        },
+        move |event: PointerEvent| {
+            let Ok(mut state) = move_state.try_borrow_mut() else {
+                return;
+            };
+            let Some((id, x, y)) = state.dragging else {
+                return;
+            };
+            if event.pointer_id() != id {
+                return;
+            }
+            let dx = (event.client_x() - x) as f64;
+            let dy = (event.client_y() - y) as f64;
+            state.dragging = Some((id, event.client_x(), event.client_y()));
+            state.drag(dx, dy);
+        },
+        move |event: PointerEvent| {
+            let Ok(mut state) = up_state.try_borrow_mut() else {
+                return;
+            };
+            if state
+                .dragging
+                .is_some_and(|(id, _, _)| id == event.pointer_id())
+            {
+                state.dragging = None;
+            }
+        },
+        move |event: WheelEvent| {
+            event.prevent_default();
+            let Ok(mut state) = wheel_state.try_borrow_mut() else {
+                return;
+            };
+            let scale = if event.delta_mode() == 1 { 40.0 } else { 1.0 };
+            state.zoom(event.delta_y() * scale);
+        },
+    )
+    .map_err(|err| JsValue::from_str(&err.to_string()))
 }

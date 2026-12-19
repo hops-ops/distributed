@@ -1,6 +1,6 @@
 [workspace]
 members = ["tests/common", "examples/quickstart", "examples/transactional-query", "distributed_macros", "distributed_cli", "distributed_game", "distributed_game_three", "distributed_leaderboard", "distributed_game_macros", "tests/fixtures/renamed-dependency"]
-exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "tests/celld/alarm-worker", "tests/celld/fact-worker", "tests/celld/zone-worker", "tests/fixtures/wasm32-native-domain", "examples/game/server", "examples/game/renderer"]
+exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "tests/celld/alarm-worker", "tests/celld/fact-worker", "tests/celld/zone-worker", "tests/fixtures/wasm32-native-domain", "examples/game/server", "examples/game/renderer", "examples/game/three_scene"]
 resolver = "2"
 
 [workspace.package]

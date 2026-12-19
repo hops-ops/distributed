@@ -1613,6 +1613,7 @@ dependencies = [
  "js-sys",
  "three-rs-wasm",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
 ]

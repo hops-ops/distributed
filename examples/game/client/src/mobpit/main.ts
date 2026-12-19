@@ -1473,6 +1473,15 @@ window.mobpit = {
 	rooms,
 	boards,
 	camera: stage.camera,
+	cameraState: () => [stage.camera.alpha, stage.camera.beta, stage.camera.radius],
+	setCamera(alpha: number, beta: number, radius: number) {
+		stage.camera.alpha = alpha;
+		stage.camera.beta = beta;
+		stage.camera.radius = radius;
+		stage.camera.inertialAlphaOffset = 0;
+		stage.camera.inertialBetaOffset = 0;
+		stage.camera.inertialRadiusOffset = 0;
+	},
 	origin: () => origin,
 	feel: () => ({
 		trauma: trauma.value,
