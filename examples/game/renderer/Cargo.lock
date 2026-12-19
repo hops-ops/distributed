@@ -242,6 +242,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_three"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "js-sys",
+ "three-rs-wasm",
+ "wasm-bindgen",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -787,15 +799,13 @@ name = "mobpit_renderer"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "distributed_game_three",
  "game_sim",
- "js-sys",
  "serde",
  "serde_json",
- "three-rs-wasm",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "wgpu",
 ]
 
 [[package]]

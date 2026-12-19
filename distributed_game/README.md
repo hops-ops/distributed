@@ -17,7 +17,9 @@ persistence of outcomes, and world layout across servers.
 
 **It is not:** a renderer, a physics engine or a content pipeline. Bring
 your own physics and step it inside `on_tick`. The demos use Babylon.js in
-the browser, but the client SDK has no rendering dependency.
+the browser, but the client SDK has no rendering dependency. A reusable
+`three-rs-wasm` WebGPU client lives in
+[`distributed_game_three`](../distributed_game_three/README.md).
 
 ## Contents
 
