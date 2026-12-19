@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import ci_plan
+import ci_pr_workflows
 import ci_rust
 
 
@@ -63,6 +64,58 @@ class Selection(unittest.TestCase):
                 else:
                     self.assertIn("    paths:", text)
 
+    def test_opt_in_workflows_are_current(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        labels = set()
+        for name, (job, callee, label, _) in ci_pr_workflows.GROUPS.items():
+            with self.subTest(name=name):
+                labels.add(label)
+                filename = f"on-pr-{name}.yaml"
+                self.assertEqual(
+                    (workflows / filename).read_text(),
+                    ci_pr_workflows.render(name),
+                    "Run python3 scripts/ci_pr_workflows.py",
+                )
+                self.assertEqual(ci_plan.NATIVE[filename], (job, callee))
+                for file in [filename, f"{callee}.yaml"]:
+                    self.assertEqual(
+                        ci_plan.groups(ci_plan.select([f".github/workflows/{file}"])), {job}
+                    )
+        self.assertEqual(labels, {"coverage", "gateway", "game", "celld", "oidc", "e2e"})
+
+    def test_fast_pr_is_bounded_even_for_unknown_changes(self):
+        self.assertEqual(
+            ci_plan.FAST_PR,
+            {"quality", "all-features", "distributed-cli", "observability", "wasm32-domains"},
+        )
+        with (
+            patch("ci_plan.changed_paths", return_value=["unclassified.rs"]),
+            patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"),
+        ):
+            self.assertEqual(ci_plan.pr_suites(), ci_plan.FAST_PR)
+
+    def test_queue_includes_deferred_checks_without_optional_labels(self):
+        examples = [
+            ("Makefile", {"services"}),
+            ("tests/gateway-worker/Cargo.lock", {"gateway-worker"}),
+            ("examples/game/renderer/demo.ts", {"game-demos"}),
+            ("tests/celld/example.rs", {"celld"}),
+            ("scripts/oidc-zitadel-up.sh", {"graphql", "e2e-ui", "celld"}),
+            ("tests/e2e-ui/ui/package.json", {"e2e-ui", "gateway-application"}),
+        ]
+        for path, expected in examples:
+            with (
+                self.subTest(path=path),
+                patch("ci_plan.changed_paths", return_value=[path]),
+                patch.dict(
+                    os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH="payload"
+                ),
+                patch("pathlib.Path.read_text", return_value='{"merge_group":{"base_sha":"base"}}'),
+            ):
+                self.assertEqual(ci_plan.pr_suites(), set())
+                os.environ["GITHUB_EVENT_NAME"] = "merge_group"
+                self.assertEqual(ci_plan.pr_suites(), expected)
+
     def test_queue_rechecks_label_even_after_green_pr(self):
         pr = {"base": {"ref": "main"}, "labels": [{"name": "ok-to-test"}]}
         with (
@@ -84,7 +137,7 @@ class Selection(unittest.TestCase):
                 self.assertEqual(ci_plan.pr_suites(), ci_plan.ALL | {"lint"})
 
     def test_pr_and_queue(self):
-        paths = ["tests/gateway-worker/Cargo.toml", "js/package.json"]
+        paths = ["tests/gateway-worker/Cargo.toml", "js/package.json", "tests/core/api.rs"]
         with (
             patch("ci_plan.changed_paths", return_value=paths) as diff,
             patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH="payload"),
@@ -93,7 +146,7 @@ class Selection(unittest.TestCase):
                 return_value=json.dumps({"merge_group": {"base_sha": "base"}}),
             ),
         ):
-            self.assertEqual(ci_plan.pr_suites(), {"gateway-worker", "gateway-freshness"})
+            self.assertEqual(ci_plan.pr_suites(), ci_plan.CORE - {"services"})
             os.environ["GITHUB_EVENT_NAME"] = "merge_group"
             self.assertEqual(ci_plan.pr_suites(), ci_plan.select(paths))
             diff.assert_called_with("base")
@@ -144,12 +197,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(ci_plan.select(["Cargo.lock"], "base"), ci_plan.ALL)
 
     def test_rename_includes_both_paths_and_preserves_newlines(self):
-        paths = b"tests/gateway-worker/a\0docs/line\nbreak\0"
+        paths = b"distributed_cli/tests/a\0docs/line\nbreak\0"
         with (
             patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"),
             patch("subprocess.check_output", return_value=paths) as diff,
         ):
-            self.assertEqual(ci_plan.pr_suites(), {"gateway-worker"})
+            self.assertEqual(ci_plan.pr_suites(), {"distributed-cli"})
             self.assertIn("--no-renames", diff.call_args.args[0])
 
 
@@ -201,6 +254,28 @@ class Reuse(unittest.TestCase):
 
     def test_identical_tree_different_commit(self):
         self.assertEqual(self.verify(), {"js-client"})
+
+    def test_optional_results_can_satisfy_queue_and_main_only_for_identical_tree(self):
+        for name, (job, _, _, _) in ci_pr_workflows.GROUPS.items():
+            with self.subTest(name=name):
+                self.run["path"] = f".github/workflows/on-pr-{name}.yaml"
+                if job == "gateway":
+                    names = ["gateway / " + n for n in ci_plan.GATEWAY.values()]
+                elif job == "services":
+                    names = [
+                        "services / Workspace coverage and doctests (all features, real services)"
+                    ]
+                else:
+                    names = [f"{job} / leg {i}" for i in range(ci_plan.SUITES[job])]
+                self.jobs[:] = [{"name": n, "conclusion": "success"} for n in names]
+                self.responses["actions/runs/42/jobs?per_page=100"]["total_count"] = len(names)
+                expected = set(ci_plan.GATEWAY) if job == "gateway" else {job}
+                self.assertEqual(self.verify(), expected)
+                with patch("ci_plan.api", side_effect=self.responses.__getitem__):
+                    self.assertEqual(ci_plan.pr_evidence(self.pr, "tree", self.repo), expected)
+                    self.assertEqual(ci_plan.pr_evidence(self.pr, "other", self.repo), set())
+                with patch.dict(self.run, conclusion="cancelled"):
+                    self.assertEqual(self.verify(), set())
 
     def test_merged_queue_evidence_requires_matching_tree_branch_and_run(self):
         self.run.update(

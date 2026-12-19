@@ -1,6 +1,7 @@
 name: Rust Quality Pipeline for PRs
 
-# PRs also have native path triggers in on-pr-{js,game-demos,celld,e2e-ui}.
+# PRs run fast checks here. Native path triggers handle JS, workflow
+# lint and optional early integrations independently of the required gate.
 # The queue checks the cumulative diff. Manual runs and v5 run everything.
 on:
   pull_request:

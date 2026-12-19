@@ -1,7 +1,6 @@
 name: Application gateway
 
-# Reusable workflow: wired from on-pr-quality and on-push-main, so it gates
-# affected PRs and the release tag.
+# Run early with test:gateway, on affected merge groups and before release.
 on:
   workflow_call:
     inputs:

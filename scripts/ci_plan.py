@@ -8,15 +8,14 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from ci_pr_workflows import GROUPS
 from ci_rust import cargo_impact
 
 # PRs trigger these directly with native paths. A merge group must check
 # the combined changes, including anything a PR path filter missed.
 NATIVE = {
-    "on-pr-js.yaml": "js-client",
-    "on-pr-game-demos.yaml": "game-demos",
-    "on-pr-celld.yaml": "celld",
-    "on-pr-e2e-ui.yaml": "e2e-ui",
+    "on-pr-js.yaml": ("js-client", "integration-js"),
+    **{f"on-pr-{name}.yaml": (job, callee) for name, (job, callee, _, _) in GROUPS.items()},
 }
 GATEWAY = {
     "gateway-fixtures": "fixtures (portable contracts, native adapter)",
@@ -42,6 +41,9 @@ SUITES = {
     "celld": 3,
 }
 ALL = set(SUITES) | set(GATEWAY)
+# The core PR gate never waits on an optional workflow. Merge groups use
+# the full selector, including every affected individual gateway check.
+FAST_PR = ALL - {job for job, _ in NATIVE.values()} - set(GATEWAY)
 CORE = {"quality", "all-features", "services", "wasm32-domains"}
 GAME = {"game-demos", "wasm32-domains"}
 UI = {"e2e-ui", "gateway-application", "wasm32-domains"}
@@ -62,6 +64,7 @@ RULES = [
             ".github/workflows/ci-gate.yaml",
             ".github/workflows/on-push-main-version-and-tag.yaml",
             "scripts/ci_plan.py",
+            "scripts/ci_pr_workflows.py",
             "scripts/ci_rust.py",
             "scripts/test_ci_plan.py",
             ".github/workflows/rebuild-cli.yaml",
@@ -78,7 +81,6 @@ RULES = [
             ".config/nextest.toml",
             "compose.yaml",
             "Makefile",
-            ".github/workflows/coverage.yaml",
             ".github/workflows/integration-services.yaml",
         ),
         {"services"},
@@ -121,7 +123,6 @@ RULES = [
     (("distributed_cli/tests/",), {"distributed-cli", "services"}),
     (("distributed_cli/",), CORE | UI | {"distributed-cli", "celld", "gateway-freshness"}),
     (("src/gateway/worker/",), CORE | {"gateway-worker"}),
-    ((".github/workflows/integration-gateway.yaml",), set(GATEWAY)),
     (
         ("src/gateway/", "tests/gateway/"),
         CORE | set(GATEWAY) | {"e2e-ui"},
@@ -147,10 +148,10 @@ RULES = [
         CORE | UI | {"distributed-cli", "graphql", "observability", "gateway-graphql"},
     ),
 ]
-for workflow, suite in NATIVE.items():
-    integration = workflow.replace("on-pr-", "integration-")
-    RULES.append(((f".github/workflows/{workflow}", f".github/workflows/{integration}"), {suite}))
-for suite in ("distributed-cli", "graphql", "observability", "wasm32-domains"):
+for workflow, (suite, callee) in NATIVE.items():
+    checks = set(GATEWAY) if suite == "gateway" else {suite}
+    RULES.append(((f".github/workflows/{workflow}", f".github/workflows/{callee}.yaml"), checks))
+for suite in ("distributed-cli", "observability", "wasm32-domains"):
     RULES.append(((f".github/workflows/integration-{suite}.yaml",), {suite}))
 
 
@@ -197,7 +198,7 @@ def changed_paths(base):
 def pr_suites():
     event = os.environ["GITHUB_EVENT_NAME"]
     if event == "pull_request":
-        return select(changed_paths("HEAD^1"), "HEAD^1") - set(NATIVE.values())
+        return select(changed_paths("HEAD^1"), "HEAD^1") & FAST_PR
     if event == "merge_group":
         group = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["merge_group"]
         base = group["base_sha"]

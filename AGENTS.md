@@ -124,12 +124,14 @@ doctests; mark a fragment that cannot compile on its own `rust,ignore`.
 
 ## CI
 
-The `ok-to-test` label starts CI for any PR, including drafts and bot
-updates. Removing it cancels PR runs. Other labels leave CI alone.
-Native PR path filters select game demos, celld, e2e-ui, JS and workflow
-lint. The core workflow runs docs checks and uses `scripts/ci_plan.py`
-to select suites from the merge diff. Merge groups validate the cumulative
-diff. The release workflow reuses verified results for the same tree and
+The `ok-to-test` label starts fast checks for any PR, including drafts and
+bot updates. Removing it cancels PR runs. Add `test:coverage`, `test:gateway`,
+`test:game`, `test:celld`, `test:oidc` or `test:e2e` for early integrations.
+`test:all` requests all groups matching the PR's paths. Regenerate the six
+optional workflows with `python3 scripts/ci_pr_workflows.py` after changing
+their path filters or label policy. The merge queue uses `scripts/ci_plan.py`
+to require affected checks on the cumulative diff regardless of optional
+labels. The release workflow reuses verified results for the same tree and
 runs remaining checks before tagging, including workspace coverage and
 doctests. The kind deployment runs on main, v5 and manual dispatch.
 See the [workflow guide](.github/workflows/README.md).
