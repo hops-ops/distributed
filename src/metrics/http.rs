@@ -59,9 +59,8 @@ struct MetricsHttpState {
 }
 
 fn http_router_with_state(state: MetricsHttpState) -> axum::Router {
-    axum::Router::new()
-        .route("/metrics", axum::routing::get(metrics_http_handler))
-        .with_state(state)
+    let router = axum::Router::new().route("/metrics", axum::routing::get(metrics_http_handler));
+    crate::http_telemetry::instrument(router, state.service.as_deref()).with_state(state)
 }
 
 async fn metrics_http_handler(

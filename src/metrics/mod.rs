@@ -10,6 +10,7 @@ mod api;
 mod http;
 mod prometheus;
 mod registry;
+pub(crate) use registry::{registry, Timing};
 
 #[cfg(test)]
 mod test_support;
@@ -18,9 +19,9 @@ mod test_support;
 mod tests;
 
 pub use api::{
-    describe_service, prometheus_text, record_graphql_request, record_microsvc_dispatch,
-    record_outbox_message, record_outbox_messages, record_transport_failure,
-    record_transport_message, set_outbox_backlog,
+    describe_service, prometheus_text, record_dead_letter, record_graphql_request,
+    record_microsvc_dispatch, record_outbox_message, record_outbox_messages,
+    record_transport_failure, record_transport_message, set_outbox_backlog,
 };
 
 #[cfg(feature = "http")]

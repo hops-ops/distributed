@@ -24,12 +24,14 @@ export type Command_importTodos_Input = {
 
 export type Command_importTodos_Output = {
   readonly "result": ReplicaValue;
+  readonly "summary": { readonly "board": readonly (readonly ("hole" | "player")[])[]; readonly "counts": { readonly [key: string]: number }; } | null;
+  readonly "tags": readonly ("a" | "b")[];
 };
 
 /** Exact typed causal command descriptor and full mutation bytes. */
 export const Command_importTodos: ReplicaCommandArtifact<Command_importTodos_Input, Command_importTodos_Output> = {
   "consistency": "succeeded",
-  "document": "mutation Client_importTodos($commandId: ID!, $input: ImportTodosInput!) { importTodos(commandId: $commandId, input: $input) { result } }",
+  "document": "mutation Client_importTodos($commandId: ID!, $input: ImportTodosInput!) { importTodos(commandId: $commandId, input: $input) { result summary tags } }",
   "input": {
     "definition": {
       "fields": [
@@ -48,7 +50,7 @@ export const Command_importTodos: ReplicaCommandArtifact<Command_importTodos_Inp
   },
   "mutationField": "importTodos",
   "name": "todo.import",
-  "operationHash": "sha256:e8e54238fd7618fa94e90ae60b1dfac8833943027d04e71be84cb03702f1cebf",
+  "operationHash": "sha256:a414f5caccb978b93d50668baf3a88be78a7ab1b72a9d029cb7634601306737f",
   "output": {
     "definition": {
       "fields": [
@@ -59,6 +61,22 @@ export const Command_importTodos: ReplicaCommandArtifact<Command_importTodos_Inp
           "name": "result",
           "nullable": false,
           "typeName": "JSON"
+        },
+        {
+          "codec": "json",
+          "itemNullable": false,
+          "list": false,
+          "name": "summary",
+          "nullable": true,
+          "typeName": "JSON"
+        },
+        {
+          "codec": "json",
+          "itemNullable": false,
+          "list": true,
+          "name": "tags",
+          "nullable": false,
+          "typeName": "JSON"
         }
       ],
       "name": "ImportTodosPayload"
@@ -66,9 +84,9 @@ export const Command_importTodos: ReplicaCommandArtifact<Command_importTodos_Inp
     "kind": "object"
   },
   "protocol": {
-    "operation": "sha256:e8e54238fd7618fa94e90ae60b1dfac8833943027d04e71be84cb03702f1cebf",
-    "protocolHash": "sha256:00fb342f3acb4dc1c1716a43cc3001c748d5f6c500ff831690d820e9e43e2782",
-    "schemaHash": "sha256:238a646c368324e2576125f2b0af380d42dfe6f48149b0b36b2e1bbfd7976757",
+    "operation": "sha256:a414f5caccb978b93d50668baf3a88be78a7ab1b72a9d029cb7634601306737f",
+    "protocolHash": "sha256:0dfa8a3f49e17d8d99c5c095c1ed14f528cae3e55fbc2f2b852975a50936ec5b",
+    "schemaHash": "sha256:e3b91a382b3fae9d48025657c427568908950e609fa5767eb3814074adfc8d7d",
     "surface": {
       "kind": "role",
       "name": "user"
@@ -131,8 +149,8 @@ export const Command_pingTodos: ReplicaCommandArtifact<Command_pingTodos_Input, 
   },
   "protocol": {
     "operation": "sha256:3cb3c1e96331b4e98191cc725ab6b01c0e9b04cc7cc0f37f4fa0ef394fee9acf",
-    "protocolHash": "sha256:00fb342f3acb4dc1c1716a43cc3001c748d5f6c500ff831690d820e9e43e2782",
-    "schemaHash": "sha256:238a646c368324e2576125f2b0af380d42dfe6f48149b0b36b2e1bbfd7976757",
+    "protocolHash": "sha256:0dfa8a3f49e17d8d99c5c095c1ed14f528cae3e55fbc2f2b852975a50936ec5b",
+    "schemaHash": "sha256:e3b91a382b3fae9d48025657c427568908950e609fa5767eb3814074adfc8d7d",
     "surface": {
       "kind": "role",
       "name": "user"
@@ -177,7 +195,6 @@ export type Command_projectTodo_Output = {
 export const Command_projectTodo: ReplicaCommandArtifact<Command_projectTodo_Input, Command_projectTodo_Output> = {
   "consistency": "atomic",
   "directProjection": {
-    "changeEpoch": "todos-v1",
     "identityFields": [
       "tenantId",
       "id"
@@ -424,7 +441,6 @@ export const Command_projectTodo: ReplicaCommandArtifact<Command_projectTodo_Inp
     "projections": [
       {
         "bindingId": "pb1:sha256:2222222222222222222222222222222222222222222222222222222222222222",
-        "epoch": "todos-projection-v2",
         "operationSemanticsVersion": 1,
         "programId": "pp1:sha256:1111111111111111111111111111111111111111111111111111111111111111",
         "programIrVersion": 1
@@ -434,8 +450,8 @@ export const Command_projectTodo: ReplicaCommandArtifact<Command_projectTodo_Inp
   },
   "protocol": {
     "operation": "sha256:f986d060555cdedfe94621914116306af704d8bb90e75289722a3b7119211d32",
-    "protocolHash": "sha256:00fb342f3acb4dc1c1716a43cc3001c748d5f6c500ff831690d820e9e43e2782",
-    "schemaHash": "sha256:238a646c368324e2576125f2b0af380d42dfe6f48149b0b36b2e1bbfd7976757",
+    "protocolHash": "sha256:0dfa8a3f49e17d8d99c5c095c1ed14f528cae3e55fbc2f2b852975a50936ec5b",
+    "schemaHash": "sha256:e3b91a382b3fae9d48025657c427568908950e609fa5767eb3814074adfc8d7d",
     "surface": {
       "kind": "role",
       "name": "user"
@@ -505,8 +521,7 @@ export const PROJECTOR_ARTIFACTS = [
     ],
     "dependencies": [
       "todo_rows"
-    ],
-    "causal_confirmation": false
+    ]
   }
 ] as const;
 

@@ -2,11 +2,15 @@
 	import '../app.css';
 	import '$lib/styles/chrome.css';
 	import { browser } from '$app/environment';
+	import { createReplicaDiagnostics } from '@hops-ops/distributed/replica';
 	import { page } from '$app/state';
+	import { reloadScope } from '$lib/session';
 	import { onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import {
 		createPageDataSessionSource,
+		distributedReloadLifecycle,
+		type SveltekitDistributedPageData,
 		type SveltekitReplicaHydration
 	} from '@hops-ops/distributed/sveltekit';
 	import { DISTRIBUTED_BOUNDARY_OPERATIONS, provideDistributed } from '$distributed';
@@ -18,8 +22,27 @@
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
 
+	let updateFailed = $state(false);
+	let outcomeUnknown = $state(false);
+	function retryUpdate() {
+		updateFailed = false;
+		distributedReloadLifecycle().retryUpdate?.();
+	}
+	function reportOutcomes(event: Event) {
+		outcomeUnknown = (event as CustomEvent<{ state: string }[]>).detail.some(({ state }) =>
+			!['succeeded', 'atomic', 'succeeded_pending_projection'].includes(state));
+	}
+	$effect(() => {
+		const failed = () => { updateFailed = true; };
+		window.addEventListener('distributed:update-failed', failed);
+		window.addEventListener('distributed:command-outcomes', reportOutcomes);
+		return () => {
+			window.removeEventListener('distributed:update-failed', failed);
+			window.removeEventListener('distributed:command-outcomes', reportOutcomes);
+		};
+	});
 	const initialData = untrack(() => data);
-	const pageData = createPageDataSessionSource(initialData);
+	const pageData = createPageDataSessionSource<SveltekitDistributedPageData>(initialData);
 	let appliedHydration: SveltekitReplicaHydration | undefined =
 		initialData.distributed;
 	let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -34,11 +57,18 @@
 		diagnostics.__distributedReloadState = lifecycleDemoState;
 	}
 
+	const replicaDiagnostics = browser && (globalThis as typeof globalThis & Record<string, unknown>).__captureReplicaDiagnostics === true
+		? createReplicaDiagnostics() : undefined;
+	if (replicaDiagnostics) {
+		(globalThis as typeof globalThis & Record<string, unknown>).__replicaDiagnosticSnapshot = () => replicaDiagnostics.snapshot();
+	}
 	const client = provideDistributed({
+		...(replicaDiagnostics ? { replica: { diagnostics: replicaDiagnostics } } : {}),
 		boundaries: DISTRIBUTED_BOUNDARY_OPERATIONS,
 		session: pageData.session,
 		browser,
 		reload: {
+			scopeKey: () => reloadScope(data.session),
 			state: [
 				{
 					key: 'e2e-ui.lifecycle-demo',
@@ -59,17 +89,17 @@
 			: {})
 	});
 
-	$effect(() => {
-		pageData.set(data);
+	function applyPageData(next: SveltekitDistributedPageData) {
+		pageData.set(next);
 		if (
-			data.distributed === undefined ||
-			data.distributedAuthority === undefined ||
-			data.distributed === appliedHydration
+			next.distributed === undefined ||
+			next.distributedAuthority === undefined ||
+			next.distributed === appliedHydration
 		) {
 			return;
 		}
 
-		appliedHydration = data.distributed;
+		appliedHydration = next.distributed;
 		if (hydrationTimer !== undefined) clearTimeout(hydrationTimer);
 		// Session listeners fence an old credential in the microtask queue.
 		// Apply the separately-authorized navigation seed after that fence.
@@ -77,9 +107,11 @@
 		// confirmed keys omitted from this route seed are retained.
 		hydrationTimer = setTimeout(() => {
 			hydrationTimer = undefined;
-			client.hydrate(data.distributed!, data.distributedAuthority!);
+			client.hydrate(next.distributed!, next.distributedAuthority!);
 		}, 0);
-	});
+	}
+
+	$effect(() => applyPageData(data));
 
 	$effect(() => {
 		if (!browser || !data.session?.user) return;
@@ -121,13 +153,38 @@
 </script>
 
 <svelte:window onpointerover={prefetchLink} />
-<AuthRefresh />
+<!-- Refresh uses its seed as scope evidence; keep newer local command state. -->
+<AuthRefresh onRefresh={(next) => pageData.set(next)} />
 <Navbar />
 <main>
+	{#if updateFailed || outcomeUnknown}
+		<aside role="alert">
+			{#if updateFailed}
+				Couldn’t update this tab. <button onclick={retryUpdate}>Retry update</button>
+			{:else}
+				An earlier action couldn’t be confirmed. Check its status before trying again.
+				<button onclick={() => outcomeUnknown = false}>Dismiss</button>
+			{/if}
+		</aside>
+	{/if}
 	{@render children()}
 </main>
 
 <style>
+	aside {
+		position: fixed;
+		inset: auto 1rem 1rem;
+		z-index: 1001;
+		padding: 1rem;
+		color: var(--wf-paper);
+		background: var(--wf-ink);
+		text-align: center;
+	}
+	aside button {
+		color: inherit;
+		text-decoration: underline;
+		cursor: pointer;
+	}
 	main {
 		position: relative;
 		min-height: 100vh;

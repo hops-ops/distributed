@@ -1,10 +1,10 @@
 use crate::contracts::ContractArtifactKind;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::{
-    digest_bytes, validate_content_identity, validate_stable_value, LifecycleError, LifecycleGraph,
-    LifecycleNode,
+    digest_bytes, validate_content_identity, validate_stable_value, LifecycleError,
+    LifecycleProjectPlan, LifecycleStep,
 };
 
 pub const NODE_RECEIPT_SCHEMA_VERSION: u32 = 1;
@@ -27,40 +27,43 @@ pub struct ArtifactNodeReceipt {
 
 impl ArtifactNodeReceipt {
     pub fn new(
-        node: &LifecycleNode,
-        executor_identity: impl Into<String>,
+        id: &str,
+        kind: ContractArtifactKind,
+        step: &LifecycleStep,
         input_identities: BTreeMap<String, String>,
         dependency_receipts: BTreeMap<String, String>,
         output_identities: BTreeMap<String, String>,
-        ready: bool,
     ) -> Result<Self, LifecycleError> {
         let mut receipt = Self {
             schema_version: NODE_RECEIPT_SCHEMA_VERSION,
-            node_id: node.id.clone(),
-            kind: node.kind,
-            executor_identity: executor_identity.into(),
+            node_id: id.into(),
+            kind,
+            executor_identity: step.executor.identity.clone(),
             input_identities,
             dependency_receipts,
             output_identities,
-            ready,
+            ready: true,
             receipt_id: String::new(),
         };
-        receipt.validate_against(node)?;
         receipt.receipt_id = receipt.expected_id()?;
-        receipt.validate_against(node)?;
         Ok(receipt)
     }
 
-    pub fn validate_against(&self, node: &LifecycleNode) -> Result<(), LifecycleError> {
+    fn validate_against(
+        &self,
+        id: &str,
+        kind: ContractArtifactKind,
+        step: &LifecycleStep,
+    ) -> Result<(), LifecycleError> {
         if self.schema_version != NODE_RECEIPT_SCHEMA_VERSION {
             return Err(LifecycleError::new(
                 "unsupported artifact receipt schema version",
             ));
         }
-        if self.node_id != node.id || self.kind != node.kind {
+        if self.node_id != id || self.kind != kind {
             return Err(LifecycleError::new(format!(
                 "receipt `{}` does not describe lifecycle node `{}`",
-                self.node_id, node.id
+                self.node_id, id
             )));
         }
         validate_content_identity(&self.executor_identity, "receipt executor identity")?;
@@ -76,29 +79,24 @@ impl ArtifactNodeReceipt {
                 "artifact receipt exceeds identity bounds",
             ));
         }
-        let dependency_ids = self
+        if self
             .dependency_receipts
             .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        if dependency_ids != node.dependencies {
+            .map(String::as_str)
+            .ne((id == super::project::CLIENT_NODE).then_some(super::project::APPLICATION_NODE))
+        {
             return Err(LifecycleError::new(format!(
                 "receipt `{}` dependency set differs from its lifecycle node",
                 self.node_id
             )));
         }
-        let output_paths = self
-            .output_identities
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        if output_paths != node.outputs {
+        if self.output_identities.keys().ne(&step.outputs) {
             return Err(LifecycleError::new(format!(
                 "receipt `{}` output set differs from its lifecycle node",
                 self.node_id
             )));
         }
-        if !self.receipt_id.is_empty() && self.receipt_id != self.expected_id()? {
+        if self.receipt_id != self.expected_id()? {
             return Err(LifecycleError::new(format!(
                 "receipt `{}` identity is stale",
                 self.node_id
@@ -147,51 +145,49 @@ pub struct GenerationManifest {
 
 impl GenerationManifest {
     pub fn new(
-        graph: &LifecycleGraph,
-        receipts: impl IntoIterator<Item = ArtifactNodeReceipt>,
+        project: &LifecycleProjectPlan,
+        receipts: BTreeMap<String, ArtifactNodeReceipt>,
     ) -> Result<Self, LifecycleError> {
-        graph.validate()?;
-        let receipts = receipts
-            .into_iter()
-            .map(|receipt| (receipt.node_id.clone(), receipt))
-            .collect::<BTreeMap<_, _>>();
         let mut manifest = Self {
             schema_version: GENERATION_MANIFEST_SCHEMA_VERSION,
-            application: graph.application.clone(),
-            lifecycle_graph_id: graph.graph_id.clone(),
-            source_identity: graph.source_identity.clone(),
+            application: project.application.clone(),
+            lifecycle_graph_id: project.topology_id()?,
+            source_identity: project.source.resolved()?.to_owned(),
             receipts,
             generation_id: String::new(),
         };
-        manifest.validate_against(graph)?;
         manifest.generation_id = manifest.expected_id()?;
-        manifest.validate_against(graph)?;
+        manifest.validate_against(project)?;
         Ok(manifest)
     }
 
-    pub fn validate_against(&self, graph: &LifecycleGraph) -> Result<(), LifecycleError> {
+    pub fn validate_against(&self, project: &LifecycleProjectPlan) -> Result<(), LifecycleError> {
         if self.schema_version != GENERATION_MANIFEST_SCHEMA_VERSION {
             return Err(LifecycleError::new(
                 "unsupported generation manifest schema version",
             ));
         }
-        if self.application != graph.application
-            || self.lifecycle_graph_id != graph.graph_id
-            || self.source_identity != graph.source_identity
+        if self.application != project.application
+            || self.lifecycle_graph_id != project.topology_id()?
+            || self.source_identity != project.source.resolved()?
         {
             return Err(LifecycleError::new(
-                "generation manifest does not match its lifecycle graph",
+                "generation manifest does not match its lifecycle plan",
             ));
         }
-        let expected_nodes = graph.nodes.keys().cloned().collect::<BTreeSet<_>>();
-        let receipt_nodes = self.receipts.keys().cloned().collect::<BTreeSet<_>>();
-        if receipt_nodes != expected_nodes {
+        if self
+            .receipts
+            .keys()
+            .map(String::as_str)
+            .ne(project.steps().map(|(id, _, _)| id))
+        {
             return Err(LifecycleError::new(
                 "generation manifest receipt set is incomplete or contains unknown nodes",
             ));
         }
-        for (id, receipt) in &self.receipts {
-            receipt.validate_against(&graph.nodes[id])?;
+        for (id, kind, step) in project.steps() {
+            let receipt = &self.receipts[id];
+            receipt.validate_against(id, kind, step)?;
             if !receipt.ready {
                 return Err(LifecycleError::new(format!(
                     "generation node `{id}` is not ready"
@@ -206,7 +202,7 @@ impl GenerationManifest {
                 }
             }
         }
-        if !self.generation_id.is_empty() && self.generation_id != self.expected_id()? {
+        if self.generation_id != self.expected_id()? {
             return Err(LifecycleError::new(
                 "generation identity is stale relative to its receipts",
             ));
@@ -214,8 +210,11 @@ impl GenerationManifest {
         Ok(())
     }
 
-    pub fn canonical_bytes(&self, graph: &LifecycleGraph) -> Result<Vec<u8>, LifecycleError> {
-        self.validate_against(graph)?;
+    pub fn canonical_bytes(
+        &self,
+        project: &LifecycleProjectPlan,
+    ) -> Result<Vec<u8>, LifecycleError> {
+        self.validate_against(project)?;
         serde_json::to_vec(self).map_err(|error| LifecycleError::new(error.to_string()))
     }
 
@@ -253,176 +252,99 @@ fn validate_identity_map(
 
 #[cfg(test)]
 mod tests {
+    use super::super::plan::test_plan;
     use super::*;
-    use crate::contracts::{
-        ArtifactIdentity, ArtifactPredecessor, ArtifactProvenance, ContractArtifactKind,
-        ContractCatalog, ContractEntry, ContractScope, CONTRACT_CATALOG_SCHEMA_VERSION,
-    };
-    use crate::lifecycle::{
-        DistributedSourceIdentity, LifecycleConfig, LifecycleGraph, LIFECYCLE_CONFIG_SCHEMA_VERSION,
-    };
-
-    fn graph() -> LifecycleGraph {
-        let app = ContractEntry {
-            id: "application".into(),
-            kind: ContractArtifactKind::ApplicationManifest,
-            scope: ContractScope { id: "app".into() },
-            owner: "owner/app".into(),
-            identity: ArtifactIdentity::new(
-                ContractArtifactKind::ApplicationManifest,
-                "ref:application",
-            ),
-            provenance: ArtifactProvenance {
-                sources: ["src/lib.rs".into()].into_iter().collect(),
-                generator: "generator.application".into(),
-                source_revision: None,
-                glob_limit: None,
-            },
-            predecessor: None,
-            outputs: [("manifest".into(), "generated/application.json".into())]
-                .into_iter()
-                .collect(),
-            lifecycle: ["build".into()].into_iter().collect(),
-            environment_policy: None,
-        };
-        let plan = ContractEntry {
-            id: "plan".into(),
-            kind: ContractArtifactKind::DeploymentPlan,
-            scope: ContractScope { id: "plan".into() },
-            owner: "owner/plan".into(),
-            identity: ArtifactIdentity::new(ContractArtifactKind::DeploymentPlan, "ref:plan"),
-            provenance: ArtifactProvenance {
-                sources: ["generated/application.json".into()].into_iter().collect(),
-                generator: "generator.plan".into(),
-                source_revision: None,
-                glob_limit: None,
-            },
-            predecessor: Some(ArtifactPredecessor {
-                entry_id: "application".into(),
-                identity: ArtifactIdentity::new(
-                    ContractArtifactKind::ApplicationManifest,
-                    "ref:application",
-                ),
-            }),
-            outputs: [("plan".into(), "generated/plan.json".into())]
-                .into_iter()
-                .collect(),
-            lifecycle: ["build".into()].into_iter().collect(),
-            environment_policy: None,
-        };
-        let catalog = ContractCatalog {
-            schema_version: CONTRACT_CATALOG_SCHEMA_VERSION,
-            entries: [app, plan]
-                .into_iter()
-                .map(|entry| (entry.id.clone(), entry))
-                .collect(),
-        };
-        LifecycleGraph::from_catalog(
-            &catalog,
-            &LifecycleConfig {
-                schema_version: LIFECYCLE_CONFIG_SCHEMA_VERSION,
-                application: "fixture".into(),
-                source: {
-                    let source = digest_bytes(b"fixture-distributed-source");
-                    DistributedSourceIdentity {
-                        rust: source.clone(),
-                        cli: source.clone(),
-                        javascript: source,
-                    }
-                },
-                roots: ["plan".into()].into_iter().collect(),
-            },
-        )
-        .unwrap()
-    }
 
     fn receipt(
-        graph: &LifecycleGraph,
+        project: &LifecycleProjectPlan,
         node_id: &str,
         dependencies: BTreeMap<String, String>,
         ready: bool,
     ) -> ArtifactNodeReceipt {
-        let node = &graph.nodes[node_id];
-        ArtifactNodeReceipt::new(
-            node,
-            digest_bytes(format!("tool:{node_id}:1").as_bytes()),
-            node.inputs
-                .iter()
-                .map(|path| {
-                    (
-                        path.clone(),
-                        digest_bytes(format!("{node_id}-input").as_bytes()),
-                    )
-                })
-                .collect(),
+        let (id, kind, step) = project.steps().find(|(id, _, _)| *id == node_id).unwrap();
+        let mut receipt = ArtifactNodeReceipt::new(
+            id,
+            kind,
+            step,
+            BTreeMap::new(),
             dependencies,
-            node.outputs
+            step.outputs
                 .iter()
-                .map(|path| {
-                    (
-                        path.clone(),
-                        digest_bytes(format!("{node_id}-output").as_bytes()),
-                    )
-                })
+                .map(|output| (output.clone(), digest_bytes(b"output")))
                 .collect(),
-            ready,
         )
-        .unwrap()
+        .unwrap();
+        receipt.ready = ready;
+        receipt.receipt_id = receipt.expected_id().unwrap();
+        receipt
+    }
+
+    fn generation<const N: usize>(
+        project: &LifecycleProjectPlan,
+        receipts: [ArtifactNodeReceipt; N],
+    ) -> Result<GenerationManifest, LifecycleError> {
+        GenerationManifest::new(
+            project,
+            receipts
+                .into_iter()
+                .map(|receipt| (receipt.node_id.clone(), receipt))
+                .collect(),
+        )
     }
 
     #[test]
     fn generation_is_byte_deterministic_and_links_exact_receipts() {
-        let graph = graph();
-        let application = receipt(&graph, "application", BTreeMap::new(), true);
+        let project = test_plan();
+        let application = receipt(&project, "application", BTreeMap::new(), true);
         let plan = receipt(
-            &graph,
-            "plan",
+            &project,
+            "clients",
             [("application".into(), application.receipt_id.clone())]
                 .into_iter()
                 .collect(),
             true,
         );
-        let first = GenerationManifest::new(&graph, [plan.clone(), application.clone()]).unwrap();
-        let second = GenerationManifest::new(&graph, [application, plan]).unwrap();
+        let first = generation(&project, [plan.clone(), application.clone()]).unwrap();
+        let second = generation(&project, [application, plan]).unwrap();
         assert_eq!(first.generation_id, second.generation_id);
         assert_eq!(
-            first.canonical_bytes(&graph).unwrap(),
-            second.canonical_bytes(&graph).unwrap()
+            first.canonical_bytes(&project).unwrap(),
+            second.canonical_bytes(&project).unwrap()
         );
     }
 
     #[test]
     fn incomplete_unready_and_stale_dependency_receipts_fail_closed() {
-        let graph = graph();
-        let application = receipt(&graph, "application", BTreeMap::new(), true);
-        assert!(GenerationManifest::new(&graph, [application.clone()])
+        let project = test_plan();
+        let application = receipt(&project, "application", BTreeMap::new(), true);
+        assert!(generation(&project, [application.clone()])
             .unwrap_err()
             .message()
             .contains("incomplete"));
 
-        let unready = receipt(&graph, "application", BTreeMap::new(), false);
+        let unready = receipt(&project, "application", BTreeMap::new(), false);
         let plan = receipt(
-            &graph,
-            "plan",
+            &project,
+            "clients",
             [("application".into(), unready.receipt_id.clone())]
                 .into_iter()
                 .collect(),
             true,
         );
-        assert!(GenerationManifest::new(&graph, [unready, plan])
+        assert!(generation(&project, [unready, plan])
             .unwrap_err()
             .message()
             .contains("not ready"));
 
         let stale_plan = receipt(
-            &graph,
-            "plan",
+            &project,
+            "clients",
             [("application".into(), digest_bytes(b"stale"))]
                 .into_iter()
                 .collect(),
             true,
         );
-        assert!(GenerationManifest::new(&graph, [application, stale_plan])
+        assert!(generation(&project, [application, stale_plan])
             .unwrap_err()
             .message()
             .contains("stale dependency"));

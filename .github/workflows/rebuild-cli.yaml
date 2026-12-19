@@ -1,0 +1,76 @@
+name: Rebuild tagged CLI archives
+run-name: Rebuild CLI archives for ${{ inputs.tag }}
+
+# Recovery for a tag whose registry uploads succeeded. Only produce Actions
+# artifacts. A maintainer can verify them before attaching them to the release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The packaging action only publishes releases on tag events. Run the
+    # workflow from main and check out the requested tag explicitly.
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      # Match the targets in workflows-rust/release.yaml@v2.3.0.
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-freebsd }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04, target: arm-unknown-linux-musleabi }
+          - { os: ubuntu-24.04, target: i686-unknown-linux-musl }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: i686-pc-windows-msvc }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Expected a release tag in vX.Y.Z form" >&2
+            exit 1
+          }
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+        env:
+          # v5.0.0 predates the LF rule for checksummed SQL migrations.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+
+      - name: Verify CLI version
+        shell: bash
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e --arg version "${RELEASE_TAG#v}" '
+              any(.packages[]; .name == "distributed_cli" and .version == $version)'
+
+      - uses: houseabsolute/actions-rust-cross@fe6ede73c7f0a50412ec05994e2aa5a7bf635eac # v1.0.7
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          args: --locked --release --package distributed_cli --bin distributed
+          strip: true
+
+      - uses: houseabsolute/actions-rust-release@c44c1813a888b1d070680a3783d0ed0d8cc2b6b6 # v0.0.7
+        with:
+          executable-name: distributed
+          target: ${{ matrix.target }}
+          changes-file: CHANGELOG.md

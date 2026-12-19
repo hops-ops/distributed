@@ -7,11 +7,52 @@ pub(super) fn protocol_storage_error<DB: SqlxRepoBackend>(
     ProjectionProtocolError::Repository(repository_storage_error::<DB>(operation, error))
 }
 
-pub(super) fn corrupt_storage(message: impl Into<String>) -> ProjectionProtocolError {
-    ProjectionProtocolError::InvalidBatch(format!(
-        "corrupt projection protocol storage: {}",
-        message.into()
-    ))
+/// Decode a protocol column while preserving the backend and operation in errors.
+pub(super) trait ProjectionRow: Row
+where
+    Self::Database: SqlxRepoBackend,
+{
+    fn field<'r, T>(
+        &'r self,
+        column: &'static str,
+        operation: &'static str,
+    ) -> Result<T, ProjectionProtocolError>
+    where
+        T: Type<Self::Database> + sqlx::Decode<'r, Self::Database>,
+        &'static str: sqlx::ColumnIndex<Self>,
+    {
+        self.try_get(column)
+            .map_err(|error| protocol_storage_error::<Self::Database>(operation, error))
+    }
+}
+
+impl<R: Row> ProjectionRow for R where R::Database: SqlxRepoBackend {}
+
+pub(super) fn push_partition_filter<DB>(
+    builder: &mut QueryBuilder<DB>,
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+) where
+    DB: SqlxRepoBackend,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+{
+    builder.push(" WHERE topology_hash = ");
+    builder.push_bind(topology.digest().as_slice());
+    builder.push(" AND partition_hash = ");
+    builder.push_bind(partition.digest().as_slice());
+}
+
+pub(super) fn push_partition_values<DB>(
+    builder: &mut QueryBuilder<DB>,
+    topology: &ProjectorTopologyId,
+    partition: &PartitionId,
+) where
+    DB: SqlxRepoBackend,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+{
+    builder.push_bind(topology.digest().as_slice());
+    builder.push(", ");
+    builder.push_bind(partition.digest().as_slice());
 }
 
 pub(super) fn to_i64<DB: SqlxRepoBackend>(
@@ -32,10 +73,6 @@ pub(super) fn from_i64<DB: SqlxRepoBackend>(
 ) -> Result<u64, ProjectionProtocolError> {
     u64::try_from(value)
         .map_err(|_| corrupt_storage(format!("{} {field} value {value} is negative", DB::BACKEND)))
-}
-
-pub(super) fn digest_bytes(value: [u8; 32]) -> Vec<u8> {
-    value.to_vec()
 }
 
 pub(super) fn decode_digest(
@@ -103,4 +140,18 @@ pub(super) fn decode_observation_kind(
 ) -> Result<ProjectionObservationKind, ProjectionProtocolError> {
     ProjectionObservationKind::from_storage_str(value)
         .ok_or_else(|| corrupt_storage(format!("unknown projection observation kind `{value}`")))
+}
+
+pub(super) fn decode_program_id(
+    value: Option<String>,
+) -> Result<Option<crate::projection::ProjectionProgramId>, ProjectionProtocolError> {
+    value
+        .map(|value| {
+            crate::projection::ProjectionProgramId::parse(&value).map_err(|error| {
+                corrupt_storage(format!(
+                    "invalid stored projection program identity: {error}"
+                ))
+            })
+        })
+        .transpose()
 }

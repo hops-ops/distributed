@@ -4,13 +4,16 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { waitForProjectedTodo } from './lifecycle-command-proof.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const frameworkRoot = resolve(root, '../../js');
 const application = resolve(root, 'crates/todo-domain/src/commands/force_archive.rs');
+const clientPage = resolve(root, 'ui/src/routes/todos/+page.svelte');
+const publicDocument = resolve(root, 'ui/src/routes/chat/+layout.public.graphql');
 const framework = resolve(frameworkRoot, 'src/sveltekit/lifecycle.ts');
 const lifecycleFile = resolve(root, '.distributed/lifecycle/dev.json');
-const baseURL = process.env.E2E_UI_ORIGIN || 'http://127.0.0.1:5180';
+const baseURL = process.env.PUBLIC_ORIGIN || process.env.E2E_UI_ORIGIN || 'http://localhost:8791';
 const apiURL = process.env.E2E_API_ORIGIN || 'http://127.0.0.1:8791';
 const timeoutMs = 120_000;
 const lifecycleBuildTimeoutMs = 300_000;
@@ -85,6 +88,8 @@ const fixtureIO = kubeWorkload
 		};
 const original = fixtureIO.read(application);
 const frameworkOriginal = fixtureIO.read(framework);
+const clientOriginal = fixtureIO.read(clientPage);
+const publicOriginal = fixtureIO.read(publicDocument);
 
 async function waitFor(predicate, label, timeout = timeoutMs) {
 	const started = Date.now();
@@ -158,6 +163,7 @@ async function transition(page, path, source, expectedReplicaRestore, assertGate
 		if ((request.postData() ?? '').includes('todos_create')) mutationRequests += 1;
 	};
 	page.on('request', onRequest);
+	const editStarted = performance.now();
 	fixtureIO.write(path, source);
 
 	if (assertGate) {
@@ -206,9 +212,21 @@ async function transition(page, path, source, expectedReplicaRestore, assertGate
 		},
 		'controlled browser reload restoration',
 		lifecycleBuildTimeoutMs
-	);
+	).catch(async (error) => {
+		const browserState = await page.evaluate(() => {
+			const capsule = JSON.parse(sessionStorage.getItem('@hops-ops/distributed/reload-capsule/v1') || 'null');
+			return {
+				generation: document.querySelector('meta[name="distributed-generation"]')?.getAttribute('content'),
+				capsulePhase: capsule?.phase,
+				capsuleTarget: capsule?.to?.generationId,
+				restoredEvents: globalThis.__distributedReloadEvents?.length
+			};
+		}).catch(() => undefined);
+		throw new Error(`${error.message}; browser=${JSON.stringify(browserState)}`, { cause: error });
+	});
 	assert.equal(restored.replicaCaptured, true, 'authenticated replica must participate');
 	assert.equal(restored.replicaRestored, expectedReplicaRestore);
+	console.log('lifecycle-reload:', path, 'edit to restored document', Math.round(performance.now() - editStarted), 'ms');
 	assert.equal(
 		documentRequests.length,
 		1,
@@ -229,11 +247,59 @@ async function transition(page, path, source, expectedReplicaRestore, assertGate
 	}
 	page.off('framenavigated', onNavigation);
 	page.off('request', onRequest);
+	// Readability alone does not prove the retained API reopened its write gate.
+	const title = `after-reload-${Date.now()}`;
+	const response = page.waitForResponse((result) => result.request().method() === 'POST' &&
+		(result.request().postData() ?? '').includes('todos_create'));
+	await page.locator('#todo-title').fill(title);
+	await page.getByRole('button', { name: /^add$/i }).click();
+	const mutation = await response;
+	assert.equal(mutation.status(), 200, 'active generation must accept commands');
+	const body = await mutation.json();
+	assert.ok(!body.errors?.length);
+	assert.equal(body.extensions.distributed.generation.generationId, after.active.generationId);
+	assert.equal(body.extensions.distributed.generation.releaseId, after.active.releaseId);
+	assert.ok(body.extensions.distributed.command, 'actual command receipt required');
+	const todo = body.data.todos_create;
+	assert.equal(todo.title, title);
+	assert.equal(typeof todo.todo_id, 'string');
+	const requestHeaders = await mutation.request().allHeaders();
+	const headers = Object.fromEntries(
+		['authorization', 'x-user-id', 'x-roles']
+			.filter((name) => requestHeaders[name] !== undefined)
+			.map((name) => [name, requestHeaders[name]])
+	);
+	const attempts = await waitForProjectedTodo(async (remainingMs) => {
+		const result = await page.request.post(mutation.url(), {
+			headers,
+			timeout: remainingMs,
+			data: {
+				query: `query ReloadTodoProof($id: String!) {
+					todos(where: { todo_id: { _eq: $id } }, limit: 1) {
+						todo_id owner_id title status
+					}
+				}`,
+				variables: { id: todo.todo_id }
+			}
+		});
+		assert.equal(result.status(), 200, 'authoritative Todo query must succeed');
+		return result.json();
+	}, todo, timeoutMs);
+	console.log(`lifecycle-reload: ${relative(root, path)} command accepted and projected (${attempts} queries)`);
+	// @load is not @live. Reloading before projection can seed an empty result
+	// that never changes, even though the projector subsequently commits the row.
+	// Now discard browser optimism and prove fresh SSR + hydration independently.
+	await page.reload({waitUntil: 'domcontentloaded'});
+	await page.locator('[data-todo-id]').filter({hasText: title}).waitFor({timeout: timeoutMs});
+	console.log(`lifecycle-reload: ${relative(root, path)} fresh page confirmed ${todo.todo_id}`);
+	await waitFor(() => page.evaluate(() => globalThis.__distributedReloadState !== undefined), 'hydration after command proof');
+	await page.evaluate(() => { globalThis.__distributedReloadState.value = 'preserve-me'; });
+	await waitForBrowserParticipant(page);
 }
 
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({
-	storageState: resolve(root, 'e2e/.auth/alice.json')
+	storageState: process.env.E2E_RELOAD_STORAGE_STATE || resolve(root, 'e2e/.auth/alice.json')
 });
 await context.addInitScript(() => {
 	globalThis.__distributedReloadEvents = [];
@@ -267,6 +333,30 @@ try {
 	await page.evaluate(() => {
 		globalThis.__distributedReloadState.value = 'preserve-me';
 	});
+	// Markup is Vite's responsibility. A full navigation would lose this
+	// in-memory value even if the browser restored the declared reload state.
+	await page.evaluate(() => { globalThis.hmrMarker = 'same document'; });
+	const markup = clientOriginal.replace('Capture something that needs doing…', 'Warm edit');
+	assert.notEqual(markup, clientOriginal);
+	const markupStarted = performance.now();
+	fixtureIO.write(clientPage, markup);
+	await page.getByPlaceholder('Warm edit').waitFor();
+	console.log('lifecycle-reload: markup visible in', Math.round(performance.now() - markupStarted), 'ms');
+	assert.equal(await page.evaluate(() => globalThis.hmrMarker), 'same document');
+	assert.equal((await lifecycleState()).active.generationId, baseline.active.generationId);
+	assert.equal(preparingEvents.length, 0);
+	fixtureIO.write(clientPage, clientOriginal);
+	await page.getByPlaceholder('Capture something that needs doing…').waitFor();
+
+	// Two different client contracts live in this route. Only the public
+	// query changes, so the Rust API stays up across both transitions.
+	for (const limit of [26, 27]) {
+		const document = publicOriginal.replace('Int! = 25', 'Int! = ' + limit);
+		assert.notEqual(document, publicOriginal);
+		await transition(page, publicDocument, document, false);
+		assert.deepEqual((await lifecycleState()).members.api, baseline.members.api,
+			'client-only reload must retain the same verified API instance');
+	}
 
 	const compatible = `${original}\n// lifecycle-compatible source-only rebuild\n`;
 	await transition(page, application, compatible, true, true);
@@ -280,10 +370,12 @@ try {
 	);
 	assert.notEqual(incompatible, compatible, 'incompatible fixture edit must apply');
 	await transition(page, application, incompatible, false);
-	console.log('lifecycle-reload: application + framework + incompatible transitions OK');
+	console.log('lifecycle-reload: client-only + application + framework + incompatible transitions accept commands');
 } finally {
 	fixtureIO.write(application, original);
 	fixtureIO.write(framework, frameworkOriginal);
+	fixtureIO.write(clientPage, clientOriginal);
+	fixtureIO.write(publicDocument, publicOriginal);
 	await waitFor(async () => {
 		const state = await lifecycleState();
 		return state?.phase === 'active' &&

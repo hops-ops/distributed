@@ -3,6 +3,7 @@ export { engineRoleFromGroups, roleFromGroups } from './roles';
 type SessionLike = {
 	user?: {
 		id?: string | null;
+		groups?: readonly string[];
 		username?: string | null;
 		name?: string | null;
 		email?: string | null;
@@ -47,6 +48,13 @@ export function sessionPrincipalId(
 		session?.user?.id?.trim() ??
 		''
 	);
+}
+
+/** Non-secret partition for drafts on pages without an active replica. */
+export function reloadScope(session: SessionLike): string | undefined {
+	if (!session?.user) return 'anonymous';
+	const principal = sessionPrincipalId(session);
+	return principal ? JSON.stringify([principal, [...(session.user.groups ?? [])].sort()]) : undefined;
 }
 
 /** True when a message/game row belongs to the signed-in principal. */

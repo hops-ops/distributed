@@ -19,23 +19,10 @@ pub(crate) fn is_pure_introspection_request(request: &mut Request) -> bool {
     let Ok(document) = request.parsed_query() else {
         return false;
     };
-    let mut operations = document.operations.iter();
-    let operation = if let Some(requested) = operation_name.as_deref() {
-        operations
-            .find(|(name, _)| name.map(|name| name.as_str()) == Some(requested))
-            .map(|(_, operation)| operation)
-    } else {
-        let first = operations.next().map(|(_, operation)| operation);
-        if operations.next().is_some() {
-            None
-        } else {
-            first
-        }
-    };
-    let Some(operation) = operation else {
+    let Some(operation) = selected_operation(document, operation_name.as_deref()) else {
         return false;
     };
-    if operation.node.ty != async_graphql::parser::types::OperationType::Query {
+    if operation.ty != async_graphql::parser::types::OperationType::Query {
         return false;
     }
 
@@ -99,7 +86,7 @@ pub(crate) fn is_pure_introspection_request(request: &mut Request) -> bool {
 
     let mut remaining_selections = REQUEST_ANALYSIS_MAX_SELECTIONS;
     selection_is_introspection_only(
-        &operation.node.selection_set.node,
+        &operation.selection_set.node,
         document,
         &mut BTreeSet::new(),
         &mut HashMap::new(),
@@ -110,7 +97,7 @@ pub(crate) fn is_pure_introspection_request(request: &mut Request) -> bool {
 
 /// Resolve whether GraphiQL should be enabled from environment variables.
 ///
-/// Policy (scaffold + operators):
+/// Policy:
 /// - `GRAPHIQL` if set: on unless value is `0` / `false` / `off` / `no` (case-insensitive)
 /// - else: **off** when `RUST_ENV` / `ENV` / `APP_ENV` is `production` or `prod`
 /// - else: **on** (local/dev default)
@@ -172,15 +159,55 @@ mod graphiql_env_tests {
         ));
     }
 
+    /// Without `GRAPHIQL`, GraphiQL is on unless `RUST_ENV`, `ENV` or
+    /// `APP_ENV` names production.
     #[test]
-    fn non_production_enables_graphiql_by_default() {
-        assert!(graphiql_enabled_from_env_vars(
-            None,
-            Some("development"),
-            None,
-            None
-        ));
-        assert!(graphiql_enabled_from_env_vars(None, None, None, None));
+    fn graphiql_is_on_unless_env_or_app_env_names_production() {
+        struct Case {
+            name: &'static str,
+            rust_env: Option<&'static str>,
+            env: Option<&'static str>,
+            app_env: Option<&'static str>,
+            enabled: bool,
+        }
+        const CASES: &[Case] = &[
+            Case {
+                name: "RUST_ENV=development enables it",
+                rust_env: Some("development"),
+                env: None,
+                app_env: None,
+                enabled: true,
+            },
+            Case {
+                name: "no environment variable enables it",
+                rust_env: None,
+                env: None,
+                app_env: None,
+                enabled: true,
+            },
+            Case {
+                name: "ENV=production disables it",
+                rust_env: None,
+                env: Some("production"),
+                app_env: None,
+                enabled: false,
+            },
+            Case {
+                name: "APP_ENV=prod disables it",
+                rust_env: None,
+                env: None,
+                app_env: Some("prod"),
+                enabled: false,
+            },
+        ];
+        for case in CASES {
+            assert_eq!(
+                graphiql_enabled_from_env_vars(None, case.rust_env, case.env, case.app_env),
+                case.enabled,
+                "{}",
+                case.name
+            );
+        }
     }
 
     #[test]
@@ -202,22 +229,6 @@ mod graphiql_env_tests {
             None,
             None,
             None
-        ));
-    }
-
-    #[test]
-    fn env_and_app_env_aliases() {
-        assert!(!graphiql_enabled_from_env_vars(
-            None,
-            None,
-            Some("production"),
-            None
-        ));
-        assert!(!graphiql_enabled_from_env_vars(
-            None,
-            None,
-            None,
-            Some("prod")
         ));
     }
 }

@@ -29,9 +29,13 @@ async function main(): Promise<void> {
 			`${configPath} must export distributedViteOptions for lifecycle-owned client generation`
 		);
 	}
+	// Only a dev stage seeded with receipt-verified outputs carries this list.
+	const changed: unknown = JSON.parse(process.env.DISTRIBUTED_LIFECYCLE_CHANGED ?? '[]');
 	await generateDistributedSvelteKitLifecycle(options, {
 		projectRoot: requiredEnvironment('DISTRIBUTED_LIFECYCLE_ROOT'),
-		stage: requiredEnvironment('DISTRIBUTED_LIFECYCLE_STAGE')
+		stage: requiredEnvironment('DISTRIBUTED_LIFECYCLE_STAGE'),
+		changed: Array.isArray(changed) && changed.every((path) => typeof path === 'string' && !isAbsolute(path))
+			? changed : []
 	});
 }
 

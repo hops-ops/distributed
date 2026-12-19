@@ -23,9 +23,6 @@ impl GraphqlEngine {
     }
 
     pub fn sdl_for_role(&self, role: &str) -> Option<String> {
-        if !self.inner.roles.contains(role) && role != self.inner.anonymous_role {
-            // Still allow any role that has a built schema.
-        }
         self.inner.schemas.get(role).map(|s| s.sdl())
     }
 
@@ -40,7 +37,7 @@ impl GraphqlEngine {
             .role_surfaces
             .get(role)
             .ok_or_else(|| format!("role `{role}` is not configured for GraphQL"))?;
-        graphql_sdl_from_surface(surface)
+        graphql_sdl_from_surface(surface).map_err(|error| error.to_string())
     }
 
     /// Return the exact role Surface instance used to construct the runtime
@@ -57,13 +54,18 @@ impl GraphqlEngine {
         self.inner.service_id.as_deref()
     }
 
+    /// The lifecycle gate taken from the bound service.
+    pub(crate) fn lifecycle(&self) -> &crate::microsvc::LifecycleGate {
+        &self.inner.lifecycle
+    }
+
     pub(crate) fn typed_command_binding(&self) -> Option<&TypedServiceCommandBinding> {
         self.inner.command_binding.as_ref()
     }
 
     pub(crate) fn typed_command_contracts_for_service(
         &self,
-    ) -> Result<Vec<crate::graphql::command_contract::TypedCommandContract>, String> {
+    ) -> Result<Vec<crate::command::TypedCommandContract>, String> {
         Ok(self.inner.typed_commands.contracts_for_binding())
     }
 
@@ -83,17 +85,12 @@ impl GraphqlEngine {
     ) -> Result<DistributedClientSurfaceExport, ClientManifestError> {
         let service_id = self.client_export_service_id()?;
         let surface = self.surface_for_role(role).ok_or_else(|| {
-            ClientManifestError(format!("role `{role}` is not configured for GraphQL"))
+            ClientManifestError::Invalid(format!("role `{role}` is not configured for GraphQL"))
         })?;
         DistributedClientSurfaceExport::from_selected_with_execution(
             service_id,
             surface,
-            ClientExecutionLimits::from_runtime(
-                self.inner.max_depth,
-                self.inner.max_complexity,
-                self.inner.max_bool_width,
-                self.inner.max_in_list,
-            )?,
+            self.inner.client_execution.clone(),
         )
     }
 
@@ -117,7 +114,7 @@ impl GraphqlEngine {
             .get(application)
             .cloned()
             .ok_or_else(|| {
-                ClientManifestError(format!(
+                ClientManifestError::Invalid(format!(
                     "application surface `{application}` is not registered"
                 ))
             })?;
@@ -137,14 +134,14 @@ impl GraphqlEngine {
             ..
         } = &surface.selection
         else {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "registered application surface `{application}` has invalid identity"
             )));
         };
         if requested_eligible_roles != *registered_roles
             || requested_schema_roles != *registered_schema_roles
         {
-            return Err(ClientManifestError(format!(
+            return Err(ClientManifestError::Invalid(format!(
                 "application surface `{application}` is registered for eligible roles [{}] and schema roles [{}], not eligible [{}] and schema [{}]",
                 registered_roles.join(", "),
                 registered_schema_roles.join(", "),
@@ -155,12 +152,7 @@ impl GraphqlEngine {
         DistributedClientSurfaceExport::from_selected_with_execution(
             service_id,
             surface,
-            ClientExecutionLimits::from_runtime(
-                self.inner.max_depth,
-                self.inner.max_complexity,
-                self.inner.max_bool_width,
-                self.inner.max_in_list,
-            )?,
+            self.inner.client_execution.clone(),
         )
     }
 
@@ -176,7 +168,7 @@ impl GraphqlEngine {
 
     fn client_export_service_id(&self) -> Result<String, ClientManifestError> {
         self.inner.service_id.clone().ok_or_else(|| {
-            ClientManifestError(
+            ClientManifestError::Invalid(
                 "client export requires a service ID; construct the engine with GraphqlEngine::from_schema_catalog or GraphqlEngineBuilder::service_id"
                     .into(),
             )
@@ -189,11 +181,16 @@ impl GraphqlEngine {
 
     /// Identity configuration used by GraphQL HTTP handlers.
     pub fn identity_config(&self) -> &IdentityConfig {
+        self.inner.identity.config()
+    }
+
+    pub(crate) fn identity(&self) -> &IdentityResolver {
         &self.inner.identity
     }
 
-    pub(crate) fn identity_validator(&self) -> Option<&OidcValidator> {
-        self.inner.identity_validator.as_ref()
+    /// Bounds applied to each origin WebSocket connection.
+    pub fn websocket_limits(&self) -> WebsocketLimits {
+        self.inner.websocket
     }
 
     /// Whether unknown/ungranted client `where` and `order_by` keys fail closed.
@@ -205,5 +202,17 @@ impl GraphqlEngine {
     /// Hub used by live subscriptions (tests may publish directly).
     pub fn change_hub(&self) -> &crate::graphql::subscribe::ChangeHub {
         &self.inner.change_hub
+    }
+
+    /// Active live producers: one per distinct shared live read, however
+    /// many subscribers follow it.
+    pub fn live_producer_count(&self) -> usize {
+        self.inner.change_hub.subscriber_count()
+    }
+
+    /// Active live subscription streams. Identical reads share one producer
+    /// ([`live_producer_count`](Self::live_producer_count)).
+    pub fn live_subscriber_count(&self) -> usize {
+        self.inner.live.subscriber_count()
     }
 }

@@ -3,11 +3,9 @@ import {
 	type DistributedCommandMetadata,
 	type DistributedCommandState
 } from '../../../protocol.js';
-import {
-	matchReplicaTrustedPresetInventory,
-	verifyReplicaCommandReceipt,
-	type ReplicaPreparedCommand
-} from '../../commands.js';
+import { matchReplicaTrustedPresetInventory } from '../../commands/presets.js';
+import { verifyReplicaCommandReceipt } from '../../commands/receipt.js';
+import type { ReplicaPreparedCommand } from '../../commands/types.js';
 import type {
 	CapturedAuthority,
 	ReplicaCommandStatus,
@@ -26,7 +24,7 @@ import {
 export function requireStatusEnvelope<TInput, TOutput>(
 	result: ReplicaCommandTransportResult,
 	artifact: ReplicaCommandStatusArtifact,
-	prepared: ReplicaPreparedCommand<TInput, TOutput>,
+	prepared: ReplicaPreparedCommand<TInput, TOutput> | string,
 	authority: CapturedAuthority,
 	contract: ReplicaCommandSurfaceContract
 ): ReplicaCommandStatus {
@@ -57,25 +55,19 @@ export function requireStatusEnvelope<TInput, TOutput>(
 		contract.trustedPresets,
 		distributed.trustedPresets
 	);
+	const commandId = typeof prepared === 'string' ? prepared : prepared.commandId;
 	const metadata = distributed.command;
 	if (metadata === undefined) {
 		if (state !== 'unknown' && state !== 'expired') {
 			throw new Error('command status omitted required causal metadata');
 		}
-		return Object.freeze({
-			commandId: prepared.commandId,
-			state
-		});
+		return Object.freeze({ commandId, state });
 	}
-	verifyReplicaCommandReceipt(prepared, metadata);
-	if (metadata.state !== state) {
+	if (typeof prepared !== 'string') verifyReplicaCommandReceipt(prepared, metadata);
+	if (metadata.commandId !== commandId || metadata.state !== state) {
 		throw new Error('command status data and causal metadata disagree');
 	}
-	return Object.freeze({
-		commandId: prepared.commandId,
-		state,
-		metadata
-	});
+	return Object.freeze({ commandId, state, metadata });
 }
 
 export function commandStatusOutput(

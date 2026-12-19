@@ -10,185 +10,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::contracts::ContractCatalog;
-
-use super::graph::source_uses_output;
+use super::project::{APPLICATION_NODE, CLIENT_NODE};
 use super::{
-    digest_bytes, validate_content_identity, validate_portable_path, validate_stable_value,
-    ArtifactNodeReceipt, DistributedSourceIdentity, GenerationManifest, LifecycleConfig,
-    LifecycleDevConfig, LifecycleError, LifecycleGraph, ReleaseManifest,
-    LIFECYCLE_CONFIG_SCHEMA_VERSION,
+    digest_bytes, validate_content_identity, validate_portable_path, ArtifactNodeReceipt,
+    GenerationManifest, LifecycleError, LifecycleProjectPlan, LifecycleStep, ReleaseManifest,
+    GENERATED_DIRECTORY_MARKER, LIFECYCLE_CLI_EXECUTABLE_ENV,
 };
+use crate::contracts::MAX_CATALOG_GLOB_MATCHES;
+use crate::process::ProcessGroup;
 
-pub const LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION: u32 = 1;
-const MAX_EXECUTORS: usize = 256;
-const MAX_EXECUTOR_ARGS: usize = 256;
-const MAX_EXECUTOR_ARG_BYTES: usize = 16 * 1024;
-const MAX_HASHED_FILES: usize = 8192;
-const MAX_HASHED_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_HASHED_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_HASH_DEPTH: usize = 64;
+pub(super) const MAX_HASHED_FILES: usize = 8192;
+pub(super) const MAX_HASHED_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_HASHED_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_HASH_DEPTH: usize = 64;
 const MAX_EXECUTOR_STDERR_BYTES: usize = 64 * 1024;
 const MAX_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LifecycleExecutor {
-    /// Stable tool identity (for example a compiler version plus config digest).
-    pub identity: String,
-    /// Executable name or path. Commands are invoked directly, never by a shell.
-    pub program: String,
-    /// Argument vector. `{root}`, `{stage}`, and `{node}` are expanded per invocation.
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Optional declared node output that receives the executor's stdout bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stdout: Option<String>,
-}
-
-impl LifecycleExecutor {
-    fn validate(&self, name: &str) -> Result<(), LifecycleError> {
-        validate_stable_value(name, "lifecycle executor name")?;
-        validate_content_identity(&self.identity, "lifecycle executor identity")?;
-        validate_stable_value(&self.program, "lifecycle executor program")?;
-        if self.args.len() > MAX_EXECUTOR_ARGS
-            || self.args.iter().map(String::len).sum::<usize>() > MAX_EXECUTOR_ARG_BYTES
-        {
-            return Err(LifecycleError::new(format!(
-                "executor `{name}` exceeds argument bounds"
-            )));
-        }
-        if self.args.iter().any(|arg| arg.contains('\0')) {
-            return Err(LifecycleError::new(format!(
-                "executor `{name}` contains a NUL argument"
-            )));
-        }
-        if let Some(stdout) = &self.stdout {
-            validate_portable_path(stdout, "lifecycle executor stdout")?;
-        }
-        Ok(())
-    }
-}
-
-/// Path/target-only lifecycle selection plus explicit native command adapters.
-/// Artifact membership remains owned by the contract catalog.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LifecycleBuildConfig {
-    pub schema_version: u32,
-    pub application: String,
-    pub source: DistributedSourceIdentity,
-    pub roots: BTreeSet<String>,
-    pub executors: BTreeMap<String, LifecycleExecutor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dev: Option<LifecycleDevConfig>,
-}
-
-impl LifecycleBuildConfig {
-    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, LifecycleError> {
-        let metadata = fs::symlink_metadata(path.as_ref()).map_err(|error| {
-            LifecycleError::new(format!(
-                "failed to inspect lifecycle config `{}`: {error}",
-                path.as_ref().display()
-            ))
-        })?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(LifecycleError::new(
-                "lifecycle config must be a regular non-symlink file",
-            ));
-        }
-        if metadata.len() > 1024 * 1024 {
-            return Err(LifecycleError::new("lifecycle config exceeds 1 MiB"));
-        }
-        let bytes = fs::read(path.as_ref()).map_err(|error| {
-            LifecycleError::new(format!(
-                "failed to read lifecycle config `{}`: {error}",
-                path.as_ref().display()
-            ))
-        })?;
-        let config: Self = serde_json::from_slice(&bytes).map_err(|error| {
-            LifecycleError::new(format!(
-                "failed to parse lifecycle config `{}`: {error}",
-                path.as_ref().display()
-            ))
-        })?;
-        config.validate()?;
-        Ok(config)
-    }
-
-    pub fn lifecycle(&self) -> LifecycleConfig {
-        LifecycleConfig {
-            schema_version: LIFECYCLE_CONFIG_SCHEMA_VERSION,
-            application: self.application.clone(),
-            source: self.source.clone(),
-            roots: self.roots.clone(),
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), LifecycleError> {
-        if self.schema_version != LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION {
-            return Err(LifecycleError::new(format!(
-                "unsupported lifecycle build config schema version {}; expected {}",
-                self.schema_version, LIFECYCLE_BUILD_CONFIG_SCHEMA_VERSION
-            )));
-        }
-        self.lifecycle().validate()?;
-        if self.executors.is_empty() || self.executors.len() > MAX_EXECUTORS {
-            return Err(LifecycleError::new(format!(
-                "lifecycle executors must contain 1..={MAX_EXECUTORS} entries"
-            )));
-        }
-        for (name, executor) in &self.executors {
-            executor.validate(name)?;
-        }
-        if let Some(dev) = &self.dev {
-            dev.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct LifecycleBuildOptions {
-    pub root: PathBuf,
-    pub catalog: PathBuf,
-    pub config: PathBuf,
-    pub out: PathBuf,
-    pub check: bool,
-    pub lock_timeout: Duration,
-    /// Optional downstream-closed node subset; other receipts are verified and reused.
-    pub nodes: Option<BTreeSet<String>>,
-    /// Optional content snapshot that must still match immediately before activation.
-    pub activation_inputs: Option<BTreeMap<String, String>>,
-    /// Optional cooperative cancellation shared with a supervising watcher.
-    pub cancel: Option<Arc<AtomicBool>>,
-}
-
-/// A lifecycle graph resolved from project metadata rather than user-authored
-/// lifecycle files.
-#[derive(Clone, Debug)]
-pub struct LifecycleProjectPlan {
-    /// Canonical lifecycle root shared by every owned application component.
-    pub root: PathBuf,
-    /// Tool-derived ownership catalog for generated application artifacts.
-    pub catalog: ContractCatalog,
-    /// Tool-derived executors, roots, source identity, and dev processes.
-    pub config: LifecycleBuildConfig,
-    /// Project-relative or absolute content-addressed lifecycle state directory.
-    pub out: PathBuf,
-}
 
 /// Per-invocation behavior for an already resolved lifecycle project.
 #[derive(Clone, Debug)]
 pub struct LifecycleBuildRequest {
     /// Build in an isolated stage and report drift without activation.
     pub check: bool,
-    /// Existing output set against which check-mode outputs are compared.
-    pub check_baseline: LifecycleCheckBaseline,
     /// Maximum time to wait for a concurrent lifecycle build.
     pub lock_timeout: Duration,
-    /// Optional downstream-closed node subset for incremental rebuilds.
-    pub nodes: Option<BTreeSet<String>>,
+    /// Reuse verified compiler outputs during development. Checks always rebuild.
+    pub incremental: bool,
     /// Optional source snapshot that must still match before activation.
     pub activation_inputs: Option<BTreeMap<String, String>>,
     /// Optional cooperative cancellation shared with a supervisor.
@@ -205,29 +51,6 @@ pub enum LifecycleActivation {
     /// Install the immutable generation but leave the current pointer untouched.
     /// The dev supervisor uses this while it proves replacement processes ready.
     Deferred,
-}
-
-/// Output set used as the baseline for a read-only lifecycle check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LifecycleCheckBaseline {
-    /// Compare staged outputs with catalog-owned files in the source workspace.
-    Workspace,
-    /// Compare staged outputs with the currently active immutable generation.
-    ActiveGeneration,
-}
-
-impl From<&LifecycleBuildOptions> for LifecycleBuildRequest {
-    fn from(options: &LifecycleBuildOptions) -> Self {
-        Self {
-            check: options.check,
-            check_baseline: LifecycleCheckBaseline::Workspace,
-            lock_timeout: options.lock_timeout,
-            nodes: options.nodes.clone(),
-            activation_inputs: options.activation_inputs.clone(),
-            cancel: options.cancel.clone(),
-            activation: LifecycleActivation::Immediate,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -255,39 +78,26 @@ pub struct LifecycleBuildReport {
     pub active_generation: Option<String>,
 }
 
-pub fn run_lifecycle_build(
-    options: &LifecycleBuildOptions,
-) -> Result<LifecycleBuildReport, LifecycleError> {
-    let root = options.root.canonicalize().map_err(|error| {
-        LifecycleError::new(format!(
-            "failed to resolve lifecycle root `{}`: {error}",
-            options.root.display()
-        ))
-    })?;
-    if !root.is_dir() {
-        return Err(LifecycleError::new("lifecycle root must be a directory"));
-    }
-    let catalog_path = resolve_under_root(&root, &options.catalog, "contract catalog")?;
-    let config_path = resolve_under_root(&root, &options.config, "lifecycle config")?;
-    let config = LifecycleBuildConfig::from_path(config_path)?;
-    let catalog = ContractCatalog::from_path_at_root(&catalog_path, &root)
-        .map_err(|error| LifecycleError::new(error.to_string()))?;
-    run_lifecycle_project_build(
-        &LifecycleProjectPlan {
-            root,
-            catalog,
-            config,
-            out: options.out.clone(),
-        },
-        &LifecycleBuildRequest::from(options),
-    )
-}
-
-/// Build a lifecycle project whose catalog and execution plan were derived by
-/// the CLI from Cargo metadata and project conventions.
+/// Stage the application manifest and, when configured, its clients.
 pub fn run_lifecycle_project_build(
     project: &LifecycleProjectPlan,
     request: &LifecycleBuildRequest,
+) -> Result<LifecycleBuildReport, LifecycleError> {
+    build(project, request, None, |_, _| Ok(()))
+}
+
+/// The dev server may have accepted several Vite edits without publishing a
+/// generation. Only its own active generation can use this newer baseline.
+pub(super) struct DevEdit {
+    pub serving: String,
+    pub paths: BTreeSet<String>,
+}
+
+pub(super) fn build(
+    project: &LifecycleProjectPlan,
+    request: &LifecycleBuildRequest,
+    edit: Option<DevEdit>,
+    before_install: impl FnOnce(&Path, &[String]) -> Result<(), LifecycleError>,
 ) -> Result<LifecycleBuildReport, LifecycleError> {
     if request.lock_timeout.is_zero() || request.lock_timeout > MAX_LOCK_TIMEOUT {
         return Err(LifecycleError::new(
@@ -303,12 +113,7 @@ pub fn run_lifecycle_project_build(
     if !root.is_dir() {
         return Err(LifecycleError::new("lifecycle root must be a directory"));
     }
-    let config = &project.config;
-    config.validate()?;
-    let catalog = &project.catalog;
-    let graph = LifecycleGraph::from_catalog(catalog, &config.lifecycle())?;
-    validate_executor_coverage(&graph, config)?;
-
+    project.validate()?;
     let out = resolve_output(&root, &project.out)?;
     let out_parent = out
         .parent()
@@ -321,17 +126,15 @@ pub fn run_lifecycle_project_build(
     } else {
         None
     };
-    let selected = selected_nodes(request.nodes.as_ref(), &graph)?;
-    let previous = if selected.len() == graph.nodes.len() {
-        None
+    let previous = if request.incremental && !request.check {
+        read_active_generation(&out)?
+            .filter(|id| edit.as_ref().is_none_or(|edit| edit.serving == *id))
+            .map(|id| load_generation(&out, project, &id))
+            .transpose()?
     } else {
-        Some(load_active_generation(&out, &graph)?)
-    };
-    let stage_parent = if request.check {
         None
-    } else {
-        Some(out_parent)
     };
+    let stage_parent = (!request.check).then_some(out_parent);
     let stage = match stage_parent {
         Some(parent) => tempfile::Builder::new()
             .prefix(".distributed-stage-")
@@ -342,10 +145,11 @@ pub fn run_lifecycle_project_build(
     }
     .map_err(io_error("create isolated lifecycle stage"))?;
 
-    let order = graph.topological_order()?;
+    let mut order = Vec::new();
     let mut executed = Vec::new();
-    let mut receipts = BTreeMap::new();
-    for node_id in &order {
+    let mut receipts = BTreeMap::<String, ArtifactNodeReceipt>::new();
+    for (id, kind, step) in project.steps() {
+        order.push(id.to_string());
         if request
             .cancel
             .as_ref()
@@ -353,82 +157,79 @@ pub fn run_lifecycle_project_build(
         {
             return Err(LifecycleError::canceled("lifecycle build was canceled"));
         }
-        let node = &graph.nodes[node_id];
-        if !selected.contains(node_id) {
-            let (previous_generation, previous_root) = previous.as_ref().unwrap();
-            let receipt = previous_generation.receipts[node_id].clone();
-            receipt.validate_against(node)?;
-            for (output, expected_identity) in &receipt.output_identities {
-                let source = previous_root.join(output);
-                let source_identity = hash_path(&source, previous_root)?;
-                if &source_identity != expected_identity {
-                    return Err(LifecycleError::new(format!(
-                        "active generation output `{output}` for node `{node_id}` disagrees with its receipt"
-                    )));
-                }
-                copy_path(&source, &stage.path().join(output))?;
-                let observed = hash_path(&stage.path().join(output), stage.path())?;
-                if &observed != expected_identity {
-                    return Err(LifecycleError::new(format!(
-                        "active generation output `{output}` for node `{node_id}` disagrees with its receipt"
-                    )));
+        let mut inputs = workspace_inputs(&root, id, step)?;
+        let mut dependencies = BTreeMap::new();
+        if let Some(app) = receipts.get(APPLICATION_NODE) {
+            inputs.extend(app.output_identities.clone());
+            dependencies.insert(APPLICATION_NODE.to_string(), app.receipt_id.clone());
+        }
+        // Client manifests may use Rust entrypoints independent of describe.
+        // A fresh application receipt therefore invalidates every surface.
+        let prior = previous
+            .as_ref()
+            .map(|(generation, root)| (&generation.receipts[id], root))
+            .filter(|(old, _)| {
+                old.executor_identity == step.executor.identity
+                    && old.dependency_receipts == dependencies
+            });
+        let mut changed = None;
+        if let Some((old, previous_root)) = prior {
+            if old.input_identities == inputs {
+                stage_verified_outputs(previous_root, stage.path(), old)?;
+                receipts.insert(id.into(), old.clone());
+                continue;
+            }
+            if id == CLIENT_NODE {
+                let paths = match &edit {
+                    Some(edit) => &edit.paths,
+                    None => &changed_paths(&old.input_identities, &inputs),
+                };
+                let json = serde_json::to_string(paths)
+                    .map_err(|error| LifecycleError::new(error.to_string()))?;
+                // Fall back to a clean stage for edits that could exceed OS limits.
+                if json.len() <= 32 * 1024 {
+                    stage_verified_outputs(previous_root, stage.path(), old)?;
+                    changed = Some(json);
                 }
             }
-            receipts.insert(node_id.clone(), receipt);
-            continue;
         }
-        let executor = &config.executors[&node.executor];
-        let input_identities = collect_node_inputs(&root, stage.path(), catalog, &graph, node_id)?;
-        let dependency_receipts = node
-            .dependencies
-            .iter()
-            .map(|dependency| {
-                let receipt: &ArtifactNodeReceipt = &receipts[dependency];
-                (dependency.clone(), receipt.receipt_id.clone())
-            })
-            .collect();
         execute_node(
             &root,
             stage.path(),
-            node_id,
-            &node.outputs,
-            executor,
-            request.check,
-            request.cancel.as_deref(),
+            id,
+            step,
+            request,
+            &project.cli_executable,
+            changed.as_deref(),
         )?;
-        let output_identities = collect_node_outputs(stage.path(), node_id, &graph)?;
-        let receipt = ArtifactNodeReceipt::new(
-            node,
-            executor.identity.clone(),
-            input_identities,
-            dependency_receipts,
-            output_identities,
-            true,
-        )?;
-        receipts.insert(node_id.clone(), receipt);
-        executed.push(node_id.clone());
-    }
-    reject_unowned_stage_files(stage.path(), &graph)?;
-    let generation = GenerationManifest::new(&graph, receipts.into_values())?;
-    let release = ReleaseManifest::new(&graph, &generation)?;
-    let compatibility_bytes = serde_json::to_vec(
-        &generation
-            .receipts
-            .values()
-            .map(|receipt| (&receipt.node_id, &receipt.output_identities))
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|error| LifecycleError::new(format!("serialize compatibility identity: {error}")))?;
-    let compatibility_id = digest_bytes(&compatibility_bytes);
-
-    let drift = if request.check {
-        match request.check_baseline {
-            LifecycleCheckBaseline::Workspace => compare_workspace_outputs(&root, &generation)?,
-            LifecycleCheckBaseline::ActiveGeneration => {
-                compare_active_outputs(&out, &generation)?
+        executed.push(id.to_string());
+        let outputs = collect_node_outputs(stage.path(), step)?;
+        // Vite has already delivered the markup. Keep the live document if
+        // generated code and boundary ownership stayed byte-identical.
+        if let (CLIENT_NODE, Some(edit), Some((old, _))) = (id, &edit, prior) {
+            if outputs == old.output_identities
+                && edit
+                    .paths
+                    .iter()
+                    .all(|path| super::project::vite_edit(path))
+            {
+                receipts.insert(id.into(), old.clone());
+                continue;
             }
         }
+        let receipt = ArtifactNodeReceipt::new(id, kind, step, inputs, dependencies, outputs)?;
+        receipts.insert(id.to_string(), receipt);
+    }
+    reject_unowned_stage_files(stage.path(), project)?;
+    let generation = GenerationManifest::new(project, receipts)?;
+    let release = ReleaseManifest::new(&generation)?;
+    let compatibility_id = compatibility_id(&generation)?;
+
+    let drift = if request.check {
+        compare_active_outputs(&out, &generation)?
     } else {
+        // Keep a failed or superseded dev build inside the disposable stage.
+        before_install(&root, &executed)?;
         if request
             .cancel
             .as_ref()
@@ -442,7 +243,7 @@ pub fn run_lifecycle_project_build(
         read_active_generation(&out)?
     } else {
         if let Some(expected) = &request.activation_inputs {
-            let observed = lifecycle_input_snapshot(&root, catalog, &graph)?;
+            let observed = lifecycle_input_snapshot(&root, project)?;
             if &observed != expected {
                 return Err(LifecycleError::superseded(
                     "lifecycle build was superseded by newer input content before activation",
@@ -452,16 +253,13 @@ pub fn run_lifecycle_project_build(
         write_manifest(
             stage.path(),
             "generation.json",
-            &generation.canonical_bytes(&graph)?,
+            &generation.canonical_bytes(project)?,
         )?;
-        write_manifest(
-            stage.path(),
-            "release.json",
-            &release.canonical_bytes(&graph, &generation)?,
-        )?;
+        write_manifest(stage.path(), "release.json", &release.canonical_bytes()?)?;
         install_generation(stage, &out, &generation.generation_id)?;
         if request.activation == LifecycleActivation::Immediate {
             write_active_generation(&out, &generation.generation_id, &release.release_id)?;
+            prune_generations(&out, &generation.generation_id);
             Some(generation.generation_id.clone())
         } else {
             read_active_generation(&out)?
@@ -471,7 +269,7 @@ pub fn run_lifecycle_project_build(
     Ok(LifecycleBuildReport {
         ok: !request.check || drift.is_empty(),
         check: request.check,
-        graph_id: graph.graph_id,
+        graph_id: generation.lifecycle_graph_id,
         generation_id: generation.generation_id,
         release_id: release.release_id,
         compatibility_id,
@@ -487,16 +285,24 @@ fn compare_active_outputs(
     generation: &GenerationManifest,
 ) -> Result<Vec<BuildDrift>, LifecycleError> {
     let active = read_active_generation(out)?;
-    let active_root = active.as_ref().map(|identity| out.join("generations").join(identity));
+    let active_root = active
+        .as_ref()
+        .map(|identity| out.join("generations").join(identity));
     let mut drift = Vec::new();
     for receipt in generation.receipts.values() {
         for (output, built_identity) in &receipt.output_identities {
             let active_identity = match &active_root {
-                Some(root) => match fs::symlink_metadata(root.join(output)) {
-                    Ok(_) => Some(hash_path(&root.join(output), root)?),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(io_error("inspect active generation output")(error)),
-                },
+                Some(root) => {
+                    let path = root.join(output);
+                    reject_symlink_components(out, &path, "active generation output")?;
+                    match fs::symlink_metadata(&path) {
+                        Ok(_) => Some(hash_path(&path, root)?),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(error) => {
+                            return Err(io_error("inspect active generation output")(error))
+                        }
+                    }
+                }
                 None => None,
             };
             if active_identity.as_ref() != Some(built_identity) {
@@ -512,74 +318,112 @@ fn compare_active_outputs(
     Ok(drift)
 }
 
-fn selected_nodes(
-    requested: Option<&BTreeSet<String>>,
-    graph: &LifecycleGraph,
-) -> Result<BTreeSet<String>, LifecycleError> {
-    let selected = requested
+pub(super) fn changed_paths(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
         .cloned()
-        .unwrap_or_else(|| graph.nodes.keys().cloned().collect());
-    if selected.is_empty() {
-        return Err(LifecycleError::new(
-            "lifecycle build node selection must not be empty",
-        ));
-    }
-    let unknown = selected
-        .iter()
-        .filter(|node| !graph.nodes.contains_key(*node))
-        .cloned()
-        .collect::<Vec<_>>();
-    if !unknown.is_empty() {
-        return Err(LifecycleError::new(format!(
-            "lifecycle build selects unknown nodes: {}",
-            unknown.join(", ")
-        )));
-    }
-    for (node_id, node) in &graph.nodes {
-        if !selected.contains(node_id)
-            && node
-                .dependencies
-                .iter()
-                .any(|dependency| selected.contains(dependency))
-        {
-            return Err(LifecycleError::new(format!(
-                "lifecycle build selection is not downstream-closed: `{node_id}` depends on a selected node"
-            )));
-        }
-    }
-    Ok(selected)
+        .collect()
 }
 
-fn load_active_generation(
-    out: &Path,
-    graph: &LifecycleGraph,
-) -> Result<(GenerationManifest, PathBuf), LifecycleError> {
-    let generation_id = read_active_generation(out)?.ok_or_else(|| {
-        LifecycleError::new("partial lifecycle build requires an active complete generation")
+fn compatibility_id(generation: &GenerationManifest) -> Result<String, LifecycleError> {
+    let outputs = generation
+        .receipts
+        .values()
+        .map(|receipt| (&receipt.node_id, &receipt.output_identities))
+        .collect::<Vec<_>>();
+    let bytes = serde_json::to_vec(&outputs).map_err(|error| {
+        LifecycleError::new(format!("serialize compatibility identity: {error}"))
     })?;
-    validate_content_identity(&generation_id, "active generation identity")?;
-    let root = out.join("generations").join(&generation_id);
-    reject_symlink_components(out, &root, "active generation")?;
-    let manifest_path = root.join("generation.json");
-    let metadata = fs::symlink_metadata(&manifest_path)
-        .map_err(io_error("inspect active generation manifest"))?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 16 * 1024 * 1024
-    {
-        return Err(LifecycleError::new(
-            "active generation manifest is missing, linked, or oversized",
+    Ok(digest_bytes(&bytes))
+}
+
+/// Resolve the generated public contract selected by the UI build. A separate
+/// packaging step uses the active generation and verifies its outputs again.
+pub(super) fn program_contract(
+    plan: &LifecycleProjectPlan,
+    report: Option<&LifecycleBuildReport>,
+) -> Result<(PathBuf, String), LifecycleError> {
+    let out = resolve_output(&plan.root, &plan.out)?;
+    if let Some(report) = report {
+        return Ok((
+            out.join("generations").join(&report.generation_id),
+            report.compatibility_id.clone(),
         ));
     }
-    let bytes = fs::read(&manifest_path).map_err(io_error("read active generation manifest"))?;
-    let manifest: GenerationManifest = serde_json::from_slice(&bytes).map_err(|error| {
-        LifecycleError::new(format!("invalid active generation manifest: {error}"))
+    let id = read_active_generation(&out)?.ok_or_else(|| {
+        LifecycleError::new(
+            "an active complete generation is required; run distributed build first",
+        )
     })?;
-    manifest.validate_against(graph)?;
-    if manifest.generation_id != generation_id {
+    let (generation, root) = load_generation(&out, plan, &id)?;
+    verify_outputs(plan, &root, &generation)?;
+    Ok((root, compatibility_id(&generation)?))
+}
+
+fn verify_outputs(
+    plan: &LifecycleProjectPlan,
+    root: &Path,
+    generation: &GenerationManifest,
+) -> Result<(), LifecycleError> {
+    for (id, _, step) in plan.steps() {
+        if collect_node_outputs(root, step)? != generation.receipts[id].output_identities {
+            return Err(LifecycleError::new(
+                "installed generation outputs disagree with their receipts",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn load_generation(
+    out: &Path,
+    plan: &LifecycleProjectPlan,
+    id: &str,
+) -> Result<(GenerationManifest, PathBuf), LifecycleError> {
+    validate_content_identity(id, "generation identity")?;
+    let root = out.join("generations").join(id);
+    reject_symlink_components(out, &root, "installed generation")?;
+    let manifest: GenerationManifest = read_bounded_manifest(
+        &root.join("generation.json"),
+        "installed generation manifest",
+        16,
+    )?;
+    manifest.validate_against(plan)?;
+    if manifest.generation_id != id {
         return Err(LifecycleError::new(
-            "active generation pointer and manifest identity disagree",
+            "generation pointer and manifest identity disagree",
         ));
     }
     Ok((manifest, root))
+}
+
+fn stage_verified_outputs(
+    root: &Path,
+    stage: &Path,
+    receipt: &ArtifactNodeReceipt,
+) -> Result<(), LifecycleError> {
+    for (output, identity) in &receipt.output_identities {
+        let source = root.join(output);
+        reject_symlink_components(root, &source, "reusable output")?;
+        let target = stage.join(output);
+        if hash_path(&source, root)? != *identity {
+            return Err(LifecycleError::new(format!(
+                "active generation output {output} disagrees with its receipt"
+            )));
+        }
+        copy_path(&source, &target)?;
+        if hash_path(&target, stage)? != *identity {
+            return Err(LifecycleError::new(format!(
+                "copied output {output} disagrees with its receipt"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn copy_path(source: &Path, target: &Path) -> Result<(), LifecycleError> {
@@ -612,37 +456,17 @@ fn copy_path(source: &Path, target: &Path) -> Result<(), LifecycleError> {
     Ok(())
 }
 
-fn validate_executor_coverage(
-    graph: &LifecycleGraph,
-    config: &LifecycleBuildConfig,
-) -> Result<(), LifecycleError> {
-    let required = graph
-        .nodes
-        .values()
-        .map(|node| node.executor.clone())
-        .collect::<BTreeSet<_>>();
-    let missing = required
-        .difference(&config.executors.keys().cloned().collect())
-        .cloned()
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return Err(LifecycleError::new(format!(
-            "lifecycle config is missing executors: {}",
-            missing.join(", ")
-        )));
-    }
-    Ok(())
-}
-
 fn execute_node(
     root: &Path,
     stage: &Path,
     node_id: &str,
-    declared_outputs: &BTreeSet<String>,
-    executor: &LifecycleExecutor,
-    check: bool,
-    cancel: Option<&AtomicBool>,
+    step: &LifecycleStep,
+    request: &LifecycleBuildRequest,
+    cli_executable: &Path,
+    changed: Option<&str>,
 ) -> Result<(), LifecycleError> {
+    let executor = &step.executor;
+    let cancel = request.cancel.as_deref();
     let root_value = root.to_string_lossy();
     let stage_value = stage.to_string_lossy();
     let args = executor
@@ -655,11 +479,6 @@ fn execute_node(
         })
         .collect::<Vec<_>>();
     let stdout = if let Some(stdout) = &executor.stdout {
-        if !declared_outputs.contains(stdout) {
-            return Err(LifecycleError::new(format!(
-                "lifecycle node `{node_id}` executor stdout `{stdout}` is not a declared node output"
-            )));
-        }
         let path = stage.join(stdout);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io_error("create executor stdout parent"))?;
@@ -669,6 +488,11 @@ fn execute_node(
         Stdio::null()
     };
     let mut command = Command::new(&executor.program);
+    // Never accept a partial build hint inherited from a parent shell.
+    command.env_remove("DISTRIBUTED_LIFECYCLE_CHANGED");
+    if let Some(paths) = changed {
+        command.env("DISTRIBUTED_LIFECYCLE_CHANGED", paths);
+    }
     command
         .args(args)
         .current_dir(stage)
@@ -677,45 +501,41 @@ fn execute_node(
         .env("DISTRIBUTED_LIFECYCLE_NODE", node_id)
         .env(
             "DISTRIBUTED_LIFECYCLE_CHECK",
-            if check { "1" } else { "0" },
+            if request.check { "1" } else { "0" },
         )
+        .env(LIFECYCLE_CLI_EXECUTABLE_ENV, cli_executable)
+        .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
+    // The executor leads its own process group: `describe` blocks in `cargo
+    // run`, so cancelling the leader alone would leave the compiler running.
+    let mut executor_group = ProcessGroup::spawn(&mut command).map_err(|error| {
         LifecycleError::new(format!(
             "lifecycle node `{node_id}` failed to start executor `{}`: {error}",
             executor.program
         ))
     })?;
-    let stderr = child
+    let stderr = executor_group
+        .leader()
         .stderr
         .take()
         .ok_or_else(|| LifecycleError::new("lifecycle executor stderr pipe is unavailable"))?;
-    let stderr_reader = match std::thread::Builder::new()
+    let stderr_reader = std::thread::Builder::new()
         .name(format!("lifecycle-stderr-{node_id}"))
         .spawn(move || forward_executor_stderr(stderr))
-    {
-        Ok(reader) => reader,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io_error("start lifecycle executor stderr reader")(error));
-        }
-    };
+        .map_err(io_error("start lifecycle executor stderr reader"))?;
     let status = loop {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
-            child
+            executor_group
                 .kill()
                 .map_err(io_error("cancel lifecycle executor"))?;
-            child
-                .wait()
-                .map_err(io_error("wait for canceled lifecycle executor"))?;
             let _ = finish_executor_stderr(stderr_reader);
             return Err(LifecycleError::canceled(format!(
                 "lifecycle build was canceled while node `{node_id}` was running"
             )));
         }
-        if let Some(status) = child
+        if let Some(status) = executor_group
+            .leader()
             .try_wait()
             .map_err(io_error("inspect lifecycle executor"))?
         {
@@ -723,6 +543,10 @@ fn execute_node(
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    // Nothing the executor left running may hold its stderr pipe open.
+    executor_group
+        .kill()
+        .map_err(io_error("stop lifecycle executor descendants"))?;
     let stderr_tail = finish_executor_stderr(stderr_reader)?;
     if !status.success() {
         let detail = String::from_utf8_lossy(&stderr_tail);
@@ -738,41 +562,20 @@ fn execute_node(
     Ok(())
 }
 
-fn collect_node_inputs(
+fn workspace_inputs(
     root: &Path,
-    stage: &Path,
-    catalog: &ContractCatalog,
-    graph: &LifecycleGraph,
-    node_id: &str,
+    id: &str,
+    step: &LifecycleStep,
 ) -> Result<BTreeMap<String, String>, LifecycleError> {
-    let node = &graph.nodes[node_id];
-    let entry = &catalog.entries[node_id];
-    let dependency_outputs = node
-        .dependencies
-        .iter()
-        .flat_map(|dependency| graph.nodes[dependency].outputs.iter())
-        .collect::<Vec<_>>();
     let mut identities = BTreeMap::new();
-    for source in &node.inputs {
-        let base = if dependency_outputs
-            .iter()
-            .any(|output| source_uses_output(source, output))
-        {
-            stage
-        } else {
-            root
-        };
-        for (path, identity) in hash_source(base, source, entry.provenance.glob_limit)? {
-            if identities.insert(path.clone(), identity).is_some() {
-                return Err(LifecycleError::new(format!(
-                    "lifecycle node `{node_id}` resolves duplicate input `{path}`"
-                )));
-            }
-        }
+    for source in &step.inputs {
+        let client_tree =
+            id == CLIENT_NODE && super::project::client_source_tree(source, &step.inputs);
+        identities.extend(hash_source(root, source, client_tree)?);
     }
     if identities.is_empty() {
         return Err(LifecycleError::new(format!(
-            "lifecycle node `{node_id}` resolved no inputs"
+            "lifecycle step {id} resolved no inputs"
         )));
     }
     Ok(identities)
@@ -780,15 +583,14 @@ fn collect_node_inputs(
 
 fn collect_node_outputs(
     stage: &Path,
-    node_id: &str,
-    graph: &LifecycleGraph,
+    step: &LifecycleStep,
 ) -> Result<BTreeMap<String, String>, LifecycleError> {
-    graph.nodes[node_id]
-        .outputs
+    step.outputs
         .iter()
         .map(|output| {
-            let identity = hash_path(&stage.join(output), stage)?;
-            Ok((output.clone(), identity))
+            let path = stage.join(output);
+            reject_symlink_components(stage, &path, "generation output")?;
+            Ok((output.clone(), hash_path(&path, stage)?))
         })
         .collect()
 }
@@ -796,21 +598,21 @@ fn collect_node_outputs(
 fn hash_source(
     base: &Path,
     source: &str,
-    glob_limit: Option<usize>,
+    client_tree: bool,
 ) -> Result<BTreeMap<String, String>, LifecycleError> {
     validate_portable_path(source, "lifecycle source")?;
     if !source.contains(['*', '?', '[']) {
         let path = base.join(source);
+        if client_tree {
+            reject_symlink_components(base, &path, "client source tree")?;
+            return directory_inputs(&path, base, Tree::ClientSources);
+        }
         return Ok(BTreeMap::from([(
             source.to_string(),
-            hash_path(&path, base)?,
+            hash_tree(&path, base, Tree::Sources)?,
         )]));
     }
-    let limit = glob_limit.ok_or_else(|| {
-        LifecycleError::new(format!(
-            "lifecycle source glob `{source}` has no match limit"
-        ))
-    })?;
+    let limit = MAX_CATALOG_GLOB_MATCHES;
     let pattern = base.join(source).to_string_lossy().into_owned();
     let matches = glob_with(
         &pattern,
@@ -830,7 +632,7 @@ fn hash_source(
             )));
         }
         let relative = portable_relative(base, &path)?;
-        identities.insert(relative, hash_path(&path, base)?);
+        identities.insert(relative, hash_tree(&path, base, Tree::Sources)?);
     }
     if identities.is_empty() {
         return Err(LifecycleError::new(format!(
@@ -842,33 +644,27 @@ fn hash_source(
 
 pub(super) fn lifecycle_input_snapshot(
     root: &Path,
-    catalog: &ContractCatalog,
-    graph: &LifecycleGraph,
+    plan: &LifecycleProjectPlan,
 ) -> Result<BTreeMap<String, String>, LifecycleError> {
-    let generated = graph
-        .nodes
-        .values()
-        .flat_map(|node| node.outputs.iter())
-        .collect::<Vec<_>>();
     let mut snapshot = BTreeMap::new();
-    for (node_id, node) in &graph.nodes {
-        let limit = catalog.entries[node_id].provenance.glob_limit;
-        for source in &node.inputs {
-            if generated
-                .iter()
-                .any(|output| source_uses_output(source, output))
-            {
-                continue;
-            }
-            for (path, identity) in hash_source(root, source, limit)? {
-                snapshot.insert(path, identity);
-            }
-        }
+    for (id, _, step) in plan.steps() {
+        snapshot.extend(workspace_inputs(root, id, step)?);
     }
     Ok(snapshot)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tree {
+    Sources,
+    ClientSources,
+    Output,
+}
+
 fn hash_path(path: &Path, base: &Path) -> Result<String, LifecycleError> {
+    hash_tree(path, base, Tree::Output)
+}
+
+fn hash_tree(path: &Path, base: &Path, tree: Tree) -> Result<String, LifecycleError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         LifecycleError::new(format!(
             "required lifecycle path `{}` is unavailable: {error}",
@@ -900,9 +696,20 @@ fn hash_path(path: &Path, base: &Path) -> Result<String, LifecycleError> {
             path.display()
         )));
     }
+    let identities = directory_inputs(path, base, tree)?;
+    let bytes =
+        serde_json::to_vec(&identities).map_err(|error| LifecycleError::new(error.to_string()))?;
+    Ok(digest_bytes(&bytes))
+}
+
+fn directory_inputs(
+    path: &Path,
+    base: &Path,
+    tree: Tree,
+) -> Result<BTreeMap<String, String>, LifecycleError> {
     let mut files = Vec::new();
     let mut total_bytes = 0;
-    collect_regular_files(path, &mut files, &mut total_bytes, 0)?;
+    collect_regular_files(path, &mut files, &mut total_bytes, 0, tree)?;
     if files.len() > MAX_HASHED_FILES {
         return Err(LifecycleError::new(format!(
             "lifecycle directory `{}` exceeds the file bound",
@@ -914,9 +721,7 @@ fn hash_path(path: &Path, base: &Path) -> Result<String, LifecycleError> {
         let relative = portable_relative(base, &file)?;
         identities.insert(relative, hash_path(&file, base)?);
     }
-    let bytes =
-        serde_json::to_vec(&identities).map_err(|error| LifecycleError::new(error.to_string()))?;
-    Ok(digest_bytes(&bytes))
+    Ok(identities)
 }
 
 fn collect_regular_files(
@@ -924,12 +729,16 @@ fn collect_regular_files(
     files: &mut Vec<PathBuf>,
     total_bytes: &mut u64,
     depth: usize,
+    tree: Tree,
 ) -> Result<(), LifecycleError> {
     if depth > MAX_HASH_DEPTH {
         return Err(LifecycleError::new(format!(
             "lifecycle directory `{}` exceeds the depth bound",
             path.display()
         )));
+    }
+    if tree != Tree::Output && path.join(GENERATED_DIRECTORY_MARKER).is_file() {
+        return Ok(());
     }
     let mut entries = fs::read_dir(path)
         .map_err(io_error("read lifecycle directory"))?
@@ -947,8 +756,11 @@ fn collect_regular_files(
             )));
         }
         if file_type.is_dir() {
-            collect_regular_files(&entry.path(), files, total_bytes, depth + 1)?;
+            collect_regular_files(&entry.path(), files, total_bytes, depth + 1, tree)?;
         } else if file_type.is_file() {
+            if tree == Tree::ClientSources && !super::project::client_source(&entry.path()) {
+                continue;
+            }
             *total_bytes = total_bytes.saturating_add(
                 entry
                     .metadata()
@@ -978,41 +790,18 @@ fn collect_regular_files(
     Ok(())
 }
 
-fn compare_workspace_outputs(
-    root: &Path,
-    generation: &GenerationManifest,
-) -> Result<Vec<BuildDrift>, LifecycleError> {
-    let mut drift = Vec::new();
-    for (node_id, receipt) in &generation.receipts {
-        for (output, built_identity) in &receipt.output_identities {
-            let workspace_identity = match fs::symlink_metadata(root.join(output)) {
-                Ok(_) => Some(hash_path(&root.join(output), root)?),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(io_error("inspect workspace output")(error)),
-            };
-            if workspace_identity.as_ref() != Some(built_identity) {
-                drift.push(BuildDrift {
-                    node_id: node_id.clone(),
-                    output: output.clone(),
-                    built_identity: built_identity.clone(),
-                    workspace_identity,
-                });
-            }
-        }
-    }
-    Ok(drift)
-}
-
-fn reject_unowned_stage_files(stage: &Path, graph: &LifecycleGraph) -> Result<(), LifecycleError> {
-    let outputs = graph
-        .nodes
-        .values()
-        .flat_map(|node| node.outputs.iter())
+fn reject_unowned_stage_files(
+    stage: &Path,
+    plan: &LifecycleProjectPlan,
+) -> Result<(), LifecycleError> {
+    let outputs = plan
+        .steps()
+        .flat_map(|(_, _, step)| step.outputs.iter())
         .map(Path::new)
         .collect::<Vec<_>>();
     let mut files = Vec::new();
     let mut total_bytes = 0;
-    collect_regular_files(stage, &mut files, &mut total_bytes, 0)?;
+    collect_regular_files(stage, &mut files, &mut total_bytes, 0, Tree::Output)?;
     for file in files {
         let relative = portable_relative(stage, &file)?;
         let relative_path = Path::new(&relative);
@@ -1034,6 +823,7 @@ fn install_generation(
     generation_id: &str,
 ) -> Result<(), LifecycleError> {
     let generations = out.join("generations");
+    reject_symlink_components(out, &generations, "generations directory")?;
     fs::create_dir_all(&generations).map_err(io_error("create generations directory"))?;
     let target = generations.join(generation_id);
     if target.exists() {
@@ -1096,51 +886,72 @@ pub fn activate_lifecycle_project_generation(
             "lifecycle lock timeout must be within 1ms..=60s",
         ));
     }
-    validate_content_identity(&report.generation_id, "generation identity")?;
     validate_content_identity(&report.release_id, "release identity")?;
     let root = project.root.canonicalize().map_err(|error| {
         LifecycleError::new(format!("failed to resolve lifecycle root: {error}"))
     })?;
     let out = resolve_output(&root, &project.out)?;
-    let generation_root = out.join("generations").join(&report.generation_id);
-    let metadata = fs::symlink_metadata(&generation_root).map_err(|error| {
-        LifecycleError::new(format!(
-            "failed to inspect installed generation `{}`: {error}",
-            report.generation_id
-        ))
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(LifecycleError::new(
-            "installed generation must be a non-symlink directory",
-        ));
-    }
-    let generation: GenerationManifest = read_bounded_manifest(
-        &generation_root.join("generation.json"),
-        "installed generation manifest",
-    )?;
-    let release: ReleaseManifest = read_bounded_manifest(
-        &generation_root.join("release.json"),
-        "installed release manifest",
-    )?;
-    if generation.generation_id != report.generation_id
-        || release.generation_id != report.generation_id
-        || release.release_id != report.release_id
-    {
-        return Err(LifecycleError::new(
-            "installed lifecycle manifests disagree with the requested activation",
-        ));
-    }
     fs::create_dir_all(&out).map_err(io_error("create lifecycle output"))?;
     let out_parent = out
         .parent()
         .ok_or_else(|| LifecycleError::new("lifecycle output must have a parent directory"))?;
     let _lock = BuildLock::acquire(&root, out_parent, lock_timeout)?;
+    let (generation, generation_root) = load_generation(&out, project, &report.generation_id)?;
+    verify_outputs(project, &generation_root, &generation)?;
+    let release: ReleaseManifest = read_bounded_manifest(
+        &generation_root.join("release.json"),
+        "installed release manifest",
+        16,
+    )?;
+    if release != ReleaseManifest::new(&generation)? || release.release_id != report.release_id {
+        return Err(LifecycleError::new(
+            "installed lifecycle manifests disagree with the requested activation",
+        ));
+    }
     ensure_activation_predecessor(
         &out,
         report.active_generation.as_deref(),
         &report.generation_id,
     )?;
-    write_active_generation(&out, &report.generation_id, &report.release_id)
+    write_active_generation(&out, &report.generation_id, &report.release_id)?;
+    prune_generations(&out, &report.generation_id);
+    Ok(())
+}
+
+/// Remove the installed generations nothing can read any more.
+///
+/// Kept: the generation that was just activated, and every generation a
+/// running `dev` session names in its state file: the one it serves, the one
+/// it is switching to, and the one each of its processes was started with (a
+/// UI server that is not restarted keeps resolving the generation it started
+/// on). Every other generation is unreachable: nothing serves it, and
+/// activation refuses a generation built before the pointer last moved.
+///
+/// The caller holds the build lock and has moved the pointer. A generation
+/// that cannot be removed is reported and left for the next activation.
+fn prune_generations(out: &Path, active: &str) {
+    let Some(mut keep) = super::dev::generations_in_use(out) else {
+        return;
+    };
+    keep.insert(active.to_string());
+    let Ok(entries) = fs::read_dir(out.join("generations")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(generation) = name.to_str() else {
+            continue;
+        };
+        if keep.contains(generation)
+            || validate_content_identity(generation, "generation").is_err()
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        if let Err(error) = fs::remove_dir_all(entry.path()) {
+            eprintln!("lifecycle: could not remove unused generation `{generation}`: {error}");
+        }
+    }
 }
 
 fn ensure_activation_predecessor(
@@ -1162,12 +973,16 @@ fn ensure_activation_predecessor(
 fn read_bounded_manifest<T: for<'de> Deserialize<'de>>(
     path: &Path,
     label: &str,
+    max_mib: u64,
 ) -> Result<T, LifecycleError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| LifecycleError::new(format!("failed to inspect {label}: {error}")))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 1024 * 1024 {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > max_mib * 1024 * 1024
+    {
         return Err(LifecycleError::new(format!(
-            "{label} must be a regular non-symlink file no larger than 1 MiB"
+            "{label} must be a regular non-symlink file no larger than {max_mib} MiB"
         )));
     }
     let bytes = fs::read(path)
@@ -1181,27 +996,21 @@ fn write_manifest(stage: &Path, name: &str, bytes: &[u8]) -> Result<(), Lifecycl
 }
 
 fn read_active_generation(out: &Path) -> Result<Option<String>, LifecycleError> {
-    let path = out.join("active.json");
-    if path
-        .metadata()
-        .is_ok_and(|metadata| metadata.len() > 1024 * 1024)
-    {
-        return Err(LifecycleError::new(
-            "active generation pointer exceeds 1 MiB",
-        ));
+    #[derive(Deserialize)]
+    struct Pointer {
+        generation_id: String,
     }
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error("read active generation pointer")(error)),
-    };
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-        LifecycleError::new(format!("invalid active generation pointer: {error}"))
-    })?;
-    Ok(value
-        .get("generation_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string))
+
+    let path = out.join("active.json");
+    if !path
+        .try_exists()
+        .map_err(io_error("inspect active generation pointer"))?
+    {
+        return Ok(None);
+    }
+    let pointer: Pointer = read_bounded_manifest(&path, "active generation pointer", 1)?;
+    validate_content_identity(&pointer.generation_id, "active generation")?;
+    Ok(Some(pointer.generation_id))
 }
 
 #[derive(Debug)]
@@ -1249,27 +1058,6 @@ impl Drop for BuildLock {
     fn drop(&mut self) {
         let _ = self.file.unlock();
     }
-}
-
-fn resolve_under_root(root: &Path, path: &Path, label: &str) -> Result<PathBuf, LifecycleError> {
-    let candidate = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
-    reject_symlink_components(root, &candidate, label)?;
-    let resolved = candidate.canonicalize().map_err(|error| {
-        LifecycleError::new(format!(
-            "failed to resolve {label} `{}`: {error}",
-            candidate.display()
-        ))
-    })?;
-    if !resolved.starts_with(root) {
-        return Err(LifecycleError::new(format!(
-            "{label} escapes lifecycle root"
-        )));
-    }
-    Ok(resolved)
 }
 
 pub(super) fn resolve_output(root: &Path, path: &Path) -> Result<PathBuf, LifecycleError> {
@@ -1374,24 +1162,210 @@ fn io_error(label: &'static str) -> impl FnOnce(std::io::Error) -> LifecycleErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lifecycle::graph::LifecycleErrorReason;
+    use crate::lifecycle::plan::MAX_EXECUTOR_ARGS;
+    use crate::lifecycle::plan::{test_plan, LifecycleErrorReason};
+    use crate::lifecycle::{LifecycleDevConfig, LifecycleExecutor};
+
+    #[cfg(unix)]
+    #[test]
+    fn lifecycle_executor_receives_exact_cli_path_including_spaces() {
+        let fixture = tempfile::tempdir().expect("create executor fixture");
+        let stage = fixture.path().join("stage");
+        fs::create_dir_all(&stage).expect("create executor stage");
+        let script = fixture.path().join("print-cli.sh");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s' \"$DISTRIBUTED_LIFECYCLE_CLI_EXECUTABLE\"\n",
+        )
+        .expect("write executor script");
+        let cli = fixture.path().join("cli with spaces").join("distributed");
+        let mut outputs = BTreeSet::new();
+        outputs.insert("cli-path.txt".to_string());
+
+        execute_node(
+            fixture.path(),
+            &stage,
+            "clients",
+            &LifecycleStep {
+                inputs: BTreeSet::new(),
+                outputs,
+                executor: LifecycleExecutor {
+                    identity: "sha256:executor".to_string(),
+                    // Run the script through `sh` instead of exec-ing it: a
+                    // freshly written executable can fail with ETXTBSY while a
+                    // concurrently forked test child still holds its write fd.
+                    program: "/bin/sh".to_string(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    stdout: Some("cli-path.txt".to_string()),
+                },
+            },
+            &LifecycleBuildRequest {
+                check: false,
+                incremental: false,
+                lock_timeout: Duration::from_secs(1),
+                activation_inputs: None,
+                cancel: None,
+                activation: LifecycleActivation::Immediate,
+            },
+            &cli,
+            None,
+        )
+        .expect("executor should receive the initiating CLI identity");
+        assert_eq!(
+            fs::read_to_string(stage.join("cli-path.txt")).unwrap(),
+            cli.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn only_vite_assets_in_implicit_client_trees_skip_invalidation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let mut provenance = BTreeSet::from(["ui/distributed.clients.json".into()]);
+        let hash = |source, sources: &BTreeSet<String>| {
+            hash_source(
+                root,
+                source,
+                super::super::project::client_source_tree(source, sources),
+            )
+            .unwrap()
+        };
+        for source in ["ui/src/routes", "ui/src/lib"] {
+            let dir = root.join(source).join("nested");
+            fs::create_dir_all(&dir).unwrap();
+            let initial = hash(source, &provenance);
+            for name in ["app.css", "font.woff2", "icon.SVG", "video.webm"] {
+                fs::write(dir.join(name), name).unwrap();
+            }
+            assert_eq!(hash(source, &provenance), initial);
+            for name in [
+                "+page.svelte",
+                "a.graphql",
+                "b.gql",
+                "b.gql.bindings.js",
+                "helper.ts",
+                "data.json",
+            ] {
+                let before = hash(source, &provenance);
+                fs::write(dir.join(name), name).unwrap();
+                assert_ne!(hash(source, &provenance), before, "{name}");
+            }
+        }
+        let file = "ui/src/lib/nested/app.css";
+        let declared = [file, "ui/src/lib/nested/*.css", "ui/src/lib/nested"];
+        let before = declared.map(|source| hash(source, &provenance));
+        provenance.clear();
+        let full_tree = hash("ui/src/lib", &provenance);
+        fs::write(root.join(file), "updated").unwrap();
+        assert_ne!(hash("ui/src/lib", &provenance), full_tree);
+        provenance.insert("ui/distributed.clients.json".into());
+        for (source, before) in declared.into_iter().zip(before) {
+            assert_ne!(hash(source, &provenance), before, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_generated_directory_is_not_a_lifecycle_input() {
+        let fixture = tempfile::tempdir().expect("create source fixture");
+        let lib = fixture.path().join("lib");
+        fs::create_dir_all(lib.join("pkg")).unwrap();
+        fs::write(lib.join("app.ts"), "export {};\n").unwrap();
+        fs::write(lib.join("pkg/module.wasm"), "first").unwrap();
+        let identity = || hash_source(fixture.path(), "lib", false).unwrap();
+
+        let unmarked = identity();
+        fs::write(lib.join("pkg/module.wasm"), "second").unwrap();
+        assert_ne!(identity(), unmarked, "an ordinary directory is an input");
+
+        fs::write(lib.join("pkg").join(GENERATED_DIRECTORY_MARKER), "").unwrap();
+        let marked = identity();
+        let output = hash_path(&lib, fixture.path()).unwrap();
+        fs::write(lib.join("pkg/module.wasm"), "third").unwrap();
+        assert_ne!(
+            hash_path(&lib, fixture.path()).unwrap(),
+            output,
+            "an output must include every generated byte"
+        );
+        fs::remove_file(lib.join("pkg/module.wasm")).unwrap();
+        assert_eq!(identity(), marked, "a generated directory is not");
+
+        fs::write(lib.join("app.ts"), "export const changed = true;\n").unwrap();
+        assert_ne!(identity(), marked, "its siblings still are");
+    }
+
+    #[test]
+    fn activation_removes_the_generations_nothing_reads() {
+        let generation = |digit: &str| format!("sha256:{}", digit.repeat(64));
+        let installed = |out: &Path| {
+            fs::read_dir(out.join("generations"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<BTreeSet<_>>()
+        };
+        let fixture = |state: Option<&str>| {
+            let fixture = tempfile::tempdir().expect("create generation store");
+            for name in ["1", "2", "3", "4"].map(generation) {
+                fs::create_dir_all(fixture.path().join("generations").join(name)).unwrap();
+            }
+            fs::create_dir_all(fixture.path().join("generations/not-a-generation")).unwrap();
+            if let Some(state) = state {
+                fs::write(fixture.path().join("dev.json"), state).unwrap();
+            }
+            fixture
+        };
+
+        // No session: only the active generation is read.
+        let store = fixture(None);
+        prune_generations(store.path(), &generation("4"));
+        assert_eq!(
+            installed(store.path()),
+            BTreeSet::from([generation("4"), "not-a-generation".to_string()])
+        );
+
+        // A session switching from 2 to 4 whose `ui` process started on 1.
+        let state = serde_json::json!({
+            "schemaVersion": 1,
+            "phase": "preparing",
+            "active": { "generationId": generation("2") },
+            "pending": { "generationId": generation("4") },
+            "members": { "ui": { "instanceId": "member-x", "generationId": generation("1") } },
+        })
+        .to_string();
+        let store = fixture(Some(&state));
+        prune_generations(store.path(), &generation("4"));
+        assert_eq!(
+            installed(store.path()),
+            BTreeSet::from([
+                generation("1"),
+                generation("2"),
+                generation("4"),
+                "not-a-generation".to_string()
+            ])
+        );
+
+        // A session whose state cannot be read: nothing is known to be unused.
+        let store = fixture(Some("{"));
+        prune_generations(store.path(), &generation("4"));
+        assert_eq!(installed(store.path()).len(), 5);
+    }
 
     #[test]
     fn activation_rejects_an_advanced_generation() {
         let fixture = tempfile::tempdir().expect("create activation fixture");
         let out = fixture.path();
-        write_active_generation(out, "generation-b", "release-b")
+        let [prior, active, next] = [b"a", b"b", b"c"].map(|name| digest_bytes(name));
+        write_active_generation(out, &active, &digest_bytes(b"release-b"))
             .expect("write advanced generation");
 
-        let error = ensure_activation_predecessor(out, Some("generation-a"), "generation-c")
+        let error = ensure_activation_predecessor(out, Some(&prior), &next)
             .expect_err("a stale deferred activation must be rejected");
         assert_eq!(error.reason(), LifecycleErrorReason::Superseded);
-        assert!(error.message().contains("generation-a"));
-        assert!(error.message().contains("generation-b"));
+        assert!(error.message().contains(&prior));
+        assert!(error.message().contains(&active));
 
-        ensure_activation_predecessor(out, Some("generation-b"), "generation-c")
+        ensure_activation_predecessor(out, Some(&active), &next)
             .expect("the observed predecessor may advance");
-        ensure_activation_predecessor(out, Some("generation-a"), "generation-b")
+        ensure_activation_predecessor(out, Some(&prior), &active)
             .expect("activating the already-active generation is idempotent");
     }
 
@@ -1417,8 +1391,167 @@ mod tests {
         let mut files = vec![PathBuf::new(); MAX_HASHED_FILES];
         let mut total_bytes = 0;
 
-        let error = collect_regular_files(root.path(), &mut files, &mut total_bytes, 0)
-            .expect_err("file bound must reject rather than truncate");
+        let error =
+            collect_regular_files(root.path(), &mut files, &mut total_bytes, 0, Tree::Output)
+                .expect_err("file bound must reject rather than truncate");
         assert!(error.message().contains("exceeds the file bound"));
+    }
+
+    fn executor(plan: &mut LifecycleProjectPlan) -> &mut LifecycleExecutor {
+        &mut plan.manifest.executor
+    }
+    type BuildConfigEdit = fn(&mut LifecycleProjectPlan);
+
+    /// Each rule a build configuration and its executors must satisfy.
+    #[test]
+    fn a_build_configuration_that_breaks_a_rule_is_refused() {
+        test_plan().validate().unwrap();
+        let rows: [(&str, BuildConfigEdit, &str); 10] = [
+            (
+                "reserved output",
+                |c| {
+                    c.manifest.outputs.insert("generation.json".into());
+                },
+                "overlapping lifecycle output",
+            ),
+            (
+                "mixed sources",
+                |c| c.source.cli = crate::lifecycle::digest_bytes(b"other"),
+                "mixed Distributed source identities",
+            ),
+            (
+                "overlapping outputs",
+                |c| {
+                    c.manifest.outputs.insert("generated/nested".into());
+                },
+                "overlapping lifecycle output",
+            ),
+            (
+                "recursive input",
+                |c| {
+                    c.manifest.inputs.insert("src/**/*.rs".into());
+                },
+                "recursive catalog glob",
+            ),
+            (
+                "identity that is not a digest",
+                |c| executor(c).identity = "v1".into(),
+                "lifecycle executor identity must be a sha256",
+            ),
+            (
+                "blank program",
+                |c| executor(c).program = " ".into(),
+                "lifecycle executor program must be",
+            ),
+            (
+                "too many arguments",
+                |c| executor(c).args = vec![String::new(); MAX_EXECUTOR_ARGS + 1],
+                "exceeds argument bounds",
+            ),
+            (
+                "NUL argument",
+                |c| executor(c).args = vec!["a\0".into()],
+                "contains a NUL argument",
+            ),
+            (
+                "escaping stdout",
+                |c| executor(c).stdout = Some("../out.json".into()),
+                "escapes the lifecycle root",
+            ),
+            (
+                "invalid dev section",
+                |c| {
+                    c.dev = Some(LifecycleDevConfig {
+                        poll_ms: 0,
+                        debounce_ms: 1,
+                        shutdown_ms: 1,
+                        prepare_ms: 1,
+                        processes: BTreeMap::new(),
+                    })
+                },
+                "poll interval must be within",
+            ),
+        ];
+        for (name, edit, expected) in rows {
+            let mut config = test_plan();
+            edit(&mut config);
+            let error = config.validate().unwrap_err().to_string();
+            assert!(error.contains(expected), "{name}: {error}");
+        }
+    }
+
+    /// Reused outputs are copied as regular files and directories only.
+    #[test]
+    fn reused_outputs_copy_regular_trees_and_refuse_links() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("previous/clients");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(source.join("nested/a.ts"), "a").unwrap();
+        let target = fixture.path().join("stage/clients");
+        copy_path(&source, &target).unwrap();
+        assert_eq!(fs::read_to_string(target.join("nested/a.ts")).unwrap(), "a");
+
+        let error = copy_path(&fixture.path().join("absent"), &target).unwrap_err();
+        assert!(
+            error.to_string().contains("inspect reusable output"),
+            "{error}"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(source.join("nested/a.ts"), source.join("link.ts")).unwrap();
+            let error = copy_path(&source, &fixture.path().join("again")).unwrap_err();
+            assert!(
+                error.to_string().contains("must not be a symlink"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A build request is checked before anything is staged.
+    #[test]
+    fn a_build_request_outside_its_bounds_is_refused_before_staging() {
+        let fixture = tempfile::tempdir().unwrap();
+        let plan = |root: PathBuf| LifecycleProjectPlan {
+            root,
+            ..test_plan()
+        };
+        let request = |lock_timeout: Duration| LifecycleBuildRequest {
+            check: true,
+            lock_timeout,
+            incremental: false,
+            activation_inputs: None,
+            cancel: None,
+            activation: LifecycleActivation::Immediate,
+        };
+        let file = fixture.path().join("file");
+        fs::write(&file, "").unwrap();
+        for (root, timeout, expected) in [
+            (
+                fixture.path().to_path_buf(),
+                Duration::ZERO,
+                "lock timeout must be within",
+            ),
+            (
+                fixture.path().to_path_buf(),
+                Duration::from_secs(61),
+                "lock timeout must be within",
+            ),
+            (
+                fixture.path().join("absent"),
+                Duration::from_secs(1),
+                "failed to resolve lifecycle root",
+            ),
+            (
+                file,
+                Duration::from_secs(1),
+                "lifecycle root must be a directory",
+            ),
+        ] {
+            let error = run_lifecycle_project_build(&plan(root), &request(timeout))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        assert!(!fixture.path().join(".distributed").exists());
     }
 }

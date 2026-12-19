@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  # Fail closed before crates publish if the public npm package is missing.
+  # Check both package ecosystems before the first registry write.
   release-preflight:
     name: Verify release registries are ready
     runs-on: ubuntu-latest
@@ -23,6 +23,22 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: Verify the Rust packages match the tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e --arg version "${RELEASE_TAG#v}" '
+              [.packages[] | select(.publish != [])] |
+              (map(.name) | sort) == [
+                "distributed", "distributed_cli", "distributed_game",
+                "distributed_game_macros", "distributed_leaderboard", "distributed_macros"
+              ] and all(.version == $version)'
+
       - name: Verify npm package exists
         run: |
           package_name="$(npm view @hops-ops/distributed name)"
@@ -31,24 +47,19 @@ jobs:
             exit 1
           fi
 
+  # Keep uploads independently retryable. Cargo waits for the registry index
+  # before the next job can resolve a published dependency.
   publish-macros:
     needs: release-preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [distributed_macros, distributed_game_macros]
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
     with:
-      manifest_path: distributed_macros/Cargo.toml
-      cargo_publish_args: "--locked"
-
-  # distributed_cli (the `distributed` binary + generation library) has no internal
-  # workspace dependencies, so it publishes independently of the macros/core crates.
-  publish-cli:
-    needs: release-preflight
-    uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
-    secrets:
-      crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
-    with:
-      manifest_path: distributed_cli/Cargo.toml
+      manifest_path: ${{ matrix.crate }}/Cargo.toml
       cargo_publish_args: "--locked"
 
   publish:
@@ -58,6 +69,28 @@ jobs:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
     with:
       manifest_path: Cargo.toml
+      cargo_publish_args: "--locked"
+
+  publish-extensions:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [distributed_game, distributed_leaderboard]
+    uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
+    secrets:
+      crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
+    with:
+      manifest_path: ${{ matrix.crate }}/Cargo.toml
+      cargo_publish_args: "--locked"
+
+  publish-cli:
+    needs: publish-extensions
+    uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
+    secrets:
+      crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
+    with:
+      manifest_path: distributed_cli/Cargo.toml
       cargo_publish_args: "--locked"
 
   publish-js:
@@ -108,14 +141,12 @@ jobs:
       - name: Publish package with provenance
         run: npm publish --provenance --access public
 
-  # `publish` waits for the macros crate; the CLI and JS package are independent.
-  # Gate binary artifacts on every package publication.
+  # The CLI depends on the rest of the Rust release.
   release:
-    needs: [publish, publish-cli, publish-js]
+    needs: [publish-cli, publish-js]
     permissions:
       contents: write
     uses: unbounded-tech/workflows-rust/.github/workflows/release.yaml@v2.3.0
     with:
       binary_name: distributed
-      # Cargo.lock is intentionally untracked for this library workspace.
-      build_args: "--release --package distributed_cli --bin distributed"
+      build_args: "--locked --release --package distributed_cli --bin distributed"

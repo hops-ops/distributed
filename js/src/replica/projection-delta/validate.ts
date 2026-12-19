@@ -1,4 +1,6 @@
 import { isPlainRecord } from '../../lib/is-plain-record.js';
+import { compareUtf8 } from '../../lib/compare-utf8.js';
+import { oncePerIdentity } from '../../lib/once-per-identity.js';
 import {
 	canonicalCommandProjectionMetadata,
 	canonicalProjectionDelta,
@@ -18,7 +20,6 @@ import {
 	type ProjectionCapabilityMutation,
 	type ProjectionCapabilityPartition,
 	type ProjectionDelta,
-	type ProjectionDeltaField,
 	type ProjectionDeltaMutation,
 	type ProjectionDeltaPartition,
 	type ProjectionDeltaProjectionIdentity,
@@ -375,9 +376,26 @@ export function parseCommandProjectionMetadata(
 	return parsed;
 }
 
+/**
+ * A command's projection is an immutable generated constant, validated once.
+ * A caller that names its own error path is validated every time.
+ */
 export function validateCommandProjectionArtifact(
 	value: unknown,
 	path = 'artifact.projection'
+): ReplicaCommandProjection {
+	return path === 'artifact.projection'
+		? oncePerIdentity(validatedProjections, value, (projection) =>
+				parseCommandProjectionArtifact(projection, path)
+			)
+		: parseCommandProjectionArtifact(value, path);
+}
+
+const validatedProjections = new WeakMap<object, ReplicaCommandProjection>();
+
+function parseCommandProjectionArtifact(
+	value: unknown,
+	path: string
 ): ReplicaCommandProjection {
 	preflightProjectionPayload(value, path);
 	const projection = exactRecord(
@@ -416,7 +434,6 @@ export function validateCommandProjectionArtifact(
 			[
 				'programId',
 				'bindingId',
-				'epoch',
 				'programIrVersion',
 				'operationSemanticsVersion'
 			],
@@ -435,7 +452,6 @@ export function validateCommandProjectionArtifact(
 			return Object.freeze({
 				programId: identityString(identity.programId, `${itemPath}.programId`),
 				bindingId: identityString(identity.bindingId, `${itemPath}.bindingId`),
-				epoch: projectionEpoch(identity.epoch, `${itemPath}.epoch`),
 				programIrVersion: 1 as const,
 				operationSemanticsVersion: 1 as const
 			});
@@ -447,14 +463,12 @@ export function validateCommandProjectionArtifact(
 				[
 					left.programId,
 					left.bindingId,
-					left.epoch,
 					left.programIrVersion,
 					left.operationSemanticsVersion
 				],
 				[
 					right.programId,
 					right.bindingId,
-					right.epoch,
 					right.programIrVersion,
 					right.operationSemanticsVersion
 				]
@@ -575,7 +589,7 @@ export function validateCommandProjectionArtifact(
 				projections.length,
 				`${itemPath}.projection_refs`
 			),
-			mutation: parsePreviewMutation(
+			mutation: preview.parseMutation(
 				operation.mutation,
 				`${itemPath}.mutation`
 			)
@@ -632,7 +646,7 @@ export function validateCommandProjectionArtifact(
 				`${itemPath}.projection_refs`
 			),
 			condition: recovery.condition,
-			target: parsePreviewRecoveryTarget(
+			target: preview.parseRecoveryTarget(
 				recovery.target,
 				`${itemPath}.target`
 			)
@@ -834,7 +848,6 @@ export function validateProjectionMetadataAuthority(
 		if (
 			expected.programId !== actual.program_id ||
 			expected.bindingId !== actual.binding_id ||
-			expected.epoch !== actual.epoch ||
 			expected.programIrVersion !== actual.program_ir_version ||
 			expected.operationSemanticsVersion !==
 				actual.operation_semantics_version
@@ -854,7 +867,6 @@ function parseProjectionIdentity(
 		[
 			'program_id',
 			'binding_id',
-			'epoch',
 			'program_ir_version',
 			'operation_semantics_version'
 		],
@@ -875,7 +887,6 @@ function parseProjectionIdentity(
 	return Object.freeze({
 		program_id: identity.program_id,
 		binding_id: identity.binding_id,
-		epoch: projectionEpoch(identity.epoch, `${path}.epoch`),
 		program_ir_version: 1 as const,
 		operation_semantics_version: 1 as const
 	});
@@ -931,117 +942,201 @@ function parseSurface(value: unknown, path: string): ProjectionDeltaSurface {
 	invalid(`${path}.kind`);
 }
 
-function parseMutation(value: unknown, path: string): ProjectionDeltaMutation {
-	if (!isPlainRecord(value) || typeof value.op !== 'string') {
-		invalid(path);
-	}
-	switch (value.op) {
-		case 'upsert': {
-			const mutation = exactRecord(
-				value,
-				['op', 'scope', 'fields', 'replace'],
-				[],
-				path
-			);
-			const fields = parseFields(mutation.fields, `${path}.fields`);
-			const replace = sortedNames(mutation.replace, `${path}.replace`);
-			if (fields.some(({ field }) => !replace.includes(field))) invalid(path);
-			return Object.freeze({
-				op: 'upsert',
-				scope: parseScope(mutation.scope, `${path}.scope`),
-				fields,
-				replace
-			});
+// Both forms have the same operations. The server sends values and the
+// preview carries expressions, with separate scope and partition checks.
+function projectionParser<Scope, Partition, Value>(
+	parseScope: (value: unknown, path: string) => Scope,
+	parsePartition: (value: unknown, path: string) => Partition,
+	parseValue: (value: unknown, path: string, depth: number) => Value
+) {
+	function parseMutation(value: unknown, path: string) {
+		if (!isPlainRecord(value) || typeof value.op !== 'string') {
+			invalid(path);
 		}
-		case 'patch': {
-			const mutation = exactRecord(
-				value,
-				['op', 'scope', 'if_present'],
-				['set', 'unset'],
-				path
-			);
-			if (mutation.if_present !== true) invalid(`${path}.if_present`);
-			const set = parseFields(mutation.set ?? [], `${path}.set`);
-			const unset = sortedNames(mutation.unset ?? [], `${path}.unset`);
-			if (
-				(set.length === 0 && unset.length === 0) ||
-				set.some(({ field }) => unset.includes(field))
-			) {
-				invalid(path);
+		switch (value.op) {
+			case 'upsert': {
+				const mutation = exactRecord(
+					value,
+					['op', 'scope', 'fields', 'replace'],
+					[],
+					path
+				);
+				const fields = parseFields(mutation.fields, `${path}.fields`);
+				const replace = sortedNames(mutation.replace, `${path}.replace`);
+				if (fields.some(({ field }) => !replace.includes(field))) invalid(path);
+				return Object.freeze({
+					op: 'upsert' as const,
+					scope: parseScope(mutation.scope, `${path}.scope`),
+					fields,
+					replace
+				});
 			}
-			return Object.freeze({
-				op: 'patch',
-				scope: parseScope(mutation.scope, `${path}.scope`),
-				set,
-				unset,
-				if_present: true as const
-			});
+			case 'patch': {
+				const mutation = exactRecord(
+					value,
+					['op', 'scope', 'if_present'],
+					['set', 'unset'],
+					path
+				);
+				if (mutation.if_present !== true) invalid(`${path}.if_present`);
+				const set = parseFields(mutation.set ?? [], `${path}.set`);
+				const unset = sortedNames(mutation.unset ?? [], `${path}.unset`);
+				if (
+					(set.length === 0 && unset.length === 0) ||
+					set.some(({ field }) => unset.includes(field))
+				) {
+					invalid(path);
+				}
+				return Object.freeze({
+					op: 'patch' as const,
+					scope: parseScope(mutation.scope, `${path}.scope`),
+					set,
+					unset,
+					if_present: true as const
+				});
+			}
+			case 'delete': {
+				const mutation = exactRecord(value, ['op', 'scope'], [], path);
+				return Object.freeze({
+					op: 'delete' as const,
+					scope: parseScope(mutation.scope, `${path}.scope`)
+				});
+			}
+			case 'link':
+			case 'unlink': {
+				const mutation = exactRecord(
+					value,
+					['op', 'relationship', 'source', 'target'],
+					[],
+					path
+				);
+				return Object.freeze({
+					op: value.op as 'link' | 'unlink',
+					relationship: identityString(
+						mutation.relationship,
+						`${path}.relationship`
+					),
+					source: parseScope(mutation.source, `${path}.source`),
+					target: parseScope(mutation.target, `${path}.target`)
+				});
+			}
+			case 'invalidate_model': {
+				const mutation = exactRecord(
+					value,
+					['op', 'model'],
+					['partition'],
+					path
+				);
+				return Object.freeze({
+					op: 'invalidate_model' as const,
+					...(mutation.partition === undefined
+						? {}
+						: {
+								partition: parsePartition(
+									mutation.partition,
+									`${path}.partition`
+								)
+							}),
+					model: projectionModel(mutation.model, `${path}.model`)
+				});
+			}
+			case 'invalidate_relationship': {
+				const mutation = exactRecord(
+					value,
+					['op', 'relationship', 'source'],
+					[],
+					path
+				);
+				return Object.freeze({
+					op: 'invalidate_relationship' as const,
+					relationship: identityString(
+						mutation.relationship,
+						`${path}.relationship`
+					),
+					source: parseScope(mutation.source, `${path}.source`)
+				});
+			}
+			default:
+				invalid(`${path}.op`);
 		}
-		case 'delete': {
-			const mutation = exactRecord(value, ['op', 'scope'], [], path);
-			return Object.freeze({
-				op: 'delete',
-				scope: parseScope(mutation.scope, `${path}.scope`)
-			});
-		}
-		case 'link':
-		case 'unlink': {
-			const mutation = exactRecord(
-				value,
-				['op', 'relationship', 'source', 'target'],
-				[],
-				path
-			);
-			return Object.freeze({
-				op: value.op,
-				relationship: identityString(
-					mutation.relationship,
-					`${path}.relationship`
-				),
-				source: parseScope(mutation.source, `${path}.source`),
-				target: parseScope(mutation.target, `${path}.target`)
-			});
-		}
-		case 'invalidate_model': {
-			const mutation = exactRecord(
-				value,
-				['op', 'model'],
-				['partition'],
-				path
-			);
-			return Object.freeze({
-				op: 'invalidate_model',
-				...(mutation.partition === undefined
-					? {}
-					: {
-							partition: parsePartition(
-								mutation.partition,
-								`${path}.partition`
-							)
-						}),
-				model: projectionModel(mutation.model, `${path}.model`)
-			});
-		}
-		case 'invalidate_relationship': {
-			const mutation = exactRecord(
-				value,
-				['op', 'relationship', 'source'],
-				[],
-				path
-			);
-			return Object.freeze({
-				op: 'invalidate_relationship',
-				relationship: identityString(
-					mutation.relationship,
-					`${path}.relationship`
-				),
-				source: parseScope(mutation.source, `${path}.source`)
-			});
-		}
-		default:
-			invalid(`${path}.op`);
 	}
+
+	function parseFields(value: unknown, path: string) {
+		const fields = boundedArray(value, path).map((item, index) => {
+			const itemPath = `${path}[${index}]`;
+			const field = exactRecord(item, ['field', 'value'], [], itemPath);
+			return Object.freeze({
+				field: identityString(field.field, `${itemPath}.field`),
+				value: parseValue(field.value, `${itemPath}.value`, 1)
+			});
+		});
+		assertStrictOrder(
+			fields,
+			(left, right) => compareUtf8(left.field, right.field),
+			path
+		);
+		return Object.freeze(fields);
+	}
+
+	function parseRecoveryTarget(
+		value: unknown,
+		path: string
+	) {
+		if (!isPlainRecord(value) || typeof value.kind !== 'string') invalid(path);
+		switch (value.kind) {
+			case 'record': {
+				const target = exactRecord(value, ['kind', 'scope'], [], path);
+				return Object.freeze({
+					kind: 'record' as const,
+					scope: parseScope(target.scope, `${path}.scope`)
+				});
+			}
+			case 'relationship': {
+				const target = exactRecord(
+					value,
+					['kind', 'relationship', 'source'],
+					[],
+					path
+				);
+				return Object.freeze({
+					kind: 'relationship' as const,
+					relationship: identityString(
+						target.relationship,
+						`${path}.relationship`
+					),
+					source: parseScope(target.source, `${path}.source`)
+				});
+			}
+			case 'model': {
+				const target = exactRecord(value, ['kind', 'model'], ['partition'], path);
+				return Object.freeze({
+					kind: 'model' as const,
+					...(target.partition === undefined
+						? {}
+						: {
+								partition: parsePartition(
+									target.partition,
+									`${path}.partition`
+								)
+							}),
+					model: projectionModel(target.model, `${path}.model`)
+				});
+			}
+			default:
+				invalid(`${path}.kind`);
+		}
+	}
+
+	return { parseMutation, parseRecoveryTarget };
 }
+
+const { parseMutation, parseRecoveryTarget } = projectionParser(
+	parseScope,
+	parsePartition,
+	parseValue
+);
+// Read-only clients do not need the preview expression decoder.
+const preview = /* @__PURE__ */ projectionParser(parsePreviewScope, parsePreviewPartition, parsePreviewValue);
 
 function parseScope(value: unknown, path: string): ProjectionDeltaScope {
 	const scope = exactRecord(value, ['partition', 'model', 'key'], [], path);
@@ -1107,23 +1202,6 @@ function parsePartition(
 		invalid(path);
 	}
 	return partition;
-}
-
-function parseFields(value: unknown, path: string): readonly ProjectionDeltaField[] {
-	const fields = boundedArray(value, path).map((item, index) => {
-		const itemPath = `${path}[${index}]`;
-		const field = exactRecord(item, ['field', 'value'], [], itemPath);
-		return Object.freeze({
-			field: identityString(field.field, `${itemPath}.field`),
-			value: parseValue(field.value, `${itemPath}.value`, 1)
-		});
-	});
-	assertStrictOrder(
-		fields,
-		(left, right) => compareUtf8(left.field, right.field),
-		path
-	);
-	return Object.freeze(fields);
 }
 
 function parseValue(
@@ -1270,55 +1348,6 @@ function parseRecovery(
 		condition: recovery.condition,
 		target: parseRecoveryTarget(recovery.target, `${path}.target`)
 	});
-}
-
-function parseRecoveryTarget(
-	value: unknown,
-	path: string
-): ProjectionDeltaRecoveryTarget {
-	if (!isPlainRecord(value) || typeof value.kind !== 'string') invalid(path);
-	switch (value.kind) {
-		case 'record': {
-			const target = exactRecord(value, ['kind', 'scope'], [], path);
-			return Object.freeze({
-				kind: 'record' as const,
-				scope: parseScope(target.scope, `${path}.scope`)
-			});
-		}
-		case 'relationship': {
-			const target = exactRecord(
-				value,
-				['kind', 'relationship', 'source'],
-				[],
-				path
-			);
-			return Object.freeze({
-				kind: 'relationship' as const,
-				relationship: identityString(
-					target.relationship,
-					`${path}.relationship`
-				),
-				source: parseScope(target.source, `${path}.source`)
-			});
-		}
-		case 'model': {
-			const target = exactRecord(value, ['kind', 'model'], ['partition'], path);
-			return Object.freeze({
-				kind: 'model' as const,
-				...(target.partition === undefined
-					? {}
-					: {
-							partition: parsePartition(
-								target.partition,
-								`${path}.partition`
-							)
-						}),
-				model: projectionModel(target.model, `${path}.model`)
-			});
-		}
-		default:
-			invalid(`${path}.kind`);
-	}
 }
 
 function parseObligation(
@@ -1608,119 +1637,6 @@ function sameEventRef(
 	);
 }
 
-function parsePreviewMutation(
-	value: unknown,
-	path: string
-): ProjectionPreviewMutation {
-	if (!isPlainRecord(value) || typeof value.op !== 'string') invalid(path);
-	switch (value.op) {
-		case 'upsert': {
-			const mutation = exactRecord(
-				value,
-				['op', 'scope', 'fields', 'replace'],
-				[],
-				path
-			);
-			const fields = parsePreviewFields(mutation.fields, `${path}.fields`);
-			const replace = sortedNames(mutation.replace, `${path}.replace`);
-			if (fields.some(({ field }) => !replace.includes(field))) invalid(path);
-			return Object.freeze({
-				op: 'upsert',
-				scope: parsePreviewScope(mutation.scope, `${path}.scope`),
-				fields,
-				replace
-			});
-		}
-		case 'patch': {
-			const mutation = exactRecord(
-				value,
-				['op', 'scope', 'if_present'],
-				['set', 'unset'],
-				path
-			);
-			if (mutation.if_present !== true) invalid(`${path}.if_present`);
-			const set = parsePreviewFields(mutation.set ?? [], `${path}.set`);
-			const unset = sortedNames(mutation.unset ?? [], `${path}.unset`);
-			if (
-				(set.length === 0 && unset.length === 0) ||
-				set.some(({ field }) => unset.includes(field))
-			) {
-				invalid(path);
-			}
-			return Object.freeze({
-				op: 'patch',
-				scope: parsePreviewScope(mutation.scope, `${path}.scope`),
-				set,
-				unset,
-				if_present: true as const
-			});
-		}
-		case 'delete': {
-			const mutation = exactRecord(value, ['op', 'scope'], [], path);
-			return Object.freeze({
-				op: 'delete',
-				scope: parsePreviewScope(mutation.scope, `${path}.scope`)
-			});
-		}
-		case 'link':
-		case 'unlink': {
-			const mutation = exactRecord(
-				value,
-				['op', 'relationship', 'source', 'target'],
-				[],
-				path
-			);
-			return Object.freeze({
-				op: value.op,
-				relationship: identityString(
-					mutation.relationship,
-					`${path}.relationship`
-				),
-				source: parsePreviewScope(mutation.source, `${path}.source`),
-				target: parsePreviewScope(mutation.target, `${path}.target`)
-			});
-		}
-		case 'invalidate_model': {
-			const mutation = exactRecord(
-				value,
-				['op', 'model'],
-				['partition'],
-				path
-			);
-			return Object.freeze({
-				op: 'invalidate_model',
-				...(mutation.partition === undefined
-					? {}
-					: {
-							partition: parsePreviewPartition(
-								mutation.partition,
-								`${path}.partition`
-							)
-						}),
-				model: projectionModel(mutation.model, `${path}.model`)
-			});
-		}
-		case 'invalidate_relationship': {
-			const mutation = exactRecord(
-				value,
-				['op', 'relationship', 'source'],
-				[],
-				path
-			);
-			return Object.freeze({
-				op: 'invalidate_relationship',
-				relationship: identityString(
-					mutation.relationship,
-					`${path}.relationship`
-				),
-				source: parsePreviewScope(mutation.source, `${path}.source`)
-			});
-		}
-		default:
-			invalid(`${path}.op`);
-	}
-}
-
 function parsePreviewScope(
 	value: unknown,
 	path: string
@@ -1917,72 +1833,6 @@ function parsePreviewValue(
 		default:
 			invalid(`${path}.kind`);
 	}
-}
-
-function parsePreviewFields(
-	value: unknown,
-	path: string
-): readonly Readonly<{ field: string; value: ProjectionPreviewValue }>[] {
-	const fields = boundedArray(value, path).map((item, index) => {
-		const itemPath = `${path}[${index}]`;
-		const field = exactRecord(item, ['field', 'value'], [], itemPath);
-		return Object.freeze({
-			field: identityString(field.field, `${itemPath}.field`),
-			value: parsePreviewValue(field.value, `${itemPath}.value`, 1)
-		});
-	});
-	assertStrictOrder(
-		fields,
-		(left, right) => compareUtf8(left.field, right.field),
-		path
-	);
-	return Object.freeze(fields);
-}
-
-function parsePreviewRecoveryTarget(
-	value: unknown,
-	path: string
-): ProjectionPreviewRecoveryTarget {
-	if (!isPlainRecord(value) || typeof value.kind !== 'string') invalid(path);
-	if (value.kind === 'record') {
-		const target = exactRecord(value, ['kind', 'scope'], [], path);
-		return Object.freeze({
-			kind: 'record' as const,
-			scope: parsePreviewScope(target.scope, `${path}.scope`)
-		});
-	}
-	if (value.kind === 'relationship') {
-		const target = exactRecord(
-			value,
-			['kind', 'relationship', 'source'],
-			[],
-			path
-		);
-		return Object.freeze({
-			kind: 'relationship' as const,
-			relationship: identityString(
-				target.relationship,
-				`${path}.relationship`
-			),
-			source: parsePreviewScope(target.source, `${path}.source`)
-		});
-	}
-	if (value.kind === 'model') {
-		const target = exactRecord(value, ['kind', 'model'], ['partition'], path);
-		return Object.freeze({
-			kind: 'model' as const,
-			...(target.partition === undefined
-				? {}
-				: {
-						partition: parsePreviewPartition(
-							target.partition,
-							`${path}.partition`
-						)
-					}),
-			model: projectionModel(target.model, `${path}.model`)
-		});
-	}
-	invalid(`${path}.kind`);
 }
 
 function parseEventRef(
@@ -2183,14 +2033,12 @@ function compareProjectionIdentity(
 		[
 			left.program_id,
 			left.binding_id,
-			left.epoch,
 			left.program_ir_version,
 			left.operation_semantics_version
 		],
 		[
 			right.program_id,
 			right.binding_id,
-			right.epoch,
 			right.program_ir_version,
 			right.operation_semantics_version
 		]
@@ -2225,20 +2073,6 @@ function compareStringArrays(
 }
 
 /** Rust `String::cmp` is lexicographic over UTF-8 bytes, not UTF-16 units. */
-function compareUtf8(left: string, right: string): number {
-	const leftBytes = encoder.encode(left);
-	const rightBytes = encoder.encode(right);
-	for (
-		let index = 0;
-		index < Math.min(leftBytes.length, rightBytes.length);
-		index += 1
-	) {
-		const compared = leftBytes[index]! - rightBytes[index]!;
-		if (compared !== 0) return compared;
-	}
-	return leftBytes.length - rightBytes.length;
-}
-
 function exactRecord(
 	value: unknown,
 	required: readonly string[],
@@ -2410,17 +2244,6 @@ function identityString(value: unknown, path: string): string {
 		invalid(path);
 	}
 	return value;
-}
-
-function projectionEpoch(value: unknown, path: string): string {
-	const epoch = identityString(value, path);
-	if (
-		encoder.encode(epoch).byteLength > 128 ||
-		[...epoch].some((character) => /\p{Cc}/u.test(character))
-	) {
-		invalid(path);
-	}
-	return epoch;
 }
 
 function projectionModel(value: unknown, path: string): string {

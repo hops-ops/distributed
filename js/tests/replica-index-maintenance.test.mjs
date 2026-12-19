@@ -1,14 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createCacheEngine } from '../dist/internal/cache-engine.js';
-import { replaceOptimisticLayerOn } from '../dist/replica/distributed-replica/impl-optimistic.js';
 import {
+	createDistributedReplica,
+	createReplicaDiagnostics,
 	createReplicaIndexMaintenanceRegistry,
 	formatReplicaIndexStaleReason,
 	replicaIndexKey,
 	replicaRecordKey
 } from '../dist/replica/index.js';
+import {
+	COMMAND_SCHEMA_HASH,
+	TOKEN_CACHE_SCOPE,
+	commandArtifact,
+	commandId,
+	commandRuntime,
+	eventualResponse
+} from './fixtures/replica-commands.mjs';
+import {
+	Todo as TodoView,
+	Todos as TodoViews,
+	wireFrame
+} from './fixtures/replica-todos.mjs';
 
 const Todo = Object.freeze({ id: 'Todo', identityFields: Object.freeze(['id']) });
 const Board = Object.freeze({ id: 'Board', identityFields: Object.freeze(['id']) });
@@ -223,9 +236,12 @@ function todoArtifact({
 }
 
 function snapshot(records, indexes) {
+	const recordsByKey = new Map(records.map((record) => [record.key, record]));
+	const indexesByKey = new Map(indexes.map((index) => [index.key, index]));
 	return Object.freeze({
-		records: Object.freeze(records),
-		indexes: Object.freeze(indexes)
+		record: (key) => recordsByKey.get(key),
+		index: (key) => indexesByKey.get(key),
+		indexes: () => indexes
 	});
 }
 
@@ -358,84 +374,160 @@ test('semantic layers recompute from confirmed state when an earlier layer disap
 	);
 });
 
-test('package-private replacement seam preserves replica receipt and diagnostic identity', () => {
-	const engine = createCacheEngine();
-	const key = replicaRecordKey(Todo, 'replacement-seam');
-	engine.batch((writer) =>
-		writer.writeRecord({
-			key,
-			revision: 11,
-			fields: { title: 'base', status: 'open' }
-		})
-	);
-	engine.createOptimisticLayer('lower', (writer) =>
-		writer.writeRecord({ key, fields: { title: 'lower' } })
-	);
-	engine.createOptimisticLayer(
-		'command-1',
-		(writer) =>
-			writer.writeRecord({ key, fields: { status: 'preview' } }),
-		{ id: 'command-1', changes: [] }
-	);
-	assert.equal(engine.markOptimisticLayerAccepted('command-1'), true);
-	engine.createOptimisticLayer('suffix', (writer) =>
-		writer.writeRecord({ key, fields: { title: 'suffix' } })
-	);
+/*
+ * A replica whose scope matches the generated command artifacts, holding one
+ * `TodoView` row; a command runtime upserts that row's title.
+ */
+const COMMAND_SCOPE = Object.freeze({
+	schemaHash: COMMAND_SCHEMA_HASH,
+	authorizationGeneration: 'auth-1',
+	cacheScope: TOKEN_CACHE_SCOPE
+});
+const CommandTodos = Object.freeze({
+	...TodoViews,
+	protocol: Object.freeze({
+		...TodoViews.protocol,
+		schemaHash: COMMAND_SCHEMA_HASH
+	})
+});
 
-	const receipt = {
-		causationId: 'causation-1',
-		expectations: new Map(),
-		observed: new Set()
-	};
-	const diagnostic = Object.freeze({
-		id: 'command-1',
-		sequence: 2,
-		state: 'accepted',
-		recordChanges: 1,
-		indexChanges: 0,
-		semanticChanges: 1
-	});
-	const events = [];
-	let syncCalls = 0;
-	let diagnosticSequence = 3;
-	const host = {
-		engine,
-		optimisticReceipts: new Map([['command-1', receipt]]),
-		diagnosticLayers: new Map([['command-1', diagnostic]]),
-		diagnostics: { enabled: true },
-		getDiagnosticLayerSequence: () => diagnosticSequence,
-		setDiagnosticLayerSequence: (value) => {
-			diagnosticSequence = value;
-		},
-		diagnosticEvent: (event) => events.push(event),
-		syncDiagnostics: () => {
-			syncCalls += 1;
-		},
-		retireDiagnosticLayer: () => {
-			throw new Error('replacement must not retire its layer');
-		}
-	};
-	const confirmed = engine.extract();
-	let prefix;
-	assert.equal(
-		replaceOptimisticLayerOn(host, 'command-1', (reader, writer) => {
-			prefix = reader.record(key)?.fields;
-			writer.writeRecord({ key, fields: { status: 'actual' } });
+function commandReplica(options = {}) {
+	const replica = createDistributedReplica(options);
+	replica.writeResult(
+		CommandTodos,
+		{},
+		wireFrame({
+			schemaHash: COMMAND_SCHEMA_HASH,
+			cacheScope: TOKEN_CACHE_SCOPE,
+			rows: [{ id: 'seam', title: 'base' }]
 		}),
-		true
+		'network'
+	);
+	return replica;
+}
+
+function seamTitle(replica) {
+	return replica.read(CommandTodos, {}).data.todos[0].title;
+}
+
+async function waitFor(predicate) {
+	for (let attempt = 0; attempt < 100; attempt += 1) {
+		if (predicate()) return;
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assert.fail('condition was not reached');
+}
+
+test('replacing an optimistic layer rebases it in place over its prefix', async () => {
+	const replica = commandReplica();
+	const title = (value) => (writer) =>
+		writer.writeRecord(TodoView, 'seam', { fields: { title: value } });
+	replica.createOptimisticLayer('lower', title('lower'));
+	let answer;
+	const answered = new Promise((resolve) => {
+		answer = resolve;
+	});
+	const { run, runtime, requests } = commandRuntime(
+		replica,
+		commandArtifact({ model: TodoView }),
+		(request) =>
+			answered.then(() =>
+				eventualResponse(request, COMMAND_SCOPE, {
+					model: TodoView,
+					value: 'actual'
+				})
+			)
+	);
+	const call = run({ id: 'seam', title: 'preview' }, { commandId: commandId(1) });
+	await waitFor(() => requests.length === 1);
+	assert.equal(seamTitle(replica), 'preview');
+	replica.createOptimisticLayer('suffix', title('suffix'));
+
+	// The server's actual delta replaces the preview where it sits.
+	answer();
+	await call;
+	assert.deepEqual(runtime.pendingCommandIds(), [commandId(1)]);
+	assert.equal(seamTitle(replica), 'suffix');
+	assert.equal(replica.rejectOptimisticLayer('suffix'), true);
+	assert.equal(seamTitle(replica), 'actual');
+	assert.equal(replica.rejectOptimisticLayer('lower'), true);
+	assert.equal(seamTitle(replica), 'actual');
+
+	// No layer ever wrote the confirmed row.
+	runtime.dispose();
+	assert.equal(seamTitle(replica), 'base');
+});
+
+test('a projection-delta replacement preserves the replica receipt and diagnostic layer', async () => {
+	const diagnostics = createReplicaDiagnostics();
+	const replica = commandReplica({ diagnostics });
+	const { run, runtime } = commandRuntime(
+		replica,
+		commandArtifact({ model: TodoView }),
+		(request) =>
+			eventualResponse(request, COMMAND_SCOPE, {
+				model: TodoView,
+				value: 'actual'
+			})
+	);
+	const receipt = await run(
+		{ id: 'seam', title: 'preview' },
+		{ commandId: commandId(1) }
+	);
+	assert.equal(seamTitle(replica), 'actual');
+	const accepted = diagnostics.snapshot();
+	assert.equal(accepted.layers.length, 1);
+	const layer = accepted.layers[0];
+	assert.equal(layer.state, 'accepted');
+	assert.equal(accepted.receipts.length, 1);
+	assert.equal(accepted.receipts[0].expectations.length, 1);
+	// The replacement neither retired nor recreated the preview's layer.
+	assert.deepEqual(
+		accepted.events
+			.filter((event) => event.kind === 'layer')
+			.map((event) => event.action),
+		['created', 'accepted']
 	);
 
-	assert.deepEqual(prefix, { title: 'lower', status: 'open' });
-	assert.deepEqual(engine.read((reader) => reader.record(key)?.fields), {
-		title: 'suffix',
-		status: 'actual'
+	// Rejection retires the layer the replacement kept, with its receipt.
+	const before = accepted.events.length;
+	const frame = wireFrame({
+		schemaHash: COMMAND_SCHEMA_HASH,
+		cacheScope: TOKEN_CACHE_SCOPE,
+		rows: [{ id: 'seam', title: 'base' }],
+		command: { ...receipt.metadata, state: 'projection_failed' }
 	});
-	assert.equal(engine.optimisticLayerState('command-1'), 'accepted');
-	assert.equal(host.optimisticReceipts.get('command-1'), receipt);
-	assert.equal(host.diagnosticLayers.get('command-1'), diagnostic);
-	assert.equal(syncCalls, 0);
-	assert.deepEqual(events, []);
-	assert.deepEqual(engine.extract(), confirmed);
+	replica.writeResult(CommandTodos, {}, frame, 'network');
+	await assert.rejects(
+		receipt.projected,
+		(error) => error?.code === 'REPLICA_COMMAND_PROJECTION_FAILED'
+	);
+	const events = diagnostics
+		.snapshot()
+		.events.slice(before)
+		.filter((event) => event.kind === 'layer' || event.kind === 'receipt')
+		.map(({ sequence: _sequence, at: _at, ...event }) => event);
+	const rejected = events.findIndex(
+		(event) => event.kind === 'layer' && event.action === 'rejected'
+	);
+	assert.deepEqual(events.slice(rejected, rejected + 2), [
+		{
+			kind: 'layer',
+			layer: layer.id,
+			action: 'rejected',
+			recordChanges: layer.recordChanges,
+			indexChanges: layer.indexChanges
+		},
+		{
+			kind: 'receipt',
+			command: layer.id,
+			state: 'rejected',
+			obligations: 1,
+			observed: 0
+		}
+	]);
+	assert.equal(seamTitle(replica), 'base');
+	runtime.dispose();
 });
 
 test('a stale complete index keeps a later patch ordered during rebase', () => {
@@ -555,6 +647,44 @@ test('reorders are deterministic and duplicates fail closed', () => {
 	);
 	assert.equal(duplicate[0].kind, 'stale');
 	assert.equal(duplicate[0].reason.code, 'duplicate_index_record');
+});
+
+test('a list filtered by a text column is maintained locally', () => {
+	const a = record(Todo, 'a', {
+		id: 'a',
+		active: true,
+		rank: 1,
+		tenantId: 'tenant-1'
+	});
+	const b = record(Todo, 'b', {
+		id: 'b',
+		active: true,
+		rank: 2,
+		tenantId: 'tenant-2'
+	});
+	const registry = createReplicaIndexMaintenanceRegistry();
+	registry.registerOperation(
+		todoArtifact({
+			where: unrestrictedFilter(literal({ tenantId: { _eq: 'tenant-1' } }))
+		}),
+		{ owner: 'one' }
+	);
+	const root = index('todos', [a.key], { arguments: { owner: 'one' } });
+
+	// Leaving the filter removes the row; entering it inserts the row. Neither
+	// needs the server: text equality is byte equality.
+	const left = registry.evaluate(snapshot([a, b], [root]), [
+		layer('leave', [upsert(Todo, 'a', { tenantId: 'tenant-2' })])
+	]);
+	assert.deepEqual(left[0].records, []);
+	const entered = registry.evaluate(snapshot([a, b], [root]), [
+		layer('enter', [upsert(Todo, 'b', { tenantId: 'tenant-1' })])
+	]);
+	assert.deepEqual(entered[0].records, [a.key, b.key]);
+	const differentCase = registry.evaluate(snapshot([a, b], [root]), [
+		layer('case', [upsert(Todo, 'b', { tenantId: 'TENANT-1' })])
+	]);
+	assert.equal(differentCase[0].kind, 'unchanged');
 });
 
 test('missing dependencies, claims, and offset windows become precise stale decisions', () => {
@@ -1153,6 +1283,79 @@ const M2M = Object.freeze({
 	dependencies: Object.freeze(['board_cards', 'boards', 'cards'])
 });
 
+test('direct candidate-key membership preserves row identity and SQL null semantics', () => {
+	const direct = Object.freeze({
+		field: 'cards',
+		targetModel: 'Card',
+		kind: 'has_many',
+		keyMapping: Object.freeze({
+			kind: 'direct',
+			local: Object.freeze(['namespace', 'revision']),
+			remote: Object.freeze(['scope', 'version'])
+		}),
+		maintenance: 'local',
+		dependencies: Object.freeze(['boards', 'cards'])
+	});
+	const registry = createReplicaIndexMaintenanceRegistry();
+	registry.registerOperation(relationshipArtifact(direct), {});
+	const parent = (namespace, revision) =>
+		record(Board, 'board-1', { id: 'board-1', namespace, revision });
+	const target = (keys) =>
+		upsert(
+			Card,
+			'opaque-object-id',
+			{
+				id: 'opaque-object-id',
+				active: true,
+				rank: 1,
+				tenantId: 'tenant-1',
+				...keys
+			},
+			['cards']
+		);
+	const cards = (board) =>
+		index('cards', [], { parent: board.key, dependencies: direct.dependencies });
+	const membership = (board, keys) =>
+		registry.evaluate(snapshot([board], [cards(board)]), [
+			layer('target', [target(keys)])
+		]);
+	const indexKey = cards(parent('team-a', 'v1')).key;
+	const related = [
+		{
+			kind: 'write',
+			indexKey,
+			records: [replicaRecordKey(Card, 'opaque-object-id')],
+			complete: true
+		}
+	];
+	const unrelated = [{ kind: 'unchanged', indexKey }];
+
+	assert.deepEqual(
+		membership(parent('team-a', 'v1'), { scope: 'team-a', version: 'v1' }),
+		related
+	);
+	assert.deepEqual(
+		membership(parent('team-a', 'v1'), { scope: 'team-b', version: 'v1' }),
+		unrelated
+	);
+	assert.deepEqual(
+		membership(parent('team-a', 'v2'), { scope: 'team-a', version: 'v1' }),
+		unrelated
+	);
+	assert.deepEqual(
+		membership(parent('team-a', 'v2'), { scope: 'team-a', version: 'v2' }),
+		related
+	);
+	// Direct SQL joins use equality: null never joins null.
+	assert.deepEqual(
+		membership(parent('team-a', null), { scope: 'team-a', version: null }),
+		unrelated
+	);
+	const missing = membership(parent('team-a', 'v1'), { scope: 'team-a' });
+	assert.equal(missing[0].kind, 'stale');
+	assert.equal(missing[0].reason.code, 'missing_field');
+});
+
 test('many-to-many link/unlink recomputes semantically and requires join dependencies', () => {
 	const board = record(Board, 'board-1', { id: 'board-1' });
 	const first = record(Card, 'card-1', {
@@ -1346,38 +1549,33 @@ test('aggregate snapshots invalidate from declared dependencies and registry cle
 });
 
 test('conditional patches do not synthesize a row when an earlier create is rejected', () => {
-	const engine = createCacheEngine();
-	const dependent = 'Todo:["dependent"]';
-	const independent = 'Todo:["independent"]';
-	engine.createOptimisticLayer('create', (writer) =>
-		writer.writeRecord({
-			key: dependent,
+	const replica = createDistributedReplica();
+	replica.createOptimisticLayer('create', (writer) =>
+		writer.writeRecord(Todo, 'dependent', {
 			fields: { id: 'dependent', title: 'preview' }
 		})
 	);
-	engine.createOptimisticLayer('patch', (writer) =>
-		writer.writeRecord({
-			key: dependent,
+	replica.createOptimisticLayer('patch', (writer) =>
+		writer.writeRecord(Todo, 'dependent', {
 			fields: { status: 'completed' },
 			unset: ['title'],
 			ifPresent: true
 		})
 	);
-	engine.createOptimisticLayer('independent', (writer) =>
-		writer.writeRecord({
-			key: independent,
+	replica.createOptimisticLayer('independent', (writer) =>
+		writer.writeRecord(Todo, 'independent', {
 			fields: { id: 'independent', title: 'safe' }
 		})
 	);
-	assert.deepEqual(engine.read((reader) => reader.record(dependent)?.fields), {
-		id: 'dependent',
-		status: 'completed'
-	});
+	assert.deepEqual(replica.inspectRecord(Todo, 'dependent').presentFields, [
+		'id',
+		'status'
+	]);
 
-	assert.equal(engine.rejectOptimisticLayer('create'), true);
-	assert.equal(engine.read((reader) => reader.record(dependent)), undefined);
-	assert.deepEqual(engine.read((reader) => reader.record(independent)?.fields), {
-		id: 'independent',
-		title: 'safe'
-	});
+	assert.equal(replica.rejectOptimisticLayer('create'), true);
+	assert.equal(replica.inspectRecord(Todo, 'dependent'), undefined);
+	assert.deepEqual(replica.inspectRecord(Todo, 'independent').presentFields, [
+		'id',
+		'title'
+	]);
 });

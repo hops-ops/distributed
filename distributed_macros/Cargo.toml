@@ -9,10 +9,6 @@ repository.workspace = true
 [lib]
 proc-macro = true
 
-[features]
-application-runtime = ["distributed/application-runtime"]
-runtime = ["application-runtime"]
-
 [dependencies]
 proc-macro-crate = "3.5"
 proc-macro2 = "1.0"
@@ -22,9 +18,11 @@ syn = { version = "2.0", features = ["full", "visit"] }
 
 [dev-dependencies]
 # Compile-fail snapshots depend on trybuild's compiler-diagnostic normalization.
-trybuild = "=1.0.121"
+trybuild = "=1.0.128"
 # Dev-only cycle: `distributed` depends on this crate, but trybuild fixtures
 # need the runtime crate to type-check generated `distributed::...` code.
 # Cargo permits dev-dependency cycles.
 distributed = { path = ".." }
 serde = { version = "1.0", features = ["derive"] }
+# Reads `cargo check --message-format=json` in tests/rustc_fail.rs.
+serde_json = "1"

@@ -2,13 +2,12 @@
 //!
 //! The event-store/snapshot/outbox/inbox logic lives once in
 //! [`crate::sqlx_repo::repo`]; this module carries only what is genuinely
-//! Postgres-specific: the schema SQL, the epoch-`f64`/`to_timestamp()`
-//! timestamp codec, the unique-violation predicate, and the CTE +
-//! `FOR UPDATE SKIP LOCKED` outbox claim. It is feature-gated behind
-//! `postgres` and async-only.
+//! Postgres-specific: the schema SQL, the database clock, JSON casts, the
+//! unique-violation predicate, and the CTE + `FOR UPDATE SKIP LOCKED` outbox
+//! claim. It is feature-gated behind `postgres` and async-only.
 
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use sqlx::migrate::Migrator;
 use sqlx::query_builder::Separated;
@@ -16,11 +15,12 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 use crate::outbox::{OutboxMessage, OutboxMessageStatus};
 use crate::outbox_worker::ClaimOutboxMessages;
+use crate::repository::sql::timestamp_micros;
 use crate::repository::RepositoryError;
 use crate::sqlx_repo::read_model::quote_identifier;
 use crate::sqlx_repo::repo::{
-    embedded_migrator, outbox_message_from_row, system_time_epoch_secs, SqlxOutboxStore,
-    SqlxRepository, POSTGRES_MIGRATIONS,
+    embedded_migrator, outbox_message_from_row, SqlxOutboxStore, SqlxRepository,
+    POSTGRES_MIGRATIONS,
 };
 use crate::sqlx_repo::{
     self, is_postgres_unique_violation, read_model_i64_from_u64 as sqlx_read_model_i64_from_u64,
@@ -28,9 +28,7 @@ use crate::sqlx_repo::{
     repository_i64_from_u64 as sqlx_repository_i64_from_u64,
 };
 use crate::table::TableSqlDialect;
-use crate::table::{
-    ColumnType, RowValue, TableColumn as ColumnDef, TableStoreError as ReadModelError,
-};
+use crate::table::{ColumnType, RowValue, TableColumn, TableStoreError};
 
 static POSTGRES_MIGRATOR: LazyLock<Migrator> =
     LazyLock::new(|| embedded_migrator(POSTGRES_MIGRATIONS));
@@ -55,17 +53,17 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     // A failed statement aborts the Postgres transaction, so conflict recovery
     // must re-read stream versions over the pool (a separate connection).
     const CONFLICT_REREAD_IN_TX: bool = false;
-    const NOW: &'static str = "now()";
+    const NOW: &'static str = crate::repository::sql::postgres_now!();
+    const BEGIN_READ_THEN_WRITE: &'static str = "BEGIN";
+    const BEGIN_READ_SNAPSHOT: &'static str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+    const OWNERSHIP_FENCE_WRITER_LOCK: &'static str = " FOR SHARE";
+    const OWNERSHIP_FENCE_REGISTRATION_LOCK: &'static str = " FOR UPDATE";
     const COMMAND_LEDGER_SELECT: &'static str = "command_name, command_contract_hash, \
-         input_hash, state, causation_id, attempt_token, attempt_number, \
-         EXTRACT(EPOCH FROM lease_expires_at)::double precision AS lease_expires_at, \
-         outcome::text AS outcome, \
-         EXTRACT(EPOCH FROM created_at)::double precision AS created_at, \
-         EXTRACT(EPOCH FROM updated_at)::double precision AS updated_at, \
-         EXTRACT(EPOCH FROM completed_at)::double precision AS completed_at, \
-         EXTRACT(EPOCH FROM retention_expires_at)::double precision AS retention_expires_at, \
-         EXTRACT(EPOCH FROM compacted_at)::double precision AS compacted_at";
+         input_hash, state, causation_id, attempt_token, attempt_number, external_binding, \
+         lease_expires_at, outcome::text AS outcome, created_at, updated_at, completed_at, \
+         retention_expires_at, compacted_at";
     const COMMAND_LEDGER_LOCK_SUFFIX: &'static str = " FOR UPDATE";
+    const SCHEDULE_CLAIM_LOCK_SUFFIX: &'static str = " FOR UPDATE SKIP LOCKED";
     const COMMAND_LEDGER_COMPACTION_LOCK_SUFFIX: &'static str = " FOR UPDATE SKIP LOCKED";
     const EVENT_SELECT: &'static str = "event_name, \
          event_version, \
@@ -74,7 +72,7 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
          payload_codec_version, \
          metadata::text AS metadata, \
          sequence, \
-         EXTRACT(EPOCH FROM recorded_at)::double precision AS recorded_at";
+         recorded_at";
     const SNAPSHOT_SELECT: &'static str = "aggregate_type, \
          aggregate_id, \
          version, \
@@ -83,7 +81,7 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
          payload_codec, \
          payload_codec_version, \
          metadata::text AS metadata, \
-         EXTRACT(EPOCH FROM recorded_at)::double precision AS recorded_at";
+         recorded_at";
     const OUTBOX_SELECT: &'static str = "message_id, \
          event_type, \
          payload, \
@@ -91,113 +89,53 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
          payload_codec_version, \
          metadata::text AS metadata, \
          status, \
-         EXTRACT(EPOCH FROM created_at)::double precision AS created_at, \
+         created_at, \
          claimed_by, \
-         EXTRACT(EPOCH FROM claimed_until)::double precision AS claimed_until, \
+         claimed_until, \
          attempts, \
          last_error, \
          destination, \
          source_aggregate_type, \
          source_aggregate_id, \
          source_sequence, \
+         source_ordinal, \
          correlation_id, \
-         causation_id";
-    const ORDER_BY_CREATED_AT: &'static str = "created_at";
-    const OUTBOX_OLDEST_CREATED_AT_SELECT: &'static str =
-        "EXTRACT(EPOCH FROM MIN(created_at))::double precision AS oldest_created_at";
+         causation_id, \
+         next_available_at";
     const TABLE_DIALECT: TableSqlDialect = TableSqlDialect::Postgres;
 
-    /// Epoch seconds; stored via `to_timestamp(...)` into `timestamptz`.
-    type TimestampValue = f64;
+    /// sqlx 0.9.0 does not undo a `BEGIN` whose future is dropped before the
+    /// server answers: `transaction_depth` is still zero, so its drop guard
+    /// queues no `ROLLBACK`, and the connection returns to the pool inside an
+    /// open transaction. Statements that follow run in that transaction, and
+    /// the next `SET TRANSACTION ISOLATION LEVEL` on it is refused ("must be
+    /// called before any query"). A connection released in that state is
+    /// closed instead of reused.
+    fn pool_options(options: sqlx::pool::PoolOptions<Self>) -> sqlx::pool::PoolOptions<Self> {
+        options.after_release(|connection, _| {
+            Box::pin(async move {
+                // Outside a transaction block a simple query starts its own
+                // transaction, so the two timestamps are equal.
+                let open: bool = sqlx::raw_sql("SELECT now() <> statement_timestamp()")
+                    .fetch_one(&mut *connection)
+                    .await?
+                    .get(0);
+                #[cfg(feature = "otel")]
+                if open {
+                    tracing::warn!("closed a Postgres connection released inside a transaction");
+                }
+                Ok(!open)
+            })
+        })
+    }
 
     fn is_unique_violation(err: &sqlx::Error) -> bool {
         is_postgres_unique_violation(err)
     }
 
-    fn timestamp_value(timestamp: SystemTime) -> Result<f64, RepositoryError> {
-        system_time_epoch_secs::<Postgres>(timestamp)
-    }
-
-    fn push_timestamp(sep: &mut Separated<'_, Postgres, &'static str>, value: &f64) {
-        sep.push("to_timestamp(")
-            .push_bind_unseparated(*value)
-            .push_unseparated(")");
-    }
-
-    fn push_optional_timestamp(
-        sep: &mut Separated<'_, Postgres, &'static str>,
-        value: Option<&f64>,
-    ) {
-        // NULL stays NULL through to_timestamp; the cast keeps `$n` typed.
-        sep.push("to_timestamp(")
-            .push_bind_unseparated(value.copied())
-            .push_unseparated("::double precision)");
-    }
-
-    fn push_timestamp_assign(builder: &mut QueryBuilder<Postgres>, value: &f64) {
-        builder.push("to_timestamp(");
-        builder.push_bind(*value);
-        builder.push(")");
-    }
-
-    fn push_timestamp_cmp(
-        builder: &mut QueryBuilder<Postgres>,
-        column: &'static str,
-        op: &'static str,
-        epoch_secs: f64,
-    ) {
-        builder.push(column);
-        builder.push(" ");
-        builder.push(op);
-        builder.push(" to_timestamp(");
-        builder.push_bind(epoch_secs);
-        builder.push(")");
-    }
-
-    fn push_command_ledger_now(builder: &mut QueryBuilder<Postgres>) {
-        builder.push("clock_timestamp()");
-    }
-
-    fn push_command_ledger_now_epoch(builder: &mut QueryBuilder<Postgres>) {
-        builder.push("EXTRACT(EPOCH FROM clock_timestamp())::double precision");
-    }
-
-    fn push_command_ledger_deadline(builder: &mut QueryBuilder<Postgres>, duration: Duration) {
-        builder.push("(clock_timestamp() + make_interval(secs => ");
-        builder.push_bind(duration.as_secs_f64());
-        builder.push("))");
-    }
-
-    fn push_command_ledger_deadline_is_live(builder: &mut QueryBuilder<Postgres>, deadline: &f64) {
-        builder.push("to_timestamp(");
-        builder.push_bind(*deadline);
-        builder.push(") > clock_timestamp()");
-    }
-
     fn push_command_ledger_json(builder: &mut QueryBuilder<Postgres>, json: &str) {
         builder.push_bind(json);
         builder.push("::jsonb");
-    }
-
-    fn decode_timestamp(
-        row: &sqlx::postgres::PgRow,
-        column: &'static str,
-    ) -> Result<SystemTime, RepositoryError> {
-        system_time_from_epoch_secs(row.try_get(column).map_err(|err| {
-            repository_storage_error(&format!("decode {column} timestamp row"), err)
-        })?)
-    }
-
-    fn decode_optional_timestamp(
-        row: &sqlx::postgres::PgRow,
-        column: &'static str,
-    ) -> Result<Option<SystemTime>, RepositoryError> {
-        row.try_get::<Option<f64>, _>(column)
-            .map_err(|err| {
-                repository_storage_error(&format!("decode {column} timestamp row"), err)
-            })?
-            .map(system_time_from_epoch_secs)
-            .transpose()
     }
 
     fn push_metadata(sep: &mut Separated<'_, Postgres, &'static str>, json: &str) {
@@ -210,16 +148,6 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
         builder.push(")");
     }
 
-    fn inbox_purge_query(age: Duration) -> QueryBuilder<Postgres> {
-        // `make_interval` takes the cutoff age in whole seconds.
-        let mut builder = QueryBuilder::new(
-            "DELETE FROM consumer_inbox WHERE processed_at < now() - make_interval(secs => ",
-        );
-        builder.push_bind(age.as_secs() as f64);
-        builder.push(")");
-        builder
-    }
-
     async fn claim_outbox(
         pool: &PgPool,
         request: ClaimOutboxMessages,
@@ -230,11 +158,11 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
             }
 
             let now = SystemTime::now();
-            let now_epoch = system_time_epoch_secs::<Postgres>(now)?;
+            let now_epoch = timestamp_micros(now)?;
             let claimed_until = now.checked_add(request.lease).ok_or_else(|| {
                 RepositoryError::Model("failed to compute outbox lease deadline".into())
             })?;
-            let claimed_until_epoch = system_time_epoch_secs::<Postgres>(claimed_until)?;
+            let claimed_until_epoch = timestamp_micros(claimed_until)?;
             let limit = sqlx_repository_i64_from_u64(
                 POSTGRES_BACKEND,
                 request.batch_size as u64,
@@ -247,69 +175,50 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
                 .await
                 .map_err(|err| repository_storage_error("begin outbox claim transaction", err))?;
 
-            let rows = sqlx::query(
-                r#"
-                WITH candidates AS (
-                  SELECT message_id
-                  FROM outbox_messages
-                  WHERE (
-                    (status = $1 AND next_available_at <= to_timestamp($2))
-                    OR (status = $3 AND (claimed_until IS NULL OR claimed_until <= to_timestamp($2)))
-                  )
-                    AND ($4::text IS NULL OR destination = $4)
-                    AND ($9::text[] IS NULL OR message_id = ANY($9::text[]))
-                  ORDER BY created_at ASC, message_id ASC
-                  LIMIT $5
-                  FOR UPDATE SKIP LOCKED
-                )
-                UPDATE outbox_messages AS message
-                SET status = $6,
-                    claimed_by = $7,
-                    claimed_until = to_timestamp($8),
-                    attempts = attempts + 1,
-                    updated_at = now()
-                FROM candidates
-                WHERE message.message_id = candidates.message_id
-                RETURNING message.message_id,
-                          message.event_type,
-                          message.payload,
-                          message.payload_codec,
-                          message.payload_codec_version,
-                          message.metadata::text AS metadata,
-                          message.status,
-                          EXTRACT(EPOCH FROM message.created_at)::double precision AS created_at,
-                          message.claimed_by,
-                          EXTRACT(EPOCH FROM message.claimed_until)::double precision AS claimed_until,
-                          message.attempts,
-                          message.last_error,
-                          message.destination,
-                          message.source_aggregate_type,
-                          message.source_aggregate_id,
-                          message.source_sequence,
-                          message.correlation_id,
-                          message.causation_id
-                "#,
-            )
-            .bind(OutboxMessageStatus::Pending.as_str())
-            .bind(now_epoch)
-            .bind(OutboxMessageStatus::InFlight.as_str())
-            .bind(request.destination.as_deref())
-            .bind(limit)
-            .bind(OutboxMessageStatus::InFlight.as_str())
-            .bind(&request.worker_id)
-            .bind(claimed_until_epoch)
-            .bind(request.message_ids.as_deref())
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|err| repository_storage_error("claim outbox messages", err))?;
+            // In rounds, as `claim_sqlite`: each takes the first unclaimed
+            // row of each stream, so the next may take the rows behind it.
+            static CLAIM: std::sync::LazyLock<String> = std::sync::LazyLock::new(claim_statement);
+            let mut rows = Vec::new();
+            let mut requested = request.message_ids.clone();
+            loop {
+                let remaining = limit - rows.len() as i64;
+                let round = sqlx::query(sqlx::AssertSqlSafe(CLAIM.as_str()))
+                    .bind(OutboxMessageStatus::Pending.as_str())
+                    .bind(now_epoch)
+                    .bind(OutboxMessageStatus::InFlight.as_str())
+                    .bind(request.destination.as_deref())
+                    .bind(remaining)
+                    .bind(OutboxMessageStatus::InFlight.as_str())
+                    .bind(&request.worker_id)
+                    .bind(claimed_until_epoch)
+                    .bind(requested.as_deref())
+                    .bind(rows.iter().map(OutboxMessage::id).collect::<Vec<_>>())
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|err| repository_storage_error("claim outbox messages", err))?;
+                let round = round
+                    .into_iter()
+                    .map(outbox_message_from_row::<Postgres>)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let more = round
+                    .iter()
+                    .any(|message| message.source_aggregate_type.is_some());
+                if let Some(ids) = &mut requested {
+                    ids.retain(|id| !round.iter().any(|message| message.id() == id));
+                }
+                rows.extend(round);
+                if !more || rows.len() as i64 >= limit {
+                    break;
+                }
+            }
 
             tx.commit()
                 .await
                 .map_err(|err| repository_storage_error("commit outbox claim transaction", err))?;
 
-            rows.into_iter()
-                .map(outbox_message_from_row::<Postgres>)
-                .collect()
+            // A round's rows come back in no order; a stream's are claimed
+            // in its order, round by round.
+            Ok(rows)
         }
     }
 }
@@ -321,8 +230,8 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
     fn push_row_value_bind(
         builder: &mut QueryBuilder<Postgres>,
         value: RowValue,
-        column: &ColumnDef,
-    ) -> Result<(), ReadModelError> {
+        column: &TableColumn,
+    ) -> Result<(), TableStoreError> {
         match value {
             RowValue::Null => Self::push_null_bind(builder, column)?,
             RowValue::Bool(value) => {
@@ -350,7 +259,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
             }
             RowValue::Json(value) => {
                 let payload = serde_json::to_string(&value)
-                    .map_err(|err| ReadModelError::Serde(err.to_string()))?;
+                    .map_err(|err| TableStoreError::Serde(err.to_string()))?;
                 builder.push_bind(payload);
             }
         }
@@ -360,8 +269,8 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
 
     fn push_null_bind(
         builder: &mut QueryBuilder<Postgres>,
-        column: &ColumnDef,
-    ) -> Result<(), ReadModelError> {
+        column: &TableColumn,
+    ) -> Result<(), TableStoreError> {
         match &column.column_type {
             ColumnType::Text | ColumnType::Json | ColumnType::Timestamp => {
                 builder.push_bind(Option::<String>::None);
@@ -379,7 +288,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
                 builder.push_bind(Option::<Vec<u8>>::None);
             }
             ColumnType::Unsupported(type_name) => {
-                return Err(ReadModelError::Metadata(format!(
+                return Err(TableStoreError::Metadata(format!(
                     "read model `{}` column `{}` has unsupported type `{}`",
                     column.field_name, column.column_name, type_name
                 )));
@@ -392,7 +301,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
         result.rows_affected()
     }
 
-    fn push_select_column(builder: &mut QueryBuilder<Postgres>, column: &ColumnDef) {
+    fn push_select_column(builder: &mut QueryBuilder<Postgres>, column: &TableColumn) {
         builder.push(quote_identifier(&column.column_name));
         if matches!(column.column_type, ColumnType::Json | ColumnType::Timestamp) {
             builder.push("::text");
@@ -403,8 +312,8 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
 
     fn row_value(
         row: &sqlx::postgres::PgRow,
-        column: &ColumnDef,
-    ) -> Result<RowValue, ReadModelError> {
+        column: &TableColumn,
+    ) -> Result<RowValue, TableStoreError> {
         Ok(match column.column_type {
             ColumnType::Text | ColumnType::Timestamp => row
                 .try_get::<Option<String>, _>(column.column_name.as_str())
@@ -452,12 +361,12 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
                 .map(|payload| {
                     serde_json::from_str(&payload)
                         .map(RowValue::Json)
-                        .map_err(|err| ReadModelError::Serde(err.to_string()))
+                        .map_err(|err| TableStoreError::Serde(err.to_string()))
                 })
                 .transpose()?
                 .unwrap_or(RowValue::Null),
             ColumnType::Unsupported(ref type_name) => {
-                return Err(ReadModelError::Metadata(format!(
+                return Err(TableStoreError::Metadata(format!(
                     "read model `{}` column `{}` has unsupported type `{}`",
                     column.field_name, column.column_name, type_name
                 )));
@@ -469,7 +378,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
     fn push_change_notify<'e, E>(
         executor: E,
         tables: &std::collections::BTreeSet<String>,
-    ) -> impl std::future::Future<Output = Result<(), ReadModelError>> + Send
+    ) -> impl std::future::Future<Output = Result<(), TableStoreError>> + Send
     where
         E: sqlx::Executor<'e, Database = Postgres> + Send,
     {
@@ -478,7 +387,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
                 return Ok(());
             }
             let payload = serde_json::to_string(&tables.iter().collect::<Vec<_>>())
-                .map_err(|err| ReadModelError::Serde(err.to_string()))?;
+                .map_err(|err| TableStoreError::Serde(err.to_string()))?;
             sqlx::query("SELECT pg_notify('distributed_read_model_changes', $1)")
                 .bind(payload)
                 .execute(executor)
@@ -495,7 +404,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
     }
 }
 
-fn push_postgres_type_cast(builder: &mut QueryBuilder<Postgres>, column: &ColumnDef) {
+fn push_postgres_type_cast(builder: &mut QueryBuilder<Postgres>, column: &TableColumn) {
     match column.column_type {
         ColumnType::Json => {
             builder.push("::jsonb");
@@ -507,19 +416,72 @@ fn push_postgres_type_cast(builder: &mut QueryBuilder<Postgres>, column: &Column
     }
 }
 
-fn system_time_from_epoch_secs(value: f64) -> Result<SystemTime, RepositoryError> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(RepositoryError::Model(format!(
-            "postgres recorded_at epoch value {value} is invalid"
-        )));
-    }
-    Ok(UNIX_EPOCH + Duration::from_secs_f64(value))
-}
-
 fn repository_storage_error(operation: &str, err: sqlx::Error) -> RepositoryError {
     sqlx_repo::repository_storage_error(POSTGRES_BACKEND, operation, err)
 }
 
-fn read_model_storage_error(operation: &str, err: sqlx::Error) -> ReadModelError {
+fn read_model_storage_error(operation: &str, err: sqlx::Error) -> TableStoreError {
     sqlx_repo::read_model_storage_error(POSTGRES_BACKEND, operation, err)
+}
+
+/// The Postgres claim: one round of [`claim_outbox`](SqlxRepoBackend::claim_outbox),
+/// with the shared stream-order term. `$10` is the ids of the rows the
+/// earlier rounds took, which hold their streams for this claim only.
+fn claim_statement() -> String {
+    let order = crate::repository::sql::outbox::STREAM_ORDER
+        .replace("{row}", "candidate")
+        .replace("{except}", " AND earlier.message_id <> ALL($10::text[])");
+    format!(
+        concat!(
+            r#"
+                WITH candidates AS (
+                  SELECT candidate.message_id
+                  FROM outbox_messages AS candidate
+                  WHERE candidate.status IN ('pending', 'in_flight')
+                    AND (
+                      (candidate.status = $1 AND candidate.next_available_at <= $2)
+                      OR (candidate.status = $3 AND (candidate.claimed_until IS NULL
+                          OR candidate.claimed_until <= $2))
+                    )
+                    AND ($4::text IS NULL OR candidate.destination = $4)
+                    AND ($9::text[] IS NULL OR candidate.message_id = ANY($9::text[]))
+                    AND {order}
+                  ORDER BY candidate.created_at ASC, candidate.message_id ASC
+                  LIMIT $5
+                  FOR UPDATE SKIP LOCKED
+                )
+                UPDATE outbox_messages AS message
+                SET status = $6,
+                    claimed_by = $7,
+                    claimed_until = $8,
+                    attempts = attempts + 1,
+                    updated_at = "#,
+            crate::repository::sql::postgres_now!(),
+            r#"
+                FROM candidates
+                WHERE message.message_id = candidates.message_id
+                RETURNING message.message_id,
+                          message.event_type,
+                          message.payload,
+                          message.payload_codec,
+                          message.payload_codec_version,
+                          message.metadata::text AS metadata,
+                          message.status,
+                          message.created_at,
+                          message.claimed_by,
+                          message.claimed_until,
+                          message.attempts,
+                          message.last_error,
+                          message.destination,
+                          message.source_aggregate_type,
+                          message.source_aggregate_id,
+                          message.source_sequence,
+                          message.source_ordinal,
+                          message.correlation_id,
+                          message.causation_id,
+                          message.next_available_at
+                "#
+        ),
+        order = order
+    )
 }

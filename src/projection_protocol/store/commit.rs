@@ -4,7 +4,8 @@ use super::*;
 #[derive(Debug)]
 pub(crate) struct ProjectionCommitBatch {
     pub(crate) input: TrustedProjectionInput,
-    pub(crate) change_epoch: ProjectionEpoch,
+    /// Whether a late input may apply; see [`InputOrder`].
+    pub(crate) order: InputOrder,
     pub(crate) ownership: Vec<ProjectionModelOwnership>,
     pub(crate) mutations: Vec<ProjectionRecordMutation>,
     pub(crate) observations: Vec<ProjectionObservationRequest>,
@@ -12,9 +13,8 @@ pub(crate) struct ProjectionCommitBatch {
 
 impl ProjectionCommitBatch {
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
-        let topology = self.input.cursor.topology();
-        let partition = self.input.cursor.projection_partition();
-        self.input.inbox_receipt().validate()?;
+        let topology = &self.input.topology;
+        let partition = &self.input.partition;
 
         let mut owned_models = std::collections::HashMap::new();
         let mut owned_tables = std::collections::HashSet::new();
@@ -34,6 +34,14 @@ impl ProjectionCommitBatch {
         let mut scopes = std::collections::HashSet::new();
         for mutation in &self.mutations {
             validate_scope(topology, partition, &mutation.scope)?;
+            if mutation.kind == RecordTransition::Delete
+                && matches!(mutation.expectation, ProjectionRecordExpectation::Missing)
+                && mutation.source_snapshot.is_none()
+            {
+                return Err(ProjectionProtocolError::InvalidBatch(
+                    "delete of an unseen row requires an authoritative source snapshot".into(),
+                ));
+            }
             let schema = match &mutation.mutation {
                 TableMutation::UpsertRow(mutation) => mutation.schema,
                 TableMutation::PatchRow(mutation) => mutation.schema,
@@ -126,13 +134,12 @@ pub(crate) struct SameTransactionProjectionMutation {
 /// A sealed direct projection participant in one ledger-fenced domain commit.
 ///
 /// This is intentionally a different type from [`ProjectionCommitBatch`].
-/// Same-transaction projection has no source cursor, input fingerprint,
-/// consumer inbox receipt, repair generation, or async checkpoint.
+/// Same-transaction projection has no input fingerprint, stream version,
+/// input receipt or repair generation.
 #[derive(Debug)]
 pub(crate) struct SameTransactionProjectionBatch {
     pub(crate) topology: ProjectorTopologyId,
-    pub(crate) partition: ProjectionPartition,
-    pub(crate) change_epoch: ProjectionEpoch,
+    pub(crate) partition: PartitionId,
     pub(crate) ownership: Vec<ProjectionModelOwnership>,
     pub(crate) causation_id: String,
     pub(crate) mutations: Vec<SameTransactionProjectionMutation>,
@@ -142,8 +149,7 @@ pub(crate) struct SameTransactionProjectionBatch {
 impl SameTransactionProjectionBatch {
     pub(crate) fn single_upsert(
         topology: ProjectorTopologyId,
-        partition: ProjectionPartition,
-        change_epoch: ProjectionEpoch,
+        partition: PartitionId,
         ownership: ProjectionModelOwnership,
         scope: ProjectionRecordScope,
         mutation: TableMutation,
@@ -156,7 +162,6 @@ impl SameTransactionProjectionBatch {
         let batch = Self {
             topology,
             partition,
-            change_epoch,
             ownership: vec![ownership],
             causation_id: bounded_opaque(
                 "projection causation ID",
@@ -232,11 +237,13 @@ impl SameTransactionProjectionBatch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionFailureBatch {
     pub(crate) input: TrustedProjectionInput,
-    pub(crate) change_epoch: ProjectionEpoch,
     pub(crate) failure_id: String,
     pub(crate) failure_code: String,
     pub(crate) failure_bytes: Vec<u8>,
     pub(crate) failure_digest: [u8; 32],
+    /// The message the projector stopped on, kept so an operator can
+    /// discard it into the dead letters.
+    pub(crate) input_message: Option<crate::bus::Message>,
 }
 
 impl ProjectionFailureBatch {
@@ -250,7 +257,6 @@ impl ProjectionFailureBatch {
 
     pub(crate) fn new(
         input: TrustedProjectionInput,
-        change_epoch: ProjectionEpoch,
         failure_id: impl Into<String>,
         failure_code: impl Into<String>,
         failure_bytes: impl Into<Vec<u8>>,
@@ -259,14 +265,21 @@ impl ProjectionFailureBatch {
         let failure_digest = Self::fingerprint_bytes(&failure_bytes);
         let batch = Self {
             input,
-            change_epoch,
             failure_id: failure_id.into(),
             failure_code: failure_code.into(),
             failure_bytes,
             failure_digest,
+            input_message: None,
         };
         batch.validate()?;
         Ok(batch)
+    }
+
+    /// Keep `message`, the delivery the projector stopped on, with the
+    /// failure.
+    pub(crate) fn with_input_message(mut self, message: crate::bus::Message) -> Self {
+        self.input_message = Some(message);
+        self
     }
 
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
@@ -300,7 +313,6 @@ impl ProjectionFailureBatch {
             self.input.causation_id.clone(),
             MAX_CAUSATION_ID_BYTES,
         )?;
-        self.input.inbox_receipt().validate()?;
         Ok(())
     }
 }

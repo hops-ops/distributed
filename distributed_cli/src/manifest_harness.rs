@@ -9,6 +9,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use crate::cli::{path_for_toml, resolve_distributed_path};
 use crate::SchemaDialect;
@@ -32,6 +33,7 @@ pub(crate) enum HarnessMode {
     SchemaSql(SchemaDialect),
     SchemaGraphql,
     ClientManifest,
+    GameManifest,
 }
 
 impl HarnessMode {
@@ -42,12 +44,14 @@ impl HarnessMode {
             HarnessMode::SchemaSql(SchemaDialect::Sqlite) => "schema-sqlite",
             HarnessMode::SchemaGraphql => "schema-graphql",
             HarnessMode::ClientManifest => "client-manifest",
+            HarnessMode::GameManifest => "game-manifest",
         }
     }
 
     fn default_entrypoint(self) -> &'static str {
         match self {
             HarnessMode::ClientManifest => "distributed_client_surface",
+            HarnessMode::GameManifest => "game_surface",
             HarnessMode::DescribeJson => "application_manifest",
             HarnessMode::SchemaSql(_) | HarnessMode::SchemaGraphql => "read_model_catalog",
         }
@@ -58,9 +62,15 @@ impl HarnessMode {
     }
 }
 
+/// Compile and run the harness for `options`, returning what it prints.
+///
+/// `stop` is the session's stop flag when a `build` or `dev` session calls
+/// this itself, and `None` in a helper or a one-off command (see
+/// [`crate::process`]).
 pub(crate) fn run_manifest_harness(
     options: &HarnessOptions,
     mode: HarnessMode,
+    stop: Option<&AtomicBool>,
 ) -> Result<String, Box<dyn Error>> {
     let manifest_path =
         resolve_target_manifest_path(&options.path, options.manifest_path.as_deref())?;
@@ -86,8 +96,18 @@ pub(crate) fn run_manifest_harness(
         .join("distributed-manifest-harness")
         .join(&package.name);
     let harness_dir = harness_root.join(mode.cache_key());
-    fs::create_dir_all(harness_dir.join("src"))?;
-    fs::write(
+    // Cargo can share compiled dependencies with the application. Give each
+    // export its own binary so alternating surfaces never relink one another.
+    let identity = crate::lifecycle::digest_bytes(
+        format!("{}:{entrypoint}", package.directory.display()).as_bytes(),
+    );
+    let binary = format!("distributed-{}-{}", mode.cache_key(), &identity[7..23]);
+    fs::create_dir_all(harness_dir.join("src/bin"))?;
+    // Feature selection is still shared by exports of the same package.
+    let lock = fs::File::create(harness_root.join(format!("{}.lock", mode.cache_key())))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    seed_lockfile(&package.workspace_root, &harness_dir)?;
+    write_if_changed(
         harness_dir.join("Cargo.toml"),
         harness_cargo_toml(
             &format!("distributed-manifest-harness-{}", mode.cache_key()),
@@ -99,21 +119,35 @@ pub(crate) fn run_manifest_harness(
             options.no_default_features,
         ),
     )?;
-    fs::write(
-        harness_dir.join("src/main.rs"),
+    write_if_changed(
+        harness_dir.join("src/bin").join(format!("{binary}.rs")),
         harness_main_rs(&entrypoint, mode),
     )?;
 
     let manifest_path = harness_dir.join("Cargo.toml");
-    let output = Command::new("cargo")
+    // A build script's parent Cargo already holds the target directory lock.
+    let target = if std::env::var_os("OUT_DIR").is_some() {
+        harness_root.join("target")
+    } else {
+        package.target_directory
+    };
+    let mut command = Command::new("cargo");
+    command
         .args([
             "run",
             "--quiet",
+            "--bin",
+            &binary,
             "--manifest-path",
             manifest_path.to_string_lossy().as_ref(),
         ])
-        .env("CARGO_TARGET_DIR", harness_root.join("target"))
-        .output()?;
+        .env("CARGO_TARGET_DIR", target);
+    let output = crate::process::output(&mut command, stop)?.ok_or_else(|| {
+        format!(
+            "manifest harness for package `{}` was stopped",
+            package.name
+        )
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -126,6 +160,31 @@ pub(crate) fn run_manifest_harness(
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+// Resolve against the application's versions so Cargo can reuse compiled
+// dependencies. Cargo trims the copy to the harness's dependency graph.
+fn seed_lockfile(workspace: &Path, harness: &Path) -> std::io::Result<()> {
+    let source = workspace.join("Cargo.lock");
+    if !source.try_exists()? {
+        return Ok(());
+    }
+    let bytes = fs::read(source)?;
+    let digest = crate::lifecycle::digest_bytes(&bytes);
+    let stamp = harness.join("workspace-lock.sha256");
+    let lock = harness.join("Cargo.lock");
+    if !lock.is_file() || fs::read_to_string(&stamp).ok().as_ref() != Some(&digest) {
+        fs::write(lock, bytes)?;
+        fs::write(stamp, digest)?;
+    }
+    Ok(())
+}
+
+fn write_if_changed(path: PathBuf, content: String) -> std::io::Result<()> {
+    if fs::read(&path).is_ok_and(|bytes| bytes == content.as_bytes()) {
+        return Ok(());
+    }
+    fs::write(path, content)
 }
 
 fn manifest_harness_error(stderr: &str) -> String {
@@ -228,6 +287,13 @@ fn harness_main_rs(entrypoint: &str, mode: HarnessMode) -> String {
 }}
 "#
         ),
+        HarnessMode::GameManifest => format!(
+            r#"fn main() {{
+    let surface = {entrypoint}();
+    println!("{{}}", serde_json::to_string_pretty(&surface).expect("game surface should serialize"));
+}}
+"#
+        ),
         HarnessMode::ClientManifest => format!(
             r#"fn main() {{
     let export = {entrypoint}();
@@ -263,6 +329,7 @@ pub(crate) fn resolve_target_manifest_path(
 struct CargoPackage {
     name: String,
     directory: PathBuf,
+    workspace_root: PathBuf,
     target_directory: PathBuf,
 }
 
@@ -318,6 +385,7 @@ fn cargo_package(
     Ok(CargoPackage {
         name: selected.name,
         directory,
+        workspace_root: metadata.workspace_root,
         target_directory,
     })
 }
@@ -325,6 +393,7 @@ fn cargo_package(
 #[derive(Debug, Deserialize)]
 struct CargoMetadata {
     packages: Vec<CargoMetadataPackage>,
+    workspace_root: PathBuf,
     target_directory: String,
 }
 
@@ -375,6 +444,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn harness_keeps_cargos_resolution_until_the_app_lock_changes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = tempfile::tempdir().unwrap();
+        let seed = || seed_lockfile(workspace.path(), harness.path()).unwrap();
+        let app = workspace.path().join("Cargo.lock");
+        let copy = harness.path().join("Cargo.lock");
+        seed();
+        assert!(!copy.exists());
+        fs::write(&app, "original").unwrap();
+        seed();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "original");
+        fs::write(&copy, "trimmed").unwrap();
+        seed();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "trimmed");
+        assert_eq!(fs::read_to_string(&app).unwrap(), "original");
+        fs::write(&app, "updated").unwrap();
+        seed();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "updated");
+    }
+
+    #[test]
     fn harness_is_standalone_inside_cached_target_directory() {
         let cargo_toml = harness_cargo_toml(
             "distributed-manifest-harness-schema-postgres",
@@ -421,6 +511,18 @@ mod tests {
         assert!(!main_rs.contains("distributed::graphql::DistributedClientSurfaceExport"));
         assert!(main_rs.contains(".manifest()"));
         assert!(!main_rs.contains("build_surface"));
+    }
+
+    #[test]
+    fn game_harness_prints_the_surface_export() {
+        assert_eq!(
+            HarnessMode::GameManifest.default_entrypoint(),
+            "game_surface"
+        );
+        assert!(!HarnessMode::GameManifest.requires_distributed_dependency());
+        let main_rs = harness_main_rs("game_demos::arena::game_surface", HarnessMode::GameManifest);
+        assert!(main_rs.contains("let surface = game_demos::arena::game_surface();"));
+        assert!(main_rs.contains("serde_json::to_string_pretty(&surface)"));
     }
 
     #[test]

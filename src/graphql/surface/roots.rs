@@ -145,7 +145,7 @@ pub(in crate::graphql::surface) fn relationship_keys(
     relationship: &crate::table::RelationshipDef,
     target: &TableSchema,
     by_table: &BTreeMap<&str, &TableSchema>,
-) -> Result<(SurfaceRelationshipKeys, Vec<String>), String> {
+) -> Result<(SurfaceRelationshipKeys, Vec<String>), SurfaceError> {
     let mut dependencies = vec![source.table_name.clone(), target.table_name.clone()];
     let keys = match relationship.kind {
         RelationshipKind::BelongsTo => {

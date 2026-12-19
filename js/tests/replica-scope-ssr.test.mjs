@@ -5,7 +5,11 @@ import {
 	createDistributedReplica,
 	replicaRecordKey
 } from '../dist/replica/index.js';
-import { replicaCommandAuthority } from '../dist/replica/command-runtime.js';
+import {
+	commandArtifact,
+	commandId,
+	commandRuntime
+} from './fixtures/replica-commands.mjs';
 
 const AUTH_SCHEMA_HASH = `sha256:${'a'.repeat(64)}`;
 const AUTH_PROTOCOL_HASH = `sha256:${'b'.repeat(64)}`;
@@ -256,42 +260,68 @@ test('query artifacts independently bind exact scope-preset inventories', () => 
 	}
 });
 
-test('bound command authority is scope-derived, hydration-safe, and generation-fenced', () => {
-	const contract = Object.freeze({
-		protocolVersion: 1,
-		schemaHash: AUTH_SCHEMA_HASH,
-		protocolHash: AUTH_PROTOCOL_HASH,
-		surface: USER_SURFACE,
-		trustedPresets: Object.freeze([
-			Object.freeze({ name: 'owner', codec: 'string' })
-		])
-	});
+async function waitFor(predicate) {
+	for (let attempt = 0; attempt < 100; attempt += 1) {
+		if (predicate()) return;
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assert.fail('condition was not reached');
+}
+
+const authorityUnavailable = (error) =>
+	error?.code === 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE';
+
+test('bound command authority is scope-derived, hydration-safe, and generation-fenced', async () => {
+	/*
+	 * The command previews the server-derived `owner` preset into the row's
+	 * title, so the rendered preview shows which preset value the runtime
+	 * bound; the caller never supplies it.
+	 */
+	const command = (surface = USER_SURFACE) =>
+		commandArtifact({
+			model: Todo,
+			schemaHash: AUTH_SCHEMA_HASH,
+			protocolHash: AUTH_PROTOCOL_HASH,
+			surface,
+			trustedPresets: Object.freeze([
+				Object.freeze({ name: 'owner', codec: 'string' })
+			]),
+			previewValue: Object.freeze({
+				kind: 'trusted_preset',
+				name: 'owner',
+				codec: 'string'
+			})
+		});
+	const input = { id: 'todo-1', title: 'caller value' };
 	const replica = createDistributedReplica();
-	const registration = replica[replicaCommandAuthority](contract);
-	const initial = registration.read();
-	assert.equal(initial.scope, undefined);
-	assert.deepEqual(initial.trustedPresets, []);
-	assert.equal(initial.signal.aborted, false);
+	const server = commandRuntime(replica, command());
+	await assert.rejects(
+		server.run(input, { commandId: commandId(1) }),
+		authorityUnavailable
+	);
+	assert.equal(server.requests.length, 0);
 
 	write(replica, AuthorizedTodos, [{ id: 'todo-1', title: 'authorized' }], {
 		trustedPresets: [
 			{ name: 'owner', codec: 'string', value: 'user-1' }
 		]
 	});
-	const established = registration.read();
-	assert.equal(established.scope.cacheScope, 'cache:a');
-	assert.deepEqual(established.trustedPresets, [
-		{ name: 'owner', codec: 'string', value: 'user-1' }
+	const established = server.run(input, { commandId: commandId(2) });
+	await waitFor(() => server.requests.length === 1);
+	assert.equal(server.requests[0].signal.aborted, false);
+	assert.deepEqual(replica.read(AuthorizedTodos, {}).data.todos, [
+		{ id: 'todo-1', title: 'user-1' }
 	]);
-	assert.equal(Object.isFrozen(established.trustedPresets), true);
 
-	replica.read(AuthorizedTodos, {});
+	replica.retainOperation(AuthorizedTodos, {});
 	const state = replica.dehydrate();
 	const browser = createDistributedReplica();
-	const browserRegistration = browser[replicaCommandAuthority](contract);
+	const client = commandRuntime(browser, command());
 	assert.equal(browser.hydrate(jsonClone(state), state.scope), true);
-	assert.deepEqual(browserRegistration.read().trustedPresets, [
-		{ name: 'owner', codec: 'string', value: 'user-1' }
+	const hydrated = client.run(input, { commandId: commandId(3) });
+	await waitFor(() => client.requests.length === 1);
+	assert.deepEqual(browser.read(AuthorizedTodos, {}).data.todos, [
+		{ id: 'todo-1', title: 'user-1' }
 	]);
 
 	assert.throws(
@@ -306,20 +336,28 @@ test('bound command authority is scope-derived, hydration-safe, and generation-f
 			error?.code === 'DISTRIBUTED_PROTOCOL_INVALID' &&
 			error?.path === 'extensions.distributed.trustedPresets'
 	);
-	assert.equal(established.signal.aborted, true);
+	assert.equal(server.requests[0].signal.aborted, true);
+	await assert.rejects(
+		established,
+		(error) => error?.code === 'REPLICA_COMMAND_SCOPE_INVALIDATED'
+	);
 	assert.equal(replica.scope, undefined);
-	assert.deepEqual(registration.read().trustedPresets, []);
+	await assert.rejects(
+		server.run(input, { commandId: commandId(4) }),
+		authorityUnavailable
+	);
+	assert.equal(server.requests.length, 1);
 
 	assert.throws(
-		() =>
-			replica[replicaCommandAuthority]({
-				...contract,
-				surface: { kind: 'role', name: 'admin' }
-			}),
+		() => commandRuntime(replica, command({ kind: 'role', name: 'admin' })),
 		/does not match the active replica client surface/
 	);
-	registration.dispose();
-	browserRegistration.dispose();
+	server.runtime.dispose();
+	client.runtime.dispose();
+	await assert.rejects(
+		hydrated,
+		(error) => error?.code === 'REPLICA_COMMAND_DISPOSED'
+	);
 });
 
 test('SSR dehydration includes confirmed reachable state and excludes optimistic or unrendered data', () => {
@@ -332,7 +370,7 @@ test('SSR dehydration includes confirmed reachable state and excludes optimistic
 		position: '2',
 		revision: '2'
 	});
-	replica.read(Todos, {});
+	replica.retainOperation(Todos, {});
 	replica.createOptimisticLayer('cmd-1', (writer) => {
 		writer.writeRecord(Todo, 'todo-1', {
 			fields: { title: 'optimistic' }
@@ -376,8 +414,8 @@ test('same-scope re-hydrate retains confirmed indexes omitted from a later route
 	write(warm, HiddenTodos, [{ id: 'hidden-1', title: 'history-page' }], {
 		position: '1'
 	});
-	warm.read(Todos, {});
-	warm.read(HiddenTodos, {});
+	warm.retainOperation(Todos, {});
+	warm.retainOperation(HiddenTodos, {});
 	assert.equal(warm.read(Todos, {}).data.todos[0].title, 'todos-row');
 	assert.equal(
 		warm.read(HiddenTodos, {}).data.hidden_todos[0].title,
@@ -391,7 +429,7 @@ test('same-scope re-hydrate retains confirmed indexes omitted from a later route
 		[{ id: 'todo-1', title: 'todos-row-v2' }],
 		{ position: '2' }
 	);
-	pageSeed.read(Todos, {});
+	pageSeed.retainOperation(Todos, {});
 	// Intentionally omit HiddenTodos from the second seed (route subset).
 	const seed = pageSeed.dehydrate();
 	assert.equal(
@@ -411,10 +449,26 @@ test('same-scope re-hydrate retains confirmed indexes omitted from a later route
 	);
 });
 
+test('older same-scope route seed cannot regress confirmed query membership or record clocks', () => {
+	const old = createDistributedReplica();
+	write(old, Todos, [{ id: 'todo-1', title: 'old' }], { position: '1' });
+	old.retainOperation(Todos, {});
+	const seed = old.dehydrate();
+	const warm = createDistributedReplica();
+	write(warm, Todos, [{ id: 'todo-1', title: 'current' }, { id: 'todo-2', title: 'new member' }], { position: '3' });
+	warm.retainOperation(Todos, {});
+	const before = warm.dehydrate();
+	assert.equal(warm.hydrate(seed, seed.scope), true);
+	assert.deepEqual(warm.read(Todos, {}).data.todos, [{ id: 'todo-1', title: 'current' }, { id: 'todo-2', title: 'new member' }]);
+	const after = warm.dehydrate();
+	assert.deepEqual(after.payload.operations, before.payload.operations);
+	assert.deepEqual(after.payload.recordClocks, before.payload.recordClocks);
+});
+
 test('hydration rejects malformed, cross-scope, and elevated-schema state atomically', () => {
 	const current = createDistributedReplica();
 	write(current, Todos, [{ id: 'todo-1', title: 'current' }]);
-	current.read(Todos, {});
+	current.retainOperation(Todos, {});
 	const currentState = current.dehydrate();
 	assert.equal(createDistributedReplica().hydrate(currentState, undefined), false);
 
@@ -425,7 +479,7 @@ test('hydration rejects malformed, cross-scope, and elevated-schema state atomic
 		[{ id: 'todo-1', title: 'other tenant' }],
 		{ cacheScope: 'cache:b', recordScope: () => 'record:b' }
 	);
-	otherScope.read(Todos, {});
+	otherScope.retainOperation(Todos, {});
 	assert.equal(
 		current.hydrate(otherScope.dehydrate(), current.scope),
 		false
@@ -440,7 +494,7 @@ test('hydration rejects malformed, cross-scope, and elevated-schema state atomic
 		[{ id: 'todo-1', title: 'other authorization' }],
 		{ authorizationGeneration: 'auth-2' }
 	);
-	otherAuthorization.read(Todos, {});
+	otherAuthorization.retainOperation(Todos, {});
 	assert.equal(
 		current.hydrate(otherAuthorization.dehydrate(), current.scope),
 		false
@@ -457,7 +511,7 @@ test('hydration rejects malformed, cross-scope, and elevated-schema state atomic
 	assert.equal(current.read(Todos, {}).data.todos[0].title, 'current');
 
 	const elevated = createDistributedReplica();
-	elevated.read(ElevatedTodos, {});
+	elevated.retainOperation(ElevatedTodos, {});
 	assert.equal(elevated.hydrate(current.dehydrate(), current.scope), false);
 	assert.equal(elevated.scope, undefined);
 	assert.equal(elevated.read(ElevatedTodos, {}).complete, false);
@@ -562,7 +616,7 @@ test('a malformed response purges the prior scope without publishing its replace
 test('hydrated protocol clocks reject stale rows and tombstone resurrection', () => {
 	const serverReplica = createDistributedReplica();
 	write(serverReplica, Todos, [{ id: 'todo-1', title: 'first' }]);
-	serverReplica.read(Todos, {});
+	serverReplica.retainOperation(Todos, {});
 	write(serverReplica, Todos, [], {
 		position: '9',
 		revision: '9',
