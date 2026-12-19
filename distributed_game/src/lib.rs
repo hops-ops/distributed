@@ -45,6 +45,10 @@
 //!   barrier / safe-room policy, CDN chunk-index pointers on a content
 //!   rollout, shared [`world::player_presence`] and the open-world
 //!   [`world::chunk_grid`].
+//! - Voice and spatial audio ([`proximity_voice`], [`spatial_audio`]):
+//!   hearing-radius subscription plans over the chunk grid, LiveKit JWT
+//!   minting (`voice` feature), and renderer-agnostic 3D audio math
+//!   (plus a `web-audio` HRTF engine on wasm32).
 //! - Zone to zone ([`zone_message`], [`lease`]): typed messages between
 //!   running zones with verified principals, and leases for lending an
 //!   entity (a chasing mob) to the zone next door without losing or
@@ -93,12 +97,14 @@ pub mod net;
 pub mod netsim;
 pub mod prediction;
 pub mod protocol;
+pub mod proximity_voice;
 pub mod pure;
 pub mod replay;
 pub mod replication;
 pub mod rewind;
 pub mod rng;
 pub mod schema;
+pub mod spatial_audio;
 pub mod stamp;
 pub mod surface;
 /// Signed admission tickets (also `net::ticket`); usable without the axum

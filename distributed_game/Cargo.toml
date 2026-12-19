@@ -40,6 +40,13 @@ ticket = ["dep:hmac", "dep:sha2", "dep:base64"]
 net = ["runtime", "metrics", "ticket", "dep:distributed", "dep:reqwest", "dep:axum", "dep:hmac", "dep:sha2", "dep:base64", "tokio/net", "tokio/macros", "tokio/io-util"]
 # `world::FencedLeaseOwnership`: zone ownership over `distributed::lease`.
 lease = ["dep:distributed"]
+# HS256 LiveKit access JWTs (`proximity_voice::LiveKitVoiceProvider`).
+# Pulls the same HMAC/SHA-256/base64 crates as `ticket`. The router and
+# in-memory provider compile without it.
+voice = ["dep:hmac", "dep:sha2", "dep:base64"]
+# Browser HRTF engine (`spatial_audio::web_audio`). Compiles only on
+# wasm32; native builds ignore the module even when the feature is on.
+web-audio = ["dep:web-sys", "dep:wasm-bindgen"]
 
 [dependencies]
 distributed_game_macros = { workspace = true }
@@ -60,6 +67,27 @@ worker = { version = "0.8", optional = true }
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", optional = true, features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioListener",
+    "AudioNode",
+    "AudioParam",
+    "AudioScheduledSourceNode",
+    "BaseAudioContext",
+    "BiquadFilterNode",
+    "BiquadFilterType",
+    "DistanceModelType",
+    "GainNode",
+    "MediaStream",
+    "MediaStreamAudioSourceNode",
+    "PannerNode",
+    "PanningModelType",
+] }
 
 [dev-dependencies]
 base64 = "0.23"
