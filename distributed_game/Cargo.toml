@@ -104,6 +104,11 @@ path = "tests/content_rollout/main.rs"
 required-features = ["cell"]
 
 [[test]]
+name = "player_presence"
+path = "tests/player_presence/main.rs"
+required-features = ["cell"]
+
+[[test]]
 name = "zone_state"
 path = "tests/zone_state/main.rs"
 required-features = ["cell"]

@@ -21,7 +21,13 @@
 //!   `zone_state` / `zone_activity` cells' outward events (active / dormant
 //!   / hibernated / cold without opening a cell).
 //! - `content_rollout` (feature `cell`): a world's live content rollout
-//!   (freeze → apply → resume across every celld-hosted zone) as a cell.
+//!   (freeze → apply → resume across every celld-hosted zone) as a cell,
+//!   optionally carrying a CDN chunk-index pointer so cells never stream
+//!   heavy chunk meshes.
+//! - `player_presence` (feature `cell`): per-player presence fed by the
+//!   host's [`lifecycle`](crate::lifecycle) facts.
+//! - [`chunk_grid`]: content-agnostic open-world chunk coordinates, neighbour
+//!   observer sets and seamless border handoffs between adjacent zones.
 //! - [`watch`]: watched world views — a zone keeps pushed read models of
 //!   the world cells it cares about ([`watch::Watches`]); cells keep
 //!   in-memory watcher leases ([`watch::Watchers`]) and push each new
@@ -31,11 +37,15 @@
 
 pub mod allocation;
 pub mod barrier;
+pub mod chunk_grid;
 #[cfg(feature = "cell")]
 #[allow(missing_docs)]
 pub mod content_rollout;
 pub mod directory;
 pub mod ownership;
+#[cfg(feature = "cell")]
+#[allow(missing_docs)]
+pub mod player_presence;
 pub mod state;
 pub mod topology;
 pub mod watch;
@@ -59,6 +69,10 @@ pub use allocation::{
     ZoneAllocationStore, ZoneCreateError,
 };
 pub use barrier::{BarrierMode, FreezeState, StalePolicy};
+pub use chunk_grid::{
+    BorderHandoff, ChunkCoord, ChunkFollow, ChunkGrid, ChunkGridError, DEFAULT_HYSTERESIS,
+    DEFAULT_OBSERVE_RADIUS,
+};
 pub use directory::{HashRing, HostAddr, StaticDirectory, ZoneDirectory};
 #[cfg(feature = "lease")]
 pub use ownership::FencedLeaseOwnership;

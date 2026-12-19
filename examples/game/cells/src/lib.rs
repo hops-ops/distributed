@@ -31,10 +31,11 @@
 //!   from the mob tier; the principal comes from the trusted fact session).
 //!   Each commit writes the `crawler.mob_killed` domain event to the cell
 //!   outbox, which drains to the `game-demo-outbox` Queue.
-//! - `presence/{principal}` (`PresenceCell`): the runtime's player lifecycle
-//!   facts (`zone.*`). A fact emitted before the one that set the current
-//!   entry (`FactStamp::emission_order`) is ignored, so a late "left pit-1"
-//!   cannot mark a player who already joined pit-2 offline.
+//! - `presence/{principal}` (`PresenceCell`): `distributed_game::world::player_presence`
+//!   (`PlayerPresence`) fed by the runtime's player lifecycle facts (`zone.*`).
+//!   A fact emitted before the one that set the current entry
+//!   (`FactStamp::emission_order`) is ignored, so a late "left pit-1" cannot
+//!   mark a player who already joined pit-2 offline.
 //!
 //! Every route requires `DISTRIBUTED_INTERNAL_SECRET`. Mob Pit commands also
 //! require the trusted fact session (principal + `FactStamp` headers,
@@ -48,27 +49,21 @@
 //! is at-least-once with stable message ids; the projector deduplicates.
 
 use distributed::bus::{CelldQueueEnvelope, CelldQueueHttpPublisher, CelldQueueRelay};
-use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::{
     AggregateCell, CelldOutbox, InternalHttpSecret, CELL_INTERNAL_SECRET_ENV,
     CELL_INTERNAL_SECRET_HEADER, CELL_PRINCIPAL_PARTITION_HEADER, CELL_SERVICE_ID_HEADER,
 };
 use distributed::microsvc::CausalDispatchError;
-use distributed::microsvc::{
-    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes, Session,
-};
-use distributed::{sourced, Aggregate, Entity};
-use distributed_game::cell::{fact_session_from_headers, session_stamp};
+use distributed::microsvc::Session;
+use distributed::Aggregate;
+use distributed_game::cell::fact_session_from_headers;
 use distributed_game::celld_zone::{
     forward_to_zone, serve_cell, CellWatchers, ContentRolloutCell, ZoneActivityCell,
     ZoneDevSettings,
 };
-use distributed_game::lifecycle::{
-    Lifecycle, CONNECTION_LOST, PLAYER_DISCONNECTED, PLAYER_JOINED, PLAYER_LEFT, PLAYER_RECONNECTED,
-};
 use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLOUT_KIND};
+use distributed_game::world::player_presence::{mount_player_presence, PlayerPresence};
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
-use distributed_game::FactStamp;
 use mobpit_crawler::{
     Crawler, MobKilledArgs, RecordKill, CRAWLER_KIND, MOB_KILLED_EVENT, PRESENCE_KIND,
 };
@@ -76,169 +71,8 @@ use mobpit_tiers::{
     mount_borough, mount_city, mount_hood, Borough, BoroughRead, City, CityRead, Hood, HoodRead,
     BOROUGH_KIND, CITY_KIND, HOOD_KIND, SAGA_PRINCIPAL,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use worker::*;
-
-fn rejected(error: impl std::fmt::Display) -> HandlerError {
-    HandlerError::Rejected(error.to_string())
-}
-
-// ---------------------------------------------------------------- Presence
-
-/// The ordering key of the fact that set a presence entry.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StampKey {
-    pub zone_id: String,
-    pub activation: u64,
-    pub tick: u64,
-    pub emitted_at_ms: u64,
-    pub seq: u64,
-}
-
-impl StampKey {
-    fn of(stamp: &FactStamp) -> Self {
-        Self {
-            zone_id: stamp.zone_id.clone(),
-            activation: stamp.activation,
-            tick: stamp.tick,
-            emitted_at_ms: stamp.emitted_at_ms,
-            seq: stamp.seq,
-        }
-    }
-
-    fn stamp(&self) -> FactStamp {
-        FactStamp {
-            zone_id: self.zone_id.clone(),
-            activation: self.activation,
-            tick: self.tick,
-            emitted_at_ms: self.emitted_at_ms,
-            seq: self.seq,
-            ..FactStamp::default()
-        }
-    }
-}
-
-/// One presence transition.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PresenceChange {
-    pub zone: String,
-    /// `online`, `away` or `offline`.
-    pub status: String,
-    pub since_ms: u64,
-    pub stamp: StampKey,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize, distributed::Snapshot)]
-pub struct PlayerPresence {
-    entity: Entity,
-    current: Option<PresenceChange>,
-}
-
-#[sourced(
-    entity,
-    aggregate_type = "PlayerPresence",
-    events = "PlayerPresenceEvent"
-)]
-impl PlayerPresence {
-    #[event("presence.changed", version = 1)]
-    fn changed(&mut self, principal: String, change: PresenceChange) {
-        if self.entity.id().is_empty() {
-            self.entity.set_id(principal);
-        }
-        self.current = Some(change);
-    }
-}
-
-/// Any lifecycle fact input (the union of `distributed_game::lifecycle`'s
-/// inputs; decoded per command with `Lifecycle::decode`).
-#[derive(Debug, Serialize, Deserialize, distributed::command::CommandInput)]
-pub struct LifecycleInput {
-    pub zone: String,
-    pub via: Option<String>,
-    pub from_zone: Option<String>,
-    pub reason: Option<String>,
-    pub grace_ms: Option<u64>,
-    pub cause: Option<String>,
-}
-
-#[derive(Debug, Serialize, distributed::command::CommandOutput)]
-pub struct PresenceApplied {
-    /// False when a later-emitted fact already set the entry.
-    pub applied: bool,
-}
-
-/// One mount per lifecycle command (handlers are plain `async fn`s).
-macro_rules! lifecycle_command {
-    ($mount:ident, $handler:ident, $command:expr) => {
-        struct $mount;
-        impl<D> PortableCommand<D> for $mount
-        where
-            D: CausalRouteDependencies<Aggregate = PlayerPresence> + Send + Sync + 'static,
-        {
-            fn install(self, routes: Routes<D>) -> Routes<D> {
-                routes
-                    .typed_command(typed_command::<LifecycleInput, Succeeded<PresenceApplied>>(
-                        $command,
-                    ))
-                    .handle($handler)
-            }
-        }
-
-        async fn $handler(
-            ctx: &CausalCommandContext<'_, PlayerPresence>,
-            input: LifecycleInput,
-        ) -> std::result::Result<PreparedCommand<Succeeded<PresenceApplied>>, HandlerError> {
-            handle_lifecycle(ctx, $command, input).await
-        }
-    };
-}
-
-lifecycle_command!(Joined, handle_joined, PLAYER_JOINED);
-lifecycle_command!(Lost, handle_lost, CONNECTION_LOST);
-lifecycle_command!(Reconnected, handle_reconnected, PLAYER_RECONNECTED);
-lifecycle_command!(Disconnected, handle_disconnected, PLAYER_DISCONNECTED);
-lifecycle_command!(Left, handle_left, PLAYER_LEFT);
-
-async fn handle_lifecycle(
-    ctx: &CausalCommandContext<'_, PlayerPresence>,
-    command: &'static str,
-    input: LifecycleInput,
-) -> std::result::Result<PreparedCommand<Succeeded<PresenceApplied>>, HandlerError> {
-    let principal = ctx.user_id()?.to_string();
-    let stamp = session_stamp(ctx.session())
-        .ok_or_else(|| rejected("lifecycle facts need a fact stamp"))?;
-    let event = Lifecycle::decode(command, &serde_json::to_value(&input).map_err(rejected)?)
-        .ok_or_else(|| rejected(format!("malformed `{command}` input")))?;
-    let status = match event {
-        Lifecycle::Joined(_) | Lifecycle::Reconnected(_) => "online",
-        Lifecycle::ConnectionLost(_) => "away",
-        Lifecycle::Left(_) | Lifecycle::Disconnected(_) => "offline",
-    };
-    let repo = ctx.repo();
-    let mut presence = match repo.get(&principal).await? {
-        Some(presence) => presence,
-        None => repo.create(),
-    };
-    let newer = presence.current.as_ref().is_none_or(|current| {
-        current.stamp.stamp().emission_order(&stamp) == std::cmp::Ordering::Less
-    });
-    if newer {
-        presence
-            .changed(
-                principal,
-                PresenceChange {
-                    zone: event.zone().to_string(),
-                    status: status.to_string(),
-                    since_ms: stamp.emitted_at_ms,
-                    stamp: StampKey::of(&stamp),
-                },
-            )
-            .map_err(rejected)?;
-    }
-    repo.commit(presence)?
-        .succeeded(PresenceApplied { applied: newer })
-}
 
 // ---------------------------------------------------------------- Hosting
 
@@ -277,7 +111,7 @@ async fn read_crawler(cell: &AggregateCell<Crawler>) -> std::result::Result<Valu
 
 async fn read_presence(cell: &AggregateCell<PlayerPresence>) -> std::result::Result<Value, String> {
     let presence = cell.load().await.map_err(|error| error.to_string())?;
-    Ok(json!({ "current": presence.and_then(|p| p.current) }))
+    Ok(json!({ "current": presence.and_then(|p| p.current().cloned()) }))
 }
 
 fn outbox(env: &Env) -> CelldOutbox {
@@ -318,14 +152,11 @@ pub struct PresenceCell {
 impl DurableObject for PresenceCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let cell = AggregateCell::<PlayerPresence>::from_state_with_snapshots(state, 50)
-            .expect("presence cell identity")
-            .mount(Joined)
-            .mount(Lost)
-            .mount(Reconnected)
-            .mount(Disconnected)
-            .mount(Left)
-            .with_celld_outbox(outbox(&env));
+        let cell = mount_player_presence(
+            AggregateCell::<PlayerPresence>::from_state_with_snapshots(state, 50)
+                .expect("presence cell identity"),
+        )
+        .with_celld_outbox(outbox(&env));
         Self { cell, env }
     }
 
