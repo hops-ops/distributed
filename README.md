@@ -709,6 +709,7 @@ network servers.
 | `redis-streams` | No | `bus::RedisStreamBus` and `bus::RedisStreamPublisher` (Redis Streams `XADD` with id dedupe, consumer groups). Sorted-set leaderboards live in the `distributed_leaderboard` crate (its own `redis` feature). |
 | `metrics` | No | `distributed::metrics`: framework counters and gauges with Prometheus text exposition (no SDK dependency); with `http`, a scrape handler. Bus receive loops record into it. |
 | `otel` | No | OpenTelemetry tracing spans for bus receive loops and `microsvc` dispatch/handlers (`opentelemetry`, `tracing-opentelemetry`). |
+| `analytics` | No | `distributed::analytics`: opt-in product analytics for typed commands and an optional bus forwarder for domain events. Bounded background batching to an in-memory, PostHog or webhook sink. |
 | `cloudflare-workers` | No | Code that runs inside a celld Worker (`wasm32` Durable Objects, Cloudflare `worker` crate): the cell host's Durable Object storage and outbox, and the celld Queue publisher/relay (`bus::CelldQueue*`). |
 | `gateway` | No | `distributed::gateway`: portable gateway declarations (bindings, routes, dispatch), whole-operation GraphQL selection (parser only) and the delivery identity/freshness contracts (snapshots, coalescing, live sharing). Starts no listeners. |
 | `gateway-native` | No | Native HTTP gateway adapter (hyper/tower), independent of GraphQL and SQL. |
@@ -716,7 +717,7 @@ network servers.
 | `gateway-worker` | No | workers-rs gateway ingress and delivery contracts, without native executors. |
 
 `runtime-tokio` is internal: every Tokio-using feature above (`http`, `grpc`,
-`postgres`, `sqlite`, `nats`, `rabbitmq`, `kafka`, `redis-streams`) implies it, and the crate gates its Tokio-only code
+`postgres`, `sqlite`, `nats`, `rabbitmq`, `kafka`, `redis-streams`, `analytics`) implies it, and the crate gates its Tokio-only code
 (the outbox drain and consumer workers) on it. Enable the transport or store you
 need rather than `runtime-tokio` itself.
 
@@ -737,6 +738,7 @@ The principles above are the short version. The guides are the reference.
 | [Outbox, bus and transports](docs/guides/bus-and-outbox.md) | The outbox, schedules and sagas, the bus facade and its adapters, retries and dead letters |
 | [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, manifests, schema output, metrics |
 | [Service telemetry](docs/guides/observability.md) | Metrics, tracing and operating a service |
+| [Product analytics](docs/guides/analytics.md) | Opt-in command and domain-event analytics, redaction, PostHog and webhook sinks |
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |

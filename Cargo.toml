@@ -68,6 +68,9 @@ gateway-worker = ["gateway", "dep:worker", "dep:futures-channel"]
 # (snapshots, coalescing, live sharing; each still opt-in at runtime).
 gateway-graphql-native = ["gateway-native", "graphql", "dep:tokio-tungstenite"]
 metrics = []
+# Opt-in product analytics: `distributed::analytics` command capture, a
+# bounded background batcher, and PostHog / webhook sinks.
+analytics = ["runtime-tokio", "dep:reqwest"]
 diagnostics = ["http", "failure-logs"]
 failure-logs = ["common/failure-logs"]
 http = ["dep:axum", "dep:reqwest", "runtime-tokio"]

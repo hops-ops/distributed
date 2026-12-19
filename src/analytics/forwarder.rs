@@ -1,0 +1,249 @@
+//! Optional bus adapter that forwards committed domain events as analytics.
+
+use serde_json::{json, Map, Value};
+
+use super::client::AnalyticsClient;
+use super::event::{AnalyticsEvent, AnalyticsSource};
+use super::filter::allowed;
+use super::identity::{aggregate_id, aggregate_type, correlation_id, distinct_id, group_id};
+use super::redact::{redact_map, redact_value};
+use super::time::rfc3339_utc;
+use crate::bus::{Message, MessageKind, MessageRouter, SubscriptionPlan, TransportError};
+use crate::microsvc::Session;
+
+/// Declarative mapping from a domain event name to an analytics event.
+#[derive(Debug, Clone)]
+pub struct EventMapping {
+    /// Domain event name on the bus, for example `todo.created`.
+    pub event: String,
+    /// Analytics event name. Defaults to the domain event name.
+    pub analytics_event: Option<String>,
+    /// Payload field used as `distinct_id` when the session has no user.
+    pub distinct_id_field: Option<String>,
+    /// Payload field used as `group_id` / `org_id` when the session has no org.
+    pub group_id_field: Option<String>,
+    /// Payload fields copied into properties after redaction.
+    pub properties: Vec<String>,
+}
+
+impl EventMapping {
+    /// Map `event` onto an analytics event of the same name.
+    pub fn new(event: impl Into<String>) -> Self {
+        Self {
+            event: event.into(),
+            analytics_event: None,
+            distinct_id_field: None,
+            group_id_field: None,
+            properties: Vec::new(),
+        }
+    }
+
+    /// Override the analytics event name.
+    pub fn named(mut self, analytics_event: impl Into<String>) -> Self {
+        self.analytics_event = Some(analytics_event.into());
+        self
+    }
+
+    /// Read `distinct_id` from this payload field when the session is anonymous.
+    pub fn distinct_id_from(mut self, field: impl Into<String>) -> Self {
+        self.distinct_id_field = Some(field.into());
+        self
+    }
+
+    /// Read group / org id from this payload field when the session has none.
+    pub fn group_id_from(mut self, field: impl Into<String>) -> Self {
+        self.group_id_field = Some(field.into());
+        self
+    }
+
+    /// Copy these payload fields into analytics properties.
+    pub fn properties(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.properties = fields.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+/// [`MessageRouter`] that turns subscribed domain events into analytics events.
+///
+/// `bus.subscribe(forwarder, ...)` delivers each matching event. Dispatch
+/// always returns `Ok`: analytics must not nack or retry a committed event.
+/// A full queue drops the analytics copy and leaves the bus delivery acked.
+#[derive(Clone)]
+pub struct AnalyticsBusForwarder {
+    client: AnalyticsClient,
+    mappings: Vec<EventMapping>,
+}
+
+impl AnalyticsBusForwarder {
+    /// Forward events listed in `mappings`. An empty list forwards every event
+    /// that passes the client's include/exclude filters.
+    pub fn new(client: AnalyticsClient, mappings: Vec<EventMapping>) -> Self {
+        Self { client, mappings }
+    }
+
+    /// Client this forwarder records onto.
+    pub fn client(&self) -> &AnalyticsClient {
+        &self.client
+    }
+
+    fn mapping_for(&self, name: &str) -> Option<&EventMapping> {
+        self.mappings.iter().find(|mapping| mapping.event == name)
+    }
+
+    fn accepts(&self, name: &str) -> bool {
+        let config = self.client.config();
+        if !allowed(
+            name,
+            config.include_events.as_deref(),
+            &config.exclude_events,
+        ) {
+            return false;
+        }
+        self.mappings.is_empty() || self.mapping_for(name).is_some()
+    }
+}
+
+impl MessageRouter for AnalyticsBusForwarder {
+    fn consumer_group(&self) -> Option<&str> {
+        Some("distributed-analytics")
+    }
+
+    fn handles(&self, kind: MessageKind, name: &str) -> bool {
+        kind == MessageKind::Event && self.accepts(name)
+    }
+
+    fn subscription_plan(&self) -> SubscriptionPlan {
+        let events = if self.mappings.is_empty() {
+            self.client
+                .config()
+                .include_events
+                .clone()
+                .unwrap_or_default()
+        } else {
+            self.mappings
+                .iter()
+                .map(|mapping| mapping.event.clone())
+                .filter(|name| {
+                    allowed(
+                        name,
+                        self.client.config().include_events.as_deref(),
+                        &self.client.config().exclude_events,
+                    )
+                })
+                .collect()
+        };
+        SubscriptionPlan {
+            commands: Vec::new(),
+            events,
+        }
+    }
+
+    async fn dispatch(&self, message: &Message) -> Result<(), TransportError> {
+        if message.kind != MessageKind::Event || !self.accepts(message.name()) {
+            return Ok(());
+        }
+        if let Some(event) =
+            event_from_message(&self.client, self.mapping_for(message.name()), message)
+        {
+            self.client.record(event);
+        }
+        Ok(())
+    }
+}
+
+fn event_from_message(
+    client: &AnalyticsClient,
+    mapping: Option<&EventMapping>,
+    message: &Message,
+) -> Option<AnalyticsEvent> {
+    let config = client.config();
+    let payload = serde_json::from_slice::<Value>(message.payload()).unwrap_or(Value::Null);
+    let session = session_from_message(message);
+    let mut distinct = distinct_id(&session, config);
+    if distinct == "anonymous" {
+        if let Some(field) = mapping.and_then(|mapping| mapping.distinct_id_field.as_deref()) {
+            if let Some(value) = payload.get(field).and_then(Value::as_str) {
+                if !value.is_empty() {
+                    distinct = value.to_string();
+                }
+            }
+        }
+    }
+    let mut group = group_id(&session, config);
+    if group.is_none() {
+        if let Some(field) = mapping.and_then(|mapping| mapping.group_id_field.as_deref()) {
+            if let Some(value) = payload.get(field).and_then(Value::as_str) {
+                if !value.is_empty() {
+                    group = Some(value.to_string());
+                }
+            }
+        }
+    }
+    let event_name = mapping
+        .and_then(|mapping| mapping.analytics_event.clone())
+        .unwrap_or_else(|| message.name().to_string());
+
+    let mut properties = Map::new();
+    properties.insert(
+        "aggregate_type".into(),
+        json!(aggregate_type(message.name())),
+    );
+    if let Some(id) = aggregate_id(message.name(), &payload) {
+        properties.insert("aggregate_id".into(), json!(id));
+    }
+    properties.insert("outcome".into(), json!("ok"));
+    properties.insert(
+        "source".into(),
+        json!(AnalyticsSource::DomainEvent.as_str()),
+    );
+    properties.insert("domain_event".into(), json!(message.name()));
+    if let Some(id) = message.id() {
+        properties.insert("message_id".into(), json!(id));
+    }
+    if let Some(correlation) = correlation_id(&session).or_else(|| {
+        message
+            .metadata(crate::trace_context::CORRELATION_ID)
+            .map(str::to_string)
+    }) {
+        properties.insert("correlation_id".into(), json!(correlation));
+    }
+    if let Some(mapping) = mapping {
+        for key in &mapping.properties {
+            if let Some(value) = payload.get(key) {
+                properties.insert(key.clone(), redact_value(value, &config.redact_keys));
+            }
+        }
+    } else if let Some(allow) = config.custom_property_allowlist.as_ref() {
+        for key in allow {
+            if let Some(value) = payload.get(key) {
+                properties.insert(key.clone(), redact_value(value, &config.redact_keys));
+            }
+        }
+    }
+    if config.capture_payload {
+        properties.insert(
+            "payload".into(),
+            redact_value(&payload, &config.redact_keys),
+        );
+    }
+    let properties = redact_map(&properties, &config.redact_keys);
+
+    Some(AnalyticsEvent {
+        event_name,
+        distinct_id: distinct,
+        group_id: group.clone(),
+        org_id: group,
+        timestamp: rfc3339_utc(crate::time::now()),
+        properties,
+        source: AnalyticsSource::DomainEvent,
+    })
+}
+
+fn session_from_message(message: &Message) -> Session {
+    let vars = message
+        .metadata
+        .iter()
+        .map(|(key, value)| (key.to_ascii_lowercase(), value.clone()))
+        .collect();
+    Session::from_map(vars)
+}
