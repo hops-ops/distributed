@@ -854,9 +854,16 @@ fn dev_keeps_serving_after_a_failed_rebuild_and_rebuilds_on_the_next_change() {
         fs::read_to_string(root.join("build-plan-failures.log"))
             .map_or(0, |log| log.lines().count())
     };
+    // Each save must expose one input to the watcher. An in-place write can
+    // leave the truncated file visible long enough to start another rebuild.
+    let save_input = |contents: &str| {
+        let staged = root.join("plan/input.next");
+        fs::write(&staged, contents).unwrap();
+        fs::rename(staged, root.join("plan/input.txt")).unwrap();
+    };
 
     fs::write(root.join("fail-plan"), "fail\n").unwrap();
-    fs::write(root.join("plan/input.txt"), "broken\n").unwrap();
+    save_input("broken\n");
     wait_until(Duration::from_secs(5), || failures() == 1);
     // Many poll intervals: long enough for the session to end, or to build
     // the same inputs again, if it were going to.
@@ -873,7 +880,7 @@ fn dev_keeps_serving_after_a_failed_rebuild_and_rebuilds_on_the_next_change() {
     assert_eq!(after_failure["members"], initial["members"]);
 
     fs::remove_file(root.join("fail-plan")).unwrap();
-    fs::write(root.join("plan/input.txt"), "fixed\n").unwrap();
+    save_input("fixed\n");
     wait_until(Duration::from_secs(5), || {
         let state = dev_state(&root);
         state["phase"] == "active"
