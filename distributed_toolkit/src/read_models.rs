@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agenda::AgendaState;
+use crate::billing::{BillingAccountState, BillingWebhookReceiptState, SubscriptionState};
 use crate::entitlements::FeatureFlagState;
 use crate::moderation::ModerationReviewState;
+use crate::notifications::{NotificationPreferenceState, NotificationState};
 use crate::webhooks::WebhookEndpointState;
 
 /// Feature flag query row.
@@ -161,6 +163,213 @@ impl From<AgendaState> for ToolkitAgendaJobs {
             last_error: state.last_error,
             metadata: serde_json::from_str(&state.metadata)
                 .unwrap_or(Value::Object(Default::default())),
+        }
+    }
+}
+
+/// Notification query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_notifications")]
+pub struct ToolkitNotifications {
+    #[id("notification_id")]
+    pub notification_id: String,
+    pub principal_id: String,
+    pub category: String,
+    pub channel: String,
+    pub destination: String,
+    pub template_key: String,
+    pub template_vars: String,
+    pub status: String,
+    pub rendered_subject: String,
+    pub rendered_body: String,
+    pub last_error: Option<String>,
+    pub provider_id: Option<String>,
+    pub queued_at_ms: i64,
+    pub sent_at_ms: Option<i64>,
+    pub delivered_at_ms: Option<i64>,
+    pub read_at_ms: Option<i64>,
+}
+
+impl AuthorizedReadModel for ToolkitNotifications {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .all_columns()
+                    .rows(col("principal_id").eq(claim("x-user-id"))),
+            )
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<NotificationState> for ToolkitNotifications {
+    fn from(state: NotificationState) -> Self {
+        Self {
+            notification_id: state.notification_id,
+            principal_id: state.principal_id,
+            category: state.category,
+            channel: state.channel,
+            destination: state.destination,
+            template_key: state.template_key,
+            template_vars: state.template_vars,
+            status: state.status,
+            rendered_subject: state.rendered_subject,
+            rendered_body: state.rendered_body,
+            last_error: state.last_error,
+            provider_id: state.provider_id,
+            queued_at_ms: state.queued_at_ms,
+            sent_at_ms: state.sent_at_ms,
+            delivered_at_ms: state.delivered_at_ms,
+            read_at_ms: state.read_at_ms,
+        }
+    }
+}
+
+/// Notification preference query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_notification_preferences")]
+pub struct ToolkitNotificationPreferences {
+    #[id("preference_id")]
+    pub preference_id: String,
+    pub principal_id: String,
+    pub category: String,
+    pub email: bool,
+    pub push: bool,
+    pub sms: bool,
+    pub in_app: bool,
+}
+
+impl AuthorizedReadModel for ToolkitNotificationPreferences {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .all_columns()
+                    .rows(col("principal_id").eq(claim("x-user-id"))),
+            )
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<NotificationPreferenceState> for ToolkitNotificationPreferences {
+    fn from(state: NotificationPreferenceState) -> Self {
+        Self {
+            preference_id: state.preference_id,
+            principal_id: state.principal_id,
+            category: state.category,
+            email: state.email,
+            push: state.push,
+            sms: state.sms,
+            in_app: state.in_app,
+        }
+    }
+}
+
+/// Billing account query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_billing_accounts")]
+pub struct ToolkitBillingAccounts {
+    #[id("account_id")]
+    pub account_id: String,
+    pub subject_kind: String,
+    pub subject_id: String,
+    pub provider: String,
+    pub customer_id: Option<String>,
+    pub email: String,
+}
+
+impl AuthorizedReadModel for ToolkitBillingAccounts {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .all_columns()
+                    .rows(col("subject_id").eq(claim("x-user-id"))),
+            )
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<BillingAccountState> for ToolkitBillingAccounts {
+    fn from(state: BillingAccountState) -> Self {
+        Self {
+            account_id: state.account_id,
+            subject_kind: state.subject_kind,
+            subject_id: state.subject_id,
+            provider: state.provider,
+            customer_id: state.customer_id,
+            email: state.email,
+        }
+    }
+}
+
+/// Subscription query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_subscriptions")]
+pub struct ToolkitSubscriptions {
+    #[id("subscription_id")]
+    pub subscription_id: String,
+    pub account_id: String,
+    pub provider: String,
+    pub provider_subscription_id: String,
+    pub plan: String,
+    pub status: String,
+    pub current_period_end_ms: Option<i64>,
+    pub cancel_at_period_end: bool,
+}
+
+impl AuthorizedReadModel for ToolkitSubscriptions {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant("user", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<SubscriptionState> for ToolkitSubscriptions {
+    fn from(state: SubscriptionState) -> Self {
+        Self {
+            subscription_id: state.subscription_id,
+            account_id: state.account_id,
+            provider: state.provider,
+            provider_subscription_id: state.provider_subscription_id,
+            plan: state.plan,
+            status: state.status,
+            current_period_end_ms: state.current_period_end_ms,
+            cancel_at_period_end: state.cancel_at_period_end,
+        }
+    }
+}
+
+/// Processed billing webhook receipt query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_billing_webhook_receipts")]
+pub struct ToolkitBillingWebhookReceipts {
+    #[id("receipt_id")]
+    pub receipt_id: String,
+    pub provider: String,
+    pub event_id: String,
+    pub event_kind: String,
+    pub processed_at_ms: i64,
+}
+
+impl AuthorizedReadModel for ToolkitBillingWebhookReceipts {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant("admin", read().all_columns())
+    }
+}
+
+impl From<BillingWebhookReceiptState> for ToolkitBillingWebhookReceipts {
+    fn from(state: BillingWebhookReceiptState) -> Self {
+        Self {
+            receipt_id: state.receipt_id,
+            provider: state.provider,
+            event_id: state.event_id,
+            event_kind: state.event_kind,
+            processed_at_ms: state.processed_at_ms,
         }
     }
 }

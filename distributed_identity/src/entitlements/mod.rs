@@ -3,6 +3,6 @@
 mod entitlement;
 
 pub use entitlement::{
-    Entitlement, EntitlementGrantedDomainEvent, EntitlementRevokedDomainEvent, EntitlementState,
-    EntitlementSubjectKind,
+    Entitlement, EntitlementGrantedDomainEvent, EntitlementRenewedDomainEvent,
+    EntitlementRevokedDomainEvent, EntitlementState, EntitlementSubjectKind,
 };

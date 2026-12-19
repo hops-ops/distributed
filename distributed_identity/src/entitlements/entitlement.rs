@@ -92,7 +92,24 @@ impl Entitlement {
         let subject_id = require_nonempty(&subject_id.into(), "subject_id")?;
         let kind = require_nonempty(&kind.into(), "kind")?;
         if self.is_created() {
-            if self.subject_id == subject_id && self.kind == kind && !self.revoked {
+            if self.entitlement_id != entitlement_id {
+                return Err(IdentityError::rejected("entitlement id mismatch"));
+            }
+            if self.revoked {
+                self.record_granted(
+                    entitlement_id,
+                    subject_kind,
+                    subject_id,
+                    kind,
+                    external_ref,
+                    expires_at_ms,
+                )?;
+                return Ok(());
+            }
+            if self.subject_id == subject_id && self.kind == kind {
+                if self.expires_at_ms != expires_at_ms || self.external_ref != external_ref {
+                    self.record_renewed(external_ref, expires_at_ms)?;
+                }
                 return Ok(());
             }
             return Err(IdentityError::rejected("entitlement already exists"));
@@ -123,6 +140,13 @@ impl Entitlement {
         self.subject_kind = Some(subject_kind);
         self.subject_id = subject_id;
         self.kind = kind;
+        self.external_ref = external_ref;
+        self.expires_at_ms = expires_at_ms;
+        self.revoked = false;
+    }
+
+    #[event("identity.entitlement.renewed", version = 1, domain)]
+    fn record_renewed(&mut self, external_ref: Option<String>, expires_at_ms: Option<i64>) {
         self.external_ref = external_ref;
         self.expires_at_ms = expires_at_ms;
         self.revoked = false;
@@ -176,5 +200,45 @@ mod tests {
         assert!(!grant.is_active_at(50));
         grant.revoke().unwrap();
         assert!(!grant.is_active_at(10));
+    }
+
+    #[test]
+    fn entitlement_renews_expiry_and_regrants_after_revoke() {
+        let mut grant = Entitlement::default();
+        grant
+            .grant(
+                "e1",
+                EntitlementSubjectKind::Org,
+                "org-1",
+                "pro",
+                Some("sub_123".into()),
+                Some(50),
+            )
+            .unwrap();
+        grant
+            .grant(
+                "e1",
+                EntitlementSubjectKind::Org,
+                "org-1",
+                "pro",
+                Some("sub_123".into()),
+                Some(90),
+            )
+            .unwrap();
+        assert!(grant.is_active_at(50));
+        assert!(!grant.is_active_at(90));
+        grant.revoke().unwrap();
+        grant
+            .grant(
+                "e1",
+                EntitlementSubjectKind::Org,
+                "org-1",
+                "pro",
+                Some("sub_123".into()),
+                Some(120),
+            )
+            .unwrap();
+        assert!(grant.is_active_at(100));
+        assert!(!grant.revoked);
     }
 }

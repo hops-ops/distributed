@@ -5,7 +5,8 @@ use distributed::mutation_file;
 use distributed::projection::lower::{EventualOnly, ProjectionDescriptor};
 
 use crate::entitlements::{
-    EntitlementGrantedDomainEvent, EntitlementRevokedDomainEvent, EntitlementState,
+    EntitlementGrantedDomainEvent, EntitlementRenewedDomainEvent, EntitlementRevokedDomainEvent,
+    EntitlementState,
 };
 use crate::identity::{
     ApiKeyIssuedDomainEvent, ApiKeyRevokedDomainEvent, ApiKeyRotatedDomainEvent, ApiKeyState,
@@ -175,7 +176,11 @@ distributed::projection! {
         model: IdentityEntitlements,
         source: aggregate_snapshot,
         on {
-            events: [EntitlementGrantedDomainEvent, EntitlementRevokedDomainEvent],
+            events: [
+                EntitlementGrantedDomainEvent,
+                EntitlementRenewedDomainEvent,
+                EntitlementRevokedDomainEvent,
+            ],
             mutation: SaveEntitlement,
             input: { entitlement: body },
         },

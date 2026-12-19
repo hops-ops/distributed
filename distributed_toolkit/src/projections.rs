@@ -9,6 +9,12 @@ use crate::agenda::{
     AgendaPausedDomainEvent, AgendaRanDomainEvent, AgendaRedefinedDomainEvent,
     AgendaResumedDomainEvent, AgendaState,
 };
+use crate::billing::{
+    BillingAccountCustomerLinkedDomainEvent, BillingAccountOpenedDomainEvent, BillingAccountState,
+    BillingWebhookReceiptProcessedDomainEvent, BillingWebhookReceiptState,
+    SubscriptionCanceledDomainEvent, SubscriptionPastDueDomainEvent,
+    SubscriptionStartedDomainEvent, SubscriptionState, SubscriptionUpdatedDomainEvent,
+};
 use crate::entitlements::{
     FeatureFlagCreatedDomainEvent, FeatureFlagEnabledSetDomainEvent,
     FeatureFlagRolloutSetDomainEvent, FeatureFlagState,
@@ -17,8 +23,16 @@ use crate::moderation::{
     ModerationReviewApprovedDomainEvent, ModerationReviewEscalatedDomainEvent,
     ModerationReviewOpenedDomainEvent, ModerationReviewRejectedDomainEvent, ModerationReviewState,
 };
+use crate::notifications::{
+    NotificationDeliveredDomainEvent, NotificationFailedDomainEvent,
+    NotificationPreferenceSetDomainEvent, NotificationPreferenceState,
+    NotificationQueuedDomainEvent, NotificationReadDomainEvent, NotificationSentDomainEvent,
+    NotificationState,
+};
 use crate::read_models::{
-    ToolkitAgendaJobs, ToolkitFeatureFlags, ToolkitModerationReviews, ToolkitWebhookEndpoints,
+    ToolkitAgendaJobs, ToolkitBillingAccounts, ToolkitBillingWebhookReceipts, ToolkitFeatureFlags,
+    ToolkitModerationReviews, ToolkitNotificationPreferences, ToolkitNotifications,
+    ToolkitSubscriptions, ToolkitWebhookEndpoints,
 };
 use crate::webhooks::{
     WebhookEndpointEnabledSetDomainEvent, WebhookEndpointRegisteredDomainEvent,
@@ -49,6 +63,26 @@ save_mutation!(
 save_mutation!(
     SaveAgendaJob,
     "src/mutations/save_agenda_job.mutation.graphql"
+);
+save_mutation!(
+    SaveNotification,
+    "src/mutations/save_notification.mutation.graphql"
+);
+save_mutation!(
+    SaveNotificationPreference,
+    "src/mutations/save_notification_preference.mutation.graphql"
+);
+save_mutation!(
+    SaveBillingAccount,
+    "src/mutations/save_billing_account.mutation.graphql"
+);
+save_mutation!(
+    SaveSubscription,
+    "src/mutations/save_subscription.mutation.graphql"
+);
+save_mutation!(
+    SaveBillingWebhookReceipt,
+    "src/mutations/save_billing_webhook_receipt.mutation.graphql"
 );
 
 distributed::projection! {
@@ -127,6 +161,90 @@ distributed::projection! {
     };
 }
 
+distributed::projection! {
+    pub const NOTIFICATIONS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_notifications",
+        version: 1,
+        model: ToolkitNotifications,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                NotificationQueuedDomainEvent,
+                NotificationSentDomainEvent,
+                NotificationDeliveredDomainEvent,
+                NotificationFailedDomainEvent,
+                NotificationReadDomainEvent,
+            ],
+            mutation: SaveNotification,
+            input: { notification: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const NOTIFICATION_PREFERENCES: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_notification_preferences",
+        version: 1,
+        model: ToolkitNotificationPreferences,
+        source: aggregate_snapshot,
+        on {
+            events: [NotificationPreferenceSetDomainEvent],
+            mutation: SaveNotificationPreference,
+            input: { preference: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const BILLING_ACCOUNTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_billing_accounts",
+        version: 1,
+        model: ToolkitBillingAccounts,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                BillingAccountOpenedDomainEvent,
+                BillingAccountCustomerLinkedDomainEvent,
+            ],
+            mutation: SaveBillingAccount,
+            input: { account: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const SUBSCRIPTIONS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_subscriptions",
+        version: 1,
+        model: ToolkitSubscriptions,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                SubscriptionStartedDomainEvent,
+                SubscriptionUpdatedDomainEvent,
+                SubscriptionPastDueDomainEvent,
+                SubscriptionCanceledDomainEvent,
+            ],
+            mutation: SaveSubscription,
+            input: { subscription: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const BILLING_WEBHOOK_RECEIPTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_billing_webhook_receipts",
+        version: 1,
+        model: ToolkitBillingWebhookReceipts,
+        source: aggregate_snapshot,
+        on {
+            events: [BillingWebhookReceiptProcessedDomainEvent],
+            mutation: SaveBillingWebhookReceipt,
+            input: { receipt: body },
+        },
+    };
+}
+
 #[allow(dead_code)]
 fn _state_types() {
     let _ = (
@@ -134,5 +252,10 @@ fn _state_types() {
         std::any::type_name::<WebhookEndpointState>(),
         std::any::type_name::<ModerationReviewState>(),
         std::any::type_name::<AgendaState>(),
+        std::any::type_name::<NotificationState>(),
+        std::any::type_name::<NotificationPreferenceState>(),
+        std::any::type_name::<BillingAccountState>(),
+        std::any::type_name::<SubscriptionState>(),
+        std::any::type_name::<BillingWebhookReceiptState>(),
     );
 }
