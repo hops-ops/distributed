@@ -16,13 +16,15 @@
 
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::schedule::schedule_guard;
 use distributed::microsvc::{
     AggregateCheckout, CausalCommandContext, CausalRouteDependencies, HandlerError,
     PortableCommand, Routes,
 };
-use distributed::schedule::Capability;
+use distributed::schedule::{Capability, Schedule};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, SystemTime};
 
 use crate::clock::{now_ms, rejected};
 use crate::error::{
@@ -160,6 +162,7 @@ pub struct MatchmakingPool {
     pending: Option<ProposedMatch>,
     last_formed: Option<MatchFormed>,
     matches_formed: u32,
+    proposals_made: u32,
 }
 
 /// Post-transition pool: one `matchmaking_pools` read-model row.
@@ -313,6 +316,7 @@ impl MatchmakingPool {
         self.tickets
             .retain(|ticket| !pending.ticket_ids.iter().any(|id| id == &ticket.ticket_id));
         self.status = STATUS_READY_CHECK.to_string();
+        self.proposals_made = self.proposals_made.saturating_add(1);
         self.pending = Some(pending);
     }
 
@@ -528,6 +532,7 @@ impl MatchmakingPool {
         &mut self,
         player_id: &str,
         match_id: &str,
+        now_ms: u64,
     ) -> Result<MatchmakingPoolState, String> {
         let player_id = require_id("player_id", player_id)?;
         let match_id = require_id("match_id", match_id)?;
@@ -537,6 +542,9 @@ impl MatchmakingPool {
             .ok_or_else(|| "no match is pending".to_string())?;
         if pending.match_id != match_id {
             return Err("match_id does not match the pending proposal".into());
+        }
+        if now_ms >= pending.expires_at_ms {
+            return Err("ready-check has expired".into());
         }
         if !pending.roster.iter().any(|id| id == &player_id) {
             return Err("player is not on the pending roster".into());
@@ -583,6 +591,9 @@ impl MatchmakingPool {
         if pending.match_id != match_id {
             return Err("match_id does not match the pending proposal".into());
         }
+        if now_ms >= pending.expires_at_ms {
+            return Err("ready-check has expired".into());
+        }
         if !pending.roster.iter().any(|id| id == &player_id) {
             return Err("player is not on the pending roster".into());
         }
@@ -593,11 +604,19 @@ impl MatchmakingPool {
 
     /// Expire the ready-check. Players who accepted requeue at priority;
     /// players who did not accept are treated as dodges.
-    pub fn expire_ready_check(&mut self, now_ms: u64) -> Result<MatchmakingPoolState, String> {
-        let pending = self
-            .pending
-            .clone()
-            .ok_or_else(|| "no match is pending".to_string())?;
+    pub fn expire_ready_check(
+        &mut self,
+        match_id: &str,
+        now_ms: u64,
+    ) -> Result<MatchmakingPoolState, String> {
+        let match_id = require_id("match_id", match_id)?;
+        let Some(pending) = self.pending.clone() else {
+            return Ok(self.state());
+        };
+        if pending.match_id != match_id {
+            // A stale timeout for an earlier proposal must not expire a later one.
+            return Ok(self.state());
+        }
         if now_ms < pending.expires_at_ms {
             return Err("ready-check has not expired".into());
         }
@@ -726,7 +745,7 @@ fn propose_match(pool: &MatchmakingPool, now_ms: u64) -> Option<ProposedMatch> {
             .iter()
             .map(|ticket| ticket.ticket_id.clone())
             .collect();
-        let match_id = format!("{}-m{}", pool.pool_id, pool.matches_formed + 1);
+        let match_id = format!("{}-p{}", pool.pool_id, pool.proposals_made + 1);
         return Some(ProposedMatch {
             match_id,
             roster,
@@ -885,6 +904,18 @@ pub struct PoolIdInput {
     pub region: String,
 }
 
+/// [`EXPIRE_READY_CHECK`] input. The match id fences a stale timeout.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct ExpireReadyCheckInput {
+    /// Game mode.
+    pub game_mode: String,
+    /// Region.
+    pub region: String,
+    /// Proposal this timeout belongs to.
+    pub match_id: String,
+}
+
 /// Ready-check response.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
@@ -904,6 +935,16 @@ fn is_player(ctx: &CausalCommandContext<'_, MatchmakingPool>) -> bool {
 fn is_admin(ctx: &CausalCommandContext<'_, MatchmakingPool>) -> bool {
     ctx.session().has_role(ADMIN_ROLE)
 }
+
+fn is_admin_or_schedule(ctx: &CausalCommandContext<'_, MatchmakingPool>) -> bool {
+    is_admin(ctx) || schedule_guard(ctx)
+}
+
+fn shard_pool(game_mode: &str, region: &str) -> String {
+    pool_shard(game_mode, region).unwrap_or_default()
+}
+
+const READY_CHECK_SCHEDULE: &str = "ready-check";
 
 async fn load_pool(
     ctx: &CausalCommandContext<'_, MatchmakingPool>,
@@ -977,6 +1018,22 @@ async fn handle_run_matching(
     if pool.pending.is_some() == before {
         return ctx.repo().commit(pool)?.succeeded(state);
     }
+    if let Some(pending) = pool.pending() {
+        let due = SystemTime::UNIX_EPOCH + Duration::from_millis(pending.expires_at_ms);
+        ctx.schedule(
+            Schedule::at(
+                READY_CHECK_SCHEDULE,
+                due,
+                EXPIRE_READY_CHECK,
+                &ExpireReadyCheckInput {
+                    game_mode: input.game_mode.clone(),
+                    region: input.region.clone(),
+                    match_id: pending.match_id.clone(),
+                },
+            )
+            .map_err(rejected)?,
+        )?;
+    }
     ctx.repo().publish_events().commit(pool)?.succeeded(state)
 }
 
@@ -986,9 +1043,13 @@ async fn handle_accept(
 ) -> Result<PreparedCommand<Succeeded<MatchmakingPoolState>>, HandlerError> {
     let player_id = ctx.user_id()?.to_string();
     let (_pool_id, mut pool) = load_pool(ctx, &input.game_mode, &input.region, false).await?;
+    let now = now_ms(ctx)?;
     let state = pool
-        .accept_match(&player_id, &input.match_id)
+        .accept_match(&player_id, &input.match_id, now)
         .map_err(rejected)?;
+    if pool.pending().is_none() {
+        ctx.cancel_schedule(READY_CHECK_SCHEDULE)?;
+    }
     ctx.repo().publish_events().commit(pool)?.succeeded(state)
 }
 
@@ -1002,17 +1063,25 @@ async fn handle_decline(
     let state = pool
         .decline_match(&player_id, &input.match_id, now)
         .map_err(rejected)?;
+    ctx.cancel_schedule(READY_CHECK_SCHEDULE)?;
     ctx.repo().publish_events().commit(pool)?.succeeded(state)
 }
 
 async fn handle_expire(
     ctx: &CausalCommandContext<'_, MatchmakingPool>,
-    input: PoolIdInput,
+    input: ExpireReadyCheckInput,
 ) -> Result<PreparedCommand<Succeeded<MatchmakingPoolState>>, HandlerError> {
     let now = now_ms(ctx)?;
     let (_pool_id, mut pool) = load_pool(ctx, &input.game_mode, &input.region, false).await?;
-    let state = pool.expire_ready_check(now).map_err(rejected)?;
-    ctx.repo().publish_events().commit(pool)?.succeeded(state)
+    let before = pool.pending().map(|pending| pending.match_id.clone());
+    let state = pool
+        .expire_ready_check(&input.match_id, now)
+        .map_err(rejected)?;
+    if before.as_deref() == Some(input.match_id.as_str()) && pool.pending().is_none() {
+        ctx.repo().publish_events().commit(pool)?.succeeded(state)
+    } else {
+        ctx.repo().commit(pool)?.succeeded(state)
+    }
 }
 
 macro_rules! pool_command {
@@ -1029,6 +1098,8 @@ macro_rules! pool_command {
                     ))
                     .roles($roles)
                     .requires(Capability::Clock)
+                    .requires(Capability::Scheduling)
+                    .shard_by(|input: &$input| shard_pool(&input.game_mode, &input.region))
                     .guarded($guard, $handler)
             }
         }
@@ -1067,14 +1138,23 @@ pool_command!(
     is_player,
     handle_cancel
 );
-pool_command!(
-    RunMatching,
-    RUN_MATCHING,
-    PoolIdInput,
-    [ADMIN_ROLE],
-    is_admin,
-    handle_run_matching
-);
+struct RunMatching;
+impl<D> PortableCommand<D> for RunMatching
+where
+    D: CausalRouteDependencies<Aggregate = MatchmakingPool> + Send + Sync + 'static,
+{
+    fn install(self, routes: Routes<D>) -> Routes<D> {
+        routes
+            .typed_command(
+                typed_command::<PoolIdInput, Succeeded<MatchmakingPoolState>>(RUN_MATCHING),
+            )
+            .roles([ADMIN_ROLE])
+            .requires(Capability::Clock)
+            .requires(Capability::Scheduling)
+            .shard_by(|input: &PoolIdInput| shard_pool(&input.game_mode, &input.region))
+            .guarded(is_admin, handle_run_matching)
+    }
+}
 pool_command!(
     AcceptMatch,
     ACCEPT_MATCH,
@@ -1091,18 +1171,43 @@ pool_command!(
     is_player,
     handle_decline
 );
-pool_command!(
-    ExpireReadyCheck,
-    EXPIRE_READY_CHECK,
-    PoolIdInput,
-    [ADMIN_ROLE],
-    is_admin,
-    handle_expire
-);
+struct ExpireReadyCheck;
+impl<D> PortableCommand<D> for ExpireReadyCheck
+where
+    D: CausalRouteDependencies<Aggregate = MatchmakingPool> + Send + Sync + 'static,
+{
+    fn install(self, routes: Routes<D>) -> Routes<D> {
+        routes
+            .typed_command(typed_command::<
+                ExpireReadyCheckInput,
+                Succeeded<MatchmakingPoolState>,
+            >(EXPIRE_READY_CHECK))
+            .roles([ADMIN_ROLE, distributed::microsvc::schedule::SCHEDULE_ROLE])
+            .requires(Capability::Clock)
+            .shard_by(|input: &ExpireReadyCheckInput| shard_pool(&input.game_mode, &input.region))
+            .guarded(is_admin_or_schedule, handle_expire)
+    }
+}
 
-/// Mount every matchmaking command.
+/// Mount every matchmaking command on a cell.
 pub fn mount_matchmaking(cell: AggregateCell<MatchmakingPool>) -> AggregateCell<MatchmakingPool> {
     cell.mount(Configure)
+        .mount(EnqueueSolo)
+        .mount(EnqueueParty)
+        .mount(Cancel)
+        .mount(RunMatching)
+        .mount(AcceptMatch)
+        .mount(DeclineMatch)
+        .mount(ExpireReadyCheck)
+}
+
+/// Mount every matchmaking command on SOA [`Routes`].
+pub fn mount_matchmaking_routes<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = MatchmakingPool> + Send + Sync + 'static,
+{
+    routes
+        .mount(Configure)
         .mount(EnqueueSolo)
         .mount(EnqueueParty)
         .mount(Cancel)
@@ -1144,8 +1249,8 @@ mod tests {
         pool.run_matching(1_000).unwrap();
         let pending = pool.pending().cloned().expect("proposal");
         assert_eq!(pending.roster, vec!["p1", "p2"]);
-        pool.accept_match("p1", &pending.match_id).unwrap();
-        pool.accept_match("p2", &pending.match_id).unwrap();
+        pool.accept_match("p1", &pending.match_id, 1_000).unwrap();
+        pool.accept_match("p2", &pending.match_id, 1_000).unwrap();
         let formed = pool.last_formed().cloned().expect("formed");
         assert_eq!(formed.game_mode, "ranked");
         assert_eq!(formed.region, "us-east");
@@ -1244,7 +1349,7 @@ mod tests {
         pool.enqueue_solo("p2", 1500.0, 0).unwrap();
         pool.run_matching(0).unwrap();
         let match_id = pool.pending().unwrap().match_id.clone();
-        pool.accept_match("p1", &match_id).unwrap();
+        pool.accept_match("p1", &match_id, 1_000).unwrap();
         pool.decline_match("p2", &match_id, 1_000).unwrap();
         assert!(pool.pending().is_none());
         assert_eq!(pool.tickets().len(), 1);
@@ -1263,14 +1368,44 @@ mod tests {
         pool.enqueue_solo("p2", 1500.0, 0).unwrap();
         pool.run_matching(0).unwrap();
         let match_id = pool.pending().unwrap().match_id.clone();
-        pool.accept_match("p1", &match_id).unwrap();
-        let early = pool.expire_ready_check(5_000).unwrap_err();
+        pool.accept_match("p1", &match_id, 1_000).unwrap();
+        let early = pool.expire_ready_check(&match_id, 5_000).unwrap_err();
         assert!(early.contains("not expired"), "{early}");
-        pool.expire_ready_check(10_000).unwrap();
+        pool.expire_ready_check(&match_id, 10_000).unwrap();
         assert_eq!(pool.tickets().len(), 1);
         assert_eq!(pool.tickets()[0].player_ids, vec!["p1"]);
         assert!(pool.tickets()[0].priority);
         let _ = match_id;
+    }
+
+    #[test]
+    fn a_later_proposal_gets_a_new_id_and_rejects_a_stale_accept() {
+        let mut pool = configured();
+        pool.enqueue_solo("p1", 1500.0, 0).unwrap();
+        pool.enqueue_solo("p2", 1500.0, 0).unwrap();
+        pool.run_matching(0).unwrap();
+        let first = pool.pending().unwrap().match_id.clone();
+        pool.decline_match("p2", &first, 1_000).unwrap();
+        pool.enqueue_solo("p1", 1500.0, 1_000).unwrap();
+        pool.enqueue_solo("p2", 1500.0, 1_000).unwrap();
+        pool.run_matching(1_000).unwrap();
+        let second = pool.pending().unwrap().match_id.clone();
+        assert_ne!(first, second);
+        let stale = pool.accept_match("p1", &first, 1_000).unwrap_err();
+        assert!(stale.contains("does not match"), "{stale}");
+        pool.expire_ready_check(&first, 20_000).unwrap();
+        assert_eq!(pool.pending().unwrap().match_id, second);
+    }
+
+    #[test]
+    fn accept_after_the_ready_check_deadline_is_rejected() {
+        let mut pool = configured();
+        pool.enqueue_solo("p1", 1500.0, 0).unwrap();
+        pool.enqueue_solo("p2", 1500.0, 0).unwrap();
+        pool.run_matching(0).unwrap();
+        let match_id = pool.pending().unwrap().match_id.clone();
+        let err = pool.accept_match("p1", &match_id, 10_000).unwrap_err();
+        assert!(err.contains("expired"), "{err}");
     }
 
     #[test]

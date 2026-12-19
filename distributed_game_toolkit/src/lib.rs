@@ -63,9 +63,10 @@ pub use lobby::{
     VISIBILITY_INVITE_ONLY, VISIBILITY_PUBLIC,
 };
 pub use matchmaking::{
-    mount_matchmaking, ConfigurePoolInput, EnqueuePartyInput, EnqueueSoloInput, MatchFormed,
-    MatchResponseInput, MatchmakingPool, MatchmakingPoolState, PartyTicketMember, PoolIdInput,
-    ProposedMatch, QueueTicket, MATCHMAKING_POOL,
+    mount_matchmaking, mount_matchmaking_routes, ConfigurePoolInput, EnqueuePartyInput,
+    EnqueueSoloInput, ExpireReadyCheckInput, MatchFormed, MatchResponseInput, MatchmakingPool,
+    MatchmakingPoolState, PartyTicketMember, PoolIdInput, ProposedMatch, QueueTicket,
+    MATCHMAKING_POOL,
 };
 pub use party::{
     mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,

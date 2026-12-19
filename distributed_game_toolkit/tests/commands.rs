@@ -15,7 +15,7 @@ use distributed_game_toolkit::lobby::{
 };
 use distributed_game_toolkit::matchmaking::{
     mount_matchmaking, ACCEPT_MATCH, CONFIGURE, DECLINE_MATCH, ENQUEUE_PARTY, ENQUEUE_SOLO,
-    EXPIRE_READY_CHECK, RUN_MATCHING,
+    RUN_MATCHING,
 };
 use distributed_game_toolkit::party::mount_party;
 use distributed_game_toolkit::play_session::{
@@ -728,14 +728,20 @@ async fn matchmaking_solo_party_ready_check_and_dodge_requeue() {
     .await
     .unwrap();
     clock.advance(std::time::Duration::from_millis(10_000));
-    dispatch(
+    let fired = cell.fire_due_schedules().await.unwrap();
+    assert_eq!(fired.fired.len(), 1, "{fired:?}");
+    let stale = dispatch(
         &cell,
-        EXPIRE_READY_CHECK,
-        json!({ "game_mode": "ranked", "region": "us-east" }),
-        admin,
+        ACCEPT_MATCH,
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "match_id": pending.match_id
+        }),
+        session("p1", "player"),
     )
-    .await
-    .unwrap();
+    .await;
+    assert!(rejected_with(stale.as_ref().unwrap_err(), "no match"));
     let pool = cell.load().await.unwrap().unwrap();
     assert_eq!(pool.tickets().len(), 1);
     assert_eq!(pool.tickets()[0].player_ids, vec!["p1"]);
