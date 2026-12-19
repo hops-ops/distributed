@@ -69,13 +69,14 @@ WebSocket (`GET /broadcast/ws`) is bidirectional JSON:
 
 Server frames: `subscribed`, `unsubscribed`, `error`, `pong`, `event`,
 `lagged`. An `event` carries `channel`, `event`, `payload`, `id`,
-`timestamp`.
+`timestamp`, and `occurrence_id` when the event came from the bus.
 
 SSE (`GET /broadcast/sse?channel=public:news`) is unidirectional. The
-`data` line is the same event object. `Last-Event-ID` is a stream-wide
-cursor: every subscribed channel replays buffered events whose id is after
-that cursor. Several channels: `?channels=public:a,public:b`. Disconnecting
-the SSE response drops the subscriptions, including presence membership.
+`data` line is the same event object, including `occurrence_id` when
+present. `Last-Event-ID` is a stream-wide cursor: every subscribed channel
+replays buffered events whose id is after that cursor. Several channels:
+`?channels=public:a,public:b`. Disconnecting the SSE response drops the
+subscriptions, including presence membership.
 
 The hub retains at most [`DEFAULT_MAX_CHANNELS`](../../src/broadcast/hub.rs)
 channels and evicts idle ones under that cap. One connection may hold

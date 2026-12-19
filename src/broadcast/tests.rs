@@ -362,6 +362,37 @@ async fn ingest_decodes_domain_occurrence_body_and_dedupes_retries() {
     assert!(user.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn occurrence_dedupe_keeps_recent_ids_when_the_window_fills() {
+    let hub = BroadcastHub::builder()
+        .history(1)
+        .capacity(1)
+        .route("todo.created", "public:todos")
+        .build();
+    let session = Session::new();
+    let mut rx = hub.subscribe(&session, "public:todos", "c").unwrap();
+
+    for n in 0..6 {
+        hub.ingest(
+            &Message::new("todo.created", MessageKind::Event, br#"{"n":0}"#.to_vec())
+                .with_id(format!("occ-{n}")),
+        );
+        let delivered = rx.recv().await.unwrap();
+        assert_eq!(
+            delivered.occurrence_id.as_deref(),
+            Some(format!("occ-{n}").as_str())
+        );
+    }
+
+    hub.ingest(
+        &Message::new("todo.created", MessageKind::Event, br#"{"n":0}"#.to_vec()).with_id("occ-5"),
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "a retry still inside the dedupe window must not be delivered again"
+    );
+}
+
 #[test]
 fn client_frame_parses_subscribe_unsubscribe_ping() {
     assert_eq!(

@@ -55,6 +55,7 @@ struct ChannelState {
     subscribers: usize,
     idle_seq: u64,
     seen_occurrences: HashSet<String>,
+    seen_order: VecDeque<String>,
 }
 
 /// Who is currently on a presence channel.
@@ -345,12 +346,9 @@ impl BroadcastHub {
         self.ensure_channel(&mut channels, channel)?;
         let state = channels.get_mut(channel).expect("channel inserted above");
         if let Some(occurrence_id) = occurrence_id.as_deref() {
-            if !state.seen_occurrences.insert(occurrence_id.to_string()) {
+            let cap = self.history_limit.max(self.capacity).max(1) * 4;
+            if !state.remember_occurrence(occurrence_id, cap) {
                 return Ok(message);
-            }
-            if state.seen_occurrences.len() > self.history_limit.max(self.capacity).max(1) * 4 {
-                state.seen_occurrences.clear();
-                state.seen_occurrences.insert(occurrence_id.to_string());
             }
         }
         state.history.push_back(Arc::clone(&message));
@@ -441,7 +439,23 @@ impl ChannelState {
             subscribers: 0,
             idle_seq: 0,
             seen_occurrences: HashSet::new(),
+            seen_order: VecDeque::new(),
         }
+    }
+
+    /// Record `occurrence_id` if it is new. Evicts the oldest id once `cap`
+    /// is exceeded so a broker retry inside the window is still dropped.
+    fn remember_occurrence(&mut self, occurrence_id: &str, cap: usize) -> bool {
+        if !self.seen_occurrences.insert(occurrence_id.to_string()) {
+            return false;
+        }
+        self.seen_order.push_back(occurrence_id.to_string());
+        while self.seen_order.len() > cap {
+            if let Some(oldest) = self.seen_order.pop_front() {
+                self.seen_occurrences.remove(&oldest);
+            }
+        }
+        true
     }
 }
 
