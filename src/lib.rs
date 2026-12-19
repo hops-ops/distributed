@@ -51,6 +51,8 @@ mod sqlite_repo;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod sqlx_repo;
 
+#[cfg(feature = "analytics")]
+pub mod analytics;
 pub mod application;
 pub mod bus;
 pub mod clock;

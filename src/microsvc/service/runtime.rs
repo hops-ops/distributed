@@ -111,6 +111,9 @@ pub struct Service {
     dead_letters: Option<crate::microsvc::dead_letters::DeadLetterRecords>,
     /// How long a redrive's dispatch may run ([`Service::redrive_timeout`]).
     redrive_timeout: std::time::Duration,
+    /// Opt-in product analytics. Capture never fails a command.
+    #[cfg(feature = "analytics")]
+    analytics: Option<crate::analytics::AnalyticsClient>,
 }
 
 impl Service {
@@ -139,7 +142,21 @@ impl Service {
             ledger_compaction: None,
             dead_letters: None,
             redrive_timeout: crate::microsvc::dead_letters::REDRIVE_TIMEOUT,
+            #[cfg(feature = "analytics")]
+            analytics: None,
         }
+    }
+
+    /// Record every typed command this service dispatches as a product
+    /// analytics event. Capture is non-blocking: a full queue or a down sink
+    /// drops the event and never fails the command.
+    ///
+    /// Requires the `analytics` feature. HTTP command routes, GraphQL, gRPC,
+    /// the bus and in-process [`Self::dispatch_causal`] share this path.
+    #[cfg(feature = "analytics")]
+    pub fn with_analytics(mut self, client: crate::analytics::AnalyticsClient) -> Self {
+        self.analytics = Some(client);
+        self
     }
 
     /// Refuse writes while `lifecycle` is closed: commands, typed commands
@@ -986,6 +1003,10 @@ impl Service {
     ) -> Result<CausalDispatchResult, CausalDispatchError> {
         #[cfg(feature = "metrics")]
         let started = Instant::now();
+        #[cfg(feature = "analytics")]
+        let analytics_capture = self.analytics.as_ref().and_then(|client| {
+            crate::analytics::CommandCapture::begin(client, command, command_id, &input, &session)
+        });
         #[cfg(feature = "otel")]
         let span_message = Message {
             id: Some(command_id.to_string()),
@@ -1038,6 +1059,10 @@ impl Service {
                 },
                 started.elapsed(),
             );
+        }
+        #[cfg(feature = "analytics")]
+        if let Some(capture) = analytics_capture {
+            capture.finish(&result);
         }
         result
     }

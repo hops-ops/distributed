@@ -1,0 +1,436 @@
+//! Unit tests for command capture, filters, queue drops, the bus forwarder and sinks.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::client::{FailingSink, GatedSink};
+use super::*;
+use crate::bus::{Message, MessageKind, MessageRouter};
+use crate::command::{typed_command, PreparedCommand, Succeeded};
+use crate::command_dispatch::VerifiedPrincipal;
+use crate::microsvc::{CausalCommandContext, HandlerError, Routes, Service, Session, USER_ID_KEY};
+use crate::InMemoryRepository;
+
+#[derive(Deserialize, crate::command::CommandInput)]
+struct PingInput {
+    id: String,
+    #[allow(dead_code)]
+    password: Option<String>,
+    #[allow(dead_code)]
+    title: Option<String>,
+}
+
+#[derive(Serialize, crate::command::CommandOutput)]
+struct PingOutput {
+    id: String,
+}
+
+async fn ping(
+    _ctx: &CausalCommandContext<'_, ()>,
+    input: PingInput,
+) -> Result<PreparedCommand<Succeeded<PingOutput>>, HandlerError> {
+    if input.id == "fail" {
+        return Err(HandlerError::Rejected("nope".into()));
+    }
+    Ok(PreparedCommand::prepare(PingOutput { id: input.id }).unwrap())
+}
+
+fn ping_service(client: AnalyticsClient) -> Service {
+    let repository = InMemoryRepository::new();
+    Service::new()
+        .named("analytics-tests")
+        .with_analytics(client)
+        .routes(
+            Routes::for_stores(repository.clone(), repository)
+                .typed_command(
+                    typed_command::<PingInput, Succeeded<PingOutput>>("todo.ping").roles(["user"]),
+                )
+                .handle(ping),
+        )
+}
+
+fn principal() -> VerifiedPrincipal {
+    VerifiedPrincipal::internal("alice").unwrap()
+}
+
+fn session_alice() -> Session {
+    let mut session = Session::new();
+    session.set(USER_ID_KEY, "alice");
+    session.set(crate::microsvc::ROLE_KEY, "user");
+    session.set("x-org-id", "acme");
+    session.set("correlation_id", "corr-1");
+    session
+}
+
+async fn dispatch(
+    service: &Service,
+    id: &str,
+    input: serde_json::Value,
+    session: Session,
+) -> Result<serde_json::Value, crate::microsvc::CausalDispatchError> {
+    service
+        .dispatch_causal("todo.ping", id, input, session, principal())
+        .await
+}
+
+fn command_id(n: u8) -> String {
+    format!("0190a000-0000-7000-8000-0000000000{n:02}")
+}
+
+#[tokio::test]
+async fn command_ok_records_session_identity_and_latency() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default()
+            .batch_size(1)
+            .flush_interval(Duration::from_millis(20)),
+        Arc::new(sink.clone()),
+    );
+    let service = ping_service(client.clone());
+    dispatch(
+        &service,
+        &command_id(1),
+        json!({ "id": "t1", "title": "hello" }),
+        session_alice(),
+    )
+    .await
+    .expect("ping succeeds");
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1, "one command event");
+    let event = &events[0];
+    assert_eq!(event.event_name, "command.todo.ping");
+    assert_eq!(event.distinct_id, "alice");
+    assert_eq!(event.group_id.as_deref(), Some("acme"));
+    assert_eq!(event.org_id.as_deref(), Some("acme"));
+    assert_eq!(event.source, AnalyticsSource::Command);
+    assert_eq!(event.properties["outcome"], "ok");
+    assert_eq!(event.properties["aggregate_type"], "todo");
+    assert_eq!(event.properties["aggregate_id"], "t1");
+    assert_eq!(event.properties["correlation_id"], "corr-1");
+    assert!(event.properties["latency_ms"].as_u64().is_some());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn command_error_records_error_kind_and_still_returns_the_handler_error() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(sink.clone()),
+    );
+    let service = ping_service(client.clone());
+    let error = dispatch(
+        &service,
+        &command_id(2),
+        json!({ "id": "fail" }),
+        session_alice(),
+    )
+    .await
+    .expect_err("handler rejects");
+    assert_eq!(error.code(), "REJECTED");
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].properties["outcome"], "error");
+    assert_eq!(events[0].properties["error_kind"], "REJECTED");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn anonymous_session_uses_anonymous_distinct_id() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(sink.clone()),
+    );
+    // Direct capture: typed dispatch requires a session subject, so identity
+    // fallback is asserted on the middleware rather than through the ledger.
+    let middleware = AnalyticsCommandMiddleware::new(client.clone());
+    let capture = middleware
+        .begin(
+            "todo.ping",
+            &command_id(3),
+            &json!({ "id": "t1" }),
+            &Session::new(),
+        )
+        .expect("command is captured");
+    capture.finish(&Err(crate::microsvc::CausalDispatchError::Unauthorized));
+    client.flush().await;
+    assert_eq!(sink.events()[0].distinct_id, "anonymous");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn payload_secrets_are_redacted_when_capture_payload_is_on() {
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.capture_payload = true;
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let service = ping_service(client.clone());
+    dispatch(
+        &service,
+        &command_id(4),
+        json!({ "id": "t1", "password": "hunter2", "title": "ok" }),
+        session_alice(),
+    )
+    .await
+    .unwrap();
+    client.flush().await;
+    let payload = &sink.events()[0].properties["payload"];
+    assert_eq!(payload["password"], "[redacted]");
+    assert_eq!(payload["title"], "ok");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn excluded_commands_are_not_recorded() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default()
+            .batch_size(1)
+            .exclude_commands(["todo.ping"]),
+        Arc::new(sink.clone()),
+    );
+    let service = ping_service(client.clone());
+    dispatch(
+        &service,
+        &command_id(5),
+        json!({ "id": "t1" }),
+        session_alice(),
+    )
+    .await
+    .unwrap();
+    client.flush().await;
+    assert!(sink.is_empty());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn include_list_skips_commands_that_are_not_named() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default()
+            .batch_size(1)
+            .include_commands(["other.command"]),
+        Arc::new(sink.clone()),
+    );
+    let service = ping_service(client.clone());
+    dispatch(
+        &service,
+        &command_id(6),
+        json!({ "id": "t1" }),
+        session_alice(),
+    )
+    .await
+    .unwrap();
+    client.flush().await;
+    assert!(sink.is_empty());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn full_queue_drops_without_blocking_record() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let sink = GatedSink {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+    };
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default()
+            .batch_size(1)
+            .max_queue_size(1)
+            .flush_interval(Duration::from_secs(30)),
+        Arc::new(sink),
+    );
+    let event = AnalyticsEvent {
+        event_name: "command.todo.ping".into(),
+        distinct_id: "alice".into(),
+        group_id: None,
+        org_id: None,
+        timestamp: "2024-01-01T00:00:00.000Z".into(),
+        properties: serde_json::Map::new(),
+        source: AnalyticsSource::Command,
+    };
+    client.record(event.clone());
+    started.notified().await;
+    // Worker is blocked in the sink; fill the bounded channel, then overflow.
+    client.record(event.clone());
+    for _ in 0..8 {
+        client.record(event.clone());
+    }
+    assert!(
+        client.dropped() > 0,
+        "overflow must drop rather than wait, dropped={}",
+        client.dropped()
+    );
+    release.add_permits(8);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn sink_failure_does_not_fail_the_command() {
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(FailingSink),
+    );
+    let service = ping_service(client.clone());
+    dispatch(
+        &service,
+        &command_id(7),
+        json!({ "id": "t1" }),
+        session_alice(),
+    )
+    .await
+    .expect("command succeeds even when the sink is down");
+    client.flush().await;
+    assert!(client.failed() > 0);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn bus_forwarder_maps_domain_events_and_redacts_payload_fields() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(sink.clone()),
+    );
+    let forwarder = AnalyticsBusForwarder::new(
+        client.clone(),
+        vec![EventMapping::new("todo.created")
+            .named("todo_created")
+            .distinct_id_from("owner_id")
+            .group_id_from("org_id")
+            .properties(["title", "password"])],
+    );
+    assert!(forwarder.handles(MessageKind::Event, "todo.created"));
+    assert!(!forwarder.handles(MessageKind::Event, "todo.deleted"));
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        serde_json::to_vec(&json!({
+            "id": "t1",
+            "owner_id": "bob",
+            "org_id": "acme",
+            "title": "milk",
+            "password": "secret"
+        }))
+        .unwrap(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_name, "todo_created");
+    assert_eq!(events[0].distinct_id, "bob");
+    assert_eq!(events[0].org_id.as_deref(), Some("acme"));
+    assert_eq!(events[0].source, AnalyticsSource::DomainEvent);
+    assert_eq!(events[0].properties["title"], "milk");
+    assert_eq!(events[0].properties["password"], "[redacted]");
+    assert_eq!(events[0].properties["aggregate_id"], "t1");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn excluded_domain_events_are_not_forwarded() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default()
+            .batch_size(1)
+            .exclude_events(["todo.created"]),
+        Arc::new(sink.clone()),
+    );
+    let forwarder =
+        AnalyticsBusForwarder::new(client.clone(), vec![EventMapping::new("todo.created")]);
+    assert!(!forwarder.handles(MessageKind::Event, "todo.created"));
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        br#"{"id":"t1"}"#.to_vec(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    assert!(sink.is_empty());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn posthog_and_webhook_sinks_post_serialized_batches() {
+    use axum::extract::State;
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use tokio::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct Captured {
+        body: Arc<Mutex<Option<serde_json::Value>>>,
+        authorization: Arc<Mutex<Option<String>>>,
+    }
+
+    async fn capture(
+        State(state): State<Captured>,
+        headers: HeaderMap,
+        Json(body): Json<serde_json::Value>,
+    ) -> &'static str {
+        *state.body.lock().await = Some(body);
+        *state.authorization.lock().await = headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        "ok"
+    }
+
+    let posthog_state = Captured::default();
+    let webhook_state = Captured::default();
+    let app = Router::new()
+        .route("/batch/", post(capture))
+        .with_state(posthog_state.clone())
+        .merge(
+            Router::new()
+                .route("/hook", post(capture))
+                .with_state(webhook_state.clone()),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let event = AnalyticsEvent {
+        event_name: "command.todo.ping".into(),
+        distinct_id: "alice".into(),
+        group_id: Some("acme".into()),
+        org_id: Some("acme".into()),
+        timestamp: "2024-01-01T00:00:00.000Z".into(),
+        properties: {
+            let mut properties = serde_json::Map::new();
+            properties.insert("outcome".into(), json!("ok"));
+            properties
+        },
+        source: AnalyticsSource::Command,
+    };
+
+    let posthog = PostHogSink::new(format!("http://{addr}"), "phc_test");
+    posthog
+        .send_batch(std::slice::from_ref(&event))
+        .await
+        .unwrap();
+    let body = posthog_state.body.lock().await.clone().unwrap();
+    assert_eq!(body["api_key"], "phc_test");
+    assert_eq!(body["batch"][0]["event"], "command.todo.ping");
+    assert_eq!(body["batch"][0]["distinct_id"], "alice");
+
+    let webhook = WebhookAnalyticsSink::new(format!("http://{addr}/hook")).with_bearer("tok");
+    webhook.send_batch(&[event]).await.unwrap();
+    let body = webhook_state.body.lock().await.clone().unwrap();
+    assert_eq!(body["batch"][0]["event_name"], "command.todo.ping");
+    assert_eq!(
+        webhook_state.authorization.lock().await.as_deref(),
+        Some("Bearer tok")
+    );
+}

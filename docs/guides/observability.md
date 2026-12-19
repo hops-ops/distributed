@@ -1,5 +1,8 @@
 # Service telemetry
 
+Product analytics (command outcomes, PostHog, webhooks) is a separate
+opt-in feature. See the [analytics guide](analytics.md).
+
 Enable `metrics` for Prometheus text and `otel` for spans. Install a tracing
 subscriber and exporter in the application when exporting traces. With
 `http` and `metrics`, framework routers expose an unauthenticated
