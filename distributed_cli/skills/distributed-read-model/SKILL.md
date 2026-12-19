@@ -40,12 +40,16 @@ plan.into_write_plan()?;
 // projector: plan.commit(&store).await
 ```
 
-The modeled path is `distributed::projection!` with `source: aggregate_snapshot`
-when every event carries the whole aggregate: the newest event stands, and an
-older one arriving late changes nothing (unordered buses, celld Queue retries).
-Mount it with `LocalProjectionMounts` and `routes.consume_projection(...)`.
+`distributed generate projection` emits the modeled path:
+`distributed::projection!` with `source: aggregate_snapshot`. Every generated
+event carries the whole aggregate, so the newest event stands and an older one
+arriving late changes nothing (unordered buses, celld Queue retries).
+`distributed generate route` mounts it with `LocalProjectionMounts` and
+`routes.consume_projection(...)`.
 
-Retries must be idempotent. Upsert the whole row from the event body.
+`ReadModelWritePlanBuilder` is for hand-staged writes. A naked upsert is not a
+substitute for the snapshot fence: applying the same body twice is not enough
+when an older event can arrive after a newer one.
 
 ## Queries
 

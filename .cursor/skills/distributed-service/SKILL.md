@@ -15,10 +15,20 @@ distributed g route Order --dry-run
 ```
 
 ```rust
+pub fn projections() -> LocalProjectionMounts {
+    LocalProjectionMounts::builder("order", "domain-events")
+        .eventual(ORDERS)
+        .build()
+        .expect("order projection catalog")
+}
+
 pub fn routes<St: ServiceStores>(
     stores: &St,
+    projections: &LocalProjectionMounts,
 ) -> Routes<AggregateDependencies<St, Order>> {
-    Routes::for_aggregate(stores).mount(Create)
+    Routes::for_aggregate(stores)
+        .mount(Create)
+        .consume_projection(projections.projector(ORDERS))
 }
 ```
 

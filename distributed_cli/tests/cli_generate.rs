@@ -115,9 +115,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-distributed = {{ path = "{}" }}
+distributed = {{ path = "{}", features = ["graphql", "sqlite"] }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
+tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
 
 [workspace]
 "#,
@@ -144,6 +145,71 @@ pub mod read_models {
 }
 pub mod routes {
     pub mod order;
+}
+
+#[cfg(test)]
+mod snapshot_order {
+    use distributed::bus::{Bus, InMemoryBus, Message, RunOptions};
+    use distributed::microsvc::{Service, SqlStores, SqliteStores};
+    use distributed::outbox::OutboxMessage;
+    use distributed::read_model::ReadModelWorkspaceExt;
+    use distributed::table::{RowKey, RowValue};
+
+    use crate::models::order::Order;
+    use crate::read_models::order::Orders;
+    use crate::routes::order::{projections, routes};
+
+    #[tokio::test]
+    async fn an_older_event_arriving_after_a_newer_one_leaves_the_newer_row() {
+        let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+        stores
+            .bootstrap_read_models(
+                &distributed::table::ReadModelCatalog::new("orders").read_model::<Orders>(),
+            )
+            .await
+            .unwrap();
+        let bus = InMemoryBus::new();
+        let mounts = projections();
+
+        let mut order = Order::default();
+        order.entity.set_causation_id("command-1");
+        order.create("alice", "order-1", "Hello").unwrap();
+        order.rename("Hello again").unwrap();
+        let messages = order
+            .entity
+            .pending_domain_events()
+            .iter()
+            .map(|occurrence| {
+                OutboxMessage::from_domain_event_occurrence(occurrence)
+                    .unwrap()
+                    .into()
+            })
+            .collect::<Vec<Message>>();
+        assert_eq!(messages.len(), 2);
+
+        for message in messages.into_iter().rev() {
+            bus.publish_message(message).await.unwrap();
+            Service::new()
+                .named("order")
+                .routes(routes(&stores, &mounts))
+                .with_bus(bus.clone())
+                .run(RunOptions::until_idle())
+                .await
+                .unwrap();
+            let title = stores
+                .read_models
+                .workspace()
+                .load::<Orders>(RowKey::new([(
+                    "order_id",
+                    RowValue::String("order-1".into()),
+                )]))
+                .one()
+                .await
+                .unwrap()
+                .map(|row| row.data.title);
+            assert_eq!(title.as_deref(), Some("Hello again"));
+        }
+    }
 }
 "#,
     )
@@ -190,9 +256,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-distributed = {{ path = "{distributed}" }}
+distributed = {{ path = "{distributed}", features = ["graphql", "sqlite"] }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
+tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
 
 [workspace]
 "#
