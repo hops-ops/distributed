@@ -21,12 +21,15 @@
 //! 3. The client writes bytes to object storage.
 //! 4. [`AssetRegistry::commit_verified`] hashes the object and records
 //!    `verified` with the store's canonical URL, or rejects a mismatch.
-//! 5. `asset_pack.publish` freezes a version only when every member is a
-//!    verified asset.
+//! 5. `asset_pack.publish` freezes a version only when every member has a
+//!    [`VerifiedAssetAttestation`] loaded from the asset stream. Verification
+//!    is immutable once committed; [`AssetLookup`] is a discovery catalog,
+//!    not the publish authority.
 
 #![warn(missing_docs)]
 
 mod asset;
+mod authority;
 mod catalog;
 mod commands;
 mod error;
@@ -47,6 +50,9 @@ pub use asset::{
     RegisterAsset, RetagAsset, ADMIN_COMMIT, ASSET, COMMIT, FAIL, REGISTER, RETAG, STATUS_FAILED,
     STATUS_PENDING, STATUS_VERIFIED,
 };
+pub use authority::{AssetAuthority, InMemoryAssetAuthority, StoreAssetAuthority};
+#[cfg(feature = "graphql")]
+pub use catalog::ReadModelAssetCatalog;
 pub use catalog::{AssetLookup, InMemoryAssetCatalog};
 pub use commands::{AdminCommit, Commit};
 pub use error::{AssetError, AssetErrorKind};
@@ -56,8 +62,8 @@ pub use ids::{
 };
 pub use memory::InMemoryObjectStore;
 pub use pack::{
-    AssetPack, AssetPackState, PackCommandError, PackMember, PackVersion, PublishPack, ASSET_PACK,
-    PUBLISH,
+    AssetPack, AssetPackState, PackCommandError, PackMember, PackVersion, PublishPack,
+    VerifiedAssetAttestation, ASSET_PACK, PUBLISH,
 };
 pub use projections::{
     asset_tag_rows, pack_member_rows, projection_mounts, read_model_catalog, SaveAsset,

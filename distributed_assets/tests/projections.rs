@@ -112,13 +112,18 @@ async fn pack_publish_projects_a_version_row() {
     let sha = sha256_hex(b"a");
     let mut pack = AssetPack::default();
     pack.set_causation_id("command-pack");
+    let member = PackMember {
+        asset_id: sha.clone(),
+        sha256: sha,
+    };
     pack.publish(
         "alice",
         "biome-kit",
         "1.0.0",
-        vec![PackMember {
-            asset_id: sha.clone(),
-            sha256: sha,
+        vec![member.clone()],
+        &[distributed_assets::VerifiedAssetAttestation {
+            asset_id: member.asset_id,
+            sha256: member.sha256,
         }],
     )
     .unwrap();

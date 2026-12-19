@@ -5,9 +5,10 @@ use distributed::microsvc::{CausalDispatchError, Session, ROLE_KEY, USER_ID_KEY}
 use std::sync::Arc;
 
 use distributed_assets::{
-    sha256_hex, storage_key_for, Asset, AssetPack, AssetState, Commit, Fail, InMemoryAssetCatalog,
-    InMemoryObjectStore, PackMember, Publish, Register, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE,
-    STATUS_FAILED, STATUS_PENDING, STATUS_VERIFIED,
+    sha256_hex, storage_key_for, Asset, AssetLookup, AssetPack, AssetState, Commit, Fail,
+    InMemoryAssetAuthority, InMemoryAssetCatalog, InMemoryObjectStore, PackMember, Publish,
+    Register, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE, STATUS_FAILED, STATUS_PENDING,
+    STATUS_VERIFIED,
 };
 use serde_json::json;
 
@@ -51,10 +52,10 @@ fn asset_cell(id: &str, store: Arc<InMemoryObjectStore>) -> AggregateCell<Asset>
         .mount(Fail)
 }
 
-fn pack_cell(id: &str, catalog: Arc<InMemoryAssetCatalog>) -> AggregateCell<AssetPack> {
+fn pack_cell(id: &str, authority: Arc<InMemoryAssetAuthority>) -> AggregateCell<AssetPack> {
     AggregateCell::<AssetPack>::new(id)
         .unwrap()
-        .mount(Publish::new(catalog))
+        .mount(Publish::new(authority))
 }
 
 fn register_input(sha: &str) -> serde_json::Value {
@@ -299,13 +300,54 @@ async fn publisher_cannot_fail_an_asset_admin_can() {
 }
 
 #[tokio::test]
+async fn verified_assets_cannot_be_failed() {
+    let bytes = b"hello-asset";
+    let sha = sha256_hex(bytes);
+    let store = Arc::new(InMemoryObjectStore::new());
+    store.put(storage_key_for(&sha), bytes.to_vec());
+    let cell = asset_cell(&sha, store);
+    dispatch(
+        &cell,
+        "asset.register",
+        "0190a000-0000-7000-8000-000000000043",
+        register_input(&sha),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "asset.commit",
+        "0190a000-0000-7000-8000-000000000044",
+        json!({ "asset_id": sha }),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await
+    .unwrap();
+    let denied = dispatch(
+        &cell,
+        "asset.fail",
+        "0190a000-0000-7000-8000-000000000045",
+        json!({ "asset_id": sha, "reason": "too late" }),
+        session(Some("root"), Some(ASSET_ADMIN_ROLE)),
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(CausalDispatchError::Rejected { message, .. }) if message.contains("immutable")),
+        "{denied:?}"
+    );
+    let loaded = cell.load().await.unwrap().unwrap();
+    assert_eq!(loaded.verification_status(), STATUS_VERIFIED);
+}
+
+#[tokio::test]
 async fn pack_publish_is_idempotent_and_versions_are_immutable() {
     let a = sha256_hex(b"a");
     let b = sha256_hex(b"b");
-    let catalog = Arc::new(InMemoryAssetCatalog::new());
-    catalog.insert(verified_member(&a));
-    catalog.insert(verified_member(&b));
-    let cell = pack_cell("biome-kit", catalog);
+    let authority = Arc::new(InMemoryAssetAuthority::new());
+    authority.insert(verified_member(&a));
+    authority.insert(verified_member(&b));
+    let cell = pack_cell("biome-kit", authority);
     let members = json!([
         { "asset_id": a, "sha256": a },
         { "asset_id": b, "sha256": b }
@@ -357,8 +399,8 @@ async fn pack_publish_is_idempotent_and_versions_are_immutable() {
 #[tokio::test]
 async fn pack_publish_rejects_missing_and_pending_members() {
     let a = sha256_hex(b"a");
-    let catalog = Arc::new(InMemoryAssetCatalog::new());
-    let cell = pack_cell("biome-kit", catalog.clone());
+    let authority = Arc::new(InMemoryAssetAuthority::new());
+    let cell = pack_cell("biome-kit", authority.clone());
     let missing = dispatch(
         &cell,
         "asset_pack.publish",
@@ -379,7 +421,7 @@ async fn pack_publish_rejects_missing_and_pending_members() {
     let mut pending = verified_member(&a);
     pending.verification_status = STATUS_PENDING.into();
     pending.storage_url.clear();
-    catalog.insert(pending);
+    authority.insert(pending);
     let unverified = dispatch(
         &cell,
         "asset_pack.publish",
@@ -395,6 +437,45 @@ async fn pack_publish_rejects_missing_and_pending_members() {
     assert!(
         matches!(&unverified, Err(CausalDispatchError::Rejected { message, .. }) if message.contains("not verified")),
         "{unverified:?}"
+    );
+    assert!(cell.load().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn pack_publish_ignores_a_stale_verified_catalog_snapshot() {
+    let a = sha256_hex(b"a");
+    let catalog = Arc::new(InMemoryAssetCatalog::new());
+    catalog.insert(verified_member(&a));
+    let authority = Arc::new(InMemoryAssetAuthority::new());
+    let mut pending = verified_member(&a);
+    pending.verification_status = STATUS_PENDING.into();
+    pending.storage_url.clear();
+    authority.insert(pending);
+    let cell = pack_cell("biome-kit", authority);
+    let stale = dispatch(
+        &cell,
+        "asset_pack.publish",
+        "0190a000-0000-7000-8000-000000000062",
+        json!({
+            "pack_id": "biome-kit",
+            "version": "1.0.0",
+            "members": [{ "asset_id": a, "sha256": a }]
+        }),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await;
+    assert!(
+        matches!(&stale, Err(CausalDispatchError::Rejected { message, .. }) if message.contains("not verified")),
+        "{stale:?}"
+    );
+    assert_eq!(
+        catalog
+            .get_asset(&a)
+            .await
+            .unwrap()
+            .unwrap()
+            .verification_status,
+        STATUS_VERIFIED
     );
     assert!(cell.load().await.unwrap().is_none());
 }

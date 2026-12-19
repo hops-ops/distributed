@@ -149,6 +149,22 @@ impl AssetState {
     pub fn from_asset(asset: &Asset) -> Self {
         Self::from(asset)
     }
+
+    /// Immutable attestation that this asset stream recorded verification.
+    pub fn verified_attestation(
+        &self,
+    ) -> Result<crate::pack::VerifiedAssetAttestation, crate::error::AssetError> {
+        if self.verification_status != STATUS_VERIFIED {
+            return Err(crate::error::AssetError::invalid(format!(
+                "asset {} is not verified",
+                self.asset_id
+            )));
+        }
+        Ok(crate::pack::VerifiedAssetAttestation {
+            asset_id: self.asset_id.clone(),
+            sha256: self.sha256.clone(),
+        })
+    }
 }
 
 /// `,tag,tag,` form used by the assets read model.
@@ -413,6 +429,11 @@ impl Asset {
         if reason.trim().is_empty() {
             return Err(AssetCommandError::Invalid(
                 "reason must not be empty".into(),
+            ));
+        }
+        if self.verification_status == STATUS_VERIFIED {
+            return Err(AssetCommandError::Conflict(
+                "verified assets are immutable; later invalidation is a separate concern".into(),
             ));
         }
         if self.verification_status == STATUS_FAILED && self.failure_reason == reason {

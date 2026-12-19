@@ -8,22 +8,24 @@ use distributed::microsvc::{
     PortableCommand, PreparedCommandHandler, Routes,
 };
 
-use crate::asset::STATUS_VERIFIED;
-use crate::catalog::AssetLookup;
+use crate::authority::AssetAuthority;
 use crate::ids::{parse_asset_id, parse_sha256};
-use crate::pack::{normalize_members, AssetPack, AssetPackState, PackMember, PublishPack, PUBLISH};
+use crate::pack::{
+    normalize_members, AssetPack, AssetPackState, PackMember, PublishPack,
+    VerifiedAssetAttestation, PUBLISH,
+};
 use crate::rbac::{ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE};
 
-/// `asset_pack.publish`: freeze a version only after members are verified.
+/// `asset_pack.publish`: freeze a version only after members are attested.
 #[derive(Clone)]
 pub struct Publish {
-    catalog: Arc<dyn AssetLookup>,
+    authority: Arc<dyn AssetAuthority>,
 }
 
 impl Publish {
-    /// Mount that looks up members in `catalog` before publishing.
-    pub fn new(catalog: Arc<dyn AssetLookup>) -> Self {
-        Self { catalog }
+    /// Mount that attests members from `authority` before publishing.
+    pub fn new(authority: Arc<dyn AssetAuthority>) -> Self {
+        Self { authority }
     }
 
     /// Command name.
@@ -35,7 +37,7 @@ fn rejected(message: impl std::fmt::Display) -> HandlerError {
 }
 
 struct PublishHandler {
-    catalog: Arc<dyn AssetLookup>,
+    authority: Arc<dyn AssetAuthority>,
 }
 
 impl<'a> PreparedCommandHandler<'a, AssetPack, PublishPack, Succeeded<AssetPackState>>
@@ -55,42 +57,37 @@ impl<'a> PreparedCommandHandler<'a, AssetPack, PublishPack, Succeeded<AssetPackS
         ctx: &'a CausalCommandContext<'a, AssetPack>,
         input: PublishPack,
     ) -> Self::Future {
-        let catalog = self.catalog.clone();
-        Box::pin(async move { publish_verified(ctx, input, catalog).await })
+        let authority = self.authority.clone();
+        Box::pin(async move { publish_verified(ctx, input, authority).await })
     }
 }
 
-async fn require_verified_members(
-    catalog: &dyn AssetLookup,
+async fn attest_members(
+    authority: &dyn AssetAuthority,
     members: &[PackMember],
-) -> Result<(), HandlerError> {
+) -> Result<Vec<VerifiedAssetAttestation>, HandlerError> {
+    let mut attestations = Vec::with_capacity(members.len());
     for member in members {
         let asset_id = parse_asset_id(&member.asset_id).map_err(rejected)?;
         let sha256 = parse_sha256(&member.sha256).map_err(rejected)?;
-        match catalog.get_asset(&asset_id).await.map_err(rejected)? {
-            None => {
-                return Err(rejected(format!(
-                    "pack member {asset_id} is not registered"
-                )));
-            }
-            Some(state) if state.verification_status != STATUS_VERIFIED => {
-                return Err(rejected(format!("pack member {asset_id} is not verified")));
-            }
-            Some(state) if state.sha256 != sha256 || state.asset_id != asset_id => {
-                return Err(rejected(format!(
-                    "pack member {asset_id} does not match the registered asset"
-                )));
-            }
-            Some(_) => {}
+        let attestation = authority
+            .attest_verified(&asset_id)
+            .await
+            .map_err(rejected)?;
+        if attestation.sha256 != sha256 || attestation.asset_id != asset_id {
+            return Err(rejected(format!(
+                "pack member {asset_id} does not match the registered asset"
+            )));
         }
+        attestations.push(attestation);
     }
-    Ok(())
+    Ok(attestations)
 }
 
 async fn publish_verified(
     ctx: &CausalCommandContext<'_, AssetPack>,
     input: PublishPack,
-    catalog: Arc<dyn AssetLookup>,
+    authority: Arc<dyn AssetAuthority>,
 ) -> Result<PreparedCommand<Succeeded<AssetPackState>>, HandlerError> {
     let publisher = ctx.user_id()?.to_owned();
     let members = normalize_members(input.members.clone()).map_err(rejected)?;
@@ -99,12 +96,20 @@ async fn publish_verified(
         .aggregate()
         .version(&input.version)
         .is_some_and(|existing| existing.members == members);
-    if !already_published {
-        require_verified_members(catalog.as_ref(), &members).await?;
-    }
+    let attestations = if already_published {
+        Vec::new()
+    } else {
+        attest_members(authority.as_ref(), &members).await?
+    };
     checkout
         .aggregate_mut()
-        .publish(&publisher, &input.pack_id, &input.version, members)
+        .publish(
+            &publisher,
+            &input.pack_id,
+            &input.version,
+            members,
+            &attestations,
+        )
         .map_err(rejected)?;
     let payload = AssetPackState::from_pack(checkout.aggregate());
     ctx.publish_events().commit(checkout)?.succeeded(payload)
@@ -115,7 +120,7 @@ where
     D: CausalRouteDependencies<Aggregate = AssetPack> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
-        let catalog = self.catalog;
+        let authority = self.authority;
         routes
             .typed_command(typed_command::<PublishPack, Succeeded<AssetPackState>>(
                 PUBLISH,
@@ -123,6 +128,6 @@ where
             .field_name("asset_packs_publish")
             .roles([ASSET_PUBLISHER_ROLE, ASSET_ADMIN_ROLE])
             .shard_by(|input: &PublishPack| input.pack_id.clone())
-            .handle(PublishHandler { catalog })
+            .handle(PublishHandler { authority })
     }
 }

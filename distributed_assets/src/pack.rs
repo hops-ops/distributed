@@ -58,6 +58,19 @@ pub struct PackMember {
     pub sha256: String,
 }
 
+/// Immutable proof that an asset stream recorded verification of `sha256`.
+///
+/// Pack publication requires one attestation per member. The public command
+/// loads these from [`crate::AssetAuthority`]; callers of [`AssetPack::publish`]
+/// must supply the same proofs so the domain method cannot skip the invariant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedAssetAttestation {
+    /// Content-addressed asset id.
+    pub asset_id: String,
+    /// Verified SHA-256 (must equal `asset_id`).
+    pub sha256: String,
+}
+
 /// One published pack version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackVersion {
@@ -215,6 +228,24 @@ pub(crate) fn normalize_members(
     Ok(out)
 }
 
+fn require_attestations(
+    members: &[PackMember],
+    attestations: &[VerifiedAssetAttestation],
+) -> Result<(), PackCommandError> {
+    for member in members {
+        let attested = attestations.iter().any(|attestation| {
+            attestation.asset_id == member.asset_id && attestation.sha256 == member.sha256
+        });
+        if !attested {
+            return Err(PackCommandError::Invalid(format!(
+                "pack member {} needs a verified attestation",
+                member.asset_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[sourced(
     entity,
     aggregate_type = "asset_pack",
@@ -224,14 +255,15 @@ pub(crate) fn normalize_members(
 impl AssetPack {
     /// Publish an immutable pack version. Republishing the same members is a no-op.
     ///
-    /// Public `asset_pack.publish` checks that every member is a verified
-    /// asset before calling this transition.
+    /// Every member needs a [`VerifiedAssetAttestation`]. The public
+    /// `asset_pack.publish` mount loads those proofs from the asset stream.
     pub fn publish(
         &mut self,
         publisher: &str,
         pack_id: &str,
         version: &str,
         members: Vec<PackMember>,
+        attestations: &[VerifiedAssetAttestation],
     ) -> Result<(), PackCommandError> {
         let pack_id =
             parse_pack_id(pack_id).map_err(|e| PackCommandError::Invalid(e.message().into()))?;
@@ -246,6 +278,7 @@ impl AssetPack {
                 "pack {pack_id} version {version} is immutable"
             )));
         }
+        require_attestations(&members, attestations)?;
         let digest = manifest_sha256(
             &members
                 .iter()
@@ -291,22 +324,45 @@ mod tests {
         }
     }
 
+    fn attest(members: &[PackMember]) -> Vec<VerifiedAssetAttestation> {
+        members
+            .iter()
+            .map(|member| VerifiedAssetAttestation {
+                asset_id: member.asset_id.clone(),
+                sha256: member.sha256.clone(),
+            })
+            .collect()
+    }
+
     #[test]
     fn publish_is_idempotent_and_versions_are_immutable() {
         let mut pack = AssetPack::default();
         let members = vec![member(b"a"), member(b"b")];
-        pack.publish("alice", "biome-kit", "1.0.0", members.clone())
+        let proofs = attest(&members);
+        pack.publish("alice", "biome-kit", "1.0.0", members.clone(), &proofs)
             .unwrap();
-        pack.publish("alice", "biome-kit", "1.0.0", members.clone())
+        pack.publish("alice", "biome-kit", "1.0.0", members.clone(), &proofs)
             .unwrap();
         assert_eq!(pack.versions().len(), 1);
+        let next = vec![member(b"c")];
         let err = pack
-            .publish("alice", "biome-kit", "1.0.0", vec![member(b"c")])
+            .publish("alice", "biome-kit", "1.0.0", next.clone(), &attest(&next))
             .unwrap_err();
         assert!(matches!(err, PackCommandError::Conflict(_)));
-        pack.publish("alice", "biome-kit", "1.0.1", vec![member(b"c")])
+        pack.publish("alice", "biome-kit", "1.0.1", next.clone(), &attest(&next))
             .unwrap();
         assert_eq!(pack.versions().len(), 2);
         assert_eq!(pack.latest_state().version, "1.0.1");
+    }
+
+    #[test]
+    fn publish_requires_verified_attestations() {
+        let mut pack = AssetPack::default();
+        let members = vec![member(b"a")];
+        let err = pack
+            .publish("alice", "biome-kit", "1.0.0", members, &[])
+            .unwrap_err();
+        assert!(matches!(err, PackCommandError::Invalid(_)));
+        assert!(pack.versions().is_empty());
     }
 }

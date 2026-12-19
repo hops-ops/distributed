@@ -34,6 +34,8 @@ only. Rendering, Blender and game-specific packing stay in the caller.
    recorded URL is the object store's canonical locator for the verified
    key.
 5. `asset_pack.publish` records an immutable version only when every
-   member exists and is `verified`.
+   member has a verified attestation loaded from the asset stream.
+   Verification stays immutable after commit. The `assets` read model is
+   for discovery; it is not the publish authority.
 
 See the crate docs in `src/lib.rs`.
