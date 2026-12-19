@@ -480,6 +480,14 @@ pub enum ZoneStep {
     Apply(String),
 }
 
+/// True when `bytes` match the rollout's recorded SHA-256.
+pub fn verify_manifest(bytes: &[u8], expected_sha256: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    hex == expected_sha256
+}
+
 /// The zone side of the barrier (pure; the celld zone host runs it).
 pub fn zone_step(state: &ContentState, zone_version: &str, frozen: bool) -> ZoneStep {
     match state.phase.as_str() {

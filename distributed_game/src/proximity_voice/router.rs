@@ -257,13 +257,14 @@ fn speaker_changed(a: &AudibleSpeaker, b: &AudibleSpeaker) -> bool {
 
 /// Builds per-listener subscription plans from participants, optional
 /// presence, and a chunk grid.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProximityVoiceRouter {
     grid: ChunkGrid,
     observe_radius: u32,
     sanctioned: HashSet<String>,
     presence: HashMap<String, VoicePresence>,
     occluded: HashSet<(String, String)>,
+    safety: Option<std::sync::Arc<dyn super::safety::VoiceSafetyPolicy>>,
 }
 
 impl ProximityVoiceRouter {
@@ -276,7 +277,17 @@ impl ProximityVoiceRouter {
             sanctioned: HashSet::new(),
             presence: HashMap::new(),
             occluded: HashSet::new(),
+            safety: None,
         }
+    }
+
+    /// Consume the shared block / mute policy.
+    pub fn with_safety(
+        mut self,
+        safety: std::sync::Arc<dyn super::safety::VoiceSafetyPolicy>,
+    ) -> Self {
+        self.safety = Some(safety);
+        self
     }
 
     /// Neighbourhood radius used to scope proximity (clamped by the grid).
@@ -366,6 +377,14 @@ impl ProximityVoiceRouter {
             .any(|id| id == &speaker.player_id)
         {
             return None;
+        }
+        if let Some(safety) = &self.safety {
+            if safety.blocked(&listener.player_id, &speaker.player_id)
+                || safety.muted(&listener.player_id, &speaker.player_id)
+                || safety.speaker_sanctioned(&speaker.player_id)
+            {
+                return None;
+            }
         }
         if let Some(presence) = self.presence.get(&speaker.player_id) {
             if !presence.online {

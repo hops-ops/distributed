@@ -223,3 +223,69 @@ fn apply_lifecycle_is_deterministic_and_ignores_late_facts() {
         Some(("pit.1.0", STATUS_ONLINE))
     );
 }
+
+#[tokio::test]
+async fn reloaded_history_keeps_reconnect_after_out_of_order_facts() {
+    let store =
+        CellStreamStore::for_identity(StreamIdentity::new("PlayerPresence", "alice").unwrap());
+    let cell = mount_player_presence(AggregateCell::from_store(store.clone()).unwrap());
+    dispatch(
+        &cell,
+        "join-a",
+        PLAYER_JOINED,
+        json!({ "zone": "pit.0.0", "via": "ticket" }),
+        session("alice", Some(&stamp("pit.0.0", 1, 1_000))),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "join-b",
+        PLAYER_JOINED,
+        json!({ "zone": "pit.1.0", "via": "handoff", "from_zone": "pit.0.0" }),
+        session("alice", Some(&stamp("pit.1.0", 3, 3_000))),
+    )
+    .await
+    .unwrap();
+    // Late leave from the room already left, and a reconnect that was
+    // emitted before the handoff join.
+    let late_left = dispatch(
+        &cell,
+        "late-left",
+        PLAYER_LEFT,
+        json!({ "zone": "pit.0.0", "reason": "handoff" }),
+        session("alice", Some(&stamp("pit.0.0", 2, 2_000))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late_left["applied"], false);
+
+    let restored = mount_player_presence(AggregateCell::from_store(store).unwrap());
+    assert_eq!(
+        current(&restored).await,
+        Some(("pit.1.0".into(), STATUS_ONLINE.into()))
+    );
+    dispatch(
+        &restored,
+        "reconnect",
+        PLAYER_RECONNECTED,
+        json!({ "zone": "pit.1.0" }),
+        session("alice", Some(&stamp("pit.1.0", 4, 4_000))),
+    )
+    .await
+    .unwrap();
+    let stale_away = dispatch(
+        &restored,
+        "stale-away",
+        CONNECTION_LOST,
+        json!({ "zone": "pit.1.0", "grace_ms": 5_000, "cause": "dropped" }),
+        session("alice", Some(&stamp("pit.1.0", 3, 3_500))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stale_away["applied"], false);
+    assert_eq!(
+        current(&restored).await,
+        Some(("pit.1.0".into(), STATUS_ONLINE.into()))
+    );
+}

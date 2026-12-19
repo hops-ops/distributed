@@ -11,6 +11,7 @@
 
 mod provider;
 mod router;
+mod safety;
 
 pub use provider::{
     InMemoryVoiceProvider, VoiceProviderError, VoiceRoomProvider, VoiceRoomToken,
@@ -23,6 +24,7 @@ pub use router::{
     ProximityVoiceRouter, VoiceParticipantState, VoicePresence, VoiceSubscriptionDelta,
     VoiceSubscriptionPlan,
 };
+pub use safety::{SharedVoiceSafety, SubscriptionGate, VoiceSafetyPolicy};
 
 use serde::{Deserialize, Serialize};
 

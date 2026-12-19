@@ -61,6 +61,7 @@ use distributed_game::celld_zone::{
     forward_to_zone, serve_cell, CellWatchers, ContentRolloutCell, ZoneActivityCell,
     ZoneDevSettings,
 };
+use distributed_game::match_handoff::cell::{mount_match_instance, MatchAggregate, MATCH_KIND};
 use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLOUT_KIND};
 use distributed_game::world::player_presence::{mount_player_presence, PlayerPresence};
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
@@ -408,6 +409,47 @@ fn admin_session(header: &dyn Fn(&str) -> Option<String>) -> Option<Session> {
     })
 }
 
+async fn read_match(cell: &AggregateCell<MatchAggregate>) -> std::result::Result<Value, String> {
+    let loaded = cell.load().await.map_err(|error| error.to_string())?;
+    Ok(json!({
+        "state": loaded.map(|aggregate| distributed_game::match_handoff::cell::MatchStatus::from(&aggregate)),
+    }))
+}
+
+fn match_session(header: &dyn Fn(&str) -> Option<String>) -> Option<Session> {
+    let principal = header(distributed::microsvc::USER_ID_KEY)?;
+    let mut session = Session::new();
+    session.set(distributed::microsvc::USER_ID_KEY, principal);
+    Some(session)
+}
+
+/// One instanced match (`match/{match_id}`).
+#[durable_object]
+pub struct MatchInstanceObject {
+    cell: AggregateCell<MatchAggregate>,
+    env: Env,
+}
+
+impl DurableObject for MatchInstanceObject {
+    fn new(state: State, env: Env) -> Self {
+        console_error_panic_hook::set_once();
+        let cell = mount_match_instance(
+            AggregateCell::<MatchAggregate>::from_state_with_snapshots(state, 20)
+                .expect("match cell identity"),
+        )
+        .with_celld_outbox(outbox(&env));
+        Self { cell, env }
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        serve_cell(&self.env, &self.cell, req, read_match, match_session).await
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        alarm(&self.env, &self.cell).await
+    }
+}
+
 /// The world's live content (`content-rollout/world`): every room follows
 /// it (`ZONE_CONTENT_ROLLOUT`).
 #[durable_object]
@@ -504,6 +546,7 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         Some(BOROUGH_KIND) => "BOROUGH",
         Some(CITY_KIND) => "CITY",
         Some(CONTENT_ROLLOUT_KIND) => "CONTENT_ROLLOUT",
+        Some(MATCH_KIND) => "MATCH",
         _ => return json_status(json!({ "error": "unknown cell kind" }), 404),
     };
     let Some(shard) = parts.get(1) else {

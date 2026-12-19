@@ -67,12 +67,28 @@ struct AttemptGuard {
     gate: Arc<AttemptGate>,
 }
 
-impl Drop for AttemptGuard {
-    fn drop(&mut self) {
+impl AttemptGuard {
+    fn release_and_reclaim(mut self, locks: &AttemptLocks, attempt_id: &str) {
         self.gate.held.store(false, Ordering::SeqCst);
         let waiters = std::mem::take(&mut *self.gate.waiters.lock().expect("attempt waiters"));
+        let idle = waiters.is_empty();
         for waiter in waiters {
             waiter.wake();
+        }
+        if idle {
+            locks.reclaim(attempt_id, &self.gate);
+        }
+        self.gate = Arc::new(AttemptGate::default());
+    }
+}
+
+impl Drop for AttemptGuard {
+    fn drop(&mut self) {
+        if self.gate.held.swap(false, Ordering::SeqCst) {
+            let waiters = std::mem::take(&mut *self.gate.waiters.lock().expect("attempt waiters"));
+            for waiter in waiters {
+                waiter.wake();
+            }
         }
     }
 }
@@ -122,6 +138,30 @@ impl AttemptLocks {
             locks: self,
             attempt_id: attempt_id.to_string(),
         }
+    }
+
+    fn reclaim(&self, attempt_id: &str, gate: &Arc<AttemptGate>) {
+        let mut gates = self.gates.lock().expect("attempt locks");
+        let Some(current) = gates.get(attempt_id) else {
+            return;
+        };
+        if !Arc::ptr_eq(current, gate) {
+            return;
+        }
+        let waiting = !gate.waiters.lock().expect("attempt waiters").is_empty();
+        if gate.held.load(Ordering::SeqCst) || waiting {
+            return;
+        }
+        // Map + this guard. A waiter clones the gate while holding the map
+        // lock, so a count of 2 means nobody else can still be waiting.
+        if Arc::strong_count(current) == 2 {
+            gates.remove(attempt_id);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.gates.lock().expect("attempt locks").len()
     }
 }
 
@@ -182,6 +222,112 @@ pub trait MatchAllocator: Send + Sync + 'static {
 
     /// Release a previous allocation.
     fn release<'a>(&'a self, allocation_id: &'a str) -> BoxFuture<'a, Result<(), AllocatorError>>;
+}
+
+/// Winner recorded for one allocation attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedWinner {
+    /// Attempt this winner belongs to.
+    pub attempt_id: String,
+    /// Winning allocation.
+    pub endpoint: AllocatedEndpoint,
+    /// Version after the write that stored this winner. `0` means none.
+    pub version: u64,
+}
+
+/// Durable winner of an allocation attempt.
+///
+/// [`claim`](Self::claim) is an expected-version write: the first writer
+/// stores its endpoint, and a later writer with a stale version receives
+/// the winner already stored. Allocators must claim before returning an
+/// endpoint, and must reconcile duplicates against that winner.
+pub trait AllocationWinnerStore: Send + Sync + 'static {
+    /// Current winner and version for `attempt_id`. Version `0` means none.
+    fn load<'a>(
+        &'a self,
+        attempt_id: &'a str,
+    ) -> BoxFuture<'a, Result<(u64, Option<AllocatedEndpoint>), AllocatorError>>;
+
+    /// Store `endpoint` when `expected_version` is still current.
+    fn claim<'a>(
+        &'a self,
+        attempt_id: &'a str,
+        endpoint: AllocatedEndpoint,
+        expected_version: u64,
+    ) -> BoxFuture<'a, Result<RecordedWinner, AllocatorError>>;
+}
+
+/// Process-local winner store. Share one instance across allocators that
+/// must agree on the winner.
+#[derive(Debug, Default)]
+pub struct InMemoryWinnerStore {
+    winners: Mutex<HashMap<String, RecordedWinner>>,
+}
+
+impl InMemoryWinnerStore {
+    /// Empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl AllocationWinnerStore for InMemoryWinnerStore {
+    fn load<'a>(
+        &'a self,
+        attempt_id: &'a str,
+    ) -> BoxFuture<'a, Result<(u64, Option<AllocatedEndpoint>), AllocatorError>> {
+        let winners = self.winners.lock().expect("winners");
+        let found = winners.get(attempt_id).cloned();
+        Box::pin(async move {
+            Ok(match found {
+                Some(winner) => (winner.version, Some(winner.endpoint)),
+                None => (0, None),
+            })
+        })
+    }
+
+    fn claim<'a>(
+        &'a self,
+        attempt_id: &'a str,
+        endpoint: AllocatedEndpoint,
+        expected_version: u64,
+    ) -> BoxFuture<'a, Result<RecordedWinner, AllocatorError>> {
+        let mut winners = self.winners.lock().expect("winners");
+        let winner = if let Some(existing) = winners.get(attempt_id) {
+            existing.clone()
+        } else if expected_version == 0 {
+            let winner = RecordedWinner {
+                attempt_id: attempt_id.to_string(),
+                endpoint,
+                version: 1,
+            };
+            winners.insert(attempt_id.to_string(), winner.clone());
+            winner
+        } else {
+            return Box::pin(async {
+                Err(AllocatorError(
+                    "allocation winner version changed before the claim".into(),
+                ))
+            });
+        };
+        Box::pin(async move { Ok(winner) })
+    }
+}
+
+async fn claim_winner(
+    store: &dyn AllocationWinnerStore,
+    attempt_id: &str,
+    candidate: AllocatedEndpoint,
+) -> Result<AllocatedEndpoint, AllocatorError> {
+    if attempt_id.is_empty() {
+        return Ok(candidate);
+    }
+    let (version, existing) = store.load(attempt_id).await?;
+    if let Some(endpoint) = existing {
+        return Ok(endpoint);
+    }
+    let claimed = store.claim(attempt_id, candidate, version).await?;
+    Ok(claimed.endpoint)
 }
 
 /// JSON HTTP used by Agones and Fly adapters (injectable in tests).
@@ -623,11 +769,12 @@ impl AgonesConfig {
 }
 
 /// Builds and parses Agones `GameServerAllocation` (`allocation.agones.dev/v1`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AgonesAllocator<C> {
     config: AgonesConfig,
     client: C,
     attempt_locks: AttemptLocks,
+    winners: Arc<dyn AllocationWinnerStore>,
 }
 
 impl<C> AgonesAllocator<C> {
@@ -637,7 +784,14 @@ impl<C> AgonesAllocator<C> {
             config,
             client,
             attempt_locks: AttemptLocks::default(),
+            winners: Arc::new(InMemoryWinnerStore::new()),
         }
+    }
+
+    /// Use a shared winner store so replicas agree on the recorded server.
+    pub fn with_winner_store(mut self, winners: Arc<dyn AllocationWinnerStore>) -> Self {
+        self.winners = winners;
+        self
     }
 
     /// Config.
@@ -783,12 +937,12 @@ impl<C> AgonesAllocator<C> {
 }
 
 impl<C: JsonHttpClient> AgonesAllocator<C> {
-    async fn find_attempt(
+    async fn candidates(
         &self,
         request: &AllocationRequest,
-    ) -> Result<Option<AllocatedEndpoint>, AllocatorError> {
+    ) -> Result<Vec<AllocatedEndpoint>, AllocatorError> {
         if request.attempt_id.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let url = self.gameserver_list_url(&request.attempt_id);
         let headers = self.headers();
@@ -816,17 +970,64 @@ impl<C: JsonHttpClient> AgonesAllocator<C> {
                 found.push(self.parse_gameserver(request, item)?);
             }
         }
-        found.sort_by(|left, right| left.allocation_id.cmp(&right.allocation_id));
-        let mut found = found.into_iter();
-        let Some(keep) = found.next() else {
-            return Ok(None);
-        };
-        // Concurrent callers can both miss the first list and both allocate.
-        // Keep the lowest allocation id so every caller returns the same server.
-        for extra in found {
-            self.release_gameserver(&extra.allocation_id).await?;
+        Ok(found)
+    }
+
+    async fn keep_winner(
+        &self,
+        request: &AllocationRequest,
+        winner: &AllocatedEndpoint,
+    ) -> Result<AllocatedEndpoint, AllocatorError> {
+        let found = self.candidates(request).await?;
+        for extra in &found {
+            if extra.allocation_id != winner.allocation_id {
+                self.release_gameserver(&extra.allocation_id).await?;
+            }
         }
-        Ok(Some(keep))
+        Ok(found
+            .into_iter()
+            .find(|endpoint| endpoint.allocation_id == winner.allocation_id)
+            .unwrap_or_else(|| winner.clone()))
+    }
+
+    async fn allocate_claimed(
+        &self,
+        request: &AllocationRequest,
+    ) -> Result<AllocatedEndpoint, AllocatorError> {
+        let mut candidates = self.candidates(request).await?;
+        if candidates.is_empty() {
+            let url = self.config.allocation_url();
+            let body = self.allocation_body(request);
+            let headers = self.headers();
+            match self.client.post_json(&url, &headers, &body).await {
+                Ok((status, response)) if (200..300).contains(&status) => {
+                    candidates = self.candidates(request).await?;
+                    if candidates.is_empty() {
+                        candidates.push(self.parse_allocation(request, &response)?);
+                    }
+                }
+                Ok((status, response)) => {
+                    candidates = self.candidates(request).await?;
+                    if candidates.is_empty() {
+                        return Err(AllocatorError(format!(
+                            "agones allocate HTTP {status}: {response}"
+                        )));
+                    }
+                }
+                Err(error) => {
+                    candidates = self.candidates(request).await?;
+                    if candidates.is_empty() {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        let candidate = candidates
+            .first()
+            .cloned()
+            .ok_or_else(|| AllocatorError("agones allocation produced no server".into()))?;
+        let winner = claim_winner(self.winners.as_ref(), &request.attempt_id, candidate).await?;
+        self.keep_winner(request, &winner).await
     }
 
     async fn release_gameserver(&self, allocation_id: &str) -> Result<(), AllocatorError> {
@@ -853,39 +1054,16 @@ impl<C: JsonHttpClient> MatchAllocator for AgonesAllocator<C> {
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
         Box::pin(async move {
-            let _guard = if request.attempt_id.is_empty() {
+            let guard = if request.attempt_id.is_empty() {
                 None
             } else {
                 Some(self.attempt_locks.acquire(&request.attempt_id).await)
             };
-            if let Some(existing) = self.find_attempt(&request).await? {
-                return Ok(existing);
+            let result = self.allocate_claimed(&request).await;
+            if let Some(guard) = guard {
+                guard.release_and_reclaim(&self.attempt_locks, &request.attempt_id);
             }
-            let url = self.config.allocation_url();
-            let body = self.allocation_body(&request);
-            let headers = self.headers();
-            match self.client.post_json(&url, &headers, &body).await {
-                Ok((status, response)) if (200..300).contains(&status) => {
-                    if let Some(kept) = self.find_attempt(&request).await? {
-                        return Ok(kept);
-                    }
-                    self.parse_allocation(&request, &response)
-                }
-                Ok((status, response)) => {
-                    if let Some(existing) = self.find_attempt(&request).await? {
-                        return Ok(existing);
-                    }
-                    Err(AllocatorError(format!(
-                        "agones allocate HTTP {status}: {response}"
-                    )))
-                }
-                Err(error) => {
-                    if let Some(existing) = self.find_attempt(&request).await? {
-                        return Ok(existing);
-                    }
-                    Err(error)
-                }
-            }
+            result
         })
     }
 
@@ -972,11 +1150,12 @@ impl FlyMachinesConfig {
 }
 
 /// Builds and parses Fly Machines create/delete requests.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FlyMachinesAllocator<C> {
     config: FlyMachinesConfig,
     client: C,
     attempt_locks: AttemptLocks,
+    winners: Arc<dyn AllocationWinnerStore>,
 }
 
 impl<C> FlyMachinesAllocator<C> {
@@ -986,7 +1165,14 @@ impl<C> FlyMachinesAllocator<C> {
             config,
             client,
             attempt_locks: AttemptLocks::default(),
+            winners: Arc::new(InMemoryWinnerStore::new()),
         }
+    }
+
+    /// Use a shared winner store so replicas agree on the recorded server.
+    pub fn with_winner_store(mut self, winners: Arc<dyn AllocationWinnerStore>) -> Self {
+        self.winners = winners;
+        self
     }
 
     /// Config.
@@ -1084,12 +1270,12 @@ impl<C> FlyMachinesAllocator<C> {
 }
 
 impl<C: JsonHttpClient> FlyMachinesAllocator<C> {
-    async fn find_attempt(
+    async fn candidates(
         &self,
         request: &AllocationRequest,
-    ) -> Result<Option<AllocatedEndpoint>, AllocatorError> {
+    ) -> Result<Vec<AllocatedEndpoint>, AllocatorError> {
         if request.attempt_id.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let url = self.config.list_url();
         let headers = self.headers();
@@ -1113,15 +1299,64 @@ impl<C: JsonHttpClient> FlyMachinesAllocator<C> {
                 found.push(self.parse_machine(request, machine)?);
             }
         }
-        found.sort_by(|left, right| left.allocation_id.cmp(&right.allocation_id));
-        let mut found = found.into_iter();
-        let Some(keep) = found.next() else {
-            return Ok(None);
-        };
-        for extra in found {
-            self.release_machine(&extra.allocation_id).await?;
+        Ok(found)
+    }
+
+    async fn keep_winner(
+        &self,
+        request: &AllocationRequest,
+        winner: &AllocatedEndpoint,
+    ) -> Result<AllocatedEndpoint, AllocatorError> {
+        let found = self.candidates(request).await?;
+        for extra in &found {
+            if extra.allocation_id != winner.allocation_id {
+                self.release_machine(&extra.allocation_id).await?;
+            }
         }
-        Ok(Some(keep))
+        Ok(found
+            .into_iter()
+            .find(|endpoint| endpoint.allocation_id == winner.allocation_id)
+            .unwrap_or_else(|| winner.clone()))
+    }
+
+    async fn allocate_claimed(
+        &self,
+        request: &AllocationRequest,
+    ) -> Result<AllocatedEndpoint, AllocatorError> {
+        let mut candidates = self.candidates(request).await?;
+        if candidates.is_empty() {
+            let url = self.config.create_url();
+            let body = self.create_body(request);
+            let headers = self.headers();
+            match self.client.post_json(&url, &headers, &body).await {
+                Ok((status, response)) if (200..300).contains(&status) => {
+                    candidates = self.candidates(request).await?;
+                    if candidates.is_empty() {
+                        candidates.push(self.parse_machine(request, &response)?);
+                    }
+                }
+                Ok((status, response)) => {
+                    candidates = self.candidates(request).await?;
+                    if candidates.is_empty() {
+                        return Err(AllocatorError(format!(
+                            "fly allocate HTTP {status}: {response}"
+                        )));
+                    }
+                }
+                Err(error) => {
+                    candidates = self.candidates(request).await?;
+                    if candidates.is_empty() {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        let candidate = candidates
+            .first()
+            .cloned()
+            .ok_or_else(|| AllocatorError("fly allocation produced no server".into()))?;
+        let winner = claim_winner(self.winners.as_ref(), &request.attempt_id, candidate).await?;
+        self.keep_winner(request, &winner).await
     }
 
     async fn release_machine(&self, allocation_id: &str) -> Result<(), AllocatorError> {
@@ -1142,39 +1377,16 @@ impl<C: JsonHttpClient> MatchAllocator for FlyMachinesAllocator<C> {
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
         Box::pin(async move {
-            let _guard = if request.attempt_id.is_empty() {
+            let guard = if request.attempt_id.is_empty() {
                 None
             } else {
                 Some(self.attempt_locks.acquire(&request.attempt_id).await)
             };
-            if let Some(existing) = self.find_attempt(&request).await? {
-                return Ok(existing);
+            let result = self.allocate_claimed(&request).await;
+            if let Some(guard) = guard {
+                guard.release_and_reclaim(&self.attempt_locks, &request.attempt_id);
             }
-            let url = self.config.create_url();
-            let body = self.create_body(&request);
-            let headers = self.headers();
-            match self.client.post_json(&url, &headers, &body).await {
-                Ok((status, response)) if (200..300).contains(&status) => {
-                    if let Some(kept) = self.find_attempt(&request).await? {
-                        return Ok(kept);
-                    }
-                    self.parse_machine(&request, &response)
-                }
-                Ok((status, response)) => {
-                    if let Some(existing) = self.find_attempt(&request).await? {
-                        return Ok(existing);
-                    }
-                    Err(AllocatorError(format!(
-                        "fly allocate HTTP {status}: {response}"
-                    )))
-                }
-                Err(error) => {
-                    if let Some(existing) = self.find_attempt(&request).await? {
-                        return Ok(existing);
-                    }
-                    Err(error)
-                }
-            }
+            result
         })
     }
 
@@ -1636,7 +1848,7 @@ mod tests {
         let mut req = request(FleetTier::SpotStandard);
         req.attempt_id = attempt;
         let endpoint = block(allocator.allocate(req)).unwrap();
-        assert_eq!(endpoint.allocation_id, "gs-a");
+        assert_eq!(endpoint.allocation_id, "gs-b");
         assert_eq!(
             allocator
                 .client
@@ -1645,5 +1857,80 @@ mod tests {
             0
         );
         assert_eq!(allocator.client.servers.lock().expect("servers").len(), 1);
+        assert_eq!(
+            allocator.client.servers.lock().expect("servers")[0]["metadata"]["name"],
+            "gs-b"
+        );
+    }
+
+    #[test]
+    fn late_agones_server_does_not_replace_the_recorded_winner() {
+        use crate::match_handoff::allocation_attempt_id;
+
+        let attempt = allocation_attempt_id(&MatchId::new("m-1"), 2);
+        let label = attempt_label(&attempt);
+        let client = OverlapAgones {
+            servers: Mutex::new(vec![json!({
+                "metadata": {
+                    "name": "gs-b",
+                    "labels": { "attempt-id": label },
+                    "annotations": { ATTEMPT_ANNOTATION: attempt },
+                },
+                "status": {
+                    "state": "Allocated",
+                    "address": "10.0.0.2",
+                    "ports": [{ "port": 7002 }]
+                }
+            })]),
+            posts: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let allocator = AgonesAllocator::new(
+            AgonesConfig::new("https://k8s.example", "games", "iad"),
+            client,
+        );
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = attempt.clone();
+        let first = block(allocator.allocate(req.clone())).unwrap();
+        assert_eq!(first.allocation_id, "gs-b");
+
+        allocator
+            .client
+            .servers
+            .lock()
+            .expect("servers")
+            .push(json!({
+                "metadata": {
+                    "name": "gs-a",
+                    "labels": { "attempt-id": label },
+                    "annotations": { ATTEMPT_ANNOTATION: attempt },
+                },
+                "status": {
+                    "state": "Allocated",
+                    "address": "10.0.0.1",
+                    "ports": [{ "port": 7001 }]
+                }
+            }));
+        let again = block(allocator.allocate(req)).unwrap();
+        assert_eq!(again.allocation_id, "gs-b");
+        let names: Vec<_> = allocator
+            .client
+            .servers
+            .lock()
+            .expect("servers")
+            .iter()
+            .map(|server| server["metadata"]["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, vec!["gs-b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn idle_attempt_locks_are_reclaimed() {
+        let locks = AttemptLocks::default();
+        {
+            let guard = locks.acquire("m-1:2").await;
+            assert_eq!(locks.len(), 1);
+            guard.release_and_reclaim(&locks, "m-1:2");
+        }
+        assert_eq!(locks.len(), 0);
     }
 }

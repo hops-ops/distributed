@@ -186,6 +186,17 @@ pub enum MatchEvent {
         #[serde(default)]
         attempt_id: String,
     },
+    /// Winning server recorded for the current attempt before tickets are issued.
+    MatchAllocationClaimed {
+        /// Match id.
+        match_id: MatchId,
+        /// Attempt that owns this winner.
+        attempt_id: String,
+        /// Winning endpoint.
+        endpoint: AllocatedEndpoint,
+        /// Winner-record version after this claim.
+        version: u64,
+    },
     /// A server was allocated; generation becomes 1.
     MatchAllocated {
         /// Match id.
@@ -329,6 +340,12 @@ pub struct MatchInstance {
     settlement: Option<MatchSettlementReceipt>,
     abort_reason: Option<String>,
     allocation_attempt: Option<String>,
+    #[serde(default)]
+    claimed_attempt: Option<String>,
+    #[serde(default)]
+    claimed_endpoint: Option<AllocatedEndpoint>,
+    #[serde(default)]
+    claim_version: u64,
 }
 
 impl MatchInstance {
@@ -401,6 +418,56 @@ impl MatchInstance {
         self.allocation_attempt.as_deref()
     }
 
+    /// Winner recorded for the current attempt, if any.
+    pub fn claimed_endpoint(&self) -> Option<&AllocatedEndpoint> {
+        match (
+            self.allocation_attempt.as_deref(),
+            self.claimed_attempt.as_deref(),
+        ) {
+            (Some(attempt), Some(claimed)) if attempt == claimed => self.claimed_endpoint.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Version of the winner record. `0` means no winner is stored.
+    pub fn claim_version(&self) -> u64 {
+        if self.claimed_endpoint().is_some() {
+            self.claim_version
+        } else {
+            0
+        }
+    }
+
+    /// Record the winning endpoint for `attempt_id` if none is stored yet.
+    /// A later claim returns the stored winner and emits nothing.
+    pub fn claim_allocation(
+        &mut self,
+        attempt_id: &str,
+        endpoint: AllocatedEndpoint,
+    ) -> Result<Vec<MatchEvent>, MatchError> {
+        self.require_phase(
+            "claim_allocation",
+            &[MatchPhase::Allocating, MatchPhase::FailingOver],
+        )?;
+        if self.allocation_attempt.as_deref() != Some(attempt_id) {
+            return Err(MatchError::InvalidRequest("claim attempt does not match"));
+        }
+        if self.claimed_endpoint().is_some() {
+            return Ok(Vec::new());
+        }
+        if endpoint.allocation_id.is_empty() || endpoint.host.is_empty() {
+            return Err(MatchError::InvalidRequest(
+                "allocation needs allocation_id and host",
+            ));
+        }
+        Ok(vec![self.emit(MatchEvent::MatchAllocationClaimed {
+            match_id: self.match_id.clone(),
+            attempt_id: attempt_id.to_string(),
+            endpoint,
+            version: self.claim_version.saturating_add(1),
+        })])
+    }
+
     /// Apply a previously recorded event (replay).
     pub fn apply(&mut self, event: &MatchEvent) {
         match event {
@@ -424,6 +491,19 @@ impl MatchInstance {
                 if !attempt_id.is_empty() {
                     self.allocation_attempt = Some(attempt_id.clone());
                 }
+                self.claimed_attempt = None;
+                self.claimed_endpoint = None;
+                self.claim_version = 0;
+            }
+            MatchEvent::MatchAllocationClaimed {
+                attempt_id,
+                endpoint,
+                version,
+                ..
+            } => {
+                self.claimed_attempt = Some(attempt_id.clone());
+                self.claimed_endpoint = Some(endpoint.clone());
+                self.claim_version = *version;
             }
             MatchEvent::MatchAllocated {
                 endpoint,
@@ -443,6 +523,9 @@ impl MatchInstance {
                 if !attempt_id.is_empty() {
                     self.allocation_attempt = Some(attempt_id.clone());
                 }
+                self.claimed_attempt = None;
+                self.claimed_endpoint = None;
+                self.claim_version = 0;
             }
             MatchEvent::MatchFailoverCompleted {
                 endpoint,

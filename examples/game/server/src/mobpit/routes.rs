@@ -367,6 +367,10 @@ struct RolloutRequest {
     hard: bool,
     #[serde(default)]
     freeze_ms: Option<u64>,
+    #[serde(default)]
+    manifest_url: Option<String>,
+    #[serde(default)]
+    manifest_sha256: Option<String>,
 }
 
 async fn rollout(
@@ -403,6 +407,8 @@ async fn rollout(
         "notes": notes,
         "freeze_ms": request.freeze_ms.unwrap_or(3_000),
         "hard": request.hard,
+        "manifest_url": request.manifest_url,
+        "manifest_sha256": request.manifest_sha256,
     });
     let (status, body) = dev
         .world

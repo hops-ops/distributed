@@ -15,8 +15,8 @@ use distributed::microsvc::{Routes, Service, Session, ROLE_KEY, USER_ID_KEY};
 use distributed::{AggregateRepository, StreamIdentity};
 use distributed_game::cell::command_id_for;
 use distributed_game::world::content_rollout::{
-    content_rollout_routes, mount_content_rollout, zone_step, ContentRollout, ZoneStep,
-    CONTENT_ADMIN_ROLE, PHASE_APPLIED, PHASE_FREEZING, PHASE_RUNNING, START,
+    content_rollout_routes, mount_content_rollout, verify_manifest, zone_step, ContentRollout,
+    ZoneStep, CONTENT_ADMIN_ROLE, PHASE_APPLIED, PHASE_FREEZING, PHASE_RUNNING, START,
 };
 use serde_json::{json, Value};
 
@@ -221,4 +221,100 @@ async fn a_rollout_can_carry_a_cdn_chunk_index_pointer() {
             "{name} in {events:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_verified_manifest_survives_reload_and_a_bad_pack_rolls_back() {
+    let clock = ManualClock::new(SystemTime::UNIX_EPOCH + Duration::from_millis(T0));
+    let store =
+        CellStreamStore::for_identity(StreamIdentity::new("ContentRollout", "world").unwrap())
+            .with_clock(clock.clone());
+    let cell = mount_content_rollout(AggregateCell::from_store(store.clone()).unwrap());
+    let body = br#"{"chunks":["pit.0.0"]}"#;
+    let sha = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(body)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    assert!(verify_manifest(body, &sha));
+    assert!(!verify_manifest(b"tampered", &sha));
+
+    let identity =
+        CellCommandIdentity::new("test", "admin:dev", command_id_for("t", "good")).unwrap();
+    cell.dispatch_idempotent(
+        START,
+        &identity,
+        json!({
+            "world": "world",
+            "version": "frostfall",
+            "notes": "good",
+            "freeze_ms": 2_000,
+            "hard": false,
+            "manifest_url": "https://cdn.example/mobpit/frostfall/index.json",
+            "manifest_sha256": sha,
+        }),
+        session(true),
+    )
+    .await
+    .unwrap();
+
+    let restored = mount_content_rollout(AggregateCell::from_store(store.clone()).unwrap());
+    let freezing = state(&restored).await;
+    assert_eq!(freezing.phase, PHASE_FREEZING);
+    assert_eq!(freezing.target, "frostfall");
+
+    clock.advance(Duration::from_millis(2_000));
+    restored.fire_due_schedules().await.unwrap();
+    clock.advance(Duration::from_millis(3_000));
+    restored.fire_due_schedules().await.unwrap();
+    assert_eq!(state(&restored).await.version, "frostfall");
+
+    let bad = CellCommandIdentity::new("test", "admin:dev", command_id_for("t", "bad")).unwrap();
+    restored
+        .dispatch_idempotent(
+            START,
+            &bad,
+            json!({
+                "world": "world",
+                "version": "emberfall",
+                "notes": "bad pack",
+                "freeze_ms": 2_000,
+                "hard": false,
+            }),
+            session(true),
+        )
+        .await
+        .unwrap();
+    clock.advance(Duration::from_millis(2_000));
+    restored.fire_due_schedules().await.unwrap();
+    clock.advance(Duration::from_millis(3_000));
+    restored.fire_due_schedules().await.unwrap();
+    assert_eq!(state(&restored).await.version, "emberfall");
+
+    let rollback =
+        CellCommandIdentity::new("test", "admin:dev", command_id_for("t", "rollback")).unwrap();
+    restored
+        .dispatch_idempotent(
+            START,
+            &rollback,
+            json!({
+                "world": "world",
+                "version": "frostfall",
+                "notes": "rollback",
+                "freeze_ms": 2_000,
+                "hard": true,
+                "manifest_url": "https://cdn.example/mobpit/frostfall/index.json",
+                "manifest_sha256": sha,
+            }),
+            session(true),
+        )
+        .await
+        .unwrap();
+    clock.advance(Duration::from_millis(2_000));
+    restored.fire_due_schedules().await.unwrap();
+    let rolled = state(&restored).await;
+    assert_eq!(rolled.version, "frostfall");
+    assert_eq!(rolled.manifest_sha256.as_deref(), Some(sha.as_str()));
 }

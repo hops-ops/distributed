@@ -35,9 +35,9 @@ pub use allocator::LocalProcessAllocator;
 #[cfg(all(feature = "match-alloc", not(target_arch = "wasm32")))]
 pub use allocator::ReqwestJsonClient;
 pub use allocator::{
-    AgonesAllocator, AgonesConfig, AllocatedEndpoint, AllocationRequest, AllocatorError,
-    FlyMachinesAllocator, FlyMachinesConfig, InMemoryAllocator, JsonHttpClient, MatchAllocator,
-    MemoryHttpClient,
+    AgonesAllocator, AgonesConfig, AllocatedEndpoint, AllocationRequest, AllocationWinnerStore,
+    AllocatorError, FlyMachinesAllocator, FlyMachinesConfig, InMemoryAllocator,
+    InMemoryWinnerStore, JsonHttpClient, MatchAllocator, MemoryHttpClient, RecordedWinner,
 };
 pub use failover::{
     SpotFailover, SpotFailoverError, SpotFailoverResult, SPOT_INTERRUPTION_BUDGET_MS,

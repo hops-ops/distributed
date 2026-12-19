@@ -15,7 +15,9 @@ use distributed::microsvc::{
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
-use super::allocator::{AllocatedEndpoint, AllocationRequest, MatchAllocator};
+use super::allocator::{AllocatedEndpoint, AllocationRequest, AllocatorError, MatchAllocator};
+#[cfg(not(target_arch = "wasm32"))]
+use super::allocator::{AllocationWinnerStore, RecordedWinner};
 use super::failover::{SpotFailover, SpotFailoverError, SpotFailoverResult};
 use super::instance::{
     allocation_attempt_id, FleetTier, MatchCheckpoint, MatchEvent, MatchId, MatchInstance,
@@ -34,6 +36,8 @@ pub const REQUEST: &str = "match.request";
 pub const BEGIN_ALLOCATE: &str = "match.begin_allocate";
 /// Record a provider allocation.
 pub const RECORD_ALLOCATION: &str = "match.record_allocation";
+/// Claim the winning allocation for the current attempt.
+pub const CLAIM_WINNER: &str = "match.claim_winner";
 /// Save a checkpoint.
 pub const CHECKPOINT: &str = "match.checkpoint";
 /// Persist failover intent.
@@ -124,6 +128,23 @@ impl MatchAggregate {
         self.instance.apply(&MatchEvent::MatchAllocating {
             match_id: MatchId::new(match_id),
             attempt_id,
+        });
+    }
+
+    #[event("match.allocation_claimed", version = 1)]
+    fn allocation_claimed(
+        &mut self,
+        match_id: String,
+        attempt_id: String,
+        endpoint_json: String,
+        version: u64,
+    ) {
+        let endpoint = serde_json::from_str(&endpoint_json).expect("endpoint json");
+        self.instance.apply(&MatchEvent::MatchAllocationClaimed {
+            match_id: MatchId::new(match_id),
+            attempt_id,
+            endpoint,
+            version,
         });
     }
 
@@ -250,6 +271,19 @@ impl MatchAggregate {
                     attempt_id,
                 } => self
                     .allocating(match_id.to_string(), attempt_id)
+                    .map_err(rejected)?,
+                MatchEvent::MatchAllocationClaimed {
+                    match_id,
+                    attempt_id,
+                    endpoint,
+                    version,
+                } => self
+                    .allocation_claimed(
+                        match_id.to_string(),
+                        attempt_id,
+                        serde_json::to_string(&endpoint).map_err(rejected)?,
+                        version,
+                    )
                     .map_err(rejected)?,
                 MatchEvent::MatchAllocated {
                     match_id,
@@ -384,6 +418,29 @@ pub struct MatchIdInput {
     pub match_id: String,
 }
 
+/// Claim the winning allocation for the current attempt.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+pub struct ClaimWinnerInput {
+    /// Match id.
+    pub match_id: String,
+    /// Attempt that produced the endpoint.
+    pub attempt_id: String,
+    /// Version the caller observed. `0` means no winner was stored.
+    pub expected_version: u64,
+    /// Provider allocation id.
+    pub allocation_id: String,
+    /// Host.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+    /// Protocol.
+    pub protocol: String,
+    /// Region.
+    pub region: String,
+    /// Fleet tier.
+    pub fleet_tier: String,
+}
+
 /// Record allocation input.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 pub struct RecordAllocationInput {
@@ -496,6 +553,42 @@ async fn handle_begin_allocate(
         .succeeded(receipt)
 }
 
+async fn handle_claim_winner(
+    ctx: &CausalCommandContext<'_, MatchAggregate>,
+    input: ClaimWinnerInput,
+) -> Result<PreparedCommand<Succeeded<MatchReceipt>>, HandlerError> {
+    let mut aggregate = load_or_create(ctx, &input.match_id).await?;
+    if aggregate.instance.claimed_endpoint().is_some() {
+        let receipt = receipt(&aggregate);
+        return ctx.repo().commit(aggregate)?.succeeded(receipt);
+    }
+    if aggregate.instance.claim_version() != input.expected_version {
+        return Err(rejected(format!(
+            "allocation winner version {} != {}",
+            aggregate.instance.claim_version(),
+            input.expected_version
+        )));
+    }
+    let endpoint = AllocatedEndpoint {
+        allocation_id: input.allocation_id,
+        host: input.host,
+        port: input.port,
+        protocol: input.protocol,
+        region: input.region,
+        fleet_tier: parse_fleet_tier(&input.fleet_tier)?,
+    };
+    let mut domain = aggregate.instance.clone();
+    let events = domain
+        .claim_allocation(&input.attempt_id, endpoint)
+        .map_err(rejected)?;
+    aggregate.record_all(events)?;
+    let receipt = receipt(&aggregate);
+    ctx.repo()
+        .publish_events()
+        .commit(aggregate)?
+        .succeeded(receipt)
+}
+
 async fn handle_record_allocation(
     ctx: &CausalCommandContext<'_, MatchAggregate>,
     input: RecordAllocationInput,
@@ -506,6 +599,14 @@ async fn handle_record_allocation(
             return Err(rejected(format!(
                 "allocation attempt {existing} != {}",
                 input.attempt_id
+            )));
+        }
+    }
+    if let Some(claimed) = aggregate.instance.claimed_endpoint() {
+        if claimed.allocation_id != input.allocation_id {
+            return Err(rejected(format!(
+                "allocation {} is not the recorded winner {}",
+                input.allocation_id, claimed.allocation_id
             )));
         }
     }
@@ -561,6 +662,14 @@ async fn handle_complete_failover(
             return Err(rejected(format!(
                 "allocation attempt {existing} != {}",
                 input.attempt_id
+            )));
+        }
+    }
+    if let Some(claimed) = aggregate.instance.claimed_endpoint() {
+        if claimed.allocation_id != input.allocation_id {
+            return Err(rejected(format!(
+                "allocation {} is not the recorded winner {}",
+                input.allocation_id, claimed.allocation_id
             )));
         }
     }
@@ -650,6 +759,12 @@ match_command!(
     RECORD_ALLOCATION,
     RecordAllocationInput
 );
+match_command!(
+    ClaimWinner,
+    handle_claim_winner,
+    CLAIM_WINNER,
+    ClaimWinnerInput
+);
 match_command!(Checkpoint, handle_checkpoint, CHECKPOINT, CheckpointInput);
 match_command!(
     InitiateFailover,
@@ -677,6 +792,7 @@ where
         .mount(Request)
         .mount(BeginAllocate)
         .mount(RecordAllocation)
+        .mount(ClaimWinner)
         .mount(Checkpoint)
         .mount(InitiateFailover)
         .mount(CompleteFailover)
@@ -689,6 +805,7 @@ pub fn mount_match_instance(cell: AggregateCell<MatchAggregate>) -> AggregateCel
     cell.mount(Request)
         .mount(BeginAllocate)
         .mount(RecordAllocation)
+        .mount(ClaimWinner)
         .mount(Checkpoint)
         .mount(InitiateFailover)
         .mount(CompleteFailover)
@@ -748,7 +865,7 @@ pub async fn durable_spot_failover<A: MatchAllocator>(
         .instance
         .endpoint()
         .map(|endpoint| endpoint.allocation_id.clone());
-    let endpoint = allocator
+    let candidate = allocator
         .allocate(AllocationRequest {
             match_id: current.instance.match_id().clone(),
             fleet_tier: current.instance.fleet_tier(),
@@ -762,6 +879,18 @@ pub async fn durable_spot_failover<A: MatchAllocator>(
         })
         .await
         .map_err(SpotFailoverError::Allocate)?;
+    let endpoint = claim_committed_winner(
+        cell,
+        &match_id,
+        &attempt_id,
+        &candidate,
+        &command_id,
+        session.clone(),
+    )
+    .await?;
+    if endpoint.allocation_id != candidate.allocation_id {
+        let _ = allocator.release(&candidate.allocation_id).await;
+    }
     dispatch(
         cell,
         &command_id("complete"),
@@ -807,6 +936,152 @@ pub async fn durable_spot_failover<A: MatchAllocator>(
         allocation_id: endpoint.allocation_id,
         previous_allocation_id,
     })
+}
+
+/// Commit `candidate` as the attempt winner, or reload the winner already
+/// stored when the expected-version write loses.
+pub async fn claim_committed_winner(
+    cell: &AggregateCell<MatchAggregate>,
+    match_id: &str,
+    attempt_id: &str,
+    candidate: &AllocatedEndpoint,
+    command_id: &impl Fn(&str) -> String,
+    session: distributed::microsvc::Session,
+) -> Result<AllocatedEndpoint, SpotFailoverError> {
+    let loaded = cell
+        .load()
+        .await
+        .map_err(|e| SpotFailoverError::Allocate(AllocatorError(e.to_string())))?
+        .ok_or(SpotFailoverError::NotActive(MatchPhase::Idle))?;
+    if let Some(winner) = loaded.instance.claimed_endpoint().cloned() {
+        return Ok(winner);
+    }
+    let expected_version = loaded.instance.claim_version();
+    let claimed = dispatch(
+        cell,
+        &command_id("claim"),
+        CLAIM_WINNER,
+        serde_json::json!({
+            "match_id": match_id,
+            "attempt_id": attempt_id,
+            "expected_version": expected_version,
+            "allocation_id": candidate.allocation_id,
+            "host": candidate.host,
+            "port": candidate.port,
+            "protocol": candidate.protocol,
+            "region": candidate.region,
+            "fleet_tier": candidate.fleet_tier.as_str(),
+        }),
+        session,
+    )
+    .await;
+    let reloaded = cell
+        .load()
+        .await
+        .map_err(|e| SpotFailoverError::Allocate(AllocatorError(e.to_string())))?
+        .ok_or(SpotFailoverError::NotActive(MatchPhase::Idle))?;
+    if let Some(winner) = reloaded.instance.claimed_endpoint().cloned() {
+        return Ok(winner);
+    }
+    claimed?;
+    Err(SpotFailoverError::Allocate(AllocatorError(
+        "allocation winner was not recorded".into(),
+    )))
+}
+
+/// Winner store backed by the sourced match cell.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct CellWinnerStore {
+    cell: std::sync::Arc<AggregateCell<MatchAggregate>>,
+    match_id: String,
+    session: distributed::microsvc::Session,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CellWinnerStore {
+    /// Store winners on `cell` for `match_id`.
+    pub fn new(
+        cell: std::sync::Arc<AggregateCell<MatchAggregate>>,
+        match_id: impl Into<String>,
+        session: distributed::microsvc::Session,
+    ) -> Self {
+        Self {
+            cell,
+            match_id: match_id.into(),
+            session,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AllocationWinnerStore for CellWinnerStore {
+    fn load<'a>(
+        &'a self,
+        _attempt_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<(u64, Option<AllocatedEndpoint>), AllocatorError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let loaded = self
+                .cell
+                .load()
+                .await
+                .map_err(|e| AllocatorError(e.to_string()))?;
+            Ok(match loaded {
+                Some(aggregate) => (
+                    aggregate.instance.claim_version(),
+                    aggregate.instance.claimed_endpoint().cloned(),
+                ),
+                None => (0, None),
+            })
+        })
+    }
+
+    fn claim<'a>(
+        &'a self,
+        attempt_id: &'a str,
+        endpoint: AllocatedEndpoint,
+        expected_version: u64,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<RecordedWinner, AllocatorError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let winner = claim_committed_winner(
+                &self.cell,
+                &self.match_id,
+                attempt_id,
+                &endpoint,
+                &|step| {
+                    crate::cell::command_id_for(
+                        "winner",
+                        &format!("{attempt_id}-{expected_version}-{step}"),
+                    )
+                },
+                self.session.clone(),
+            )
+            .await
+            .map_err(|e| AllocatorError(e.to_string()))?;
+            let loaded = self
+                .cell
+                .load()
+                .await
+                .map_err(|e| AllocatorError(e.to_string()))?;
+            let version = loaded
+                .as_ref()
+                .map(|aggregate| aggregate.instance.claim_version())
+                .unwrap_or(1);
+            Ok(RecordedWinner {
+                attempt_id: attempt_id.to_string(),
+                endpoint: winner,
+                version,
+            })
+        })
+    }
 }
 
 async fn dispatch(
