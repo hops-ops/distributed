@@ -166,7 +166,9 @@ faster, brittle, glowing) out to **every live room**:
 - `POST /dev/mobpit/rollout` (admin secret) starts the rollout on the
   world's `content-rollout/world` cell
   (`distributed_game::world::content_rollout`) for the services' admin
-  session — the body names a known pack, never a principal.
+  session — the body names a known pack, never a principal. The services
+  first require that pack's verified manifest to be published as a
+  `mobpit-content` asset-pack version (`GET /dev/mobpit/assets`).
 - The cell drives itself on its own schedule: `freezing` → (`freezeMs`,
   default 3 s) `applied` → (3 s) `running`; each phase is an outward
   event. Every room object follows it (`ZONE_CONTENT_ROLLOUT=world`: read

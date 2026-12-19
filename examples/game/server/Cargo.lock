@@ -854,6 +854,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_assets"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "distributed",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "distributed_game"
 version = "0.1.0"
 dependencies = [
@@ -1152,6 +1165,7 @@ dependencies = [
  "axum",
  "clap",
  "distributed",
+ "distributed_assets",
  "distributed_game",
  "distributed_leaderboard",
  "futures-util",

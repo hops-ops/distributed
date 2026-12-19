@@ -25,6 +25,7 @@
 //! with the rooms through celld's `GAME_TICKET_SECRET`; guests keep their
 //! identity across restarts) and the default projection bus.
 
+pub mod assets;
 pub mod board;
 pub mod crawler;
 pub mod directory;

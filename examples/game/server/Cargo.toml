@@ -46,6 +46,8 @@ distributed_game = { path = "../../../distributed_game", features = ["net", "cel
 distributed = { path = "../../..", features = ["sqlite", "graphql", "gateway-native"] }
 # Sorted-set leaderboards (Redis optional at runtime).
 distributed_leaderboard = { path = "../../../distributed_leaderboard", features = ["redis"] }
+# Verified content-pack manifests and versioned pack publication.
+distributed_assets = { path = "../../../distributed_assets", features = ["graphql", "sqlite"] }
 # Reads of the celld cells over the internal path.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 # The SQLite bus the cells' domain events are relayed onto (`--projection-bus`).

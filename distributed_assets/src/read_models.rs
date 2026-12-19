@@ -57,6 +57,21 @@ pub struct AssetTagSets {
     pub assets_version: i64,
 }
 
+/// Lookup work that arrived before its source snapshot was visible.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[readmodel(primary_key = ["pending_id"])]
+pub struct AssetLookupPending {
+    /// `asset:{asset_id}` or `pack:{pack_id}:{version}`.
+    #[readmodel(id)]
+    pub pending_id: String,
+    /// `asset` or `pack`.
+    pub kind: String,
+    /// Asset id, or pack id.
+    pub subject: String,
+    /// Pack version. Empty for an asset.
+    pub version: String,
+}
+
 /// Tag index: query assets by tag.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
 #[readmodel(primary_key = ["tag", "asset_id"])]
@@ -116,6 +131,14 @@ impl AuthorizedReadModel for Assets {
 }
 
 impl AuthorizedReadModel for AssetTagSets {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(ASSET_PUBLISHER_ROLE, catalog_grant())
+            .grant(ASSET_ADMIN_ROLE, catalog_grant())
+    }
+}
+
+impl AuthorizedReadModel for AssetLookupPending {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
             .grant(ASSET_PUBLISHER_ROLE, catalog_grant())

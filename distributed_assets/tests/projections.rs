@@ -6,9 +6,9 @@ use distributed::outbox::OutboxMessage;
 use distributed::read_model::ReadModelWorkspaceExt;
 use distributed::table::{RowKey, RowValue};
 use distributed_assets::{
-    apply_lookup_occurrence, projection_mounts, read_model_catalog, sha256_hex, Asset, AssetPack,
-    AssetPackMembers, AssetPackVersions, AssetTags, Assets, PackMember, APPLICATION, ASSETS,
-    ASSET_PACK_VERSIONS,
+    apply_lookup_occurrence, drain_pending_lookups, projection_mounts, read_model_catalog,
+    rebuild_asset_lookups, sha256_hex, Asset, AssetLookupPending, AssetPack, AssetPackMembers,
+    AssetPackVersions, AssetTags, Assets, PackMember, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
 };
 
 #[tokio::test]
@@ -302,6 +302,77 @@ async fn project_pack_events(
         .run(RunOptions::until_idle())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn lookup_before_snapshot_retries_and_matches_a_rebuild() {
+    let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+    stores
+        .bootstrap_read_models(&read_model_catalog())
+        .await
+        .unwrap();
+
+    let sha = sha256_hex(b"hello-asset");
+    let mut asset = Asset::default();
+    asset.set_causation_id("command-order-retry");
+    asset
+        .register(
+            "alice",
+            &sha,
+            &sha,
+            "image/png",
+            11,
+            vec!["hero".into(), "biome".into()],
+            "CC-BY-4.0",
+        )
+        .unwrap();
+    let registered = asset.pending_domain_events().to_vec();
+
+    let early = apply_lookup_occurrence(&stores.read_models, &registered[0]).await;
+    assert!(
+        early.is_err(),
+        "lookup before the snapshot must not succeed"
+    );
+    let pending = stores
+        .read_models
+        .workspace()
+        .load::<AssetLookupPending>(RowKey::new([(
+            "pending_id",
+            RowValue::String(format!("asset:{sha}")),
+        )]))
+        .one()
+        .await
+        .unwrap();
+    assert!(pending.is_some());
+    assert!(tag_row(&stores, "hero", &sha).await.is_none());
+
+    project_asset_events(&stores, &registered).await;
+    assert_eq!(drain_pending_lookups(&stores.read_models).await.unwrap(), 1);
+    assert!(tag_row(&stores, "hero", &sha).await.is_some());
+
+    asset.retag("alice", &sha, vec!["biome".into()]).unwrap();
+    let retagged = asset.pending_domain_events().to_vec();
+    project_asset_events(&stores, &retagged).await;
+    for occurrence in &retagged {
+        apply_lookup_occurrence(&stores.read_models, occurrence)
+            .await
+            .unwrap();
+    }
+    // Redeliver the retag and the earlier registration.
+    apply_lookup_occurrence(&stores.read_models, retagged.last().unwrap())
+        .await
+        .unwrap();
+    apply_lookup_occurrence(&stores.read_models, &registered[0])
+        .await
+        .unwrap();
+    assert!(tag_row(&stores, "hero", &sha).await.is_none());
+    assert!(tag_row(&stores, "biome", &sha).await.is_some());
+
+    let before = tag_row(&stores, "biome", &sha).await.unwrap().data;
+    rebuild_asset_lookups(&stores.read_models).await.unwrap();
+    let after = tag_row(&stores, "biome", &sha).await.unwrap().data;
+    assert_eq!(before, after);
+    assert!(tag_row(&stores, "hero", &sha).await.is_none());
 }
 
 async fn tag_row(

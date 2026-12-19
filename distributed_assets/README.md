@@ -18,7 +18,9 @@ only. Rendering, Blender and game-specific packing stay in the caller.
 - Read models `assets`, `asset_tags`, `asset_pack_versions` and
   `asset_pack_members` for lookup by ID, hash, tag or pack version.
   [`apply_lookup_occurrence`](src/projections.rs) reconciles tag and member
-  rows to the stored snapshot, so a late event cannot restore a removed tag.
+  rows to the stored snapshot. If that snapshot is not visible yet, the
+  call records a pending row and returns unavailable so the consumer
+  retries or drains after the projection commits.
 - Roles `asset-publisher` and `asset-admin`.
 - [`StoragePresigner`](src/storage.rs) with [`InMemoryObjectStore`](src/memory.rs)
   and, under feature `s3`, [`S3CompatibleStore`](src/s3.rs) for AWS S3 and

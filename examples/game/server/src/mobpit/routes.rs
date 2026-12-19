@@ -28,14 +28,18 @@
 //!   object on celld, read by each room within a second; applied per
 //!   socket in both directions, so the RTT grows by 2 × latency).
 //! - `GET /dev/mobpit/content` — the world's live content (`content-rollout/
-//!   world`: version, phase, notes) and every content pack.
+//!   world`: version, phase, notes), every content pack, and the verified
+//!   asset ids published for those packs.
+//! - `GET /dev/mobpit/assets?tag=` — content assets indexed under `tag`
+//!   after the catalog snapshot has been projected.
 //! - `POST /dev/mobpit/rollout` `{version, notes?, hard?, freezeMs?}` —
 //!   **admin** (`x-game-admin-secret`, the services' admin secret): a live
 //!   content update of every room. The rollout cell freezes the rooms
 //!   (change notes on screen), applies the pack and resumes them on its own
-//!   schedule. Only known packs (`mobpit_rooms::content_packs`). The cell
-//!   runs it for the services' admin session (`admin:dev`), never for a
-//!   principal from the body.
+//!   schedule. Only known packs (`mobpit_rooms::content_packs`) whose
+//!   `mobpit-content` asset-pack version is published. The cell runs it for
+//!   the services' admin session (`admin:dev`), never for a principal from
+//!   the body.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -96,6 +100,7 @@ pub fn routes(world: Arc<MobPitWorld>, key: TicketKey, admin_secret: String) -> 
         .route("/dev/mobpit/tiers", get(tiers))
         .route("/dev/netsim", get(get_netsim).post(set_netsim))
         .route("/dev/mobpit/content", get(content))
+        .route("/dev/mobpit/assets", get(assets))
         .route("/dev/mobpit/rollout", post(rollout))
         .with_state(Dev {
             world,
@@ -351,9 +356,57 @@ async fn content(State(dev): State<Dev>) -> ApiResult {
         .content(CONTENT_WORLD)
         .await
         .map_err(internal)?;
-    Ok(Json(
-        json!({ "world": CONTENT_WORLD, "state": state, "packs": packs_json() }),
-    ))
+    let assets = dev.world.assets().map_err(internal)?;
+    let published = assets.content_asset_ids().await.map_err(internal)?;
+    let mut manifests = Vec::new();
+    for pack in mobpit_rooms::content_packs() {
+        if let Some((version, digest)) = assets
+            .published_manifest(&pack.version)
+            .await
+            .map_err(internal)?
+        {
+            manifests.push(json!({
+                "gameVersion": pack.version,
+                "packVersion": version,
+                "manifestSha256": digest,
+            }));
+        }
+    }
+    Ok(Json(json!({
+        "world": CONTENT_WORLD,
+        "state": state,
+        "packs": packs_json(),
+        "assets": published,
+        "manifests": manifests,
+    })))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AssetQuery {
+    tag: Option<String>,
+}
+
+async fn assets(State(dev): State<Dev>, Query(query): Query<AssetQuery>) -> ApiResult {
+    let catalog = dev.world.assets().map_err(internal)?;
+    let tag = query
+        .tag
+        .unwrap_or_else(|| super::assets::CONTENT_TAG.into());
+    if tag != super::assets::CONTENT_TAG {
+        return Ok(Json(json!({ "tag": tag, "assets": [] })));
+    }
+    let ids = catalog.content_asset_ids().await.map_err(internal)?;
+    let mut rows = Vec::new();
+    for id in ids {
+        if let Some(state) = catalog.lookup(&id).await.map_err(internal)? {
+            rows.push(json!({
+                "assetId": state.asset_id,
+                "sha256": state.sha256,
+                "verificationStatus": state.verification_status,
+                "storageUrl": state.storage_url,
+            }));
+        }
+    }
+    Ok(Json(json!({ "tag": tag, "assets": rows })))
 }
 
 /// `POST /dev/mobpit/rollout` body.
@@ -392,6 +445,16 @@ async fn rollout(
     else {
         return Err(bad_request("unknown content version"));
     };
+    let published = dev
+        .world
+        .assets()
+        .map_err(internal)?
+        .published(&pack.version)
+        .await
+        .map_err(internal)?;
+    if !published {
+        return Err(bad_request("content pack is not published"));
+    }
     let notes = request
         .notes
         .map(|n| n.trim().to_string())
