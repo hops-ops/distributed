@@ -43,13 +43,14 @@ distributed_game = { path = "../../../distributed_game", features = ["net", "cel
 # directory (`graphql` gates modeled projections). Its durable cells run on
 # celld (`examples/game/cells`), reached with `distributed_game`'s `celld`
 # feature.
-distributed = { path = "../../..", features = ["sqlite", "graphql", "gateway-native"] }
+distributed = { path = "../../..", features = ["sqlite", "graphql", "gateway-native", "analytics"] }
 # Sorted-set leaderboards (Redis optional at runtime).
 distributed_leaderboard = { path = "../../../distributed_leaderboard", features = ["redis"] }
 # Reads of the celld cells over the internal path.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 # The SQLite bus the cells' domain events are relayed onto (`--projection-bus`).
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["json", "query", "tokio", "http1"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }

@@ -103,6 +103,12 @@ and a redelivered `todo.created` occurrence. Only `status` is copied as a
 custom property; `title` stays off the sink. A failed sink still leaves the
 command, the projection, and a later read successful.
 
+Mob Pit attaches the same capture on the native Crawler cell host and
+forwards `crawler.mob_killed` from the projection bus. The allowlist is
+`xp` and `kills`; the crawler `name` stays off the sink. A failed sink or a
+full queue still leaves `record_kill`, the projection, and a reopened read
+successful. celld wasm cells do not link the `analytics` feature.
+
 ## Never blocks a command
 
 The client owns a bounded queue (`max_queue_size`, default 10_000) and a

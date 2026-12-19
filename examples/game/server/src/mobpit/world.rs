@@ -179,6 +179,8 @@ impl MobPitWorld {
         self.rooms
             .set(rooms)
             .map_err(|_| "projection already attached".to_string())?;
+        let analytics = crate::analytics::start(crate::analytics::SinkMode::from_env());
+        crate::analytics::spawn_forwarder(bus.pool().clone(), analytics.client);
         self.projection
             .set(bus)
             .map_err(|_| "projection already attached".to_string())?;

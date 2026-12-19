@@ -2,9 +2,11 @@
 //!
 //! Enable the `analytics` feature, start an [`AnalyticsClient`] with a sink,
 //! and attach the client to a [`crate::microsvc::Service`] with
-//! [`crate::microsvc::Service::with_analytics`]. Every typed command that
-//! reaches [`crate::microsvc::Service::dispatch_causal`] — HTTP, GraphQL,
-//! gRPC, the bus, and in-process callers — then records an
+//! [`crate::microsvc::Service::with_analytics`], or to a native
+//! [`crate::microsvc::cell_host::AggregateCell`] with
+//! [`crate::microsvc::cell_host::AggregateCell::with_analytics`]. Every typed
+//! command that reaches [`crate::microsvc::Service::dispatch_causal`] — HTTP,
+//! GraphQL, gRPC, the bus, and in-process callers — then records an
 //! [`AnalyticsEvent`] without changing handler code.
 //!
 //! Capture never blocks or fails a command. Events enter a bounded queue; a

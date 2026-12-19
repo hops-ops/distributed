@@ -12,6 +12,7 @@
 //!
 //! See `examples/game/README.md`.
 
+pub mod analytics;
 pub mod common;
 pub mod devcelld;
 pub mod mobpit;

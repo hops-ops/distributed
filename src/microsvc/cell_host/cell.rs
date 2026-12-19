@@ -53,6 +53,11 @@ where
 {
     shard: StreamIdentity,
     routes: Routes<AggregateRepository<CellStreamStore, A>>,
+    /// Opt-in product analytics for native cell dispatch. Capture never fails
+    /// a command. celld wasm builds leave this unset: the `analytics` feature
+    /// needs a Tokio runtime.
+    #[cfg(feature = "analytics")]
+    analytics: Option<crate::analytics::AnalyticsClient>,
     #[cfg(feature = "cloudflare-workers")]
     celld_outbox: Option<super::celld_outbox::CelldOutbox>,
     #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
@@ -73,6 +78,8 @@ where
         Ok(Self {
             shard,
             routes: Routes::from_dependencies(AggregateRepository::new(store)),
+            #[cfg(feature = "analytics")]
+            analytics: None,
             #[cfg(feature = "cloudflare-workers")]
             celld_outbox: None,
             #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
@@ -115,6 +122,8 @@ where
         Self {
             shard,
             routes: Routes::from_dependencies(repository),
+            #[cfg(feature = "analytics")]
+            analytics: None,
             #[cfg(feature = "cloudflare-workers")]
             celld_outbox: None,
             #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]
@@ -165,6 +174,8 @@ where
         Ok(Self {
             shard,
             routes: Routes::from_dependencies(AggregateRepository::new(store)),
+            #[cfg(feature = "analytics")]
+            analytics: None,
             celld_outbox: None,
             activity: Default::default(),
             storage,
@@ -179,6 +190,15 @@ where
     /// Shard id used for cell addressing and SOA `load_by`.
     pub fn shard_id(&self) -> &str {
         self.shard.aggregate_id()
+    }
+
+    /// Record every command this cell dispatches as a product analytics event.
+    /// Capture is non-blocking: a full queue or a down sink drops the event
+    /// and never fails the command.
+    #[cfg(feature = "analytics")]
+    pub fn with_analytics(mut self, client: crate::analytics::AnalyticsClient) -> Self {
+        self.analytics = Some(client);
+        self
     }
 
     /// Install a domain command declaration. Same value SOA mounts.
@@ -277,6 +297,16 @@ where
     ) -> Vec<Result<CausalDispatchResult, CausalDispatchError>> {
         let mut results = Vec::with_capacity(commands.len());
         for command in commands {
+            #[cfg(feature = "analytics")]
+            let analytics_capture = self.analytics.as_ref().and_then(|client| {
+                crate::analytics::CommandCapture::begin(
+                    client,
+                    &command.command,
+                    command.identity.command_id(),
+                    &command.input,
+                    &command.session,
+                )
+            });
             let result = self
                 .routes
                 .dispatch_cell_causal(
@@ -288,6 +318,10 @@ where
                     wake,
                 )
                 .await;
+            #[cfg(feature = "analytics")]
+            if let Some(capture) = analytics_capture {
+                capture.finish(&result);
+            }
             let stop = result.as_ref().is_err_and(ends_batch);
             results.push(result);
             if stop {
@@ -648,6 +682,8 @@ where
             routes: Routes::from_dependencies(
                 AggregateRepository::new(store).with_snapshots(frequency),
             ),
+            #[cfg(feature = "analytics")]
+            analytics: None,
             celld_outbox: None,
             activity: Default::default(),
             storage,
@@ -680,6 +716,8 @@ where
             routes: Routes::from_dependencies(
                 AggregateRepository::new(store).with_snapshots(frequency),
             ),
+            #[cfg(feature = "analytics")]
+            analytics: None,
             #[cfg(feature = "cloudflare-workers")]
             celld_outbox: None,
             #[cfg(all(feature = "cloudflare-workers", any(target_arch = "wasm32", test)))]

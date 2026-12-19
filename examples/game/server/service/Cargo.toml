@@ -22,7 +22,7 @@ path = "src/main.rs"
 [dependencies]
 mobpit_crawler = { path = "../crawler" }
 mobpit_tiers = { path = "../tiers" }
-distributed = { path = "../../../..", features = ["sqlite", "http", "graphql"] }
+distributed = { path = "../../../..", features = ["sqlite", "http", "graphql", "analytics"] }
 # The Redis leaderboards the zone server writes, served as GraphQL board
 # roots (`xpLeaderboard`, `killsMyRank`, … with `@live`).
 distributed_leaderboard = { path = "../../../../distributed_leaderboard", features = ["redis", "graphql"] }
