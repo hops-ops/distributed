@@ -90,30 +90,16 @@ pub fn apply_entitlement_sync(
             kind,
             external_ref,
             expires_at_ms,
-        } => {
-            if entitlement.is_created() && entitlement.revoked {
-                return Err(ToolkitError::rejected(
-                    "revoked entitlement must be replaced with a new grant stream",
-                ));
-            }
-            if entitlement.is_created()
-                && entitlement.kind == *kind
-                && entitlement.subject_id == *subject_id
-                && !entitlement.revoked
-            {
-                return Ok(());
-            }
-            entitlement
-                .grant(
-                    entitlement_id,
-                    *subject_kind,
-                    subject_id,
-                    kind,
-                    external_ref.clone(),
-                    *expires_at_ms,
-                )
-                .map_err(|error| ToolkitError::rejected(error.to_string()))
-        }
+        } => entitlement
+            .grant(
+                entitlement_id,
+                *subject_kind,
+                subject_id,
+                kind,
+                external_ref.clone(),
+                *expires_at_ms,
+            )
+            .map_err(|error| ToolkitError::rejected(error.to_string())),
         EntitlementSync::Revoke { entitlement_id } => {
             if !entitlement.is_created() {
                 return Ok(());
@@ -169,5 +155,56 @@ mod tests {
         let revoke = entitlement_sync(&account, &subscription, None).unwrap();
         apply_entitlement_sync(&mut entitlement, &revoke[0]).unwrap();
         assert!(!entitlement.is_active_at(10));
+    }
+
+    #[test]
+    fn renewal_extends_expiry_and_reactivation_restores_access() {
+        let mut account = BillingAccount::default();
+        account
+            .open(
+                "acct-1",
+                EntitlementSubjectKind::Org,
+                "org-1",
+                BillingProvider::Stripe,
+                "billing@example.com",
+            )
+            .unwrap();
+        let mut subscription = Subscription::default();
+        subscription
+            .start(crate::billing::subscription::StartSubscription {
+                subscription_id: "sub-1".into(),
+                account_id: "acct-1".into(),
+                provider: BillingProvider::Stripe,
+                provider_subscription_id: "sub_stripe".into(),
+                plan: "pro".into(),
+                status: SubscriptionStatus::Active,
+                current_period_end_ms: Some(50),
+            })
+            .unwrap();
+        let mut entitlement = Entitlement::default();
+        let grant = entitlement_sync(&account, &subscription, None).unwrap();
+        apply_entitlement_sync(&mut entitlement, &grant[0]).unwrap();
+        assert!(!entitlement.is_active_at(50));
+
+        subscription
+            .apply_update("pro", SubscriptionStatus::Active, Some(90), false)
+            .unwrap();
+        let renewed = entitlement_sync(&account, &subscription, None).unwrap();
+        apply_entitlement_sync(&mut entitlement, &renewed[0]).unwrap();
+        assert!(entitlement.is_active_at(50));
+        assert!(!entitlement.is_active_at(90));
+
+        subscription.cancel().unwrap();
+        let revoke = entitlement_sync(&account, &subscription, None).unwrap();
+        apply_entitlement_sync(&mut entitlement, &revoke[0]).unwrap();
+        assert!(!entitlement.is_active_at(10));
+
+        subscription
+            .apply_update("pro", SubscriptionStatus::Active, Some(120), false)
+            .unwrap();
+        let restored = entitlement_sync(&account, &subscription, None).unwrap();
+        apply_entitlement_sync(&mut entitlement, &restored[0]).unwrap();
+        assert!(entitlement.is_active_at(100));
+        assert!(!entitlement.revoked);
     }
 }

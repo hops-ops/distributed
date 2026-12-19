@@ -11,6 +11,7 @@ use crate::agenda::{
 };
 use crate::billing::{
     BillingAccountCustomerLinkedDomainEvent, BillingAccountOpenedDomainEvent, BillingAccountState,
+    BillingWebhookReceiptProcessedDomainEvent, BillingWebhookReceiptState,
     SubscriptionCanceledDomainEvent, SubscriptionPastDueDomainEvent,
     SubscriptionStartedDomainEvent, SubscriptionState, SubscriptionUpdatedDomainEvent,
 };
@@ -29,9 +30,9 @@ use crate::notifications::{
     NotificationState,
 };
 use crate::read_models::{
-    ToolkitAgendaJobs, ToolkitBillingAccounts, ToolkitFeatureFlags, ToolkitModerationReviews,
-    ToolkitNotificationPreferences, ToolkitNotifications, ToolkitSubscriptions,
-    ToolkitWebhookEndpoints,
+    ToolkitAgendaJobs, ToolkitBillingAccounts, ToolkitBillingWebhookReceipts, ToolkitFeatureFlags,
+    ToolkitModerationReviews, ToolkitNotificationPreferences, ToolkitNotifications,
+    ToolkitSubscriptions, ToolkitWebhookEndpoints,
 };
 use crate::webhooks::{
     WebhookEndpointEnabledSetDomainEvent, WebhookEndpointRegisteredDomainEvent,
@@ -78,6 +79,10 @@ save_mutation!(
 save_mutation!(
     SaveSubscription,
     "src/mutations/save_subscription.mutation.graphql"
+);
+save_mutation!(
+    SaveBillingWebhookReceipt,
+    "src/mutations/save_billing_webhook_receipt.mutation.graphql"
 );
 
 distributed::projection! {
@@ -226,6 +231,20 @@ distributed::projection! {
     };
 }
 
+distributed::projection! {
+    pub const BILLING_WEBHOOK_RECEIPTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_billing_webhook_receipts",
+        version: 1,
+        model: ToolkitBillingWebhookReceipts,
+        source: aggregate_snapshot,
+        on {
+            events: [BillingWebhookReceiptProcessedDomainEvent],
+            mutation: SaveBillingWebhookReceipt,
+            input: { receipt: body },
+        },
+    };
+}
+
 #[allow(dead_code)]
 fn _state_types() {
     let _ = (
@@ -237,5 +256,6 @@ fn _state_types() {
         std::any::type_name::<NotificationPreferenceState>(),
         std::any::type_name::<BillingAccountState>(),
         std::any::type_name::<SubscriptionState>(),
+        std::any::type_name::<BillingWebhookReceiptState>(),
     );
 }

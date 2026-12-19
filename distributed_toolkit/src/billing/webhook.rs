@@ -38,6 +38,10 @@ pub struct BillingWebhookEvent {
 }
 
 /// In-memory idempotency set keyed by `provider:event_id`.
+///
+/// Hosts must call [`Self::accept`] only after the subscription write
+/// succeeds. Marking an event processed before durable application would
+/// drop a later provider retry if that write failed.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessedWebhookIds {
     seen: BTreeSet<String>,
@@ -52,7 +56,7 @@ impl ProcessedWebhookIds {
         format!("{}:{event_id}", provider.as_str())
     }
 
-    /// Returns `true` when this event id is new.
+    /// Record a successfully applied event. Returns `true` when this event id is new.
     pub fn accept(&mut self, provider: BillingProvider, event_id: &str) -> bool {
         self.seen.insert(Self::key(provider, event_id))
     }
@@ -60,6 +64,11 @@ impl ProcessedWebhookIds {
     pub fn contains(&self, provider: BillingProvider, event_id: &str) -> bool {
         self.seen.contains(&Self::key(provider, event_id))
     }
+}
+
+/// Durable receipt id for a provider event.
+pub fn webhook_receipt_id(provider: BillingProvider, event_id: &str) -> String {
+    ProcessedWebhookIds::key(provider, event_id)
 }
 
 /// Parsed Stripe `Stripe-Signature` header.
@@ -352,17 +361,18 @@ fn parse_paddle_event(payload: &Value) -> ToolkitResult<BillingWebhookEvent> {
     })
 }
 
-/// Verify, parse, and deduplicate a provider webhook.
+/// Verify and parse a provider webhook.
 ///
-/// Returns `Ok(None)` when the event id was already processed.
+/// This does not record the event as processed. Hosts skip events already
+/// present in [`ProcessedWebhookIds`] or [`super::BillingWebhookReceipt`],
+/// apply subscription state, and only then mark the event processed.
 pub fn ingest_webhook(
     provider: BillingProvider,
     secret: &[u8],
     signature_header: &str,
     payload: &[u8],
     now_unix_secs: i64,
-    processed: &mut ProcessedWebhookIds,
-) -> ToolkitResult<Option<BillingWebhookEvent>> {
+) -> ToolkitResult<BillingWebhookEvent> {
     match provider {
         BillingProvider::Stripe => {
             verify_stripe_signature(
@@ -385,14 +395,9 @@ pub fn ingest_webhook(
     }
     let value: Value = serde_json::from_slice(payload)
         .map_err(|error| ToolkitError::rejected(format!("invalid webhook JSON: {error}")))?;
-    let event = match provider {
-        BillingProvider::Stripe => parse_stripe_event(&value)?,
-        BillingProvider::Paddle => parse_paddle_event(&value)?,
-    };
-    if processed.accept(provider, &event.event_id) {
-        Ok(Some(event))
-    } else {
-        Ok(None)
+    match provider {
+        BillingProvider::Stripe => parse_stripe_event(&value),
+        BillingProvider::Paddle => parse_paddle_event(&value),
     }
 }
 

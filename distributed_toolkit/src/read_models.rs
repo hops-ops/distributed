@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agenda::AgendaState;
-use crate::billing::{BillingAccountState, SubscriptionState};
+use crate::billing::{BillingAccountState, BillingWebhookReceiptState, SubscriptionState};
 use crate::entitlements::FeatureFlagState;
 use crate::moderation::ModerationReviewState;
 use crate::notifications::{NotificationPreferenceState, NotificationState};
@@ -338,6 +338,36 @@ impl From<SubscriptionState> for ToolkitSubscriptions {
             status: state.status,
             current_period_end_ms: state.current_period_end_ms,
             cancel_at_period_end: state.cancel_at_period_end,
+        }
+    }
+}
+
+/// Processed billing webhook receipt query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_billing_webhook_receipts")]
+pub struct ToolkitBillingWebhookReceipts {
+    #[id("receipt_id")]
+    pub receipt_id: String,
+    pub provider: String,
+    pub event_id: String,
+    pub event_kind: String,
+    pub processed_at_ms: i64,
+}
+
+impl AuthorizedReadModel for ToolkitBillingWebhookReceipts {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new().grant("admin", read().all_columns())
+    }
+}
+
+impl From<BillingWebhookReceiptState> for ToolkitBillingWebhookReceipts {
+    fn from(state: BillingWebhookReceiptState) -> Self {
+        Self {
+            receipt_id: state.receipt_id,
+            provider: state.provider,
+            event_id: state.event_id,
+            event_kind: state.event_kind,
+            processed_at_ms: state.processed_at_ms,
         }
     }
 }

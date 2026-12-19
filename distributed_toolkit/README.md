@@ -36,9 +36,11 @@ in-app messages for local development and tests.
 
 `BillingAccount` and `Subscription` cover Stripe and Paddle. Checkout and
 customer-portal helpers emit HTTP JSON requests. Webhook ingest verifies
-HMAC-SHA256 signatures (`Stripe-Signature`, `Paddle-Signature`) and
-deduplicates by provider event id. Active plans sync into
-`distributed_identity::Entitlement` grants; canceled plans revoke them.
+HMAC-SHA256 signatures (`Stripe-Signature`, `Paddle-Signature`). Hosts apply
+the subscription write first, then record a `BillingWebhookReceipt` so a
+failed write can be retried. Active plans sync into
+`distributed_identity::Entitlement` grants, renew expiry on later periods,
+and restore access after reactivation; canceled plans revoke them.
 
 ## Search
 

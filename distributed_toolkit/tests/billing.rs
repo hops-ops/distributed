@@ -4,7 +4,8 @@ use distributed_identity::entitlements::{Entitlement, EntitlementSubjectKind};
 use distributed_toolkit::billing::{
     apply_entitlement_sync, checkout_session_request, entitlement_sync, ingest_webhook,
     portal_session_request, sign_paddle_payload, sign_stripe_payload, BillingAccount,
-    BillingProvider, ProcessedWebhookIds, Subscription, SubscriptionStatus, WebhookKind,
+    BillingProvider, BillingWebhookReceipt, ProcessedWebhookIds, Subscription, SubscriptionStatus,
+    WebhookKind,
 };
 use serde_json::json;
 
@@ -23,9 +24,8 @@ fn stripe_account() -> BillingAccount {
     account
 }
 
-#[test]
-fn stripe_checkout_webhook_is_verified_and_deduplicated() {
-    let payload = serde_json::to_vec(&json!({
+fn stripe_checkout_payload() -> Vec<u8> {
+    serde_json::to_vec(&json!({
         "id": "evt_checkout_1",
         "type": "checkout.session.completed",
         "data": {
@@ -37,44 +37,77 @@ fn stripe_checkout_webhook_is_verified_and_deduplicated() {
             }
         }
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn stripe_checkout_webhook_is_verified_and_marked_after_apply() {
+    let payload = stripe_checkout_payload();
     let now = 1_700_000_000;
     let header = sign_stripe_payload(b"whsec_test", now, &payload).unwrap();
-    let mut processed = ProcessedWebhookIds::new();
     let event = ingest_webhook(
         BillingProvider::Stripe,
         b"whsec_test",
         &header,
         &payload,
         now,
-        &mut processed,
     )
-    .unwrap()
-    .expect("first delivery");
+    .unwrap();
     assert_eq!(event.kind, WebhookKind::CheckoutCompleted);
     assert_eq!(event.subscription_id.as_deref(), Some("sub_123"));
     assert_eq!(event.plan.as_deref(), Some("pro"));
 
+    let mut processed = ProcessedWebhookIds::new();
+    assert!(!processed.contains(event.provider, &event.event_id));
+    processed.accept(event.provider, &event.event_id);
+    assert!(processed.contains(event.provider, &event.event_id));
+
+    assert!(ingest_webhook(BillingProvider::Stripe, b"wrong", &header, &payload, now,).is_err());
+}
+
+#[test]
+fn webhook_replay_is_possible_until_application_is_marked_processed() {
+    let payload = stripe_checkout_payload();
+    let now = 1_700_000_000;
+    let header = sign_stripe_payload(b"whsec_test", now, &payload).unwrap();
+    let first = ingest_webhook(
+        BillingProvider::Stripe,
+        b"whsec_test",
+        &header,
+        &payload,
+        now,
+    )
+    .unwrap();
+
+    // Downstream write failed: do not mark the event processed.
     let replay = ingest_webhook(
         BillingProvider::Stripe,
         b"whsec_test",
         &header,
         &payload,
         now,
-        &mut processed,
     )
     .unwrap();
-    assert!(replay.is_none());
+    assert_eq!(replay.event_id, first.event_id);
 
-    assert!(ingest_webhook(
-        BillingProvider::Stripe,
-        b"wrong",
-        &header,
-        &payload,
-        now,
-        &mut ProcessedWebhookIds::new(),
-    )
-    .is_err());
+    let mut receipt = BillingWebhookReceipt::default();
+    receipt
+        .mark_processed(
+            replay.provider,
+            &replay.event_id,
+            "checkout_completed",
+            now * 1000,
+        )
+        .unwrap();
+    assert!(receipt.is_processed());
+    receipt
+        .mark_processed(
+            replay.provider,
+            &replay.event_id,
+            "checkout_completed",
+            now * 1000 + 1,
+        )
+        .unwrap();
 }
 
 #[test]
@@ -98,9 +131,7 @@ fn paddle_subscription_events_map_to_normalized_kinds() {
         &header,
         &payload,
         now,
-        &mut ProcessedWebhookIds::new(),
     )
-    .unwrap()
     .unwrap();
     assert_eq!(event.kind, WebhookKind::SubscriptionDeleted);
     assert_eq!(event.subscription_id.as_deref(), Some("sub_pdl"));
@@ -178,9 +209,7 @@ fn stripe_payment_failed_and_subscription_updated_are_accepted() {
             &header,
             &payload,
             now,
-            &mut ProcessedWebhookIds::new(),
         )
-        .unwrap()
         .unwrap();
         assert_eq!(event.kind, kind);
     }
