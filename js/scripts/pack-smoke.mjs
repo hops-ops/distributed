@@ -81,6 +81,7 @@ function inspectPackageContract(packageJson) {
 		'.',
 		'./diagnostics',
 		'./game',
+		'./game/preparation',
 		'./game/vite',
 		'./package.json',
 		'./query',
@@ -471,6 +472,14 @@ assert.deepEqual(Object.keys(diagnosticsSurface).sort(), [
   'inspectReplicaCommandArtifact',
   'inspectReplicaOperationArtifact'
 ]);
+// Both entry points expose the same scheduler without creating workers or opening storage on import.
+const game = await import('@hops-ops/distributed/game');
+const preparation = await import('@hops-ops/distributed/game/preparation');
+assert.equal(typeof game.PlayableArrival, 'function');
+for (const name of ['PreparationPool', 'preparationWorker', 'PersistentPureCache']) {
+  assert.equal(typeof preparation[name], 'function');
+  assert.equal(preparation[name], game[name]);
+}
 // A plain Vite app without svelte loads the game plugin.
 const gameViteSurface = await import('@hops-ops/distributed/game/vite');
 assert.deepEqual(Object.keys(gameViteSurface).sort(), [

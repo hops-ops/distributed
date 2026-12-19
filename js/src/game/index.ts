@@ -188,3 +188,9 @@ export {
 	type ZoneRole
 } from './client.js';
 export { PlayableArrival, type PlayableArrivalMetrics } from './arrival.js';
+export {
+	PreparationPool, PreparationCancelledError, preparationWorker,
+	type PreparationJob, type PreparationRequest, type PreparationPoolOptions, type PreparationStats, type PreparationWorker,
+	PersistentPureCache, contentHash, openPureCacheStore, pureCacheKey, pureCacheSlot,
+	type PersistentPureCacheOptions, type PureCacheStats, type PureCacheRecord, type PureCacheStore
+} from './preparation.js';

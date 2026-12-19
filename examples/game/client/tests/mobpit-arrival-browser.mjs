@@ -22,6 +22,25 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 		const target = 'pit.24.-6';
 		const { page, errors } = await openPit(h, 'babylon', 'ArrivalBrowser', source);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
+		const prepared = () => page.evaluate(() => window.mobpit.preparation());
+		await page.waitForFunction(() => {
+			const stats = window.mobpit.preparation();
+			return stats.ready > 0 && stats.ready === stats.predicted && stats.disk?.writes > 0;
+		});
+		const cold = await prepared();
+		assert.ok(cold.retained <= 20);
+		// A new document has a new worker. Only the bounded persistent grid
+		// cache survives, with the exact same seed and WASM generator.
+		await page.reload();
+		await page.waitForFunction(() => {
+			const g = window.mobpit;
+			const stats = g?.preparation();
+			return stats?.disk?.hits > 0 && stats.ready === stats.predicted && g.pit.arrival.snapshot()?.status === 'playable';
+		});
+		const warm = await prepared();
+		assert.equal(warm.disk.corrupt, 0);
+		assert.equal(warm.memoryHits, 0);
+		assert.equal(warm.target, cold.target);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());
 		const initial = await snapshot();
 		assertPlayable(initial, 'initial', source);
@@ -83,6 +102,20 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 		await page.evaluate(() => { window.suppressArrivalFrame = false; });
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		assertPlayable(await snapshot(), 'handoff', target);
+		const crossed = await prepared();
+		assert.equal(crossed.memoryHits, 5, 'consumed the prepared leading edge of the 5×5 visible area');
+		assert.notEqual(crossed.target, warm.target);
+		assert.ok(crossed.retained <= 20);
+		// Compare an actual prepared mesh with direct execution of the generated pure.
+		assert.equal(await page.evaluate(async () => {
+			const { visibleTerrain } = await import('/src/mobpit/presentation.ts');
+			const { pit, scene } = window.mobpit;
+			const at = { seed: pit.hello().seed, x: 26, y: -6 };
+			const expected = visibleTerrain(pit.pures.terrain(at)).positions;
+			const actual = scene.getMeshByName('pit.26.-6-terrain').getVerticesData('position');
+			return actual.length === expected.length && actual.every((v, i) => Math.fround(v) === Math.fround(expected[i]));
+		}), true, 'the worker and synchronous room surfaces agree');
+		console.log('prepared rooms', { diskHits: warm.disk.hits, claimed: crossed.memoryHits });
 		// The player's body can advance under authoritative movement after crossing.
 		const authoritativeX = () => page.evaluate(() => {
 			const p = window.mobpit.pit;
@@ -100,6 +133,35 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 		}
 		assert.deepEqual(errors, []);
 		console.log('playable arrivals', JSON.stringify({ initial, handoff: await snapshot() }));
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a blocked room worker still lets Babylon render and accept authoritative input', { timeout: 60_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const page = await h.browser.newPage();
+		const errors = [];
+		page.on('pageerror', error => errors.push(error.message));
+		await page.route('**/mobpit/room-worker.ts*', route => route.abort());
+		await page.goto(h.url + '/mobpit/?name=NoWorker&zone=pit.23.-6');
+		await page.waitForFunction(() => {
+			const g = window.mobpit;
+			return g?.preparation().unavailable && g.pit.arrival.snapshot()?.status === 'playable';
+		});
+		assert.equal(await page.evaluate(() => window.mobpit.preparation().memoryHits), 0);
+		const before = await page.evaluate(() => window.mobpit.pit.me().fields.x);
+		await page.keyboard.down('KeyD');
+		try {
+			await page.waitForFunction(x => {
+				const p = window.mobpit.pit;
+				return p.client.authority.replica.get(p.hello().entity)?.fields.x > x + 0.5;
+			}, before);
+		} finally {
+			await page.keyboard.up('KeyD');
+		}
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

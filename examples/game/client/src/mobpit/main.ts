@@ -67,6 +67,7 @@ import { cameraRelative, InputSampler, PAD, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { createRing, createStage, material } from '../shared/scene.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
+import { prepareRooms } from './room-preparation.ts';
 import { BIOME_LIGHT, roomSkyAt, roomWallPieces, SKY, visibleTerrain } from './presentation.ts';
 import {
 	createMobPitClient,
@@ -492,13 +493,18 @@ function rampMesh(name: string, r: Ramp): Mesh {
 
 type Chunk = { room: Room; node: TransformNode; biome: number | undefined; seed: number; lods: Lod[] };
 const chunks = new Map<string, Chunk>();
+const preparation = prepareRooms(ROOM_VIEW);
+scene.onDisposeObservable.addOnce(preparation.dispose);
 
 /** One room's static geometry under a node at the room's centre. */
 function createChunk(room: Room): Chunk {
 	const key = roomZone(room[0], room[1]);
 	const node = new TransformNode(`room-${key}`, scene);
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
-	const biome = pit.pures.loaded() ? pit.pures.pitRoom({ seed, x: room[0], y: room[1] }).biome : undefined;
+	const at = { seed, x: room[0], y: room[1] };
+	const prepared = pit.pures.loaded() ? preparation.take(at) : undefined;
+	const layout = prepared?.layout ?? (pit.pures.loaded() ? pit.pures.pitRoom(at) : undefined);
+	const biome = layout?.biome;
 	const addAt = (mesh: Mesh, name: string, x: number, y: number, height: number, turn = 0) => {
 		const instance = mesh.createInstance(`${key}-${name}`);
 		instance.parent = node;
@@ -508,9 +514,8 @@ function createChunk(room: Room): Chunk {
 		return instance;
 	};
 	const add = addAt;
-	const layout = pit.pures.loaded() ? pit.pures.pitRoom({ seed, x: room[0], y: room[1] }) : undefined;
 	if (layout !== undefined && biome !== undefined) {
-		const terrain = pit.pures.terrain({ seed, x: room[0], y: room[1] });
+		const terrain = prepared?.terrain ?? pit.pures.terrain(at);
 		terrains.set(key, terrain);
 		terrainMesh(`${key}-terrain`, terrain, biome).parent = node;
 		// Each hole: a shaft 4 m deep (falling past 2 m kills).
@@ -543,7 +548,7 @@ function createChunk(room: Room): Chunk {
 	}
 	const lods: Lod[] = [];
 	// The room's seeded obstacles (what the step collides with).
-	const obstacles = pit.pures.loaded() ? pit.pures.pitRoom({ seed, x: room[0], y: room[1] }).obstacles : PILLARS.map((p) => ({ ...p, look: 0 }));
+	const obstacles = layout?.obstacles ?? PILLARS.map((p) => ({ ...p, look: 0 }));
 	obstacles.forEach(({ x, y, r, look }, i) => {
 		// Each stands on the level patch the terrain leaves it (on a hill, not in it).
 		const base = groundAt(key, x, y);
@@ -572,7 +577,7 @@ function createChunk(room: Room): Chunk {
 		}
 	});
 	// Its sloped ramps (what the step walks on and the laser bounces off).
-	const ramps = pit.pures.loaded() ? pit.pures.pitRoom({ seed, x: room[0], y: room[1] }).ramps : [];
+	const ramps = layout?.ramps ?? [];
 	ramps.forEach((r, i) => {
 		rampMesh(`${key}-ramp-${i}`, r).parent = node;
 	});
@@ -603,6 +608,12 @@ function syncChunks(): void {
 			continue;
 		}
 		chunk.node.position.copyFrom(place(chunk.room, 0, 0));
+	}
+	// Claim the old predictions above before switching to the next target.
+	const hello = pit.hello();
+	if (hello && pit.pures.loaded()) {
+		const at = { seed: hello.seed, x: origin[0], y: origin[1] };
+		preparation.predict(at);
 	}
 }
 
@@ -1485,6 +1496,7 @@ declare global {
 	}
 }
 window.mobpit = {
+	preparation: preparation.stats,
 	client,
 	api,
 	pitApi,

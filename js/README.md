@@ -970,6 +970,46 @@ server-side lag compensation (`replica.interpolationDelayMs`,
 `connection.stats` exposes cumulative bytes/messages in and out (Delta bytes
 separately) for bandwidth HUDs.
 
+### Preparing a destination
+
+`@hops-ops/distributed/game/preparation` works in a worker or on the main
+thread. Importing it starts no workers and opens no databases. A game chooses
+the prediction region, the key and the validity of the generated data.
+
+```ts
+import { PreparationPool, preparationWorker } from '@hops-ops/distributed/game/preparation';
+
+type Job = { seed: number; x: number; y: number };
+const jobs = new PreparationPool<Job, Float32Array>({
+  size: 2, reserveWorkers: 1, maxSpeculativeRunning: 1, maxPrepared: 9,
+  createWorker: () => preparationWorker<Job, Float32Array>(
+    new Worker(new URL('./terrain-worker.ts', import.meta.url), { type: 'module' }),
+    heights => heights
+  )
+});
+const job = { seed: 7, x: 23, y: -6 };
+const key = JSON.stringify([job.seed, job.x, job.y]);
+jobs.prepare(key, [{ key, job }]);
+const heights = await jobs.run(job, { key, priority: () => 0 });
+jobs.dispose();
+```
+
+The worker replies once per job. Return `undefined` from the receiver for
+progress messages. `run` promotes a prediction or joins a matching request.
+Foreground work takes precedence and lower priority numbers run first.
+Use immutable results when sharing a key. For synchronous rendering,
+`takePrepared(key)` consumes only a completed result. Changing targets or
+calling `clearPreparation()` cancels unclaimed predictions. Individual
+cancelled requests reject with `PreparationCancelledError`. A single
+speculative lane with no foreground work needs `reserveWorkers: 0`.
+
+For persistence, `PersistentPureCache` takes a generator identity, canonical
+input string, fixed slot count, byte limit and game-specific codec. Give each
+format a separate database and store. Hash the same WASM bytes used to
+generate the values. Unknown identity, collisions, corruption, storage denial
+and expired deadlines fall back to the supplied generator. Only cache
+deterministic output. See the [Mob Pit worker](../examples/game/client/src/mobpit/room-worker.ts).
+
 ### Measuring playable arrivals
 
 `PlayableArrival` from `@hops-ops/distributed/game` records game-defined
