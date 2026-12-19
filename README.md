@@ -768,7 +768,7 @@ distributed_cli/          # the `distributed` CLI; also a library
 distributed_game/         # multiplayer zone runtime (+ distributed_game_macros/)
 distributed_leaderboard/  # sorted-set leaderboards as a projection target
 distributed_identity/     # OIDC, users, machine users, API keys, orgs, entitlements
-distributed_toolkit/      # feature flags, webhooks, moderation, notifications, billing, search, community, courses, agenda
+distributed_toolkit/      # feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, agenda
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
 examples/quickstart/      # the no-Docker quickstart
 examples/graphiql.rs      # GraphQL engine over a seeded table, no commands
