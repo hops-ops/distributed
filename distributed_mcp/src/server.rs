@@ -76,6 +76,7 @@ impl McpServer {
         &self,
         tool: &CommandTool,
         arguments: Value,
+        command_id: &str,
         principal: SharedPrincipal,
     ) -> Result<Value, McpError> {
         let host = self
@@ -86,10 +87,9 @@ impl McpServer {
         let verified = principal
             .verified_principal()
             .map_err(|_| McpError::Unauthorized)?;
-        let command_id = uuid::Uuid::now_v7().to_string();
         let input = command_input(arguments)?;
         let result = host
-            .invoke(&tool.command, &command_id, input, session, verified, None)
+            .invoke(&tool.command, command_id, input, session, verified, None)
             .await
             .map_err(McpError::from_dispatch)?;
         Ok(result.payload().clone())

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use distributed_mcp::{McpCredential, RbacPrincipal};
 use serde_json::{json, Value};
-use support::{notes_store, rpc, server, NoteRow};
+use support::{created_count, notes_store, rpc, server, NoteRow};
 
 async fn as_token(server: &distributed_mcp::McpServer, token: &str, message: Value) -> Value {
     let principal = server
@@ -120,6 +120,58 @@ async fn tools_call_rechecks_permission_before_dispatch() {
     assert_eq!(allowed["result"]["isError"], false);
     assert_eq!(allowed["result"]["structuredContent"]["id"], "n1");
     assert_eq!(allowed["result"]["structuredContent"]["title"], "Hello");
+}
+
+#[tokio::test]
+async fn command_retry_with_the_same_command_id_replays_the_ledger() {
+    let server = server(notes_store());
+    let command_id = uuid::Uuid::now_v7().to_string();
+    let params = json!({
+        "name": "note_create",
+        "commandId": command_id,
+        "arguments": { "id": "n-retry", "title": "Retry" }
+    });
+    let first = as_token(
+        &server,
+        "writer-token",
+        rpc(1, "tools/call", params.clone()),
+    )
+    .await;
+    let second = as_token(&server, "writer-token", rpc(2, "tools/call", params)).await;
+    assert_eq!(first["result"]["structuredContent"]["title"], "Retry");
+    assert_eq!(
+        second["result"]["structuredContent"],
+        first["result"]["structuredContent"]
+    );
+    assert_eq!(created_count("n-retry"), 1);
+}
+
+#[tokio::test]
+async fn tools_call_rejects_arguments_that_violate_the_schema() {
+    let server = server(notes_store());
+    let response = as_token(
+        &server,
+        "writer-token",
+        rpc(
+            1,
+            "tools/call",
+            json!({ "name": "note_create", "arguments": { "id": "n1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32602);
+
+    let query = as_token(
+        &server,
+        "reader-token",
+        rpc(
+            2,
+            "tools/call",
+            json!({ "name": "notes_list", "arguments": { "owner_id": 1 } }),
+        ),
+    )
+    .await;
+    assert_eq!(query["error"]["code"], -32602);
 }
 
 #[tokio::test]

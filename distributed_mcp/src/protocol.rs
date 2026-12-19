@@ -151,6 +151,16 @@ fn valid_request_id(id: &Value) -> bool {
     id.is_string() || id.is_number()
 }
 
+fn command_id_from_params(params: &Value) -> Result<String, McpError> {
+    match params.get("commandId") {
+        None | Some(Value::Null) => Ok(uuid::Uuid::now_v7().to_string()),
+        Some(Value::String(id)) if !id.trim().is_empty() => Ok(id.clone()),
+        Some(_) => Err(McpError::InvalidParams(
+            "tools/call commandId must be a non-empty string".into(),
+        )),
+    }
+}
+
 async fn dispatch(
     server: &McpServer,
     principal: SharedPrincipal,
@@ -233,9 +243,13 @@ async fn tools_call(
     if !tool.visible_to(principal.as_ref()) {
         return Err(McpError::Forbidden);
     }
+    tool.input_schema().validate(&arguments)?;
     let outcome = match tool {
         RegisteredTool::Command(command) => {
-            server.dispatch_command(command, arguments, principal).await
+            let command_id = command_id_from_params(&params)?;
+            server
+                .dispatch_command(command, arguments, &command_id, principal)
+                .await
         }
         RegisteredTool::Query(query) => query.handler.call(arguments, principal).await,
     };

@@ -59,10 +59,26 @@ pub struct NoteRow {
 
 pub type Notes = Arc<Mutex<Vec<NoteRow>>>;
 
+static CREATED_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn created_count(id: &str) -> usize {
+    CREATED_IDS
+        .lock()
+        .expect("created ids")
+        .iter()
+        .filter(|created| created.as_str() == id)
+        .count()
+}
+
 async fn create_note(
     _context: &CausalCommandContext<'_, Note>,
     input: CreateNote,
 ) -> Result<PreparedCommand<Succeeded<NoteCreated>>, HandlerError> {
+    CREATED_IDS
+        .lock()
+        .expect("created ids")
+        .push(input.id.clone());
     Ok(PreparedCommand::prepare(NoteCreated {
         id: input.id,
         title: input.title,
@@ -143,6 +159,15 @@ pub fn server(notes: Notes) -> McpServer {
                 }),
             )
             .description("List notes")
+            .input_schema(
+                InputSchema::from_value(json!({
+                    "type": "object",
+                    "properties": {
+                        "owner_id": { "type": "string" }
+                    }
+                }))
+                .unwrap(),
+            )
             .require(["notes:read"]),
         )
         .resource(

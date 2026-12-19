@@ -40,7 +40,9 @@ let server = McpServer::builder("todos")
 
 Each entry carries a name, description, JSON Schema (`InputSchema::from_value`
 or `InputSchema::of::<T>()` with the `schemars` feature) and the
-permission/scope list the caller must hold.
+permission/scope list the caller must hold. `tools/call` checks `arguments`
+against that schema (`type`, `required`, `properties`, `additionalProperties`,
+`items`, `enum`) before the handler runs.
 
 ## Principals and permission gating
 
@@ -59,9 +61,12 @@ A permission matches a role **or** a scope. `tools/list` and
 (`-32001` / HTTP 401).
 
 Command tools dispatch through `distributed::command_dispatch::CommandHost`
-with the principal's `Session` and `VerifiedPrincipal`. Query tools and
-resources call the handlers the application registered, so row filters stay
-in application code.
+with the principal's `Session` and `VerifiedPrincipal`. Pass `commandId` next
+to `arguments` on `tools/call` so a retry of the same logical command replays
+the ledger receipt. The ledger scopes that ID to the authenticated principal.
+When `commandId` is omitted, the server generates a fresh UUIDv7. Query tools
+and resources call the handlers the application registered, so row filters
+stay in application code.
 
 ## Protocol and transports
 

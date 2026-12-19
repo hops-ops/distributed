@@ -57,6 +57,18 @@ impl InputSchema {
     pub fn to_value(&self) -> Value {
         self.value.clone()
     }
+
+    /// Check `arguments` against the advertised schema.
+    ///
+    /// Validates `type`, `required`, `properties`, `additionalProperties`,
+    /// `items`, and `enum`. Other keywords are ignored.
+    ///
+    /// # Errors
+    ///
+    /// When `arguments` violate the schema.
+    pub fn validate(&self, arguments: &Value) -> Result<(), crate::McpError> {
+        validate_value(&self.value, arguments, "arguments")
+    }
 }
 
 impl Default for InputSchema {
@@ -79,6 +91,73 @@ fn is_object_root(value: &Value) -> bool {
         == Some("object")
 }
 
+fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), crate::McpError> {
+    let Some(schema) = schema.as_object() else {
+        return Ok(());
+    };
+    if let Some(expected) = schema.get("type").and_then(Value::as_str) {
+        if !type_matches(expected, value) {
+            return Err(crate::McpError::InvalidParams(format!(
+                "{path} must be a JSON {expected}"
+            )));
+        }
+    }
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
+        if !allowed.iter().any(|item| item == value) {
+            return Err(crate::McpError::InvalidParams(format!(
+                "{path} is not one of the allowed values"
+            )));
+        }
+    }
+    if let Some(object) = value.as_object() {
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for field in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(field) {
+                    return Err(crate::McpError::InvalidParams(format!(
+                        "{path} is missing required field `{field}`"
+                    )));
+                }
+            }
+        }
+        let properties = schema.get("properties").and_then(Value::as_object);
+        if let Some(properties) = properties {
+            for (name, field_schema) in properties {
+                if let Some(field) = object.get(name) {
+                    validate_value(field_schema, field, &format!("{path}.{name}"))?;
+                }
+            }
+        }
+        if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+            for name in object.keys() {
+                if properties.is_none_or(|properties| !properties.contains_key(name)) {
+                    return Err(crate::McpError::InvalidParams(format!(
+                        "{path} has unknown field `{name}`"
+                    )));
+                }
+            }
+        }
+    }
+    if let (Some(items), Some(array)) = (schema.get("items"), value.as_array()) {
+        for (index, item) in array.iter().enumerate() {
+            validate_value(items, item, &format!("{path}[{index}]"))?;
+        }
+    }
+    Ok(())
+}
+
+fn type_matches(expected: &str, value: &Value) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +167,26 @@ mod tests {
         assert!(InputSchema::from_value(serde_json::json!("nope")).is_err());
         assert!(InputSchema::from_value(serde_json::json!({ "type": "string" })).is_err());
         assert!(InputSchema::from_value(serde_json::json!({ "type": "object" })).is_ok());
+    }
+
+    #[test]
+    fn validate_enforces_required_fields_and_types() {
+        let schema = InputSchema::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" }
+            },
+            "required": ["id", "title"]
+        }))
+        .unwrap();
+        assert!(schema
+            .validate(&serde_json::json!({ "id": "n1", "title": "Hello" }))
+            .is_ok());
+        assert!(schema.validate(&serde_json::json!({ "id": "n1" })).is_err());
+        assert!(schema
+            .validate(&serde_json::json!({ "id": 1, "title": "Hello" }))
+            .is_err());
     }
 
     #[cfg(feature = "schemars")]
