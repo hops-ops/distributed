@@ -163,3 +163,69 @@ pub mod routes {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn generated_owner_modules_compile_despite_owner_id_field() {
+    let dir = project_dir("generate-compile-owner");
+    generate_ok(&dir, &["aggregate", "Owner"]);
+    generate_ok(&dir, &["projection", "Owner"]);
+    generate_ok(&dir, &["route", "Owner"]);
+
+    let aggregate = fs::read_to_string(dir.join("src/models/owner.rs")).unwrap();
+    assert!(aggregate.contains("pub owner_key: String"));
+    assert!(aggregate.contains("pub owner_id: String"));
+
+    let distributed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "generated-owner-scaffold"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+distributed = {{ path = "{distributed}" }}
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+
+[workspace]
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        r#"
+pub mod models {
+    pub mod owner;
+}
+pub mod read_models {
+    pub mod owner;
+}
+pub mod routes {
+    pub mod owner;
+}
+"#,
+    )
+    .unwrap();
+
+    let target_dir = dir.join("target");
+    let output = Command::new("cargo")
+        .args(["test", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .expect("cargo test generated Owner crate");
+    assert!(
+        output.status.success(),
+        "generated Owner crate failed to compile/test:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
