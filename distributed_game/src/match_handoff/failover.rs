@@ -17,9 +17,11 @@ pub const DEFAULT_RECONNECT_TTL_MS: u64 = 60_000;
 pub enum SpotFailoverError {
     /// Aggregate refused a command.
     Match(MatchError),
-    /// Replacement allocation failed. The match stays [`MatchPhase::FailingOver`].
+    /// Replacement allocation failed. The match stays [`MatchPhase::Active`]
+    /// (or [`MatchPhase::FailingOver`] when resuming), so [`SpotFailover::execute`]
+    /// can be retried.
     Allocate(AllocatorError),
-    /// Match is not [`MatchPhase::Active`].
+    /// Match is neither [`MatchPhase::Active`] nor [`MatchPhase::FailingOver`].
     NotActive(MatchPhase),
 }
 
@@ -29,7 +31,10 @@ impl std::fmt::Display for SpotFailoverError {
             Self::Match(e) => write!(f, "{e}"),
             Self::Allocate(e) => write!(f, "{e}"),
             Self::NotActive(phase) => {
-                write!(f, "spot failover requires an active match, not {phase:?}")
+                write!(
+                    f,
+                    "spot failover requires an active or failing-over match, not {phase:?}"
+                )
             }
         }
     }
@@ -81,6 +86,11 @@ impl SpotFailover {
 
     /// Save `checkpoint`, allocate a replacement via `allocator`, bump
     /// generation and mint join tickets for every roster player.
+    ///
+    /// The replacement is allocated **before** the match leaves
+    /// [`MatchPhase::Active`]. A failed or cancelled allocation therefore
+    /// leaves the instance retryable: call [`Self::execute`] again. A match
+    /// already in [`MatchPhase::FailingOver`] resumes the same handoff.
     pub async fn execute<A: MatchAllocator>(
         &self,
         instance: &mut MatchInstance,
@@ -89,14 +99,23 @@ impl SpotFailover {
         checkpoint: MatchCheckpoint,
         now_ms: u64,
     ) -> Result<SpotFailoverResult, SpotFailoverError> {
-        if instance.phase() != MatchPhase::Active {
-            return Err(SpotFailoverError::NotActive(instance.phase()));
+        match instance.phase() {
+            MatchPhase::Active | MatchPhase::FailingOver => {}
+            phase => return Err(SpotFailoverError::NotActive(phase)),
         }
         let previous_allocation_id = instance
             .endpoint()
             .map(|endpoint| endpoint.allocation_id.clone());
-        let mut events = instance.save_checkpoint(checkpoint)?;
-        events.extend(instance.initiate_failover("spot_interruption")?);
+        let mut events = Vec::new();
+        if checkpoint.generation == instance.generation() {
+            events.extend(instance.save_checkpoint(checkpoint)?);
+        } else if instance.phase() == MatchPhase::Active {
+            return Err(MatchError::StaleCheckpoint {
+                expected: instance.generation(),
+                got: checkpoint.generation,
+            }
+            .into());
+        }
 
         let request = AllocationRequest {
             match_id: instance.match_id().clone(),
@@ -112,7 +131,22 @@ impl SpotFailover {
             .await
             .map_err(SpotFailoverError::Allocate)?;
         let allocation_id = endpoint.allocation_id.clone();
-        events.extend(instance.complete_failover(endpoint.clone())?);
+        if instance.phase() == MatchPhase::Active {
+            match instance.initiate_failover("spot_interruption") {
+                Ok(initiated) => events.extend(initiated),
+                Err(error) => {
+                    let _ = allocator.release(&allocation_id).await;
+                    return Err(error.into());
+                }
+            }
+        }
+        match instance.complete_failover(endpoint.clone()) {
+            Ok(completed) => events.extend(completed),
+            Err(error) => {
+                let _ = allocator.release(&allocation_id).await;
+                return Err(error.into());
+            }
+        }
 
         let generation = instance.generation();
         let expires_at_ms = now_ms.saturating_add(self.ticket_ttl_ms);
@@ -259,5 +293,110 @@ mod tests {
         }
         assert_eq!(SPOT_INTERRUPTION_BUDGET_MS, 120_000);
         const { assert!(DEFAULT_RECONNECT_TTL_MS < SPOT_INTERRUPTION_BUDGET_MS) };
+    }
+
+    struct FailOnceAllocator {
+        inner: InMemoryAllocator,
+        fail_next: std::sync::atomic::AtomicBool,
+    }
+
+    impl FailOnceAllocator {
+        fn new() -> Self {
+            Self {
+                inner: InMemoryAllocator::new("local"),
+                fail_next: std::sync::atomic::AtomicBool::new(true),
+            }
+        }
+    }
+
+    impl MatchAllocator for FailOnceAllocator {
+        fn allocate<'a>(
+            &'a self,
+            request: AllocationRequest,
+        ) -> crate::facts::BoxFuture<
+            'a,
+            Result<crate::match_handoff::AllocatedEndpoint, AllocatorError>,
+        > {
+            Box::pin(async move {
+                if self
+                    .fail_next
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(AllocatorError("no warm ready pod".into()));
+                }
+                self.inner.allocate(request).await
+            })
+        }
+
+        fn release<'a>(
+            &'a self,
+            allocation_id: &'a str,
+        ) -> crate::facts::BoxFuture<'a, Result<(), AllocatorError>> {
+            self.inner.release(allocation_id)
+        }
+    }
+
+    fn checkpoint() -> MatchCheckpoint {
+        MatchCheckpoint {
+            generation: 1,
+            tick: 12,
+            state_blob: b"state".to_vec(),
+            saved_at: 2_000,
+        }
+    }
+
+    #[test]
+    fn allocation_failure_leaves_the_match_retryable() {
+        let mut instance = active_match();
+        let key = JoinTicketKey::new("secret");
+        let allocator = FailOnceAllocator::new();
+        let first = block(SpotFailover::new().execute(
+            &mut instance,
+            &allocator,
+            &key,
+            checkpoint(),
+            2_000,
+        ));
+        assert!(matches!(first, Err(SpotFailoverError::Allocate(_))));
+        assert_eq!(instance.phase(), MatchPhase::Active);
+        assert_eq!(instance.generation(), 1);
+        assert_eq!(instance.checkpoint().unwrap().tick, 12);
+
+        let result = block(SpotFailover::new().execute(
+            &mut instance,
+            &allocator,
+            &key,
+            checkpoint(),
+            2_100,
+        ))
+        .unwrap();
+        assert_eq!(instance.phase(), MatchPhase::Active);
+        assert_eq!(result.generation, 2);
+        assert_eq!(result.tickets.len(), 2);
+    }
+
+    #[test]
+    fn execute_resumes_a_match_already_failing_over() {
+        let mut instance = active_match();
+        instance.save_checkpoint(checkpoint()).unwrap();
+        instance.initiate_failover("spot_interruption").unwrap();
+        assert_eq!(instance.phase(), MatchPhase::FailingOver);
+
+        let key = JoinTicketKey::new("secret");
+        let allocator = InMemoryAllocator::new("local");
+        let result = block(SpotFailover::new().execute(
+            &mut instance,
+            &allocator,
+            &key,
+            checkpoint(),
+            2_000,
+        ))
+        .unwrap();
+        assert_eq!(instance.phase(), MatchPhase::Active);
+        assert_eq!(result.generation, 2);
+        assert!(!result
+            .events
+            .iter()
+            .any(|e| matches!(e, MatchEvent::MatchFailoverInitiated { .. })));
     }
 }
