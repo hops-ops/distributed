@@ -20,11 +20,13 @@ use three_rs_wasm::math::{Color, Frustum, Quaternion, Vector3};
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
 use three_rs_wasm::renderer::Renderer;
 use three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
+use three_rs_wasm::shader::ShaderProgram;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 use crate::step::step_components;
+use crate::terrain_mesh::visible_terrain;
 
 /// `takahirox/three-rs-wasm` commit this crate links.
 const THREE_RS_REV: &str = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e";
@@ -102,6 +104,10 @@ impl PitRenderer {
 
     /// Weather and lighting are shared with the Babylon page.
     #[wasm_bindgen(js_name = setSky)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scalar wasm boundary avoids an allocation each frame"
+    )]
     pub fn set_sky(
         &self,
         color: u32,
@@ -109,17 +115,19 @@ impl PitRenderer {
         clear_m: f64,
         fade_m: f64,
         light: f64,
+        flash: f64,
         dt_ms: f64,
     ) {
         let mut inner = self.inner.borrow_mut();
         let k = 1.0 - (-dt_ms / 600.0).exp();
-        let desired = Color::from_hex(color);
-        let shade = Color::from_hex(tint);
+        let desired = palette(color);
+        let shade = palette(tint);
         inner.sky.color = Color(inner.sky.color.0.lerp(desired.0, k));
         inner.sky.tint = Color(inner.sky.tint.0.lerp(shade.0, k));
         inner.sky.clear_m += (clear_m - inner.sky.clear_m) * k;
         inner.sky.fade_m += (fade_m - inner.sky.fade_m) * k;
-        inner.sky.light += (light - inner.sky.light) * k;
+        inner.sky.light +=
+            (light * flash - inner.sky.light) * (k * if flash > 1.0 { 20.0 } else { 1.0 }).min(1.0);
     }
 
     #[wasm_bindgen(js_name = setLod)]
@@ -176,11 +184,33 @@ impl PitRenderer {
         self.with(|inner| inner.sync_effects(json))
     }
 
+    /// Per-kind retained and active slots (beams, sparks, markers), followed
+    /// by cumulative slot allocations, slot reuses and mesh allocations.
+    #[wasm_bindgen(js_name = effectStats)]
+    pub fn effect_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        let mut stats = vec![0; 6];
+        for effect in inner.effects.values() {
+            let i = effect.slot.kind.index() * 2;
+            stats[i] += 1;
+            stats[i + 1] += 1;
+        }
+        for (i, available) in inner.effect_pool.free.iter().enumerate() {
+            stats[i * 2] += available.len() as u32;
+        }
+        stats.extend([
+            inner.effect_pool.created,
+            inner.effect_pool.reused,
+            inner.effect_pool.meshes,
+        ]);
+        stats
+    }
+
     /// # Errors
     ///
     /// A string when the device rejects the frame.
-    pub fn render(&self) -> Result<(), JsValue> {
-        self.with(|inner| inner.render_frame())
+    pub fn render(&self, dt_ms: f64) -> Result<(), JsValue> {
+        self.with(|inner| inner.render_frame(dt_ms))
     }
 
     #[wasm_bindgen(js_name = forwardX)]
@@ -260,6 +290,17 @@ impl PitRenderer {
             .sum()
     }
 
+    /// Orbit alpha/beta/radius in Babylon's coordinate convention.
+    #[wasm_bindgen(js_name = cameraState)]
+    pub fn camera_state(&self) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        vec![
+            inner.orbit_yaw - std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2 - inner.orbit_pitch,
+            inner.distance,
+        ]
+    }
+
     pub fn info(&self) -> String {
         let frames = self.inner.borrow().frames;
         format!(
@@ -319,6 +360,7 @@ struct Inner {
     hemi: Object3D,
     sun: Object3D,
     sky: Sky,
+    fog_program: Arc<ShaderProgram>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     swing_geom: Arc<BufferGeometry>,
@@ -327,6 +369,9 @@ struct Inner {
     lod_counts: [usize; 3],
     shake: Vector3,
     effects: HashMap<String, Effect>,
+    effect_pool: EffectPool,
+    overlays: HashMap<(u32, u8), Arc<Material>>,
+    lit_overlays: HashMap<(u32, u8), Arc<Material>>,
     beam_geom: Arc<BufferGeometry>,
     spark_geom: Arc<BufferGeometry>,
     materials: HashMap<u32, Arc<Material>>,
@@ -337,6 +382,7 @@ struct Inner {
     orbit_yaw: f64,
     orbit_pitch: f64,
     distance: f64,
+    orbit_pending: Vector3,
     first_person: bool,
     look_yaw: f64,
     look_pitch: f64,
@@ -359,10 +405,9 @@ impl Inner {
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(|err| err.to_string())?;
-        let mut configuration = surface
+        let configuration = surface
             .get_default_config(&renderer.adapter, width, height)
             .ok_or_else(|| "WebGPU canvas surface is unavailable".to_owned())?;
-        configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
         surface.configure(&renderer.device, &configuration);
         let mut target = RenderTarget::with_options(
             &renderer.device,
@@ -370,9 +415,10 @@ impl Inner {
             height,
             RenderTargetOptions {
                 samples: 4,
-                format: configuration.format.add_srgb_suffix(),
-                // The sRGB view format encodes once. Encoding in the shader as
-                // well would bake sRGB into an sRGB target.
+                // Babylon StandardMaterial uses the palette directly in its
+                // WebGL color buffer. Match that presentation in an unorm view,
+                // including the alpha blend and fog, without gamma encoding.
+                format: configuration.format,
                 encode_srgb: false,
                 ..Default::default()
             },
@@ -380,8 +426,13 @@ impl Inner {
         .map_err(|err| err.to_string())?;
         target.set_canvas(true);
 
+        let fog_program = Arc::new(
+            ShaderProgram::with_output(&renderer, RADIAL_FOG)
+                .await
+                .map_err(|err| err.to_string())?,
+        );
         let mut scene = Scene::new();
-        scene.background = Color::from_hex(0x120f14);
+        scene.background = palette(0x120f14);
         let camera = scene.insert(NodeKind::Camera(Camera::Perspective(PerspectiveCamera {
             aspect: (width as f64) / (height as f64),
             fov: 0.8_f64.to_degrees(),
@@ -443,6 +494,7 @@ impl Inner {
             hemi,
             sun,
             sky: Sky::default(),
+            fog_program,
             tint: 0,
             interest_geom,
             swing_geom,
@@ -451,6 +503,9 @@ impl Inner {
             lod_counts: [0; 3],
             shake: Vector3::ZERO,
             effects: HashMap::new(),
+            effect_pool: EffectPool::default(),
+            overlays: HashMap::new(),
+            lit_overlays: HashMap::new(),
             beam_geom: Arc::new(cylinder(1.0, 1.0, 1.0, 6)?),
             spark_geom: Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?),
             materials: HashMap::new(),
@@ -462,6 +517,7 @@ impl Inner {
             orbit_yaw: 0.0,
             orbit_pitch: std::f64::consts::FRAC_PI_2 - 0.95,
             distance: 20.0,
+            orbit_pending: Vector3::ZERO,
             first_person: false,
             look_yaw: std::f64::consts::FRAC_PI_2,
             look_pitch: 0.0,
@@ -551,6 +607,7 @@ impl Inner {
         let mut material = MeshPhongMaterial::default();
         material.properties.color = scaled_color(biome, 0.42);
         material.properties.map = Some(Arc::clone(&self.grid));
+        material.properties.vertex_program = Some(Arc::clone(&self.fog_program));
         material.specular = Color::BLACK;
         self.spawn_material(
             root,
@@ -606,8 +663,8 @@ impl Inner {
                     root,
                     0x4dd0e1,
                     Pose {
-                        position: Vector3::new(0.0, 0.04, side * (HALF as f64)),
-                        scale: Vector3::new((DOOR_HALF as f64) * 2.0, 0.08, 0.3),
+                        position: Vector3::new(0.0, 0.04, side * (HALF as f64 - 0.075)),
+                        scale: Vector3::new((DOOR_HALF as f64) * 2.0, 0.08, 0.15),
                         ..Pose::default()
                     },
                 )?;
@@ -617,8 +674,8 @@ impl Inner {
                     root,
                     0x4dd0e1,
                     Pose {
-                        position: Vector3::new(side * (HALF as f64), 0.04, 0.0),
-                        scale: Vector3::new(0.3, 0.08, (DOOR_HALF as f64) * 2.0),
+                        position: Vector3::new(side * (HALF as f64 - 0.075), 0.04, 0.0),
+                        scale: Vector3::new(0.15, 0.08, (DOOR_HALF as f64) * 2.0),
                         ..Pose::default()
                     },
                 )?;
@@ -806,11 +863,12 @@ impl Inner {
             };
             let material = if ghost {
                 let mut mat = MeshBasicMaterial::default();
-                mat.properties.color = Color::from_hex(0xa3c4d6);
+                mat.properties.color = palette(0xa3c4d6);
                 mat.properties.opacity = 0.16;
                 mat.properties.depth_write = false;
                 mat.properties.transparent = true;
                 mat.properties.wireframe = true;
+                mat.properties.vertex_program = Some(Arc::clone(&self.fog_program));
                 Arc::new(Material::Basic(mat))
             } else {
                 self.material(color)
@@ -845,10 +903,11 @@ impl Inner {
                         ..Pose::default()
                     },
                 )?;
+                let swing_mat = self.lit_overlay(0x4da3ff, 0.3);
                 let swing = self.spawn_material(
                     root,
                     Arc::clone(&self.swing_geom),
-                    overlay(0x4da3ff, 0.3),
+                    swing_mat,
                     Pose::default(),
                 )?;
                 (Some(nose), Some(blade), Some(swing))
@@ -857,14 +916,11 @@ impl Inner {
             };
             let tele = if mob {
                 let geom = Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?);
-                let outline = self.spawn_material(
-                    root,
-                    Arc::clone(&geom),
-                    overlay(0xff3b3b, 0.25),
-                    Pose::default(),
-                )?;
-                let fill =
-                    self.spawn_material(root, geom, overlay(0xff3b3b, 0.45), Pose::default())?;
+                let outline_mat = self.lit_overlay(0xff3b3b, 0.25);
+                let fill_mat = self.lit_overlay(0xff3b3b, 0.45);
+                let outline =
+                    self.spawn_material(root, Arc::clone(&geom), outline_mat, Pose::default())?;
+                let fill = self.spawn_material(root, geom, fill_mat, Pose::default())?;
                 Some((outline, fill))
             } else {
                 None
@@ -874,28 +930,31 @@ impl Inner {
             } else {
                 let group = self.scene.insert(NodeKind::Group);
                 self.scene.add(root, group).map_err(|err| err.to_string())?;
+                let back_mat = self.material(0x1b1b1b);
                 self.spawn_material(
                     group,
                     Arc::clone(&self.box_geom),
-                    overlay(0x1b1b1b, 1.0),
+                    back_mat,
                     Pose {
                         scale: Vector3::new(1.2, 0.14, 0.02),
                         ..Pose::default()
                     },
                 )?;
+                let fill_mat = self.lit_overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0);
                 let fill = self.spawn_material(
                     group,
                     Arc::clone(&self.box_geom),
-                    overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0),
+                    fill_mat,
                     Pose::default(),
                 )?;
                 Some((group, fill))
             };
             let ring = if entity.mine && !ghost {
+                let ring_mat = self.overlay_material(0x6cc4ff, opacity_step(0.65));
                 Some(self.spawn_material(
                     root,
                     Arc::clone(&self.interest_geom),
-                    overlay(0x6cc4ff, 0.65),
+                    ring_mat,
                     Pose::default(),
                 )?)
             } else {
@@ -1091,124 +1150,221 @@ impl Inner {
     }
 
     fn sync_effects(&mut self, json: &str) -> Result<(), String> {
-        let effects: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
-        let mut seen = HashSet::new();
-        for row in effects {
-            let Some(first) = row.points.first() else {
-                continue;
-            };
-            seen.insert(row.id.clone());
-            let key = (row.color, row.radius.to_bits(), row.born.to_bits());
-            let rebuild = self.effects.get(&row.id).is_none_or(|e| e.key != key);
-            let origin = self.world(first[0], first[2], first[1]);
-            if rebuild {
-                if let Some(e) = self.effects.remove(&row.id) {
-                    self.scene.dispose(e.root).map_err(|err| err.to_string())?;
-                }
-                let root = self.scene.insert(NodeKind::Group);
-                let mut meshes = Vec::new();
-                let material = overlay(row.color, row.opacity);
-                if row.points.len() == 1 {
-                    let geometry = if row.normal.is_some() {
-                        Arc::clone(&self.spark_geom)
-                    } else {
-                        Arc::clone(&self.sphere_geom)
-                    };
-                    let size = if row.normal.is_some() {
-                        row.radius
-                    } else {
-                        row.radius * 2.0
-                    };
-                    let mesh = self.spawn_material(
-                        root,
-                        geometry,
-                        Arc::clone(&material),
-                        Pose {
-                            scale: Vector3::splat(size),
-                            ..Pose::default()
-                        },
-                    )?;
-                    if let Some(n) = row.normal {
-                        let normal = Vector3::new(n[0], n[2], -n[1]).normalize_or_zero();
-                        if normal.length_squared() > 0.0 {
-                            let node = self.scene.get_mut(mesh).map_err(|err| err.to_string())?;
-                            node.position = normal * 0.02;
-                            node.quaternion = Quaternion::from_rotation_arc(Vector3::Y, normal);
-                        }
-                    }
-                    meshes.push(mesh);
-                } else {
-                    for pair in row.points.windows(2) {
-                        let a = self.world(pair[0][0], pair[0][2], pair[0][1]) - origin;
-                        let b = self.world(pair[1][0], pair[1][2], pair[1][1]) - origin;
-                        let length = a.distance(b);
-                        if length < 0.0001 {
-                            continue;
-                        }
-                        let mesh = self.spawn_material(
-                            root,
-                            Arc::clone(&self.beam_geom),
-                            Arc::clone(&material),
-                            Pose {
-                                position: (a + b) / 2.0,
-                                scale: Vector3::new(row.radius, length, row.radius),
-                                ..Pose::default()
-                            },
-                        )?;
-                        self.scene
-                            .get_mut(mesh)
-                            .map_err(|err| err.to_string())?
-                            .quaternion =
-                            Quaternion::from_rotation_arc(Vector3::Y, (b - a) / length);
-                        meshes.push(mesh);
-                    }
-                }
-                self.effects.insert(
-                    row.id.clone(),
-                    Effect {
-                        root,
-                        meshes,
-                        key,
-                        opacity: row.opacity,
-                    },
-                );
-            }
-            if let Some(effect) = self.effects.get_mut(&row.id) {
-                self.scene
-                    .get_mut(effect.root)
-                    .map_err(|err| err.to_string())?
-                    .position = origin;
-                if (effect.opacity - row.opacity).abs() > 0.02 {
-                    let mat = overlay(row.color, row.opacity);
-                    for &mesh in &effect.meshes {
-                        if let NodeKind::Mesh(m) = &mut self
-                            .scene
-                            .get_mut(mesh)
-                            .map_err(|err| err.to_string())?
-                            .kind
-                        {
-                            m.materials[0] = Arc::clone(&mat);
-                        }
-                    }
-                    effect.opacity = row.opacity;
-                }
-            }
-        }
+        let rows: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        let seen: HashSet<_> = rows
+            .iter()
+            .filter(|row| !row.points.is_empty())
+            .map(|row| row.id.as_str())
+            .collect();
+        // Recover expired slots before acquiring new ones, even if a burst of
+        // shots expires and another arrives in the very same frame.
         let stale: Vec<_> = self
             .effects
             .keys()
-            .filter(|k| !seen.contains(*k))
+            .filter(|id| !seen.contains(id.as_str()))
             .cloned()
             .collect();
-        for key in stale {
-            if let Some(e) = self.effects.remove(&key) {
-                self.scene.dispose(e.root).map_err(|err| err.to_string())?;
+        for id in stale {
+            if let Some(effect) = self.effects.remove(&id) {
+                self.release_effect(effect.slot)?;
+            }
+        }
+        for row in rows {
+            let Some(first) = row.points.first() else {
+                continue;
+            };
+            let kind = row.kind();
+            let key = (row.color, row.radius.to_bits(), row.born.to_bits());
+            let opacity = opacity_step(row.opacity);
+            let origin = self.world(first[0], first[2], first[1]);
+            let mut effect = match self.effects.remove(&row.id) {
+                Some(effect) if effect.slot.kind == kind => effect,
+                previous => {
+                    if let Some(effect) = previous {
+                        self.release_effect(effect.slot)?;
+                    }
+                    Effect {
+                        slot: self.take_effect(kind)?,
+                        key: None,
+                        opacity,
+                    }
+                }
+            };
+            if effect.key != Some(key) {
+                self.configure_effect(&mut effect.slot, &row, opacity)?;
+                effect.key = Some(key);
+                effect.opacity = opacity;
+            } else if effect.opacity != opacity {
+                let material = self.overlay_material(row.color, opacity);
+                for &mesh in &effect.slot.meshes {
+                    let node = self.scene.get_mut(mesh).map_err(|err| err.to_string())?;
+                    if node.visible {
+                        if let NodeKind::Mesh(mesh) = &mut node.kind {
+                            mesh.materials[0] = Arc::clone(&material);
+                        }
+                    }
+                }
+                effect.opacity = opacity;
+            }
+            self.scene
+                .get_mut(effect.slot.root)
+                .map_err(|err| err.to_string())?
+                .position = origin;
+            self.effects.insert(row.id, effect);
+        }
+        Ok(())
+    }
+
+    fn take_effect(&mut self, kind: EffectKind) -> Result<EffectSlot, String> {
+        let slot = if let Some(slot) = self.effect_pool.free[kind.index()].pop() {
+            self.effect_pool.reused += 1;
+            slot
+        } else {
+            self.effect_pool.created += 1;
+            EffectSlot {
+                root: self.scene.insert(NodeKind::Group),
+                meshes: Vec::new(),
+                kind,
+            }
+        };
+        self.scene
+            .get_mut(slot.root)
+            .map_err(|err| err.to_string())?
+            .visible = true;
+        Ok(slot)
+    }
+
+    fn release_effect(&mut self, slot: EffectSlot) -> Result<(), String> {
+        let free = &mut self.effect_pool.free[slot.kind.index()];
+        // Retain the normal peak, as the Babylon pools do, but never retain
+        // an unbounded number of nodes after a multiplayer burst.
+        if free.len() >= slot.kind.retained() {
+            self.scene
+                .dispose(slot.root)
+                .map_err(|err| err.to_string())?;
+        } else {
+            self.scene
+                .get_mut(slot.root)
+                .map_err(|err| err.to_string())?
+                .visible = false;
+            free.push(slot);
+        }
+        Ok(())
+    }
+
+    fn configure_effect(
+        &mut self,
+        slot: &mut EffectSlot,
+        row: &EffectRow,
+        opacity: u8,
+    ) -> Result<(), String> {
+        let material = if slot.kind == EffectKind::Marker {
+            self.lit_overlay(row.color, 1.0)
+        } else {
+            self.overlay_material(row.color, opacity)
+        };
+        let geometry = match slot.kind {
+            EffectKind::Beam => Arc::clone(&self.beam_geom),
+            EffectKind::Spark => Arc::clone(&self.spark_geom),
+            EffectKind::Marker => Arc::clone(&self.sphere_geom),
+        };
+        let mut poses = Vec::new();
+        if slot.kind == EffectKind::Beam {
+            let first = row.points[0];
+            let local = |point: [f64; 3]| {
+                Vector3::new(
+                    point[0] - first[0],
+                    point[2] - first[2],
+                    first[1] - point[1],
+                )
+            };
+            for pair in row.points.windows(2) {
+                let (a, b) = (local(pair[0]), local(pair[1]));
+                let length = a.distance(b);
+                if length < 0.0001 {
+                    continue;
+                }
+                poses.push((
+                    (a + b) / 2.0,
+                    Vector3::new(row.radius, length, row.radius),
+                    Quaternion::from_rotation_arc(Vector3::Y, (b - a) / length),
+                ));
+            }
+        } else {
+            let (position, rotation) = if let Some(n) = row.normal {
+                let normal = Vector3::new(n[0], n[2], -n[1]).normalize_or_zero();
+                if normal.length_squared() > 0.0 {
+                    (
+                        normal * 0.02,
+                        Quaternion::from_rotation_arc(Vector3::Y, normal),
+                    )
+                } else {
+                    (Vector3::ZERO, Quaternion::IDENTITY)
+                }
+            } else {
+                (Vector3::ZERO, Quaternion::IDENTITY)
+            };
+            let size = if slot.kind == EffectKind::Spark {
+                row.radius
+            } else {
+                row.radius * 2.0
+            };
+            poses.push((position, Vector3::splat(size), rotation));
+        }
+        while slot.meshes.len() < poses.len() {
+            let handle = self.spawn_material(
+                slot.root,
+                Arc::clone(&geometry),
+                Arc::clone(&material),
+                Pose::default(),
+            )?;
+            slot.meshes.push(handle);
+            self.effect_pool.meshes += 1;
+        }
+        for (i, &handle) in slot.meshes.iter().enumerate() {
+            let node = self.scene.get_mut(handle).map_err(|err| err.to_string())?;
+            node.visible = i < poses.len();
+            if let Some(&(position, scale, rotation)) = poses.get(i) {
+                node.position = position;
+                node.scale = scale;
+                node.quaternion = rotation;
+                if let NodeKind::Mesh(mesh) = &mut node.kind {
+                    mesh.materials[0] = Arc::clone(&material);
+                }
             }
         }
         Ok(())
     }
 
-    fn render_frame(&mut self) -> Result<(), String> {
+    fn overlay_material(&mut self, color: u32, opacity: u8) -> Arc<Material> {
+        let program = &self.fog_program;
+        Arc::clone(self.overlays.entry((color, opacity)).or_insert_with(|| {
+            let mut material = MeshBasicMaterial::default();
+            overlay_properties(
+                &mut material.properties,
+                color,
+                opacity as f64 / OPACITY_STEPS as f64,
+                program,
+            );
+            Arc::new(Material::Basic(material))
+        }))
+    }
+
+    fn lit_overlay(&mut self, color: u32, opacity: f64) -> Arc<Material> {
+        let program = &self.fog_program;
+        // Authored fixed alpha values have at most two decimal places.
+        let key = (color, (opacity * 100.0).round() as u8);
+        Arc::clone(self.lit_overlays.entry(key).or_insert_with(|| {
+            let mut material = MeshPhongMaterial::default();
+            overlay_properties(&mut material.properties, color, opacity, program);
+            material.emissive = palette(color);
+            material.specular = Color::BLACK;
+            Arc::new(Material::Phong(material))
+        }))
+    }
+
+    fn render_frame(&mut self, dt_ms: f64) -> Result<(), String> {
+        self.advance_orbit(dt_ms);
         self.resize()?;
         self.place_camera()?;
         self.update_lods()?;
@@ -1248,7 +1404,7 @@ impl Inner {
             .kind
         {
             *color = sky.tint;
-            *intensity = 1.05 * sky.light;
+            *intensity = std::f64::consts::PI * 0.65 * sky.light;
         }
         if let NodeKind::Light(Light::Directional {
             color, intensity, ..
@@ -1259,7 +1415,7 @@ impl Inner {
             .kind
         {
             *color = sky.tint;
-            *intensity = 0.85 * sky.light;
+            *intensity = std::f64::consts::PI * 0.6 * sky.light;
         }
         self.renderer
             .render(&mut self.scene, self.camera, &self.target)
@@ -1268,7 +1424,7 @@ impl Inner {
             .surface
             .get_current_texture()
             .map_err(|err| err.to_string())?;
-        let format = self.configuration.format.add_srgb_suffix();
+        let format = self.configuration.format;
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(format),
             ..Default::default()
@@ -1429,6 +1585,9 @@ impl Inner {
         if !first && self.first_person {
             self.orbit_yaw = (-self.look_yaw.cos()).atan2(self.look_yaw.sin());
         }
+        if first != self.first_person {
+            self.orbit_pending = Vector3::ZERO;
+        }
         self.first_person = first;
     }
 
@@ -1443,23 +1602,75 @@ impl Inner {
         }
     }
 
+    // Babylon's ArcRotate pointer sensitivity is 1/1000 rad/pixel with
+    // a 0.9 inertia factor at 60Hz. Keep the outstanding displacement in
+    // world units so the same gesture feels the same at 60 or 120Hz.
+    fn drag(&mut self, dx: f64, dy: f64) {
+        self.orbit_pending.x -= dx * 0.01;
+        self.orbit_pending.y += dy * 0.01;
+    }
+
+    fn zoom(&mut self, delta: f64) {
+        if self.first_person || delta == 0.0 {
+            return;
+        }
+        // Babylon wheelDeltaPercentage=0.02, with its inward radius
+        // estimate to avoid accumulating too much zoom across rapid events.
+        let amount = -delta * 0.0002;
+        let mut impulse = if amount > 0.0 {
+            self.distance * amount / 1.02
+        } else {
+            self.distance * amount * 1.02
+        };
+        if impulse > 0.0 {
+            let target = (self.distance + self.orbit_pending.z - impulse / 0.1).max(0.0);
+            impulse = target * amount / 1.02;
+        }
+        self.orbit_pending.z =
+            (self.orbit_pending.z - impulse / 0.1).clamp(6.0 - self.distance, 60.0 - self.distance);
+    }
+
+    fn advance_orbit(&mut self, dt_ms: f64) {
+        if self.first_person {
+            return;
+        }
+        let step = self.orbit_pending * (1.0 - 0.9_f64.powf(dt_ms * 60.0 / 1000.0));
+        self.orbit_pending -= step;
+        self.orbit_yaw += step.x;
+        let pitch = self.orbit_pitch + step.y;
+        self.orbit_pitch = pitch.clamp(
+            std::f64::consts::FRAC_PI_2 - 1.45,
+            std::f64::consts::FRAC_PI_2 - 0.01,
+        );
+        if self.orbit_pitch != pitch {
+            self.orbit_pending.y = 0.0;
+        }
+        self.distance = (self.distance + step.z).clamp(6.0, 60.0);
+    }
+
     fn material(&mut self, hex: u32) -> Arc<Material> {
         if let Some(found) = self.materials.get(&hex) {
             return Arc::clone(found);
         }
         let mut standard = MeshPhongMaterial::default();
-        standard.properties.color = Color::from_hex(hex);
-        standard.specular = Color::linear(0.1, 0.1, 0.1);
+        standard.properties.color = palette(hex);
+        standard.properties.vertex_program = Some(Arc::clone(&self.fog_program));
+        standard.shininess = 64.0;
+        // three-rs normalizes the Blinn-Phong lobe; Babylon uses a simple
+        // pow(N.H, power) specular response. Compensate the normalization.
+        standard.specular = Color(Vector3::splat(0.1 * 8.0 / (standard.shininess + 2.0)));
         if hex == 0x4dd0e1 {
-            standard.emissive = Color::from_hex(hex);
+            standard.emissive = palette(hex);
             standard.properties.opacity = 0.55;
             standard.properties.transparent = true;
+            standard.properties.depth_write = false;
         } else if hex == 0x7fe3ff {
-            standard.emissive = Color::from_hex(0x2a6f88);
+            standard.emissive = palette(0x2a6f88);
             standard.properties.opacity = 0.85;
             standard.properties.transparent = true;
+            standard.properties.depth_write = false;
         } else if hex == 0xe8eef7 {
-            standard.emissive = Color::from_srgb(0.6, 0.6, 0.7);
+            standard.emissive = Color::linear(0.6, 0.6, 0.7);
         } else if hex == 0x555555 {
             standard.properties.opacity = 0.4;
             standard.properties.transparent = true;
@@ -1532,11 +1743,48 @@ impl Default for Pose {
 
 const BIOMES: [u32; 4] = [0x8a8f99, 0xc9a86a, 0x3f7d4e, 0x7fbf6a];
 
-struct Effect {
+// Combat overlays share their geometries, a bounded set of normal peak
+// slots, and cached fade materials. Quantization avoids allocating a new
+// material for the same color every rendered frame.
+const OPACITY_STEPS: u8 = 64;
+fn opacity_step(opacity: f64) -> u8 {
+    (opacity.clamp(0.0, 1.0) * OPACITY_STEPS as f64).round() as u8
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectKind {
+    Beam,
+    Spark,
+    Marker,
+}
+impl EffectKind {
+    fn index(self) -> usize {
+        match self {
+            Self::Beam => 0,
+            Self::Spark => 1,
+            Self::Marker => 2,
+        }
+    }
+    fn retained(self) -> usize {
+        [16, 24, 12][self.index()]
+    }
+}
+#[derive(Default)]
+struct EffectPool {
+    free: [Vec<EffectSlot>; 3],
+    created: u32,
+    reused: u32,
+    meshes: u32,
+}
+struct EffectSlot {
     root: Object3D,
     meshes: Vec<Object3D>,
-    key: (u32, u64, u64),
-    opacity: f64,
+    kind: EffectKind,
+}
+struct Effect {
+    slot: EffectSlot,
+    key: Option<(u32, u64, u64)>,
+    opacity: u8,
 }
 
 #[derive(Deserialize)]
@@ -1548,6 +1796,17 @@ struct EffectRow {
     born: f64,
     opacity: f64,
     normal: Option<[f64; 3]>,
+}
+impl EffectRow {
+    fn kind(&self) -> EffectKind {
+        if self.points.len() > 1 {
+            EffectKind::Beam
+        } else if self.normal.is_some() {
+            EffectKind::Spark
+        } else {
+            EffectKind::Marker
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1600,8 +1859,34 @@ fn mob_color(tier: u8) -> u32 {
     }
 }
 
+/// Raw palette components used by Babylon's StandardMaterial/WebGL output.
+fn palette(hex: u32) -> Color {
+    Color::linear(
+        ((hex >> 16) & 255) as f64 / 255.0,
+        ((hex >> 8) & 255) as f64 / 255.0,
+        (hex & 255) as f64 / 255.0,
+    )
+}
+
+// The pinned three-rs fog first mixes by smoothstep(view depth). Babylon's
+// linear fog measures the radial distance to the camera. Its output hook
+// receives the already-fogged color, so adjust that blend to the desired
+// coverage. At full opacity both renderers have the same fog color.
+const RADIAL_FOG: &str = r#"
+fn transform_output(value:vec4<f32>)->vec4<f32> {
+    if u.fog_params.x != 1.0 { return value; }
+    let near = u.fog_params.y;
+    let far = u.fog_params.z;
+    let original = smoothstep(near, far, -fragment_surface.view_position.z);
+    let radial = clamp((length(fragment_surface.view_position)-near)/(far-near),0.0,1.0);
+    if original >= 0.99999 || radial >= 1.0 { return vec4(u.fog_color.rgb,value.a); }
+    let correction = (radial-original)/(1.0-original);
+    return vec4(max(mix(value.rgb,u.fog_color.rgb,correction),vec3(0.0)),value.a);
+}
+"#;
+
 fn scaled_color(hex: u32, factor: f64) -> Color {
-    Color::from_hex(scale_hex(hex, factor))
+    palette(scale_hex(hex, factor))
 }
 
 fn scale_hex(hex: u32, factor: f64) -> u32 {
@@ -1639,7 +1924,7 @@ fn grid_texture() -> Result<Texture, String> {
             rgba.push(255);
         }
     }
-    let mut texture = Texture::from_rgba(SIZE, SIZE, rgba, true).map_err(|err| err.to_string())?;
+    let mut texture = Texture::from_rgba(SIZE, SIZE, rgba, false).map_err(|err| err.to_string())?;
     texture.anisotropy = 8;
     texture.min_filter = Some(three_rs_wasm::material::Filter::Linear);
     texture.mipmap_filter = Some(three_rs_wasm::material::Filter::Linear);
@@ -1786,7 +2071,7 @@ struct Sky {
 impl Default for Sky {
     fn default() -> Self {
         Self {
-            color: Color::from_hex(0x1c2230),
+            color: palette(0x1c2230),
             tint: Color::WHITE,
             clear_m: 12.0,
             fade_m: 34.0,
@@ -1815,14 +2100,18 @@ fn mix_hex(base: u32, tint: u32) -> u32 {
     })
 }
 
-fn overlay(hex: u32, opacity: f64) -> Arc<Material> {
-    let mut material = MeshBasicMaterial::default();
-    material.properties.color = Color::from_hex(hex);
-    material.properties.opacity = opacity;
-    material.properties.transparent = opacity < 1.0;
-    material.properties.depth_write = opacity >= 1.0;
-    material.properties.side = Side::Double;
-    Arc::new(Material::Basic(material))
+fn overlay_properties(
+    properties: &mut three_rs_wasm::material::MaterialProperties,
+    color: u32,
+    opacity: f64,
+    fog: &Arc<ShaderProgram>,
+) {
+    properties.color = palette(color);
+    properties.opacity = opacity;
+    properties.transparent = opacity < 1.0;
+    properties.depth_write = opacity >= 1.0;
+    properties.side = Side::Double;
+    properties.vertex_program = Some(Arc::clone(fog));
 }
 
 fn ring(inner: f64, outer: f64, segments: u32) -> Result<BufferGeometry, String> {
@@ -1946,59 +2235,15 @@ fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
 }
 
 fn mesh_from_terrain(terrain: &RoomTerrain) -> Result<BufferGeometry, String> {
-    let nx = usize::from(terrain.nx);
-    let ny = usize::from(terrain.ny);
-    if nx < 2 || ny < 2 || terrain.heights.len() < nx * ny {
+    let mesh = visible_terrain(terrain);
+    if mesh.indices.is_empty() {
         return mesh_from(
             vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
             vec![0.0; 6],
-            vec![0, 1, 2],
+            vec![0, 2, 1],
         );
     }
-    let mut positions = Vec::with_capacity(nx * ny * 3);
-    let mut uvs = Vec::with_capacity(nx * ny * 2);
-    for row in 0..ny {
-        for column in 0..nx {
-            let x = terrain.min_x + column as f32 * terrain.cell;
-            let y = terrain.min_y + row as f32 * terrain.cell;
-            let height = terrain.heights[row * nx + column];
-            let up = if height < -100.0 { 0.0 } else { height };
-            positions.extend([x, up, y]);
-            uvs.extend([
-                column as f32 / (nx - 1) as f32,
-                row as f32 / (ny - 1) as f32,
-            ]);
-        }
-    }
-    let mut indices = Vec::new();
-    for row in 0..ny - 1 {
-        for column in 0..nx - 1 {
-            let a = (row * nx + column) as u32;
-            let corners = [a, a + 1, a + nx as u32, a + nx as u32 + 1];
-            if corners
-                .iter()
-                .any(|index| terrain.heights[*index as usize] < -100.0)
-            {
-                continue;
-            }
-            indices.extend([
-                a,
-                a + nx as u32 + 1,
-                a + 1,
-                a,
-                a + nx as u32,
-                a + nx as u32 + 1,
-            ]);
-        }
-    }
-    if indices.is_empty() {
-        return mesh_from(
-            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-            vec![0.0; 6],
-            vec![0, 1, 2],
-        );
-    }
-    mesh_from(positions, uvs, indices)
+    mesh_from(mesh.positions, mesh.uvs, mesh.indices)
 }
 
 fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
@@ -2113,7 +2358,7 @@ fn listen(canvas: &HtmlCanvasElement, inner: &Rc<RefCell<Inner>>) -> Result<(), 
         let dx = (event.client_x() - x) as f64;
         let dy = (event.client_y() - y) as f64;
         state.dragging = Some((id, event.client_x(), event.client_y()));
-        state.look(dx, dy);
+        state.drag(dx, dy);
     }) as Box<dyn FnMut(PointerEvent)>);
     canvas
         .add_event_listener_with_callback("pointermove", pointer_move.as_ref().unchecked_ref())?;
@@ -2141,12 +2386,8 @@ fn listen(canvas: &HtmlCanvasElement, inner: &Rc<RefCell<Inner>>) -> Result<(), 
         let Ok(mut state) = wheel_state.try_borrow_mut() else {
             return;
         };
-        let step = if event.delta_y() > 0.0 {
-            1.08
-        } else {
-            1.0 / 1.08
-        };
-        state.distance = (state.distance * step).clamp(6.0, 60.0);
+        let scale = if event.delta_mode() == 1 { 40.0 } else { 1.0 };
+        state.zoom(event.delta_y() * scale);
     }) as Box<dyn FnMut(WheelEvent)>);
     let options = web_sys::AddEventListenerOptions::new();
     options.set_passive(false);

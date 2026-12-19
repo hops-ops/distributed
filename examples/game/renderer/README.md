@@ -108,10 +108,11 @@ commit, not of this demo.
   from indexed `BufferGeometry`, with distance-based detail for props and
   round mobs. `BufferGeometry` also covers terrain, ramp wedges and draped
   slam warnings.
-- **Tone mapping is `None`.** The offscreen target uses the canvas format's
-  sRGB view (`add_srgb_suffix`) with `encode_srgb: false`, then
-  `blit_with_tone_mapping(..., ToneMapping::None)`. Encoding in the shader
-  and in an sRGB attachment would apply the transfer twice.
+- **Tone mapping is `None`.** For Mob Pit's Babylon StandardMaterial look,
+  the WebGPU scene uses the authored palette components directly on an unorm
+  target. Light intensity compensates the normalized Phong lobe and a shared
+  output shader corrects three-rs's axial smoothstep fog to radial linear fog.
+  Texture, transparency and the presentation blit use the same color space.
 - **Coordinates.** The game plane is x, y with height z. three-rs is Y-up:
   three x = game x, three y = height, three z = -game y. Room meshes are
   mirrored in Z and positioned relative to the authority room (floating
@@ -133,7 +134,40 @@ Weather and boss proximity affect fog and lighting. The camera supports orbit
 and first person, with camera-relative controls, hit stop and shake.
 
 The WebGPU page renders the replicated entities and the predicted local
-player in Rust. Its shader lighting and antialiasing differ slightly from
-Babylon's WebGL engine. The server ghost appears when the authoritative and
-predicted poses differ visibly. Proximity wake and the laser query still go
+player in Rust. It matches the Babylon palette, grid spacing, radial fog,
+light intensity, and inertial orbit/zoom. Both pages trim their drawn terrain
+to the room boundary, and each room draws half of its doorway strip; the
+physics still samples the two-metre passages beyond the boundary. The
+WebGPU server ghost appears when the authoritative and predicted poses
+differ visibly. Beam segments, impact discs and shot markers reuse scene
+nodes and share their fade materials. Proximity wake and the laser query still go
 through the generated scratch-buffer pure module.
+
+## Native WebGPU browser verification
+
+From the repository root, prepare the demo and renderer, then use the opt-in
+Playwright suite. It starts its own temporary celld and gateway, so the live
+preview's world is unaffected by the boss fight and content rollout.
+
+```sh
+examples/game/run.sh build
+cargo build --manifest-path examples/game/server/Cargo.toml
+examples/game/renderer/build.sh
+cd examples/game/client
+npx playwright install chromium
+CELLD_BIN="$(../../../scripts/celld.sh check)" \
+  GAME_DEMOS_BIN="$PWD/../server/target/debug/game-demos" \
+  CELLD_ESBUILD="$PWD/node_modules/.bin/esbuild" \
+  npm run test:webgpu
+```
+
+The browser suite checks all four biomes and weather levels, settled camera
+motion, a multiplayer boss fight, live and pinned content clients, effect
+pool reuse, and six consecutive rendered room handoffs. The shooting soak
+reports average frame rate, Wasm linear memory, JS heap after collection and
+Chromium renderer/GPU process RSS. `MOBPIT_WEBGPU_SOAK_S` defaults to 120;
+`MOBPIT_WEBGPU_SCREENSHOTS` saves comparison and gameplay screenshots when set
+to a directory. `MOBPIT_CHROMIUM` selects an existing Chromium executable;
+`MOBPIT_WEBGPU_SWIFTSHADER=1` opts into software rendering for headless machines
+that have no native WebGPU adapter. The default client test suite does not
+require the renderer artifact or a browser installation.

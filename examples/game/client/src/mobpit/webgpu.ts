@@ -56,7 +56,7 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = {
-	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, dtMs: number): void;
+	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
@@ -67,7 +67,9 @@ type PitView = {
 	lodCounts(): Uint32Array;
 	triangles(): number;
 	sync(json: string, dtMs: number): void;
-	render(): void;
+	render(dtMs: number): void;
+	effectStats(): Uint32Array;
+	cameraState(): Float64Array;
 	forwardX(): number;
 	forwardY(): number;
 	aimYaw(): number;
@@ -515,7 +517,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		const hex = Number.parseInt(sky.clear.slice(1), 16);
 		const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
 		const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);
-		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light * (weather === 0 && Math.random() < 0.004 ? 1.8 : 1), dt * 1000);
+		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
@@ -671,7 +673,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 					}))
 				)
 			);
-			view.render();
+			view.render(dt * 1000);
 		} catch (error) {
 			fail(`WebGPU frame failed: ${String(error)}`);
 			return;
@@ -782,7 +784,18 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		feel: () => ({
 			trauma: trauma.value,
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
-			effects: effects.size
+			effects: effects.size,
+			pools: (() => {
+				const [beams, liveBeams, sparks, liveSparks, markers, liveMarkers, created, reused, meshes] = Array.from(view.effectStats());
+				return {
+					beams: { size: beams, active: liveBeams },
+					sparks: { size: sparks, active: liveSparks },
+					markers: { size: markers, active: liveMarkers },
+					created,
+					reused,
+					meshes
+				};
+			})()
 		})
 	};
 	void (async () => {

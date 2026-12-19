@@ -67,7 +67,7 @@ import { cameraRelative, InputSampler, PAD, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { createRing, createStage, material } from '../shared/scene.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
-import { BIOME_LIGHT, roomSkyAt, SKY } from './presentation.ts';
+import { BIOME_LIGHT, roomSkyAt, SKY, visibleTerrain } from './presentation.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
@@ -359,7 +359,7 @@ const templates = (() => {
 	wall.setEnabled(false);
 	const doorMat = material(scene, 'door', '#4dd0e1', 0.55);
 	doorMat.emissiveColor = Color3.FromHexString('#4dd0e1');
-	const gate = MeshBuilder.CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.3, height: 0.08 }, scene);
+	const gate = MeshBuilder.CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.15, height: 0.08 }, scene);
 	gate.material = doorMat;
 	gate.isPickable = false;
 	gate.setEnabled(false);
@@ -437,27 +437,7 @@ function groundAt(zoneId: string, x: number, y: number): number {
 
 /** A room's ground as one mesh (room-local, scene axes: x, up, y): cells touching a hole are left open. */
 function terrainMesh(name: string, t: RoomTerrain, biome: number): Mesh {
-	const positions: number[] = [];
-	const uvs: number[] = [];
-	const indices: number[] = [];
-	for (let j = 0; j < t.ny; j += 1) {
-		for (let i = 0; i < t.nx; i += 1) {
-			const x = t.minX + i * t.cell;
-			const y = t.minY + j * t.cell;
-			const h = t.heights[j * t.nx + i]!;
-			positions.push(x, isHole(h) ? 0 : h, y);
-			uvs.push(x / (HALF * 2) + 0.5, y / (HALF * 2) + 0.5);
-		}
-	}
-	for (let j = 0; j + 1 < t.ny; j += 1) {
-		for (let i = 0; i + 1 < t.nx; i += 1) {
-			const a = j * t.nx + i;
-			const corners = [a, a + 1, a + t.nx, a + t.nx + 1];
-			if (corners.some((k) => isHole(t.heights[k]!))) continue;
-			// Same winding as the ramps' top (front faces up, normals up).
-			indices.push(a, a + 1, a + t.nx + 1, a, a + t.nx + 1, a + t.nx);
-		}
-	}
+	const { positions, uvs, indices } = visibleTerrain(t);
 	const data = new VertexData();
 	data.positions = positions;
 	data.indices = indices;
@@ -568,8 +548,8 @@ function createChunk(room: Room): Chunk {
 			const post = add(wall, `post-${side}${along}`, side * out, along * out, WALL_H / 2);
 			post.scaling.set(WALL_T / templates.segment, 1, 1);
 		}
-		if (!openH) add(templates.gate, `door-h${side}`, 0, side * HALF, 0.04);
-		if (!openV) add(templates.gate, `door-v${side}`, side * HALF, 0, 0.04, Math.PI / 2);
+		if (!openH) add(templates.gate, `door-h${side}`, 0, side * (HALF - 0.075), 0.04);
+		if (!openV) add(templates.gate, `door-v${side}`, side * (HALF - 0.075), 0, 0.04, Math.PI / 2);
 	}
 	const lods: Lod[] = [];
 	// The room's seeded obstacles (what the step collides with).
