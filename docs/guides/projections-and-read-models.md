@@ -626,16 +626,24 @@ let loaded = repo
   `store.workspace().load(...).include(...).one()` (one-level, opt-in;
   `has_many` / `belongs_to` only, single-column join). Nested queries go
   through GraphQL.
-- **Read-model cache:** wrap a query/write-plan store in
-  [`CachedReadModelStore`](../../src/read_model/cache.rs). Loads and scans
-  are served from a TTL + LRU cache. A successful
-  `ReadModelWritePlanBuilder::commit` through the wrapper invalidates every
-  cached load or scan that depends on a written table, including parent
-  graphs that included that table. A miss records the cache generation
+- **Read-model cache:** wrap the service read-model store in
+  [`CachedReadModelStore`](../../src/read_model/cache.rs) and mount that
+  wrapper as the store projectors commit through. Loads and scans are
+  served from a TTL + LRU cache. A successful write-plan commit, modeled
+  `aggregate_snapshot` / causal projection commit, or snapshot rebuild
+  through the wrapper invalidates every cached load or scan that depends
+  on a written table, including parent graphs that included that table.
+  Invalidation runs after the commit succeeds, so a concurrent miss cannot
+  keep serving the pre-commit row. A miss records the cache generation
   before reading the store and skips the insert if a write invalidated in
-  between. Bind domain events with `ReadModelCache::bind_event`
-  and call `invalidate_event` when a projector writes through another path.
-  `stats()` reports hits, misses, invalidations, and evictions.
+  between. `ReadModelCache::invalidate_event` remains available for a
+  writer that bypasses the wrapper; call it only after that write commits.
+  The cache is process-local. A reader on another process, a replica that
+  lags the writer, or a same-transaction direct projection committed on
+  the unwrapped repository stays bounded by the TTL unless that process
+  invalidates from the committed `ReadModelChange` stream
+  (`ReadModelCache::invalidate_change`). `stats()` reports hits, misses,
+  invalidations, and evictions.
 - **Schema lifecycle:** `ReadModels::catalog()` returns the `ReadModelCatalog`;
   `SqlStores::bootstrap_read_models(catalog)` creates its tables for
   development and tests, and `distributed schema` renders migration SQL (or an

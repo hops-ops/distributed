@@ -2,11 +2,14 @@
 //!
 //! [`CachedReadModelStore`] wraps any [`ReadModelWritePlanStore`] +
 //! [`RelationalReadModelQueryStore`]. Loads and scans are served from a
-//! bounded TTL/LRU cache. A successful [`ReadModelWritePlanBuilder::commit`]
-//! through the wrapper invalidates every key the write plan touched, so a
-//! later read cannot observe the pre-commit row. Callers that write through
-//! another path (a causal projector, a rebuild) invalidate explicitly with
-//! [`ReadModelCache::invalidate_event`] or [`ReadModelCache::invalidate_table`].
+//! bounded TTL/LRU cache. A successful write-plan commit, modeled
+//! projection commit, or snapshot rebuild through the wrapper invalidates
+//! every cached load or scan that depends on a written table, so a later
+//! read cannot observe the pre-commit row.
+//!
+//! Invalidation runs after the commit succeeds. [`ReadModelCache::invalidate_event`]
+//! is an extra hook for writers that bypass the wrapper; calling it before
+//! the projector commits can let a concurrent read cache the old row again.
 #![expect(
     clippy::manual_async_fn,
     reason = "async trait impls return impl Future + Send to preserve public Send bounds"
@@ -176,6 +179,27 @@ impl ReadModelCache {
     /// Drop every cached load and scan that depends on `table`.
     pub fn invalidate_table(&self, table: &str) {
         self.invalidate_matching(|key, entry| key.table() == table || entry.tables.contains(table));
+    }
+
+    /// Drop every cached load and scan that depends on any of `tables`.
+    pub fn invalidate_tables(&self, tables: impl IntoIterator<Item = impl AsRef<str>>) {
+        let tables: HashSet<String> = tables
+            .into_iter()
+            .map(|table| table.as_ref().to_string())
+            .collect();
+        if tables.is_empty() {
+            return;
+        }
+        self.invalidate_matching(|_, entry| {
+            entry.tables.iter().any(|table| tables.contains(table))
+        });
+    }
+
+    /// Drop every cached load and scan that depends on a table named by a
+    /// committed [`ReadModelChange`]. Use this when a process consumes the
+    /// store's change stream instead of writing through the wrapper.
+    pub fn invalidate_change(&self, change: &super::ReadModelChange) {
+        self.invalidate_tables(change.tables.iter());
     }
 
     /// Invalidate using a binding registered with [`bind_event`](Self::bind_event).
@@ -367,7 +391,11 @@ fn scan_cache_key(request: &ReadModelScanRequest) -> CacheKey {
 }
 
 /// [`ReadModelWritePlanStore`] + [`RelationalReadModelQueryStore`] wrapper
-/// with TTL, LRU eviction, and write-plan invalidation.
+/// with TTL, LRU eviction, and invalidation after a successful write.
+///
+/// When the inner store can commit modeled projections, the wrapper can
+/// too: a modeled projector commits through it, and the cache drops
+/// dependent entries after that commit applies.
 #[derive(Clone)]
 pub struct CachedReadModelStore<S> {
     inner: S,
@@ -477,5 +505,9 @@ where
     }
 }
 
+mod protocol;
+
+#[cfg(test)]
+mod projection_tests;
 #[cfg(test)]
 mod tests;
