@@ -15,7 +15,8 @@
 #   tests/e2e-ui/crates/*-domain, examples/game/server/crawler,
 #   game_services/crates/*-domain, game_services/crates/kernel
 # plus the framework crates domains depend on: distributed (no features) and
-# distributed_game (no features; the FactCommand derive), and distributed_game
+# distributed_game (no features; the FactCommand derive), distributed_game_toolkit
+# (server-side game-service aggregates), and distributed_game
 # with `celld-zone` (the celld zone host: zones as Durable Objects), plus the
 # game zones hosted that way (examples/game/server/rooms).
 #
@@ -36,6 +37,7 @@ target_dir=${CARGO_TARGET_DIR:-$root/target/wasm32-domains}
 manifests() {
   echo Cargo.toml
   echo distributed_game/Cargo.toml
+  echo distributed_game_toolkit/Cargo.toml
   for manifest in tests/e2e-ui/crates/*-domain/Cargo.toml \
     examples/game/server/crawler/Cargo.toml \
     examples/game/server/rooms/Cargo.toml \
@@ -57,7 +59,7 @@ fi
 failed=0
 for manifest in $(manifests); do
   printf '==> wasm32 %s\n' "$manifest"
-  if [ "$manifest" = Cargo.toml ] || [ "$manifest" = distributed_game/Cargo.toml ]; then
+  if [ "$manifest" = Cargo.toml ] || [ "$manifest" = distributed_game/Cargo.toml ] || [ "$manifest" = distributed_game_toolkit/Cargo.toml ]; then
     features="--no-default-features"
   else
     features=""

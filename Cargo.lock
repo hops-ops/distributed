@@ -1470,6 +1470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_toolkit"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "distributed_leaderboard"
 version = "0.1.0"
 dependencies = [
