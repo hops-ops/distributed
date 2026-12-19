@@ -734,6 +734,7 @@ The principles above are the short version. The guides are the reference.
 | [Commands](docs/guides/commands.md) | Command contracts, `#[command]` and `command!`, the `microsvc` service, roles and guards, HTTP/gRPC/bus ingress, errors, the trust boundary |
 | [Projections and read models](docs/guides/projections-and-read-models.md) | Read-model rows, typed JSON columns, Atomic and Eventual projections, source-snapshot fencing, rebuilds |
 | [GraphQL](docs/guides/graphql.md) | The generated query API, permissions, identity (OIDC), live queries, client surfaces |
+| [MCP](docs/guides/mcp.md) | Curated command, query and read-model tools for MCP clients, permission-scoped discovery |
 | [Outbox, bus and transports](docs/guides/bus-and-outbox.md) | The outbox, schedules and sagas, the bus facade and its adapters, retries and dead letters |
 | [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, manifests, schema output, metrics |
 | [Service telemetry](docs/guides/observability.md) | Metrics, tracing and operating a service |

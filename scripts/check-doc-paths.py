@@ -37,6 +37,7 @@ TOP_LEVEL_DIRS = {
     "distributed_game_macros",
     "distributed_leaderboard",
     "distributed_macros",
+    "distributed_mcp",
     "docs",
     "examples",
     "js",
