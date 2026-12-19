@@ -128,16 +128,7 @@ fn sse_stream(
                 return;
             }
         }
-        let mut joins = Vec::new();
-        for (channel, receiver) in receivers {
-            let tx = tx.clone();
-            let replayed = replayed.clone();
-            joins.push(tokio::spawn(forward_sse(channel, receiver, tx, replayed)));
-        }
-        drop(tx);
-        for join in joins {
-            let _ = join.await;
-        }
+        forward_sse_ordered(receivers, tx, replayed).await;
     });
 
     futures_util::stream::unfold(rx, |mut rx| async move {
@@ -168,39 +159,145 @@ impl SseItem {
     }
 }
 
-async fn forward_sse(
-    channel: String,
-    mut receiver: broadcast::Receiver<Arc<BroadcastMessage>>,
+/// Deliver live SSE events in hub sequence order.
+///
+/// Publishes assign `seq` and send on the channel while holding the history
+/// lock, so a later sequence is visible on its receiver only after every
+/// earlier sequence has already been sent. Draining every receiver and
+/// emitting by `seq` therefore keeps `Last-Event-ID` a high-water mark even
+/// when channels race.
+async fn forward_sse_ordered(
+    mut receivers: Vec<(String, broadcast::Receiver<Arc<BroadcastMessage>>)>,
     tx: mpsc::Sender<SseItem>,
     replayed: std::collections::HashSet<String>,
 ) {
     loop {
         tokio::select! {
             _ = tx.closed() => break,
-            received = receiver.recv() => {
+            ready = recv_any(&mut receivers) => {
+                let Some((channel, received)) = ready else { break };
+                let mut batch = Vec::new();
+                let mut lagged = Vec::new();
                 match received {
-                    Ok(message) => {
-                        if replayed.contains(&message.id) {
-                            continue;
-                        }
-                        if tx.send(SseItem::Message(message)).await.is_err() {
-                            break;
-                        }
-                    }
+                    Ok(message) => batch.push(message),
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        if tx
-                            .send(SseItem::Lagged {
-                                channel: channel.clone(),
-                                skipped,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
+                        lagged.push((channel, skipped));
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        receivers.retain(|(name, _)| name != &channel);
+                    }
                 }
+                drain_ready(&mut receivers, &mut batch, &mut lagged);
+                batch.retain(|message| !replayed.contains(&message.id));
+                batch.sort_by_key(|message| message.seq);
+                for message in batch {
+                    if hold_channel(&message.channel, &tx).await {
+                        return;
+                    }
+                    if tx.send(SseItem::Message(message)).await.is_err() {
+                        return;
+                    }
+                }
+                for (channel, skipped) in lagged {
+                    if tx
+                        .send(SseItem::Lagged { channel, skipped })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn recv_any(
+    receivers: &mut [(String, broadcast::Receiver<Arc<BroadcastMessage>>)],
+) -> Option<(
+    String,
+    Result<Arc<BroadcastMessage>, broadcast::error::RecvError>,
+)> {
+    if receivers.is_empty() {
+        return None;
+    }
+    let futures = receivers
+        .iter_mut()
+        .enumerate()
+        .map(|(index, (_, receiver))| Box::pin(async move { (index, receiver.recv().await) }));
+    let ((index, received), _, _) = futures_util::future::select_all(futures).await;
+    Some((receivers[index].0.clone(), received))
+}
+
+fn drain_ready(
+    receivers: &mut [(String, broadcast::Receiver<Arc<BroadcastMessage>>)],
+    batch: &mut Vec<Arc<BroadcastMessage>>,
+    lagged: &mut Vec<(String, u64)>,
+) {
+    for (channel, receiver) in receivers.iter_mut() {
+        loop {
+            match receiver.try_recv() {
+                Ok(message) => batch.push(message),
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    lagged.push((channel.clone(), skipped));
+                }
+                Err(broadcast::error::TryRecvError::Empty)
+                | Err(broadcast::error::TryRecvError::Closed) => break,
+            }
+        }
+    }
+}
+
+/// Returns true when the SSE client has gone away.
+async fn hold_channel(channel: &str, tx: &mpsc::Sender<SseItem>) -> bool {
+    #[cfg(test)]
+    {
+        sse_hold::wait(channel, tx).await
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (channel, tx);
+        false
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod sse_hold {
+    use std::sync::Mutex;
+
+    use tokio::sync::{mpsc, Notify};
+
+    use super::SseItem;
+
+    static CHANNEL: Mutex<Option<String>> = Mutex::new(None);
+    static RELEASE: Notify = Notify::const_new();
+
+    pub(crate) fn hold(channel: &str) {
+        *CHANNEL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(channel.to_string());
+    }
+
+    pub(crate) fn release() {
+        CHANNEL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        RELEASE.notify_waiters();
+    }
+
+    pub(super) async fn wait(channel: &str, tx: &mpsc::Sender<SseItem>) -> bool {
+        loop {
+            let held = CHANNEL
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if held.as_deref() != Some(channel) {
+                return false;
+            }
+            tokio::select! {
+                _ = tx.closed() => return true,
+                _ = RELEASE.notified() => {}
             }
         }
     }

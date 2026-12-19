@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
@@ -46,6 +47,7 @@ pub struct BroadcastHub {
     consumer_group: String,
     routes: Vec<EventRoute>,
     channels: Mutex<HashMap<String, ChannelState>>,
+    next_seq: AtomicU64,
 }
 
 struct ChannelState {
@@ -213,24 +215,28 @@ impl BroadcastHub {
         let Some(state) = channels.get(channel) else {
             return Vec::new();
         };
-        let mut seen = false;
-        let mut out = Vec::new();
-        for message in &state.history {
-            if seen {
-                out.push(Arc::clone(message));
-            } else if message.id == last {
-                seen = true;
-            }
-        }
-        out
+        let Some(last_seq) = state
+            .history
+            .iter()
+            .find(|message| message.id == last)
+            .map(|message| message.seq)
+        else {
+            return Vec::new();
+        };
+        state
+            .history
+            .iter()
+            .filter(|message| message.seq > last_seq)
+            .cloned()
+            .collect()
     }
 
     /// Replay buffered events after `last_event_id` across every listed channel.
     ///
-    /// SSE delivers one `Last-Event-ID` for the whole stream. Event ids are
-    /// UUIDv7, so ordering is global: a channel that never saw that id still
-    /// replays its own events whose id is greater. An id that is not in any
-    /// listed channel's history yields an empty replay.
+    /// SSE delivers one `Last-Event-ID` for the whole stream. Sequences are
+    /// assigned under the history lock, so a channel that never saw that id
+    /// still replays its own events with a greater sequence. An id that is
+    /// not in any listed channel's history yields an empty replay.
     pub fn history_after_channels(
         &self,
         channels: &[String],
@@ -240,26 +246,29 @@ impl BroadcastHub {
             return Vec::new();
         };
         let states = lock(&self.channels);
-        let found = channels.iter().any(|channel| {
-            states
-                .get(channel)
-                .is_some_and(|state| state.history.iter().any(|message| message.id == last))
-        });
-        if !found {
+        let Some(last_seq) = channels.iter().find_map(|channel| {
+            states.get(channel).and_then(|state| {
+                state
+                    .history
+                    .iter()
+                    .find(|message| message.id == last)
+                    .map(|message| message.seq)
+            })
+        }) else {
             return Vec::new();
-        }
+        };
         let mut out = Vec::new();
         for channel in channels {
             let Some(state) = states.get(channel) else {
                 continue;
             };
             for message in &state.history {
-                if message.id.as_str() > last {
+                if message.seq > last_seq {
                     out.push(Arc::clone(message));
                 }
             }
         }
-        out.sort_by(|left, right| left.id.cmp(&right.id));
+        out.sort_by_key(|message| message.seq);
         out
     }
 
@@ -334,23 +343,34 @@ impl BroadcastHub {
         occurrence_id: Option<String>,
         timestamp: String,
     ) -> Result<Arc<BroadcastMessage>, BroadcastError> {
-        let message = Arc::new(BroadcastMessage {
-            channel: channel.to_string(),
-            event,
-            payload,
-            id: Uuid::now_v7().to_string(),
-            occurrence_id: occurrence_id.clone(),
-            timestamp,
-        });
         let mut channels = lock(&self.channels);
         self.ensure_channel(&mut channels, channel)?;
         let state = channels.get_mut(channel).expect("channel inserted above");
         if let Some(occurrence_id) = occurrence_id.as_deref() {
             let cap = self.history_limit.max(self.capacity).max(1) * 4;
-            if !state.remember_occurrence(occurrence_id, cap) {
-                return Ok(message);
+            if state.seen_occurrences.contains(occurrence_id) {
+                return Ok(Arc::new(BroadcastMessage {
+                    channel: channel.to_string(),
+                    event,
+                    payload,
+                    id: String::new(),
+                    seq: 0,
+                    occurrence_id: Some(occurrence_id.to_string()),
+                    timestamp,
+                }));
             }
+            state.remember_occurrence(occurrence_id, cap);
         }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let message = Arc::new(BroadcastMessage {
+            channel: channel.to_string(),
+            event,
+            payload,
+            id: seq.to_string(),
+            seq,
+            occurrence_id,
+            timestamp,
+        });
         state.history.push_back(Arc::clone(&message));
         while state.history.len() > self.history_limit {
             state.history.pop_front();
@@ -517,6 +537,7 @@ impl BroadcastHubBuilder {
             consumer_group: self.consumer_group,
             routes: self.routes,
             channels: Mutex::new(HashMap::new()),
+            next_seq: AtomicU64::new(1),
         }
     }
 }

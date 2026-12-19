@@ -15,7 +15,11 @@ pub struct BroadcastMessage {
     /// Event body.
     pub payload: Value,
     /// Hub-assigned id, used as SSE `id` / `Last-Event-ID`.
+    /// This is the decimal form of [`Self::seq`].
     pub id: String,
+    /// Hub sequence assigned under the history lock. Delivery and replay
+    /// follow this order, including across channels.
+    pub seq: u64,
     /// Stable domain occurrence or bus message id, when the event came from
     /// the bus. Clients use this to apply notifications idempotently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +80,8 @@ pub enum ServerFrame {
         payload: Value,
         /// Event id.
         id: String,
+        /// Hub sequence. Delivery and `Last-Event-ID` follow this order.
+        seq: u64,
         /// Stable domain occurrence or bus message id, when present.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence_id: Option<String>,
@@ -99,6 +105,7 @@ impl ServerFrame {
             event: message.event.clone(),
             payload: message.payload.clone(),
             id: message.id.clone(),
+            seq: message.seq,
             occurrence_id: message.occurrence_id.clone(),
             timestamp: message.timestamp.clone(),
         }

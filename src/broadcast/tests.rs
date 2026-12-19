@@ -287,9 +287,90 @@ fn history_after_channels_replays_every_channel_past_the_stream_cursor() {
     let a1 = hub.publish("public:a", "tick", json!({"n": 1})).unwrap();
     let b1 = hub.publish("public:b", "tick", json!({"n": 2})).unwrap();
     let a2 = hub.publish("public:a", "tick", json!({"n": 3})).unwrap();
+    assert!(a1.seq < b1.seq && b1.seq < a2.seq);
     let replay = hub.history_after_channels(&["public:a".into(), "public:b".into()], Some(&a1.id));
     let ids: Vec<_> = replay.iter().map(|message| message.id.as_str()).collect();
     assert_eq!(ids, vec![b1.id.as_str(), a2.id.as_str()]);
+}
+
+#[tokio::test]
+async fn sse_holds_a_later_channel_until_the_earlier_event_is_delivered() {
+    use crate::broadcast::http::sse_hold;
+
+    let hub = Arc::new(BroadcastHub::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::clone(&hub));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    sse_hold::hold("public:a");
+    let mut response = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channels=public:a,public:b"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let first = hub.publish("public:a", "tick", json!({"ch": "a"})).unwrap();
+    let second = hub.publish("public:b", "tick", json!({"ch": "b"})).unwrap();
+    assert!(first.seq < second.seq);
+
+    let early = tokio::time::timeout(std::time::Duration::from_millis(150), response.chunk()).await;
+    assert!(
+        early.is_err(),
+        "channel b must not be delivered while channel a is held"
+    );
+
+    sse_hold::release();
+    let delivered_a = read_sse_json(&mut response).await;
+    let delivered_b = read_sse_json(&mut response).await;
+    assert_eq!(delivered_a["channel"], "public:a");
+    assert_eq!(delivered_b["channel"], "public:b");
+    assert_eq!(delivered_a["id"], first.id);
+    assert_eq!(delivered_b["id"], second.id);
+
+    drop(response);
+    let mut replay = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channels=public:a,public:b"
+        ))
+        .header("Last-Event-ID", first.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    let replayed = read_sse_json(&mut replay).await;
+    assert_eq!(replayed["channel"], "public:b");
+    assert_eq!(replayed["id"], second.id);
+}
+
+async fn read_sse_json(response: &mut reqwest::Response) -> serde_json::Value {
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let chunk = tokio::time::timeout(remaining, response.chunk())
+            .await
+            .expect("sse timed out")
+            .expect("sse error")
+            .expect("sse closed");
+        buf.extend_from_slice(&chunk);
+        let text = String::from_utf8_lossy(&buf);
+        for block in text.split("\n\n") {
+            for line in block.lines() {
+                if let Some(data) = line.strip_prefix("data:") {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(data.trim()) {
+                        if value.get("payload").is_some() {
+                            return value;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
