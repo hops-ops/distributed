@@ -19,6 +19,7 @@ use crate::client_compiler::{
     check_client_project, compile_client, write_client_project, ClientCompileInput, ClientDocument,
     ClientSurfaceIdentity,
 };
+use crate::generate::{generate, parse_name, GenerateKind};
 use crate::js_framework::watch_local_javascript;
 use crate::lifecycle::program::{self, UiOutput};
 use crate::lifecycle::{
@@ -64,6 +65,9 @@ pub enum DistributedCommands {
     Schema(SchemaArgs),
     /// Extract the embedded Distributed agent skills into a project
     Skills(SkillsArgs),
+    /// Scaffold an aggregate, saga, projection, or route module
+    #[command(visible_alias = "g")]
+    Generate(GenerateArgs),
     /// Inspect, redrive and discard a service's dead letters
     DeadLetters(crate::operations::DeadLettersArgs),
     /// List a service's stopped projections and their repair handles
@@ -149,6 +153,39 @@ pub struct DevArgs {
     /// Maximum wait for another lifecycle build process
     #[arg(long, default_value_t = 10_000)]
     pub lock_timeout_ms: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct GenerateArgs {
+    #[command(subcommand)]
+    pub command: GenerateCommands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GenerateCommands {
+    /// Scaffold a `#[sourced]` aggregate with snapshot, commands, events, and tests
+    Aggregate(GenerateTargetArgs),
+    /// Scaffold a `SagaDefinition` process manager with compensation and tests
+    Saga(GenerateTargetArgs),
+    /// Scaffold a read model and `ReadModelWritePlanBuilder` projector with tests
+    Projection(GenerateTargetArgs),
+    /// Scaffold a `Routes::for_aggregate` module
+    Route(GenerateTargetArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GenerateTargetArgs {
+    /// Type name (`Order`, `order`, or `order-item`)
+    pub name: String,
+    /// Project root that will receive `src/...` files
+    #[arg(long, default_value = ".")]
+    pub path: PathBuf,
+    /// Print the files that would be written; do not touch the filesystem
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Overwrite files whose on-disk content differs from the generator output
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -453,6 +490,7 @@ pub fn run(args: &DistributedArgs) -> Result<(), Box<dyn Error>> {
             SkillsCommands::Init(init) => run_skills_init(init),
             SkillsCommands::List => run_skills_list(),
         },
+        DistributedCommands::Generate(generate) => run_generate(generate),
         DistributedCommands::DeadLetters(args) => print(crate::operations::run_dead_letters(args)),
         DistributedCommands::Projections(args) => print(crate::operations::run_projections(args)),
         DistributedCommands::Outbox(args) => print(crate::operations::run_outbox(args)),
@@ -867,6 +905,59 @@ fn run_skills_list() -> Result<(), Box<dyn Error>> {
         .unwrap_or(0);
     for skill in embedded_skills() {
         println!("{:width$}  {}", skill.name, skill.description);
+    }
+    Ok(())
+}
+
+fn run_generate(args: &GenerateArgs) -> Result<(), Box<dyn Error>> {
+    let (kind, target) = match &args.command {
+        GenerateCommands::Aggregate(target) => (GenerateKind::Aggregate, target),
+        GenerateCommands::Saga(target) => (GenerateKind::Saga, target),
+        GenerateCommands::Projection(target) => (GenerateKind::Projection, target),
+        GenerateCommands::Route(target) => (GenerateKind::Route, target),
+    };
+    let name = parse_name(&target.name)?;
+    let project = generate(kind, &name);
+    let root = absolute_path(&target.path)?;
+    if target.dry_run {
+        println!(
+            "dry-run: {} {} would write {} file(s) under {}",
+            kind.as_str(),
+            name.pascal,
+            project.files.len(),
+            display_path(&root)
+        );
+        for file in &project.files {
+            println!("  {}", file.path);
+            println!("{}", file.contents);
+        }
+        return Ok(());
+    }
+    if !root.exists() {
+        return Err(format!("project path {} does not exist", root.display()).into());
+    }
+    if !root.is_dir() {
+        return Err(format!("project path {} is not a directory", root.display()).into());
+    }
+    for file in &project.files {
+        let dest = root.join(&file.path);
+        if dest.exists() && !target.force {
+            let existing = fs::read_to_string(&dest).unwrap_or_default();
+            if existing == file.contents {
+                println!("unchanged {}", display_path(&dest));
+                continue;
+            }
+            return Err(format!(
+                "{} already exists; re-run with --force to overwrite or --dry-run to preview",
+                dest.display()
+            )
+            .into());
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, &file.contents)?;
+        println!("created {}", display_path(&dest));
     }
     Ok(())
 }

@@ -155,6 +155,25 @@ selective restarts, readiness, cancellation, and descendant cleanup:
 make test-cli-lifecycle
 ```
 
+## `distributed generate` / `distributed g` — scaffold modules
+
+```bash
+distributed generate aggregate Order     # src/models/order.rs
+distributed g saga Transfer              # src/sagas/transfer.rs
+distributed generate projection Order    # src/read_models/order.rs
+distributed generate route Order         # src/routes/order.rs
+distributed generate aggregate Order --dry-run
+```
+
+Each generator writes one deterministic path under `src/`. `--dry-run` prints
+the files and writes nothing. An existing file with different contents is
+refused unless `--force`. `--path` selects the project root (default `.`).
+
+Generated aggregates use `#[sourced]`, `#[event(..., version = 1)]`,
+`#[derive(Snapshot)]`, a domain error enum, and unit tests. Sagas implement
+`SagaDefinition` with compensating commands. Projections stage rows with
+`ReadModelWritePlanBuilder`. Routes start at `Routes::for_aggregate`.
+
 ## `distributed skills init` — extract agent skills into a project
 
 ```bash
@@ -163,8 +182,10 @@ distributed skills list                    # names + descriptions of the embedde
 ```
 
 Materializes the **agent skills** embedded in the binary — markdown guidance
-for coding agents on using Distributed (`distributed-usage`, `distributed-deploy`,
-`distributed-schema`) — into `.distributed/skills/<name>/SKILL.md` (override
+for coding agents on using Distributed (`distributed-usage`, `distributed-aggregate`,
+`distributed-saga`, `distributed-read-model`, `distributed-service`,
+`distributed-deploy`, `distributed-schema`, `distributed-graphql`,
+`distributed-game`) — into `.distributed/skills/<name>/SKILL.md` (override
 the container with `--path <dir>`, which yields `<dir>/skills/...`). No network
 and no repo checkout: the binary carries the guidance that matches its
 own version.
