@@ -9,6 +9,10 @@ description = "HTTP/GraphQL behavioral suite for e2e-ui"
 name = "behavioral"
 path = "tests/behavioral.rs"
 
+[[test]]
+name = "analytics"
+path = "tests/analytics.rs"
+
 [dependencies]
 distributed = { workspace = true }
 e2e-service = { path = "../service" }
@@ -20,6 +24,7 @@ reqwest = { workspace = true }
 sqlx = { workspace = true }
 uuid = { workspace = true }
 jsonwebtoken = { workspace = true }
+async-trait = "0.1"
 
 [dev-dependencies]
 distributed = { workspace = true }

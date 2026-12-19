@@ -16,6 +16,7 @@ use distributed::microsvc::{
     spawn_service_consumer_loop, LifecycleGate, PostgresStores, SqlStores, SqliteStores,
 };
 
+use crate::analytics::{spawn_forwarder, start as start_analytics};
 use crate::modules::graphql::build_graphql_engine_with_delivery;
 use crate::{build_service, read_models, serve, spawn_scrape_from_env, E2E_UI_APPLICATION};
 
@@ -62,16 +63,22 @@ async fn host<St: SqlStores>(
     backend: &str,
     stores: St,
     options: HostOptions,
-) -> Result<(), BoxError> {
+) -> Result<(), BoxError>
+where
+    St::Bus: Clone,
+{
     let read_models = read_models();
     stores.bootstrap_read_models(read_models.catalog()).await?;
 
     let change_rx = stores.read_model_changes();
     // Under `distributed dev`, only the active generation may write.
     let lifecycle = LifecycleGate::from_env();
+    let analytics = start_analytics();
+    spawn_forwarder(stores.bus(BUS_GROUP), analytics.client.clone());
     let service = build_service(&stores)
         .with_lifecycle(lifecycle.clone())
-        .with_bus(stores.bus(BUS_GROUP));
+        .with_bus(stores.bus(BUS_GROUP))
+        .with_analytics(analytics.client);
     let versions = if options.delivery != DeliveryCapabilities::default() {
         Some(
             GatewayVersionStore::install(

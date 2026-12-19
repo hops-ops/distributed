@@ -96,6 +96,13 @@ command id as `idempotency_key`. PostHog batches copy that key to
 Forwarder dispatch always succeeds. A full analytics queue drops the
 analytics copy; the bus delivery is still acknowledged.
 
+`tests/e2e-ui` attaches this capture on the application host with an
+in-process sink and `custom_property_allowlist = ["status"]`. The suite
+covers an authenticated create, a repeated command id, a denied complete,
+and a redelivered `todo.created` occurrence. Only `status` is copied as a
+custom property; `title` stays off the sink. A failed sink still leaves the
+command, the projection, and a later read successful.
+
 ## Never blocks a command
 
 The client owns a bounded queue (`max_queue_size`, default 10_000) and a

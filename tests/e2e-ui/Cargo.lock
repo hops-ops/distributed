@@ -817,6 +817,7 @@ dependencies = [
 name = "e2e-suite"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "distributed",
  "e2e-readmodels",
  "e2e-service",

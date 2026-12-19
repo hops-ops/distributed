@@ -12,6 +12,7 @@
 //! Domain crates stay pure aggregates; read models live in `e2e-readmodels`;
 //! portable projections in `e2e-projections`.
 
+pub mod analytics;
 mod application;
 pub mod handlers;
 mod host;
