@@ -551,6 +551,10 @@ smoke() {
 	(cd "$CLIENT" && npm run --silent check && npx vite build --logLevel warn)
 	client_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm test --silent)
 	keep_output client-tests client_tests
+	# The existing smoke environment installs Chromium for SvelteKit. Verify
+	# the Babylon arrival path here too, without requiring Rust WebGPU.
+	arrival_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm run --silent test:arrival)
+	keep_output arrival-tests arrival_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
 	ensure_sveltekit
 	ensure_cli

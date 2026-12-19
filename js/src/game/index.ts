@@ -187,3 +187,4 @@ export {
 	type RenderedEntity,
 	type ZoneRole
 } from './client.js';
+export { PlayableArrival, type PlayableArrivalMetrics } from './arrival.js';

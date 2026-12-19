@@ -51,10 +51,12 @@
  * commit settled) → `profile`.
  */
 import {
+	PlayableArrival,
 	watchZones,
 	type EntityFields,
 	type FieldValue,
 	type FreezeMessage,
+	type GameConnection,
 	type GameSocketFactory,
 	type RenderedEntity,
 	type ResumeMessage,
@@ -334,8 +336,19 @@ export type ContentInfo = Readonly<{
 	packs: readonly pit.ContentPack[];
 }>;
 
+type ArrivalGate = 'authority' | 'player' | 'scene' | 'controls';
+type ArrivalKind = 'initial' | 'handoff' | 'reconnect';
+
 export type MobPitClient = pit.MobpitClient &
 	Readonly<{
+		/** First playable frame metrics, separate from connection handoff timings. */
+		arrival: PlayableArrival<ArrivalGate, ArrivalKind>;
+		connectForArrival(zone: string): ReturnType<pit.MobpitClient['client']['connect']>;
+		/** Call for a command sampled by this renderer, with the sequence actually sent. */
+		noteArrivalInput(sequence: number | undefined): void;
+		/** Call only after a completed render of the current room and avatar. */
+		reportArrivalFrame(frame: { attempt: number; sceneReady: boolean; playerRendered: boolean }): void;
+		arrivalStatus(): string;
 		hello(): pit.HelloEvent | undefined;
 		/** The tiers above the room (hood, borough, city), latest. */
 		world(): pit.WorldTiers | undefined;
@@ -486,6 +499,67 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	};
 	typed.client.on('authority', setRoomContext);
 	typed.on('hello', setRoomContext);
+	// A new Welcome resets the replica; only the new authority's own Hello
+	// and live entity can satisfy the avatar gate. A carried predicted pose,
+	// observer replica, or previous session can still be drawn in the meantime.
+	const arrival = new PlayableArrival<ArrivalGate, ArrivalKind>(['authority', 'player', 'scene', 'controls']);
+	let confirmedConnection: GameConnection | undefined;
+	let confirmedHello: pit.HelloEvent | undefined;
+	let sampledInput = false;
+	let offDisconnect: (() => void) | undefined;
+	const beginArrival = (kind: ArrivalKind, zone: string) => {
+		offDisconnect?.();
+		offDisconnect = undefined;
+		confirmedConnection = undefined;
+		confirmedHello = undefined;
+		sampledInput = false;
+		return arrival.begin(kind, zone);
+	};
+	typed.client.on('handoff', ({ to }) => beginArrival('handoff', to));
+	typed.client.on('handoffFailed', ({ from }) => beginArrival('reconnect', from));
+	typed.client.on('authority', (zone) => {
+		const attempt = arrival.snapshot();
+		if (attempt?.status !== 'pending' || attempt.destination !== zone) {
+			beginArrival(attempt === undefined ? 'initial' : 'reconnect', zone);
+		}
+		offDisconnect?.();
+		const connection = typed.client.authority!.connection;
+		confirmedConnection = connection;
+		const current = arrival.snapshot();
+		if (current !== undefined) arrival.setReady(current.id, 'authority', connection.role === 'player');
+		confirmedHello = undefined;
+		sampledInput = false;
+		offDisconnect = connection.on('disconnect', () => {
+			if (typed.client.authority?.connection === connection && confirmedConnection === connection) {
+				beginArrival('reconnect', zone);
+			}
+		});
+	});
+	typed.client.on('zoneClosed', (zone) => {
+		const attempt = arrival.snapshot();
+		if (zone === typed.client.authority?.zoneId && zone === attempt?.destination) arrival.cancel(attempt.id);
+	});
+	typed.on('hello', (event, zone) => {
+		const authority = typed.client.authority;
+		if (authority?.zoneId === zone && authority.connection === confirmedConnection && authority.connection.state === 'open') {
+			confirmedHello = event;
+		}
+	});
+	const reportArrivalFrame = (frame: { attempt: number; sceneReady: boolean; playerRendered: boolean }) => {
+		const attempt = arrival.snapshot();
+		if (attempt?.status !== 'pending' || frame.attempt !== attempt.id) return;
+		const { sceneReady, playerRendered } = frame;
+		const authority = typed.client.authority;
+		const connection = authority?.connection;
+		const confirmed = authority !== undefined && connection !== undefined && connection === confirmedConnection &&
+			connection.state === 'open' && connection.role === 'player' && authority.zoneId === attempt.destination;
+		const player = confirmed && confirmedHello !== undefined ? authority.replica.get(confirmedHello.entity) : undefined;
+		arrival.setReady(attempt.id, 'authority', confirmed);
+		arrival.setReady(attempt.id, 'player', playerRendered && player !== undefined && pit.isPlayer(player) && !pit.playerFields(player).dead);
+		arrival.setReady(attempt.id, 'scene', sceneReady && confirmedHello !== undefined);
+		arrival.setReady(attempt.id, 'controls', confirmed && sampledInput && connection.canSendInput() && (typed.prediction?.loaded() ?? true));
+		arrival.rendered(attempt.id);
+	};
 	const profile = latest<pit.Profile>((h) => typed.on('profile', h));
 	// Only the own room's view of the tiers (watched neighbours send theirs too).
 	let world: pit.WorldTiers | undefined;
@@ -659,6 +733,34 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	(reachTimer as { unref?: () => void }).unref?.();
 	return {
 		...typed,
+		arrival,
+		connectForArrival: async (zone) => {
+			const authority = typed.client.authority;
+			if (authority?.zoneId === zone && authority.connection === confirmedConnection && authority.connection.state === 'open') {
+				return typed.client.connect(zone);
+			}
+			const attempt = beginArrival(arrival.snapshot() === undefined ? 'initial' : 'reconnect', zone);
+			try {
+				return await typed.client.connect(zone);
+			} catch (error) {
+				arrival.cancel(attempt);
+				throw error;
+			}
+		},
+		noteArrivalInput: (sequence) => {
+			if (sequence !== undefined && confirmedConnection !== undefined && typed.client.authority?.connection === confirmedConnection) {
+				sampledInput = true;
+				const attempt = arrival.snapshot();
+				if (attempt !== undefined) arrival.setReady(attempt.id, 'controls', confirmedConnection.canSendInput() && (typed.prediction?.loaded() ?? true));
+			}
+		},
+		reportArrivalFrame,
+		arrivalStatus: () => {
+			const attempt = arrival.snapshot();
+			if (attempt === undefined) return '—';
+			if (attempt.status === 'playable') return `${attempt.kind} · ${attempt.firstPlayableMs!.toFixed(1)} ms`;
+			return `${attempt.kind} · ${attempt.status} (${Object.keys(attempt.readyAt).length}/4 gates)`;
+		},
 		hello: hello.get,
 		world: () => world,
 		profile: profile.get,
@@ -688,6 +790,9 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			return new Promise((resolve) => waiters.set(id, resolve));
 		},
 		close: () => {
+			const attempt = arrival.snapshot();
+			if (attempt !== undefined) arrival.cancel(attempt.id);
+			offDisconnect?.();
 			clearInterval(reachTimer);
 			watcher?.stop();
 			typed.client.close();

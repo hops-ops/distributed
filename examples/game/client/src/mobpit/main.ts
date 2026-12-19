@@ -1002,7 +1002,7 @@ function sendCommandFrame(): void {
 		}
 	}
 	fireQueued = false;
-	client.sendInput(input);
+	pit.noteArrivalInput(client.sendInput(input));
 }
 
 // ---- shot markers: yellow where you saw it land, then green (the room
@@ -1247,6 +1247,13 @@ const crosshair = div('pit-crosshair', document.body);
 crosshair.textContent = '+';
 
 // ---- frame ----
+let arrivalFrame: Parameters<typeof pit.reportArrivalFrame>[0] | undefined;
+scene.onAfterRenderObservable.add(() => {
+	if (arrivalFrame !== undefined) {
+		pit.reportArrivalFrame({ ...arrivalFrame, sceneReady: arrivalFrame.sceneReady && scene.getActiveIndices() > 0 });
+		arrivalFrame = undefined;
+	}
+});
 stage.onFrame((now, dtMs) => {
 	applySky(dtMs);
 	commandFrames.update(now, sendCommandFrame);
@@ -1259,6 +1266,7 @@ stage.onFrame((now, dtMs) => {
 	const rendered = withoutHomeCopies(client.render());
 	const seen = new Set<string>();
 	let me: { at: Vector3; hp: number; dead: boolean } | undefined;
+	let playerRendered = false;
 	let stats: PitFields | undefined;
 	const loopStart = performance.now();
 	updateFrustum();
@@ -1341,6 +1349,7 @@ stage.onFrame((now, dtMs) => {
 			for (const m of [visual.body, visual.hpBack]) m.setEnabled(visible);
 		} else {
 			const player = playerFields(entity);
+			if (entity.authoritative && !entity.stale && entity.zoneId === here && entity.id === hello?.entity) playerRendered = true;
 			const { x, y, z, dead, face, swing } = player;
 			if (now < visual.stopUntil) {
 				showHp(visual, visual.hpBack.position, dead ? 0 : player.hp / PLAYER_HP, dtMs);
@@ -1457,6 +1466,17 @@ stage.onFrame((now, dtMs) => {
 	hud.row('Interest', hello === undefined ? '—' : `${hello.viewRadius} m ring · ${rendered.filter((e) => isMob(e) && !e.stale).length} mobs replicated`);
 	if (here !== undefined) showRoom(here);
 	panels.update(now, rendered, me, stage.view() === 'first');
+	hud.row('First playable frame', pit.arrivalStatus());
+	const arrival = pit.arrival.snapshot();
+	if (arrival?.status === 'pending') {
+		const chunk = here === undefined ? undefined : chunks.get(here);
+		arrivalFrame = {
+			attempt: arrival.id,
+			playerRendered: playerRendered && me !== undefined,
+			sceneReady: chunk !== undefined && chunk.biome !== undefined && chunk.seed === hello?.seed &&
+				chunk.node.isEnabled() && scene.activeCamera !== null && scene.isReady()
+		};
+	}
 });
 
 declare global {
@@ -1488,5 +1508,5 @@ window.mobpit = {
 	client.setContentVersion(live?.state?.version ?? '');
 	const zone = forcedZone ?? (await pitApi.startRoom(api.guest).catch(() => DEFAULT_ZONE));
 	origin = parseRoom(zone) ?? origin;
-	await client.connect(zone);
+	await pit.connectForArrival(zone);
 })().catch((error: unknown) => hud.row('Status', `failed: ${String(error)}`));

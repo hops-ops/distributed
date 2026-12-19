@@ -51,9 +51,12 @@ test('rooms on celld: kills settle, doorways hand over, left rooms sleep and res
 		// and nothing wakes it before the player walks back in.
 		const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
 		clients.push(pit.client);
-		const welcome = await pit.client.connect('pit.0.0');
+		const welcome = await pit.connectForArrival('pit.0.0');
 		assert.deepEqual(welcome.schema.kinds.map((k) => k.name), ['player', 'mob', 'pillar', 'pit']);
 		const hello = await pit.ready;
+		const initial = pit.arrival.snapshot();
+		assert.equal(initial.kind, 'initial');
+		assert.equal(initial.status, 'pending', 'a transport welcome alone is not a rendered frame');
 		assert.deepEqual([hello.roomX, hello.roomY, hello.restored], [0, 0, false]);
 		await until(() => pit.profile() !== undefined, 10_000, 'profile from the cell');
 		assert.equal(pit.profile().source, 'cell');
@@ -85,6 +88,12 @@ test('rooms on celld: kills settle, doorways hand over, left rooms sleep and res
 		assert.equal(east.room, 'pit.1.0');
 		assertContinuous(east.trace, 'pit.0.0', 'pit.1.0');
 		await until(() => pit.hello()?.roomX === 1, 10_000, 'hello of the next room');
+		const transfer = pit.arrival.snapshot();
+		assert.equal(transfer.kind, 'handoff');
+		assert.equal(transfer.destination, east.room);
+		assert.ok(transfer.id > initial.id);
+		pit.reportArrivalFrame({ attempt: initial.id, sceneReady: true, playerRendered: true });
+		assert.deepEqual(pit.arrival.snapshot(), transfer, 'a frame from the old room cannot complete the new attempt');
 		// The left room empties: dormant, then hibernated.
 		const status = async (zone) => (await pitApi.rooms()).rooms.find((r) => r.zone === zone)?.status;
 		await eventually(async () => (await status('pit.0.0')) === 'hibernated', 30_000, 'pit.0.0 hibernated');
@@ -95,6 +104,8 @@ test('rooms on celld: kills settle, doorways hand over, left rooms sleep and res
 		const west = await walkThroughDoor(pit, [-1, 0]);
 		assert.equal(west.room, 'pit.0.0');
 		assertContinuous(west.trace, 'pit.1.0', 'pit.0.0');
+		assert.ok(pit.arrival.snapshot().id > transfer.id);
+		assert.equal(pit.arrival.snapshot().destination, west.room);
 		await until(() => pit.hello()?.roomX === 0, 10_000, 'hello of the entrance again');
 		assert.equal(pit.hello().restored, true, 'restored from hibernation');
 		assert.equal(pit.hello().roomKills, roomKills);

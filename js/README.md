@@ -970,6 +970,16 @@ server-side lag compensation (`replica.interpolationDelayMs`,
 `connection.stats` exposes cumulative bytes/messages in and out (Delta bytes
 separately) for bandwidth HUDs.
 
+### Measuring playable arrivals
+
+`PlayableArrival` from `@hops-ops/distributed/game` records game-defined
+gates separately from network handoff metrics. Start an attempt with
+`begin(kind, destination)` and pass that ID to every `setReady(id, gate, ready)`
+and `rendered(id)` call. Report a frame only after the destination was drawn.
+A later attempt invalidates old callbacks. Gates can be revoked before the
+first playable frame. `snapshot()` reports the gate timestamps and elapsed
+`firstPlayableMs` on the same monotonic clock. The tracker never blocks input.
+
 ### Generated game clients
 
 Rather than writing `encodeInput`, field names, event ids, correction
