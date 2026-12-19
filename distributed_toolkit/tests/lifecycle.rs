@@ -1,7 +1,13 @@
-//! Toolkit aggregate lifecycle: flags, webhooks, moderation.
+//! Toolkit aggregate lifecycle: flags, webhooks, moderation, notifications, billing.
 
 use distributed::{AggregateBuilder, InMemoryRepository};
-use distributed_toolkit::{FeatureFlag, ModerationReview, WebhookEndpoint};
+use distributed_identity::entitlements::EntitlementSubjectKind;
+use distributed_toolkit::billing::BillingProvider;
+use distributed_toolkit::notifications::{Channel, QueueNotification};
+use distributed_toolkit::{
+    BillingAccount, FeatureFlag, ModerationReview, Notification, Subscription, WebhookEndpoint,
+};
+use std::collections::BTreeMap;
 
 #[tokio::test]
 async fn feature_flag_webhook_and_review_round_trip() {
@@ -36,4 +42,60 @@ async fn feature_flag_webhook_and_review_round_trip() {
     review.approve("mod", &["moderator"], "ok", 2).unwrap();
     reviews.publish_events().commit(&mut review).await.unwrap();
     assert_eq!(reviews.get("r1").await.unwrap().unwrap().audit.len(), 2);
+
+    let notifications = InMemoryRepository::new().aggregate::<Notification>();
+    let mut notification = Notification::default();
+    notification
+        .queue(QueueNotification {
+            notification_id: "n1".into(),
+            principal_id: "user-1".into(),
+            category: "billing".into(),
+            channel: Channel::InApp,
+            destination: "user-1".into(),
+            template_key: "invoice.paid".into(),
+            template_vars: BTreeMap::new(),
+            queued_at_ms: 1,
+        })
+        .unwrap();
+    notifications
+        .publish_events()
+        .commit(&mut notification)
+        .await
+        .unwrap();
+
+    let accounts = InMemoryRepository::new().aggregate::<BillingAccount>();
+    let mut account = BillingAccount::default();
+    account
+        .open(
+            "acct-1",
+            EntitlementSubjectKind::User,
+            "user-1",
+            BillingProvider::Stripe,
+            "user@example.com",
+        )
+        .unwrap();
+    accounts
+        .publish_events()
+        .commit(&mut account)
+        .await
+        .unwrap();
+
+    let subscriptions = InMemoryRepository::new().aggregate::<Subscription>();
+    let mut subscription = Subscription::default();
+    subscription
+        .start(distributed_toolkit::billing::StartSubscription {
+            subscription_id: "sub-1".into(),
+            account_id: "acct-1".into(),
+            provider: BillingProvider::Stripe,
+            provider_subscription_id: "sub_123".into(),
+            plan: "pro".into(),
+            status: distributed_toolkit::billing::SubscriptionStatus::Active,
+            current_period_end_ms: None,
+        })
+        .unwrap();
+    subscriptions
+        .publish_events()
+        .commit(&mut subscription)
+        .await
+        .unwrap();
 }
