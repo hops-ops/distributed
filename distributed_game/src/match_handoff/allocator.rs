@@ -8,10 +8,45 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::facts::BoxFuture;
 
 use super::instance::{FleetTier, MatchId};
+
+/// Annotation that keeps the full allocation attempt key on the provider object.
+const ATTEMPT_ANNOTATION: &str = "distributed.game/attempt-id";
+/// Annotation that keeps the raw match id when the label had to be rewritten.
+const MATCH_ANNOTATION: &str = "distributed.game/match-id";
+
+/// Label-safe lookup key for `attempt_id`. Kubernetes label values cannot
+/// contain `:` and are capped at 63 characters, so the label is a hash and
+/// the full attempt stays in [`ATTEMPT_ANNOTATION`].
+fn attempt_label(attempt_id: &str) -> String {
+    let digest = Sha256::digest(attempt_id.as_bytes());
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn is_k8s_label_value(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 63 {
+        return false;
+    }
+    let bytes = raw.as_bytes();
+    let alnum = |b: u8| b.is_ascii_alphanumeric();
+    alnum(bytes[0])
+        && alnum(bytes[bytes.len() - 1])
+        && bytes
+            .iter()
+            .all(|b| alnum(*b) || matches!(*b, b'-' | b'_' | b'.'))
+}
+
+fn k8s_label_value(raw: &str) -> String {
+    if is_k8s_label_value(raw) {
+        raw.to_string()
+    } else {
+        attempt_label(raw)
+    }
+}
 
 /// Where a match server is reachable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +117,13 @@ pub trait JsonHttpClient: Send + Sync + 'static {
         body: &'a Value,
     ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>>;
 
+    /// GET JSON; returns status and parsed body (empty object if no body).
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>>;
+
     /// DELETE; returns status.
     fn delete<'a>(
         &'a self,
@@ -99,9 +141,12 @@ pub struct MemoryHttpClient {
 #[derive(Debug, Default)]
 struct MemoryHttpState {
     posts: Vec<(String, Value)>,
+    gets: Vec<String>,
     deletes: Vec<String>,
     post_status: u16,
     post_body: Value,
+    get_status: u16,
+    get_body: Value,
     delete_status: u16,
 }
 
@@ -112,9 +157,12 @@ impl MemoryHttpClient {
         Self {
             inner: Mutex::new(MemoryHttpState {
                 posts: Vec::new(),
+                gets: Vec::new(),
                 deletes: Vec::new(),
                 post_status,
                 post_body,
+                get_status: 200,
+                get_body: json!({ "items": [] }),
                 delete_status,
             }),
         }
@@ -128,6 +176,11 @@ impl MemoryHttpClient {
     /// Recorded DELETE urls.
     pub fn deletes(&self) -> Vec<String> {
         self.inner.lock().expect("http").deletes.clone()
+    }
+
+    /// Recorded GET urls.
+    pub fn gets(&self) -> Vec<String> {
+        self.inner.lock().expect("http").gets.clone()
     }
 }
 
@@ -146,6 +199,22 @@ impl JsonHttpClient for MemoryHttpClient {
             state.post_status
         };
         let body = state.post_body.clone();
+        Box::pin(async move { Ok((status, body)) })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        _headers: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
+        let mut state = self.inner.lock().expect("http");
+        state.gets.push(url.to_string());
+        let status = if state.get_status == 0 {
+            200
+        } else {
+            state.get_status
+        };
+        let body = state.get_body.clone();
         Box::pin(async move { Ok((status, body)) })
     }
 
@@ -202,6 +271,26 @@ impl JsonHttpClient for ReqwestJsonClient {
     ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
         Box::pin(async move {
             let mut request = self.client.post(url).json(body);
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|e| AllocatorError(e.to_string()))?;
+            let status = response.status().as_u16();
+            let body = response.json::<Value>().await.unwrap_or(Value::Null);
+            Ok((status, body))
+        })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
+        Box::pin(async move {
+            let mut request = self.client.get(url);
             for (name, value) in headers {
                 request = request.header(name, value);
             }
@@ -487,11 +576,23 @@ impl<C> AgonesAllocator<C> {
                 .entry("region".into())
                 .or_insert_with(|| region.clone());
         }
-        let mut labels = request.labels.clone();
-        labels.insert("match-id".into(), request.match_id.to_string());
-        labels.insert("fleet-tier".into(), request.fleet_tier.as_str().into());
+        let mut labels = BTreeMap::new();
+        for (key, value) in &request.labels {
+            labels.insert(key.clone(), k8s_label_value(value));
+        }
+        let match_id = request.match_id.to_string();
+        labels.insert("match-id".into(), k8s_label_value(&match_id));
+        labels.insert(
+            "fleet-tier".into(),
+            k8s_label_value(request.fleet_tier.as_str()),
+        );
+        let mut annotations: BTreeMap<String, String> = BTreeMap::new();
+        if labels.get("match-id") != Some(&match_id) {
+            annotations.insert(MATCH_ANNOTATION.into(), match_id);
+        }
         if !request.attempt_id.is_empty() {
-            labels.insert("attempt-id".into(), request.attempt_id.clone());
+            labels.insert("attempt-id".into(), attempt_label(&request.attempt_id));
+            annotations.insert(ATTEMPT_ANNOTATION.into(), request.attempt_id.clone());
         }
         json!({
             "apiVersion": "allocation.agones.dev/v1",
@@ -501,9 +602,19 @@ impl<C> AgonesAllocator<C> {
             },
             "spec": {
                 "selectors": [{ "matchLabels": match_labels }],
-                "metadata": { "labels": labels },
+                "metadata": { "labels": labels, "annotations": annotations },
             }
         })
+    }
+
+    /// URL listing GameServers already stamped with this attempt.
+    pub fn gameserver_list_url(&self, attempt_id: &str) -> String {
+        format!(
+            "{}/apis/agones.dev/v1/namespaces/{}/gameservers?labelSelector=attempt-id%3D{}",
+            self.config.endpoint,
+            self.config.namespace,
+            attempt_label(attempt_id)
+        )
     }
 
     /// Parse an allocated `GameServerAllocation` response.
@@ -561,6 +672,25 @@ impl<C> AgonesAllocator<C> {
         })
     }
 
+    fn parse_gameserver(
+        &self,
+        request: &AllocationRequest,
+        body: &Value,
+    ) -> Result<AllocatedEndpoint, AllocatorError> {
+        let name = body
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AllocatorError("agones gameserver missing name".into()))?;
+        let mut allocation = body.clone();
+        if let Some(status) = allocation.get_mut("status") {
+            if status.get("gameServerName").is_none() {
+                status["gameServerName"] = Value::String(name.to_string());
+            }
+        }
+        self.parse_allocation(request, &allocation)
+    }
+
     fn headers(&self) -> Vec<(String, String)> {
         let mut headers = vec![("content-type".into(), "application/json".into())];
         if let Some(token) = &self.config.auth_token {
@@ -570,22 +700,76 @@ impl<C> AgonesAllocator<C> {
     }
 }
 
+impl<C: JsonHttpClient> AgonesAllocator<C> {
+    async fn find_attempt(
+        &self,
+        request: &AllocationRequest,
+    ) -> Result<Option<AllocatedEndpoint>, AllocatorError> {
+        if request.attempt_id.is_empty() {
+            return Ok(None);
+        }
+        let url = self.gameserver_list_url(&request.attempt_id);
+        let headers = self.headers();
+        let (status, body) = self.client.get_json(&url, &headers).await?;
+        if !(200..300).contains(&status) {
+            return Err(AllocatorError(format!("agones list HTTP {status}: {body}")));
+        }
+        let mut found = Vec::new();
+        if let Some(items) = body.get("items").and_then(Value::as_array) {
+            for item in items {
+                let annotated = item
+                    .pointer("/metadata/annotations")
+                    .and_then(|annotations| annotations.get(ATTEMPT_ANNOTATION))
+                    .and_then(Value::as_str);
+                if annotated != Some(request.attempt_id.as_str()) {
+                    continue;
+                }
+                let state = item
+                    .pointer("/status/state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if state != "Allocated" {
+                    continue;
+                }
+                found.push(self.parse_gameserver(request, item)?);
+            }
+        }
+        found.sort_by(|left, right| left.allocation_id.cmp(&right.allocation_id));
+        Ok(found.into_iter().next())
+    }
+}
+
 impl<C: JsonHttpClient> MatchAllocator for AgonesAllocator<C> {
     fn allocate<'a>(
         &'a self,
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
         Box::pin(async move {
+            if let Some(existing) = self.find_attempt(&request).await? {
+                return Ok(existing);
+            }
             let url = self.config.allocation_url();
             let body = self.allocation_body(&request);
             let headers = self.headers();
-            let (status, response) = self.client.post_json(&url, &headers, &body).await?;
-            if !(200..300).contains(&status) {
-                return Err(AllocatorError(format!(
-                    "agones allocate HTTP {status}: {response}"
-                )));
+            match self.client.post_json(&url, &headers, &body).await {
+                Ok((status, response)) if (200..300).contains(&status) => {
+                    self.parse_allocation(&request, &response)
+                }
+                Ok((status, response)) => {
+                    if let Some(existing) = self.find_attempt(&request).await? {
+                        return Ok(existing);
+                    }
+                    Err(AllocatorError(format!(
+                        "agones allocate HTTP {status}: {response}"
+                    )))
+                }
+                Err(error) => {
+                    if let Some(existing) = self.find_attempt(&request).await? {
+                        return Ok(existing);
+                    }
+                    Err(error)
+                }
             }
-            self.parse_allocation(&request, &response)
         })
     }
 
@@ -662,6 +846,11 @@ impl FlyMachinesConfig {
     /// Create-machine URL.
     pub fn create_url(&self) -> String {
         format!("{}/v1/apps/{}/machines", self.api_base, self.app)
+    }
+
+    /// List-machines URL.
+    pub fn list_url(&self) -> String {
+        self.create_url()
     }
 
     /// Delete-machine URL.
@@ -788,22 +977,72 @@ impl<C> FlyMachinesAllocator<C> {
     }
 }
 
+impl<C: JsonHttpClient> FlyMachinesAllocator<C> {
+    async fn find_attempt(
+        &self,
+        request: &AllocationRequest,
+    ) -> Result<Option<AllocatedEndpoint>, AllocatorError> {
+        if request.attempt_id.is_empty() {
+            return Ok(None);
+        }
+        let url = self.config.list_url();
+        let headers = self.headers();
+        let (status, body) = self.client.get_json(&url, &headers).await?;
+        if !(200..300).contains(&status) {
+            return Err(AllocatorError(format!("fly list HTTP {status}: {body}")));
+        }
+        let mut found = Vec::new();
+        if let Some(machines) = body.as_array() {
+            for machine in machines {
+                let attempt = machine
+                    .pointer("/config/env/ALLOCATION_ATTEMPT")
+                    .and_then(Value::as_str);
+                if attempt != Some(request.attempt_id.as_str()) {
+                    continue;
+                }
+                let state = machine.get("state").and_then(Value::as_str).unwrap_or("");
+                if matches!(state, "destroyed" | "destroying") {
+                    continue;
+                }
+                found.push(self.parse_machine(request, machine)?);
+            }
+        }
+        found.sort_by(|left, right| left.allocation_id.cmp(&right.allocation_id));
+        Ok(found.into_iter().next())
+    }
+}
+
 impl<C: JsonHttpClient> MatchAllocator for FlyMachinesAllocator<C> {
     fn allocate<'a>(
         &'a self,
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
         Box::pin(async move {
+            if let Some(existing) = self.find_attempt(&request).await? {
+                return Ok(existing);
+            }
             let url = self.config.create_url();
             let body = self.create_body(&request);
             let headers = self.headers();
-            let (status, response) = self.client.post_json(&url, &headers, &body).await?;
-            if !(200..300).contains(&status) {
-                return Err(AllocatorError(format!(
-                    "fly allocate HTTP {status}: {response}"
-                )));
+            match self.client.post_json(&url, &headers, &body).await {
+                Ok((status, response)) if (200..300).contains(&status) => {
+                    self.parse_machine(&request, &response)
+                }
+                Ok((status, response)) => {
+                    if let Some(existing) = self.find_attempt(&request).await? {
+                        return Ok(existing);
+                    }
+                    Err(AllocatorError(format!(
+                        "fly allocate HTTP {status}: {response}"
+                    )))
+                }
+                Err(error) => {
+                    if let Some(existing) = self.find_attempt(&request).await? {
+                        return Ok(existing);
+                    }
+                    Err(error)
+                }
             }
-            self.parse_machine(&request, &response)
         })
     }
 
@@ -899,6 +1138,31 @@ mod tests {
         assert!(command.contains(&endpoint.port.to_string()));
         block(allocator.release(&endpoint.allocation_id)).unwrap();
         assert!(allocator.command_for(&endpoint.allocation_id).is_none());
+    }
+
+    #[test]
+    fn agones_allocation_body_uses_a_label_safe_attempt_from_allocation_attempt_id() {
+        use crate::match_handoff::allocation_attempt_id;
+
+        let allocator = AgonesAllocator::new(
+            AgonesConfig::new("https://k8s.example", "games", "iad"),
+            MemoryHttpClient::default(),
+        );
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = allocation_attempt_id(&MatchId::new("m-1"), 2);
+        assert_eq!(req.attempt_id, "m-1:2");
+        let body = allocator.allocation_body(&req);
+        let label = body["spec"]["metadata"]["labels"]["attempt-id"]
+            .as_str()
+            .expect("attempt label");
+        assert!(is_k8s_label_value(label), "{label}");
+        assert!(!label.contains(':'));
+        assert!(label.len() <= 63);
+        assert_eq!(
+            body["spec"]["metadata"]["annotations"][ATTEMPT_ANNOTATION],
+            "m-1:2"
+        );
+        assert_ne!(label, "m-1:2");
     }
 
     #[test]
@@ -1026,5 +1290,81 @@ mod tests {
             allocator.client.deletes(),
             vec!["https://fly.example/v1/apps/matches/machines/m-99"]
         );
+    }
+
+    struct LoseFirstAgones {
+        servers: Mutex<Vec<Value>>,
+        posts: Mutex<u32>,
+    }
+
+    impl JsonHttpClient for LoseFirstAgones {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            body: &'a Value,
+        ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
+            let attempt = body["spec"]["metadata"]["annotations"][ATTEMPT_ANNOTATION]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let label = body["spec"]["metadata"]["labels"]["attempt-id"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            self.servers.lock().expect("servers").push(json!({
+                "metadata": {
+                    "name": "gs-lost",
+                    "labels": { "attempt-id": label },
+                    "annotations": { ATTEMPT_ANNOTATION: attempt },
+                },
+                "status": {
+                    "state": "Allocated",
+                    "address": "10.0.0.9",
+                    "ports": [{ "port": 7777 }]
+                }
+            }));
+            *self.posts.lock().expect("posts") += 1;
+            Box::pin(async { Err(AllocatorError("lost response".into())) })
+        }
+
+        fn get_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
+            let items = self.servers.lock().expect("servers").clone();
+            Box::pin(async move { Ok((200, json!({ "items": items }))) })
+        }
+
+        fn delete<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<u16, AllocatorError>> {
+            Box::pin(async { Ok(200) })
+        }
+    }
+
+    #[test]
+    fn agones_lost_allocation_response_returns_the_same_gameserver() {
+        use crate::match_handoff::allocation_attempt_id;
+
+        let client = LoseFirstAgones {
+            servers: Mutex::new(Vec::new()),
+            posts: Mutex::new(0),
+        };
+        let allocator = AgonesAllocator::new(
+            AgonesConfig::new("https://k8s.example", "games", "iad"),
+            client,
+        );
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = allocation_attempt_id(&MatchId::new("m-1"), 2);
+        let first = block(allocator.allocate(req.clone())).unwrap();
+        let again = block(allocator.allocate(req)).unwrap();
+        assert_eq!(first.allocation_id, "gs-lost");
+        assert_eq!(again, first);
+        assert_eq!(*allocator.client.posts.lock().expect("posts"), 1);
+        assert_eq!(allocator.client.servers.lock().expect("servers").len(), 1);
     }
 }
