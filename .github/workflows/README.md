@@ -43,6 +43,14 @@ unchanged commit, so the queue confirms the incoming PR still has
 `ok-to-test` before running suites. If approval cannot be verified, queue
 validation fails.
 
+### Reading the gate summary
+
+Open the Actions run summary to see what passed in the gate, what the
+queue must verify and which earlier runs supplied reusable results. Gateway
+checks are listed individually. Independent PR workflows report their own
+results. On a label update, the gate links to the original fast run. A
+failed gate lists unexpected results and missing jobs.
+
 ### Merge and release
 
 Optional PR results can save time. They never determine which checks are

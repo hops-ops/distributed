@@ -65,6 +65,7 @@ RULES = [
             ".github/workflows/ci-gate.yaml",
             ".github/workflows/on-push-main-version-and-tag.yaml",
             "scripts/ci_plan.py",
+            "scripts/ci_gate.py",
             "scripts/ci_pr_workflows.py",
             "scripts/ci_rust.py",
             "scripts/test_ci_plan.py",
@@ -196,10 +197,10 @@ def changed_paths(base):
     return os.fsdecode(diff).split("\0")[:-1]
 
 
-def pr_suites():
+def affected_checks():
     event = os.environ["GITHUB_EVENT_NAME"]
     if event == "pull_request":
-        return select(changed_paths("HEAD^1"), "HEAD^1") & FAST_PR
+        return select(changed_paths("HEAD^1"), "HEAD^1")
     if event == "merge_group":
         group = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["merge_group"]
         base = group["base_sha"]
@@ -209,6 +210,20 @@ def pr_suites():
             checks.add("lint")
         return checks
     return ALL | {"lint"}
+
+
+def gate_plan():
+    """Partition the affected checks without treating unselected jobs as passes."""
+    affected = affected_checks()
+    event = os.environ["GITHUB_EVENT_NAME"]
+    if event == "pull_request":
+        # JS has a separate native workflow. Only integration groups are deferred.
+        return affected & FAST_PR, affected - FAST_PR - {"js-client"}, {}
+    if event == "merge_group":
+        sources = {}
+        reused = affected & reusable_suites(queued_pr(), sources)
+        return affected - reused, set(), {name: sources[name] for name in sorted(reused)}
+    return affected, set(), {}
 
 
 def api(path):
@@ -308,8 +323,10 @@ def verify_label_event():
         if [j["conclusion"] for j in jobs if j["name"] == required] != ["success"]:
             raise SystemExit(f"Missing successful {required} in run {run_id}")
 
+    return run_id
 
-def pr_evidence(pr, tree, repo):
+
+def pr_evidence(pr, tree, repo, sources=None):
     head = pr["head"]["sha"]
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")
     allowed = {".github/workflows/" + name for name in [*NATIVE, "on-pr-quality.yaml"]}
@@ -353,6 +370,8 @@ def pr_evidence(pr, tree, repo):
             and commit["parents"][1]["sha"] == head
         ):
             passed.update(result)
+            if sources is not None:
+                sources.update(dict.fromkeys(result, run["id"]))
     return passed
 
 
@@ -404,7 +423,7 @@ def queued_pr():
     return pr
 
 
-def reusable_suites(queued=None):
+def reusable_suites(queued=None, sources=None):
     if os.environ["GITHUB_RUN_ATTEMPT"] != "1":
         return set()
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
@@ -413,7 +432,7 @@ def reusable_suites(queued=None):
         if queued is not None:
             if queued["head"]["repo"]["full_name"] != repo:
                 return set()
-            return pr_evidence(queued, tree, repo)
+            return pr_evidence(queued, tree, repo, sources)
         return verified_suites(os.environ["GITHUB_SHA"], tree, repo)
     except (
         subprocess.SubprocessError,
@@ -429,13 +448,8 @@ def reusable_suites(queued=None):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
-    if mode == "verify-label":
-        verify_label_event()
-        sys.exit(0)
     if mode == "select":
-        checks = pr_suites()
-        if os.environ["GITHUB_EVENT_NAME"] == "merge_group":
-            checks -= reusable_suites(queued_pr())
+        checks, deferred, reused = gate_plan()
         suites = groups(checks)
         label = "Selected checks"
     elif mode == "reuse":
@@ -448,6 +462,9 @@ if __name__ == "__main__":
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print("suites=" + json.dumps(sorted(suites)), file=output)
         print("checks=" + json.dumps(sorted(checks)), file=output)
+        if mode == "select":
+            print("deferred=" + json.dumps(sorted(deferred)), file=output)
+            print("reused=" + json.dumps(reused), file=output)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(
             f"**{label}**",

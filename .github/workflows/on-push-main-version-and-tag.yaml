@@ -15,6 +15,7 @@ on:
       - 'CHANGELOG.md'
       - '.github/workflows/**'
       - 'scripts/ci_plan.py'
+      - 'scripts/ci_gate.py'
       - 'scripts/ci_pr_workflows.py'
       - 'scripts/ci_rust.py'
       - 'scripts/test_ci_plan.py'

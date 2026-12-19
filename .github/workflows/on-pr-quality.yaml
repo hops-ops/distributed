@@ -38,6 +38,8 @@ jobs:
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
       checks: ${{ steps.plan.outputs.checks }}
+      deferred: ${{ steps.plan.outputs.deferred }}
+      reused: ${{ steps.plan.outputs.reused }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:

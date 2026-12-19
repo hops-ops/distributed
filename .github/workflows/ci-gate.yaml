@@ -17,30 +17,11 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.results).plan.result == 'skipped' && 25 || 2 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        if: fromJSON(inputs.results).plan.result == 'skipped'
         with:
           persist-credentials: false
-      - name: Verify the latest fast checks for this PR head
-        if: fromJSON(inputs.results).plan.result == 'skipped'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py verify-label
-      - name: Verify every selected suite
-        if: fromJSON(inputs.results).plan.result != 'skipped'
+          sparse-checkout: scripts
+      - name: Verify checks and summarize the gate
         env:
           RESULTS: ${{ inputs.results }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os
-          jobs = json.loads(os.environ["RESULTS"])
-          plan = jobs.pop("plan")
-          if plan["result"] != "success":
-              raise SystemExit("CI planning failed")
-          selected = set(json.loads(plan["outputs"]["suites"]))
-          for name, job in jobs.items():
-              expected = "success" if name in selected else "skipped"
-              if job["result"] != expected:
-                  raise SystemExit(f"{name} was {job['result']}, expected {expected}")
-          if selected - jobs.keys():
-              raise SystemExit(f"Missing suites {selected - jobs.keys()}")
-          PYTHON
+          GH_TOKEN: ${{ fromJSON(inputs.results).plan.result == 'skipped' && github.token || '' }}
+        run: python3 -B scripts/ci_gate.py
