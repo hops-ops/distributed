@@ -11,12 +11,12 @@ use distributed::saga::{SagaAction, SagaCommand, SagaDefinition, SagaError, Saga
 use serde::{Deserialize, Serialize};
 
 use super::job::{
-    AttachReviewInput, JobIdInput, JobReasonInput, RecordDispatchInput, ATTACH_REVIEW, CANCEL,
-    RECORD_DISPATCH, VERIFY,
+    AttachReviewInput, JobIdInput, JobReasonInput, RecordDispatchInput, ATTACH_REVIEW, SAGA_CANCEL,
+    SAGA_GENERATE, SAGA_VERIFY,
 };
 use super::kind::PipelineKind;
-use crate::content_release::{PromoteReleaseInput, CONTENT_RELEASE, PROMOTE};
-use crate::content_review::{SubmitReviewInput, CONTENT_REVIEW, SUBMIT as REVIEW_SUBMIT};
+use crate::content_release::{PromoteReleaseInput, CONTENT_RELEASE};
+use crate::content_review::{SubmitReviewInput, CONTENT_REVIEW};
 
 /// [`AssetGenerationSaga`] type.
 pub const ASSET_GENERATION_SAGA: &str = "game.asset_generation";
@@ -90,7 +90,7 @@ impl GenerationSagaData {
 fn dispatch_action(saga_id: &str, data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
     SagaCommand::json(
         data.job_cell(),
-        RECORD_DISPATCH,
+        SAGA_GENERATE,
         &RecordDispatchInput {
             job_id: data.job_id.clone(),
             external_run_id: data.run_id(saga_id),
@@ -102,7 +102,7 @@ fn dispatch_action(saga_id: &str, data: &GenerationSagaData) -> Result<SagaActio
 fn verify_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
     SagaCommand::json(
         data.job_cell(),
-        VERIFY,
+        SAGA_VERIFY,
         &JobIdInput {
             job_id: data.job_id.clone(),
         },
@@ -113,7 +113,7 @@ fn verify_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
 fn moderate_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
     SagaCommand::json(
         data.review_cell(),
-        REVIEW_SUBMIT,
+        crate::content_review::SAGA_SUBMIT,
         &SubmitReviewInput {
             review_id: data.review_id.clone(),
             content_id: data.job_id.clone(),
@@ -136,7 +136,7 @@ fn attach_review_compensation(data: &GenerationSagaData) -> Result<SagaCommand, 
 fn stage_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
     SagaCommand::json(
         data.release_cell(),
-        PROMOTE,
+        crate::content_release::SAGA_PROMOTE,
         &PromoteReleaseInput {
             channel: data.channel.clone(),
             version: data.version.clone(),
@@ -149,7 +149,7 @@ fn stage_action(data: &GenerationSagaData) -> Result<SagaAction, SagaError> {
 fn cancel_job(data: &GenerationSagaData, reason: &str) -> Result<Option<SagaCommand>, SagaError> {
     SagaCommand::json(
         data.job_cell(),
-        CANCEL,
+        SAGA_CANCEL,
         &JobReasonInput {
             job_id: data.job_id.clone(),
             reason: reason.to_string(),
@@ -321,24 +321,24 @@ mod tests {
         let data = data(PipelineKind::Avatar3D);
         assert_eq!(
             command_type(AssetGenerationSaga::action("dispatch", "s1", &data).unwrap()),
-            RECORD_DISPATCH
+            SAGA_GENERATE
         );
         assert_eq!(
             command_type(AssetGenerationSaga::action("verify", "s1", &data).unwrap()),
-            VERIFY
+            SAGA_VERIFY
         );
         assert_eq!(
             command_type(AssetGenerationSaga::action("moderate", "s1", &data).unwrap()),
-            REVIEW_SUBMIT
+            crate::content_review::SAGA_SUBMIT
         );
         assert_eq!(
             command_type(AssetGenerationSaga::action("stage", "s1", &data).unwrap()),
-            PROMOTE
+            crate::content_release::SAGA_PROMOTE
         );
         let compensation = AssetGenerationSaga::compensation("dispatch", 0, "s1", &data)
             .unwrap()
             .unwrap();
-        assert_eq!(compensation.command_type, CANCEL);
+        assert_eq!(compensation.command_type, SAGA_CANCEL);
     }
 
     #[test]
@@ -348,7 +348,7 @@ mod tests {
         let data = data(PipelineKind::VoiceAndFoley);
         assert_eq!(
             command_type(VoiceGenerationSaga::action("moderate", "s1", &data).unwrap()),
-            REVIEW_SUBMIT
+            crate::content_review::SAGA_SUBMIT
         );
     }
 
@@ -362,7 +362,7 @@ mod tests {
         let data = data(PipelineKind::WorldChunkCompile);
         assert_eq!(
             command_type(WorldCompileSaga::action("stage", "s1", &data).unwrap()),
-            PROMOTE
+            crate::content_release::SAGA_PROMOTE
         );
         assert!(WorldCompileSaga::action("moderate", "s1", &data).is_err());
     }

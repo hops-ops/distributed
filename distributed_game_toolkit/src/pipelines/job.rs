@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::kind::PipelineKind;
 use super::license::validate_artifact_identity;
+use super::reply::PendingSagaReply;
 use crate::clock::{now_ms, rejected};
 use crate::error::{
     clip_reason, require_id, validate_input_spec, ARTIFACTS_MAX, ERROR_HISTORY_MAX,
@@ -50,6 +51,12 @@ pub const RETRY: &str = "generation_job.retry";
 pub const FAIL: &str = "generation_job.fail";
 /// Cancel a non-terminal job.
 pub const CANCEL: &str = "generation_job.cancel";
+/// Saga participant: start generation and reply when output is durable.
+pub const SAGA_GENERATE: &str = "generation_job.saga_generate";
+/// Saga participant: verify artifacts and reply with the outcome.
+pub const SAGA_VERIFY: &str = "generation_job.saga_verify";
+/// Saga participant: cancel the job and reply.
+pub const SAGA_CANCEL: &str = "generation_job.saga_cancel";
 
 /// Job submitted, waiting for a worker.
 pub const STATUS_REQUESTED: &str = "requested";
@@ -124,6 +131,7 @@ pub struct GenerationJob {
     backoff_ms: u64,
     next_retry_at_ms: u64,
     requested_at_ms: u64,
+    pending_saga: Option<PendingSagaReply>,
 }
 
 /// Post-transition job: one `generation_jobs` read-model row.
@@ -309,6 +317,16 @@ impl GenerationJob {
         self.status = STATUS_CANCELLED.to_string();
         self.push_error(error);
     }
+
+    #[event("generation_job.saga_armed", version = 1)]
+    fn saga_armed(&mut self, pending: PendingSagaReply) {
+        self.pending_saga = Some(pending);
+    }
+
+    #[event("generation_job.saga_cleared", version = 1)]
+    fn saga_cleared(&mut self) {
+        self.pending_saga = None;
+    }
 }
 
 impl GenerationJob {
@@ -330,6 +348,34 @@ impl GenerationJob {
     /// Pipeline kind stored on the job.
     pub fn pipeline_kind(&self) -> Result<PipelineKind, String> {
         PipelineKind::parse(&self.pipeline_kind)
+    }
+
+    /// Record a worker dispatch. The job must be waiting and past any backoff.
+    pub fn apply_dispatch(&mut self, run_id: String, now: u64) -> Result<(), String> {
+        if self.status == STATUS_DISPATCHED && self.external_run_id == run_id {
+            return Ok(());
+        }
+        if self.status != STATUS_REQUESTED {
+            return Err("job is not waiting for dispatch".into());
+        }
+        if self.next_retry_at_ms > 0 && now < self.next_retry_at_ms {
+            return Err("retry backoff has not elapsed".into());
+        }
+        self.dispatched(run_id, now)
+            .map_err(|error| error.to_string())
+    }
+
+    /// True when generation output is already durable.
+    pub fn generation_settled(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            STATUS_VERIFYING | STATUS_PENDING_MODERATION | STATUS_READY
+        )
+    }
+
+    /// Pending saga reply token, if a saga command is waiting on this job.
+    pub fn pending_saga(&self) -> Option<&PendingSagaReply> {
+        self.pending_saga.as_ref()
     }
 
     fn push_error(&mut self, error: JobError) {
@@ -511,6 +557,42 @@ fn require_current_run(
     Ok(())
 }
 
+fn is_transport(ctx: &CausalCommandContext<'_, GenerationJob>) -> bool {
+    ctx.session()
+        .has_role(distributed::microsvc::TRANSPORT_ROLE)
+}
+
+async fn commit_job(
+    repo: distributed::microsvc::CausalRepository<'_, '_, GenerationJob>,
+    mut job: distributed::microsvc::AggregateCheckout<GenerationJob>,
+    reply: Option<distributed::outbox::OutboxMessage>,
+) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
+    if reply.is_some() && job.pending_saga().is_some() {
+        job.saga_cleared().map_err(rejected)?;
+    }
+    let state = job.state();
+    let mut commit = repo.publish_events();
+    if let Some(reply) = reply {
+        commit = commit.outbox(reply);
+    }
+    commit.commit(job)?.succeeded(state)
+}
+
+fn settled_reply(
+    job: &GenerationJob,
+) -> Result<Option<distributed::outbox::OutboxMessage>, HandlerError> {
+    let Some(pending) = job.pending_saga() else {
+        return Ok(None);
+    };
+    if job.generation_settled() || job.status == STATUS_READY {
+        return Ok(Some(pending.succeeded()?));
+    }
+    if job.status == STATUS_FAILED || job.status == STATUS_CANCELLED {
+        return Ok(Some(pending.failed("generation did not complete")?));
+    }
+    Ok(None)
+}
+
 fn require_job_review(
     job: &GenerationJob,
     review_id: &str,
@@ -624,17 +706,7 @@ async fn handle_dispatch(
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut job = load_job(ctx, &job_id).await?;
-    if job.status == STATUS_DISPATCHED && job.external_run_id == run_id {
-        let state = job.state();
-        return repo.commit(job)?.succeeded(state);
-    }
-    if job.status != STATUS_REQUESTED {
-        return Err(rejected("job is not waiting for dispatch"));
-    }
-    if job.next_retry_at_ms > 0 && now < job.next_retry_at_ms {
-        return Err(rejected("retry backoff has not elapsed"));
-    }
-    job.dispatched(run_id, now).map_err(rejected)?;
+    job.apply_dispatch(run_id, now).map_err(rejected)?;
     let state = job.state();
     repo.publish_events().commit(job)?.succeeded(state)
 }
@@ -678,8 +750,8 @@ async fn handle_complete(
         return Err(rejected("job is not generating"));
     }
     job.completed(input.artifacts, now).map_err(rejected)?;
-    let state = job.state();
-    repo.publish_events().commit(job)?.succeeded(state)
+    let reply = settled_reply(&job)?;
+    commit_job(repo, job, reply).await
 }
 
 async fn handle_verify(
@@ -863,8 +935,8 @@ async fn handle_retry(
         )
         .map_err(rejected)?;
     }
-    let state = job.state();
-    repo.publish_events().commit(job)?.succeeded(state)
+    let reply = settled_reply(&job)?;
+    commit_job(repo, job, reply).await
 }
 
 async fn handle_fail(
@@ -895,8 +967,8 @@ async fn handle_fail(
         transient: false,
     })
     .map_err(rejected)?;
-    let state = job.state();
-    repo.publish_events().commit(job)?.succeeded(state)
+    let reply = settled_reply(&job)?;
+    commit_job(repo, job, reply).await
 }
 
 async fn handle_cancel(
@@ -933,8 +1005,116 @@ async fn handle_cancel(
         transient: false,
     })
     .map_err(rejected)?;
+    let reply = settled_reply(&job)?;
+    commit_job(repo, job, reply).await
+}
+
+async fn handle_saga_generate(
+    ctx: &CausalCommandContext<'_, GenerationJob>,
+    input: RecordDispatchInput,
+) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
+    let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
+    let run_id = require_id("external_run_id", &input.external_run_id).map_err(rejected)?;
+    let pending = PendingSagaReply::from_context(ctx)?
+        .ok_or_else(|| rejected("saga generate requires a saga command"))?;
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut job = load_job(ctx, &job_id).await?;
+    if job.status == STATUS_REQUESTED {
+        job.apply_dispatch(run_id, now).map_err(rejected)?;
+    }
+    if job.generation_settled() {
+        let reply = pending.succeeded()?;
+        return commit_job(repo, job, Some(reply)).await;
+    }
+    if job.status == STATUS_FAILED || job.status == STATUS_CANCELLED {
+        let reply = pending.failed("generation did not complete")?;
+        return commit_job(repo, job, Some(reply)).await;
+    }
+    if job.pending_saga().is_none() {
+        job.saga_armed(pending).map_err(rejected)?;
+    }
     let state = job.state();
     repo.publish_events().commit(job)?.succeeded(state)
+}
+
+async fn handle_saga_verify(
+    ctx: &CausalCommandContext<'_, GenerationJob>,
+    input: JobIdInput,
+) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
+    let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
+    let pending = PendingSagaReply::from_context(ctx)?
+        .ok_or_else(|| rejected("saga verify requires a saga command"))?;
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut job = load_job(ctx, &job_id).await?;
+    if job.status == STATUS_PENDING_MODERATION || job.status == STATUS_READY {
+        let reply = pending.succeeded()?;
+        return commit_job(repo, job, Some(reply)).await;
+    }
+    if job.status != STATUS_VERIFYING {
+        let reply = pending.failed("job is not verifying artifacts")?;
+        let state = job.state();
+        return repo
+            .publish_events()
+            .outbox(reply)
+            .commit(job)?
+            .succeeded(state);
+    }
+    match normalize_artifacts(&job.output_artifact_refs) {
+        Ok(artifacts) => {
+            let kind = job.pipeline_kind().map_err(rejected)?;
+            let next = if kind.requires_moderation() {
+                STATUS_PENDING_MODERATION
+            } else {
+                STATUS_READY
+            };
+            job.verified(next.to_string(), artifacts)
+                .map_err(rejected)?;
+            let reply = pending.succeeded()?;
+            commit_job(repo, job, Some(reply)).await
+        }
+        Err(reason) => {
+            let attempt = job.attempt;
+            job.failed(JobError {
+                attempt,
+                message: clip_reason(&reason),
+                at_ms: now,
+                transient: false,
+            })
+            .map_err(rejected)?;
+            let reply = pending.failed(&reason)?;
+            commit_job(repo, job, Some(reply)).await
+        }
+    }
+}
+
+async fn handle_saga_cancel(
+    ctx: &CausalCommandContext<'_, GenerationJob>,
+    input: JobReasonInput,
+) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
+    let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
+    let reason = clip_reason(&input.reason);
+    if reason.is_empty() {
+        return Err(rejected("reason must not be empty"));
+    }
+    let pending = PendingSagaReply::from_context(ctx)?
+        .ok_or_else(|| rejected("saga cancel requires a saga command"))?;
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut job = load_job(ctx, &job_id).await?;
+    if !job.is_terminal() {
+        let attempt = job.attempt;
+        job.cancelled(JobError {
+            attempt,
+            message: reason,
+            at_ms: now,
+            transient: false,
+        })
+        .map_err(rejected)?;
+    }
+    let reply = pending.succeeded()?;
+    commit_job(repo, job, Some(reply)).await
 }
 
 macro_rules! job_command {
@@ -1045,6 +1225,30 @@ job_command!(
     is_player,
     handle_cancel
 );
+job_command!(
+    SagaGenerate,
+    SAGA_GENERATE,
+    RecordDispatchInput,
+    [distributed::microsvc::TRANSPORT_ROLE],
+    is_transport,
+    handle_saga_generate
+);
+job_command!(
+    SagaVerify,
+    SAGA_VERIFY,
+    JobIdInput,
+    [distributed::microsvc::TRANSPORT_ROLE],
+    is_transport,
+    handle_saga_verify
+);
+job_command!(
+    SagaCancel,
+    SAGA_CANCEL,
+    JobReasonInput,
+    [distributed::microsvc::TRANSPORT_ROLE],
+    is_transport,
+    handle_saga_cancel
+);
 
 /// Mount every generation-job command.
 pub fn mount_generation_job(cell: AggregateCell<GenerationJob>) -> AggregateCell<GenerationJob> {
@@ -1059,6 +1263,9 @@ pub fn mount_generation_job(cell: AggregateCell<GenerationJob>) -> AggregateCell
         .mount(Retry)
         .mount(Fail)
         .mount(Cancel)
+        .mount(SagaGenerate)
+        .mount(SagaVerify)
+        .mount(SagaCancel)
 }
 
 /// Exponential backoff for `attempt` (1-based), capped at [`MAX_BACKOFF_MS`].

@@ -19,9 +19,9 @@ use distributed_game_toolkit::pipelines::{
     mount_generation_job, ArtifactRef, AssetGenerationSaga, GenerationSagaData,
     InMemoryGenerationWorker, PipelineKind, VoiceGenerationSaga, WorldCompileSaga, ATTACH_REVIEW,
     CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, HEARTBEAT, MARK_READY, RECORD_DISPATCH,
-    RECORD_MODERATION, RETRY, STATUS_CANCELLED, STATUS_DISPATCHED, STATUS_FAILED,
-    STATUS_GENERATING, STATUS_PENDING_MODERATION, STATUS_READY, STATUS_REQUESTED, STATUS_VERIFYING,
-    SUBMIT, VERIFY,
+    RECORD_MODERATION, RETRY, SAGA_CANCEL, SAGA_GENERATE, SAGA_VERIFY, STATUS_CANCELLED,
+    STATUS_DISPATCHED, STATUS_FAILED, STATUS_GENERATING, STATUS_PENDING_MODERATION, STATUS_READY,
+    STATUS_REQUESTED, STATUS_VERIFYING, SUBMIT, VERIFY,
 };
 use distributed_game_toolkit::GENERATION_WORKER_ROLE;
 use serde_json::json;
@@ -455,7 +455,7 @@ async fn asset_generation_saga_opens_review_and_stages_release() {
     data.external_run_id = receipt.external_run_id.clone();
     let started = saga.start("saga-avatar", data, saga_now()).unwrap();
     let dispatch_cmd = single_command(&started.messages);
-    assert_eq!(dispatch_cmd.event_type, RECORD_DISPATCH);
+    assert_eq!(dispatch_cmd.event_type, SAGA_GENERATE);
 
     dispatch(
         &jobs,
@@ -473,14 +473,17 @@ async fn asset_generation_saga_opens_review_and_stages_release() {
 
     let verify = saga.handle(&succeeded(dispatch_cmd), saga_now()).unwrap();
     let verify_cmd = single_command(&verify.messages);
-    assert_eq!(verify_cmd.event_type, VERIFY);
+    assert_eq!(verify_cmd.event_type, SAGA_VERIFY);
     dispatch(&jobs, VERIFY, json!({ "job_id": "job-saga" }), worker())
         .await
         .unwrap();
 
     let moderate = saga.handle(&succeeded(verify_cmd), saga_now()).unwrap();
     let moderate_cmd = single_command(&moderate.messages);
-    assert_eq!(moderate_cmd.event_type, REVIEW_SUBMIT);
+    assert_eq!(
+        moderate_cmd.event_type,
+        distributed_game_toolkit::content_review::SAGA_SUBMIT
+    );
     dispatch(
         &reviews,
         REVIEW_SUBMIT,
@@ -514,7 +517,10 @@ async fn asset_generation_saga_opens_review_and_stages_release() {
 
     let stage = saga.handle(&succeeded(moderate_cmd), saga_now()).unwrap();
     let stage_cmd = single_command(&stage.messages);
-    assert_eq!(stage_cmd.event_type, PROMOTE);
+    assert_eq!(
+        stage_cmd.event_type,
+        distributed_game_toolkit::content_release::SAGA_PROMOTE
+    );
     dispatch(
         &releases,
         PROMOTE,
@@ -689,7 +695,10 @@ async fn voice_and_world_sagas_stage_release_on_the_happy_path() {
     let stage = world
         .handle(&succeeded(single_command(&verify.messages)), saga_now())
         .unwrap();
-    assert_eq!(single_command(&stage.messages).event_type, PROMOTE);
+    assert_eq!(
+        single_command(&stage.messages).event_type,
+        distributed_game_toolkit::content_release::SAGA_PROMOTE
+    );
     dispatch(
         &world_releases,
         PROMOTE,
@@ -733,7 +742,7 @@ async fn worker_timeout_compensates_by_cancelling_the_job() {
     let timeout: SagaTimeout = serde_json::from_value(schedule.input().clone()).unwrap();
     let timed_out = saga.time_out(&timeout, saga_now()).unwrap();
     let compensation = single_command(&timed_out.messages);
-    assert_eq!(compensation.event_type, CANCEL);
+    assert_eq!(compensation.event_type, SAGA_CANCEL);
     dispatch(
         &jobs,
         CANCEL,
@@ -785,7 +794,7 @@ async fn license_rejection_on_verify_compensates_the_dispatched_job() {
         )
         .unwrap();
     let compensation = single_command(&compensated.messages);
-    assert_eq!(compensation.event_type, CANCEL);
+    assert_eq!(compensation.event_type, SAGA_CANCEL);
     dispatch(
         &jobs,
         CANCEL,
@@ -952,12 +961,77 @@ async fn moderation_requires_the_job_review_and_an_approval() {
     assert!(after_reject.is_err(), "{after_reject:?}");
 }
 
+fn transport_session(
+    command: &distributed::outbox::OutboxMessage,
+) -> distributed::microsvc::Session {
+    let mut session = distributed::microsvc::Session::new();
+    session.set(distributed::microsvc::USER_ID_KEY, "system:transport");
+    session.set(distributed::microsvc::ROLE_KEY, "transport");
+    session.set(
+        distributed::microsvc::TRANSPORT_MESSAGE_ID_CLAIM,
+        command.id(),
+    );
+    for (key, value) in &command.metadata {
+        session.set(key, value);
+    }
+    session
+}
+
+#[tokio::test]
+async fn saga_generate_replies_only_after_completion_is_durable() {
+    let clock = clock();
+    let jobs = mount_generation_job(cell("GenerationJob", "job-tx", &clock));
+    submit_job(&jobs, "job-tx", "avatar_3d").await;
+
+    let mut saga = Saga::<AssetGenerationSaga>::new();
+    let mut data = GenerationSagaData::new("job-tx", PipelineKind::Avatar3D, "p1");
+    data.external_run_id = "run-job-tx".into();
+    let started = saga.start("saga-tx", data, saga_now()).unwrap();
+    let command = single_command(&started.messages);
+    assert_eq!(command.event_type, SAGA_GENERATE);
+
+    dispatch(
+        &jobs,
+        SAGA_GENERATE,
+        serde_json::from_slice(&command.payload).unwrap(),
+        transport_session(command),
+    )
+    .await
+    .unwrap();
+    let after_start: Vec<_> = jobs
+        .durable_outbox()
+        .unwrap()
+        .into_iter()
+        .filter(|message| message.event_type == "saga-reply")
+        .collect();
+    assert!(
+        after_start.is_empty(),
+        "generate must not reply before completion: {after_start:?}"
+    );
+    assert_eq!(
+        jobs.load().await.unwrap().unwrap().state().status,
+        STATUS_DISPATCHED
+    );
+
+    drive_after_dispatch(&jobs, "job-tx").await;
+    let replies: Vec<_> = jobs
+        .durable_outbox()
+        .unwrap()
+        .into_iter()
+        .filter(|message| message.event_type == "saga-reply")
+        .collect();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    let reply = distributed::saga::SagaMessage::from_outbox(&replies[0]).unwrap();
+    let verified = saga.handle(&reply, saga_now()).unwrap();
+    assert_eq!(single_command(&verified.messages).event_type, SAGA_VERIFY);
+}
+
 #[test]
 fn saga_actions_are_single_commands() {
     let data = GenerationSagaData::new("job-1", PipelineKind::BiomeKit3D, "p1");
     match AssetGenerationSaga::action("dispatch", "s", &data).unwrap() {
         SagaAction::Single(command) => {
-            assert_eq!(command.command_type, RECORD_DISPATCH);
+            assert_eq!(command.command_type, SAGA_GENERATE);
             assert_eq!(command.destination, "GenerationJob:job-1");
         }
         SagaAction::FanOut(_) => panic!("expected a single command"),
