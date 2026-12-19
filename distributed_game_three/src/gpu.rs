@@ -628,13 +628,47 @@ impl GpuApp {
     }
 }
 
-/// Page-lifetime orbit listeners. Closures are forgotten so the canvas can
-/// keep calling them; the renderer lives as long as the page.
+/// Orbit listeners owned by the caller. Dropping the guard removes the
+/// canvas callbacks and releases the [`GpuApp`] they captured.
+pub struct OrbitListeners {
+    canvas: HtmlCanvasElement,
+    down: Closure<dyn FnMut(PointerEvent)>,
+    pointer_move: Closure<dyn FnMut(PointerEvent)>,
+    up: Closure<dyn FnMut(PointerEvent)>,
+    wheel: Closure<dyn FnMut(WheelEvent)>,
+}
+
+impl Drop for OrbitListeners {
+    fn drop(&mut self) {
+        let _ = self
+            .canvas
+            .remove_event_listener_with_callback("pointerdown", self.down.as_ref().unchecked_ref());
+        let _ = self.canvas.remove_event_listener_with_callback(
+            "pointermove",
+            self.pointer_move.as_ref().unchecked_ref(),
+        );
+        let _ = self
+            .canvas
+            .remove_event_listener_with_callback("pointerup", self.up.as_ref().unchecked_ref());
+        let _ = self
+            .canvas
+            .remove_event_listener_with_callback("pointercancel", self.up.as_ref().unchecked_ref());
+        let _ = self
+            .canvas
+            .remove_event_listener_with_callback("wheel", self.wheel.as_ref().unchecked_ref());
+    }
+}
+
+/// Attach orbit, drag and wheel listeners. Keep the returned guard for as
+/// long as the canvas should drive `app`.
 ///
 /// # Errors
 ///
 /// [`GpuError`] when the canvas rejects a listener.
-pub fn listen_orbit(canvas: &HtmlCanvasElement, app: &Rc<RefCell<GpuApp>>) -> Result<(), GpuError> {
+pub fn listen_orbit(
+    canvas: &HtmlCanvasElement,
+    app: &Rc<RefCell<GpuApp>>,
+) -> Result<OrbitListeners, GpuError> {
     let drag_state = Rc::clone(app);
     let drag_canvas = canvas.clone();
     let down = Closure::wrap(Box::new(move |event: PointerEvent| {
@@ -655,10 +689,6 @@ pub fn listen_orbit(canvas: &HtmlCanvasElement, app: &Rc<RefCell<GpuApp>>) -> Re
             let _ = drag_canvas.set_pointer_capture(event.pointer_id());
         }
     }) as Box<dyn FnMut(PointerEvent)>);
-    canvas
-        .add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())
-        .map_err(|err| GpuError(format!("{err:?}")))?;
-    down.forget();
 
     let move_state = Rc::clone(app);
     let pointer_move = Closure::wrap(Box::new(move |event: PointerEvent| {
@@ -673,10 +703,6 @@ pub fn listen_orbit(canvas: &HtmlCanvasElement, app: &Rc<RefCell<GpuApp>>) -> Re
             state.camera.look(dx, dy);
         }
     }) as Box<dyn FnMut(PointerEvent)>);
-    canvas
-        .add_event_listener_with_callback("pointermove", pointer_move.as_ref().unchecked_ref())
-        .map_err(|err| GpuError(format!("{err:?}")))?;
-    pointer_move.forget();
 
     let up_state = Rc::clone(app);
     let up = Closure::wrap(Box::new(move |event: PointerEvent| {
@@ -685,13 +711,6 @@ pub fn listen_orbit(canvas: &HtmlCanvasElement, app: &Rc<RefCell<GpuApp>>) -> Re
         };
         state.input.pointer_up(event.pointer_id());
     }) as Box<dyn FnMut(PointerEvent)>);
-    canvas
-        .add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref())
-        .map_err(|err| GpuError(format!("{err:?}")))?;
-    canvas
-        .add_event_listener_with_callback("pointercancel", up.as_ref().unchecked_ref())
-        .map_err(|err| GpuError(format!("{err:?}")))?;
-    up.forget();
 
     let wheel_state = Rc::clone(app);
     let wheel = Closure::wrap(Box::new(move |event: WheelEvent| {
@@ -701,17 +720,39 @@ pub fn listen_orbit(canvas: &HtmlCanvasElement, app: &Rc<RefCell<GpuApp>>) -> Re
         };
         state.camera.zoom(event.delta_y());
     }) as Box<dyn FnMut(WheelEvent)>);
+
+    let listeners = OrbitListeners {
+        canvas: canvas.clone(),
+        down,
+        pointer_move,
+        up,
+        wheel,
+    };
+    canvas
+        .add_event_listener_with_callback("pointerdown", listeners.down.as_ref().unchecked_ref())
+        .map_err(|err| GpuError(format!("{err:?}")))?;
+    canvas
+        .add_event_listener_with_callback(
+            "pointermove",
+            listeners.pointer_move.as_ref().unchecked_ref(),
+        )
+        .map_err(|err| GpuError(format!("{err:?}")))?;
+    canvas
+        .add_event_listener_with_callback("pointerup", listeners.up.as_ref().unchecked_ref())
+        .map_err(|err| GpuError(format!("{err:?}")))?;
+    canvas
+        .add_event_listener_with_callback("pointercancel", listeners.up.as_ref().unchecked_ref())
+        .map_err(|err| GpuError(format!("{err:?}")))?;
     let options = web_sys::AddEventListenerOptions::new();
     options.set_passive(false);
     canvas
         .add_event_listener_with_callback_and_add_event_listener_options(
             "wheel",
-            wheel.as_ref().unchecked_ref(),
+            listeners.wheel.as_ref().unchecked_ref(),
             &options,
         )
         .map_err(|err| GpuError(format!("{err:?}")))?;
-    wheel.forget();
-    Ok(())
+    Ok(listeners)
 }
 
 fn pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {

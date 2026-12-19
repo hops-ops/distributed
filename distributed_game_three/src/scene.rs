@@ -164,9 +164,16 @@ impl SceneGraph {
     /// [`SceneError::Missing`] when `id` is unknown or disposed.
     pub fn set_name(&mut self, id: NodeId, name: impl Into<String>) -> Result<(), SceneError> {
         let name = name.into();
+        if !name.is_empty() {
+            if let Some(owner) = self.names.get(&name).copied() {
+                if owner != id {
+                    self.node_mut(owner)?.name.clear();
+                }
+            }
+        }
         let previous = self.node(id)?.name.clone();
         if !previous.is_empty() {
-            self.names.remove(&previous);
+            self.unmap_name(id, &previous);
         }
         self.node_mut(id)?.name = name.clone();
         if !name.is_empty() {
@@ -231,7 +238,7 @@ impl SceneGraph {
         if let Some(node) = self.nodes.get_mut(root.0 as usize) {
             if let Some(live) = node.take() {
                 if !live.name.is_empty() {
-                    self.names.remove(&live.name);
+                    self.unmap_name(root, &live.name);
                 }
             }
         }
@@ -262,6 +269,12 @@ impl SceneGraph {
             .get_mut(id.0 as usize)
             .and_then(|node| node.as_mut())
             .ok_or(SceneError::Missing(id))
+    }
+
+    fn unmap_name(&mut self, id: NodeId, name: &str) {
+        if self.names.get(name) == Some(&id) {
+            self.names.remove(name);
+        }
     }
 
     fn detach(&mut self, child: NodeId) -> Result<(), SceneError> {
@@ -331,5 +344,17 @@ mod tests {
         assert!(scene.is_empty());
         assert_eq!(scene.named("pit.0.0"), None);
         assert_eq!(scene.kind(mesh), Err(SceneError::Missing(mesh)));
+    }
+
+    #[test]
+    fn disposing_a_former_name_owner_keeps_the_current_mapping() {
+        let mut scene = SceneGraph::new();
+        let first = scene.insert(NodeKind::Group);
+        let second = scene.insert(NodeKind::Group);
+        scene.set_name(first, "pit").expect("first name");
+        scene.set_name(second, "pit").expect("reuse name");
+        assert_eq!(scene.named("pit"), Some(second));
+        scene.dispose(first).expect("dispose former owner");
+        assert_eq!(scene.named("pit"), Some(second));
     }
 }
