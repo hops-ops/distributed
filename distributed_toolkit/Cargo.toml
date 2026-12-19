@@ -1,6 +1,6 @@
 [package]
 name = "distributed_toolkit"
-description = "Web-app building blocks on `distributed` and `distributed_identity`: feature flags, webhooks, moderation, and an agenda scheduler."
+description = "Web-app building blocks on `distributed` and `distributed_identity`: feature flags, webhooks, moderation, agenda scheduler, community, and courses."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -39,3 +39,11 @@ path = "tests/agenda.rs"
 [[test]]
 name = "projections"
 path = "tests/projections.rs"
+
+[[test]]
+name = "community"
+path = "tests/community.rs"
+
+[[test]]
+name = "courses"
+path = "tests/courses.rs"
