@@ -11,6 +11,7 @@
 //! read_models.commit(&read_store)?;
 //! ```
 
+pub mod cache;
 pub(crate) mod change;
 pub(crate) mod in_memory;
 mod load;
@@ -18,6 +19,7 @@ pub(crate) mod plan;
 mod scan;
 mod workspace;
 
+pub use cache::{CacheConfig, CacheStats, CachedReadModelStore, ReadModelCache};
 pub use change::ReadModelChange;
 pub use distributed_macros::ReadModel;
 

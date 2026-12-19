@@ -32,5 +32,6 @@ pub(crate) fn is_retryable(error: &CausalDispatchError) -> bool {
         CausalDispatchError::InProgress
             | CausalDispatchError::ConcurrentWrite
             | CausalDispatchError::Internal(_)
+            | CausalDispatchError::RateLimited { .. }
     )
 }

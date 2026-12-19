@@ -626,6 +626,13 @@ let loaded = repo
   `store.workspace().load(...).include(...).one()` (one-level, opt-in;
   `has_many` / `belongs_to` only, single-column join). Nested queries go
   through GraphQL.
+- **Read-model cache:** wrap a query/write-plan store in
+  [`CachedReadModelStore`](../../src/read_model/cache.rs). Loads and scans
+  are served from a TTL + LRU cache. A successful
+  `ReadModelWritePlanBuilder::commit` through the wrapper invalidates every
+  key the plan wrote. Bind domain events with `ReadModelCache::bind_event`
+  and call `invalidate_event` when a projector writes through another path.
+  `stats()` reports hits, misses, invalidations, and evictions.
 - **Schema lifecycle:** `ReadModels::catalog()` returns the `ReadModelCatalog`;
   `SqlStores::bootstrap_read_models(catalog)` creates its tables for
   development and tests, and `distributed schema` renders migration SQL (or an

@@ -56,10 +56,17 @@ pub(crate) fn wait_path_response(result: &CausalDispatchResult) -> Value {
 /// rebuilds the error from ([`wait_path_error`]); `error` is the client-safe
 /// message.
 pub(crate) fn wait_path_error_response(error: &CausalDispatchError) -> Value {
-    json!({
+    let mut body = json!({
         "code": error.code(),
         "error": error.client_message(),
-    })
+    });
+    if let CausalDispatchError::RateLimited {
+        retry_after_secs, ..
+    } = error
+    {
+        body["retryAfter"] = json!(retry_after_secs);
+    }
+    body
 }
 
 /// Rebuild the error of a failed wait-path response from its HTTP status and
@@ -88,6 +95,11 @@ pub(crate) fn wait_path_error(status: u16, body: &Value) -> CausalDispatchError 
         Some("COMMAND_IN_PROGRESS") => CausalDispatchError::InProgress,
         Some("COMMAND_EXPIRED") => CausalDispatchError::Expired,
         Some("CONCURRENT_WRITE") => CausalDispatchError::ConcurrentWrite,
+        Some("RATE_LIMITED") => CausalDispatchError::RateLimited {
+            retry_after_secs: body.get("retryAfter").and_then(Value::as_u64).unwrap_or(1),
+            remaining: 0,
+            limit: 0,
+        },
         Some("UNAUTHORIZED") => rejected("UNAUTHORIZED", message),
         Some("NOT_FOUND") => rejected("NOT_FOUND", message),
         Some("REJECTED") => rejected("REJECTED", message),

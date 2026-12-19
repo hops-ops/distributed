@@ -205,6 +205,7 @@ pub(crate) fn causal_error_status(error: &crate::microsvc::CausalDispatchError) 
         Error::Rejected { status, .. } if *status < 500 => dispatch_status::REJECTED,
         Error::CommandIdReuse | Error::Expired => dispatch_status::REJECTED,
         Error::Handler(error) => handler_error_status(error),
+        Error::RateLimited { .. } => dispatch_status::REJECTED,
         Error::InProgress
         | Error::ConcurrentWrite
         | Error::Internal(_)
