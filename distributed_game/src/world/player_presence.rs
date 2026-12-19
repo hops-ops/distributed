@@ -125,6 +125,41 @@ impl PlayerPresence {
     pub fn current(&self) -> Option<&PresenceChange> {
         self.current.as_ref()
     }
+
+    /// Apply one lifecycle fact if it was emitted after the current entry.
+    ///
+    /// Deterministic: the same `(principal, command, input, stamp)` always
+    /// yields the same decision. Returns whether the entry changed. A fact
+    /// emitted before the stored one is ignored (`Ok(false)`).
+    pub fn apply_lifecycle(
+        &mut self,
+        principal: &str,
+        command: &str,
+        input: &LifecycleInput,
+        stamp: &FactStamp,
+    ) -> Result<bool, String> {
+        let event = Lifecycle::decode(
+            command,
+            &serde_json::to_value(input).map_err(|error| error.to_string())?,
+        )
+        .ok_or_else(|| format!("malformed `{command}` input"))?;
+        let newer = self.current.as_ref().is_none_or(|current| {
+            current.stamp.stamp().emission_order(stamp) == std::cmp::Ordering::Less
+        });
+        if newer {
+            self.changed(
+                principal.to_string(),
+                PresenceChange {
+                    zone: event.zone().to_string(),
+                    status: status_of(&event).to_string(),
+                    since_ms: stamp.emitted_at_ms,
+                    stamp: StampKey::of(stamp),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(newer)
+    }
 }
 
 /// Any lifecycle fact input (the union of [`crate::lifecycle`]'s inputs;
@@ -204,31 +239,32 @@ async fn handle_lifecycle(
     let principal = ctx.user_id()?.to_string();
     let stamp = session_stamp(ctx.session())
         .ok_or_else(|| rejected("lifecycle facts need a fact stamp"))?;
-    let event = Lifecycle::decode(command, &serde_json::to_value(&input).map_err(rejected)?)
-        .ok_or_else(|| rejected(format!("malformed `{command}` input")))?;
     let repo = ctx.repo();
     let mut presence = match repo.get(&principal).await? {
         Some(presence) => presence,
         None => repo.create(),
     };
-    let newer = presence.current.as_ref().is_none_or(|current| {
-        current.stamp.stamp().emission_order(&stamp) == std::cmp::Ordering::Less
-    });
-    if newer {
-        presence
-            .changed(
-                principal,
-                PresenceChange {
-                    zone: event.zone().to_string(),
-                    status: status_of(&event).to_string(),
-                    since_ms: stamp.emitted_at_ms,
-                    stamp: StampKey::of(&stamp),
-                },
-            )
-            .map_err(rejected)?;
-    }
+    let newer = presence
+        .apply_lifecycle(&principal, command, &input, &stamp)
+        .map_err(rejected)?;
     repo.commit(presence)?
         .succeeded(PresenceApplied { applied: newer })
+}
+
+/// Mount every lifecycle command on native [`Routes`]. Presence cells are
+/// addressed by principal (`presence/{principal}`) through the fact sink's
+/// [`lifecycle_route`](crate::command_sink::CommandFactSink::lifecycle_route),
+/// not by a field of [`LifecycleInput`].
+pub fn player_presence_routes<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = PlayerPresence> + Send + Sync + 'static,
+{
+    routes
+        .mount(Joined)
+        .mount(Lost)
+        .mount(Reconnected)
+        .mount(Disconnected)
+        .mount(Left)
 }
 
 /// Mount every lifecycle command on a `PlayerPresence` cell.

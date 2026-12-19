@@ -428,6 +428,7 @@ macro_rules! rollout_command {
             fn install(self, routes: Routes<D>) -> Routes<D> {
                 routes
                     .typed_command(typed_command::<$input, Succeeded<RolloutReceipt>>($command))
+                    .shard_by(|input: &$input| input.world.clone())
                     .requires(Capability::Scheduling)
                     .requires(Capability::Clock)
                     .guarded($guard, $handler)
@@ -451,6 +452,16 @@ rollout_command!(
     schedule_guard::<ContentRollout>,
     handle_settle
 );
+
+/// Mount every rollout command on native [`Routes`] (a `Service` that
+/// [`route_aggregate`](distributed::microsvc::cell_host::CelldCommandHost::route_aggregate)
+/// will address as `ContentRollout/{world}`).
+pub fn content_rollout_routes<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = ContentRollout> + Send + Sync + 'static,
+{
+    routes.mount(Start).mount(Apply).mount(Settle)
+}
 
 /// Mount every rollout command on a `ContentRollout` cell.
 pub fn mount_content_rollout(cell: AggregateCell<ContentRollout>) -> AggregateCell<ContentRollout> {

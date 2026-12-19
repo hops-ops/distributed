@@ -3,17 +3,20 @@
 //! applies → settles on its own schedule, one rollout at a time, and a zone
 //! following it (`zone_step`) freezes, then switches and resumes.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use distributed::clock::ManualClock;
-use distributed::microsvc::cell_host::{AggregateCell, CellCommandIdentity, CellStreamStore};
+use distributed::microsvc::cell_host::{
+    AggregateCell, CellCommandIdentity, CellStreamStore, CelldCommandHost, InternalHttpSecret,
+};
 use distributed::microsvc::CausalDispatchError;
-use distributed::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
-use distributed::StreamIdentity;
+use distributed::microsvc::{Routes, Service, Session, ROLE_KEY, USER_ID_KEY};
+use distributed::{AggregateRepository, StreamIdentity};
 use distributed_game::cell::command_id_for;
 use distributed_game::world::content_rollout::{
-    mount_content_rollout, zone_step, ContentRollout, ZoneStep, CONTENT_ADMIN_ROLE, PHASE_APPLIED,
-    PHASE_FREEZING, PHASE_RUNNING, START,
+    content_rollout_routes, mount_content_rollout, zone_step, ContentRollout, ZoneStep,
+    CONTENT_ADMIN_ROLE, PHASE_APPLIED, PHASE_FREEZING, PHASE_RUNNING, START,
 };
 use serde_json::{json, Value};
 
@@ -106,6 +109,46 @@ async fn an_admin_rolls_content_out_on_the_cells_own_schedule() {
         "that version is live"
     );
     start(&cell, "e", "emberfall", true).await.unwrap();
+}
+
+#[test]
+fn route_aggregate_addresses_the_world_shard() {
+    let store =
+        CellStreamStore::for_identity(StreamIdentity::new("ContentRollout", "world").unwrap());
+    let repo = AggregateRepository::<_, ContentRollout>::new(store);
+    let service = Arc::new(
+        Service::new()
+            .named("rollout-route")
+            .routes(content_rollout_routes(Routes::new().with_repo(repo))),
+    );
+    CelldCommandHost::new(
+        "http://127.0.0.1:1",
+        service,
+        InternalHttpSecret::new("test-only-internal-secret-32-bytes").unwrap(),
+    )
+    .unwrap()
+    .route_aggregate::<ContentRollout>()
+    .expect("rollout commands declare the world shard");
+}
+
+#[tokio::test]
+async fn a_rebuilt_cell_replays_the_scheduled_rollout() {
+    let clock = ManualClock::new(SystemTime::UNIX_EPOCH + Duration::from_millis(T0));
+    let store =
+        CellStreamStore::for_identity(StreamIdentity::new("ContentRollout", "world").unwrap())
+            .with_clock(clock.clone());
+    let cell = mount_content_rollout(AggregateCell::from_store(store.clone()).unwrap());
+    start(&cell, "rebuild", "frostfall", true).await.unwrap();
+    clock.advance(Duration::from_millis(2_000));
+    assert_eq!(cell.fire_due_schedules().await.unwrap().fired.len(), 1);
+    clock.advance(Duration::from_millis(3_000));
+    assert_eq!(cell.fire_due_schedules().await.unwrap().fired.len(), 1);
+    drop(cell);
+
+    let rebuilt = mount_content_rollout(AggregateCell::from_store(store).unwrap());
+    let s = rebuilt.load().await.unwrap().expect("rollout").state();
+    assert_eq!(s.phase, PHASE_RUNNING);
+    assert_eq!(s.version, "frostfall");
 }
 
 #[tokio::test]

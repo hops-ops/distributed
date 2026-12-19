@@ -12,7 +12,8 @@ use distributed_game::lifecycle::{
     CONNECTION_LOST, PLAYER_DISCONNECTED, PLAYER_JOINED, PLAYER_LEFT, PLAYER_RECONNECTED,
 };
 use distributed_game::world::player_presence::{
-    mount_player_presence, PlayerPresence, STATUS_AWAY, STATUS_OFFLINE, STATUS_ONLINE,
+    mount_player_presence, LifecycleInput, PlayerPresence, STATUS_AWAY, STATUS_OFFLINE,
+    STATUS_ONLINE,
 };
 use distributed_game::FactStamp;
 use serde_json::{json, Value};
@@ -188,4 +189,37 @@ async fn lifecycle_commands_need_a_fact_stamp() {
     )
     .await
     .is_err());
+}
+
+#[test]
+fn apply_lifecycle_is_deterministic_and_ignores_late_facts() {
+    let mut presence = PlayerPresence::default();
+    let join = LifecycleInput {
+        zone: "pit.1.0".into(),
+        via: Some("handoff".into()),
+        from_zone: Some("pit.0.0".into()),
+        reason: None,
+        grace_ms: None,
+        cause: None,
+    };
+    assert!(presence
+        .apply_lifecycle("alice", PLAYER_JOINED, &join, &stamp("pit.1.0", 1, 2_000))
+        .unwrap());
+    let left = LifecycleInput {
+        zone: "pit.0.0".into(),
+        via: None,
+        from_zone: None,
+        reason: Some("handoff".into()),
+        grace_ms: None,
+        cause: None,
+    };
+    assert!(!presence
+        .apply_lifecycle("alice", PLAYER_LEFT, &left, &stamp("pit.0.0", 4, 1_500))
+        .unwrap());
+    assert_eq!(
+        presence
+            .current()
+            .map(|c| (c.zone.as_str(), c.status.as_str())),
+        Some(("pit.1.0", STATUS_ONLINE))
+    );
 }
