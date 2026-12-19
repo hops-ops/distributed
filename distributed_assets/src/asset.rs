@@ -109,7 +109,7 @@ pub struct AssetState {
     pub byte_size: u64,
     /// Object storage key.
     pub storage_key: String,
-    /// Public or origin URL (may be empty until commit).
+    /// Canonical object-store URL recorded at commit (empty while pending).
     pub storage_url: String,
     /// Metadata tags.
     pub tags: Vec<String>,
@@ -172,23 +172,19 @@ pub struct RegisterAsset {
     pub mime_type: String,
     /// Size in bytes.
     pub byte_size: u64,
-    /// Optional storage URL recorded at registration.
-    pub storage_url: Option<String>,
     /// Metadata tags.
     pub tags: Vec<String>,
     /// License string.
     pub license: String,
 }
 
-/// `asset.commit` input. The handler hashes object storage; callers do not
-/// supply the observed digest.
+/// `asset.commit` input. The handler hashes object storage and records the
+/// store's canonical URL; callers do not supply a digest or URL.
 #[derive(Debug, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct CommitAsset {
     /// Asset id.
     pub asset_id: String,
-    /// URL recorded after a successful commit.
-    pub storage_url: Option<String>,
 }
 
 /// `asset.fail` input.
@@ -262,7 +258,6 @@ impl Asset {
         roles = ["asset-publisher", "asset-admin"],
         field = "assets_register"
     )]
-    #[allow(clippy::too_many_arguments)]
     pub fn register(
         &mut self,
         #[principal] uploader: &str,
@@ -270,7 +265,6 @@ impl Asset {
         sha256: &str,
         mime_type: &str,
         byte_size: u64,
-        storage_url: Option<String>,
         tags: Vec<String>,
         license: &str,
     ) -> Result<(), AssetCommandError> {
@@ -301,7 +295,6 @@ impl Asset {
         }
         let tags =
             normalize_tags(&tags).map_err(|e| AssetCommandError::Invalid(e.message().into()))?;
-        let storage_url = storage_url.unwrap_or_default();
         if !self.entity.id().is_empty() {
             let same = self.sha256 == sha256
                 && self.mime_type == mime_type
@@ -322,7 +315,7 @@ impl Asset {
             mime_type.to_string(),
             byte_size,
             storage_key_for(&sha256),
-            storage_url,
+            String::new(),
             tags,
             license.to_string(),
             uploader.to_string(),
@@ -334,14 +327,15 @@ impl Asset {
     ///
     /// Public `asset.commit` / `asset.admin_commit` mounts verify object
     /// storage first and then call this transition with the server-derived
-    /// digest. Callers must not treat a client-supplied observation as proof.
+    /// digest and the store's canonical URL. Callers must not treat a
+    /// client-supplied observation or URL as proof.
     pub fn commit(
         &mut self,
         actor: &str,
         asset_id: &str,
         observed_sha256: &str,
         observed_size: u64,
-        storage_url: Option<String>,
+        storage_url: &str,
     ) -> Result<(), AssetCommandError> {
         let _ = asset_id;
         if self.entity.id().is_empty() {
@@ -369,7 +363,12 @@ impl Asset {
             self.failed(reason).map_err(sourced_error)?;
             return Ok(());
         }
-        self.verified(storage_url.unwrap_or_else(|| self.storage_url.clone()))
+        if storage_url.is_empty() {
+            return Err(AssetCommandError::Invalid(
+                "verified storage URL must be derived from the object store".into(),
+            ));
+        }
+        self.verified(storage_url.to_string())
             .map_err(sourced_error)
     }
 
@@ -380,7 +379,7 @@ impl Asset {
         asset_id: &str,
         observed_sha256: &str,
         observed_size: u64,
-        storage_url: Option<String>,
+        storage_url: &str,
     ) -> Result<(), AssetCommandError> {
         let owner = self.uploader.clone();
         let _ = actor;
@@ -551,7 +550,6 @@ mod tests {
                 &sha,
                 "image/png",
                 11,
-                None,
                 vec!["hero".into(), "biome".into()],
                 "CC-BY-4.0",
             )
@@ -568,10 +566,13 @@ mod tests {
 
         let sha = digest();
         asset
-            .commit("alice", &sha, &sha, 11, Some("memory://assets/x".into()))
+            .commit("alice", &sha, &sha, 11, "memory://assets/x")
             .unwrap();
         assert_eq!(asset.verification_status(), STATUS_VERIFIED);
-        asset.commit("alice", &sha, &sha, 11, None).unwrap();
+        assert_eq!(asset.state().storage_url, "memory://assets/x");
+        asset
+            .commit("alice", &sha, &sha, 11, "memory://assets/x")
+            .unwrap();
         assert_eq!(asset.verification_status(), STATUS_VERIFIED);
     }
 
@@ -581,7 +582,9 @@ mod tests {
         register(&mut asset, "alice");
         let sha = digest();
         let other = sha256_hex(b"other-bytes");
-        asset.commit("alice", &sha, &other, 11, None).unwrap();
+        asset
+            .commit("alice", &sha, &other, 11, "memory://assets/x")
+            .unwrap();
         assert_eq!(asset.verification_status(), STATUS_FAILED);
     }
 
@@ -597,7 +600,6 @@ mod tests {
                 &sha,
                 "image/jpeg",
                 11,
-                None,
                 vec!["hero".into()],
                 "CC-BY-4.0",
             )
@@ -610,7 +612,9 @@ mod tests {
         let mut asset = Asset::default();
         register(&mut asset, "alice");
         let sha = digest();
-        let err = asset.commit("bob", &sha, &sha, 11, None).unwrap_err();
+        let err = asset
+            .commit("bob", &sha, &sha, 11, "memory://assets/x")
+            .unwrap_err();
         assert_eq!(err, AssetCommandError::Forbidden);
     }
 }

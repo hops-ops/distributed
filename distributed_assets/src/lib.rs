@@ -20,16 +20,20 @@
 //! 2. [`StoragePresigner::presign_upload`] returns a PUT URL.
 //! 3. The client writes bytes to object storage.
 //! 4. [`AssetRegistry::commit_verified`] hashes the object and records
-//!    `verified`, or rejects a mismatch.
+//!    `verified` with the store's canonical URL, or rejects a mismatch.
+//! 5. `asset_pack.publish` freezes a version only when every member is a
+//!    verified asset.
 
 #![warn(missing_docs)]
 
 mod asset;
+mod catalog;
 mod commands;
 mod error;
 mod ids;
 mod memory;
 mod pack;
+mod pack_commands;
 mod projections;
 mod rbac;
 mod read_models;
@@ -43,6 +47,7 @@ pub use asset::{
     RegisterAsset, RetagAsset, ADMIN_COMMIT, ASSET, COMMIT, FAIL, REGISTER, RETAG, STATUS_FAILED,
     STATUS_PENDING, STATUS_VERIFIED,
 };
+pub use catalog::{AssetLookup, InMemoryAssetCatalog};
 pub use commands::{AdminCommit, Commit};
 pub use error::{AssetError, AssetErrorKind};
 pub use ids::{
@@ -70,7 +75,7 @@ pub use storage::{
     DEFAULT_PRESIGN_TTL,
 };
 
-/// Generated command mounts (`Register`, `Fail`, `Publish`, ...).
+/// Generated command mounts (`Register`, `Fail`, ...).
 pub use asset::{AdminRetag, Fail, Register, Retag};
-/// Generated pack command mount.
-pub use pack::Publish;
+/// Pack publish mount that checks verified membership.
+pub use pack_commands::Publish;

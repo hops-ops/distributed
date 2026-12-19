@@ -177,7 +177,9 @@ impl AssetPack {
     }
 }
 
-fn normalize_members(members: Vec<PackMember>) -> Result<Vec<PackMember>, PackCommandError> {
+pub(crate) fn normalize_members(
+    members: Vec<PackMember>,
+) -> Result<Vec<PackMember>, PackCommandError> {
     if members.is_empty() {
         return Err(PackCommandError::Invalid(
             "a pack version needs at least one member".into(),
@@ -221,19 +223,12 @@ fn normalize_members(members: Vec<PackMember>) -> Result<Vec<PackMember>, PackCo
 )]
 impl AssetPack {
     /// Publish an immutable pack version. Republishing the same members is a no-op.
-    #[command(
-        "asset_pack.publish",
-        shard = pack_id,
-        load = or_create,
-        input = PublishPack,
-        outcome = Succeeded<AssetPackState>,
-        payload = AssetPackState::from_pack,
-        roles = ["asset-publisher", "asset-admin"],
-        field = "asset_packs_publish"
-    )]
+    ///
+    /// Public `asset_pack.publish` checks that every member is a verified
+    /// asset before calling this transition.
     pub fn publish(
         &mut self,
-        #[principal] publisher: &str,
+        publisher: &str,
         pack_id: &str,
         version: &str,
         members: Vec<PackMember>,

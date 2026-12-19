@@ -87,13 +87,14 @@ async fn verify_and_commit(
         .await
     {
         Ok(verified) => {
+            let storage_url = storage.canonical_url(&verified.key);
             let commit = if admin {
                 checkout.aggregate_mut().admin_commit(
                     &actor,
                     &state.asset_id,
                     &verified.sha256,
                     verified.byte_size,
-                    input.storage_url,
+                    &storage_url,
                 )
             } else {
                 checkout.aggregate_mut().commit(
@@ -101,7 +102,7 @@ async fn verify_and_commit(
                     &state.asset_id,
                     &verified.sha256,
                     verified.byte_size,
-                    input.storage_url,
+                    &storage_url,
                 )
             };
             commit.map_err(rejected)?;

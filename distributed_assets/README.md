@@ -30,6 +30,10 @@ only. Rendering, Blender and game-specific packing stay in the caller.
 3. The client uploads bytes to object storage.
 4. `asset.commit` (or [`AssetRegistry::commit_verified`](src/registry.rs))
    reads the object, hashes it, and records `verified` or `failed`. The
-   public command does not accept a caller-supplied digest.
+   public command does not accept a caller-supplied digest or URL; the
+   recorded URL is the object store's canonical locator for the verified
+   key.
+5. `asset_pack.publish` records an immutable version only when every
+   member exists and is `verified`.
 
 See the crate docs in `src/lib.rs`.

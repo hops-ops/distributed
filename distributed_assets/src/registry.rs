@@ -65,11 +65,13 @@ impl<S: StoragePresigner> AssetRegistry<S> {
     }
 
     /// Verify object bytes, then mark the asset verified (or fail on mismatch).
+    ///
+    /// The recorded URL is [`StoragePresigner::canonical_url`] for the verified
+    /// key. Callers cannot supply a different locator.
     pub async fn commit_verified(
         &self,
         session: &Session,
         asset: &mut Asset,
-        storage_url: Option<String>,
     ) -> Result<AssetState, AssetError> {
         let actor = session
             .user_id()
@@ -93,13 +95,14 @@ impl<S: StoragePresigner> AssetRegistry<S> {
         {
             Ok(verified) => {
                 let observed = parse_sha256(&verified.sha256)?;
+                let storage_url = self.storage.canonical_url(&verified.key);
                 let commit = if session.has_role(crate::ASSET_ADMIN_ROLE) {
                     asset.admin_commit(
                         actor,
                         &state.asset_id,
                         &observed,
                         verified.byte_size,
-                        storage_url,
+                        &storage_url,
                     )
                 } else {
                     asset.commit(
@@ -107,7 +110,7 @@ impl<S: StoragePresigner> AssetRegistry<S> {
                         &state.asset_id,
                         &observed,
                         verified.byte_size,
-                        storage_url,
+                        &storage_url,
                     )
                 };
                 commit.map_err(|e| AssetError::invalid(e.to_string()))?;

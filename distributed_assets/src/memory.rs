@@ -83,6 +83,10 @@ impl StoragePresigner for InMemoryObjectStore {
             .ok_or_else(|| AssetError::not_found(format!("object {key} is missing")))?;
         verify_bytes(key, &bytes, expected_sha256, expected_size)
     }
+
+    fn canonical_url(&self, key: &str) -> String {
+        format!("memory://{key}")
+    }
 }
 
 #[cfg(test)]

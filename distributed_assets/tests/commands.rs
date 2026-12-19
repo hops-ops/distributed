@@ -5,9 +5,9 @@ use distributed::microsvc::{CausalDispatchError, Session, ROLE_KEY, USER_ID_KEY}
 use std::sync::Arc;
 
 use distributed_assets::{
-    sha256_hex, storage_key_for, Asset, AssetPack, Commit, Fail, InMemoryObjectStore, PackMember,
-    Publish, Register, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE, STATUS_FAILED, STATUS_PENDING,
-    STATUS_VERIFIED,
+    sha256_hex, storage_key_for, Asset, AssetPack, AssetState, Commit, Fail, InMemoryAssetCatalog,
+    InMemoryObjectStore, PackMember, Publish, Register, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE,
+    STATUS_FAILED, STATUS_PENDING, STATUS_VERIFIED,
 };
 use serde_json::json;
 
@@ -51,8 +51,10 @@ fn asset_cell(id: &str, store: Arc<InMemoryObjectStore>) -> AggregateCell<Asset>
         .mount(Fail)
 }
 
-fn pack_cell(id: &str) -> AggregateCell<AssetPack> {
-    AggregateCell::<AssetPack>::new(id).unwrap().mount(Publish)
+fn pack_cell(id: &str, catalog: Arc<InMemoryAssetCatalog>) -> AggregateCell<AssetPack> {
+    AggregateCell::<AssetPack>::new(id)
+        .unwrap()
+        .mount(Publish::new(catalog))
 }
 
 fn register_input(sha: &str) -> serde_json::Value {
@@ -61,10 +63,26 @@ fn register_input(sha: &str) -> serde_json::Value {
         "sha256": sha,
         "mime_type": "image/png",
         "byte_size": 11,
-        "storage_url": null,
         "tags": ["hero", "biome"],
         "license": "CC-BY-4.0"
     })
+}
+
+fn verified_member(sha: &str) -> AssetState {
+    AssetState {
+        asset_id: sha.to_string(),
+        sha256: sha.to_string(),
+        mime_type: "image/png".into(),
+        byte_size: 11,
+        storage_key: storage_key_for(sha),
+        storage_url: format!("memory://{}", storage_key_for(sha)),
+        tags: vec!["hero".into()],
+        tags_csv: ",hero,".into(),
+        license: "CC-BY-4.0".into(),
+        uploader: "alice".into(),
+        verification_status: STATUS_VERIFIED.into(),
+        failure_reason: String::new(),
+    }
 }
 
 #[tokio::test]
@@ -86,20 +104,58 @@ async fn register_and_commit_round_trip() {
     assert_eq!(registered["verification_status"], STATUS_PENDING);
     assert_eq!(registered["uploader"], "alice");
     assert_eq!(registered["storage_key"], storage_key_for(&sha));
+    assert_eq!(registered["storage_url"], "");
 
     let committed = dispatch(
         &cell,
         "asset.commit",
         "0190a000-0000-7000-8000-000000000002",
-        json!({
-            "asset_id": sha,
-            "storage_url": "memory://assets/x"
-        }),
+        json!({ "asset_id": sha }),
         session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
     )
     .await
     .unwrap();
     assert_eq!(committed["verification_status"], STATUS_VERIFIED);
+    assert_eq!(
+        committed["storage_url"],
+        format!("memory://{}", storage_key_for(&sha))
+    );
+}
+
+#[tokio::test]
+async fn commit_rejects_an_unrelated_storage_url() {
+    let bytes = b"hello-asset";
+    let sha = sha256_hex(bytes);
+    let store = Arc::new(InMemoryObjectStore::new());
+    store.put(storage_key_for(&sha), bytes.to_vec());
+    let cell = asset_cell(&sha, store);
+    dispatch(
+        &cell,
+        "asset.register",
+        "0190a000-0000-7000-8000-000000000003",
+        register_input(&sha),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await
+    .unwrap();
+    let unrelated = dispatch(
+        &cell,
+        "asset.commit",
+        "0190a000-0000-7000-8000-000000000004",
+        json!({
+            "asset_id": sha,
+            "storage_url": "https://evil.example/other-bytes"
+        }),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await;
+    assert!(
+        matches!(unrelated, Err(CausalDispatchError::BadRequest(_))),
+        "{unrelated:?}"
+    );
+    let loaded = cell.load().await.unwrap().unwrap();
+    assert_eq!(loaded.verification_status(), STATUS_PENDING);
+    assert_eq!(loaded.state().storage_url, "");
 }
 
 #[tokio::test]
@@ -186,10 +242,7 @@ async fn commit_rejects_sha256_mismatch_and_marks_failed() {
         &cell,
         "asset.commit",
         "0190a000-0000-7000-8000-000000000031",
-        json!({
-            "asset_id": sha,
-            "storage_url": null
-        }),
+        json!({ "asset_id": sha }),
         session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
     )
     .await
@@ -249,7 +302,10 @@ async fn publisher_cannot_fail_an_asset_admin_can() {
 async fn pack_publish_is_idempotent_and_versions_are_immutable() {
     let a = sha256_hex(b"a");
     let b = sha256_hex(b"b");
-    let cell = pack_cell("biome-kit");
+    let catalog = Arc::new(InMemoryAssetCatalog::new());
+    catalog.insert(verified_member(&a));
+    catalog.insert(verified_member(&b));
+    let cell = pack_cell("biome-kit", catalog);
     let members = json!([
         { "asset_id": a, "sha256": a },
         { "asset_id": b, "sha256": b }
@@ -299,6 +355,51 @@ async fn pack_publish_is_idempotent_and_versions_are_immutable() {
 }
 
 #[tokio::test]
+async fn pack_publish_rejects_missing_and_pending_members() {
+    let a = sha256_hex(b"a");
+    let catalog = Arc::new(InMemoryAssetCatalog::new());
+    let cell = pack_cell("biome-kit", catalog.clone());
+    let missing = dispatch(
+        &cell,
+        "asset_pack.publish",
+        "0190a000-0000-7000-8000-000000000060",
+        json!({
+            "pack_id": "biome-kit",
+            "version": "1.0.0",
+            "members": [{ "asset_id": a, "sha256": a }]
+        }),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await;
+    assert!(
+        matches!(&missing, Err(CausalDispatchError::Rejected { message, .. }) if message.contains("not registered")),
+        "{missing:?}"
+    );
+
+    let mut pending = verified_member(&a);
+    pending.verification_status = STATUS_PENDING.into();
+    pending.storage_url.clear();
+    catalog.insert(pending);
+    let unverified = dispatch(
+        &cell,
+        "asset_pack.publish",
+        "0190a000-0000-7000-8000-000000000061",
+        json!({
+            "pack_id": "biome-kit",
+            "version": "1.0.0",
+            "members": [{ "asset_id": a, "sha256": a }]
+        }),
+        session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
+    )
+    .await;
+    assert!(
+        matches!(&unverified, Err(CausalDispatchError::Rejected { message, .. }) if message.contains("not verified")),
+        "{unverified:?}"
+    );
+    assert!(cell.load().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn registry_commit_verifies_object_bytes() {
     let bytes = b"hello-asset";
     let sha = sha256_hex(bytes);
@@ -310,7 +411,6 @@ async fn registry_commit_verifies_object_bytes() {
             &sha,
             "image/png",
             bytes.len() as u64,
-            None,
             vec!["hero".into()],
             "CC-BY-4.0",
         )
@@ -320,10 +420,14 @@ async fn registry_commit_verifies_object_bytes() {
     let registry = distributed_assets::AssetRegistry::new(store);
     let mut session = session(Some("alice"), Some(ASSET_PUBLISHER_ROLE));
     let state = registry
-        .commit_verified(&session, &mut asset, Some("memory://ok".into()))
+        .commit_verified(&session, &mut asset)
         .await
         .unwrap();
     assert_eq!(state.verification_status, STATUS_VERIFIED);
+    assert_eq!(
+        state.storage_url,
+        format!("memory://{}", storage_key_for(&sha))
+    );
 
     let mut tampered = Asset::default();
     tampered
@@ -333,7 +437,6 @@ async fn registry_commit_verifies_object_bytes() {
             &sha,
             "image/png",
             bytes.len() as u64,
-            None,
             vec!["hero".into()],
             "CC-BY-4.0",
         )
@@ -342,7 +445,7 @@ async fn registry_commit_verifies_object_bytes() {
         .storage()
         .put(storage_key_for(&sha), b"nope".to_vec());
     let err = registry
-        .commit_verified(&session, &mut tampered, None)
+        .commit_verified(&session, &mut tampered)
         .await
         .unwrap_err();
     assert!(err.message().contains("sha256 mismatch"), "{err}");

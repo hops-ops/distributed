@@ -225,6 +225,12 @@ impl StoragePresigner for S3CompatibleStore {
             byte_size: expected_size,
         })
     }
+
+    fn canonical_url(&self, key: &str) -> String {
+        self.object_url(key)
+            .map(|(url, _, _)| url)
+            .unwrap_or_else(|_| key.to_string())
+    }
 }
 
 fn signed_host(parsed: &reqwest::Url) -> Result<String, AssetError> {
@@ -361,5 +367,9 @@ mod tests {
         let (url, host, _) = store.object_url("assets/abc").unwrap();
         assert_eq!(host, "localhost:9000");
         assert!(url.starts_with("http://localhost:9000/assets/assets/abc"));
+        assert_eq!(
+            store.canonical_url("assets/abc"),
+            "http://localhost:9000/assets/assets/abc"
+        );
     }
 }

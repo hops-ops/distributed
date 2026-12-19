@@ -69,6 +69,11 @@ pub trait StoragePresigner: Send + Sync {
         expected_sha256: &str,
         expected_size: u64,
     ) -> Result<VerifiedObject, AssetError>;
+
+    /// Stable locator for `key`, derived from this store rather than the client.
+    fn canonical_url(&self, key: &str) -> String {
+        key.to_string()
+    }
 }
 
 #[async_trait]
@@ -94,6 +99,10 @@ impl<T: StoragePresigner + ?Sized> StoragePresigner for std::sync::Arc<T> {
         (**self)
             .verify_sha256(key, expected_sha256, expected_size)
             .await
+    }
+
+    fn canonical_url(&self, key: &str) -> String {
+        (**self).canonical_url(key)
     }
 }
 

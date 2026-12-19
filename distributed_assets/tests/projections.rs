@@ -30,19 +30,12 @@ async fn registered_and_verified_events_upsert_the_assets_row() {
             &sha,
             "image/png",
             bytes.len() as u64,
-            None,
             vec!["hero".into(), "biome".into()],
             "CC-BY-4.0",
         )
         .unwrap();
     asset
-        .commit(
-            "alice",
-            &sha,
-            &sha,
-            bytes.len() as u64,
-            Some("memory://ok".into()),
-        )
+        .commit("alice", &sha, &sha, bytes.len() as u64, "memory://ok")
         .unwrap();
 
     let bus = InMemoryBus::new();
