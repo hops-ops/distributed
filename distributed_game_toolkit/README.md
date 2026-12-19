@@ -21,7 +21,7 @@ defined in [`sagas`](src/sagas.rs).
 | Sessions | `PlaySession` | Login, heartbeat, disconnect (host clock) |
 | Safety | `CommunicationPreferences` | Mute/block lists, whisper and chat flags |
 | Social | `Guild` | Membership, roles, invites, disband |
-| Social | `Party` | Leader, members, invites, ready state |
+| Social | `Party` | Leader, members, invites, decline/revoke, ready state |
 | Social | `Relationship` | Friends, requests, directional block/mute |
 | Social | `PlayerMail` | Inbox, attachments, idempotent claims, expiry |
 | Progression | `Progression` | XP/level curve with idempotent grants |
@@ -37,6 +37,12 @@ defined in [`sagas`](src/sagas.rs).
 
 Each aggregate publishes its post-transition state as a domain event.
 [`views`](src/views.rs) projects those events into GraphQL read-model rows.
+
+Parties are private groups. The `parties` GraphQL grant for `player` exposes
+discovery columns only (`party_id`, `status`, `leader_id`, `member_count`).
+Roster, pending invite ids, and ready ids are limited to `moderator` and
+`admin`. Pending party invites count against the member cap; `party.decline`
+and `party.revoke` release those slots.
 
 ## Tests
 
