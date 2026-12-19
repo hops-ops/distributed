@@ -29,8 +29,10 @@ the configured allowlist.
 `Notification` tracks `Queued` → `Sent` → `Delivered` / `Failed`, plus
 `Read` for in-app messages. `NotificationPreference` stores per-principal,
 per-category channel opt-in. Queueing stages `toolkit.notification.dispatch`
-on the outbox. `DevInboxTransport` records rendered Email, Push, SMS, and
-in-app messages for local development and tests.
+on the outbox. `mount_notification_dispatch` handles that command, stores the
+provider receipt on the aggregate, and relies on transport idempotency so a
+retry after send does not deliver twice. `DevInboxTransport` records rendered
+Email, Push, SMS, and in-app messages for local development and tests.
 
 ## Billing
 
@@ -38,7 +40,9 @@ in-app messages for local development and tests.
 customer-portal helpers emit HTTP JSON requests. Webhook ingest verifies
 HMAC-SHA256 signatures (`Stripe-Signature`, `Paddle-Signature`). Hosts apply
 the subscription write first, then record a `BillingWebhookReceipt` so a
-failed write can be retried. Active plans sync into
+failed write can be retried. `apply_verified_webhook` is the optional
+workflow that applies subscription and entitlement changes before marking
+the receipt. Active plans sync into
 `distributed_identity::Entitlement` grants, renew expiry on later periods,
 and restore access after reactivation; canceled plans revoke them.
 
@@ -46,7 +50,10 @@ and restore access after reactivation; canceled plans revoke them.
 
 `SearchIndex` upserts, deletes, and queries documents with filters and
 facets. `SearchProjector` applies those mutations once per domain-event
-occurrence id. `InMemorySearchIndex` is the deterministic test/dev backend.
+occurrence id, records that id only after the index write succeeds, and
+ignores stale document versions so a late upsert cannot revive a delete.
+`SearchIndexReceipt` is the durable occurrence marker. `InMemorySearchIndex`
+is the deterministic test/dev backend.
 Postgres helpers build `tsvector` / `plainto_tsquery` SQL. Meilisearch and
 Typesense HTTP JSON adapters compile on native targets.
 

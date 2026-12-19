@@ -13,6 +13,10 @@ use crate::error::{require_nonempty, ToolkitResult};
 pub trait SearchIndex {
     fn upsert(&mut self, document: SearchDocument) -> ToolkitResult<()>;
     fn delete(&mut self, index: &str, id: &str) -> ToolkitResult<()>;
+    fn delete_at(&mut self, index: &str, id: &str, version: u64) -> ToolkitResult<()> {
+        let _ = version;
+        self.delete(index, id)
+    }
     fn query(&self, query: &SearchQuery) -> ToolkitResult<SearchResult>;
 }
 
@@ -45,6 +49,7 @@ fn matches_filter(document: &SearchDocument, filter: &SearchFilter) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct InMemorySearchIndex {
     documents: BTreeMap<(String, String), SearchDocument>,
+    tombstones: BTreeMap<(String, String), u64>,
 }
 
 impl InMemorySearchIndex {
@@ -68,14 +73,50 @@ impl SearchIndex for InMemorySearchIndex {
         let mut document = document;
         document.index = index.clone();
         document.id = id.clone();
-        self.documents.insert((index, id), document);
+        let key = (index, id);
+        if self
+            .tombstones
+            .get(&key)
+            .is_some_and(|version| document.version < *version)
+        {
+            return Ok(());
+        }
+        if self
+            .documents
+            .get(&key)
+            .is_some_and(|current| document.version < current.version)
+        {
+            return Ok(());
+        }
+        self.tombstones.remove(&key);
+        self.documents.insert(key, document);
         Ok(())
     }
 
     fn delete(&mut self, index: &str, id: &str) -> ToolkitResult<()> {
+        self.delete_at(index, id, u64::MAX)
+    }
+
+    fn delete_at(&mut self, index: &str, id: &str, version: u64) -> ToolkitResult<()> {
         let index = require_nonempty(index, "index")?;
         let id = require_nonempty(id, "id")?;
-        self.documents.remove(&(index, id));
+        let key = (index, id);
+        if self
+            .documents
+            .get(&key)
+            .is_some_and(|current| version < current.version)
+        {
+            return Ok(());
+        }
+        if self
+            .tombstones
+            .get(&key)
+            .is_some_and(|current| version < *current)
+        {
+            return Ok(());
+        }
+        self.documents.remove(&key);
+        self.tombstones.insert(key, version);
         Ok(())
     }
 
@@ -172,6 +213,7 @@ mod tests {
             id: id.into(),
             text: text.into(),
             fields,
+            version: 1,
         }
     }
 

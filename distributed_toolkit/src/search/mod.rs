@@ -23,7 +23,10 @@ pub use meilisearch::{
 pub use postgres::{
     postgres_delete_sql, postgres_facet_sql, postgres_query_sql, postgres_upsert_sql, SqlStatement,
 };
-pub use projector::{IndexOp, SearchProjector};
+pub use projector::{
+    IndexOp, SearchIndexReceipt, SearchIndexReceiptAppliedDomainEvent, SearchIndexReceiptState,
+    SearchProjector,
+};
 pub use types::{FacetCount, SearchDocument, SearchFilter, SearchHit, SearchQuery, SearchResult};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use typesense::{typesense_delete_request, typesense_search_request, typesense_upsert_request};

@@ -148,6 +148,7 @@ mod tests {
             id: "1".into(),
             text: "Write docs".into(),
             fields: BTreeMap::new(),
+            version: 1,
         };
         let request = meilisearch_upsert_request("http://localhost:7700", None, &document).unwrap();
         assert_eq!(request.body.unwrap()[0]["id"], "1");

@@ -13,6 +13,7 @@ mod receipt;
 mod session;
 mod subscription;
 mod webhook;
+mod workflow;
 
 pub use account::{
     BillingAccount, BillingAccountCustomerLinkedDomainEvent, BillingAccountOpenedDomainEvent,
@@ -35,3 +36,4 @@ pub use webhook::{
     sign_stripe_payload, verify_paddle_signature, verify_stripe_signature, webhook_receipt_id,
     BillingWebhookEvent, ProcessedWebhookIds, WebhookKind, SIGNATURE_TOLERANCE_SECS,
 };
+pub use workflow::{apply_verified_webhook, billing_ingress_command_id, BillingApplyOutcome};

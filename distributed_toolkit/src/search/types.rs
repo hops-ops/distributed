@@ -12,6 +12,9 @@ pub struct SearchDocument {
     pub id: String,
     pub text: String,
     pub fields: BTreeMap<String, Value>,
+    /// Monotonic document version used to fence late writes.
+    #[serde(default)]
+    pub version: u64,
 }
 
 /// Equality or membership filter.

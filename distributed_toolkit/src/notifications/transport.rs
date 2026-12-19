@@ -86,6 +86,14 @@ impl DevInboxTransport {
 
 impl NotificationTransport for DevInboxTransport {
     fn send(&self, message: &RenderedNotification) -> ToolkitResult<TransportReceipt> {
+        if let Some(existing) = self
+            .inbox
+            .messages()?
+            .into_iter()
+            .find(|entry| entry.message.notification_id == message.notification_id)
+        {
+            return Ok(existing.receipt);
+        }
         let receipt = TransportReceipt {
             provider_id: format!(
                 "dev-{}-{}",

@@ -173,6 +173,7 @@ mod tests {
             id: "1".into(),
             text: "Write docs".into(),
             fields: BTreeMap::new(),
+            version: 1,
         };
         let request = typesense_upsert_request("http://localhost:8108", "xyz", &document).unwrap();
         assert!(request.url.ends_with("?action=upsert"));

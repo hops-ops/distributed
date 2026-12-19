@@ -2,10 +2,10 @@
 
 use distributed_identity::entitlements::{Entitlement, EntitlementSubjectKind};
 use distributed_toolkit::billing::{
-    apply_entitlement_sync, checkout_session_request, entitlement_sync, ingest_webhook,
-    portal_session_request, sign_paddle_payload, sign_stripe_payload, BillingAccount,
-    BillingProvider, BillingWebhookReceipt, ProcessedWebhookIds, Subscription, SubscriptionStatus,
-    WebhookKind,
+    apply_entitlement_sync, apply_verified_webhook, checkout_session_request, entitlement_sync,
+    ingest_webhook, portal_session_request, sign_paddle_payload, sign_stripe_payload,
+    BillingAccount, BillingApplyOutcome, BillingProvider, BillingWebhookReceipt,
+    ProcessedWebhookIds, Subscription, SubscriptionStatus, WebhookKind,
 };
 use serde_json::json;
 
@@ -213,4 +213,38 @@ fn stripe_payment_failed_and_subscription_updated_are_accepted() {
         .unwrap();
         assert_eq!(event.kind, kind);
     }
+}
+
+#[test]
+fn verified_webhook_workflow_marks_receipt_after_entitlement_sync() {
+    let payload = stripe_checkout_payload();
+    let now = 1_700_000_000;
+    let header = sign_stripe_payload(b"whsec_test", now, &payload).unwrap();
+    let event = ingest_webhook(
+        BillingProvider::Stripe,
+        b"whsec_test",
+        &header,
+        &payload,
+        now,
+    )
+    .unwrap();
+    let account = stripe_account();
+    let mut receipt = BillingWebhookReceipt::default();
+    let mut subscription = Subscription::default();
+    let mut entitlement = Entitlement::default();
+    assert_eq!(
+        apply_verified_webhook(
+            &mut receipt,
+            &account,
+            &mut subscription,
+            &mut entitlement,
+            &event,
+            now * 1000,
+        )
+        .unwrap(),
+        BillingApplyOutcome::Applied
+    );
+    assert!(receipt.is_processed());
+    assert!(subscription.is_created());
+    assert_eq!(entitlement.kind, "pro");
 }

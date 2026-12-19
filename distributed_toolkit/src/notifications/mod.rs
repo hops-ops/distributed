@@ -13,7 +13,10 @@ mod preference;
 mod template;
 mod transport;
 
-pub use dispatch::{dispatch, dispatch_outbox_message, DispatchRequest, DISPATCH_COMMAND};
+pub use dispatch::{
+    dispatch, dispatch_outbox_message, mount_notification_dispatch, DispatchRequest,
+    DISPATCH_COMMAND,
+};
 pub use notification::{
     Channel, DeliveryStatus, Notification, NotificationDeliveredDomainEvent,
     NotificationFailedDomainEvent, NotificationQueuedDomainEvent, NotificationReadDomainEvent,

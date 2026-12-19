@@ -19,6 +19,7 @@ fn todo(id: &str, text: &str, status: &str) -> SearchDocument {
         id: id.into(),
         text: text.into(),
         fields,
+        version: 1,
     }
 }
 
@@ -52,6 +53,7 @@ fn projector_is_idempotent_and_in_memory_query_supports_filters() {
             IndexOp::Delete {
                 index: "todos".into(),
                 id: "1".into(),
+                version: 2,
             },
         )
         .unwrap();

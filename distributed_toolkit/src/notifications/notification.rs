@@ -93,6 +93,7 @@ pub struct NotificationState {
     pub rendered_subject: String,
     pub rendered_body: String,
     pub last_error: Option<String>,
+    pub provider_id: Option<String>,
     pub queued_at_ms: i64,
     pub sent_at_ms: Option<i64>,
     pub delivered_at_ms: Option<i64>,
@@ -116,6 +117,7 @@ pub struct Notification {
     pub rendered_subject: String,
     pub rendered_body: String,
     pub last_error: Option<String>,
+    pub provider_id: Option<String>,
     pub queued_at_ms: i64,
     pub sent_at_ms: Option<i64>,
     pub delivered_at_ms: Option<i64>,
@@ -141,6 +143,7 @@ impl From<&Notification> for NotificationState {
             rendered_subject: notification.rendered_subject.clone(),
             rendered_body: notification.rendered_body.clone(),
             last_error: notification.last_error.clone(),
+            provider_id: notification.provider_id.clone(),
             queued_at_ms: notification.queued_at_ms,
             sent_at_ms: notification.sent_at_ms,
             delivered_at_ms: notification.delivered_at_ms,
@@ -213,6 +216,7 @@ impl Notification {
         self.rendered_body.clear();
         self.last_error = None;
         self.queued_at_ms = queued_at_ms;
+        self.provider_id = None;
         self.sent_at_ms = None;
         self.delivered_at_ms = None;
         self.read_at_ms = None;
@@ -222,6 +226,7 @@ impl Notification {
         &mut self,
         subject: impl Into<String>,
         body: impl Into<String>,
+        provider_id: impl Into<String>,
         at_ms: i64,
     ) -> ToolkitResult<()> {
         if !self.is_created() {
@@ -236,15 +241,26 @@ impl Notification {
         if self.status == DeliveryStatus::Failed {
             return Err(ToolkitError::rejected("failed notification cannot be sent"));
         }
-        self.record_sent(subject.into(), body.into(), at_ms)?;
+        self.record_sent(subject.into(), body.into(), provider_id.into(), at_ms)?;
         Ok(())
     }
 
     #[event("toolkit.notification.sent", version = 1, domain)]
-    fn record_sent(&mut self, rendered_subject: String, rendered_body: String, sent_at_ms: i64) {
+    fn record_sent(
+        &mut self,
+        rendered_subject: String,
+        rendered_body: String,
+        provider_id: String,
+        sent_at_ms: i64,
+    ) {
         self.status = DeliveryStatus::Sent;
         self.rendered_subject = rendered_subject;
         self.rendered_body = rendered_body;
+        self.provider_id = if provider_id.is_empty() {
+            None
+        } else {
+            Some(provider_id)
+        };
         self.sent_at_ms = Some(sent_at_ms);
         self.last_error = None;
     }
@@ -357,7 +373,7 @@ mod tests {
     #[test]
     fn in_app_lifecycle_reaches_read() {
         let mut notification = queued();
-        notification.mark_sent("Hi", "Body", 11).unwrap();
+        notification.mark_sent("Hi", "Body", "dev-1", 11).unwrap();
         notification.mark_delivered(12).unwrap();
         notification.mark_read(13).unwrap();
         assert_eq!(notification.status, DeliveryStatus::Read);
@@ -379,7 +395,7 @@ mod tests {
                 queued_at_ms: 10,
             })
             .unwrap();
-        notification.mark_sent("Hi", "Body", 11).unwrap();
+        notification.mark_sent("Hi", "Body", "dev-2", 11).unwrap();
         assert!(notification.mark_read(12).is_err());
     }
 }
