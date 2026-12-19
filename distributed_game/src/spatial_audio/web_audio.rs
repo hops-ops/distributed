@@ -156,13 +156,17 @@ impl WebAudioSpatialEngine {
 
     /// Apply a [`SpatialFrame`] (typically from [`SpatialAudioScene::evaluate`])
     /// onto every attached emitter that appears in the frame.
+    ///
+    /// The `PannerNode` owns distance and cone attenuation. The `GainNode`
+    /// receives [`SpatialEmitterFrame::source_gain`] only, so the browser
+    /// graph matches the host-tested scene model instead of attenuating twice.
     pub fn apply_frame(&self, frame: &SpatialFrame) -> Result<(), WebAudioError> {
         self.sync_listener(frame.listener)?;
         for item in &frame.emitters {
             let Some(nodes) = self.emitters.get(&item.emitter_id) else {
                 continue;
             };
-            nodes.gain.gain().set_value(item.gain);
+            nodes.gain.gain().set_value(item.source_gain);
             if let Some(filter) = &nodes.filter {
                 if item.occlusion_lowpass_hz > 0.0 {
                     filter.frequency().set_value(item.occlusion_lowpass_hz);
@@ -263,7 +267,8 @@ impl WebAudioSpatialEngine {
         panner.set_cone_outer_gain(f64::from(emitter.cone_outer_gain));
 
         let gain = self.context.create_gain().map_err(js_err)?;
-        gain.gain().set_value(emitter.gain);
+        gain.gain()
+            .set_value(super::web_audio_gain_node_value(emitter));
 
         let filter = if emitter.occlusion_lowpass_hz > 0.0 {
             let filter = self.context.create_biquad_filter().map_err(js_err)?;

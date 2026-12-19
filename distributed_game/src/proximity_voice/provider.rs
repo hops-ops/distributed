@@ -67,18 +67,59 @@ pub struct VoiceRoomToken {
     pub expires_at: u64,
 }
 
-/// Mint tokens and apply per-listener subscription deltas.
+/// One SFU track-subscription change the host still has to deliver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceTrackUpdate {
+    /// Room the update belongs to.
+    pub room_id: String,
+    /// Listener whose subscriptions change.
+    pub listener_id: String,
+    /// Track ids (speaker ids until the SFU reports SIDs).
+    pub track_ids: Vec<String>,
+    /// `true` = subscribe, `false` = unsubscribe.
+    pub subscribe: bool,
+}
+
+/// Result of [`VoiceRoomProvider::sync_subscriptions`].
+///
+/// [`Applied`](Self::Applied) means the provider itself updated the room.
+/// [`Pending`](Self::Pending) means the SFU is unchanged until the host
+/// delivers `updates`. Callers must not treat `Pending` as applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceSubscriptionSync {
+    /// The provider applied the delta (in-memory / local).
+    Applied,
+    /// Host must deliver these updates; the remote room has not changed.
+    Pending {
+        /// Payloads to POST (or otherwise send) to the SFU.
+        updates: Vec<VoiceTrackUpdate>,
+    },
+}
+
+impl VoiceSubscriptionSync {
+    /// True only when the provider applied the delta itself.
+    pub fn is_applied(&self) -> bool {
+        matches!(self, Self::Applied)
+    }
+}
+
+/// Mint tokens and sync per-listener subscription deltas.
 pub trait VoiceRoomProvider {
     /// Mint a join token for `request`.
     fn mint_token(&self, request: VoiceTokenRequest) -> Result<VoiceRoomToken, VoiceProviderError>;
 
-    /// Apply `delta` for `listener_id` in `room_id`.
+    /// Sync `delta` for `listener_id` in `room_id`.
+    ///
+    /// Returns [`VoiceSubscriptionSync::Applied`] only when this provider
+    /// updated the room. A no-sockets adapter returns
+    /// [`VoiceSubscriptionSync::Pending`] with the payloads the host must
+    /// deliver; that is not success of the SFU update.
     fn sync_subscriptions(
         &self,
         room_id: &str,
         listener_id: &str,
         delta: &VoiceSubscriptionDelta,
-    ) -> Result<(), VoiceProviderError>;
+    ) -> Result<VoiceSubscriptionSync, VoiceProviderError>;
 }
 
 /// Deterministic in-process provider for unit tests and local dev.
@@ -147,7 +188,7 @@ impl VoiceRoomProvider for InMemoryVoiceProvider {
         room_id: &str,
         listener_id: &str,
         delta: &VoiceSubscriptionDelta,
-    ) -> Result<(), VoiceProviderError> {
+    ) -> Result<VoiceSubscriptionSync, VoiceProviderError> {
         if room_id.is_empty() {
             return Err(VoiceProviderError::InvalidRequest("room_id"));
         }
@@ -164,7 +205,7 @@ impl VoiceRoomProvider for InMemoryVoiceProvider {
             }
         }
         tracks.sort();
-        Ok(())
+        Ok(VoiceSubscriptionSync::Applied)
     }
 }
 
@@ -274,6 +315,24 @@ impl LiveKitVoiceProvider {
         out
     }
 
+    /// Same payloads as [`subscription_updates`](Self::subscription_updates),
+    /// as provider-agnostic [`VoiceTrackUpdate`]s.
+    pub fn track_updates(
+        room_id: &str,
+        listener_id: &str,
+        delta: &VoiceSubscriptionDelta,
+    ) -> Vec<VoiceTrackUpdate> {
+        Self::subscription_updates(room_id, listener_id, delta)
+            .into_iter()
+            .map(|update| VoiceTrackUpdate {
+                room_id: update.room,
+                listener_id: update.identity,
+                track_ids: update.track_sids,
+                subscribe: update.subscribe,
+            })
+            .collect()
+    }
+
     /// Verify an HS256 LiveKit token and return its claims. Used by tests
     /// and by hosts that want to inspect a mint.
     pub fn verify_token(
@@ -376,16 +435,17 @@ impl VoiceRoomProvider for LiveKitVoiceProvider {
         room_id: &str,
         listener_id: &str,
         delta: &VoiceSubscriptionDelta,
-    ) -> Result<(), VoiceProviderError> {
+    ) -> Result<VoiceSubscriptionSync, VoiceProviderError> {
         if room_id.is_empty() {
             return Err(VoiceProviderError::InvalidRequest("room_id"));
         }
         if listener_id.is_empty() {
             return Err(VoiceProviderError::InvalidRequest("listener_id"));
         }
-        // Payload construction is the side-effect-free half; the host POSTs.
-        let _ = Self::subscription_updates(room_id, listener_id, delta);
-        Ok(())
+        // No sockets: the host must POST these before the SFU changes.
+        Ok(VoiceSubscriptionSync::Pending {
+            updates: Self::track_updates(room_id, listener_id, delta),
+        })
     }
 }
 
@@ -428,29 +488,35 @@ mod tests {
     #[test]
     fn in_memory_provider_applies_subscription_deltas() {
         let provider = InMemoryVoiceProvider::new();
-        provider
-            .sync_subscriptions(
-                "room",
-                "alice",
-                &VoiceSubscriptionDelta {
-                    subscribe: vec![speaker("bob"), speaker("cara")],
-                    unsubscribe: vec![],
-                    update: vec![],
-                },
-            )
-            .unwrap();
+        assert_eq!(
+            provider
+                .sync_subscriptions(
+                    "room",
+                    "alice",
+                    &VoiceSubscriptionDelta {
+                        subscribe: vec![speaker("bob"), speaker("cara")],
+                        unsubscribe: vec![],
+                        update: vec![],
+                    },
+                )
+                .unwrap(),
+            VoiceSubscriptionSync::Applied
+        );
         assert_eq!(provider.subscriptions("room", "alice"), vec!["bob", "cara"]);
-        provider
-            .sync_subscriptions(
-                "room",
-                "alice",
-                &VoiceSubscriptionDelta {
-                    subscribe: vec![speaker("dan")],
-                    unsubscribe: vec!["cara".into()],
-                    update: vec![speaker("bob")],
-                },
-            )
-            .unwrap();
+        assert_eq!(
+            provider
+                .sync_subscriptions(
+                    "room",
+                    "alice",
+                    &VoiceSubscriptionDelta {
+                        subscribe: vec![speaker("dan")],
+                        unsubscribe: vec!["cara".into()],
+                        update: vec![speaker("bob")],
+                    },
+                )
+                .unwrap(),
+            VoiceSubscriptionSync::Applied
+        );
         assert_eq!(provider.subscriptions("room", "alice"), vec!["bob", "dan"]);
     }
 
@@ -510,5 +576,31 @@ mod tests {
         let json = serde_json::to_value(&payloads[0]).unwrap();
         assert_eq!(json["trackSids"][0], "bob");
         assert_eq!(json["identity"], "alice");
+    }
+
+    #[cfg(feature = "voice")]
+    #[test]
+    fn livekit_sync_subscriptions_returns_pending_updates_not_applied() {
+        let provider =
+            LiveKitVoiceProvider::new("APIkey", b"secret-secret-secret-secret-12").unwrap();
+        let delta = VoiceSubscriptionDelta {
+            subscribe: vec![speaker("bob")],
+            unsubscribe: vec!["cara".into()],
+            update: vec![],
+        };
+        let sync = provider
+            .sync_subscriptions("room", "alice", &delta)
+            .unwrap();
+        assert!(!sync.is_applied());
+        match sync {
+            VoiceSubscriptionSync::Pending { updates } => {
+                assert_eq!(updates.len(), 2);
+                assert!(updates[0].subscribe);
+                assert_eq!(updates[0].track_ids, vec!["bob"]);
+                assert!(!updates[1].subscribe);
+                assert_eq!(updates[1].track_ids, vec!["cara"]);
+            }
+            VoiceSubscriptionSync::Applied => panic!("LiveKit must not report Applied"),
+        }
     }
 }

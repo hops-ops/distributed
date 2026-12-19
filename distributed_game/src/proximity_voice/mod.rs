@@ -13,7 +13,8 @@ mod provider;
 mod router;
 
 pub use provider::{
-    InMemoryVoiceProvider, VoiceProviderError, VoiceRoomProvider, VoiceRoomToken, VoiceTokenRequest,
+    InMemoryVoiceProvider, VoiceProviderError, VoiceRoomProvider, VoiceRoomToken,
+    VoiceSubscriptionSync, VoiceTokenRequest, VoiceTrackUpdate,
 };
 #[cfg(feature = "voice")]
 pub use provider::{LiveKitSubscriptionUpdate, LiveKitVoiceProvider};

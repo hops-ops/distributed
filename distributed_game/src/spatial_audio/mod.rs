@@ -135,7 +135,12 @@ pub struct SpatialEmitterFrame {
     /// Distance from the listener.
     pub distance: f32,
     /// Combined gain (emitter gain × distance × cone), clamped to `0..=1`.
+    /// Headless tests and non-panner backends use this. A Web Audio
+    /// `PannerNode` already applies distance and cone, so that backend
+    /// writes [`source_gain`](Self::source_gain) to the `GainNode`.
     pub gain: f32,
+    /// Emitter source gain before distance / cone (`SpatialEmitter::gain`).
+    pub source_gain: f32,
     /// Stereo pan in `-1` (left) ..= `1` (right).
     pub pan: f32,
     /// Playback rate after Doppler (`1.0` = no shift).
@@ -228,11 +233,13 @@ impl SpatialAudioScene {
                     emitter.cone_outer_angle_deg,
                     emitter.cone_outer_gain,
                 );
-                let gain = (emitter.gain * dist_gain * cone).clamp(0.0, 1.0);
+                let source_gain = emitter.gain.clamp(0.0, 1.0);
+                let gain = (source_gain * dist_gain * cone).clamp(0.0, 1.0);
                 SpatialEmitterFrame {
                     emitter_id: emitter.emitter_id.clone(),
                     distance,
                     gain,
+                    source_gain,
                     pan: compute_stereo_pan(self.listener, emitter.position),
                     doppler_rate: compute_doppler_rate(
                         self.listener,
@@ -413,6 +420,35 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Gain a Web Audio `GainNode` should apply when the `PannerNode` owns
+/// distance and cone attenuation. Using [`SpatialEmitterFrame::gain`]
+/// here would attenuate twice.
+pub fn web_audio_gain_node_value(emitter: &SpatialEmitter) -> f32 {
+    emitter.gain.clamp(0.0, 1.0)
+}
+
+/// Effective gain after the panner (distance × cone) and the GainNode
+/// (source gain only). Matches [`SpatialAudioScene::evaluate`]'s `gain`.
+pub fn web_audio_effective_gain(listener: ListenerTransform, emitter: &SpatialEmitter) -> f32 {
+    let dist = distance(listener.position, emitter.position);
+    let dist_gain = compute_distance_gain(
+        dist,
+        emitter.ref_distance,
+        emitter.max_distance,
+        emitter.rolloff_factor,
+        emitter.distance_model,
+    );
+    let cone = compute_cone_gain(
+        emitter.position,
+        emitter.orientation,
+        listener.position,
+        emitter.cone_inner_angle_deg,
+        emitter.cone_outer_angle_deg,
+        emitter.cone_outer_gain,
+    );
+    (web_audio_gain_node_value(emitter) * dist_gain * cone).clamp(0.0, 1.0)
+}
+
 fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if !len.is_finite() || len < f32::EPSILON {
@@ -572,5 +608,25 @@ mod tests {
         assert!(frame.emitters[0].gain < 1.0);
         assert!(scene.remove_emitter("a"));
         assert_eq!(scene.evaluate().emitters.len(), 1);
+    }
+
+    #[test]
+    fn web_audio_gain_node_keeps_source_gain_and_effective_matches_scene() {
+        let mut emitter = SpatialEmitter::voice("a", [0.0, 0.0, -2.0]);
+        emitter.gain = 0.8;
+        let listener = ListenerTransform::default();
+        let node = web_audio_gain_node_value(&emitter);
+        approx(node, 0.8);
+        let effective = web_audio_effective_gain(listener, &emitter);
+        let mut scene = SpatialAudioScene::new();
+        scene.set_listener(listener);
+        scene.upsert_emitter(emitter);
+        let frame = scene.evaluate();
+        approx(frame.emitters[0].source_gain, 0.8);
+        approx(frame.emitters[0].gain, effective);
+        assert!(
+            frame.emitters[0].gain < node,
+            "scene gain includes distance; GainNode must not reuse it"
+        );
     }
 }
