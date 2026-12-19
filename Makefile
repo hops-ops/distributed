@@ -90,7 +90,8 @@ test-local:
 ## `test-local`'s nextest run under cargo-llvm-cov, then one line coverage
 ## number for the workspace's production code: per crate and TOTAL, with
 ## COVERAGE_DIR/lcov.info. Test files are dropped by the footprint
-## classifier (scripts/coverage/ignore_regex.py); doctests do not run. Builds
+## classifier (scripts/coverage/ignore_regex.py). Run doctests separately
+## in the same service session, outside the coverage measurement. Builds
 ## in cargo-llvm-cov's default target/llvm-cov-target, which `make
 ## test-footprints` also uses: dependencies stay warm for both, but every run
 ## first removes old profiles and the workspace crates' artifacts (`llvm-cov
@@ -104,6 +105,7 @@ coverage-local:
 	$(TEST_SERVICES_ENV) \
 	$(CARGO) llvm-cov clean --workspace; \
 	$(CARGO) llvm-cov nextest --no-report $(CARGO_TEST_ARGS) --all-targets; \
+	$(CARGO) test $(CARGO_TEST_ARGS) --doc; \
 	select=; set -- $(CARGO_TEST_ARGS); \
 	while [ $$# -gt 0 ]; do \
 		case "$$1" in \

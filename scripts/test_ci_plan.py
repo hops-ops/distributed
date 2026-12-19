@@ -1,5 +1,6 @@
 """Regression checks for PR selection and the release workflow's reuse boundary."""
 
+import json
 import os
 import subprocess
 import unittest
@@ -7,32 +8,100 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 import ci_plan
+import ci_rust
 
 
 class Selection(unittest.TestCase):
     def test_paths(self):
         cases = [
             (["docs/guide.md"], set()),
-            (["tests/gateway-worker/Cargo.lock"], {"gateway"}),
+            (["tests/gateway-worker/Cargo.lock"], {"gateway-worker"}),
             (["tests/core/test.rs"], ci_plan.CORE),
             (["src/telemetry.rs"], ci_plan.CORE | {"observability"}),
             (
                 ["examples/game/renderer/src/lib.rs", "tests/gateway-native/Cargo.lock"],
-                {"game-demos", "gateway"},
+                {"game-demos", "gateway-fixtures"},
             ),
-            (["docs/guide.md", "Cargo.lock"], set(ci_plan.SUITES)),
-            (["README.md"], set(ci_plan.SUITES)),
-            ([".github/workflows/on-pr-quality.yaml"], set(ci_plan.SUITES)),
-            (["unknown/file"], set(ci_plan.SUITES)),
+            (["docs/guide.md", "Cargo.lock"], ci_plan.ALL),
+            (["README.md"], {"quality", "services"}),
+            ([".github/workflows/rebuild-cli.yaml"], set()),
+            ([".github/workflows/coverage.yaml"], {"services"}),
+            (
+                ["tests/gateway-auth/package.json"],
+                {"gateway-auth", "gateway-worker", "gateway-application"},
+            ),
+            (["tests/gateway-postgres/run.py"], {"gateway-freshness"}),
+            ([".github/workflows/on-pr-quality.yaml"], set()),
+            (["unknown/file"], ci_plan.ALL),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual(ci_plan.select(paths), expected)
 
     def test_non_pr_events_select_every_suite(self):
-        for event in ("push", "merge_group", "workflow_dispatch"):
+        for event in ("push", "workflow_dispatch"):
             with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
-                self.assertEqual(ci_plan.pr_suites(), set(ci_plan.SUITES))
+                self.assertEqual(ci_plan.pr_suites(), ci_plan.ALL | {"lint"})
+
+    def test_pr_and_queue(self):
+        paths = ["tests/gateway-worker/Cargo.toml", "js/package.json"]
+        with (
+            patch("ci_plan.changed_paths", return_value=paths) as diff,
+            patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH="payload"),
+            patch(
+                "pathlib.Path.read_text",
+                return_value=json.dumps({"merge_group": {"base_sha": "base"}}),
+            ),
+        ):
+            self.assertEqual(ci_plan.pr_suites(), {"gateway-worker", "gateway-freshness"})
+            os.environ["GITHUB_EVENT_NAME"] = "merge_group"
+            self.assertEqual(ci_plan.pr_suites(), ci_plan.select(paths))
+            diff.assert_called_with("base")
+
+    def test_graph_routes_optional_feature_and_workspace_consumer(self):
+        lock = {
+            "package": [
+                {"name": "trace-helper", "source": "registry", "version": "1"},
+                {"name": "otel", "source": "registry", "dependencies": ["trace-helper 1"]},
+            ]
+        }
+        updated = {
+            "package": [
+                {"name": "trace-helper", "source": "registry", "version": "2"},
+                {"name": "otel", "source": "registry", "dependencies": ["trace-helper 2"]},
+            ]
+        }
+        self.assertEqual(ci_rust.affected_dependencies(lock, updated), {"trace-helper", "otel"})
+        metadata = {
+            "workspace_root": "/repo",
+            "packages": [
+                {
+                    "name": "distributed",
+                    "features": {"otel": ["dep:otel"]},
+                    "dependencies": [
+                        {"name": "otel", "kind": None, "optional": True, "rename": None}
+                    ],
+                },
+                {
+                    "name": "distributed_cli",
+                    "manifest_path": "/repo/distributed_cli/Cargo.toml",
+                    "dependencies": [{"name": "trace-helper", "kind": None}],
+                },
+            ],
+        }
+        with (
+            patch("subprocess.check_output", side_effect=["", "", "", "", json.dumps(metadata)]),
+            patch("ci_rust.affected_dependencies", return_value={"trace-helper", "otel"}),
+        ):
+            self.assertEqual(
+                ci_rust.cargo_impact("base"), ({"distributed_cli/Cargo.toml"}, {"observability"})
+            )
+        with patch("ci_plan.cargo_impact", return_value=(set(), {"observability"})):
+            self.assertEqual(
+                ci_plan.select(["Cargo.lock"], "base"), ci_plan.CORE | {"observability"}
+            )
+        with patch("ci_plan.cargo_impact", side_effect=ValueError()):
+            self.assertEqual(ci_plan.select(["Cargo.lock"], "base"), ci_plan.ALL)
 
     def test_rename_includes_both_paths_and_preserves_newlines(self):
         paths = b"tests/gateway-worker/a\0docs/line\nbreak\0"
@@ -40,7 +109,7 @@ class Selection(unittest.TestCase):
             patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"),
             patch("subprocess.check_output", return_value=paths) as diff,
         ):
-            self.assertEqual(ci_plan.pr_suites(), {"gateway"})
+            self.assertEqual(ci_plan.pr_suites(), {"gateway-worker"})
             self.assertIn("--no-renames", diff.call_args.args[0])
 
 
@@ -76,7 +145,10 @@ class Reuse(unittest.TestCase):
         ]
         self.responses = {
             "commits/merged/pulls": [self.pr],
-            "actions/workflows/on-pr-quality.yaml/runs?event=pull_request&head_sha=head": {
+            "actions/workflows/on-pr-quality.yaml/runs?event=merge_group&per_page=30": {
+                "workflow_runs": []
+            },
+            "actions/runs?event=pull_request&head_sha=head&per_page=100": {
                 "workflow_runs": [self.run]
             },
             "git/commits/tested": self.commit,
@@ -89,6 +161,36 @@ class Reuse(unittest.TestCase):
 
     def test_identical_tree_different_commit(self):
         self.assertEqual(self.verify(), {"js-client"})
+
+    def test_merged_queue_evidence_requires_matching_tree_branch_and_run(self):
+        self.run.update(
+            event="merge_group", head_branch="gh-readonly-queue/main/pr-123-head", head_sha="tested"
+        )
+        self.responses["actions/workflows/on-pr-quality.yaml/runs?event=merge_group&per_page=30"][
+            "workflow_runs"
+        ] = [self.run]
+        self.assertEqual(self.verify(), {"js-client"})
+        for change in [
+            {"conclusion": "failure"},
+            {"head_branch": "gh-readonly-queue/main/pr-456-head"},
+        ]:
+            with patch.dict(self.run, change):
+                self.assertEqual(self.verify(), set())
+        self.commit["tree"]["sha"] = "different"
+        self.assertEqual(self.verify(), set())
+
+    def test_only_combined_workspace_run_counts(self):
+        job = {
+            "name": "services / Workspace Tests (all features, real services)",
+            "conclusion": "success",
+        }
+        self.assertEqual(ci_plan.passed_suites([job]), set())
+        job["name"] = "services / Workspace coverage and doctests (all features, real services)"
+        self.assertEqual(ci_plan.passed_suites([job]), {"services"})
+        job["name"] = "gateway / worker"
+        passed = ci_plan.passed_suites([job])
+        self.assertEqual(passed, {"gateway-worker"})
+        self.assertIn("gateway", ci_plan.groups(ci_plan.ALL - passed))
 
     def test_untrusted_or_outdated_evidence(self):
         cases = [

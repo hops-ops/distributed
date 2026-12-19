@@ -3,7 +3,7 @@ name: Each-Feature Check
 # Reusable workflow: referenced via `uses: ./.github/workflows/test-all-features.yaml`
 # from both the PR-quality and push-to-main pipelines.
 #
-# The all-features test run lives in integration-services.yaml, where the
+# The all-features test run lives in coverage.yaml, where the
 # services its tests need are running.
 on:
   workflow_call:

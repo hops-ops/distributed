@@ -1,7 +1,7 @@
 name: Rust Quality Pipeline for PRs
 
-# Plan from the actual merge diff. Integration pushes, manual runs and
-# merge queue candidates run the complete suite and can warm Rust caches.
+# PRs also have native path triggers in on-pr-{js,game-demos,celld,e2e-ui}.
+# The queue checks the cumulative diff. Manual runs and v5 run everything.
 on:
   pull_request:
   merge_group:
@@ -16,22 +16,25 @@ concurrency:
 
 jobs:
   plan:
-    # The same-repository v5 head already has a full push run.
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'v5' && !github.event.pull_request.head.repo.fork) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
+      checks: ${{ steps.plan.outputs.checks }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - run: python3 scripts/check-doc-paths.py
       - run: python3 -m unittest discover -s scripts -p test_ci_plan.py
       - id: plan
+        env:
+          GH_TOKEN: ${{ github.event_name == 'merge_group' && github.token || '' }}
         run: python3 scripts/ci_plan.py select
 
   quality:
@@ -51,12 +54,14 @@ jobs:
   services:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.suites), 'services')
-    uses: ./.github/workflows/integration-services.yaml
+    uses: ./.github/workflows/coverage.yaml
 
   gateway:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.suites), 'gateway')
     uses: ./.github/workflows/integration-gateway.yaml
+    with:
+      checks: ${{ needs.plan.outputs.checks }}
 
   distributed-cli:
     needs: plan
@@ -98,6 +103,34 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.suites), 'wasm32-domains')
     uses: ./.github/workflows/integration-wasm32-domains.yaml
 
-  # Push to v5 only: coverage.yaml skips every other event itself.
-  coverage:
-    uses: ./.github/workflows/coverage.yaml
+  lint:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'lint')
+    uses: ./.github/workflows/on-pr-workflows.yaml
+
+  gate:
+    name: CI gate
+    if: always()
+    needs: [plan, lint, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Verify every selected suite
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          plan = jobs.pop("plan")
+          if plan["result"] != "success":
+              raise SystemExit("CI planning failed")
+          selected = set(json.loads(plan["outputs"]["suites"]))
+          for name, job in jobs.items():
+              expected = "success" if name in selected else "skipped"
+              if job["result"] != expected:
+                  raise SystemExit(f"{name} was {job['result']}, expected {expected}")
+          if selected - jobs.keys():
+              raise SystemExit(f"Missing suites {selected - jobs.keys()}")
+          PYTHON

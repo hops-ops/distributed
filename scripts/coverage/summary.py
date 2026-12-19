@@ -28,8 +28,8 @@ NOTE = (
     "Production code only: files the footprint classifier "
     "(scripts/test-footprints/classify.py) calls test or example code are "
     "excluded. Inline #[cfg(test)] blocks inside production files still count, "
-    "so this sits slightly above the footprint tool's figure; doctests are not "
-    "run. distributed_macros and distributed_game_macros are proc-macro crates: "
+    "so this sits slightly above the footprint tool's figure. Doctests run "
+    "separately. distributed_macros and distributed_game_macros are proc-macro crates: "
     "their figure is their expansion during the build plus their own unit tests."
 )
 

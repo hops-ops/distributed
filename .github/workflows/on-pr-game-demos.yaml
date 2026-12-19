@@ -1,0 +1,27 @@
+name: PR game-demos
+
+on:
+  pull_request:
+    paths:
+      - 'examples/game/**'
+      - 'game_services/**'
+      - 'distributed_game/**'
+      - 'distributed_game_macros/**'
+      - 'distributed_game_toolkit/**'
+      - 'distributed_leaderboard/**'
+      - 'js/src/**'
+      - '.celld-*'
+      - 'scripts/celld.sh'
+      - '.github/workflows/integration-game-demos.yaml'
+      - '.github/workflows/on-pr-game-demos.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  game-demos:
+    uses: ./.github/workflows/integration-game-demos.yaml

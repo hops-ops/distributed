@@ -1,0 +1,25 @@
+name: PR celld
+
+on:
+  pull_request:
+    paths:
+      - 'tests/celld/**'
+      - 'tests/e2e-celld/**'
+      - 'tests/e2e-ui/celld-nats-profile/**'
+      - 'distributed_game/src/celld*/**'
+      - 'distributed_game/tests/celld*/**'
+      - '.celld-*'
+      - 'scripts/celld.sh'
+      - '.github/workflows/integration-celld.yaml'
+      - '.github/workflows/on-pr-celld.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  celld:
+    uses: ./.github/workflows/integration-celld.yaml
