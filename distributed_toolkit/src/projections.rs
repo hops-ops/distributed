@@ -20,8 +20,7 @@ use crate::gamification::{
     CommunityLeaderboardRefreshedDomainEvent, CommunityLeaderboardState,
     PointsLedgerAwardedDomainEvent, PointsLedgerConfiguredDomainEvent,
     PointsLedgerOpenedDomainEvent, PointsLedgerRevokedDomainEvent, PointsLedgerState,
-    PointsLedgerUnlockedDomainEvent, StreakActivityRecordedDomainEvent,
-    StreakFreezeGrantedDomainEvent, StreakMilestoneReachedDomainEvent, StreakOpenedDomainEvent,
+    StreakActivityRecordedDomainEvent, StreakFreezeGrantedDomainEvent, StreakOpenedDomainEvent,
     StreakState,
 };
 use crate::moderation::{
@@ -189,7 +188,6 @@ distributed::projection! {
                 PointsLedgerOpenedDomainEvent,
                 PointsLedgerConfiguredDomainEvent,
                 PointsLedgerAwardedDomainEvent,
-                PointsLedgerUnlockedDomainEvent,
                 PointsLedgerRevokedDomainEvent,
             ],
             mutation: SavePointsLedger,
@@ -227,7 +225,6 @@ distributed::projection! {
                 StreakOpenedDomainEvent,
                 StreakFreezeGrantedDomainEvent,
                 StreakActivityRecordedDomainEvent,
-                StreakMilestoneReachedDomainEvent,
             ],
             mutation: SaveStreak,
             input: { streak: body },

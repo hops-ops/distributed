@@ -304,7 +304,7 @@ impl Streak {
         self.freeze_armed = freeze_armed;
     }
 
-    #[event("toolkit.streak.milestone_reached", version = 1, domain)]
+    #[event("toolkit.streak.milestone_reached", version = 1, domain = event)]
     fn record_milestone_reached(&mut self, milestone: u32, current: u32) {
         let _ = current;
         self.reached_milestones.insert(milestone);

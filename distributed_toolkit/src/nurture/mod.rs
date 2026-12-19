@@ -18,12 +18,13 @@ pub use contact::{
     LifecycleStage,
 };
 pub use drip::{
-    DripCampaign, DripCampaignDefinedDomainEvent, DripCampaignEvent, DripCampaignSaga,
+    mount_drip, DripCampaign, DripCampaignDefinedDomainEvent, DripCampaignEvent, DripCampaignSaga,
     DripCampaignSagaCancelledDomainEvent, DripCampaignSagaEvent,
     DripCampaignSagaStartedDomainEvent, DripCampaignSagaState,
     DripCampaignSagaStepAdvancedDomainEvent, DripCampaignState, DripEnrollmentStatus,
-    DripNotifyData, DripNotifySaga, DripStep, NotificationIntent, DRIP_CANCEL_NOTIFY_COMMAND,
-    DRIP_NOTIFY_COMMAND,
+    DripNotifyData, DripNotifySaga, DripPayload, DripStep, NotificationIntent, TickInput,
+    DRIP_CANCEL, DRIP_CANCEL_NOTIFY_COMMAND, DRIP_ENROLL, DRIP_NOTIFY_COMMAND, DRIP_TICK,
+    DRIP_TICK_SCHEDULE,
 };
 pub use referral::{
     Attribution, Referral, ReferralAttributedDomainEvent, ReferralEvent, ReferralIssuedDomainEvent,

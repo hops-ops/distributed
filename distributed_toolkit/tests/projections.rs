@@ -49,7 +49,12 @@ fn points_award_projects_level_and_balance() {
         .open("led-1", "org-1", "user-1", skool_level_thresholds())
         .unwrap();
     ledger.award_points("evt-1", 5, "post").unwrap();
-    let occurrence = ledger.entity.pending_domain_events().last().unwrap();
+    let occurrence = ledger
+        .entity
+        .pending_domain_events()
+        .iter()
+        .find(|event| event.descriptor().name == "toolkit.points_ledger.awarded")
+        .unwrap();
     let lowered = POINTS_LEDGERS
         .server_executor()
         .unwrap()

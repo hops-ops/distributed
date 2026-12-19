@@ -47,3 +47,7 @@ path = "tests/gamification.rs"
 [[test]]
 name = "nurture"
 path = "tests/nurture.rs"
+
+[[test]]
+name = "drip"
+path = "tests/drip.rs"

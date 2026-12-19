@@ -256,7 +256,7 @@ impl PointsLedger {
         self.level = level;
     }
 
-    #[event("toolkit.level.unlocked", version = 1, domain)]
+    #[event("toolkit.level.unlocked", version = 1, domain = event)]
     fn record_level_unlocked(&mut self, level: u32, points: i64) {
         let _ = points;
         self.level = self.level.max(level);
@@ -329,13 +329,23 @@ mod tests {
         ledger.award_points("evt-jump", 20, "bonus").unwrap();
         assert_eq!(ledger.points, 20);
         assert_eq!(ledger.level, 3);
-        let unlocks = ledger
+        let unlocks: Vec<_> = ledger
             .entity
             .pending_domain_events()
             .iter()
             .filter(|event| event.descriptor().name == "toolkit.level.unlocked")
-            .count();
-        assert_eq!(unlocks, 2);
+            .collect();
+        assert_eq!(unlocks.len(), 2);
+        let first = unlocks[0]
+            .decode_body::<PointsLedgerUnlockedDomainEvent>()
+            .unwrap();
+        let second = unlocks[1]
+            .decode_body::<PointsLedgerUnlockedDomainEvent>()
+            .unwrap();
+        assert_eq!(first.level, 2);
+        assert_eq!(second.level, 3);
+        assert_eq!(first.points, 20);
+        assert_eq!(second.points, 20);
     }
 
     #[test]

@@ -12,7 +12,9 @@ pub const DRIP_NOTIFY_COMMAND: &str = "nurture.notify";
 pub const DRIP_CANCEL_NOTIFY_COMMAND: &str = "nurture.notify.cancel";
 
 /// One timed campaign step.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, distributed::command::CommandInput,
+)]
 pub struct DripStep {
     pub delay_ms: i64,
     pub channel: String,
@@ -21,7 +23,17 @@ pub struct DripStep {
 
 /// Notification intent emitted when a step fires. Hosts deliver it; the
 /// domain only records the intent.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    distributed::command::CommandInput,
+    distributed::command::CommandOutput,
+)]
 pub struct NotificationIntent {
     pub campaign_id: String,
     pub contact_id: String,
