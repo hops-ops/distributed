@@ -7,10 +7,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const SKILL_NAMES: [&str; 3] = [
+const SKILL_NAMES: [&str; 9] = [
     "distributed-usage",
     "distributed-deploy",
     "distributed-schema",
+    "distributed-graphql",
+    "distributed-game",
+    "distributed-aggregate",
+    "distributed-saga",
+    "distributed-read-model",
+    "distributed-service",
 ];
 const BEGIN: &str =
     "<!-- distributed:skills:begin (managed by distributed skills init; do not edit inside) -->";
@@ -82,7 +88,7 @@ fn init_bootstraps_a_fresh_project_and_reruns_are_noops() {
     let agents_md = read(&dir, "AGENTS.md");
     assert!(agents_md.contains(BEGIN) && agents_md.contains(END));
     assert!(stdout.contains("created .distributed/skills/distributed-deploy/SKILL.md"));
-    assert!(stdout.contains("Initialized 5 skills at .distributed/skills (wired: claude, agents)"));
+    assert!(stdout.contains("Initialized 9 skills at .distributed/skills (wired: claude, agents)"));
 
     // No strays at the harness skill roots (only skill folders).
     for root in [".agents/skills", ".claude/skills"] {

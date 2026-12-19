@@ -728,6 +728,12 @@ need rather than `runtime-tokio` itself.
 
 The principles above are the short version. The guides are the reference.
 
+Scaffold a module with `distributed generate aggregate|saga|projection|route <Name>`
+(`distributed g`, `--dry-run` to preview). Agent skills for that work live in
+`.cursor/skills/` (`distributed-aggregate`, `distributed-saga`,
+`distributed-read-model`, `distributed-service`) and ship with the CLI
+(`distributed skills init`).
+
 | Guide | Covers |
 |---|---|
 | [Event sourcing](docs/guides/event-sourcing.md) | `#[sourced]`, events and versions, metadata, repositories, queued locking, snapshots, upcasters |
@@ -735,7 +741,7 @@ The principles above are the short version. The guides are the reference.
 | [Projections and read models](docs/guides/projections-and-read-models.md) | Read-model rows, typed JSON columns, Atomic and Eventual projections, source-snapshot fencing, rebuilds |
 | [GraphQL](docs/guides/graphql.md) | The generated query API, permissions, identity (OIDC), live queries, client surfaces |
 | [Outbox, bus and transports](docs/guides/bus-and-outbox.md) | The outbox, schedules and sagas, the bus facade and its adapters, retries and dead letters |
-| [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, manifests, schema output, metrics |
+| [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, `generate` / `g`, manifests, schema output, metrics |
 | [Service telemetry](docs/guides/observability.md) | Metrics, tracing and operating a service |
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |

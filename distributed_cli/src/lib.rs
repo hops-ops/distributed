@@ -1,6 +1,6 @@
 //! The `distributed` CLI for Distributed applications — both a binary and a library.
 //!
-//! It bundles pure generation (`atlas`, `skills`), the build/dev lifecycle
+//! It bundles pure generation (`atlas`, `generate`, `skills`), the build/dev lifecycle
 //! (`lifecycle`), and the clap
 //! command surface (`cli`). The binary parses [`DistributedArgs`] and
 //! dispatches with [`run`].
@@ -11,6 +11,7 @@ mod client_compiler;
 pub mod contracts;
 mod game_client;
 mod game_wasm;
+mod generate;
 mod generated_dir;
 #[cfg(test)]
 #[path = "../tests/support/golden.rs"]
@@ -28,8 +29,9 @@ pub use atlas::{render_atlas_schema, AtlasDatabaseUrl, AtlasSchemaError, AtlasSc
 pub use cli::{
     run, AgentHarness, BuildArgs, ClientArgs, ClientManifestArgs, DescribeArgs, DevArgs,
     DistributedArgs, DistributedCommands, GameClientArgs, GameManifestArgs, GameWasmArgs,
-    JavascriptWatchArgs, LifecycleOutput, ManifestFormat, ProbeArgs, SchemaArgs, SchemaDialect,
-    SchemaFormat, SealArgs, SkillsArgs, SkillsCommands, SkillsInitArgs,
+    GenerateArgs, GenerateCommands, JavascriptWatchArgs, LifecycleOutput, ManifestFormat,
+    ProbeArgs, SchemaArgs, SchemaDialect, SchemaFormat, SealArgs, SkillsArgs, SkillsCommands,
+    SkillsInitArgs,
 };
 pub use client_compiler::{
     compile_client, ClientCompileError, ClientCompileInput, ClientDocument, ClientSourceLocation,
@@ -39,6 +41,7 @@ pub use client_compiler::{
     GeneratedOperationSummary,
 };
 pub use game_client::{generate_game_client, validate_game_surface, ImportExtension};
+pub use generate::{generate, parse_name, GenerateKind, GenerateName};
 pub use lifecycle::{
     activate_lifecycle_project_generation, discover_lifecycle_project, run_lifecycle_project_build,
     run_lifecycle_project_dev, ArtifactNodeReceipt, BuildDrift, DiscoveredLifecycleProject,

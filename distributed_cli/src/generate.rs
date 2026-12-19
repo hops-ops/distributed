@@ -1,0 +1,919 @@
+//! Rails/Artisan-style scaffolding for Distributed applications.
+//!
+//! [`generate`] is pure: it returns the files a generator would write.
+//! The `cli` module owns `--dry-run`, overwrite checks, and filesystem writes.
+//! Templates follow the current framework surface (`#[sourced]`, `#[event]`,
+//! `#[derive(Snapshot)]`, `SagaDefinition`, `ReadModelWritePlanBuilder`,
+//! `Routes::for_aggregate`).
+
+use crate::{GeneratedFile, GeneratedProject};
+
+/// What to scaffold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerateKind {
+    /// `#[sourced]` aggregate, snapshot, commands, events, error, tests.
+    Aggregate,
+    /// `SagaDefinition` process manager with compensation and tests.
+    Saga,
+    /// Read model plus `ReadModelWritePlanBuilder` projector and tests.
+    Projection,
+    /// `Routes::for_aggregate` module mounting commands and a projector.
+    Route,
+}
+
+impl GenerateKind {
+    /// CLI name of this generator (`aggregate`, `saga`, …).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aggregate => "aggregate",
+            Self::Saga => "saga",
+            Self::Projection => "projection",
+            Self::Route => "route",
+        }
+    }
+}
+
+/// Parsed type name used by every generator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerateName {
+    /// PascalCase Rust type (`OrderItem`).
+    pub pascal: String,
+    /// snake_case module / file stem (`order_item`).
+    pub snake: String,
+    /// kebab-case / lowercase durable id (`order-item` → `order_item` for
+    /// aggregate types, which use snake_case stream identities).
+    pub ident: String,
+}
+
+/// Parse a user-supplied name into PascalCase, snake_case, and a durable ident.
+pub fn parse_name(raw: &str) -> Result<GenerateName, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("name must not be empty".into());
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err(format!("name `{trimmed}` must not contain a path"));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "name `{trimmed}` must be ASCII letters, digits, `_` or `-`"
+        ));
+    }
+    if trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(format!("name `{trimmed}` must not start with a digit"));
+    }
+
+    let words = split_words(trimmed);
+    if words.is_empty() {
+        return Err(format!("name `{trimmed}` has no identifier words"));
+    }
+    let pascal = words
+        .iter()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = first.to_ascii_uppercase().to_string();
+                    out.push_str(&chars.as_str().to_ascii_lowercase());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<String>();
+    let snake = words
+        .iter()
+        .map(|word| word.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("_");
+    if is_rust_keyword(&snake) || is_rust_keyword(&pascal.to_ascii_lowercase()) {
+        return Err(format!("name `{trimmed}` is a Rust keyword"));
+    }
+    if !is_rust_ident(&pascal) || !is_rust_ident(&snake) {
+        return Err(format!("name `{trimmed}` is not a valid Rust identifier"));
+    }
+    Ok(GenerateName {
+        ident: snake.clone(),
+        pascal,
+        snake,
+    })
+}
+
+fn split_words(raw: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' || c == '-' {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if c.is_ascii_uppercase()
+            && !current.is_empty()
+            && chars
+                .get(i.wrapping_sub(1))
+                .is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit())
+        {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(c);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn is_rust_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_rust_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "async"
+            | "await"
+            | "dyn"
+            | "abstract"
+            | "become"
+            | "box"
+            | "do"
+            | "final"
+            | "macro"
+            | "override"
+            | "priv"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
+            | "try"
+    )
+}
+
+/// Scaffold `kind` named `name`. Paths are relative to the project root.
+pub fn generate(kind: GenerateKind, name: &GenerateName) -> GeneratedProject {
+    let files = match kind {
+        GenerateKind::Aggregate => vec![file(
+            format!("src/models/{}.rs", name.snake),
+            aggregate_source(name),
+        )],
+        GenerateKind::Saga => vec![file(
+            format!("src/sagas/{}.rs", name.snake),
+            saga_source(name),
+        )],
+        GenerateKind::Projection => vec![file(
+            format!("src/read_models/{}.rs", name.snake),
+            projection_source(name),
+        )],
+        GenerateKind::Route => vec![file(
+            format!("src/routes/{}.rs", name.snake),
+            route_source(name),
+        )],
+    };
+    GeneratedProject {
+        files,
+        warnings: Vec::new(),
+    }
+}
+
+fn file(path: String, contents: String) -> GeneratedFile {
+    GeneratedFile {
+        path,
+        contents,
+        mode: None,
+    }
+}
+
+fn aggregate_source(name: &GenerateName) -> String {
+    let p = &name.pascal;
+    let s = &name.snake;
+    format!(
+        r##"//! `{p}` aggregate generated by `distributed generate aggregate {p}`.
+//!
+//! Fill in the domain: keep command methods as the public API, record facts
+//! through private `#[event]` methods, and prove both with the unit tests.
+
+use std::fmt;
+
+use distributed::command::{{CommandInput, CommandOutput}};
+use distributed::domain_event::DomainState;
+use distributed::microsvc::guards;
+use distributed::{{sourced, Entity, Snapshot}};
+use serde::{{Deserialize, Serialize}};
+
+/// Domain rejection from a `{p}` command. An error leaves state and pending
+/// events unchanged because validation runs before the recorded event method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum {p}Error {{
+    /// The aggregate was created twice.
+    AlreadyExists,
+    /// A command required an existing aggregate.
+    NotCreated,
+    /// The id was empty.
+    EmptyId,
+    /// The title was empty.
+    EmptyTitle,
+    /// The recorded event could not be encoded.
+    Event(distributed::EventRecordError),
+}}
+
+impl fmt::Display for {p}Error {{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{
+        match self {{
+            Self::AlreadyExists => write!(f, "{s} already exists"),
+            Self::NotCreated => write!(f, "{s} not found / not created"),
+            Self::EmptyId => write!(f, "empty {s} id"),
+            Self::EmptyTitle => write!(f, "empty title"),
+            Self::Event(err) => write!(f, "{{err}}"),
+        }}
+    }}
+}}
+
+impl std::error::Error for {p}Error {{}}
+
+impl From<distributed::EventRecordError> for {p}Error {{
+    fn from(err: distributed::EventRecordError) -> Self {{
+        Self::Event(err)
+    }}
+}}
+
+/// Public post-transition state carried by `{s}.*` domain events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainState, CommandOutput)]
+#[domain_state(version = 1)]
+pub struct {p}State {{
+    /// Durable id.
+    pub {s}_id: String,
+    /// Authenticated owner (`x-user-id`).
+    pub owner_id: String,
+    /// Display title.
+    pub title: String,
+}}
+
+impl From<&{p}> for {p}State {{
+    fn from(model: &{p}) -> Self {{
+        Self {{
+            {s}_id: model.{s}_id.clone(),
+            owner_id: model.owner_id.clone(),
+            title: model.title.clone(),
+        }}
+    }}
+}}
+
+impl {p}State {{
+    /// Payload helper for `#[command(..., payload = {p}State::from_{s})]`.
+    pub fn from_{s}(model: &{p}) -> Self {{
+        Self::from(model)
+    }}
+}}
+
+/// Input of `{s}.create`. The owner is the session principal, never a field.
+#[derive(Debug, Deserialize, CommandInput)]
+pub struct {p}CreateInput {{
+    /// Client-supplied id.
+    pub {s}_id: String,
+    /// Title to store.
+    pub title: String,
+}}
+
+/// Event-sourced `{p}`. Snapshot payload is derived; `entity` is skipped.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Snapshot)]
+#[snapshot(id = "{s}_id")]
+pub struct {p} {{
+    /// Event history. Not part of the snapshot payload.
+    #[serde(skip, default)]
+    pub entity: Entity,
+    /// Durable id; empty until created.
+    pub {s}_id: String,
+    /// Owner captured at create time.
+    pub owner_id: String,
+    /// Current title.
+    pub title: String,
+}}
+
+impl {p} {{
+    /// Whether `{s}.created` has been recorded.
+    pub fn is_created(&self) -> bool {{
+        !self.{s}_id.is_empty()
+    }}
+}}
+
+#[sourced(
+    entity,
+    events = "{p}Event",
+    aggregate_type = "{s}",
+    domain_state = {p}State,
+)]
+impl {p} {{
+    /// `{s}.create`. Owner comes from the verified session (`#[principal]`).
+    #[command(
+        "{s}.create",
+        shard = {s}_id,
+        load = create,
+        input = {p}CreateInput,
+        outcome = Succeeded<{p}State>,
+        payload = {p}State::from_{s},
+        roles = ["user"],
+        field = "{s}s_create",
+        guard = guards::authenticated,
+    )]
+    pub fn create(
+        &mut self,
+        #[principal] owner_id: &str,
+        {s}_id: &str,
+        title: &str,
+    ) -> Result<(), {p}Error> {{
+        if self.is_created() {{
+            return Err({p}Error::AlreadyExists);
+        }}
+        let {s}_id = {s}_id.trim();
+        let title = title.trim();
+        if {s}_id.is_empty() {{
+            return Err({p}Error::EmptyId);
+        }}
+        if owner_id.trim().is_empty() {{
+            return Err({p}Error::EmptyId);
+        }}
+        if title.is_empty() {{
+            return Err({p}Error::EmptyTitle);
+        }}
+        self.record_created({s}_id.to_string(), owner_id.to_string(), title.to_string())?;
+        Ok(())
+    }}
+
+    /// Rename an existing `{s}`. Same title is a successful no-op.
+    pub fn rename(&mut self, title: impl Into<String>) -> Result<(), {p}Error> {{
+        if !self.is_created() {{
+            return Err({p}Error::NotCreated);
+        }}
+        let title = title.into();
+        let title = title.trim();
+        if title.is_empty() {{
+            return Err({p}Error::EmptyTitle);
+        }}
+        if title == self.title {{
+            return Ok(());
+        }}
+        self.record_renamed(title.to_string())?;
+        Ok(())
+    }}
+
+    #[event("{s}.created", version = 1, domain)]
+    fn record_created(&mut self, {s}_id: String, owner_id: String, title: String) {{
+        self.entity.set_id(&{s}_id);
+        self.{s}_id = {s}_id;
+        self.owner_id = owner_id;
+        self.title = title;
+    }}
+
+    #[event("{s}.renamed", version = 1, domain)]
+    fn record_renamed(&mut self, title: String) {{
+        self.title = title;
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    fn created() -> {p} {{
+        let mut model = {p}::default();
+        model.create("alice", "{s}-1", "Hello").unwrap();
+        model
+    }}
+
+    #[test]
+    fn create_records_versioned_domain_event() {{
+        let model = created();
+        assert!(model.is_created());
+        assert_eq!(model.title, "Hello");
+        assert_eq!(model.owner_id, "alice");
+        let event = model.entity.pending_domain_events().last().unwrap();
+        assert_eq!(event.descriptor().name, "{s}.created");
+        assert_eq!(event.descriptor().body.version, 1);
+        let state = event.decode_body::<{p}State>().unwrap();
+        assert_eq!(state.title, "Hello");
+        assert_eq!(model.entity.new_events().len(), 1);
+    }}
+
+    #[test]
+    fn create_rejects_empty_title_without_recording() {{
+        let mut model = {p}::default();
+        let err = model.create("alice", "{s}-1", "  ").unwrap_err();
+        assert_eq!(err, {p}Error::EmptyTitle);
+        assert!(!model.is_created());
+        assert!(model.entity.new_events().is_empty());
+    }}
+
+    #[test]
+    fn rename_is_noop_when_title_is_unchanged() {{
+        let mut model = created();
+        model.entity.mark_committed();
+        model.rename("Hello").unwrap();
+        assert!(model.entity.new_events().is_empty());
+    }}
+
+    #[test]
+    fn snapshot_round_trip_skips_entity_history() {{
+        let model = created();
+        let snapshot = serde_json::to_value(&model).unwrap();
+        assert!(snapshot.get("entity").is_none());
+        let restored: {p} = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(restored.title, "Hello");
+        assert_eq!(restored.{s}_id, "{s}-1");
+    }}
+}}
+"##
+    )
+}
+
+fn saga_source(name: &GenerateName) -> String {
+    let p = &name.pascal;
+    let s = &name.snake;
+    format!(
+        r##"//! `{p}` saga generated by `distributed generate saga {p}`.
+//!
+//! A saga changes state in two cells with compensation. The definition is
+//! pure; [`distributed::saga::Saga`] owns persistence, timers and dedupe.
+//! Compensations must be idempotent and must tolerate arriving before the
+//! action they undo (participant tombstone keyed by saga id).
+
+use std::time::{{Duration, SystemTime}};
+
+use distributed::saga::{{
+    Saga, SagaAction, SagaCommand, SagaDefinition, SagaError, SagaMessage, SagaOutcome, SagaPhase,
+    SagaSignal, SagaStatus, SagaStep,
+}};
+use serde::{{Deserialize, Serialize}};
+
+/// Inputs plus anything folded in from replies.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct {p}Data {{
+    /// Source participant id.
+    pub from: String,
+    /// Target participant id.
+    pub to: String,
+    /// Units to move.
+    pub amount: i64,
+    /// Folded from the second step's reply (`on_step_succeeded`).
+    pub receipt: Option<String>,
+}}
+
+/// Process manager definition for `{s}`.
+pub struct {p};
+
+const SOURCE_CELL: &str = "{s}-source";
+const TARGET_CELL: &str = "{s}-target";
+
+impl SagaDefinition for {p} {{
+    const SAGA_TYPE: &'static str = "{s}";
+    const REPLY_TO: &'static str = "{s}-saga";
+    const TIMEOUT_COMMAND: &'static str = "{s}.timeout";
+    const MAX_COMPENSATION_ATTEMPTS: u32 = 3;
+    type Data = {p}Data;
+
+    fn steps() -> &'static [SagaStep] {{
+        const STEPS: &[SagaStep] = &[
+            SagaStep::new("reserve", Duration::from_secs(10)),
+            SagaStep::new("confirm", Duration::from_secs(10)),
+        ];
+        STEPS
+    }}
+
+    fn action(step: &str, saga_id: &str, data: &Self::Data) -> Result<SagaAction, SagaError> {{
+        let (cell, kind, participant) = match step {{
+            "reserve" => (SOURCE_CELL, "{s}.reserve", &data.from),
+            "confirm" => (TARGET_CELL, "{s}.confirm", &data.to),
+            other => return Err(SagaError::Definition(format!("unknown step {{other}}"))),
+        }};
+        SagaCommand::json(
+            cell,
+            kind,
+            &serde_json::json!({{
+                "saga_id": saga_id,
+                "participant": participant,
+                "amount": data.amount,
+            }}),
+        )
+        .map(Into::into)
+    }}
+
+    fn compensation(
+        step: &str,
+        _member: usize,
+        saga_id: &str,
+        data: &Self::Data,
+    ) -> Result<Option<SagaCommand>, SagaError> {{
+        let (cell, kind, participant) = match step {{
+            "reserve" => (SOURCE_CELL, "{s}.release", &data.from),
+            "confirm" => (TARGET_CELL, "{s}.reverse", &data.to),
+            other => return Err(SagaError::Definition(format!("unknown step {{other}}"))),
+        }};
+        SagaCommand::json(
+            cell,
+            kind,
+            &serde_json::json!({{
+                "saga_id": saga_id,
+                "participant": participant,
+                "amount": data.amount,
+            }}),
+        )
+        .map(Some)
+    }}
+
+    fn on_step_succeeded(step: &str, _member: usize, data: &mut Self::Data, output: &[u8]) {{
+        if step == "confirm" {{
+            data.receipt = Some(String::from_utf8_lossy(output).into_owned());
+        }}
+    }}
+}}
+
+/// Start `{p}` and return the transition the caller must commit with the
+/// saga (participant commands + timeout schedule).
+pub fn start(
+    saga: &mut Saga<{p}>,
+    saga_id: &str,
+    data: {p}Data,
+    now: SystemTime,
+) -> Result<distributed::saga::SagaTransition, SagaError> {{
+    saga.start(saga_id, data, now)
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    fn data() -> {p}Data {{
+        {p}Data {{
+            from: "a".into(),
+            to: "b".into(),
+            amount: 3,
+            receipt: None,
+        }}
+    }}
+
+    fn reply(saga_id: &str, step: &str, message_id: &str, ok: bool) -> SagaMessage {{
+        SagaMessage {{
+            message_id: message_id.into(),
+            saga_type: {p}::SAGA_TYPE.into(),
+            saga_id: saga_id.into(),
+            step: step.into(),
+            phase: SagaPhase::Action,
+            attempt: 1,
+            member: None,
+            signal: if ok {{
+                SagaSignal::Succeeded {{
+                    output: b"receipt-1".to_vec(),
+                }}
+            }} else {{
+                SagaSignal::Failed {{
+                    reason: "rejected".into(),
+                }}
+            }},
+        }}
+    }}
+
+    #[test]
+    fn action_and_compensation_are_deterministic() {{
+        let data = data();
+        let first = {p}::action("reserve", "s-1", &data).unwrap();
+        let second = {p}::action("reserve", "s-1", &data).unwrap();
+        assert_eq!(first, second);
+        let compensation = {p}::compensation("reserve", 0, "s-1", &data)
+            .unwrap()
+            .expect("reserve compensates");
+        assert_eq!(compensation.command_type, "{s}.release");
+        assert_eq!(compensation.destination, SOURCE_CELL);
+    }}
+
+    #[test]
+    fn start_dispatches_the_first_step() {{
+        let mut saga = Saga::<{p}>::new();
+        let now = SystemTime::UNIX_EPOCH;
+        let transition = start(&mut saga, "s-1", data(), now).unwrap();
+        assert_eq!(transition.outcome, SagaOutcome::Applied);
+        assert_eq!(saga.status(), SagaStatus::Running);
+        assert_eq!(transition.messages.len(), 1);
+        assert!(transition.timer.is_some());
+    }}
+
+    #[test]
+    fn success_advances_and_failure_compensates() {{
+        let mut saga = Saga::<{p}>::new();
+        let now = SystemTime::UNIX_EPOCH;
+        start(&mut saga, "s-1", data(), now).unwrap();
+        saga.handle(&reply("s-1", "reserve", "m-1", true), now)
+            .unwrap();
+        assert_eq!(saga.cursor().map(|cursor| cursor.step), Some(1));
+
+        saga.handle(&reply("s-1", "confirm", "m-2", false), now)
+            .unwrap();
+        assert_eq!(saga.status(), SagaStatus::Compensating);
+    }}
+
+    #[test]
+    fn duplicate_reply_is_idempotent() {{
+        let mut saga = Saga::<{p}>::new();
+        let now = SystemTime::UNIX_EPOCH;
+        start(&mut saga, "s-1", data(), now).unwrap();
+        let message = reply("s-1", "reserve", "m-1", true);
+        saga.handle(&message, now).unwrap();
+        let again = saga.handle(&message, now).unwrap();
+        assert_eq!(again.outcome, SagaOutcome::Duplicate);
+    }}
+}}
+"##
+    )
+}
+
+fn projection_source(name: &GenerateName) -> String {
+    let p = &name.pascal;
+    let s = &name.snake;
+    let plural = pluralize(s);
+    format!(
+        r##"//! `{p}` read model and projector generated by `distributed generate projection {p}`.
+//!
+//! Read models are written only by projections. Stage rows with
+//! [`ReadModelWritePlanBuilder`] and commit the plan; retries must be
+//! idempotent (upsert the whole row from the event body).
+
+use distributed::read_model::{{ReadModel, ReadModelWritePlanBuilder}};
+use distributed::table::{{TableStoreError, TableWritePlan}};
+use serde::{{Deserialize, Serialize}};
+
+/// Query-oriented `{p}` row. The plural name infers table `{plural}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[readmodel(primary_key = ["{s}_id"])]
+pub struct {p}s {{
+    /// Primary key.
+    #[readmodel(id)]
+    pub {s}_id: String,
+    /// Owner (`x-user-id`); GraphQL row filters use this column.
+    pub owner_id: String,
+    /// Display title.
+    pub title: String,
+}}
+
+/// Project a created/renamed `{s}` into a write plan. The caller commits it
+/// through the read-model store (`plan.commit(&store)`).
+pub fn project_row(row: &{p}s) -> Result<TableWritePlan, TableStoreError> {{
+    let mut plan = ReadModelWritePlanBuilder::new();
+    plan.upsert(row)?;
+    plan.into_write_plan()
+}}
+
+/// Delete the `{s}` row (purge / tombstone events).
+pub fn project_delete({s}_id: &str) -> Result<TableWritePlan, TableStoreError> {{
+    let mut plan = ReadModelWritePlanBuilder::new();
+    plan.delete::<{p}s>(distributed::table::RowKey::new([(
+        "{s}_id",
+        distributed::table::RowValue::String({s}_id.into()),
+    )]))?;
+    plan.into_write_plan()
+}}
+
+/// Event-projector handler: map a domain-state body onto the read model.
+pub fn project_state(
+    {s}_id: &str,
+    owner_id: &str,
+    title: &str,
+) -> Result<TableWritePlan, TableStoreError> {{
+    project_row(&{p}s {{
+        {s}_id: {s}_id.into(),
+        owner_id: owner_id.into(),
+        title: title.into(),
+    }})
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    use distributed::read_model::RelationalReadModel;
+
+    #[test]
+    fn upsert_plan_writes_the_whole_row() {{
+        let row = {p}s {{
+            {s}_id: "{s}-1".into(),
+            owner_id: "alice".into(),
+            title: "Hello".into(),
+        }};
+        let plan = project_row(&row).unwrap();
+        assert!(!plan.is_empty());
+        assert_eq!({p}s::schema().table_name, "{plural}");
+        assert_eq!(row.{s}_id, "{s}-1");
+    }}
+
+    #[test]
+    fn delete_plan_targets_the_primary_key() {{
+        let plan = project_delete("{s}-1").unwrap();
+        assert!(!plan.is_empty());
+    }}
+
+    #[test]
+    fn projector_is_idempotent_for_the_same_body() {{
+        let first = project_state("{s}-1", "alice", "Hello").unwrap();
+        let second = project_state("{s}-1", "alice", "Hello").unwrap();
+        assert_eq!(first.mutations.len(), second.mutations.len());
+    }}
+}}
+"##
+    )
+}
+
+fn route_source(name: &GenerateName) -> String {
+    let p = &name.pascal;
+    let s = &name.snake;
+    format!(
+        r##"//! `{p}` routes generated by `distributed generate route {p}`.
+//!
+//! Product modules start at [`Routes::for_aggregate`], then `mount` commands.
+//! Guards live on the command (`guard = guards::authenticated` in the
+//! generated aggregate). Session claims (`x-user-id`, `x-roles`) are trusted
+//! only behind a gateway that strips client-supplied identity headers.
+//!
+//! Generate the matching aggregate and projection first:
+//!
+//! ```text
+//! distributed generate aggregate {p}
+//! distributed generate projection {p}
+//! ```
+
+use distributed::microsvc::{{AggregateDependencies, Routes, ServiceStores}};
+
+use crate::models::{s}::{{Create, {p}}};
+use crate::read_models::{s}::project_state;
+
+/// Mount `{s}` commands on the service stores.
+///
+/// After you declare a `projection!` (or keep the generated
+/// `ReadModelWritePlanBuilder` projector), consume it with
+/// `.consume_projection(...)` on this bundle.
+pub fn routes<St: ServiceStores>(stores: &St) -> Routes<AggregateDependencies<St, {p}>> {{
+    Routes::for_aggregate(stores).mount(Create)
+}}
+
+/// Guard helper: a session that names a user. Prefer the command `guard:`
+/// slot so a refused command never loads the aggregate.
+pub fn require_user(user_id: Option<&str>) -> bool {{
+    user_id.is_some_and(|id| !id.is_empty())
+}}
+
+/// Apply the generated projector to a created `{s}`. Call from an event
+/// handler after decoding the domain-state body.
+pub fn project_created(
+    {s}_id: &str,
+    owner_id: &str,
+    title: &str,
+) -> Result<distributed::table::TableWritePlan, distributed::table::TableStoreError> {{
+    project_state({s}_id, owner_id, title)
+}}
+"##
+    )
+}
+
+fn pluralize(snake: &str) -> String {
+    if snake.ends_with('s') {
+        format!("{snake}es")
+    } else if snake.ends_with('y')
+        && snake
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'))
+    {
+        format!("{}ies", &snake[..snake.len() - 1])
+    } else {
+        format!("{snake}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_name_accepts_pascal_snake_and_kebab() {
+        let from_pascal = parse_name("OrderItem").unwrap();
+        let from_snake = parse_name("order_item").unwrap();
+        let from_kebab = parse_name("order-item").unwrap();
+        assert_eq!(from_pascal, from_snake);
+        assert_eq!(from_pascal, from_kebab);
+        assert_eq!(from_pascal.pascal, "OrderItem");
+        assert_eq!(from_pascal.snake, "order_item");
+    }
+
+    #[test]
+    fn parse_name_rejects_paths_and_keywords() {
+        assert!(parse_name("../x").is_err());
+        assert!(parse_name("type").is_err());
+        assert!(parse_name("").is_err());
+        assert!(parse_name("1Bad").is_err());
+    }
+
+    #[test]
+    fn generators_emit_deterministic_paths() {
+        let name = parse_name("Order").unwrap();
+        assert_eq!(
+            generate(GenerateKind::Aggregate, &name).files[0].path,
+            "src/models/order.rs"
+        );
+        assert_eq!(
+            generate(GenerateKind::Saga, &name).files[0].path,
+            "src/sagas/order.rs"
+        );
+        assert_eq!(
+            generate(GenerateKind::Projection, &name).files[0].path,
+            "src/read_models/order.rs"
+        );
+        assert_eq!(
+            generate(GenerateKind::Route, &name).files[0].path,
+            "src/routes/order.rs"
+        );
+    }
+
+    #[test]
+    fn aggregate_source_uses_current_macros() {
+        let source = generate(GenerateKind::Aggregate, &parse_name("Todo").unwrap()).files[0]
+            .contents
+            .clone();
+        for needle in [
+            "#[sourced(",
+            "#[event(\"todo.created\", version = 1, domain)]",
+            "#[derive(Debug, Clone, Default, Serialize, Deserialize, Snapshot)]",
+            "#[command(",
+            "guard = guards::authenticated",
+            "enum TodoError",
+        ] {
+            assert!(source.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn saga_source_uses_saga_definition() {
+        let source = generate(GenerateKind::Saga, &parse_name("Transfer").unwrap()).files[0]
+            .contents
+            .clone();
+        assert!(source.contains("impl SagaDefinition for Transfer"));
+        assert!(source.contains("fn compensation("));
+        assert!(source.contains("Saga::<Transfer>"));
+    }
+
+    #[test]
+    fn projection_source_uses_write_plan_builder() {
+        let source = generate(GenerateKind::Projection, &parse_name("Order").unwrap()).files[0]
+            .contents
+            .clone();
+        assert!(source.contains("ReadModelWritePlanBuilder"));
+        assert!(source.contains(
+            "#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]"
+        ));
+    }
+
+    #[test]
+    fn route_source_uses_for_aggregate() {
+        let source = generate(GenerateKind::Route, &parse_name("Order").unwrap()).files[0]
+            .contents
+            .clone();
+        assert!(source.contains("Routes::for_aggregate(stores).mount(Create)"));
+    }
+}

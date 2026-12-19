@@ -40,7 +40,7 @@ pub struct EmbeddedSkill {
     pub files: &'static [EmbeddedFile],
 }
 
-static SKILLS: [EmbeddedSkill; 5] = [
+static SKILLS: [EmbeddedSkill; 9] = [
     EmbeddedSkill {
         name: "distributed-usage",
         description: "Build Distributed CQRS/event-sourced Rust services where you mostly write models and handlers while the framework and distributed supply persistence, transports, manifests, and schema. Use model-first TDD to specify plain aggregate behavior with fast unit tests before implementing models and thin handlers. Use when creating, designing, testing, writing, or modifying a Distributed service or domain model.",
@@ -78,6 +78,38 @@ static SKILLS: [EmbeddedSkill; 5] = [
         files: &[EmbeddedFile {
             relative_path: "SKILL.md",
             contents: include_str!("../skills/distributed-game/SKILL.md"),
+        }],
+    },
+    EmbeddedSkill {
+        name: "distributed-aggregate",
+        description: "Design and test #[sourced] aggregates with versioned #[event] methods, Snapshot derives, DomainState, and invariants. Use when creating, changing, or unit-testing a Distributed aggregate or its command methods.",
+        files: &[EmbeddedFile {
+            relative_path: "SKILL.md",
+            contents: include_str!("../skills/distributed-aggregate/SKILL.md"),
+        }],
+    },
+    EmbeddedSkill {
+        name: "distributed-saga",
+        description: "Orchestrate multi-cell workflows with SagaDefinition, SagaRunner, compensating commands, outbox publication, and idempotent replies. Use when a change must span cells or needs rollback.",
+        files: &[EmbeddedFile {
+            relative_path: "SKILL.md",
+            contents: include_str!("../skills/distributed-saga/SKILL.md"),
+        }],
+    },
+    EmbeddedSkill {
+        name: "distributed-read-model",
+        description: "Build #[derive(ReadModel)] projections, ReadModelWritePlanBuilder write plans, projection! programs, and GraphQL/HTTP queries. Use when adding a query view, projector, or read-model write.",
+        files: &[EmbeddedFile {
+            relative_path: "SKILL.md",
+            contents: include_str!("../skills/distributed-read-model/SKILL.md"),
+        }],
+    },
+    EmbeddedSkill {
+        name: "distributed-service",
+        description: "Wire Routes::for_aggregate, command guards, Session auth, ServiceStores, and integration tests. Use when mounting commands, composing a Service, or testing a Distributed service.",
+        files: &[EmbeddedFile {
+            relative_path: "SKILL.md",
+            contents: include_str!("../skills/distributed-service/SKILL.md"),
         }],
     },
 ];
