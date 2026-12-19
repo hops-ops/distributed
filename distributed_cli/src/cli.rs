@@ -167,7 +167,7 @@ pub enum GenerateCommands {
     Aggregate(GenerateTargetArgs),
     /// Scaffold a `SagaDefinition` process manager with compensation and tests
     Saga(GenerateTargetArgs),
-    /// Scaffold a read model and `ReadModelWritePlanBuilder` projector with tests
+    /// Scaffold a snapshot read model, `projection!` descriptor, and tests
     Projection(GenerateTargetArgs),
     /// Scaffold a `Routes::for_aggregate` module
     Route(GenerateTargetArgs),

@@ -171,8 +171,10 @@ refused unless `--force`. `--path` selects the project root (default `.`).
 
 Generated aggregates use `#[sourced]`, `#[event(..., version = 1)]`,
 `#[derive(Snapshot)]`, a domain error enum, and unit tests. Sagas implement
-`SagaDefinition` with compensating commands. Projections stage rows with
-`ReadModelWritePlanBuilder`. Routes start at `Routes::for_aggregate`.
+`SagaDefinition` with compensating commands. Projections declare a
+`projection!` with `source: aggregate_snapshot`, and keep
+`ReadModelWritePlanBuilder` for hand-staged writes. Routes start at
+`Routes::for_aggregate` and mount that projection.
 
 ## `distributed skills init` — extract agent skills into a project
 

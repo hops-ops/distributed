@@ -296,3 +296,88 @@ pub mod routes {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn generated_collision_prone_names_compile() {
+    let dir = project_dir("generate-compile-collisions");
+    for name in ["Entity", "Create", "Status", "Category"] {
+        generate_ok(&dir, &["aggregate", name]);
+        generate_ok(&dir, &["projection", name]);
+        generate_ok(&dir, &["route", name]);
+    }
+    generate_ok(&dir, &["saga", "Saga"]);
+
+    let entity = fs::read_to_string(dir.join("src/read_models/entity.rs")).unwrap();
+    assert!(entity.contains("pub struct Entities"));
+    assert!(entity.contains("upsert_entities"));
+    let status = fs::read_to_string(dir.join("src/read_models/status.rs")).unwrap();
+    assert!(status.contains("pub struct Statuses"));
+    let create = fs::read_to_string(dir.join("src/routes/create.rs")).unwrap();
+    assert!(create.contains("CreateMount"));
+
+    let distributed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "generated-collision-scaffold"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+distributed = {{ path = "{distributed}", features = ["graphql", "sqlite"] }}
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+
+[workspace]
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        r#"
+pub mod models {
+    pub mod category;
+    pub mod create;
+    pub mod entity;
+    pub mod status;
+}
+pub mod sagas {
+    pub mod saga;
+}
+pub mod read_models {
+    pub mod category;
+    pub mod create;
+    pub mod entity;
+    pub mod status;
+}
+pub mod routes {
+    pub mod category;
+    pub mod create;
+    pub mod entity;
+    pub mod status;
+}
+"#,
+    )
+    .unwrap();
+
+    let target_dir = dir.join("target");
+    let output = Command::new("cargo")
+        .args(["test", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .expect("cargo test generated collision crate");
+    assert!(
+        output.status.success(),
+        "generated collision crate failed to compile/test:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
