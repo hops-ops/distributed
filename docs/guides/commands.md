@@ -402,9 +402,20 @@ an API-key claim, a client-IP claim, or any other session claim.
 [`StoreRateLimiter`] sends the same decision to a [`RateLimitStore`] so several
 processes can share one quota.
 
+Rate limiting and read-model caching are independent opt-ins.
+`Service::with_rate_limit` does not install a cache, and
+[`CachedReadModelStore`](../../src/read_model/cache.rs) does not install a
+limiter. [`InMemoryRateLimiter`] counts inside one process: two replicas each
+admit the full quota. A shared limit across instances needs one
+[`RateLimitStore`] both processes call. Cache invalidation is local to the
+process that owns the cache; see
+[Read-model cache](projections-and-read-models.md#relational-metadata-includes-and-schema).
+
 The check runs after the lifecycle gate and **before** the command loads its
 aggregate or runs its handler. HTTP answers a refusal with `429`,
 `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`.
+GraphQL answers the same refusal as `RATE_LIMITED` with `extensions.status`
+`429`, `retryable`, `retryAfter`, `remaining`, and `limit`.
 A `429` is retryable: wait, then send the same command ID.
 
 ```rust,ignore

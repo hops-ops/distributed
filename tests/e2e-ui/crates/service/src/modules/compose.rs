@@ -18,8 +18,11 @@ pub fn build_service<St: ServiceStores>(stores: &St) -> Service {
     // GraphQL-only public write surface. POST /todo.* stays 404 (suite T0).
     // Zitadel Action ingress still needs HTTP: its two commands are exposed
     // through edges that check the shared secret and run as the ingestor.
-    Service::new()
-        .named(E2E_UI_APPLICATION)
+    let mut service = Service::new().named(E2E_UI_APPLICATION);
+    if crate::runtime::rate_limit_enabled() {
+        service = service.with_rate_limit(crate::runtime::command_rate_limiter());
+    }
+    service
         .routes(todo::routes(stores, &projections))
         .routes(chat::routes(stores, &projections))
         .routes(blob::routes(stores))

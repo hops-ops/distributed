@@ -13,11 +13,15 @@ use distributed::gateway::DeliveryCapabilities;
 use distributed::graphql::delivery::GatewayVersionStore;
 use distributed::graphql::IdentityConfig;
 use distributed::microsvc::{
-    spawn_service_consumer_loop, LifecycleGate, PostgresStores, SqlStores, SqliteStores,
+    spawn_service_consumer_loop, LifecycleGate, PostgresStores, ServiceStores, SqlStores,
+    SqliteStores, Stores,
 };
 
 use crate::modules::graphql::build_graphql_engine_with_delivery;
-use crate::{build_service, read_models, serve, spawn_scrape_from_env, E2E_UI_APPLICATION};
+use crate::{
+    build_service, read_models, serve, spawn_read_model_cache_invalidation, spawn_scrape_from_env,
+    with_cached_read_models, E2E_UI_APPLICATION,
+};
 
 const BUS_GROUP: &str = "e2e-ui";
 
@@ -58,24 +62,37 @@ pub async fn run(database_url: &str, options: HostOptions) -> Result<(), BoxErro
 /// One host path for every SQL backend: the stores, the bus and the GraphQL
 /// pool all come from the one database. `backend` names it in the listening
 /// line, which CI waits for.
-async fn host<St: SqlStores>(
+async fn host<R, L>(
     backend: &str,
-    stores: St,
+    stores: Stores<R, L, R>,
     options: HostOptions,
-) -> Result<(), BoxError> {
+) -> Result<(), BoxError>
+where
+    Stores<R, L, R>: SqlStores,
+    <Stores<R, L, R> as SqlStores>::Bus: Clone,
+    Stores<R, L, distributed::read_model::CachedReadModelStore<R>>: ServiceStores,
+    R: Clone + ReadModelChangeSource,
+{
     let read_models = read_models();
     stores.bootstrap_read_models(read_models.catalog()).await?;
 
     let change_rx = stores.read_model_changes();
+    let graphql_pool = stores.graphql_pool();
+    let bus = stores.bus(BUS_GROUP);
+    let stores = with_cached_read_models(stores);
+    spawn_read_model_cache_invalidation(
+        stores.read_models.cache().clone(),
+        stores.read_models.inner().read_model_changes(),
+    );
     // Under `distributed dev`, only the active generation may write.
     let lifecycle = LifecycleGate::from_env();
     let service = build_service(&stores)
         .with_lifecycle(lifecycle.clone())
-        .with_bus(stores.bus(BUS_GROUP));
+        .with_bus(bus.clone());
     let versions = if options.delivery != DeliveryCapabilities::default() {
         Some(
             GatewayVersionStore::install(
-                stores.graphql_pool().pool(),
+                graphql_pool.pool(),
                 "e2e-ui-gateway-v1",
                 read_models.table_names(),
             )
@@ -85,7 +102,7 @@ async fn host<St: SqlStores>(
         None
     };
     let gql = build_graphql_engine_with_delivery(
-        stores.graphql_pool(),
+        graphql_pool,
         &service,
         options.identity.clone(),
         Some(change_rx),
@@ -97,11 +114,34 @@ async fn host<St: SqlStores>(
     spawn_service_consumer_loop(move || {
         build_service(&stores)
             .with_lifecycle(lifecycle.clone())
-            .with_bus(stores.bus(BUS_GROUP))
+            .with_bus(bus.clone())
     });
     spawn_scrape_from_env(service.clone());
 
     eprintln!("e2e-ui ({backend}) listening on http://{}", options.bind);
     serve(service, &options).await?;
     Ok(())
+}
+
+/// SQL repositories publish committed read-model changes.
+trait ReadModelChangeSource {
+    fn read_model_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<distributed::read_model::ReadModelChange>;
+}
+
+impl ReadModelChangeSource for distributed::SqliteRepository {
+    fn read_model_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<distributed::read_model::ReadModelChange> {
+        distributed::SqliteRepository::read_model_changes(self)
+    }
+}
+
+impl ReadModelChangeSource for distributed::PostgresRepository {
+    fn read_model_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<distributed::read_model::ReadModelChange> {
+        distributed::PostgresRepository::read_model_changes(self)
+    }
 }

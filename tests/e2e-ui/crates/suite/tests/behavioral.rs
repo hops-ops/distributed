@@ -8,9 +8,18 @@ use std::time::Duration;
 
 use distributed::bus::{InMemoryBus, RunOptions};
 use distributed::microsvc::serve;
-use distributed::microsvc::{SqlStores, SqliteStores};
+use distributed::microsvc::{ServiceStores, SqlStores, SqliteStores};
+use distributed::rate_limit::{
+    InMemoryRateLimitStore, InMemoryRateLimiter, Quota, RateLimitPolicy, StoreRateLimiter,
+};
+use distributed::read_model::{CacheConfig, CachedReadModelStore, ReadModelCache};
+use distributed::read_model::{ReadModelLoadRequest, RelationalReadModel};
+use distributed::table::{RowKey, RowValue};
+use distributed::RelationalReadModelQueryStore;
+use e2e_readmodels::Todos;
 use e2e_service::{
-    build_graphql_engine, build_service, distributed_client_surface, read_models, CLIENT_SURFACE,
+    build_graphql_engine, build_service, distributed_client_surface, read_models,
+    spawn_read_model_cache_invalidation, with_cached_read_models, CLIENT_SURFACE,
 };
 use e2e_suite::{
     assert_http_commands_disabled, cases, graphql, graphql_for_application, graphql_raw,
@@ -32,7 +41,16 @@ async fn ensure_target() -> String {
     offline_target().await
 }
 
+struct OfflineApp {
+    base: String,
+    read_models: distributed::read_model::CachedReadModelStore<distributed::SqliteRepository>,
+}
+
 async fn offline_target() -> String {
+    boot_offline(None).await.base
+}
+
+async fn boot_offline(rate_limit: Option<InMemoryRateLimiter>) -> OfflineApp {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -50,11 +68,20 @@ async fn offline_target() -> String {
     let bus = InMemoryBus::new();
 
     let change_rx = stores.read_model_changes();
+    let graphql_pool = stores.graphql_pool();
+    let stores = with_cached_read_models(stores);
+    spawn_read_model_cache_invalidation(
+        stores.read_models().cache().clone(),
+        stores.read_models().inner().read_model_changes(),
+    );
     // Offline suite uses a synthetic signed static-JWKS bearer. Durable command
     // tests exercise the same VerifiedPrincipal fence as production.
-    let service = build_service(&stores).with_bus(bus.clone());
+    let mut service = build_service(&stores).with_bus(bus.clone());
+    if let Some(limiter) = rate_limit {
+        service = service.with_rate_limit(limiter);
+    }
     let gql = build_graphql_engine(
-        stores.graphql_pool(),
+        graphql_pool,
         &service,
         offline_oidc_identity(),
         Some(change_rx),
@@ -97,7 +124,10 @@ async fn offline_target() -> String {
         wait_ready(&base, Duration::from_secs(10)).await,
         "in-process todo service not ready at {base}"
     );
-    base
+    OfflineApp {
+        base,
+        read_models: stores.read_models().clone(),
+    }
 }
 
 #[tokio::test]
@@ -781,4 +811,495 @@ async fn t10_blob_direct_projection_is_immediate_and_owner_filtered() {
     let bob = graphql(&base, &query, "bob", "user").await.unwrap();
     assert!(bob.get("errors").is_none(), "{bob}");
     assert_eq!(bob["data"]["blob_games"], serde_json::json!([]));
+}
+
+fn todo_load(todo_id: &str) -> ReadModelLoadRequest {
+    ReadModelLoadRequest {
+        schema: Todos::schema().clone(),
+        key: RowKey::new([("todo_id", RowValue::String(todo_id.into()))]),
+        includes: Vec::new(),
+    }
+}
+
+fn todo_title(graph: &distributed::read_model::ReadModelLoadGraph) -> Option<String> {
+    graph
+        .root
+        .as_ref()
+        .and_then(|row| row.data.get_serde::<String>("title").ok())
+}
+
+/// The playground's public write surface is GraphQL. Exhausting the
+/// per-principal quota must refuse the next mutation over HTTP and must not
+/// run the command.
+#[tokio::test]
+async fn command_rate_limit_refuses_the_next_graphql_mutation() {
+    let app = boot_offline(Some(InMemoryRateLimiter::new(
+        RateLimitPolicy::per_principal(Quota::per_window(1, Duration::from_secs(60))),
+    )))
+    .await;
+    let first = id("rl-ok");
+    let second = id("rl-denied");
+    todos_create(&app.base, &first, "Allowed", "alice", "user")
+        .await
+        .expect("first command is inside the quota");
+
+    let command_id = new_command_id();
+    let mutation = format!(
+        r#"mutation {{
+          todos_create(commandId: "{command_id}", input: {{ todo_id: "{second}", title: "Denied" }}) {{
+            todo_id title
+          }}
+        }}"#
+    );
+    let refused = graphql(&app.base, &mutation, "alice", "user")
+        .await
+        .expect("graphql http");
+    let error = refused["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+        .unwrap_or_else(|| panic!("expected a rate-limit refusal: {refused}"));
+    assert_eq!(error["extensions"]["code"], "RATE_LIMITED", "{refused}");
+    assert_eq!(error["extensions"]["status"], 429, "{refused}");
+
+    assert!(
+        poll_todo(&app.base, "alice", &first).await.is_some(),
+        "the admitted command must still project"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let listed = graphql(&app.base, "{ todos { todo_id } }", "alice", "user")
+        .await
+        .unwrap();
+    let ids: Vec<&str> = listed["data"]["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["todo_id"].as_str())
+        .collect();
+    assert!(
+        !ids.contains(&second.as_str()),
+        "a refused command must not create {second}: {listed}"
+    );
+}
+
+/// A GraphQL write projects, the cached load hits on the second read, and a
+/// later write invalidates that entry so the next load sees the new title.
+#[tokio::test]
+async fn read_model_cache_hits_then_invalidates_after_a_write() {
+    let app = boot_offline(None).await;
+    let todo_id = id("cache");
+    todos_create(&app.base, &todo_id, "Cached", "alice", "user")
+        .await
+        .expect("create");
+    assert!(
+        poll_todo(&app.base, "alice", &todo_id).await.is_some(),
+        "todo must project before the cache load"
+    );
+
+    let request = todo_load(&todo_id);
+    let first = app
+        .read_models
+        .load_graph(request.clone())
+        .await
+        .expect("first load");
+    assert_eq!(todo_title(&first).as_deref(), Some("Cached"));
+    let after_miss = app.read_models.stats();
+    assert!(after_miss.misses >= 1, "{after_miss:?}");
+
+    let second = app
+        .read_models
+        .load_graph(request.clone())
+        .await
+        .expect("second load");
+    assert_eq!(todo_title(&second).as_deref(), Some("Cached"));
+    let after_hit = app.read_models.stats();
+    assert!(
+        after_hit.hits > after_miss.hits,
+        "second load must hit the cache: before {after_miss:?} after {after_hit:?}"
+    );
+
+    todos_rename(&app.base, &todo_id, "Renamed", "alice", "user")
+        .await
+        .expect("rename");
+    let mut renamed = false;
+    for _ in 0..100 {
+        if let Some(row) = poll_todo(&app.base, "alice", &todo_id).await {
+            if row["title"] == "Renamed" {
+                renamed = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(renamed, "rename must project before the cache is checked");
+
+    let after_write = app
+        .read_models
+        .load_graph(request)
+        .await
+        .expect("load after write");
+    assert_eq!(
+        todo_title(&after_write).as_deref(),
+        Some("Renamed"),
+        "cache must not serve the pre-write title"
+    );
+    let after_invalidate = app.read_models.stats();
+    assert!(
+        after_invalidate.invalidations > after_hit.invalidations,
+        "projection commit must invalidate the cached todo: before {after_hit:?} after {after_invalidate:?}"
+    );
+}
+
+fn shared_limiter(burst: u32, window: Duration) -> StoreRateLimiter<InMemoryRateLimitStore> {
+    StoreRateLimiter::new(
+        InMemoryRateLimitStore::new(),
+        RateLimitPolicy::per_principal(Quota::per_window(burst, window)),
+    )
+}
+
+struct PairApp {
+    a: String,
+    b: String,
+    repo: distributed::SqliteRepository,
+}
+
+async fn boot_pair(limiter: StoreRateLimiter<InMemoryRateLimitStore>) -> PairApp {
+    let path = std::env::temp_dir().join(format!(
+        "e2e-ui-pair-{}-{}.db",
+        std::process::id(),
+        id("db")
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let stores = SqliteStores::connect(&url).await.expect("stores");
+    stores
+        .bootstrap_read_models(read_models().catalog())
+        .await
+        .expect("bootstrap");
+    let bus = InMemoryBus::new();
+    let repo = stores.read_models.clone();
+    let change_rx = stores.read_model_changes();
+
+    let spawn_instance = |stores: SqliteStores, change_rx| {
+        let limiter = limiter.clone();
+        let bus = bus.clone();
+        async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            drop(listener);
+            let bind = addr.to_string();
+            let graphql_pool = stores.graphql_pool();
+            let cached = with_cached_read_models(stores);
+            let service = build_service(&cached)
+                .with_rate_limit(limiter)
+                .with_bus(bus);
+            let gql = build_graphql_engine(
+                graphql_pool,
+                &service,
+                offline_oidc_identity(),
+                Some(change_rx),
+            )
+            .expect("gql");
+            let service = Arc::new(service.try_with_graphql(gql).expect("bind gql"));
+            let svc = Arc::clone(&service);
+            let bind_c = bind.clone();
+            tokio::spawn(async move {
+                let _ = serve(svc, &bind_c).await;
+            });
+            let base = format!("http://{bind}");
+            assert!(wait_ready(&base, Duration::from_secs(10)).await);
+            base
+        }
+    };
+
+    let stores_b = SqliteStores::connect(&url).await.expect("stores b");
+    let a = spawn_instance(stores.clone(), change_rx).await;
+    let b = spawn_instance(stores_b, stores.read_model_changes()).await;
+
+    let consumer_stores = with_cached_read_models(stores);
+    let bus_c = bus.clone();
+    tokio::spawn(async move {
+        loop {
+            let service = build_service(&consumer_stores).with_bus(bus_c.clone());
+            if service.run(RunOptions::until_idle()).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+
+    PairApp { a, b, repo }
+}
+
+async fn create_on(base: &str, todo_id: &str, title: &str, user: &str) -> serde_json::Value {
+    let command_id = new_command_id();
+    let mutation = format!(
+        r#"mutation {{
+          todos_create(commandId: "{command_id}", input: {{ todo_id: "{todo_id}", title: "{title}" }}) {{
+            todo_id title
+          }}
+        }}"#
+    );
+    graphql(base, &mutation, user, "user")
+        .await
+        .expect("graphql")
+}
+
+/// Two instances share one quota store. Alternating one principal across
+/// them exhausts the shared limit; another actor still succeeds.
+#[tokio::test]
+async fn two_instances_share_one_principal_quota() {
+    let pair = boot_pair(shared_limiter(2, Duration::from_secs(60))).await;
+    let first = create_on(&pair.a, &id("share-a"), "A", "alice").await;
+    assert!(first.get("errors").is_none(), "{first}");
+    let second = create_on(&pair.b, &id("share-b"), "B", "alice").await;
+    assert!(second.get("errors").is_none(), "{second}");
+    let denied = create_on(&pair.a, &id("share-c"), "C", "alice").await;
+    let error = denied["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+        .unwrap_or_else(|| panic!("shared quota must refuse alice: {denied}"));
+    assert_eq!(error["extensions"]["code"], "RATE_LIMITED", "{denied}");
+    assert_eq!(error["extensions"]["status"], 429, "{denied}");
+    assert_eq!(error["extensions"]["retryable"], true, "{denied}");
+    assert!(
+        error["extensions"]["retryAfter"].as_u64().unwrap_or(0) >= 1,
+        "{denied}"
+    );
+
+    let bob = create_on(&pair.b, &id("share-bob"), "Bob", "bob").await;
+    assert!(
+        bob.get("errors").is_none(),
+        "bob keeps his own quota: {bob}"
+    );
+}
+
+#[derive(Clone)]
+struct PausingRepo {
+    inner: distributed::SqliteRepository,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    pause_once: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RelationalReadModelQueryStore for PausingRepo {
+    fn scan_read_model(
+        &self,
+        request: distributed::read_model::ReadModelScanRequest,
+    ) -> impl std::future::Future<
+        Output = Result<
+            distributed::read_model::ReadModelScanPage,
+            distributed::table::TableStoreError,
+        >,
+    > + Send
+           + '_ {
+        self.inner.scan_read_model(request)
+    }
+
+    fn load_graph(
+        &self,
+        request: ReadModelLoadRequest,
+    ) -> impl std::future::Future<
+        Output = Result<
+            distributed::read_model::ReadModelLoadGraph,
+            distributed::table::TableStoreError,
+        >,
+    > + Send
+           + '_ {
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        let pause_once = Arc::clone(&self.pause_once);
+        let inner = self.inner.clone();
+        async move {
+            let graph = inner.load_graph(request).await?;
+            if pause_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let released = release.notified();
+                entered.notify_one();
+                released.await;
+            }
+            Ok(graph)
+        }
+    }
+}
+
+async fn stale_miss_cannot_repopulate(
+    pair: &PairApp,
+    todo_id: &str,
+    stale_title: &str,
+    next_title: &str,
+    invalidate: impl FnOnce(&ReadModelCache),
+) {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let cache_a = CachedReadModelStore::new(
+        PausingRepo {
+            inner: pair.repo.clone(),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            pause_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        },
+        CacheConfig {
+            ttl: Duration::from_secs(30),
+            capacity: 8,
+        },
+    );
+    let entered_wait = entered.notified();
+    let reader = cache_a.clone();
+    let request = todo_load(todo_id);
+    let read = tokio::spawn({
+        let request = request.clone();
+        async move { reader.load_graph(request).await.unwrap() }
+    });
+    entered_wait.await;
+    todos_rename(&pair.b, todo_id, next_title, "alice", "user")
+        .await
+        .expect("instance B commits the projection change");
+    let mut projected = false;
+    for _ in 0..100 {
+        if let Some(row) = poll_todo(&pair.b, "alice", todo_id).await {
+            if row["title"] == next_title {
+                projected = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(projected, "instance B must project {next_title}");
+    invalidate(cache_a.cache());
+    release.notify_one();
+    let stale = read.await.unwrap();
+    assert_eq!(todo_title(&stale).as_deref(), Some(stale_title));
+
+    let fresh = cache_a.load_graph(request).await.unwrap();
+    assert_eq!(
+        todo_title(&fresh).as_deref(),
+        Some(next_title),
+        "a miss that overlapped B's commit must not recache the stale graph"
+    );
+}
+
+/// Instance A starts a cache miss, instance B commits, and the invalidation
+/// arrives while A is still reading. The stale graph cannot refill A's cache.
+/// The same race is repeated for a rebuild-style full invalidation.
+#[tokio::test]
+async fn two_instances_fence_a_stale_cache_fill_across_write_and_rebuild() {
+    let pair = boot_pair(shared_limiter(60, Duration::from_secs(60))).await;
+    let todo_id = id("pair-cache");
+    todos_create(&pair.b, &todo_id, "Cached", "alice", "user")
+        .await
+        .expect("create");
+    assert!(poll_todo(&pair.b, "alice", &todo_id).await.is_some());
+
+    stale_miss_cannot_repopulate(&pair, &todo_id, "Cached", "FromB", |cache| {
+        cache.invalidate_tables(["todos"]);
+    })
+    .await;
+    stale_miss_cannot_repopulate(&pair, &todo_id, "FromB", "Rebuilt", |cache| {
+        cache.invalidate_all();
+    })
+    .await;
+
+    let alice = graphql(
+        &pair.a,
+        &format!(r#"{{ todos(where: {{ todo_id: {{ _eq: "{todo_id}" }} }}) {{ todo_id title owner_id }} }}"#),
+        "alice",
+        "user",
+    )
+    .await
+    .unwrap();
+    assert_eq!(alice["data"]["todos"][0]["title"], "Rebuilt", "{alice}");
+    assert_eq!(alice["data"]["todos"][0]["owner_id"], "alice", "{alice}");
+
+    let bob = graphql(
+        &pair.a,
+        &format!(
+            r#"{{ todos(where: {{ todo_id: {{ _eq: "{todo_id}" }} }}) {{ todo_id title }} }}"#
+        ),
+        "bob",
+        "user",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bob["data"]["todos"],
+        serde_json::json!([]),
+        "a session change must not reveal alice's todo: {bob}"
+    );
+}
+
+/// A client reads retry metadata from the GraphQL refusal, waits, and
+/// retries the same command ID. Exactly one todo is accepted, and only the
+/// owner can read it.
+#[tokio::test]
+async fn client_retries_after_rate_limit_and_sees_one_authorized_todo() {
+    let app = boot_offline(Some(InMemoryRateLimiter::new(
+        RateLimitPolicy::per_principal(Quota::per_window(1, Duration::from_secs(1))),
+    )))
+    .await;
+    let accepted = id("retry-ok");
+    todos_create(&app.base, &accepted, "First", "alice", "user")
+        .await
+        .expect("first command");
+
+    let todo_id = id("retry-later");
+    let command_id = new_command_id();
+    let mutation = format!(
+        r#"mutation {{
+          todos_create(commandId: "{command_id}", input: {{ todo_id: "{todo_id}", title: "Retried" }}) {{
+            todo_id title owner_id
+          }}
+        }}"#
+    );
+    let refused = graphql(&app.base, &mutation, "alice", "user")
+        .await
+        .unwrap();
+    let error = &refused["errors"][0];
+    assert_eq!(error["extensions"]["code"], "RATE_LIMITED", "{refused}");
+    assert_eq!(error["extensions"]["retryable"], true, "{refused}");
+    let retry_after = error["extensions"]["retryAfter"]
+        .as_u64()
+        .expect("retryAfter");
+    assert!(retry_after >= 1, "{refused}");
+
+    tokio::time::sleep(Duration::from_secs(retry_after + 2)).await;
+    let retried = graphql(&app.base, &mutation, "alice", "user")
+        .await
+        .unwrap();
+    assert!(retried.get("errors").is_none(), "{retried}");
+    assert_eq!(retried["data"]["todos_create"]["todo_id"], todo_id);
+
+    assert!(poll_todo(&app.base, "alice", &todo_id).await.is_some());
+    let alice = graphql(
+        &app.base,
+        "{ todos { todo_id title owner_id } }",
+        "alice",
+        "user",
+    )
+    .await
+    .unwrap();
+    let matches: Vec<_> = alice["data"]["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["todo_id"] == todo_id)
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "retry must accept the command once: {alice}"
+    );
+    assert_eq!(matches[0]["owner_id"], "alice");
+    assert_eq!(matches[0]["title"], "Retried");
+
+    let bob = graphql(&app.base, "{ todos { todo_id } }", "bob", "user")
+        .await
+        .unwrap();
+    let bob_ids: Vec<&str> = bob["data"]["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["todo_id"].as_str())
+        .collect();
+    assert!(
+        !bob_ids.contains(&todo_id.as_str()),
+        "bob must not see alice's retried todo: {bob}"
+    );
 }

@@ -638,12 +638,16 @@ let loaded = repo
   before reading the store and skips the insert if a write invalidated in
   between. `ReadModelCache::invalidate_event` remains available for a
   writer that bypasses the wrapper; call it only after that write commits.
-  The cache is process-local. A reader on another process, a replica that
-  lags the writer, or a same-transaction direct projection committed on
-  the unwrapped repository stays bounded by the TTL unless that process
-  invalidates from the committed `ReadModelChange` stream
-  (`ReadModelCache::invalidate_change`). `stats()` reports hits, misses,
-  invalidations, and evictions.
+  The cache is process-local. Wrapping a store does not install
+  `Service::with_rate_limit`, and a rate limiter does not invalidate a
+  cache. A write on instance B does not clear instance A's cache. A
+  reader on another process, a replica that lags the writer, or a
+  same-transaction direct projection committed on the unwrapped
+  repository stays bounded by the TTL unless that process invalidates
+  from the committed `ReadModelChange` stream
+  (`ReadModelCache::invalidate_change`). An in-flight miss that overlaps
+  that invalidation must not insert the pre-write graph. `stats()`
+  reports hits, misses, invalidations, and evictions.
 - **Schema lifecycle:** `ReadModels::catalog()` returns the `ReadModelCatalog`;
   `SqlStores::bootstrap_read_models(catalog)` creates its tables for
   development and tests, and `distributed schema` renders migration SQL (or an

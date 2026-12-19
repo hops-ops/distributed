@@ -439,6 +439,7 @@ assert.deepEqual(Object.keys(rootSurface).sort(), [
   'parseDistributedGenerationEnvelope',
   'parseDistributedProtocolEnvelope',
   'parseGraphqlResponseExtensions',
+  'rateLimitRetry',
   'requestGraphql',
   'wsConnectionInitPayload'
 ]);

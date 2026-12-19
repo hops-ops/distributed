@@ -224,4 +224,35 @@ export class GraphqlHttpError extends Error {
 	}
 }
 
+/** Retry metadata from a GraphQL `RATE_LIMITED` command refusal. */
+export type RateLimitRetry = Readonly<{
+	retryAfter: number;
+	remaining: number;
+	limit: number;
+}>;
+
+/**
+ * Read retry metadata from GraphQL errors. Returns undefined unless one
+ * error is `RATE_LIMITED`, `retryable`, and carries a positive `retryAfter`.
+ */
+export function rateLimitRetry(
+	errors: readonly GqlError[] | undefined
+): RateLimitRetry | undefined {
+	const error = errors?.find((entry) => entry.extensions?.code === 'RATE_LIMITED');
+	const extensions = error?.extensions;
+	if (
+		extensions === undefined ||
+		extensions.retryable !== true ||
+		typeof extensions.retryAfter !== 'number' ||
+		extensions.retryAfter < 1
+	) {
+		return undefined;
+	}
+	return Object.freeze({
+		retryAfter: extensions.retryAfter,
+		remaining: typeof extensions.remaining === 'number' ? extensions.remaining : 0,
+		limit: typeof extensions.limit === 'number' ? extensions.limit : 0
+	});
+}
+
 export { buildAuthHeaders } from './auth-headers.js';

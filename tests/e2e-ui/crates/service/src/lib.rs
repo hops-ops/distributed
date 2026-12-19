@@ -17,6 +17,7 @@ pub mod handlers;
 mod host;
 mod http;
 pub mod modules;
+mod runtime;
 
 pub use application::{
     ClientSurface, ADMIN_CLIENT_SURFACE, CLIENT_SURFACE, CLIENT_SURFACES, E2E_UI_APPLICATION,
@@ -31,4 +32,8 @@ pub use modules::graphql::{
     application, application_manifest, build_graphql_engine, dev_identity,
     distributed_admin_client_surface, distributed_client_surface,
     distributed_public_client_surface, identity_from_env, oidc_bearer_config,
+};
+pub use runtime::{
+    command_rate_limiter, rate_limit_enabled, read_model_cache_enabled,
+    spawn_read_model_cache_invalidation, with_cached_read_models,
 };
