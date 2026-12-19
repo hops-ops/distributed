@@ -14,9 +14,10 @@ pub mod worker;
 
 pub use job::{
     mount_generation_job, retry_backoff_ms, ArtifactRef, AttachReviewInput, CompleteJobInput,
-    GenerationJob, GenerationJobState, JobError, JobIdInput, JobReasonInput, RecordDispatchInput,
-    SubmitJobInput, ATTACH_REVIEW, CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, FAIL, GENERATION_JOB,
-    HEARTBEAT, MARK_READY, RECORD_DISPATCH, RETRY, STATUS_CANCELLED, STATUS_DISPATCHED,
+    GenerationJob, GenerationJobState, JobError, JobIdInput, JobReasonInput, MarkReadyInput,
+    RecordDispatchInput, RecordModerationInput, SubmitJobInput, WorkerFailureInput, WorkerRunInput,
+    ATTACH_REVIEW, CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, FAIL, GENERATION_JOB, HEARTBEAT,
+    MARK_READY, RECORD_DISPATCH, RECORD_MODERATION, RETRY, STATUS_CANCELLED, STATUS_DISPATCHED,
     STATUS_FAILED, STATUS_GENERATING, STATUS_PENDING_MODERATION, STATUS_READY, STATUS_REQUESTED,
     STATUS_VERIFYING, SUBMIT, VERIFY,
 };

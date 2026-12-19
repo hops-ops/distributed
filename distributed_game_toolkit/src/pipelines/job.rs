@@ -22,7 +22,9 @@ use crate::clock::{now_ms, rejected};
 use crate::error::{
     clip_reason, require_id, validate_input_spec, ARTIFACTS_MAX, ERROR_HISTORY_MAX,
 };
-use crate::roles::{ADMIN_ROLE, CONTENT_ADMIN_ROLE, GENERATION_WORKER_ROLE, PLAYER_ROLE};
+use crate::roles::{
+    ADMIN_ROLE, CONTENT_ADMIN_ROLE, GENERATION_WORKER_ROLE, MODERATOR_ROLE, PLAYER_ROLE,
+};
 
 /// Aggregate type (cell `GenerationJob:{job_id}`).
 pub const GENERATION_JOB: &str = "GenerationJob";
@@ -38,6 +40,8 @@ pub const COMPLETE: &str = "generation_job.complete";
 pub const VERIFY: &str = "generation_job.verify";
 /// Attach the moderation review opened for this job.
 pub const ATTACH_REVIEW: &str = "generation_job.attach_review";
+/// Record a moderator decision for the attached review and artifact revision.
+pub const RECORD_MODERATION: &str = "generation_job.record_moderation";
 /// Mark a verified (and, when required, moderated) job ready for release.
 pub const MARK_READY: &str = "generation_job.mark_ready";
 /// Transient failure: bump attempt and record backoff.
@@ -113,6 +117,8 @@ pub struct GenerationJob {
     external_run_id: String,
     output_artifact_refs: Vec<ArtifactRef>,
     moderation_review_id: String,
+    moderation_status: String,
+    artifact_revision: String,
     error_history: Vec<JobError>,
     last_heartbeat_ms: u64,
     backoff_ms: u64,
@@ -156,6 +162,10 @@ pub struct GenerationJobState {
     pub artifacts_json: String,
     /// Opened review id, or empty.
     pub moderation_review_id: String,
+    /// Recorded moderation decision, or empty.
+    pub moderation_status: String,
+    /// Verified artifact revision (primary SHA-256), or empty.
+    pub artifact_revision: String,
     /// Error history as JSON.
     pub error_history_json: String,
     /// Last heartbeat (Unix ms).
@@ -181,6 +191,8 @@ impl From<&GenerationJob> for GenerationJobState {
             artifacts_json: serde_json::to_string(&job.output_artifact_refs)
                 .unwrap_or_else(|_| "[]".into()),
             moderation_review_id: job.moderation_review_id.clone(),
+            moderation_status: job.moderation_status.clone(),
+            artifact_revision: job.artifact_revision.clone(),
             error_history_json: serde_json::to_string(&job.error_history)
                 .unwrap_or_else(|_| "[]".into()),
             last_heartbeat_ms: job.last_heartbeat_ms,
@@ -246,6 +258,10 @@ impl GenerationJob {
 
     #[event("generation_job.verified", version = 1, domain)]
     fn verified(&mut self, next_status: String, artifacts: Vec<ArtifactRef>) {
+        self.artifact_revision = artifacts
+            .first()
+            .map(|artifact| artifact.sha256.clone())
+            .unwrap_or_default();
         self.status = next_status;
         self.output_artifact_refs = artifacts;
     }
@@ -254,6 +270,11 @@ impl GenerationJob {
     fn review_attached(&mut self, review_id: String) {
         self.moderation_review_id = review_id;
         self.status = STATUS_PENDING_MODERATION.to_string();
+    }
+
+    #[event("generation_job.moderation_recorded", version = 1, domain)]
+    fn moderation_recorded(&mut self, status: String) {
+        self.moderation_status = status;
     }
 
     #[event("generation_job.ready", version = 1, domain)]
@@ -349,6 +370,18 @@ pub struct JobIdInput {
     pub job_id: String,
 }
 
+/// Worker callback fenced to the current attempt and run.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerRunInput {
+    /// Job id.
+    pub job_id: String,
+    /// Attempt this callback belongs to.
+    pub attempt: u32,
+    /// Run id recorded at dispatch.
+    pub external_run_id: String,
+}
+
 /// [`RECORD_DISPATCH`] input.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
@@ -365,6 +398,10 @@ pub struct RecordDispatchInput {
 pub struct CompleteJobInput {
     /// Job id.
     pub job_id: String,
+    /// Attempt this completion belongs to.
+    pub attempt: u32,
+    /// Run id recorded at dispatch.
+    pub external_run_id: String,
     /// Artifact manifest.
     pub artifacts: Vec<ArtifactRef>,
 }
@@ -379,16 +416,60 @@ pub struct AttachReviewInput {
     pub review_id: String,
 }
 
-/// [`RETRY`] / [`FAIL`] / [`CANCEL`] input.
+/// [`CANCEL`] input.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct JobReasonInput {
     /// Job id.
     pub job_id: String,
-    /// Why the job failed, retried, or was cancelled.
+    /// Why the job was cancelled.
+    pub reason: String,
+    /// Unused by cancel; kept so saga compensation payloads stay stable.
+    pub backoff_ms: u64,
+}
+
+/// [`RETRY`] / [`FAIL`] input, fenced to the current attempt and run.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerFailureInput {
+    /// Job id.
+    pub job_id: String,
+    /// Attempt this failure belongs to.
+    pub attempt: u32,
+    /// Run id recorded at dispatch, or empty before dispatch.
+    pub external_run_id: String,
+    /// Why the job failed or should retry.
     pub reason: String,
     /// Optional explicit backoff; 0 chooses exponential backoff from the attempt.
     pub backoff_ms: u64,
+}
+
+/// [`MARK_READY`] input.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct MarkReadyInput {
+    /// Job id.
+    pub job_id: String,
+    /// Review id; must equal the job id.
+    pub review_id: String,
+    /// Verified artifact revision.
+    pub artifact_revision: String,
+}
+
+/// [`RECORD_MODERATION`] input.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct RecordModerationInput {
+    /// Job id.
+    pub job_id: String,
+    /// Review id; must equal the job id.
+    pub review_id: String,
+    /// Verified artifact revision.
+    pub artifact_revision: String,
+    /// `approved` or `rejected`.
+    pub decision: String,
+    /// Moderator reason.
+    pub reason: String,
 }
 
 fn is_player(ctx: &CausalCommandContext<'_, GenerationJob>) -> bool {
@@ -401,10 +482,52 @@ fn is_worker(ctx: &CausalCommandContext<'_, GenerationJob>) -> bool {
     ctx.session().has_role(GENERATION_WORKER_ROLE) || ctx.session().has_role(ADMIN_ROLE)
 }
 
+fn is_moderator(ctx: &CausalCommandContext<'_, GenerationJob>) -> bool {
+    ctx.session().has_role(MODERATOR_ROLE) || ctx.session().has_role(ADMIN_ROLE)
+}
+
 fn is_ready_actor(ctx: &CausalCommandContext<'_, GenerationJob>) -> bool {
-    is_worker(ctx)
-        || ctx.session().has_role(CONTENT_ADMIN_ROLE)
-        || ctx.session().has_role(ADMIN_ROLE)
+    is_moderator(ctx) || ctx.session().has_role(CONTENT_ADMIN_ROLE)
+}
+
+fn require_current_run(
+    job: &GenerationJob,
+    attempt: u32,
+    external_run_id: &str,
+) -> Result<(), HandlerError> {
+    if job.attempt != attempt {
+        return Err(rejected("stale generation attempt"));
+    }
+    let run_id = external_run_id.trim();
+    if job.external_run_id.is_empty() {
+        if !run_id.is_empty() {
+            return Err(rejected("stale generation run"));
+        }
+        return Ok(());
+    }
+    if job.external_run_id != run_id {
+        return Err(rejected("stale generation run"));
+    }
+    Ok(())
+}
+
+fn require_job_review(
+    job: &GenerationJob,
+    review_id: &str,
+    revision: &str,
+) -> Result<(), HandlerError> {
+    if review_id != job.job_id {
+        return Err(rejected("review id must match the job id"));
+    }
+    if job.moderation_review_id != review_id {
+        return Err(rejected("moderation review is not attached"));
+    }
+    if job.artifact_revision.is_empty() || job.artifact_revision != revision {
+        return Err(rejected(
+            "artifact revision does not match the verified output",
+        ));
+    }
+    Ok(())
 }
 
 fn backoff_for(attempt: u32, requested: u64) -> u64 {
@@ -508,6 +631,9 @@ async fn handle_dispatch(
     if job.status != STATUS_REQUESTED {
         return Err(rejected("job is not waiting for dispatch"));
     }
+    if job.next_retry_at_ms > 0 && now < job.next_retry_at_ms {
+        return Err(rejected("retry backoff has not elapsed"));
+    }
     job.dispatched(run_id, now).map_err(rejected)?;
     let state = job.state();
     repo.publish_events().commit(job)?.succeeded(state)
@@ -515,12 +641,13 @@ async fn handle_dispatch(
 
 async fn handle_heartbeat(
     ctx: &CausalCommandContext<'_, GenerationJob>,
-    input: JobIdInput,
+    input: WorkerRunInput,
 ) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
     let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut job = load_job(ctx, &job_id).await?;
+    require_current_run(&job, input.attempt, &input.external_run_id)?;
     if job.status != STATUS_DISPATCHED && job.status != STATUS_GENERATING {
         return Err(rejected("job is not generating"));
     }
@@ -542,6 +669,7 @@ async fn handle_complete(
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut job = load_job(ctx, &job_id).await?;
+    require_current_run(&job, input.attempt, &input.external_run_id)?;
     if job.status == STATUS_VERIFYING {
         let state = job.state();
         return repo.commit(job)?.succeeded(state);
@@ -612,16 +740,65 @@ async fn handle_attach_review(
     if job.status != STATUS_PENDING_MODERATION {
         return Err(rejected("job is not pending moderation"));
     }
+    if review_id != job.job_id {
+        return Err(rejected("review id must match the job id"));
+    }
     job.review_attached(review_id).map_err(rejected)?;
+    let state = job.state();
+    repo.publish_events().commit(job)?.succeeded(state)
+}
+
+async fn handle_record_moderation(
+    ctx: &CausalCommandContext<'_, GenerationJob>,
+    input: RecordModerationInput,
+) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
+    let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
+    let review_id = require_id("review_id", &input.review_id).map_err(rejected)?;
+    let revision = require_id("artifact_revision", &input.artifact_revision).map_err(rejected)?;
+    let decision = input.decision.trim().to_ascii_lowercase();
+    let reason = clip_reason(&input.reason);
+    if reason.is_empty() {
+        return Err(rejected("reason must not be empty"));
+    }
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut job = load_job(ctx, &job_id).await?;
+    if job.status != STATUS_PENDING_MODERATION {
+        return Err(rejected("job is not pending moderation"));
+    }
+    require_job_review(&job, &review_id, &revision)?;
+    match decision.as_str() {
+        "approved" => {
+            if job.moderation_status == "approved" {
+                let state = job.state();
+                return repo.commit(job)?.succeeded(state);
+            }
+            job.moderation_recorded("approved".into())
+                .map_err(rejected)?;
+        }
+        "rejected" => {
+            let attempt = job.attempt;
+            job.failed(JobError {
+                attempt,
+                message: reason,
+                at_ms: now,
+                transient: false,
+            })
+            .map_err(rejected)?;
+        }
+        _ => return Err(rejected("decision must be approved or rejected")),
+    }
     let state = job.state();
     repo.publish_events().commit(job)?.succeeded(state)
 }
 
 async fn handle_mark_ready(
     ctx: &CausalCommandContext<'_, GenerationJob>,
-    input: JobIdInput,
+    input: MarkReadyInput,
 ) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
     let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
+    let review_id = require_id("review_id", &input.review_id).map_err(rejected)?;
+    let revision = require_id("artifact_revision", &input.artifact_revision).map_err(rejected)?;
     let repo = ctx.repo();
     let mut job = load_job(ctx, &job_id).await?;
     if job.status == STATUS_READY {
@@ -631,8 +808,9 @@ async fn handle_mark_ready(
     if job.status != STATUS_PENDING_MODERATION {
         return Err(rejected("job is not pending moderation"));
     }
-    if job.moderation_review_id.is_empty() {
-        return Err(rejected("moderation review is not attached"));
+    require_job_review(&job, &review_id, &revision)?;
+    if job.moderation_status != "approved" {
+        return Err(rejected("moderation review is not approved"));
     }
     job.marked_ready().map_err(rejected)?;
     let state = job.state();
@@ -641,7 +819,7 @@ async fn handle_mark_ready(
 
 async fn handle_retry(
     ctx: &CausalCommandContext<'_, GenerationJob>,
-    input: JobReasonInput,
+    input: WorkerFailureInput,
 ) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
     let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
     let reason = clip_reason(&input.reason);
@@ -651,6 +829,7 @@ async fn handle_retry(
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut job = load_job(ctx, &job_id).await?;
+    require_current_run(&job, input.attempt, &input.external_run_id)?;
     if job.is_terminal() {
         return Err(rejected("job is already terminal"));
     }
@@ -690,7 +869,7 @@ async fn handle_retry(
 
 async fn handle_fail(
     ctx: &CausalCommandContext<'_, GenerationJob>,
-    input: JobReasonInput,
+    input: WorkerFailureInput,
 ) -> Result<PreparedCommand<Succeeded<GenerationJobState>>, HandlerError> {
     let job_id = require_id("job_id", &input.job_id).map_err(rejected)?;
     let reason = clip_reason(&input.reason);
@@ -700,6 +879,7 @@ async fn handle_fail(
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut job = load_job(ctx, &job_id).await?;
+    require_current_run(&job, input.attempt, &input.external_run_id)?;
     if job.status == STATUS_FAILED {
         let state = job.state();
         return repo.commit(job)?.succeeded(state);
@@ -796,7 +976,7 @@ job_command!(
 job_command!(
     Heartbeat,
     HEARTBEAT,
-    JobIdInput,
+    WorkerRunInput,
     [GENERATION_WORKER_ROLE, ADMIN_ROLE],
     is_worker,
     handle_heartbeat
@@ -826,17 +1006,25 @@ job_command!(
     handle_attach_review
 );
 job_command!(
+    RecordModeration,
+    RECORD_MODERATION,
+    RecordModerationInput,
+    [MODERATOR_ROLE, ADMIN_ROLE],
+    is_moderator,
+    handle_record_moderation
+);
+job_command!(
     MarkReady,
     MARK_READY,
-    JobIdInput,
-    [GENERATION_WORKER_ROLE, CONTENT_ADMIN_ROLE, ADMIN_ROLE],
+    MarkReadyInput,
+    [MODERATOR_ROLE, CONTENT_ADMIN_ROLE, ADMIN_ROLE],
     is_ready_actor,
     handle_mark_ready
 );
 job_command!(
     Retry,
     RETRY,
-    JobReasonInput,
+    WorkerFailureInput,
     [GENERATION_WORKER_ROLE, ADMIN_ROLE],
     is_worker,
     handle_retry
@@ -844,7 +1032,7 @@ job_command!(
 job_command!(
     Fail,
     FAIL,
-    JobReasonInput,
+    WorkerFailureInput,
     [GENERATION_WORKER_ROLE, ADMIN_ROLE],
     is_worker,
     handle_fail
@@ -866,6 +1054,7 @@ pub fn mount_generation_job(cell: AggregateCell<GenerationJob>) -> AggregateCell
         .mount(Complete)
         .mount(Verify)
         .mount(AttachReview)
+        .mount(RecordModeration)
         .mount(MarkReady)
         .mount(Retry)
         .mount(Fail)

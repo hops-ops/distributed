@@ -18,9 +18,10 @@ use distributed_game_toolkit::pipelines::worker::{DispatchRequest, GenerationWor
 use distributed_game_toolkit::pipelines::{
     mount_generation_job, ArtifactRef, AssetGenerationSaga, GenerationSagaData,
     InMemoryGenerationWorker, PipelineKind, VoiceGenerationSaga, WorldCompileSaga, ATTACH_REVIEW,
-    CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, HEARTBEAT, MARK_READY, RECORD_DISPATCH, RETRY,
-    STATUS_CANCELLED, STATUS_DISPATCHED, STATUS_FAILED, STATUS_GENERATING,
-    STATUS_PENDING_MODERATION, STATUS_READY, STATUS_REQUESTED, STATUS_VERIFYING, SUBMIT, VERIFY,
+    CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, HEARTBEAT, MARK_READY, RECORD_DISPATCH,
+    RECORD_MODERATION, RETRY, STATUS_CANCELLED, STATUS_DISPATCHED, STATUS_FAILED,
+    STATUS_GENERATING, STATUS_PENDING_MODERATION, STATUS_READY, STATUS_REQUESTED, STATUS_VERIFYING,
+    SUBMIT, VERIFY,
 };
 use distributed_game_toolkit::GENERATION_WORKER_ROLE;
 use serde_json::json;
@@ -39,6 +40,22 @@ fn artifact(license: &str) -> serde_json::Value {
 
 fn worker() -> distributed::microsvc::Session {
     session("worker", GENERATION_WORKER_ROLE)
+}
+
+fn moderator() -> distributed::microsvc::Session {
+    session("mod", "moderator")
+}
+
+fn run_id(job_id: &str) -> String {
+    format!("run-{job_id}")
+}
+
+fn worker_run(job_id: &str, attempt: u32, run: &str) -> serde_json::Value {
+    json!({
+        "job_id": job_id,
+        "attempt": attempt,
+        "external_run_id": run
+    })
 }
 
 async fn submit_job(
@@ -66,22 +83,60 @@ async fn drive_to_verifying(
     job_id: &str,
     license: &str,
 ) {
+    let run = run_id(job_id);
     dispatch(
         cell,
         RECORD_DISPATCH,
-        json!({ "job_id": job_id, "external_run_id": format!("run-{job_id}") }),
+        json!({ "job_id": job_id, "external_run_id": run }),
         worker(),
     )
     .await
     .unwrap();
-    dispatch(cell, HEARTBEAT, json!({ "job_id": job_id }), worker())
+    dispatch(cell, HEARTBEAT, worker_run(job_id, 1, &run), worker())
         .await
         .unwrap();
     dispatch(
         cell,
         COMPLETE,
-        json!({ "job_id": job_id, "artifacts": [artifact(license)] }),
+        json!({
+            "job_id": job_id,
+            "attempt": 1,
+            "external_run_id": run,
+            "artifacts": [artifact(license)]
+        }),
         worker(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn approve_and_ready(
+    jobs: &distributed::microsvc::cell_host::AggregateCell<distributed_game_toolkit::GenerationJob>,
+    job_id: &str,
+) {
+    dispatch(
+        jobs,
+        RECORD_MODERATION,
+        json!({
+            "job_id": job_id,
+            "review_id": job_id,
+            "artifact_revision": HASH,
+            "decision": "approved",
+            "reason": "looks commercial-safe"
+        }),
+        moderator(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        jobs,
+        MARK_READY,
+        json!({
+            "job_id": job_id,
+            "review_id": job_id,
+            "artifact_revision": HASH
+        }),
+        moderator(),
     )
     .await
     .unwrap();
@@ -134,9 +189,34 @@ async fn avatar_job_walks_the_happy_path_into_moderation_then_ready() {
     )
     .await
     .unwrap();
-    dispatch(&jobs, MARK_READY, json!({ "job_id": "job-a" }), worker())
-        .await
-        .unwrap();
+    let worker_ready = dispatch(
+        &jobs,
+        MARK_READY,
+        json!({
+            "job_id": "job-a",
+            "review_id": "job-a",
+            "artifact_revision": HASH
+        }),
+        worker(),
+    )
+    .await;
+    assert!(worker_ready.is_err(), "{worker_ready:?}");
+    let pending_ready = dispatch(
+        &jobs,
+        MARK_READY,
+        json!({
+            "job_id": "job-a",
+            "review_id": "job-a",
+            "artifact_revision": HASH
+        }),
+        moderator(),
+    )
+    .await;
+    assert!(rejected_with(
+        pending_ready.as_ref().unwrap_err(),
+        "not approved"
+    ));
+    approve_and_ready(&jobs, "job-a").await;
     let state = jobs.load().await.unwrap().unwrap().state();
     assert_eq!(state.status, STATUS_READY);
     assert_eq!(state.moderation_review_id, "job-a");
@@ -194,7 +274,13 @@ async fn retry_exhaustion_fails_the_job() {
     dispatch(
         &jobs,
         RETRY,
-        json!({ "job_id": "job-retry", "reason": "worker timeout", "backoff_ms": 0 }),
+        json!({
+            "job_id": "job-retry",
+            "attempt": 1,
+            "external_run_id": "run-1",
+            "reason": "worker timeout",
+            "backoff_ms": 0
+        }),
         worker(),
     )
     .await
@@ -203,6 +289,16 @@ async fn retry_exhaustion_fails_the_job() {
     assert_eq!(after_first.status, STATUS_REQUESTED);
     assert_eq!(after_first.attempt, 2);
     assert_eq!(after_first.backoff_ms, 1_000);
+
+    let early = dispatch(
+        &jobs,
+        RECORD_DISPATCH,
+        json!({ "job_id": "job-retry", "external_run_id": "run-2" }),
+        worker(),
+    )
+    .await;
+    assert!(rejected_with(early.as_ref().unwrap_err(), "backoff"));
+    clock.advance(std::time::Duration::from_millis(1_000));
 
     dispatch(
         &jobs,
@@ -215,12 +311,19 @@ async fn retry_exhaustion_fails_the_job() {
     dispatch(
         &jobs,
         RETRY,
-        json!({ "job_id": "job-retry", "reason": "worker timeout", "backoff_ms": 0 }),
+        json!({
+            "job_id": "job-retry",
+            "attempt": 2,
+            "external_run_id": "run-2",
+            "reason": "worker timeout",
+            "backoff_ms": 0
+        }),
         worker(),
     )
     .await
     .unwrap();
     assert_eq!(jobs.load().await.unwrap().unwrap().state().attempt, 3);
+    clock.advance(std::time::Duration::from_millis(2_000));
 
     dispatch(
         &jobs,
@@ -233,7 +336,13 @@ async fn retry_exhaustion_fails_the_job() {
     dispatch(
         &jobs,
         RETRY,
-        json!({ "job_id": "job-retry", "reason": "worker timeout", "backoff_ms": 0 }),
+        json!({
+            "job_id": "job-retry",
+            "attempt": 3,
+            "external_run_id": "run-3",
+            "reason": "worker timeout",
+            "backoff_ms": 0
+        }),
         worker(),
     )
     .await
@@ -256,7 +365,7 @@ async fn requester_can_cancel_a_generating_job() {
     )
     .await
     .unwrap();
-    dispatch(&jobs, HEARTBEAT, json!({ "job_id": "job-c" }), worker())
+    dispatch(&jobs, HEARTBEAT, worker_run("job-c", 1, "run-c"), worker())
         .await
         .unwrap();
     assert_eq!(
@@ -401,9 +510,7 @@ async fn asset_generation_saga_opens_review_and_stages_release() {
     )
     .await
     .unwrap();
-    dispatch(&jobs, MARK_READY, json!({ "job_id": "job-saga" }), worker())
-        .await
-        .unwrap();
+    approve_and_ready(&jobs, "job-saga").await;
 
     let stage = saga.handle(&succeeded(moderate_cmd), saga_now()).unwrap();
     let stage_cmd = single_command(&stage.messages);
@@ -441,13 +548,24 @@ async fn drive_after_dispatch(
     jobs: &distributed::microsvc::cell_host::AggregateCell<distributed_game_toolkit::GenerationJob>,
     job_id: &str,
 ) {
-    dispatch(jobs, HEARTBEAT, json!({ "job_id": job_id }), worker())
-        .await
-        .unwrap();
+    let state = jobs.load().await.unwrap().unwrap().state();
+    dispatch(
+        jobs,
+        HEARTBEAT,
+        worker_run(job_id, state.attempt, &state.external_run_id),
+        worker(),
+    )
+    .await
+    .unwrap();
     dispatch(
         jobs,
         COMPLETE,
-        json!({ "job_id": job_id, "artifacts": [artifact("BSD-3-Clause")] }),
+        json!({
+            "job_id": job_id,
+            "attempt": state.attempt,
+            "external_run_id": state.external_run_id,
+            "artifacts": [artifact("BSD-3-Clause")]
+        }),
         worker(),
     )
     .await
@@ -516,14 +634,7 @@ async fn voice_and_world_sagas_stage_release_on_the_happy_path() {
     )
     .await
     .unwrap();
-    dispatch(
-        &voice_jobs,
-        MARK_READY,
-        json!({ "job_id": "job-voice" }),
-        worker(),
-    )
-    .await
-    .unwrap();
+    approve_and_ready(&voice_jobs, "job-voice").await;
     let stage = voice
         .handle(&succeeded(single_command(&moderate.messages)), saga_now())
         .unwrap();
@@ -689,6 +800,156 @@ async fn license_rejection_on_verify_compensates_the_dispatched_job() {
     .unwrap();
     saga.handle(&succeeded(compensation), saga_now()).unwrap();
     assert_eq!(saga.status(), SagaStatus::Compensated);
+}
+
+#[tokio::test]
+async fn late_completion_from_a_previous_attempt_is_rejected() {
+    let clock = clock();
+    let jobs = mount_generation_job(cell("GenerationJob", "job-late", &clock));
+    submit_job(&jobs, "job-late", "avatar_3d").await;
+    dispatch(
+        &jobs,
+        RECORD_DISPATCH,
+        json!({ "job_id": "job-late", "external_run_id": "run-1" }),
+        worker(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &jobs,
+        RETRY,
+        json!({
+            "job_id": "job-late",
+            "attempt": 1,
+            "external_run_id": "run-1",
+            "reason": "worker timeout",
+            "backoff_ms": 0
+        }),
+        worker(),
+    )
+    .await
+    .unwrap();
+    clock.advance(std::time::Duration::from_millis(1_000));
+    dispatch(
+        &jobs,
+        RECORD_DISPATCH,
+        json!({ "job_id": "job-late", "external_run_id": "run-2" }),
+        worker(),
+    )
+    .await
+    .unwrap();
+
+    let late = dispatch(
+        &jobs,
+        COMPLETE,
+        json!({
+            "job_id": "job-late",
+            "attempt": 1,
+            "external_run_id": "run-1",
+            "artifacts": [artifact("MIT")]
+        }),
+        worker(),
+    )
+    .await;
+    assert!(rejected_with(late.as_ref().unwrap_err(), "stale"));
+    assert_eq!(
+        jobs.load().await.unwrap().unwrap().state().status,
+        STATUS_DISPATCHED
+    );
+
+    dispatch(
+        &jobs,
+        COMPLETE,
+        json!({
+            "job_id": "job-late",
+            "attempt": 2,
+            "external_run_id": "run-2",
+            "artifacts": [artifact("MIT")]
+        }),
+        worker(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs.load().await.unwrap().unwrap().state().status,
+        STATUS_VERIFYING
+    );
+}
+
+#[tokio::test]
+async fn moderation_requires_the_job_review_and_an_approval() {
+    let clock = clock();
+    let jobs = mount_generation_job(cell("GenerationJob", "job-mod", &clock));
+    submit_job(&jobs, "job-mod", "avatar_3d").await;
+    drive_to_verifying(&jobs, "job-mod", "MIT").await;
+    dispatch(&jobs, VERIFY, json!({ "job_id": "job-mod" }), worker())
+        .await
+        .unwrap();
+
+    let unrelated = dispatch(
+        &jobs,
+        ATTACH_REVIEW,
+        json!({ "job_id": "job-mod", "review_id": "other-review" }),
+        worker(),
+    )
+    .await;
+    assert!(rejected_with(
+        unrelated.as_ref().unwrap_err(),
+        "review id must match"
+    ));
+
+    dispatch(
+        &jobs,
+        ATTACH_REVIEW,
+        json!({ "job_id": "job-mod", "review_id": "job-mod" }),
+        worker(),
+    )
+    .await
+    .unwrap();
+
+    let pending = dispatch(
+        &jobs,
+        MARK_READY,
+        json!({
+            "job_id": "job-mod",
+            "review_id": "job-mod",
+            "artifact_revision": HASH
+        }),
+        moderator(),
+    )
+    .await;
+    assert!(rejected_with(pending.as_ref().unwrap_err(), "not approved"));
+
+    dispatch(
+        &jobs,
+        RECORD_MODERATION,
+        json!({
+            "job_id": "job-mod",
+            "review_id": "job-mod",
+            "artifact_revision": HASH,
+            "decision": "rejected",
+            "reason": "unsafe mesh"
+        }),
+        moderator(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs.load().await.unwrap().unwrap().state().status,
+        STATUS_FAILED
+    );
+    let after_reject = dispatch(
+        &jobs,
+        MARK_READY,
+        json!({
+            "job_id": "job-mod",
+            "review_id": "job-mod",
+            "artifact_revision": HASH
+        }),
+        moderator(),
+    )
+    .await;
+    assert!(after_reject.is_err(), "{after_reject:?}");
 }
 
 #[test]

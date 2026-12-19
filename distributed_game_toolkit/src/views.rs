@@ -45,9 +45,10 @@ use crate::party::{
 use crate::pipelines::job::{
     GenerationJobCancelledDomainEvent, GenerationJobCompletedDomainEvent,
     GenerationJobDispatchedDomainEvent, GenerationJobFailedDomainEvent,
-    GenerationJobHeartbeatDomainEvent, GenerationJobReadyDomainEvent,
-    GenerationJobRequestedDomainEvent, GenerationJobRetryScheduledDomainEvent,
-    GenerationJobReviewAttachedDomainEvent, GenerationJobVerifiedDomainEvent,
+    GenerationJobHeartbeatDomainEvent, GenerationJobModerationRecordedDomainEvent,
+    GenerationJobReadyDomainEvent, GenerationJobRequestedDomainEvent,
+    GenerationJobRetryScheduledDomainEvent, GenerationJobReviewAttachedDomainEvent,
+    GenerationJobVerifiedDomainEvent,
 };
 use crate::play_session::{
     PlaySessionDisconnectedDomainEvent, PlaySessionHeartbeatDomainEvent,
@@ -209,6 +210,10 @@ pub struct GenerationJobs {
     pub artifacts_json: String,
     /// Moderation review id.
     pub moderation_review_id: String,
+    /// Recorded moderation decision.
+    pub moderation_status: String,
+    /// Verified artifact revision.
+    pub artifact_revision: String,
     /// Error history JSON.
     pub error_history_json: String,
     /// Last heartbeat (Unix ms).
@@ -510,6 +515,7 @@ distributed::projection! {
                 GenerationJobCompletedDomainEvent,
                 GenerationJobVerifiedDomainEvent,
                 GenerationJobReviewAttachedDomainEvent,
+                GenerationJobModerationRecordedDomainEvent,
                 GenerationJobReadyDomainEvent,
                 GenerationJobRetryScheduledDomainEvent,
                 GenerationJobFailedDomainEvent,
