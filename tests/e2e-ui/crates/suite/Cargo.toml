@@ -9,10 +9,16 @@ description = "HTTP/GraphQL behavioral suite for e2e-ui"
 name = "behavioral"
 path = "tests/behavioral.rs"
 
+[[test]]
+name = "toolkit_review"
+path = "tests/toolkit_review.rs"
+
 [dependencies]
 distributed = { workspace = true }
 e2e-service = { path = "../service" }
 e2e-readmodels = { path = "../readmodels" }
+distributed_identity = { workspace = true }
+distributed_toolkit = { workspace = true }
 todo-domain = { path = "../todo-domain" }
 tokio = { workspace = true }
 serde_json = { workspace = true }

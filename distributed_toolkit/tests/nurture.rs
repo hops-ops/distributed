@@ -62,7 +62,7 @@ async fn contact_opt_out_stops_drip_and_waitlist_orders_referrals() {
     .unwrap();
     saga.advance(0, 10).unwrap();
     contact.unsubscribe().unwrap();
-    saga.cancel_on_opt_out().unwrap();
+    assert!(saga.cancel_on_opt_out().unwrap());
     enrollments
         .publish_events()
         .commit(&mut saga)
@@ -107,8 +107,9 @@ async fn contact_opt_out_stops_drip_and_waitlist_orders_referrals() {
     )
     .unwrap();
     converted.convert(LifecycleStage::Customer, 20).unwrap();
-    drip.cancel_on_conversion("toolkit.contact.converted")
-        .unwrap();
+    assert!(drip
+        .cancel_on_conversion("toolkit.contact.converted")
+        .unwrap());
     assert_eq!(drip.cancel_reason.as_deref(), Some("conversion"));
 
     let referrals = InMemoryRepository::new().aggregate::<Referral>();

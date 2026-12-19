@@ -782,3 +782,155 @@ async fn t10_blob_direct_projection_is_immediate_and_owner_filtered() {
     assert!(bob.get("errors").is_none(), "{bob}");
     assert_eq!(bob["data"]["blob_games"], serde_json::json!([]));
 }
+
+#[tokio::test]
+async fn workspace_identity_and_toolkit_commands_project_for_the_playground() {
+    let base = ensure_target().await;
+    let org_id = id("org");
+    let invitation_id = id("inv");
+    let contact_id = id("contact");
+    let flag_key = id("flag");
+
+    let provision = format!(
+        r#"mutation {{
+          identity_accounts_provision(commandId: "{}", input: {{
+            email: "alice@example.com", display_name: "Alice"
+          }}) {{ user_id subject email display_name status }}
+        }}"#,
+        new_command_id()
+    );
+    let provisioned = graphql(&base, &provision, "alice", "user").await.unwrap();
+    assert!(provisioned.get("errors").is_none(), "{provisioned}");
+    assert_eq!(
+        provisioned["data"]["identity_accounts_provision"]["subject"],
+        "alice"
+    );
+
+    let create_org = format!(
+        r#"mutation {{
+          identity_organizations_create(commandId: "{}", input: {{
+            org_id: "{org_id}", name: "Playground"
+          }}) {{ org_id name }}
+        }}"#,
+        new_command_id()
+    );
+    let org = graphql(&base, &create_org, "alice", "user").await.unwrap();
+    assert!(org.get("errors").is_none(), "{org}");
+
+    let invite = format!(
+        r#"mutation {{
+          identity_invitations_create(commandId: "{}", input: {{
+            invitation_id: "{invitation_id}", org_id: "{org_id}",
+            email: "bob@example.com", role: "member", token: "invite-token",
+            expires_at_ms: 4102444800000
+          }}) {{ invitation_id status }}
+        }}"#,
+        new_command_id()
+    );
+    let invited = graphql(&base, &invite, "admin", "admin").await.unwrap();
+    assert!(invited.get("errors").is_none(), "{invited}");
+
+    let accept = format!(
+        r#"mutation {{
+          identity_invitations_accept(commandId: "{}", input: {{
+            invitation_id: "{invitation_id}", token: "invite-token", now_ms: 1
+          }}) {{ invitation_id status accepted_by }}
+        }}"#,
+        new_command_id()
+    );
+    let accepted = graphql(&base, &accept, "bob", "user").await.unwrap();
+    assert!(accepted.get("errors").is_none(), "{accepted}");
+    assert_eq!(
+        accepted["data"]["identity_invitations_accept"]["accepted_by"],
+        "bob"
+    );
+
+    let flag = format!(
+        r#"mutation {{
+          toolkit_feature_flags_define(commandId: "{}", input: {{
+            flag_key: "{flag_key}", enabled: true, rollout_bps: 10000, allow_users: []
+          }}) {{ flag_key enabled rollout_bps }}
+        }}"#,
+        new_command_id()
+    );
+    let flagged = graphql(&base, &flag, "admin", "admin").await.unwrap();
+    assert!(flagged.get("errors").is_none(), "{flagged}");
+
+    let open = format!(
+        r#"mutation {{
+          toolkit_contacts_open(commandId: "{}", input: {{
+            contact_id: "{contact_id}", org_id: "{org_id}", email: "lead@example.com"
+          }}) {{ contact_id email email_opt_in }}
+        }}"#,
+        new_command_id()
+    );
+    let opened = graphql(&base, &open, "alice", "user").await.unwrap();
+    assert!(opened.get("errors").is_none(), "{opened}");
+
+    let consent = format!(
+        r#"mutation {{
+          toolkit_contacts_consent(commandId: "{}", input: {{
+            contact_id: "{contact_id}", email_opt_in: true, sms_opt_in: false
+          }}) {{ contact_id email_opt_in }}
+        }}"#,
+        new_command_id()
+    );
+    let consented = graphql(&base, &consent, "alice", "user").await.unwrap();
+    assert!(consented.get("errors").is_none(), "{consented}");
+    assert_eq!(
+        consented["data"]["toolkit_contacts_consent"]["email_opt_in"],
+        true
+    );
+
+    let bob_consent = graphql(&base, &consent, "bob", "user").await.unwrap();
+    assert!(
+        bob_consent.get("errors").is_some(),
+        "bob must not change alice's contact: {bob_consent}"
+    );
+
+    let mut seen_flag = false;
+    let mut seen_org = false;
+    for _ in 0..80 {
+        let flags = graphql(
+            &base,
+            &format!(
+                r#"{{ toolkit_feature_flags(where: {{ flag_key: {{ _eq: "{flag_key}" }} }}) {{ flag_key enabled }} }}"#
+            ),
+            "alice",
+            "user",
+        )
+        .await
+        .unwrap();
+        if flags["data"]["toolkit_feature_flags"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["enabled"] == true || row["enabled"] == 1)
+            })
+        {
+            seen_flag = true;
+        }
+        let orgs = graphql(
+            &base,
+            &format!(
+                r#"{{ identity_organizations(where: {{ org_id: {{ _eq: "{org_id}" }} }}) {{ org_id name }} }}"#
+            ),
+            "admin",
+            "admin",
+        )
+        .await
+        .unwrap();
+        if orgs["data"]["identity_organizations"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            seen_org = true;
+        }
+        if seen_flag && seen_org {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(seen_flag, "feature flag projection");
+    assert!(seen_org, "organization projection");
+}

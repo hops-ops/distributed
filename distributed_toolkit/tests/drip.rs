@@ -12,9 +12,9 @@ use distributed_toolkit::nurture::{
 };
 use serde_json::json;
 
-fn user_session() -> Session {
+fn user_session(user_id: &str) -> Session {
     let mut session = Session::new();
-    session.set(USER_ID_KEY, "alice");
+    session.set(USER_ID_KEY, user_id);
     session.set(ROLE_KEY, "user");
     session
 }
@@ -33,6 +33,10 @@ async fn service() -> (
         distributed::microsvc::Routes::new()
             .with_repo(repo.clone().queued().aggregate::<DripCampaignSaga>()),
         std::sync::Arc::new(|contact_id: &str| contact_id == "c1"),
+        std::sync::Arc::new(|actor: &str, contact_id: &str| actor == "alice" && contact_id == "c1"),
+        std::sync::Arc::new(|actor: &str, campaign_id: &str| {
+            actor == "alice" && campaign_id == "camp-1"
+        }),
     );
     let service = Arc::new(Service::new().named("toolkit-drip").routes(routes));
     let handle = worker.spawn(service.clone());
@@ -57,7 +61,7 @@ async fn enroll_and_opt_out_cancel_commit_with_the_enrollment() {
                     {"delay_ms": 86400000, "channel": "email", "template": "day-2"}
                 ]
             }),
-            user_session(),
+            user_session("alice"),
             principal.clone(),
         )
         .await
@@ -92,7 +96,7 @@ async fn enroll_and_opt_out_cancel_commit_with_the_enrollment() {
                 "reason": "opt_out",
                 "goal_event": null
             }),
-            user_session(),
+            user_session("alice"),
             principal,
         )
         .await
@@ -106,6 +110,165 @@ async fn enroll_and_opt_out_cancel_commit_with_the_enrollment() {
         .unwrap();
     assert_eq!(cancelled.cancel_reason.as_deref(), Some("opt_out"));
     assert!(cancelled.next_run_ms.is_none());
+    let _ = worker;
+}
+
+#[tokio::test]
+async fn another_user_cannot_enroll_or_cancel_a_consented_contact() {
+    let (service, worker, repo) = service().await;
+    let bob = VerifiedPrincipal::internal("bob").unwrap();
+    let enroll = service
+        .dispatch_causal(
+            DRIP_ENROLL,
+            "0190a000-0000-7000-8000-000000000201",
+            json!({
+                "saga_id": "enr-bob",
+                "campaign_id": "camp-1",
+                "contact_id": "c1",
+                "conversion_goal": "toolkit.contact.converted",
+                "steps": [
+                    {"delay_ms": 0, "channel": "email", "template": "welcome"}
+                ]
+            }),
+            user_session("bob"),
+            bob.clone(),
+        )
+        .await;
+    assert!(enroll.is_err());
+    assert!(repo
+        .clone()
+        .aggregate::<DripCampaignSaga>()
+        .get("enr-bob")
+        .await
+        .unwrap()
+        .is_none());
+
+    let alice = VerifiedPrincipal::internal("alice").unwrap();
+    service
+        .dispatch_causal(
+            DRIP_ENROLL,
+            "0190a000-0000-7000-8000-000000000202",
+            json!({
+                "saga_id": "enr-alice",
+                "campaign_id": "camp-1",
+                "contact_id": "c1",
+                "conversion_goal": "toolkit.contact.converted",
+                "steps": [
+                    {"delay_ms": 60000, "channel": "email", "template": "welcome"}
+                ]
+            }),
+            user_session("alice"),
+            alice,
+        )
+        .await
+        .unwrap();
+
+    let cancel = service
+        .dispatch_causal(
+            DRIP_CANCEL,
+            "0190a000-0000-7000-8000-000000000203",
+            json!({
+                "saga_id": "enr-alice",
+                "reason": "opt_out",
+                "goal_event": null
+            }),
+            user_session("bob"),
+            bob,
+        )
+        .await;
+    assert!(cancel.is_err());
+    let loaded = repo
+        .aggregate::<DripCampaignSaga>()
+        .get("enr-alice")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(loaded.is_active());
+    let _ = worker;
+}
+
+#[tokio::test]
+async fn nonmatching_conversion_leaves_the_next_scheduled_send() {
+    let (service, worker, repo) = service().await;
+    let principal = VerifiedPrincipal::internal("alice").unwrap();
+    service
+        .dispatch_causal(
+            DRIP_ENROLL,
+            "0190a000-0000-7000-8000-000000000301",
+            json!({
+                "saga_id": "enr-goal",
+                "campaign_id": "camp-1",
+                "contact_id": "c1",
+                "conversion_goal": "toolkit.contact.converted",
+                "steps": [
+                    {"delay_ms": 0, "channel": "email", "template": "welcome"},
+                    {"delay_ms": 120, "channel": "email", "template": "day-2"}
+                ]
+            }),
+            user_session("alice"),
+            principal.clone(),
+        )
+        .await
+        .unwrap();
+
+    let mut advanced = false;
+    for _ in 0..50 {
+        let loaded = repo
+            .clone()
+            .aggregate::<DripCampaignSaga>()
+            .get("enr-goal")
+            .await
+            .unwrap()
+            .unwrap();
+        if loaded.next_step == 1 {
+            advanced = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(advanced, "first scheduled step should fire");
+
+    service
+        .dispatch_causal(
+            DRIP_CANCEL,
+            "0190a000-0000-7000-8000-000000000302",
+            json!({
+                "saga_id": "enr-goal",
+                "reason": "conversion",
+                "goal_event": "unrelated.event"
+            }),
+            user_session("alice"),
+            principal,
+        )
+        .await
+        .unwrap();
+
+    let after = repo
+        .clone()
+        .aggregate::<DripCampaignSaga>()
+        .get("enr-goal")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.is_active());
+    assert!(after.next_run_ms.is_some());
+
+    let mut sent = false;
+    for _ in 0..50 {
+        let loaded = repo
+            .clone()
+            .aggregate::<DripCampaignSaga>()
+            .get("enr-goal")
+            .await
+            .unwrap()
+            .unwrap();
+        if loaded.next_step >= 2 {
+            sent = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(sent, "nonmatching conversion must not cancel the next send");
     let _ = worker;
 }
 

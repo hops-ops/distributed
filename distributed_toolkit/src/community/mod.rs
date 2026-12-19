@@ -1,5 +1,8 @@
 //! Skool-style community boards, posts, comments, reactions, and events.
 
+pub mod projections;
+pub mod read_models;
+
 mod board;
 mod comment;
 mod event;

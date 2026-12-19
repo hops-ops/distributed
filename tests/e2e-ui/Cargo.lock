@@ -739,6 +739,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_identity"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "distributed",
+ "getrandom 0.2.17",
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "uuid",
+]
+
+[[package]]
 name = "distributed_macros"
 version = "0.1.0"
 dependencies = [
@@ -747,6 +763,17 @@ dependencies = [
  "quote",
  "sha2 0.10.9",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "distributed_toolkit"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -780,6 +807,8 @@ version = "0.1.0"
 dependencies = [
  "blob-domain",
  "distributed",
+ "distributed_identity",
+ "distributed_toolkit",
  "serde",
  "serde_json",
 ]
@@ -802,6 +831,8 @@ dependencies = [
  "blob-domain",
  "chat-domain",
  "distributed",
+ "distributed_identity",
+ "distributed_toolkit",
  "e2e-projections",
  "e2e-readmodels",
  "reqwest",
@@ -818,6 +849,8 @@ name = "e2e-suite"
 version = "0.1.0"
 dependencies = [
  "distributed",
+ "distributed_identity",
+ "distributed_toolkit",
  "e2e-readmodels",
  "e2e-service",
  "jsonwebtoken",

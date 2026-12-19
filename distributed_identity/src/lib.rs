@@ -15,6 +15,7 @@ pub mod principal;
 pub mod projections;
 pub mod rbac;
 pub mod read_models;
+pub mod social;
 pub mod tenancy;
 pub mod zitadel;
 
@@ -24,5 +25,6 @@ pub use identity::{ApiKey, ApiKeyIssue, ApiKeyPrincipalKind, MachineUser, UserAc
 pub use principal::{authorize, Permission, Principal, PrincipalKind};
 pub use rbac::OrgRole;
 pub use read_models::AuthUsers;
+pub use social::{account_id_for_game_ticket, Block, Friendship};
 pub use tenancy::{accept_invitation_and_join, Invitation, Organization};
 pub use zitadel::{IdentityUserProvisioned, ZitadelUserProfile};

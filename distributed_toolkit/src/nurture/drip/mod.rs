@@ -10,8 +10,9 @@ pub use campaign::{
     NotificationIntent, DRIP_CANCEL_NOTIFY_COMMAND, DRIP_NOTIFY_COMMAND,
 };
 pub use commands::{
-    mount_drip, mount_drip_notifications, ContactConsent, ContactDestination, DripPayload,
-    TickInput, DRIP_CANCEL, DRIP_ENROLL, DRIP_TICK, DRIP_TICK_SCHEDULE,
+    mount_drip, mount_drip_notifications, CampaignAccess, ContactAccess, ContactConsent,
+    ContactDestination, DripPayload, TickInput, DRIP_CANCEL, DRIP_ENROLL, DRIP_TICK,
+    DRIP_TICK_SCHEDULE,
 };
 pub use enrollment::{
     DripCampaignSaga, DripCampaignSagaCancelledDomainEvent, DripCampaignSagaEvent,

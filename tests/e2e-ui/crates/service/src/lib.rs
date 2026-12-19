@@ -3,7 +3,7 @@
 //! # Authoring story
 //!
 //! - [`application`] — application name and client surfaces
-//! - [`modules`] — todo / chat / blob / identity mounts + compose + GraphQL
+//! - [`modules`] — todo / chat / blob / identity / workspace mounts + compose + GraphQL
 //! - [`host`] — one-screen process bootstrap (`run`): SQL stores, their bus,
 //!   the local command host. Another host (`tests/e2e-celld`: celld cells
 //!   over NATS) mounts the same modules through `build_service`.

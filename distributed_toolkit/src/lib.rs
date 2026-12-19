@@ -6,13 +6,20 @@
 //! adds feature flags, outbound webhooks, moderation reviews, notifications,
 //! billing, search, community, courses, gamification, nurture, and the agenda.js-style command scheduler.
 
+pub mod access;
 pub mod agenda;
+pub mod automation;
 pub mod billing;
+pub mod commerce;
 pub mod community;
 pub mod courses;
+pub mod discovery;
+pub mod engagement;
 pub mod entitlements;
 pub mod error;
 pub mod gamification;
+pub mod learning;
+pub mod messaging;
 pub mod moderation;
 pub mod notifications;
 pub mod nurture;

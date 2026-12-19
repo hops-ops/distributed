@@ -31,6 +31,10 @@ use crate::time::{from_unix_ms, unix_ms};
 pub type ContactConsent = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// Host-resolved delivery address for one contact.
 pub type ContactDestination = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Whether `actor` may manage `contact_id`.
+pub type ContactAccess = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+/// Whether `actor` may manage `campaign_id`.
+pub type CampaignAccess = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 pub const DRIP_ENROLL: &str = "nurture.drip.enroll";
 pub const DRIP_TICK: &str = "nurture.drip.tick";
@@ -124,15 +128,42 @@ fn notify_message(
     .map_err(|error| HandlerError::Rejected(error.to_string()))
 }
 
-/// Mount drip enroll, tick, and cancel. Consent is resolved by the host.
-pub fn mount_drip<D>(routes: Routes<D>, consent: ContactConsent) -> Routes<D>
+/// Mount drip enroll, tick, and cancel.
+///
+/// Consent, contact access, and campaign access are resolved by the host.
+/// Enrollment and cancellation reject an actor who cannot manage that
+/// contact and campaign.
+pub fn mount_drip<D>(
+    routes: Routes<D>,
+    consent: ContactConsent,
+    contact_access: ContactAccess,
+    campaign_access: CampaignAccess,
+) -> Routes<D>
 where
     D: CausalRouteDependencies<Aggregate = DripCampaignSaga> + Send + Sync + 'static,
 {
+    let access = DripAccess {
+        consent,
+        contact_access,
+        campaign_access,
+    };
     let mut routes = routes;
-    routes = DripEnroll(consent).install(routes);
+    routes = DripEnroll(access.clone()).install(routes);
     routes = DripTick.install(routes);
-    DripCancel.install(routes)
+    DripCancel(access).install(routes)
+}
+
+#[derive(Clone)]
+struct DripAccess {
+    consent: ContactConsent,
+    contact_access: ContactAccess,
+    campaign_access: CampaignAccess,
+}
+
+impl DripAccess {
+    fn allows(&self, actor: &str, contact_id: &str, campaign_id: &str) -> bool {
+        (self.contact_access)(actor, contact_id) && (self.campaign_access)(actor, campaign_id)
+    }
 }
 
 /// Mount transport participants that turn drip intents into durable notifications.
@@ -166,9 +197,9 @@ struct DripNotifyRuntime {
     destination: ContactDestination,
 }
 
-struct DripEnroll(ContactConsent);
+struct DripEnroll(DripAccess);
 struct DripTick;
-struct DripCancel;
+struct DripCancel(DripAccess);
 struct DripNotify(DripNotifyRuntime);
 struct DripCancelNotify;
 
@@ -177,7 +208,7 @@ where
     D: CausalRouteDependencies<Aggregate = DripCampaignSaga> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
-        let consent = self.0;
+        let access = self.0;
         routes
             .typed_command(
                 typed_command::<EnrollInput, Succeeded<DripPayload>>(DRIP_ENROLL)
@@ -188,7 +219,7 @@ where
             .shard_by(|input: &EnrollInput| input.saga_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, DripCampaignSaga>| authenticated(ctx),
-                BoundEnroll(consent),
+                BoundEnroll(access),
             )
     }
 }
@@ -223,7 +254,7 @@ where
             .shard_by(|input: &CancelInput| input.saga_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, DripCampaignSaga>| authenticated(ctx),
-                handle_cancel,
+                BoundCancel(self.0),
             )
     }
 }
@@ -274,7 +305,8 @@ where
     }
 }
 
-struct BoundEnroll(ContactConsent);
+struct BoundEnroll(DripAccess);
+struct BoundCancel(DripAccess);
 struct BoundNotify(DripNotifyRuntime);
 struct BoundCancelNotify;
 
@@ -294,8 +326,29 @@ impl<'a> PreparedCommandHandler<'a, DripCampaignSaga, EnrollInput, Succeeded<Dri
         ctx: &'a CausalCommandContext<'a, DripCampaignSaga>,
         input: EnrollInput,
     ) -> Self::Future {
-        let consent = self.0.clone();
-        Box::pin(async move { handle_enroll(ctx, input, consent.as_ref()).await })
+        let access = self.0.clone();
+        Box::pin(async move { handle_enroll(ctx, input, &access).await })
+    }
+}
+
+impl<'a> PreparedCommandHandler<'a, DripCampaignSaga, CancelInput, Succeeded<DripPayload>>
+    for BoundCancel
+{
+    type Future = Pin<
+        Box<
+            dyn Future<Output = Result<PreparedCommand<Succeeded<DripPayload>>, HandlerError>>
+                + Send
+                + 'a,
+        >,
+    >;
+
+    fn call(
+        &self,
+        ctx: &'a CausalCommandContext<'a, DripCampaignSaga>,
+        input: CancelInput,
+    ) -> Self::Future {
+        let access = self.0.clone();
+        Box::pin(async move { handle_cancel(ctx, input, &access).await })
     }
 }
 
@@ -342,18 +395,28 @@ impl<'a> PreparedCommandHandler<'a, Notification, NotificationIntent, Succeeded<
     }
 }
 
+fn actor_id(ctx: &CausalCommandContext<'_, DripCampaignSaga>) -> Result<String, HandlerError> {
+    ctx.user_id().map(str::to_string)
+}
+
 async fn handle_enroll(
     ctx: &CausalCommandContext<'_, DripCampaignSaga>,
     input: EnrollInput,
-    consent: &(dyn Fn(&str) -> bool + Send + Sync),
+    access: &DripAccess,
 ) -> Result<PreparedCommand<Succeeded<DripPayload>>, HandlerError> {
+    let actor = actor_id(ctx)?;
+    if !access.allows(&actor, &input.contact_id, &input.campaign_id) {
+        return Err(HandlerError::Rejected(
+            "actor cannot manage this contact and campaign".into(),
+        ));
+    }
     let now = ctx.now()?;
     let repo = ctx.repo();
     let mut saga = match repo.get(&input.saga_id).await? {
         Some(existing) => existing,
         None => repo.create(),
     };
-    let marketing_allowed = consent(&input.contact_id);
+    let marketing_allowed = (access.consent)(&input.contact_id);
     saga.start(
         input.saga_id.clone(),
         input.campaign_id,
@@ -411,13 +474,20 @@ async fn handle_tick(
 async fn handle_cancel(
     ctx: &CausalCommandContext<'_, DripCampaignSaga>,
     input: CancelInput,
+    access: &DripAccess,
 ) -> Result<PreparedCommand<Succeeded<DripPayload>>, HandlerError> {
+    let actor = actor_id(ctx)?;
     let repo = ctx.repo();
     let mut saga = repo
         .get(&input.saga_id)
         .await?
         .ok_or_else(|| HandlerError::NotFound(input.saga_id.clone()))?;
-    match input.reason.as_str() {
+    if !access.allows(&actor, &saga.contact_id, &saga.campaign_id) {
+        return Err(HandlerError::Rejected(
+            "actor cannot manage this contact and campaign".into(),
+        ));
+    }
+    let transitioned = match input.reason.as_str() {
         "opt_out" => saga.cancel_on_opt_out().map_err(reject)?,
         "conversion" => saga
             .cancel_on_conversion(input.goal_event.as_deref().unwrap_or(""))
@@ -427,6 +497,10 @@ async fn handle_cancel(
                 "unknown drip cancel reason '{other}'"
             )))
         }
+    };
+    if !transitioned {
+        let payload = payload_of(&saga, None);
+        return repo.commit(saga)?.succeeded(payload);
     }
     ctx.cancel_schedule(DRIP_TICK_SCHEDULE)?;
     let payload = payload_of(&saga, saga.last_intent.clone());

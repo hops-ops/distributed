@@ -10,3 +10,4 @@ pub mod graphql;
 pub mod identity;
 pub mod projections;
 pub mod todo;
+pub mod workspace;

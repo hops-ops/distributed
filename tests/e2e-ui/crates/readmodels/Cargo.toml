@@ -7,6 +7,8 @@ description = "Query models, relationships, and read authorization"
 
 [dependencies]
 distributed = { workspace = true }
+distributed_identity = { workspace = true }
+distributed_toolkit = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # The board's column types (`Tile`, `Direction`).

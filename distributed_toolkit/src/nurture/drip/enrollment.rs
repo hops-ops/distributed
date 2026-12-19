@@ -236,30 +236,35 @@ impl DripCampaignSaga {
     }
 
     /// Cancel remaining steps when the conversion goal event fires.
-    pub fn cancel_on_conversion(&mut self, goal_event: &str) -> ToolkitResult<()> {
+    ///
+    /// Returns whether this call cancelled an active enrollment. A
+    /// nonmatching goal leaves the enrollment and its timer unchanged.
+    pub fn cancel_on_conversion(&mut self, goal_event: &str) -> ToolkitResult<bool> {
         if !self.is_created() {
             return Err(ToolkitError::rejected("drip enrollment not found"));
         }
         if goal_event != self.conversion_goal {
-            return Ok(());
+            return Ok(false);
         }
         self.cancel_remaining("conversion")
     }
 
     /// Cancel remaining steps the moment the contact opts out.
-    pub fn cancel_on_opt_out(&mut self) -> ToolkitResult<()> {
+    ///
+    /// Returns whether this call cancelled an active enrollment.
+    pub fn cancel_on_opt_out(&mut self) -> ToolkitResult<bool> {
         self.cancel_remaining("opt_out")
     }
 
-    fn cancel_remaining(&mut self, reason: &str) -> ToolkitResult<()> {
+    fn cancel_remaining(&mut self, reason: &str) -> ToolkitResult<bool> {
         if !self.is_created() {
             return Err(ToolkitError::rejected("drip enrollment not found"));
         }
         if self.status != DripEnrollmentStatus::Active {
-            return Ok(());
+            return Ok(false);
         }
         self.record_cancelled(reason.to_string())?;
-        Ok(())
+        Ok(true)
     }
 
     #[event("toolkit.drip_campaign_saga.cancelled", version = 1, domain)]
@@ -355,10 +360,11 @@ mod tests {
     fn conversion_goal_cancels_remaining_steps() {
         let mut saga = enrolled();
         saga.advance(0, 1_000).unwrap();
-        saga.cancel_on_conversion("unrelated.event").unwrap();
+        assert!(!saga.cancel_on_conversion("unrelated.event").unwrap());
         assert!(saga.is_active());
-        saga.cancel_on_conversion("toolkit.contact.converted")
-            .unwrap();
+        assert!(saga
+            .cancel_on_conversion("toolkit.contact.converted")
+            .unwrap());
         assert_eq!(saga.status, DripEnrollmentStatus::Cancelled);
         assert_eq!(saga.cancel_reason.as_deref(), Some("conversion"));
         assert!(saga.next_run_ms.is_none());
@@ -382,7 +388,7 @@ mod tests {
         assert!(err.to_string().contains("opted out"));
 
         let mut saga = enrolled();
-        saga.cancel_on_opt_out().unwrap();
+        assert!(saga.cancel_on_opt_out().unwrap());
         assert_eq!(saga.cancel_reason.as_deref(), Some("opt_out"));
         assert!(saga.advance(0, 1_000).unwrap().is_none());
     }

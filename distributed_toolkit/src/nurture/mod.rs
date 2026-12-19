@@ -18,9 +18,9 @@ pub use contact::{
     LifecycleStage,
 };
 pub use drip::{
-    mount_drip, mount_drip_notifications, ContactConsent, ContactDestination, DripCampaign,
-    DripCampaignDefinedDomainEvent, DripCampaignEvent, DripCampaignSaga,
-    DripCampaignSagaCancelledDomainEvent, DripCampaignSagaEvent,
+    mount_drip, mount_drip_notifications, CampaignAccess, ContactAccess, ContactConsent,
+    ContactDestination, DripCampaign, DripCampaignDefinedDomainEvent, DripCampaignEvent,
+    DripCampaignSaga, DripCampaignSagaCancelledDomainEvent, DripCampaignSagaEvent,
     DripCampaignSagaStartedDomainEvent, DripCampaignSagaState,
     DripCampaignSagaStepAdvancedDomainEvent, DripCampaignState, DripEnrollmentStatus,
     DripNotifyData, DripNotifySaga, DripPayload, DripStep, NotificationIntent, TickInput,

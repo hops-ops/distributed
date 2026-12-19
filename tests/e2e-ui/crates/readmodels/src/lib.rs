@@ -18,6 +18,9 @@ pub fn read_models() -> distributed::graphql::ReadModels {
         .model::<BlobGames>()
         .model::<AuthUsers>()
         .model::<AuthUserGrants>()
+        .model::<distributed_identity::read_models::IdentityUserAccounts>()
+        .model::<distributed_identity::read_models::IdentityOrganizations>()
+        .model::<distributed_toolkit::read_models::ToolkitFeatureFlags>()
 }
 
 #[cfg(test)]
@@ -89,8 +92,11 @@ mod tests {
         let admin = &grants["admin"];
         let anonymous = &grants["anonymous"];
 
-        assert_eq!(user.len(), 5);
-        assert_eq!(admin.len(), 5);
+        assert_eq!(user.len(), 7);
+        assert_eq!(admin.len(), 8);
+        assert!(user.contains_key("IdentityUserAccounts"));
+        assert!(user.contains_key("ToolkitFeatureFlags"));
+        assert!(admin.contains_key("IdentityOrganizations"));
         // Public surface: lobby chat + directory joins for author names.
         assert!(anonymous.contains_key("ChatMessages"));
         assert!(anonymous.contains_key("AuthUsers"));
