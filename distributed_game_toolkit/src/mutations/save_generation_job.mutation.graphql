@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the job's post-transition `GenerationJobState`.
+mutation SaveGenerationJob {
+  upsert_generation_jobs(object: $input.job)
+}

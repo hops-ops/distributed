@@ -9,6 +9,7 @@
 //! | Identity and sessions | [`PlayerProfile`], [`PlaySession`] |
 //! | Social and safety | [`CommunicationPreferences`], [`Guild`], [`Party`] |
 //! | Content and review | [`ContentReview`], [`ContentRelease`] |
+//! | Generation pipelines | [`GenerationJob`] plus asset, voice, and world-compile sagas |
 //!
 //! Zone runtime primitives stay in `distributed_game`: `ZoneLease`,
 //! `ZoneState`, `ZoneActivity`, `ContentRollout`, and `PlayerPresence` are
@@ -28,6 +29,7 @@ pub mod content_review;
 pub mod error;
 pub mod guild;
 pub mod party;
+pub mod pipelines;
 pub mod play_session;
 pub mod player_profile;
 pub mod roles;
@@ -55,6 +57,10 @@ pub use party::{
     mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,
     SetReadyInput, PARTY,
 };
+pub use pipelines::{
+    mount_generation_job, AssetGenerationSaga, GenerationJob, GenerationJobState,
+    GenerationSagaData, PipelineKind, VoiceGenerationSaga, WorldCompileSaga, GENERATION_JOB,
+};
 pub use play_session::{
     mount_play_session, LoginInput, PlaySession, PlaySessionState, SessionIdInput, DISCONNECT,
     HEARTBEAT, LOGIN, PLAY_SESSION, STATUS_CONNECTED, STATUS_DISCONNECTED,
@@ -63,8 +69,10 @@ pub use player_profile::{
     mount_player_profile, EntitlementInput, MetadataInput, PlayerProfile, PlayerProfileState,
     RegisterProfileInput, RemoveMetadataInput, RenameProfileInput, SetHandleInput, PLAYER_PROFILE,
 };
-pub use roles::{ADMIN_ROLE, CONTENT_ADMIN_ROLE, MODERATOR_ROLE, PLAYER_ROLE};
+pub use roles::{
+    ADMIN_ROLE, CONTENT_ADMIN_ROLE, GENERATION_WORKER_ROLE, MODERATOR_ROLE, PLAYER_ROLE,
+};
 pub use views::{
-    projectors, read_model_catalog, ContentReleases, ContentReviews, Guilds, Parties, PlaySessions,
-    PlayerProfiles, APPLICATION,
+    projectors, read_model_catalog, ContentReleases, ContentReviews, GenerationJobs, Guilds,
+    Parties, PlaySessions, PlayerProfiles, APPLICATION,
 };

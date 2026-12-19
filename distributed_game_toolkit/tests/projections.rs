@@ -19,11 +19,12 @@ use distributed_game_toolkit::content_release::{mount_content_release, PROMOTE};
 use distributed_game_toolkit::content_review::{mount_content_review, APPROVE, SUBMIT};
 use distributed_game_toolkit::guild::mount_guild;
 use distributed_game_toolkit::party::mount_party;
+use distributed_game_toolkit::pipelines::{mount_generation_job, SUBMIT as JOB_SUBMIT};
 use distributed_game_toolkit::play_session::{mount_play_session, LOGIN};
 use distributed_game_toolkit::player_profile::mount_player_profile;
 use distributed_game_toolkit::views::{
     projectors, read_model_catalog, APPLICATION, COMMUNICATION_PREFERENCES, CONTENT_RELEASES,
-    CONTENT_REVIEWS, GUILDS, PARTIES, PLAYER_PROFILES, PLAY_SESSIONS,
+    CONTENT_REVIEWS, GENERATION_JOBS, GUILDS, PARTIES, PLAYER_PROFILES, PLAY_SESSIONS,
 };
 use serde_json::json;
 use support::{cell, clock, dispatch, session};
@@ -69,6 +70,12 @@ async fn project_releases(
     projection: ModeledProjection,
 ) -> Result<(), HandlerError> {
     projection.apply(CONTENT_RELEASES, &context).await
+}
+async fn project_jobs(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(GENERATION_JOBS, &context).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -154,6 +161,21 @@ async fn every_aggregate_projects_its_post_transition_row() {
     .await
     .unwrap();
 
+    let jobs = mount_generation_job(cell("GenerationJob", "job-1", &clock));
+    dispatch(
+        &jobs,
+        JOB_SUBMIT,
+        json!({
+            "job_id": "job-1",
+            "pipeline_kind": "avatar_3d",
+            "input_spec": "photo://hero",
+            "max_attempts": 3
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
     let dir = std::env::temp_dir().join(format!(
         "game-toolkit-proj-{}-{}",
         std::process::id(),
@@ -173,8 +195,9 @@ async fn every_aggregate_projects_its_post_transition_row() {
     messages.extend(parties.durable_outbox().unwrap());
     messages.extend(reviews.durable_outbox().unwrap());
     messages.extend(releases.durable_outbox().unwrap());
+    messages.extend(jobs.durable_outbox().unwrap());
     assert!(
-        messages.len() >= 8,
+        messages.len() >= 9,
         "expected outward events from every aggregate, got {}",
         messages.len()
     );
@@ -191,7 +214,8 @@ async fn every_aggregate_projects_its_post_transition_row() {
         .unwrap();
     let read_models = repo.clone();
     spawn_service_consumer_loop(move || {
-        let [profiles, sessions, preferences, guilds, parties, reviews, releases] = projectors();
+        let [profiles, sessions, preferences, guilds, parties, reviews, releases, jobs] =
+            projectors();
         Service::new()
             .named(APPLICATION)
             .routes(
@@ -210,7 +234,9 @@ async fn every_aggregate_projects_its_post_transition_row() {
                     .modeled_projector(reviews)
                     .handle(project_reviews)
                     .modeled_projector(releases)
-                    .handle(project_releases),
+                    .handle(project_releases)
+                    .modeled_projector(jobs)
+                    .handle(project_jobs),
             )
             .with_bus(SqliteBus::new(pool.clone()))
     });
@@ -259,6 +285,12 @@ async fn every_aggregate_projects_its_post_transition_row() {
                 .fetch_optional(repo.pool())
                 .await
                 .unwrap();
+        let jobs: Option<(String, String)> =
+            sqlx::query_as("SELECT job_id, status FROM generation_jobs WHERE job_id = ?")
+                .bind("job-1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
         if profiles.as_ref().is_some_and(|(_, handle)| handle == "ada")
             && sessions
                 .as_ref()
@@ -272,12 +304,15 @@ async fn every_aggregate_projects_its_post_transition_row() {
             && releases
                 .as_ref()
                 .is_some_and(|(_, version)| version == "1.0.0")
+            && jobs
+                .as_ref()
+                .is_some_and(|(_, status)| status == "requested")
         {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(20),
-            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?}"
+            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?} jobs={jobs:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
