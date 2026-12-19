@@ -36,7 +36,8 @@ jobs:
               [.packages[] | select(.publish != [])] |
               (map(.name) | sort) == [
                 "distributed", "distributed_cli", "distributed_game",
-                "distributed_game_macros", "distributed_leaderboard", "distributed_macros"
+                "distributed_game_macros", "distributed_leaderboard", "distributed_macros",
+                "distributed_mcp"
               ] and all(.version == $version)'
 
       - name: Verify npm package exists
@@ -76,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [distributed_game, distributed_leaderboard]
+        crate: [distributed_game, distributed_leaderboard, distributed_mcp]
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
