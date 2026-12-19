@@ -15,6 +15,13 @@ use crate::microsvc::{CausalCommandContext, HandlerError, Routes, Service, Sessi
 use crate::{AggregateBuilder, InMemoryRepository};
 
 #[derive(Deserialize, crate::command::CommandInput)]
+struct CreateSecret {
+    id: String,
+    title: String,
+    password: String,
+}
+
+#[derive(Deserialize, crate::command::CommandInput)]
 struct PingInput {
     id: String,
     #[allow(dead_code)]
@@ -673,12 +680,39 @@ async fn occurrence_envelope_maps_decoded_body_and_redacts_nested_secrets() {
     let mut config = AnalyticsConfig::default().batch_size(1);
     config.capture_payload = true;
     let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
-    let repo = InMemoryRepository::new().aggregate::<SecretTodo>();
-    let mut todo = SecretTodo::default();
-    todo.create("t1".into(), "milk".into(), "hunter2".into())
+    let repo = InMemoryRepository::new();
+    let service = Service::new().named("analytics-occurrence").routes(
+        Routes::new()
+            .with_repo(repo.clone().aggregate::<SecretTodo>())
+            .typed_command(
+                typed_command::<CreateSecret, Succeeded<PingOutput>>("secret_todo.create")
+                    .roles(["user"]),
+            )
+            .handle(
+                |context: &CausalCommandContext<'_, SecretTodo>, input: CreateSecret| {
+                    let result = (|| {
+                        let mut todo = context.create();
+                        todo.create(input.id.clone(), input.title, input.password)?;
+                        context
+                            .publish_events()
+                            .commit(todo)?
+                            .succeeded(PingOutput { id: input.id })
+                    })();
+                    async move { result }
+                },
+            ),
+    );
+    service
+        .dispatch_causal(
+            "secret_todo.create",
+            &command_id(10),
+            json!({ "id": "t1", "title": "milk", "password": "hunter2" }),
+            session_alice(),
+            principal(),
+        )
+        .await
         .unwrap();
-    repo.publish_events().commit(&mut todo).await.unwrap();
-    let pending = repo.repo().outbox_store().pending(10).await.unwrap();
+    let pending = repo.outbox_store().pending(10).await.unwrap();
     assert_eq!(pending.len(), 1);
     let occurrence = pending[0].domain_event_occurrence().unwrap();
 
@@ -701,7 +735,11 @@ async fn occurrence_envelope_maps_decoded_body_and_redacts_nested_secrets() {
         .await
         .unwrap();
     client.flush().await;
-    let events = sink.events();
+    let events: Vec<_> = sink
+        .events()
+        .into_iter()
+        .filter(|event| event.source == AnalyticsSource::DomainEvent)
+        .collect();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].properties["title"], "milk");
     assert_eq!(events[0].properties["password"], "[redacted]");
