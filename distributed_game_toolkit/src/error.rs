@@ -30,6 +30,14 @@ pub const REASON_MAX: usize = 500;
 pub const ID_MAX: usize = 64;
 /// Longest content version string.
 pub const VERSION_MAX: usize = 64;
+/// Longest generation-job input spec.
+pub const INPUT_SPEC_MAX: usize = 2048;
+/// Most artifacts one generation job may publish.
+pub const ARTIFACTS_MAX: usize = 16;
+/// Most error-history entries kept on one generation job.
+pub const ERROR_HISTORY_MAX: usize = 16;
+/// SHA-256 hex digest length.
+pub const SHA256_HEX_LEN: usize = 64;
 
 /// Trim `value` and reject empty or over-long identifiers.
 pub fn require_id(field: &str, value: &str) -> Result<String, String> {
@@ -129,6 +137,26 @@ pub fn validate_version(value: &str) -> Result<String, String> {
         return Err(format!("version must be 1..={VERSION_MAX} characters"));
     }
     Ok(trimmed.to_string())
+}
+
+/// Generation input spec: trimmed, 1..=[`INPUT_SPEC_MAX`].
+pub fn validate_input_spec(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > INPUT_SPEC_MAX {
+        return Err(format!(
+            "input_spec must be 1..={INPUT_SPEC_MAX} characters"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Lowercase hex SHA-256 digest.
+pub fn validate_sha256(value: &str) -> Result<String, String> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    if trimmed.len() != SHA256_HEX_LEN || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("sha256 must be 64 lowercase hex characters".into());
+    }
+    Ok(trimmed)
 }
 
 #[cfg(test)]

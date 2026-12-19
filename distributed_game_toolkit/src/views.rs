@@ -42,6 +42,13 @@ use crate::party::{
     PartyInvitedDomainEvent, PartyKickedDomainEvent, PartyLeaderLeftDomainEvent,
     PartyLeaderTransferredDomainEvent, PartyLeftDomainEvent, PartyReadyChangedDomainEvent,
 };
+use crate::pipelines::job::{
+    GenerationJobCancelledDomainEvent, GenerationJobCompletedDomainEvent,
+    GenerationJobDispatchedDomainEvent, GenerationJobFailedDomainEvent,
+    GenerationJobHeartbeatDomainEvent, GenerationJobReadyDomainEvent,
+    GenerationJobRequestedDomainEvent, GenerationJobRetryScheduledDomainEvent,
+    GenerationJobReviewAttachedDomainEvent, GenerationJobVerifiedDomainEvent,
+};
 use crate::play_session::{
     PlaySessionDisconnectedDomainEvent, PlaySessionHeartbeatDomainEvent,
     PlaySessionLoggedInDomainEvent,
@@ -175,6 +182,43 @@ pub struct ContentReviews {
     pub last_actor_id: String,
 }
 
+/// One `generation_jobs` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("generation_jobs")]
+pub struct GenerationJobs {
+    /// Job id.
+    #[id("job_id")]
+    pub job_id: String,
+    /// Pipeline kind.
+    pub pipeline_kind: String,
+    /// Worker name.
+    pub worker: String,
+    /// Requester.
+    pub requested_by: String,
+    /// Input spec.
+    pub input_spec: String,
+    /// Lifecycle status.
+    pub status: String,
+    /// Current attempt.
+    pub attempt: i64,
+    /// Retry budget.
+    pub max_attempts: i64,
+    /// External run id.
+    pub external_run_id: String,
+    /// Artifact manifest JSON.
+    pub artifacts_json: String,
+    /// Moderation review id.
+    pub moderation_review_id: String,
+    /// Error history JSON.
+    pub error_history_json: String,
+    /// Last heartbeat (Unix ms).
+    pub last_heartbeat_ms: i64,
+    /// Backoff ms.
+    pub backoff_ms: i64,
+    /// Next retry (Unix ms).
+    pub next_retry_at_ms: i64,
+}
+
 /// One `content_releases` row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
 #[table("content_releases")]
@@ -250,6 +294,20 @@ impl AuthorizedReadModel for ContentReleases {
     }
 }
 
+impl AuthorizedReadModel for GenerationJobs {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                PLAYER_ROLE,
+                read()
+                    .all_columns()
+                    .rows(col("requested_by").eq(claim("x-user-id"))),
+            )
+            .grant(MODERATOR_ROLE, read().all_columns())
+            .grant(ADMIN_ROLE, read().all_columns())
+    }
+}
+
 /// Upsert a [`PlayerProfiles`] row.
 #[allow(non_snake_case)]
 pub fn SavePlayerProfile() -> Mutation<()> {
@@ -290,6 +348,12 @@ pub fn SaveContentReview() -> Mutation<()> {
 #[allow(non_snake_case)]
 pub fn SaveContentRelease() -> Mutation<()> {
     mutation_file!("src/mutations/save_content_release.mutation.graphql")
+}
+
+/// Upsert a [`GenerationJobs`] row.
+#[allow(non_snake_case)]
+pub fn SaveGenerationJob() -> Mutation<()> {
+    mutation_file!("src/mutations/save_generation_job.mutation.graphql")
 }
 
 distributed::projection! {
@@ -432,6 +496,31 @@ distributed::projection! {
     };
 }
 
+distributed::projection! {
+    pub const GENERATION_JOBS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_generation_jobs",
+        version: 1,
+        model: GenerationJobs,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                GenerationJobRequestedDomainEvent,
+                GenerationJobDispatchedDomainEvent,
+                GenerationJobHeartbeatDomainEvent,
+                GenerationJobCompletedDomainEvent,
+                GenerationJobVerifiedDomainEvent,
+                GenerationJobReviewAttachedDomainEvent,
+                GenerationJobReadyDomainEvent,
+                GenerationJobRetryScheduledDomainEvent,
+                GenerationJobFailedDomainEvent,
+                GenerationJobCancelledDomainEvent,
+            ],
+            mutation: SaveGenerationJob,
+            input: { job: body },
+        },
+    };
+}
+
 /// Physical read-model catalog.
 pub fn read_model_catalog() -> ReadModelCatalog {
     ReadModelCatalog::new(APPLICATION)
@@ -442,10 +531,11 @@ pub fn read_model_catalog() -> ReadModelCatalog {
         .table_schema(Parties::schema().clone())
         .table_schema(ContentReviews::schema().clone())
         .table_schema(ContentReleases::schema().clone())
+        .table_schema(GenerationJobs::schema().clone())
 }
 
 /// Modeled projectors for every toolkit view, in catalog order.
-pub fn projectors() -> [SurfaceProjector; 7] {
+pub fn projectors() -> [SurfaceProjector; 8] {
     let mounts = LocalProjectionMounts::builder(APPLICATION, "ordered-domain-events")
         .eventual(PLAYER_PROFILES)
         .eventual(PLAY_SESSIONS)
@@ -454,6 +544,7 @@ pub fn projectors() -> [SurfaceProjector; 7] {
         .eventual(PARTIES)
         .eventual(CONTENT_REVIEWS)
         .eventual(CONTENT_RELEASES)
+        .eventual(GENERATION_JOBS)
         .build()
         .expect("game toolkit projections");
     [
@@ -464,6 +555,7 @@ pub fn projectors() -> [SurfaceProjector; 7] {
         mounts.projector(PARTIES),
         mounts.projector(CONTENT_REVIEWS),
         mounts.projector(CONTENT_RELEASES),
+        mounts.projector(GENERATION_JOBS),
     ]
 }
 
@@ -473,8 +565,8 @@ mod tests {
 
     #[test]
     fn catalog_and_projectors_compile_against_every_outward_event() {
-        assert_eq!(read_model_catalog().tables.len(), 7);
+        assert_eq!(read_model_catalog().tables.len(), 8);
         let projectors = projectors();
-        assert_eq!(projectors.len(), 7);
+        assert_eq!(projectors.len(), 8);
     }
 }
