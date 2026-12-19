@@ -2,6 +2,7 @@ name: Validate workflow changes
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - '.github/workflows/**'
   workflow_call:
@@ -9,8 +10,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: workflow-lint-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'ok-to-test') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'ok-to-test') &&
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'ok-to-test')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

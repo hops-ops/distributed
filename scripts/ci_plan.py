@@ -59,6 +59,7 @@ RULES = [
             "CHANGELOG.md",
             ".github/workflows/README.md",
             ".github/workflows/on-pr-quality.yaml",
+            ".github/workflows/ci-gate.yaml",
             ".github/workflows/on-push-main-version-and-tag.yaml",
             "scripts/ci_plan.py",
             "scripts/ci_rust.py",
@@ -260,6 +261,8 @@ def evidence(run):
     data = api(f"actions/runs/{run['id']}/jobs?per_page=100")
     if data["total_count"] != len(data["jobs"]):
         return set()
+    if data["jobs"] and all(job["conclusion"] == "skipped" for job in data["jobs"]):
+        return None
     checks = passed_suites(data["jobs"])
     print(f"Run {run['id']} passed {sorted(checks)}")
     return checks
@@ -274,9 +277,18 @@ def pr_evidence(pr, tree, repo):
     for run in runs["workflow_runs"]:
         if run["path"] not in allowed or run["event"] != "pull_request" or run["head_sha"] != head:
             continue
-        # Only the latest run of each workflow can supply evidence.
+        # Side label events can create an all-skipped run on the same SHA.
+        # Only the latest run that did work can supply evidence.
+        if run["conclusion"] == "skipped":
+            continue
         allowed.remove(run["path"])
         if not successful(run, repo):
+            continue
+        result = evidence(run)
+        if result is None:
+            allowed.add(run["path"])
+            continue
+        if not result:
             continue
         refs = {
             (wf["ref"], wf["sha"])
@@ -296,7 +308,7 @@ def pr_evidence(pr, tree, repo):
             and len(commit["parents"]) == 2
             and commit["parents"][1]["sha"] == head
         ):
-            passed.update(evidence(run))
+            passed.update(result)
     return passed
 
 
@@ -313,7 +325,7 @@ def queue_evidence(number, tree, repo):
             break
         tested = run["head_sha"]
         if api(f"git/commits/{tested}")["tree"]["sha"] == tree:
-            return evidence(run)
+            return evidence(run) or set()
         break
     return set()
 
@@ -334,22 +346,30 @@ def verified_suites(sha, tree, repo):
     return pr_evidence(pr, tree, repo) | queue_evidence(pr["number"], tree, repo)
 
 
-def reusable_suites():
+def queued_pr():
+    # A previous green verdict can outlive label removal on the same SHA.
+    # Recheck the incoming PR before launching jobs on its merge group.
+    match = re.fullmatch(r"refs/heads/gh-readonly-queue/main/pr-(\d+)-.+", os.environ["GITHUB_REF"])
+    if not match:
+        raise SystemExit("Cannot identify queued PR")
+    pr = api(f"pulls/{match[1]}")
+    if pr["base"]["ref"] != "main" or not any(
+        label["name"].lower() == "ok-to-test" for label in pr["labels"]
+    ):
+        raise SystemExit(f"PR #{match[1]} needs the ok-to-test label before queue validation")
+    return pr
+
+
+def reusable_suites(queued=None):
     if os.environ["GITHUB_RUN_ATTEMPT"] != "1":
         return set()
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
     repo = os.environ["GITHUB_REPOSITORY"]
     try:
-        if os.environ.get("GITHUB_EVENT_NAME") == "merge_group":
-            match = re.fullmatch(
-                r"refs/heads/gh-readonly-queue/main/pr-(\d+)-.+", os.environ["GITHUB_REF"]
-            )
-            if not match:
+        if queued is not None:
+            if queued["head"]["repo"]["full_name"] != repo:
                 return set()
-            pr = api(f"pulls/{match[1]}")
-            if pr["head"]["repo"]["full_name"] != repo or pr["base"]["ref"] != "main":
-                return set()
-            return pr_evidence(pr, tree, repo)
+            return pr_evidence(queued, tree, repo)
         return verified_suites(os.environ["GITHUB_SHA"], tree, repo)
     except (
         subprocess.SubprocessError,
@@ -368,7 +388,7 @@ if __name__ == "__main__":
     if mode == "select":
         checks = pr_suites()
         if os.environ["GITHUB_EVENT_NAME"] == "merge_group":
-            checks -= reusable_suites()
+            checks -= reusable_suites(queued_pr())
         suites = groups(checks)
         label = "Selected checks"
     elif mode == "reuse":

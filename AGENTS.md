@@ -124,6 +124,8 @@ doctests; mark a fragment that cannot compile on its own `rust,ignore`.
 
 ## CI
 
+The `ok-to-test` label starts CI for any PR, including drafts and bot
+updates. Removing it cancels PR runs. Other labels leave CI alone.
 Native PR path filters select game demos, celld, e2e-ui, JS and workflow
 lint. The core workflow runs docs checks and uses `scripts/ci_plan.py`
 to select suites from the merge diff. Merge groups validate the cumulative
