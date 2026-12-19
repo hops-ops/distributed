@@ -9,6 +9,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 
+import ci_gate
 import ci_plan
 import ci_pr_workflows
 import ci_rust
@@ -93,7 +94,7 @@ class Selection(unittest.TestCase):
             patch("ci_plan.changed_paths", return_value=["unclassified.rs"]),
             patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"),
         ):
-            self.assertEqual(ci_plan.pr_suites(), ci_plan.FAST_PR)
+            self.assertEqual(ci_plan.gate_plan()[0], ci_plan.FAST_PR)
 
     def test_queue_includes_deferred_checks_without_optional_labels(self):
         examples = [
@@ -113,9 +114,9 @@ class Selection(unittest.TestCase):
                 ),
                 patch("pathlib.Path.read_text", return_value='{"merge_group":{"base_sha":"base"}}'),
             ):
-                self.assertEqual(ci_plan.pr_suites(), set())
+                self.assertEqual(ci_plan.gate_plan(), (set(), expected, {}))
                 os.environ["GITHUB_EVENT_NAME"] = "merge_group"
-                self.assertEqual(ci_plan.pr_suites(), expected)
+                self.assertEqual(ci_plan.affected_checks(), expected)
 
     def test_main_skips_only_docs_and_ci_pushes(self):
         path = (
@@ -222,7 +223,7 @@ class Selection(unittest.TestCase):
     def test_non_pr_events_select_every_suite(self):
         for event in ("push", "workflow_dispatch"):
             with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
-                self.assertEqual(ci_plan.pr_suites(), ci_plan.ALL | {"lint"})
+                self.assertEqual(ci_plan.affected_checks(), ci_plan.ALL | {"lint"})
 
     def test_pr_and_queue(self):
         paths = ["tests/gateway-worker/Cargo.toml", "js/package.json", "tests/core/api.rs"]
@@ -234,9 +235,9 @@ class Selection(unittest.TestCase):
                 return_value=json.dumps({"merge_group": {"base_sha": "base"}}),
             ),
         ):
-            self.assertEqual(ci_plan.pr_suites(), ci_plan.CORE - {"services"})
+            self.assertEqual(ci_plan.gate_plan()[0], ci_plan.CORE - {"services"})
             os.environ["GITHUB_EVENT_NAME"] = "merge_group"
-            self.assertEqual(ci_plan.pr_suites(), ci_plan.select(paths))
+            self.assertEqual(ci_plan.affected_checks(), ci_plan.select(paths))
             diff.assert_called_with("base")
 
     def test_graph_routes_optional_feature_and_workspace_consumer(self):
@@ -290,8 +291,105 @@ class Selection(unittest.TestCase):
             patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"),
             patch("subprocess.check_output", return_value=paths) as diff,
         ):
-            self.assertEqual(ci_plan.pr_suites(), {"distributed-cli"})
+            self.assertEqual(ci_plan.gate_plan()[0], {"distributed-cli"})
             self.assertIn("--no-renames", diff.call_args.args[0])
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                GITHUB_SERVER_URL="https://github.com",
+                GITHUB_REPOSITORY="owner/project",
+            )
+        )
+        self.outputs = {
+            "suites": '["quality"]',
+            "checks": '["quality"]',
+            "deferred": '["services"]',
+            "reused": "{}",
+        }
+        self.jobs = {
+            "plan": {"result": "success", "outputs": self.outputs},
+            "quality": {"result": "success"},
+            "services": {"result": "skipped"},
+            "gateway": {"result": "skipped"},
+        }
+
+    def test_pr_lists_only_actual_passes_and_deferred_groups(self):
+        rows, failures = ci_gate.verdict(self.jobs, "pull_request")
+        self.assertEqual(failures, [])
+        self.assertIn("`quality`", rows["Passed"])
+        self.assertNotIn("workspace coverage", rows["Passed"])
+        self.assertEqual(rows["Deferred to queue"], "workspace coverage and doctests")
+        self.assertEqual(rows["Reused"], "None")
+        self.assertIn("report separately", ci_gate.report(rows, failures, "pull_request"))
+
+    def test_queue_reports_only_reused_checks_and_links_the_source(self):
+        def reuse(pr, sources):
+            sources.update({"services": 42, "gateway-worker": 42, "celld": 43})
+            return set(sources)
+
+        with (
+            patch.dict(os.environ, GITHUB_EVENT_NAME="merge_group"),
+            patch(
+                "ci_plan.affected_checks",
+                return_value={"gateway-worker", "gateway-auth", "services"},
+            ),
+            patch("ci_plan.queued_pr", return_value={}),
+            patch("ci_plan.reusable_suites", side_effect=reuse),
+        ):
+            checks, deferred, reused = ci_plan.gate_plan()
+        self.assertEqual(checks, {"gateway-auth"})
+        self.assertEqual(deferred, set())
+        self.assertEqual(reused, {"gateway-worker": 42, "services": 42})
+        self.outputs.update(
+            suites='["gateway"]',
+            checks=json.dumps(sorted(checks)),
+            deferred="[]",
+            reused=json.dumps(reused),
+        )
+        self.jobs["gateway"]["result"] = "success"
+        self.jobs["quality"]["result"] = "skipped"
+        rows, failures = ci_gate.verdict(self.jobs, "merge_group")
+        self.assertEqual(failures, [])
+        self.assertIn("gateway-auth", rows["Passed"])
+        self.assertNotIn("gateway-worker", rows["Passed"])
+        self.assertIn("gateway-worker", rows["Reused"])
+        self.assertIn("https://github.com/owner/project/actions/runs/42", rows["Reused"])
+        self.assertNotIn("celld", rows["Reused"])
+
+    def test_bad_results_are_reported_and_block_the_gate(self):
+        for state in ("failure", "skipped", "cancelled", "missing"):
+            with self.subTest(state=state):
+                self.jobs["quality"]["result"] = state
+                rows, failures = ci_gate.verdict(self.jobs, "pull_request")
+                self.assertNotIn("quality", rows["Passed"])
+                self.assertIn(
+                    f"`quality` reported `{state}`", ci_gate.report(rows, failures, "pull_request")
+                )
+        del self.jobs["quality"]
+        self.jobs["services"]["result"] = "success"
+        rows, failures = ci_gate.verdict(self.jobs, "pull_request")
+        self.assertEqual(len(failures), 2)
+        self.assertIn("CI gate failed", ci_gate.report(rows, failures, "pull_request"))
+        self.jobs["plan"]["result"] = "failure"
+        self.assertTrue(ci_gate.verdict(self.jobs, "pull_request")[1])
+
+    def test_deferred_or_contradictory_queue_plan_is_rejected(self):
+        self.assertTrue(ci_gate.verdict(self.jobs, "merge_group")[1])
+        self.outputs.update(deferred="[]", reused='{"quality":42}')
+        self.assertTrue(ci_gate.verdict(self.jobs, "merge_group")[1])
+
+    def test_label_verification_links_to_original_verdict(self):
+        self.jobs["plan"]["result"] = "skipped"
+        with patch("ci_gate.verify_label_event", return_value=101):
+            rows, failures = ci_gate.verdict(self.jobs, "pull_request")
+            self.assertEqual(failures, [])
+            self.assertIn("actions/runs/101", rows["Reused"])
+            with self.assertRaises(SystemExit):
+                ci_gate.verdict(self.jobs, "merge_group")
 
 
 class Reuse(unittest.TestCase):
@@ -360,8 +458,16 @@ class Reuse(unittest.TestCase):
                 expected = set(ci_plan.GATEWAY) if job == "gateway" else {job}
                 self.assertEqual(self.verify(), expected)
                 with patch("ci_plan.api", side_effect=self.responses.__getitem__):
-                    self.assertEqual(ci_plan.pr_evidence(self.pr, "tree", self.repo), expected)
-                    self.assertEqual(ci_plan.pr_evidence(self.pr, "other", self.repo), set())
+                    sources = {}
+                    self.assertEqual(
+                        ci_plan.pr_evidence(self.pr, "tree", self.repo, sources), expected
+                    )
+                    self.assertEqual(sources, dict.fromkeys(expected, 42))
+                    sources.clear()
+                    self.assertEqual(
+                        ci_plan.pr_evidence(self.pr, "other", self.repo, sources), set()
+                    )
+                    self.assertEqual(sources, {})
                 with patch.dict(self.run, conclusion="cancelled"):
                     self.assertEqual(self.verify(), set())
 
