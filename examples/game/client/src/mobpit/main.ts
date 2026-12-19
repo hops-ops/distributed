@@ -67,7 +67,7 @@ import { cameraRelative, InputSampler, PAD, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { createRing, createStage, material } from '../shared/scene.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
-import { BIOME_LIGHT, roomSkyAt, SKY, visibleTerrain } from './presentation.ts';
+import { BIOME_LIGHT, roomSkyAt, roomWallPieces, SKY, visibleTerrain } from './presentation.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
@@ -86,7 +86,6 @@ const { half: HALF, playerRadius: PLAYER_RADIUS, pillars: PILLARS } = PIT_WORLD;
 const ROOM_VIEW = 2;
 /** Wall thickness and height (m), drawn just outside each room's floor:
  * the box a laser bounces off (`game_sim::mobpit::room_colliders`). */
-const WALL_T = PIT_WORLD.wallThickness;
 const WALL_H = PIT_WORLD.wallHeight;
 /** Swing cone, from the server's rules: reach to a mob's edge, plus the body. */
 const { attackRange, attackHalfAngle: SWING_HALF, swingFrames: SWING_FRAMES } = PIT_RULES;
@@ -352,8 +351,7 @@ const templates = (() => {
 		return ground;
 	});
 	const wallMat = material(scene, 'room-wall', '#4b5668');
-	const segment = HALF - PIT_WORLD.doorHalf;
-	const wall = MeshBuilder.CreateBox('room-wall', { width: segment, depth: WALL_T, height: WALL_H }, scene);
+	const wall = MeshBuilder.CreateBox('room-wall', { size: 1 }, scene);
 	wall.material = wallMat;
 	wall.isPickable = false;
 	wall.setEnabled(false);
@@ -409,7 +407,7 @@ const templates = (() => {
 	platform.material = material(scene, 'room-platform', '#8c7f6a');
 	platform.isPickable = false;
 	platform.setEnabled(false);
-	return { floors, wall, walls, segment, gate, pillar, boulder, tree, crystal, rampMats, shaft, platform };
+	return { floors, wall, walls, gate, pillar, boulder, tree, crystal, rampMats, shaft, platform };
 })();
 
 /** Each built room's terrain, for standing mobs on it. */
@@ -531,23 +529,15 @@ function createChunk(room: Room): Chunk {
 		terrains.delete(key);
 		add(templates.floors[biome ?? 0]!, 'floor', 0, 0, 0);
 	}
-	// Each wall: two segments either side of its doorway gap, just outside
-	// the floor (the neighbour's wall stands right behind it).
-	const off = PIT_WORLD.doorHalf + templates.segment / 2;
-	const out = HALF + WALL_T / 2;
 	const wall = templates.walls[biome ?? 0] ?? templates.wall;
-	// An open side (no wall, crossed anywhere) has neither wall nor door
-	// gate; the corner posts always stand.
 	const open = layout?.open ?? 0;
+	for (const piece of roomWallPieces(open)) {
+		const instance = add(wall, piece.name, piece.x, piece.y, WALL_H / 2);
+		instance.scaling.set(piece.width, WALL_H, piece.depth);
+	}
 	for (const side of [-1, 1]) {
 		const openH = (open & (side > 0 ? 4 : 8)) !== 0;
 		const openV = (open & (side > 0 ? 1 : 2)) !== 0;
-		for (const along of [-1, 1]) {
-			if (!openH) add(wall, `wall-h${side}${along}`, along * off, side * out, WALL_H / 2);
-			if (!openV) add(wall, `wall-v${side}${along}`, side * out, along * off, WALL_H / 2, Math.PI / 2);
-			const post = add(wall, `post-${side}${along}`, side * out, along * out, WALL_H / 2);
-			post.scaling.set(WALL_T / templates.segment, 1, 1);
-		}
 		if (!openH) add(templates.gate, `door-h${side}`, 0, side * (HALF - 0.075), 0.04);
 		if (!openV) add(templates.gate, `door-v${side}`, side * (HALF - 0.075), 0, 0.04, Math.PI / 2);
 	}

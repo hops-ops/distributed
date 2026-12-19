@@ -9,7 +9,7 @@ use std::sync::Arc;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
     floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, Ramp, RoomTerrain, DOOR_HALF,
-    ROOM_SIZE, WALL_HEIGHT, WALL_THICKNESS,
+    ROOM_SIZE, WALL_HEIGHT,
 };
 use serde::Deserialize;
 use three_rs_wasm::attribute::BufferAttribute;
@@ -27,6 +27,7 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
+use crate::wall_layout::wall_pieces;
 
 /// `takahirox/three-rs-wasm` commit this crate links.
 const THREE_RS_REV: &str = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e";
@@ -616,48 +617,23 @@ impl Inner {
             Pose::default(),
         )?;
 
-        let segment = (HALF - DOOR_HALF) as f64;
-        let off = (DOOR_HALF as f64) + segment / 2.0;
-        let out = (HALF as f64) + (WALL_THICKNESS as f64) / 2.0;
         let wall_h = WALL_HEIGHT as f64;
         let wall_color = scale_hex(biome, 0.55);
         let open = layout.open;
+        for piece in wall_pieces(open) {
+            self.block(
+                root,
+                wall_color,
+                Pose {
+                    position: Vector3::new(piece.x, wall_h / 2.0, piece.y),
+                    scale: Vector3::new(piece.width, wall_h, piece.depth),
+                    ..Pose::default()
+                },
+            )?;
+        }
         for side in [-1.0, 1.0] {
             let open_across = open & (if side > 0.0 { 4 } else { 8 }) != 0;
             let open_along = open & (if side > 0.0 { 1 } else { 2 }) != 0;
-            for along in [-1.0, 1.0] {
-                if !open_across {
-                    self.block(
-                        root,
-                        wall_color,
-                        Pose {
-                            position: Vector3::new(along * off, wall_h / 2.0, side * out),
-                            scale: Vector3::new(segment, wall_h, WALL_THICKNESS as f64),
-                            ..Pose::default()
-                        },
-                    )?;
-                }
-                if !open_along {
-                    self.block(
-                        root,
-                        wall_color,
-                        Pose {
-                            position: Vector3::new(side * out, wall_h / 2.0, along * off),
-                            scale: Vector3::new(segment, wall_h, WALL_THICKNESS as f64),
-                            yaw: std::f64::consts::FRAC_PI_2,
-                        },
-                    )?;
-                }
-                self.block(
-                    root,
-                    wall_color,
-                    Pose {
-                        position: Vector3::new(side * out, wall_h / 2.0, along * out),
-                        scale: Vector3::new(WALL_THICKNESS as f64, wall_h, WALL_THICKNESS as f64),
-                        ..Pose::default()
-                    },
-                )?;
-            }
             if !open_across {
                 self.block(
                     root,

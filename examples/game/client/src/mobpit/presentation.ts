@@ -49,3 +49,24 @@ export function visibleTerrain(t: RoomTerrain) {
 	}
 	return { positions, uvs, indices };
 }
+
+/** Wall and corner post footprints. At a four-room junction each quadrant
+ * already has a post from the diagonal room, so walls stop at its edge. */
+export function roomWallPieces(open: number) {
+	const half = PIT_WORLD.half;
+	const t = PIT_WORLD.wallThickness;
+	const segment = half - PIT_WORLD.doorHalf - t;
+	const off = PIT_WORLD.doorHalf + segment / 2;
+	const out = half + t / 2;
+	const pieces: { name: string; x: number; y: number; width: number; depth: number }[] = [];
+	for (const side of [-1, 1]) {
+		const openH = (open & (side > 0 ? 4 : 8)) !== 0;
+		const openV = (open & (side > 0 ? 1 : 2)) !== 0;
+		for (const along of [-1, 1]) {
+			if (!openH) pieces.push({ name: `wall-h${side}${along}`, x: along * off, y: side * out, width: segment, depth: t });
+			if (!openV) pieces.push({ name: `wall-v${side}${along}`, x: side * out, y: along * off, width: t, depth: segment });
+			pieces.push({ name: `post-${side}${along}`, x: side * out, y: along * out, width: t, depth: t });
+		}
+	}
+	return pieces;
+}

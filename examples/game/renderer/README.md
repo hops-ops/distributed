@@ -136,8 +136,10 @@ and first person, with camera-relative controls, hit stop and shake.
 The WebGPU page renders the replicated entities and the predicted local
 player in Rust. It matches the Babylon palette, grid spacing, radial fog,
 light intensity, and inertial orbit/zoom. Both pages trim their drawn terrain
-to the room boundary, and each room draws half of its doorway strip; the
-physics still samples the two-metre passages beyond the boundary. The
+to the room boundary, and each room draws half of its doorway strip. Wall
+segments stop at the adjoining corner posts so the top faces never overlap
+at a four-room junction. The physics still samples the two-metre passages
+beyond the boundary. The
 WebGPU server ghost appears when the authoritative and predicted poses
 differ visibly. Beam segments, impact discs and shot markers reuse scene
 nodes and share their fade materials. Proximity wake and the laser query still go
