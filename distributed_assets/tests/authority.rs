@@ -1,12 +1,12 @@
 //! Production adapters: event-store authority and read-model discovery.
 
 use distributed::microsvc::{SqlStores, SqliteStores};
+#[cfg(feature = "graphql")]
 use distributed::read_model::ReadModelWorkspaceExt;
 use distributed::AggregateRepository;
-use distributed_assets::{
-    read_model_catalog, sha256_hex, Asset, AssetAuthority, AssetLookup, ReadModelAssetCatalog,
-    StoreAssetAuthority, STATUS_PENDING, STATUS_VERIFIED,
-};
+#[cfg(feature = "graphql")]
+use distributed_assets::{read_model_catalog, AssetLookup, ReadModelAssetCatalog, STATUS_VERIFIED};
+use distributed_assets::{sha256_hex, Asset, AssetAuthority, StoreAssetAuthority, STATUS_PENDING};
 
 #[tokio::test]
 async fn store_authority_loads_the_asset_stream() {
@@ -44,6 +44,7 @@ async fn store_authority_loads_the_asset_stream() {
     assert_eq!(attestation.sha256, sha);
 }
 
+#[cfg(feature = "graphql")]
 #[tokio::test]
 async fn read_model_catalog_discovers_projected_assets() {
     let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();

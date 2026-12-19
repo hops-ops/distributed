@@ -1,4 +1,5 @@
 //! GraphQL queries over projected asset and pack rows.
+#![cfg(feature = "graphql")]
 
 use async_graphql::Request;
 use distributed::graphql::{GraphqlEngine, IdentityConfig, ReadModels};
