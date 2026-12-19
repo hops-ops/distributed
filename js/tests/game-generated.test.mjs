@@ -11,7 +11,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 
-import ts from 'typescript';
+import { transformSync } from 'esbuild';
 
 import { decodeValue, fromHex, toHex } from '@hops-ops/distributed/game';
 
@@ -29,10 +29,12 @@ before(async () => {
 	dir = mkdtempSync(fileURLToPath(new URL('./.generated-', import.meta.url)));
 	for (const file of readdirSync(GOLDEN)) {
 		if (!file.endsWith('.ts')) continue;
-		const { outputText } = ts.transpileModule(readFileSync(`${GOLDEN}/${file}`, 'utf8'), {
-			compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+		const { code: outputText } = transformSync(readFileSync(`${GOLDEN}/${file}`, 'utf8'), {
+			loader: 'ts',
+			format: 'esm',
+			target: 'es2022'
 		});
-		writeFileSync(`${dir}/${file.replace(/\.ts$/, '.js')}`, outputText.replace(/(from '\.\/[\w-]+)\.ts'/g, "$1.js'"));
+		writeFileSync(`${dir}/${file.replace(/\.ts$/, '.js')}`, outputText.replace(/(from ['"]\.\/[\w-]+)\.ts(['"])/g, "$1.js$2"));
 	}
 	gen = await import(pathToFileURL(`${dir}/index.js`).href);
 });
