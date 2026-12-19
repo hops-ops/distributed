@@ -15,6 +15,106 @@ function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.firstPlayableMs, sample.renderedAt - sample.startedAt);
 }
 
+async function alignWithDoorway(page) {
+	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
+	// The seeded colonnades share a clear east-west lane along y=0.
+	const steerDeadline = Date.now() + 10_000;
+	while (Math.abs(await y()) > 0.55 && Date.now() < steerDeadline) {
+		await page.keyboard.press((await y()) > 0 ? 'KeyS' : 'KeyW', { delay: 100 });
+	}
+	assert.ok(Math.abs(await y()) <= 1.5, 'aligned with clear lane');
+}
+
+test('repeated doorways keep the moving server ghost and input queue close to baseline', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const page = await h.browser.newPage();
+		const errors = [];
+		page.on('pageerror', error => errors.push(error.message));
+		let delayNext = false;
+		// Let the receiving room tick for half a second after admission
+		// before the client can see Welcome and replay its commands.
+		await page.routeWebSocket('**/zones/pit.24.-6', socket => {
+			const server = socket.connectToServer();
+			if (!delayNext) return;
+			delayNext = false;
+			const inbox = [];
+			let released = false;
+			server.onMessage(message => {
+				if (released) return socket.send(message);
+				if (inbox.push(message) === 1) setTimeout(() => {
+					released = true;
+					for (const frame of inbox.splice(0)) socket.send(frame);
+				}, 500);
+			});
+		});
+		await page.goto(h.url + '/mobpit/?name=GhostBrowser&zone=pit.23.-6');
+		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
+		await page.evaluate(() => {
+			window.mobpit.pit.client.on('handoffMetrics', m => { window.lastWelcome = m.welcomeMs; });
+		});
+		await alignWithDoorway(page);
+		const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+		const initial = median(await page.evaluate(async () => {
+			const pending = [];
+			const until = performance.now() + 500;
+			do {
+				await new Promise(requestAnimationFrame);
+				pending.push(window.mobpit.pit.client.predictor.pending.length);
+			} while (performance.now() < until);
+			return pending;
+		}));
+		const samples = [];
+		for (let i = 0; i < 12; i++) {
+			if (i === 6) delayNext = true;
+			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
+			const key = i % 2 ? 'KeyA' : 'KeyD';
+			await page.keyboard.down(key);
+			try {
+				await page.waitForFunction((zone) => {
+					const p = window.mobpit.pit;
+					return p.room() === zone && p.arrival.snapshot()?.status === 'playable' && p.client.predictor.active;
+				}, target, { timeout: 15_000 });
+				if (i === 6) assert.ok(await page.evaluate(() => window.lastWelcome >= 490), 'delayed actual Welcome');
+				// Sample in motion, after the bridge settles. Idle poses can coincide
+				// even with a full queue of unacknowledged commands.
+				await page.waitForTimeout(350);
+				samples.push(await page.evaluate(async () => {
+					const p = window.mobpit.pit;
+					const frames = [];
+					const until = performance.now() + 300;
+					do {
+						await new Promise(requestAnimationFrame);
+						const { authority, predictor } = p.client;
+						const me = p.me();
+						const g = predictor.authoritative();
+						const raw = authority.replica.get(p.hello().entity).fields;
+						if (me.zoneId !== authority.zoneId || g.x !== raw.x || g.y !== raw.y) throw Error('ghost/authority mismatch');
+						frames.push({ gap: Math.hypot(me.fields.x - g.x, me.fields.y - g.y), pending: predictor.pending.length, x: g.x });
+					} while (performance.now() < until);
+					return frames;
+				}));
+			} finally {
+				await page.keyboard.up(key);
+			}
+		}
+		assert.deepEqual(errors, []);
+		const summary = samples.map((frames, i) => {
+			const movement = (frames.at(-1).x - frames[0].x) * (i % 2 ? -1 : 1);
+			assert.ok(movement > 0.5, `server moved through doorway ${i + 1}: ${movement}`);
+			return { gap: median(frames.map(f => f.gap)), pending: median(frames.map(f => f.pending)) };
+		});
+		console.log('moving server ghost', { initial, crossings: summary });
+		// Compare blocks of crossings so a single late packet cannot fail the
+		// run. Allow two 30 Hz inputs (~0.33 m at 5 m/s) plus pose smoothing.
+		const late = key => median(summary.slice(-4).map(s => s[key]));
+		assert.ok(late('pending') <= initial + 2, 'pending commands accumulated across handoffs');
+		assert.ok(late('gap') <= median(summary.slice(0, 4).map(s => s.gap)) + 0.45, 'server ghost drifted across handoffs');
+	} finally {
+		await h.stop();
+	}
+});
+
 test('initial arrival and real handoff have distinct first playable frames', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
@@ -63,19 +163,7 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 				report(frame);
 			};
 		});
-		const pos = () => page.evaluate(() => {
-			const p = window.mobpit.pit;
-			return { x: p.me()?.fields.x, y: p.me()?.fields.y, zone: p.room() };
-		});
-		// The seeded colonnades share a clear east-west lane along y=0.
-		const steerDeadline = Date.now() + 10_000;
-		while (Math.abs((await pos()).y) > 0.55 && Date.now() < steerDeadline) {
-			const key = (await pos()).y > 0 ? 'KeyS' : 'KeyW';
-			await page.keyboard.down(key);
-			await page.waitForTimeout(100);
-			await page.keyboard.up(key);
-		}
-		assert.ok(Math.abs((await pos()).y) <= 1.5, 'aligned with clear lane');
+		await alignWithDoorway(page);
 		await page.keyboard.down('KeyD');
 		try {
 			await page.waitForFunction((zone) => {

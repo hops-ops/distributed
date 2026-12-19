@@ -198,11 +198,25 @@ impl InputCreditState {
 }
 
 #[derive(Debug, Clone)]
+struct ReplayCredits {
+    client: crate::ClientId,
+    started: Option<Duration>,
+    overflow: u32,
+}
+
+#[derive(Debug, Clone)]
 struct Bank {
     state: InputCreditState,
     tick: u64,
     advance: Option<Duration>,
     remaining: u32,
+    accounted_through: Duration,
+    /// Earned time after this fixed step, available only if departing
+    /// during the current advance (milli_ticks, input capacity).
+    handoff_tail: Option<(u128, u32)>,
+    /// Regular credits that overflowed between handoff admission and
+    /// consuming the first replayed input. Only fund queued commands.
+    replay: Option<ReplayCredits>,
 }
 
 impl Bank {
@@ -212,6 +226,9 @@ impl Bank {
             tick,
             advance: None,
             remaining: 0,
+            accounted_through: Duration::ZERO,
+            handoff_tail: None,
+            replay: None,
         }
     }
 }
@@ -250,7 +267,8 @@ impl InputCredits {
         }
     }
 
-    /// Bank time in transit and dropped host ticks, up to one input queue.
+    /// Bank time in transit, dropped host ticks and time waiting for the
+    /// first input after a handoff, up to one input queue.
     /// Limit total commands per player across **all** ticks of one host
     /// advance (minimum one). Only queued commands are simulated. No motion
     /// is inferred from time spent in transit.
@@ -269,11 +287,18 @@ impl InputCredits {
         self.snapshot(player).credits
     }
 
-    /// Capture the balance after consuming the command that crossed a seam.
+    /// Capture the balance after consuming the command that crossed a seam,
+    /// including local time through the signed departure's clock sample.
     pub fn snapshot(&self, player: crate::PlayerId) -> InputCreditState {
         self.bank
             .get(&player)
-            .map(|b| b.state)
+            .map(|b| {
+                let mut state = b.state;
+                if let Some((tail, capacity)) = b.handoff_tail {
+                    state.accrue(tail, capacity);
+                }
+                state
+            })
             .unwrap_or_else(|| InputCreditState::fresh(self.max))
     }
 
@@ -293,7 +318,13 @@ impl InputCredits {
         };
         state.credits = state.credits.min(self.max);
         state.accrue(elapsed.as_millis() * u128::from(rate), ctx.input_capacity());
-        self.bank.insert(player, Bank::new(state, ctx.tick()));
+        let mut bank = Bank::new(state, ctx.tick());
+        bank.replay = ctx.input_client(player).map(|client| ReplayCredits {
+            client,
+            started: None,
+            overflow: 0,
+        });
+        self.bank.insert(player, bank);
         true
     }
 
@@ -313,25 +344,70 @@ impl InputCredits {
             .bank
             .entry(player)
             .or_insert_with(|| Bank::new(InputCreditState::fresh(self.max), 0));
+        if bank
+            .replay
+            .as_ref()
+            .is_some_and(|r| ctx.input_client(player) != Some(r.client))
+        {
+            bank.replay = None;
+        }
         if bank.tick != ctx.tick() {
             bank.tick = ctx.tick();
-            let ticks = if self.max_per_advance.is_some() {
-                ctx.live_input_ticks(player)
+            if self.max_per_advance.is_some() {
+                let capacity = ctx.input_capacity();
+                let (live, tail) = ctx.live_input_milli_ticks(player, &mut bank.accounted_through);
+                bank.handoff_tail = Some((tail, capacity));
+                let mut earned = live + u128::from(bank.state.milli_ticks);
+                bank.state.milli_ticks = 0;
+                // One regular credit per step, with additional elapsed
+                // time from dropped steps banked as catch-up.
+                if earned >= 1000 {
+                    if bank.state.credits < self.max {
+                        bank.state.credits += 1;
+                    } else if let Some(replay) =
+                        bank.replay.as_mut().filter(|r| r.started.is_none())
+                    {
+                        replay.overflow = replay.overflow.saturating_add(1);
+                    }
+                    earned -= 1000;
+                }
+                bank.state.accrue(earned, capacity);
+                if let Some(replay) = &mut bank.replay {
+                    let spare = capacity
+                        .saturating_sub(bank.state.catch_up)
+                        .saturating_sub(u32::from(bank.state.milli_ticks != 0));
+                    replay.overflow = replay.overflow.min(spare);
+                }
             } else {
-                1
-            };
-            if ticks > 0 {
                 bank.state.credits = bank.state.credits.saturating_add(1).min(self.max);
-            }
-            if ticks > 1 {
-                bank.state
-                    .accrue(u128::from(ticks - 1) * 1000, ctx.input_capacity());
             }
         }
         // The host samples its clock once for the entire advance.
         if bank.advance != Some(ctx.now()) {
             bank.advance = Some(ctx.now());
             bank.remaining = self.max_per_advance.unwrap_or(u32::MAX);
+        }
+        if let Some(replay) = &mut bank.replay {
+            // WebSocket messages in one replay can straddle a host wake.
+            // Allow the normal jitter window for the rest to arrive. Move
+            // only credit backed by *already queued* demand to the portable
+            // balance, so unused allowance cannot follow the player.
+            let queued = ctx.queued_inputs(player);
+            let expired = replay.started.is_some_and(|start| {
+                ctx.now().saturating_sub(start) > ctx.dt().saturating_mul(self.max)
+            });
+            if expired {
+                bank.replay = None;
+            } else if queued > 0 {
+                replay.started.get_or_insert(ctx.now());
+                let banked = bank.state.credits.saturating_add(bank.state.catch_up);
+                let extra = replay.overflow.min(queued.saturating_sub(banked));
+                bank.state.catch_up += extra;
+                replay.overflow -= extra;
+                if replay.overflow == 0 {
+                    bank.replay = None;
+                }
+            }
         }
         if bank.remaining == 0 || (bank.state.credits == 0 && bank.state.catch_up == 0) {
             return None;

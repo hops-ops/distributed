@@ -624,8 +624,13 @@ past it (hysteresis, so dithering at the line does not bounce you back) the
 room hands you over. The signed ticket carries velocity, position in the
 neighbour's coordinate frame and the player's remaining input balance.
 The SDK predicts through the doorway and replays unacknowledged inputs
-and commands sampled during the crossing. The new room credits time in
-transit and processes at most eight commands per player per advance.
+and commands sampled during the crossing. The rooms carry fractional
+ticks across boundaries, including time in transit. If Welcome is delayed
+after admission, the destination can use the elapsed server time to process
+the waiting commands. The extra allowance is bounded by one input queue.
+Packets from the same replay can arrive over several ticks. Unused time
+expires after the regular jitter window. Each host advance processes at
+most eight commands per player.
 An older ticket carrying only movement can still enter a new room.
 On failed admission the celld client requests a fresh source ticket.
 Positions on the wire stay

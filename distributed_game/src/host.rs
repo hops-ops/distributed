@@ -309,7 +309,7 @@ impl<Z: Zone> ZoneHost<Z> {
             sim_time: Duration::ZERO,
             dt: rate_to_step(config.tick_rate),
             dropped_ticks: 0,
-            ticks_after: 0,
+            tick_at: now,
             tier: Tier::Hot,
             players: BTreeMap::new(),
             observers: BTreeMap::new(),

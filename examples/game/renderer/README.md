@@ -166,9 +166,11 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
 ```
 
 The suite first checks room preparation, persistent reuse and playable
-arrivals. It also forces renderer initialization and frame failures, destroys
-a real device after a room crossing, and verifies that normal navigation
-does not trigger recovery. `npm run test:streaming` runs just these checks.
+arrivals. It compares the moving server ghost with the authoritative
+replica over twelve doorway crossings, delaying one Welcome by 500 ms
+to catch accumulated input lag. It also forces renderer initialization
+and frame failures, destroys a real device after a room crossing, and
+verifies that normal navigation does not trigger recovery. `npm run test:streaming` runs just these checks.
 
 The full browser suite checks all four biomes and weather levels, settled camera
 motion, a multiplayer boss fight, live and pinned content clients, effect

@@ -46,8 +46,9 @@ pub(crate) struct Core<Z: Zone> {
     /// Ticks dropped (catch-up cap) since the last simulated tick; seen by
     /// the next `on_tick` through `Ctx::dropped_ticks`, then reset.
     pub(super) dropped_ticks: u32,
-    /// Simulated ticks remaining after the current tick of this advance.
-    pub(super) ticks_after: u32,
+    /// Wall-clock boundary of the current fixed step, excluding the
+    /// remaining steps and the sub-step remainder of this advance.
+    pub(super) tick_at: Duration,
     pub(super) tier: Tier,
     pub(super) players: BTreeMap<PlayerId, PlayerSlot<Z::Input>>,
     pub(super) observers: BTreeMap<ObserverId, ObserverSlot>,
@@ -238,22 +239,42 @@ impl<'a, Z: Zone> Ctx<'a, Z> {
         u32::try_from(self.core.config.input_capacity.max(1)).unwrap_or(u32::MAX)
     }
 
-    /// The current step and any dropped steps eligible for this player.
-    /// A busy destination can be advancing a backlog from before admission.
-    /// Earlier time was already accounted for by the source and transfer.
-    pub(crate) fn live_input_ticks(&self, player: PlayerId) -> u32 {
+    /// Thousandths of a command frame earned during the eligible part of
+    /// this step, and those remaining until the advance's clock sample.
+    /// Time before admission belongs to the source or transfer. Measure
+    /// cumulative age at step boundaries to preserve fractions without
+    /// double counting across irregularly timed advances.
+    pub(crate) fn live_input_milli_ticks(
+        &self,
+        player: PlayerId,
+        accounted_through: &mut Duration,
+    ) -> (u128, u128) {
         let Some(slot) = self.core.players.get(&player) else {
-            return 0;
+            return (0, 0);
         };
-        let age = self.now().saturating_sub(slot.input_since);
-        let ticks = age.as_nanos() / self.dt().as_nanos().max(1);
-        ticks
-            .saturating_sub(u128::from(self.core.ticks_after))
-            .min(u128::from(self.dropped_ticks().saturating_add(1))) as u32
+        let previous = (*accounted_through).max(slot.input_since);
+        *accounted_through = previous.max(self.core.tick_at);
+        let milli_ticks = |at: Duration| {
+            at.saturating_sub(slot.input_since).as_nanos() * 1000 / self.dt().as_nanos().max(1)
+        };
+        let step = (milli_ticks(*accounted_through) - milli_ticks(previous))
+            .min(u128::from(self.dropped_ticks().saturating_add(1)) * 1000);
+        let remaining = milli_ticks(self.now()).saturating_sub(milli_ticks(*accounted_through));
+        (step, remaining)
     }
 
     pub(crate) fn take_next_input(&mut self, player: PlayerId) -> Option<SequencedInput<Z::Input>> {
         self.core.players.get_mut(&player)?.inputs.take_next()
+    }
+
+    pub(crate) fn input_client(&self, player: PlayerId) -> Option<ClientId> {
+        self.core.players.get(&player)?.client
+    }
+
+    pub(crate) fn queued_inputs(&self, player: PlayerId) -> u32 {
+        self.core.players.get(&player).map_or(0, |slot| {
+            u32::try_from(slot.inputs.len()).unwrap_or(u32::MAX)
+        })
     }
 
     pub(crate) fn handoff_pending(&self, player: PlayerId) -> bool {

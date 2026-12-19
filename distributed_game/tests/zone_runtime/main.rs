@@ -835,7 +835,12 @@ impl distributed_game::Zone for Paced {
                     let state = Crossing {
                         balance: self.credits.snapshot(player),
                     };
-                    ctx.handoff(player, "z1", &state).unwrap();
+                    let target = match ctx.zone_id() {
+                        "z2" => "z3",
+                        "z3" => "z2",
+                        _ => "z1",
+                    };
+                    ctx.handoff(player, target, &state).unwrap();
                     // Even if the loop continues, the ack must stop here.
                 }
             }
@@ -950,6 +955,256 @@ fn handoff_credits_accumulate_sub_tick_hops_through_the_game_payload() {
         });
         transfer.departed_at_ms += 55;
     }
+}
+
+#[test]
+fn handoff_credits_keep_pace_across_out_of_phase_hot_hosts() {
+    let mut transfer = cross(3);
+    transfer.claims = claims("ana", "z2");
+    let started_at_ms = transfer.departed_at_ms;
+    for _ in 0..20 {
+        let zone = &transfer.claims.zone;
+        let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms - 50);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut dest = paced(zone, &clock, 16).with_transfer_issuer(move |req| {
+            tx.send(req.clone()).unwrap();
+            Some("signed".into())
+        });
+        let mut observer = claims("watcher", zone);
+        observer.role = Role::Observer;
+        dest.join(&observer, 0, "").unwrap();
+        clock.advance(MS(50));
+        assert_eq!(dest.advance().ticks, 1);
+
+        // Arrive one ms after the hot destination's tick. The first
+        // 49 ms of local time and one ms in transit fund one command.
+        clock.advance(MS(1));
+        let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+        dest.push_input(joined.client, 1, u32::MAX, &[1]);
+        dest.push_input(joined.client, 2, u32::MAX, &[0]);
+        clock.advance(MS(49));
+        dest.advance();
+        let request = loop {
+            clock.advance(MS(50));
+            dest.advance();
+            if let Ok(request) = rx.try_recv() {
+                break request;
+            }
+            assert!(dest.tick() < 5, "the crossing did not complete");
+        };
+        assert_eq!(dest.zone().consumed.iter().sum::<usize>(), 2);
+        transfer = Transfer {
+            claims: claims("ana", &request.target_zone),
+            source_zone: request.source_zone,
+            issuer: "source".into(),
+            generation: 1,
+            carried: request.carried,
+            departed_at_ms: request.departed_at_ms,
+        };
+    }
+    // Forty commands at 20 Hz require exactly two seconds of verified
+    // elapsed time, regardless of how the tick phases line up.
+    assert_eq!(transfer.departed_at_ms - started_at_ms, 2_000);
+}
+
+#[test]
+fn handoff_credits_do_not_double_count_an_irregular_advance() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms - 1);
+    let mut dest = paced("z1", &clock, 16);
+    clock.advance(MS(1));
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    queue(&mut dest, joined.client, 1, 16);
+    // The first advance is 49 ms late. Its remainder must not be
+    // credited both here and by the next simulated tick one ms later.
+    for elapsed in [98, 1, 50] {
+        clock.advance(MS(elapsed));
+        assert_eq!(dest.advance().ticks, 1);
+    }
+    assert_eq!(dest.zone().consumed, [0, 1, 1]);
+}
+
+#[test]
+fn handoff_credits_exclude_unaccounted_time_before_a_new_session() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let mut dest = paced("z1", &clock, 16);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    queue(&mut dest, joined.client, 1, 1);
+    clock.advance(MS(50));
+    dest.advance();
+
+    clock.advance(MS(49));
+    let joined = dest.join(&transfer.claims, 0, "").unwrap();
+    queue(&mut dest, joined.client, 1, 16);
+    clock.advance(MS(1));
+    dest.advance();
+    clock.advance(MS(50));
+    dest.advance();
+    assert_eq!(dest.zone().consumed, [1, 0, 1]);
+}
+
+#[test]
+fn handoff_credits_absorb_replay_delayed_after_admission() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let mut dest = paced("z1", &clock, 4);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    // The server is already ticking, but Welcome and the replay take
+    // another 500 ms to reach their respective peers.
+    for _ in 0..10 {
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    assert_eq!(dest.zone().consumed, [0; 10]);
+    queue(&mut dest, joined.client, 1, 10);
+    for seq in 11..=14 {
+        queue(&mut dest, joined.client, seq, 1);
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    // Catch up to the live input cadence within the per-advance cap.
+    assert_eq!(&dest.zone().consumed[10..], &[4, 4, 4, 2]);
+
+    // Once the replay drains, ordinary idle time banks only three inputs.
+    for _ in 0..10 {
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    queue(&mut dest, joined.client, 15, 16);
+    clock.advance(MS(50));
+    dest.advance();
+    assert_eq!(dest.zone().consumed.last(), Some(&3));
+}
+
+#[test]
+fn handoff_credits_handle_replay_packets_straddling_a_tick() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let mut dest = paced("z1", &clock, 4);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    for _ in 0..10 {
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    // Only the first WebSocket message has arrived when the host wakes.
+    queue(&mut dest, joined.client, 1, 1);
+    clock.advance(MS(50));
+    dest.advance();
+    queue(&mut dest, joined.client, 2, 10);
+    for seq in 12..=15 {
+        queue(&mut dest, joined.client, seq, 1);
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    assert_eq!(&dest.zone().consumed[10..], &[1, 4, 4, 4, 2]);
+}
+
+#[test]
+fn handoff_credits_discard_unused_replay_budget_after_jitter_window_or_rejoin() {
+    for replace in [false, true] {
+        let transfer = cross(3);
+        let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+        let mut dest = paced("z1", &clock, 16);
+        let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+        // Far longer than the input queue's capacity.
+        for _ in 0..40 {
+            clock.advance(MS(50));
+            dest.advance();
+        }
+        let (client, first) = if replace {
+            (dest.join(&transfer.claims, 0, "").unwrap().client, 1)
+        } else {
+            queue(&mut dest, joined.client, 1, 1);
+            clock.advance(MS(50));
+            dest.advance();
+            assert_eq!(dest.zone().consumed.last(), Some(&1));
+            // After the jitter window the new batch cannot be a split replay.
+            for _ in 0..3 {
+                clock.advance(MS(50));
+                dest.advance();
+            }
+            (joined.client, 2)
+        };
+        queue(&mut dest, client, first, 16);
+        clock.advance(MS(50));
+        dest.advance();
+        assert_eq!(dest.zone().consumed.last(), Some(&3));
+    }
+}
+
+#[test]
+fn handoff_credits_carry_remaining_replay_through_another_crossing() {
+    let mut transfer = cross(3);
+    transfer.claims = claims("ana", "z2");
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut dest = paced("z2", &clock, 4).with_transfer_issuer(move |req| {
+        tx.send(req.clone()).unwrap();
+        Some("signed".into())
+    });
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    for _ in 0..10 {
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    dest.push_input(joined.client, 1, 0, &[0]);
+    queue(&mut dest, joined.client, 2, 9);
+    clock.advance(MS(50));
+    dest.advance();
+    assert_eq!(dest.zone().consumed.last(), Some(&1));
+
+    let request = rx.try_recv().unwrap();
+    let transfer = Transfer {
+        claims: claims("ana", &request.target_zone),
+        source_zone: request.source_zone,
+        issuer: "source".into(),
+        generation: 1,
+        carried: request.carried,
+        departed_at_ms: request.departed_at_ms,
+    };
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let mut next = paced("z3", &clock, 16);
+    let joined = next.join_transfer(&transfer, 0, "").unwrap();
+    queue(&mut next, joined.client, 1, 10);
+    clock.advance(MS(50));
+    next.advance();
+    // The nine unconsumed commands remain funded, plus this live step.
+    assert_eq!(next.zone().consumed, [10]);
+}
+
+#[test]
+fn handoff_credits_carry_the_rest_of_the_departure_advance() {
+    let clock = ManualClock::new().with_unix_origin_ms(1_000);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut source = paced("z0", &clock, 16).with_transfer_issuer(move |req| {
+        tx.send(req.clone()).unwrap();
+        Some("signed".into())
+    });
+    let joined = source.join(&claims("ana", "z0"), 0, "").unwrap();
+    source.push_input(joined.client, 1, 0, &[0]);
+    clock.advance(MS(125));
+    assert_eq!(source.advance().ticks, 2);
+    assert_eq!(source.zone().consumed, [1, 0]);
+    let req = rx.try_recv().unwrap();
+    let transfer = Transfer {
+        claims: claims("ana", "z1"),
+        source_zone: req.source_zone,
+        issuer: "source".into(),
+        generation: 1,
+        carried: req.carried,
+        departed_at_ms: req.departed_at_ms,
+    };
+    // The crossing spends one of three starting credits (the regular
+    // bank was already full). The remaining 75 ms of the departure
+    // advance, 25 ms in transit, and one receiving step earn three more.
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms + 25);
+    let mut dest = paced("z1", &clock, 16);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    queue(&mut dest, joined.client, 1, 16);
+    clock.advance(MS(50));
+    dest.advance();
+    assert_eq!(dest.zone().consumed, [5]);
 }
 
 #[test]
