@@ -53,7 +53,7 @@ pub use error::BroadcastError;
 pub use http::{router, SSE_PATH, WS_PATH};
 pub use hub::{
     BroadcastHub, BroadcastHubBuilder, ConnectionSubscriptions, EventRoute, PresenceMember,
-    DEFAULT_CHANNEL_CAPACITY, DEFAULT_HISTORY,
+    DEFAULT_CHANNEL_CAPACITY, DEFAULT_HISTORY, DEFAULT_MAX_CHANNELS, DEFAULT_MAX_SUBSCRIPTIONS,
 };
 pub use protocol::{rfc3339_utc, BroadcastMessage, ClientFrame, ServerFrame};
 

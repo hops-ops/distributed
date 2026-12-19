@@ -78,16 +78,13 @@ pub(crate) async fn sse_handler(
 
     let mut subscriptions = ConnectionSubscriptions::new(Arc::clone(&hub));
     let mut receivers = Vec::new();
-    let mut replay = Vec::new();
     for channel in &channels {
         match subscriptions.subscribe(&session, channel) {
-            Ok(rx) => {
-                receivers.push((channel.clone(), rx));
-                replay.extend(hub.history_after(channel, last_event_id.as_deref()));
-            }
+            Ok(rx) => receivers.push((channel.clone(), rx)),
             Err(error) => return error_response(error),
         }
     }
+    let replay = hub.history_after_channels(&channels, last_event_id.as_deref());
 
     let stream = sse_stream(subscriptions, receivers, replay);
     Sse::new(stream)
@@ -178,28 +175,33 @@ async fn forward_sse(
     replayed: std::collections::HashSet<String>,
 ) {
     loop {
-        match receiver.recv().await {
-            Ok(message) => {
-                if replayed.contains(&message.id) {
-                    continue;
-                }
-                if tx.send(SseItem::Message(message)).await.is_err() {
-                    break;
+        tokio::select! {
+            _ = tx.closed() => break,
+            received = receiver.recv() => {
+                match received {
+                    Ok(message) => {
+                        if replayed.contains(&message.id) {
+                            continue;
+                        }
+                        if tx.send(SseItem::Message(message)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        if tx
+                            .send(SseItem::Lagged {
+                                channel: channel.clone(),
+                                skipped,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                if tx
-                    .send(SseItem::Lagged {
-                        channel: channel.clone(),
-                        skipped,
-                    })
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(broadcast::error::RecvError::Closed) => break,
         }
     }
 }
@@ -311,25 +313,30 @@ async fn forward_ws(
     tx: mpsc::Sender<ServerFrame>,
 ) {
     loop {
-        match receiver.recv().await {
-            Ok(message) => {
-                if tx.send(ServerFrame::from_message(&message)).await.is_err() {
-                    break;
+        tokio::select! {
+            _ = tx.closed() => break,
+            received = receiver.recv() => {
+                match received {
+                    Ok(message) => {
+                        if tx.send(ServerFrame::from_message(&message)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        if tx
+                            .send(ServerFrame::Lagged {
+                                channel: channel.clone(),
+                                skipped,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                if tx
-                    .send(ServerFrame::Lagged {
-                        channel: channel.clone(),
-                        skipped,
-                    })
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(broadcast::error::RecvError::Closed) => break,
         }
     }
 }

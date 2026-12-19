@@ -68,9 +68,14 @@ Server frames: `subscribed`, `unsubscribed`, `error`, `pong`, `event`,
 `timestamp`.
 
 SSE (`GET /broadcast/sse?channel=public:news`) is unidirectional. The
-`data` line is the same event object. `Last-Event-ID` replays later events
-still in the channel history. Several channels:
-`?channels=public:a,public:b`.
+`data` line is the same event object. `Last-Event-ID` is a stream-wide
+cursor: every subscribed channel replays buffered events whose id is after
+that cursor. Several channels: `?channels=public:a,public:b`. Disconnecting
+the SSE response drops the subscriptions, including presence membership.
+
+The hub retains at most [`DEFAULT_MAX_CHANNELS`](../../src/broadcast/hub.rs)
+channels and evicts idle ones under that cap. One connection may hold
+[`DEFAULT_MAX_SUBSCRIPTIONS`](../../src/broadcast/hub.rs) channels.
 
 Identity is taken from request headers, the same trust boundary as the
 microsvc HTTP transport: a proxy must strip client-supplied identity

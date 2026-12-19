@@ -21,6 +21,10 @@ use super::protocol::{rfc3339_utc, BroadcastMessage};
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 /// Default number of recent events kept per channel for `Last-Event-ID`.
 pub const DEFAULT_HISTORY: usize = 128;
+/// Default cap on retained channels, including idle channels kept for replay.
+pub const DEFAULT_MAX_CHANNELS: usize = 4096;
+/// Default cap on channels one connection may subscribe to at once.
+pub const DEFAULT_MAX_SUBSCRIPTIONS: usize = 32;
 
 /// One event-to-channel routing rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +41,8 @@ pub struct BroadcastHub {
     authorizer: Arc<dyn ChannelAuthorizer>,
     capacity: usize,
     history_limit: usize,
+    max_channels: usize,
+    max_subscriptions: usize,
     consumer_group: String,
     routes: Vec<EventRoute>,
     channels: Mutex<HashMap<String, ChannelState>>,
@@ -46,6 +52,8 @@ struct ChannelState {
     tx: broadcast::Sender<Arc<BroadcastMessage>>,
     history: VecDeque<Arc<BroadcastMessage>>,
     members: HashMap<String, PresenceMember>,
+    subscribers: usize,
+    idle_seq: u64,
 }
 
 /// Who is currently on a presence channel.
@@ -62,6 +70,8 @@ pub struct BroadcastHubBuilder {
     authorizer: Arc<dyn ChannelAuthorizer>,
     capacity: usize,
     history_limit: usize,
+    max_channels: usize,
+    max_subscriptions: usize,
     consumer_group: String,
     routes: Vec<EventRoute>,
 }
@@ -78,6 +88,8 @@ impl BroadcastHub {
             authorizer: Arc::new(DefaultChannelAuthorizer),
             capacity: DEFAULT_CHANNEL_CAPACITY,
             history_limit: DEFAULT_HISTORY,
+            max_channels: DEFAULT_MAX_CHANNELS,
+            max_subscriptions: DEFAULT_MAX_SUBSCRIPTIONS,
             consumer_group: format!("broadcast-{}", Uuid::now_v7()),
             routes: Vec::new(),
         }
@@ -103,10 +115,12 @@ impl BroadcastHub {
     ) -> Result<broadcast::Receiver<Arc<BroadcastMessage>>, BroadcastError> {
         let parsed = self.authorize(session, channel)?;
         let mut channels = lock(&self.channels);
+        self.ensure_channel(&mut channels, parsed.as_str())?;
         let state = channels
-            .entry(parsed.as_str().to_string())
-            .or_insert_with(|| ChannelState::new(self.capacity));
+            .get_mut(parsed.as_str())
+            .expect("channel inserted above");
         let rx = state.tx.subscribe();
+        state.subscribers = state.subscribers.saturating_add(1);
         if parsed.kind() == ChannelKind::Presence {
             let member = PresenceMember {
                 connection_id: connection_id.to_string(),
@@ -124,7 +138,7 @@ impl BroadcastHub {
         Ok(rx)
     }
 
-    /// Drop `connection_id` from `channel`. Presence channels emit `presence.leave`.
+    /// Drop one subscriber of `channel`. Presence channels emit `presence.leave`.
     pub fn unsubscribe(&self, channel: &str, connection_id: &str) {
         let Ok(parsed) = ChannelName::parse(channel) else {
             return;
@@ -133,14 +147,34 @@ impl BroadcastHub {
         let Some(state) = channels.get_mut(parsed.as_str()) else {
             return;
         };
-        if parsed.kind() != ChannelKind::Presence {
-            return;
-        }
-        let Some(member) = state.members.remove(connection_id) else {
-            return;
+        state.subscribers = state.subscribers.saturating_sub(1);
+        let leave = if parsed.kind() == ChannelKind::Presence {
+            state.members.remove(connection_id)
+        } else {
+            None
         };
+        let idle = state.subscribers == 0 && state.members.is_empty();
+        if idle {
+            state.idle_seq = next_idle_seq();
+        }
+        let drop_now = idle && self.history_limit == 0;
         drop(channels);
-        self.publish_presence(parsed.as_str(), "presence.leave", &member);
+        if let Some(member) = leave {
+            self.publish_presence(parsed.as_str(), "presence.leave", &member);
+        }
+        if drop_now {
+            self.evict_if_idle(parsed.as_str());
+        }
+    }
+
+    /// Number of retained channels, including idle channels kept for replay.
+    pub fn channel_count(&self) -> usize {
+        lock(&self.channels).len()
+    }
+
+    /// Per-connection subscription cap.
+    pub fn max_subscriptions(&self) -> usize {
+        self.max_subscriptions
     }
 
     /// Current members of a presence channel.
@@ -160,7 +194,7 @@ impl BroadcastHub {
         payload: Value,
     ) -> Result<Arc<BroadcastMessage>, BroadcastError> {
         let parsed = ChannelName::parse(channel)?;
-        Ok(self.publish_parsed(parsed.as_str(), event.into(), payload))
+        self.publish_parsed(parsed.as_str(), event.into(), payload)
     }
 
     /// Events on `channel` after `last_event_id`. Unknown ids yield an empty replay
@@ -186,6 +220,44 @@ impl BroadcastHub {
                 seen = true;
             }
         }
+        out
+    }
+
+    /// Replay buffered events after `last_event_id` across every listed channel.
+    ///
+    /// SSE delivers one `Last-Event-ID` for the whole stream. Event ids are
+    /// UUIDv7, so ordering is global: a channel that never saw that id still
+    /// replays its own events whose id is greater. An id that is not in any
+    /// listed channel's history yields an empty replay.
+    pub fn history_after_channels(
+        &self,
+        channels: &[String],
+        last_event_id: Option<&str>,
+    ) -> Vec<Arc<BroadcastMessage>> {
+        let Some(last) = last_event_id.filter(|id| !id.is_empty()) else {
+            return Vec::new();
+        };
+        let states = lock(&self.channels);
+        let found = channels.iter().any(|channel| {
+            states
+                .get(channel)
+                .is_some_and(|state| state.history.iter().any(|message| message.id == last))
+        });
+        if !found {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for channel in channels {
+            let Some(state) = states.get(channel) else {
+                continue;
+            };
+            for message in &state.history {
+                if message.id.as_str() > last {
+                    out.push(Arc::clone(message));
+                }
+            }
+        }
+        out.sort_by(|left, right| left.id.cmp(&right.id));
         out
     }
 
@@ -231,7 +303,7 @@ impl BroadcastHub {
         channel: &str,
         event: String,
         payload: Value,
-    ) -> Arc<BroadcastMessage> {
+    ) -> Result<Arc<BroadcastMessage>, BroadcastError> {
         let message = Arc::new(BroadcastMessage {
             channel: channel.to_string(),
             event,
@@ -240,15 +312,69 @@ impl BroadcastHub {
             timestamp: rfc3339_utc(crate::time::now()),
         });
         let mut channels = lock(&self.channels);
-        let state = channels
-            .entry(channel.to_string())
-            .or_insert_with(|| ChannelState::new(self.capacity));
+        self.ensure_channel(&mut channels, channel)?;
+        let state = channels.get_mut(channel).expect("channel inserted above");
         state.history.push_back(Arc::clone(&message));
         while state.history.len() > self.history_limit {
             state.history.pop_front();
         }
         let _ = state.tx.send(Arc::clone(&message));
-        message
+        if state.subscribers == 0 && state.members.is_empty() {
+            state.idle_seq = next_idle_seq();
+        }
+        Ok(message)
+    }
+
+    /// A fresh receiver for a channel this connection already holds.
+    fn attach(
+        &self,
+        channel: &str,
+    ) -> Result<broadcast::Receiver<Arc<BroadcastMessage>>, BroadcastError> {
+        let channels = lock(&self.channels);
+        let state = channels
+            .get(channel)
+            .ok_or_else(|| BroadcastError::UnknownChannel(channel.to_string()))?;
+        Ok(state.tx.subscribe())
+    }
+
+    fn ensure_channel(
+        &self,
+        channels: &mut HashMap<String, ChannelState>,
+        channel: &str,
+    ) -> Result<(), BroadcastError> {
+        if channels.contains_key(channel) {
+            return Ok(());
+        }
+        self.evict_idle_locked(channels);
+        if channels.len() >= self.max_channels {
+            return Err(BroadcastError::TooManyChannels);
+        }
+        channels.insert(channel.to_string(), ChannelState::new(self.capacity));
+        Ok(())
+    }
+
+    fn evict_if_idle(&self, channel: &str) {
+        let mut channels = lock(&self.channels);
+        let idle = channels
+            .get(channel)
+            .is_some_and(|state| state.subscribers == 0 && state.members.is_empty());
+        if idle {
+            channels.remove(channel);
+        }
+    }
+
+    fn evict_idle_locked(&self, channels: &mut HashMap<String, ChannelState>) {
+        while channels.len() >= self.max_channels {
+            let oldest = channels
+                .iter()
+                .filter(|(_, state)| state.subscribers == 0 && state.members.is_empty())
+                .min_by_key(|(_, state)| state.idle_seq)
+                .map(|(name, _)| name.clone());
+            let Some(name) = oldest else {
+                break;
+            };
+            channels.remove(&name);
+        }
     }
 
     fn publish_presence(&self, channel: &str, event: &str, member: &PresenceMember) {
@@ -273,6 +399,8 @@ impl ChannelState {
             tx,
             history: VecDeque::new(),
             members: HashMap::new(),
+            subscribers: 0,
+            idle_seq: 0,
         }
     }
 }
@@ -293,6 +421,18 @@ impl BroadcastHubBuilder {
     /// Recent events kept per channel for `Last-Event-ID`.
     pub fn history(mut self, history: usize) -> Self {
         self.history_limit = history;
+        self
+    }
+
+    /// Cap on retained channels. Values below 1 become 1.
+    pub fn max_channels(mut self, max_channels: usize) -> Self {
+        self.max_channels = max_channels.max(1);
+        self
+    }
+
+    /// Cap on channels one connection may hold. Values below 1 become 1.
+    pub fn max_subscriptions(mut self, max_subscriptions: usize) -> Self {
+        self.max_subscriptions = max_subscriptions.max(1);
         self
     }
 
@@ -318,6 +458,8 @@ impl BroadcastHubBuilder {
             authorizer: self.authorizer,
             capacity: self.capacity,
             history_limit: self.history_limit,
+            max_channels: self.max_channels,
+            max_subscriptions: self.max_subscriptions,
             consumer_group: self.consumer_group,
             routes: self.routes,
             channels: Mutex::new(HashMap::new()),
@@ -381,6 +523,12 @@ impl ConnectionSubscriptions {
         session: &Session,
         channel: &str,
     ) -> Result<broadcast::Receiver<Arc<BroadcastMessage>>, BroadcastError> {
+        if self.channels.contains(channel) {
+            return self.hub.attach(channel);
+        }
+        if self.channels.len() >= self.hub.max_subscriptions() {
+            return Err(BroadcastError::TooManySubscriptions);
+        }
         let rx = self.hub.subscribe(session, channel, &self.connection_id)?;
         self.channels.insert(channel.to_string());
         Ok(rx)
@@ -416,4 +564,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn next_idle_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
 }

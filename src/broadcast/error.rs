@@ -18,6 +18,10 @@ pub enum BroadcastError {
     InvalidFrame(String),
     /// The hub has no route or history for an operation that needs one.
     UnknownChannel(String),
+    /// The hub is already holding [`crate::broadcast::DEFAULT_MAX_CHANNELS`] channels.
+    TooManyChannels,
+    /// This connection already holds the per-connection subscription cap.
+    TooManySubscriptions,
 }
 
 impl BroadcastError {
@@ -27,6 +31,7 @@ impl BroadcastError {
             Self::InvalidChannel(_) | Self::InvalidFrame(_) => 400,
             Self::Denied { .. } => 403,
             Self::UnknownChannel(_) => 404,
+            Self::TooManyChannels | Self::TooManySubscriptions => 429,
         }
     }
 }
@@ -40,6 +45,8 @@ impl fmt::Display for BroadcastError {
             }
             Self::InvalidFrame(reason) => write!(f, "invalid frame: {reason}"),
             Self::UnknownChannel(channel) => write!(f, "unknown channel `{channel}`"),
+            Self::TooManyChannels => write!(f, "hub channel limit reached"),
+            Self::TooManySubscriptions => write!(f, "connection subscription limit reached"),
         }
     }
 }

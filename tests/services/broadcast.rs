@@ -215,6 +215,77 @@ async fn sse_stream_delivers_events_and_replays_last_event_id() {
 }
 
 #[tokio::test]
+async fn sse_disconnect_from_idle_presence_channel_leaves_immediately() {
+    let hub = Arc::new(BroadcastHub::new());
+    let mut observer_session = distributed::microsvc::Session::new();
+    observer_session.set(distributed::microsvc::USER_ID_KEY, "observer");
+    let mut observer = hub
+        .subscribe(&observer_session, "presence:lobby", "observer")
+        .unwrap();
+    let observer_join = observer.recv().await.unwrap();
+    assert_eq!(observer_join.event, "presence.join");
+
+    let addr = start_hub(Arc::clone(&hub)).await;
+    let response = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channel=presence:lobby"
+        ))
+        .header("x-user-id", "alice")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut response = response;
+    let _join = read_sse_data(&mut response).await;
+    let alice_join = observer.recv().await.unwrap();
+    assert_eq!(alice_join.event, "presence.join");
+    assert_eq!(alice_join.payload["user_id"], "alice");
+
+    drop(response);
+    let leave = tokio::time::timeout(Duration::from_secs(2), observer.recv())
+        .await
+        .expect("presence leave timed out")
+        .unwrap();
+    assert_eq!(leave.event, "presence.leave");
+    assert_eq!(leave.payload["user_id"], "alice");
+    assert_eq!(hub.presence_members("presence:lobby").len(), 1);
+}
+
+#[tokio::test]
+async fn sse_multi_channel_reconnect_replays_every_channel() {
+    let hub = Arc::new(BroadcastHub::new());
+    let first = hub
+        .publish("public:a", "tick", json!({"ch": "a", "n": 1}))
+        .unwrap();
+    hub.publish("public:b", "tick", json!({"ch": "b", "n": 1}))
+        .unwrap();
+    hub.publish("public:a", "tick", json!({"ch": "a", "n": 2}))
+        .unwrap();
+
+    let addr = start_hub(Arc::clone(&hub)).await;
+    let mut response = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channels=public:a,public:b"
+        ))
+        .header("Last-Event-ID", first.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(read_sse_data(&mut response).await);
+    }
+    let channels: Vec<_> = seen
+        .iter()
+        .map(|event| event["channel"].as_str().unwrap().to_string())
+        .collect();
+    assert!(channels.contains(&"public:a".to_string()), "{seen:?}");
+    assert!(channels.contains(&"public:b".to_string()), "{seen:?}");
+}
+
+#[tokio::test]
 async fn sse_denies_private_channel_without_session() {
     let hub = Arc::new(BroadcastHub::new());
     let addr = start_hub(hub).await;

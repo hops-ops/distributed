@@ -264,6 +264,47 @@ fn rfc3339_utc_formats_unix_epoch() {
 }
 
 #[test]
+fn idle_channels_are_evicted_when_the_registry_is_full() {
+    let hub = BroadcastHub::builder().max_channels(2).history(4).build();
+    let session = Session::new();
+    {
+        let _a = hub.subscribe(&session, "public:a", "a").unwrap();
+        hub.unsubscribe("public:a", "a");
+    }
+    {
+        let _b = hub.subscribe(&session, "public:b", "b").unwrap();
+        hub.unsubscribe("public:b", "b");
+    }
+    assert_eq!(hub.channel_count(), 2);
+    let _c = hub.subscribe(&session, "public:c", "c").unwrap();
+    assert_eq!(hub.channel_count(), 2);
+    assert!(hub.history_after("public:a", Some("missing")).is_empty());
+}
+
+#[test]
+fn history_after_channels_replays_every_channel_past_the_stream_cursor() {
+    let hub = BroadcastHub::new();
+    let a1 = hub.publish("public:a", "tick", json!({"n": 1})).unwrap();
+    let b1 = hub.publish("public:b", "tick", json!({"n": 2})).unwrap();
+    let a2 = hub.publish("public:a", "tick", json!({"n": 3})).unwrap();
+    let replay = hub.history_after_channels(&["public:a".into(), "public:b".into()], Some(&a1.id));
+    let ids: Vec<_> = replay.iter().map(|message| message.id.as_str()).collect();
+    assert_eq!(ids, vec![b1.id.as_str(), a2.id.as_str()]);
+}
+
+#[test]
+fn connection_subscription_limit_is_enforced() {
+    let hub = Arc::new(BroadcastHub::builder().max_subscriptions(1).build());
+    let session = Session::new();
+    let mut connection = ConnectionSubscriptions::new(hub);
+    connection.subscribe(&session, "public:a").unwrap();
+    let error = connection
+        .subscribe(&session, "public:b")
+        .expect_err("second channel exceeds the connection cap");
+    assert_eq!(error, BroadcastError::TooManySubscriptions);
+}
+
+#[test]
 fn client_frame_parses_subscribe_unsubscribe_ping() {
     assert_eq!(
         ClientFrame::parse(r#"{"type":"subscribe","channel":"public:news"}"#).unwrap(),
