@@ -27,6 +27,9 @@ pub struct OidcToolkitConfig {
     /// When true, unsigned `x-user-id` / `x-roles` headers are trusted.
     /// Never enable this in production.
     pub dev_bypass: bool,
+    /// Zitadel project whose role claim this application accepts. Roles from
+    /// any other project on the same token are ignored.
+    pub project_id: Option<String>,
     pub oidc: OidcConfig,
 }
 
@@ -55,6 +58,7 @@ impl OidcToolkitConfig {
             authorization_endpoint: None,
             token_endpoint: None,
             dev_bypass: false,
+            project_id: None,
         }
     }
 
@@ -66,8 +70,17 @@ impl OidcToolkitConfig {
         redirect_uri: impl Into<String>,
     ) -> Self {
         let mut config = Self::new(issuer, audience, client_id, redirect_uri);
-        config.oidc.claim_map = ClaimMapConfig::default();
+        config.project_id = Some(config.audience.clone());
+        config.oidc.claim_map = zitadel_claim_map(config.project_id.as_deref());
         config
+    }
+
+    /// Restrict Zitadel project-role claims to this project id.
+    pub fn with_project_id(mut self, project_id: impl Into<String>) -> Self {
+        let project_id = project_id.into();
+        self.oidc.claim_map = zitadel_claim_map(Some(&project_id));
+        self.project_id = Some(project_id);
+        self
     }
 
     /// Offline / test JWKS document (skips HTTP discovery).
@@ -167,7 +180,11 @@ impl OidcAuth {
             .validator
             .validate_token(token)
             .map_err(map_validation)?;
-        claims_from_json(&claims, &self.config.issuer)
+        claims_from_json(
+            &claims,
+            &self.config.issuer,
+            self.config.project_id.as_deref(),
+        )
     }
 
     /// Resolve claims from request headers.
@@ -219,7 +236,26 @@ pub fn bearer_token(authorization: Option<&str>) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
-fn claims_from_json(claims: &Value, issuer: &str) -> IdentityResult<AuthClaims> {
+fn zitadel_claim_map(project_id: Option<&str>) -> ClaimMapConfig {
+    let mut role_claims = vec![
+        "urn:zitadel:iam:org:project:roles".into(),
+        "groups".into(),
+        "roles".into(),
+    ];
+    if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
+        role_claims.insert(0, format!("urn:zitadel:iam:org:project:{project_id}:roles"));
+    }
+    ClaimMapConfig {
+        role_claims,
+        ..ClaimMapConfig::default()
+    }
+}
+
+fn claims_from_json(
+    claims: &Value,
+    issuer: &str,
+    project_id: Option<&str>,
+) -> IdentityResult<AuthClaims> {
     let subject = claims
         .get("sub")
         .and_then(Value::as_str)
@@ -237,12 +273,12 @@ fn claims_from_json(claims: &Value, issuer: &str) -> IdentityResult<AuthClaims> 
     let mut roles = Vec::new();
     collect_roles(claims.get("roles"), &mut roles);
     collect_roles(claims.get("groups"), &mut roles);
-    if let Some(obj) = claims.as_object() {
-        for (key, value) in obj {
-            if key.starts_with("urn:zitadel:iam:org:project:") && key.ends_with(":roles") {
-                collect_roles(Some(value), &mut roles);
-            }
-        }
+    collect_roles(claims.get("urn:zitadel:iam:org:project:roles"), &mut roles);
+    if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
+        collect_roles(
+            claims.get(format!("urn:zitadel:iam:org:project:{project_id}:roles")),
+            &mut roles,
+        );
     }
     roles.sort();
     roles.dedup();

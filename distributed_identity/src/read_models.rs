@@ -165,7 +165,8 @@ impl From<ApiKeyState> for IdentityApiKeys {
     }
 }
 
-/// Organization query row.
+/// Organization query row. Member identities and roles stay on this table, so
+/// ordinary `user` sessions cannot list it: that would enumerate every tenant.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
 #[table("identity_organizations")]
 pub struct IdentityOrganizations {
@@ -178,9 +179,7 @@ pub struct IdentityOrganizations {
 
 impl AuthorizedReadModel for IdentityOrganizations {
     fn permissions() -> ModelPermissions<Self> {
-        ModelPermissions::new()
-            .grant("user", read().all_columns())
-            .grant("admin", read().all_columns())
+        ModelPermissions::new().grant("admin", read().all_columns())
     }
 }
 
@@ -208,10 +207,21 @@ pub struct IdentityInvitations {
     pub accepted_by: Option<String>,
 }
 
+/// Rows an invited account may read: the invitation addressed to its email,
+/// or one it already accepted.
+pub fn invitation_visible_to_user() -> distributed::graphql::FilterExpr {
+    col("email")
+        .eq(claim("x-email"))
+        .or(col("accepted_by").eq(claim("x-user-id")))
+}
+
 impl AuthorizedReadModel for IdentityInvitations {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
-            .grant("user", read().all_columns())
+            .grant(
+                "user",
+                read().all_columns().rows(invitation_visible_to_user()),
+            )
             .grant("admin", read().all_columns())
     }
 }
@@ -282,5 +292,74 @@ mod tests {
         assert!(!permissions.contains_key("user"));
         assert!(permissions.contains_key("machine"));
         assert!(permissions.contains_key("admin"));
+    }
+
+    #[test]
+    fn organizations_are_hidden_from_plain_users() {
+        let permissions = IdentityOrganizations::permissions().by_role();
+        assert!(!permissions.contains_key("user"));
+        assert!(permissions.contains_key("admin"));
+    }
+
+    #[test]
+    fn invitations_are_scoped_to_the_invited_account() {
+        use distributed::graphql::{LitValue, Truth};
+        use distributed::read_model::RelationalReadModel;
+        use serde_json::{json, Map};
+
+        let permissions = IdentityInvitations::permissions().by_role();
+        assert!(permissions.contains_key("user"));
+        assert!(permissions.contains_key("admin"));
+
+        let schema = IdentityInvitations::schema();
+        let policy = invitation_visible_to_user();
+        let row = |email: &str, accepted_by: Option<&str>| {
+            let mut row = Map::new();
+            row.insert("invitation_id".into(), json!("inv-1"));
+            row.insert("org_id".into(), json!("org-a"));
+            row.insert("email".into(), json!(email));
+            row.insert("role".into(), json!("member"));
+            row.insert("expires_at_ms".into(), json!(1));
+            row.insert("status".into(), json!("pending"));
+            row.insert(
+                "accepted_by".into(),
+                accepted_by.map_or(json!(null), |id| json!(id)),
+            );
+            row
+        };
+        let claims = |header: &str| match header {
+            "x-email" => Some(LitValue::String("ada@example.com".into())),
+            "x-user-id" => Some(LitValue::String("user-ada".into())),
+            _ => None,
+        };
+        let resolve = |claim: &distributed::graphql::ClaimRef,
+                       _: &distributed::table::ColumnType| {
+            claims(&claim.header)
+        };
+
+        assert_eq!(
+            policy.evaluate(schema, &row("ada@example.com", None), &resolve),
+            Truth::True
+        );
+        assert_eq!(
+            policy.evaluate(
+                schema,
+                &row("other@example.com", Some("user-ada")),
+                &resolve
+            ),
+            Truth::True
+        );
+        assert_ne!(
+            policy.evaluate(schema, &row("other@example.com", None), &resolve),
+            Truth::True
+        );
+        assert_ne!(
+            policy.evaluate(
+                schema,
+                &row("other@example.com", Some("user-other")),
+                &resolve
+            ),
+            Truth::True
+        );
     }
 }

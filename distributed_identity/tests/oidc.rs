@@ -88,6 +88,35 @@ fn valid_jwks_token_extracts_sub_email_name_and_roles() {
 }
 
 #[test]
+fn zitadel_roles_from_another_project_are_ignored() {
+    let keys = mint_keys();
+    let auth = OidcAuth::new(
+        OidcToolkitConfig::zitadel(
+            "https://issuer.example",
+            "project-app",
+            "client",
+            "http://localhost/callback",
+        )
+        .with_static_jwks(&keys.jwks),
+    );
+    let jwt = token(
+        &keys,
+        json!({
+            "iss": "https://issuer.example",
+            "aud": "project-app",
+            "sub": "sub-1",
+            "exp": now() + 600,
+            "iat": now(),
+            "urn:zitadel:iam:org:project:project-app:roles": { "user": { "org": "org-1" } },
+            "urn:zitadel:iam:org:project:project-other:roles": { "admin": { "org": "org-2" } },
+        }),
+    );
+    let claims = auth.verify_token(&jwt).unwrap();
+    assert_eq!(claims.roles, ["user"]);
+    assert!(!claims.roles.iter().any(|role| role == "admin"));
+}
+
+#[test]
 fn expired_and_wrong_audience_tokens_are_rejected() {
     let keys = mint_keys();
     let auth = OidcAuth::new(
