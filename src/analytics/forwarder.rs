@@ -26,6 +26,10 @@ pub struct EventMapping {
     /// Payload field used as `group_id` / `org_id` when the session has no org.
     pub group_id_field: Option<String>,
     /// Payload fields copied into properties after redaction.
+    ///
+    /// An empty list copies [`super::AnalyticsConfig::custom_property_allowlist`]
+    /// when that allowlist is set, and copies no custom fields otherwise.
+    /// When the allowlist is set, only keys present in both lists are copied.
     pub properties: Vec<String>,
 }
 
@@ -60,6 +64,9 @@ impl EventMapping {
     }
 
     /// Copy these payload fields into analytics properties.
+    ///
+    /// When [`super::AnalyticsConfig::custom_property_allowlist`] is set, a
+    /// mapped key is copied only if it is also on that allowlist.
     pub fn properties(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.properties = fields.into_iter().map(Into::into).collect();
         self
@@ -288,14 +295,8 @@ fn event_from_message(
     {
         properties.insert("correlation_id".into(), json!(correlation));
     }
-    if let Some(mapping) = mapping {
-        for key in &mapping.properties {
-            insert_custom_property(&mut properties, key, payload.get(key), &config.redact_keys);
-        }
-    } else if let Some(allow) = config.custom_property_allowlist.as_ref() {
-        for key in allow {
-            insert_custom_property(&mut properties, key, payload.get(key), &config.redact_keys);
-        }
+    for key in custom_property_keys(mapping, config) {
+        insert_custom_property(&mut properties, key, payload.get(key), &config.redact_keys);
     }
     if config.capture_payload {
         properties.insert("payload".into(), redact_value(payload, &config.redact_keys));
@@ -378,6 +379,36 @@ fn looks_like_occurrence(bytes: &[u8]) -> bool {
         .ok()
         .and_then(|value| value.get("occurrence_version").cloned())
         .is_some()
+}
+
+/// Custom payload keys copied for one forwarded event.
+///
+/// A mapping with requested properties starts from that list. A mapping with
+/// no requested properties, or no mapping, starts from the client allowlist.
+/// When the allowlist is set, the result is the intersection of those keys.
+fn custom_property_keys<'a>(
+    mapping: Option<&'a EventMapping>,
+    config: &'a super::AnalyticsConfig,
+) -> Vec<&'a str> {
+    let requested: Vec<&str> = match mapping {
+        Some(mapping) if !mapping.properties.is_empty() => {
+            mapping.properties.iter().map(String::as_str).collect()
+        }
+        _ => config
+            .custom_property_allowlist
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(String::as_str)
+            .collect(),
+    };
+    match config.custom_property_allowlist.as_deref() {
+        Some(allow) => requested
+            .into_iter()
+            .filter(|key| allow.iter().any(|allowed| allowed == key))
+            .collect(),
+        None => requested,
+    }
 }
 
 fn insert_custom_property(

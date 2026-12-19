@@ -30,6 +30,11 @@ pub struct AnalyticsConfig {
     pub org_claim_keys: Vec<String>,
     /// When set, only these custom property keys are copied from command input
     /// or event payload (after redaction). Framework fields are always kept.
+    ///
+    /// Event mappings intersect this list: a mapped key is copied only when it
+    /// is also named here. A mapping with no requested properties copies this
+    /// list. `None` leaves command capture with no custom fields and lets an
+    /// event mapping copy the keys it names.
     pub custom_property_allowlist: Option<Vec<String>>,
     /// Copy redacted command input / event payload into `properties.payload`.
     /// Off by default so payloads never leave the process unless asked.

@@ -349,6 +349,86 @@ async fn bus_forwarder_maps_domain_events_and_redacts_payload_fields() {
 }
 
 #[tokio::test]
+async fn mapped_raw_event_properties_intersect_the_client_allowlist() {
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.custom_property_allowlist = Some(vec!["status".into()]);
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let forwarder = AnalyticsBusForwarder::new(
+        client.clone(),
+        vec![EventMapping::new("todo.created").properties(["title", "password", "status"])],
+    );
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        serde_json::to_vec(&json!({
+            "id": "t1",
+            "title": "milk",
+            "password": "secret",
+            "status": "open"
+        }))
+        .unwrap(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].properties["status"], "open");
+    assert!(events[0].properties.get("title").is_none());
+    assert!(events[0].properties.get("password").is_none());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn mapping_without_properties_copies_the_client_allowlist() {
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.custom_property_allowlist = Some(vec!["title".into()]);
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let forwarder =
+        AnalyticsBusForwarder::new(client.clone(), vec![EventMapping::new("todo.created")]);
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        serde_json::to_vec(&json!({
+            "id": "t1",
+            "title": "milk",
+            "password": "secret"
+        }))
+        .unwrap(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].properties["title"], "milk");
+    assert!(events[0].properties.get("password").is_none());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn mapping_without_properties_or_allowlist_copies_no_custom_fields() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(sink.clone()),
+    );
+    let forwarder =
+        AnalyticsBusForwarder::new(client.clone(), vec![EventMapping::new("todo.created")]);
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        serde_json::to_vec(&json!({ "id": "t1", "title": "milk" })).unwrap(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].properties.get("title").is_none());
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn excluded_domain_events_are_not_forwarded() {
     let sink = InMemoryAnalyticsSink::new();
     let client = AnalyticsClient::start(
@@ -749,6 +829,148 @@ async fn occurrence_envelope_maps_decoded_body_and_redacts_nested_secrets() {
     assert_eq!(events[0].properties["idempotency_key"], occurrence.id());
     assert_eq!(events[0].properties["aggregate_id"], "t1");
     assert_eq!(events[0].properties["aggregate_type"], "secret_todo");
+    assert!(
+        !events[0].to_json().to_string().contains("hunter2"),
+        "secret must not reach the sink: {}",
+        events[0].to_json()
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn occurrence_mapping_properties_intersect_the_client_allowlist() {
+    use crate::outbox_worker::OutboxStore;
+
+    #[derive(
+        Clone, Debug, PartialEq, Eq, Serialize, Deserialize, crate::domain_event::DomainState,
+    )]
+    #[domain_state(version = 1)]
+    struct AllowlistTodoState {
+        id: String,
+        title: String,
+        password: String,
+        status: String,
+    }
+
+    #[derive(Default, crate::Snapshot)]
+    struct AllowlistTodo {
+        entity: crate::Entity,
+        title: String,
+        password: String,
+        status: String,
+    }
+
+    impl From<&AllowlistTodo> for AllowlistTodoState {
+        fn from(todo: &AllowlistTodo) -> Self {
+            Self {
+                id: todo.entity.id().to_string(),
+                title: todo.title.clone(),
+                password: todo.password.clone(),
+                status: todo.status.clone(),
+            }
+        }
+    }
+
+    #[crate::sourced(
+        entity,
+        aggregate_type = "allowlist_todo",
+        domain_state = AllowlistTodoState
+    )]
+    impl AllowlistTodo {
+        #[event("allowlist_todo.created", version = 1, domain)]
+        fn create(&mut self, id: String, title: String, password: String, status: String) {
+            self.entity.set_id(id);
+            self.title = title;
+            self.password = password;
+            self.status = status;
+        }
+    }
+
+    #[derive(Deserialize, crate::command::CommandInput)]
+    struct CreateAllowlistTodo {
+        id: String,
+        title: String,
+        password: String,
+        status: String,
+    }
+
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.custom_property_allowlist = Some(vec!["status".into()]);
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let repo = InMemoryRepository::new();
+    let service = Service::new().named("analytics-allowlist").routes(
+        Routes::new()
+            .with_repo(repo.clone().aggregate::<AllowlistTodo>())
+            .typed_command(
+                typed_command::<CreateAllowlistTodo, Succeeded<PingOutput>>(
+                    "allowlist_todo.create",
+                )
+                .roles(["user"]),
+            )
+            .handle(
+                |context: &CausalCommandContext<'_, AllowlistTodo>, input: CreateAllowlistTodo| {
+                    let result = (|| {
+                        let mut todo = context.create();
+                        todo.create(input.id.clone(), input.title, input.password, input.status)?;
+                        context
+                            .publish_events()
+                            .commit(todo)?
+                            .succeeded(PingOutput { id: input.id })
+                    })();
+                    async move { result }
+                },
+            ),
+    );
+    service
+        .dispatch_causal(
+            "allowlist_todo.create",
+            &command_id(11),
+            json!({
+                "id": "t1",
+                "title": "milk",
+                "password": "hunter2",
+                "status": "open"
+            }),
+            session_alice(),
+            principal(),
+        )
+        .await
+        .unwrap();
+    let pending = repo.outbox_store().pending(10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let occurrence = pending[0].domain_event_occurrence().unwrap();
+
+    let bus = InMemoryBus::new();
+    bus.publish_message(
+        Message::new(
+            occurrence.descriptor().name.to_string(),
+            MessageKind::Event,
+            pending[0].payload.clone(),
+        )
+        .with_id(occurrence.id().to_string()),
+    )
+    .await
+    .unwrap();
+    let forwarder = Arc::new(AnalyticsBusForwarder::new(
+        client.clone(),
+        vec![
+            EventMapping::new("allowlist_todo.created").properties(["title", "password", "status"])
+        ],
+    ));
+    bus.subscribe(forwarder, RunOptions::until_idle())
+        .await
+        .unwrap();
+    client.flush().await;
+    let events: Vec<_> = sink
+        .events()
+        .into_iter()
+        .filter(|event| event.source == AnalyticsSource::DomainEvent)
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].properties["status"], "open");
+    assert!(events[0].properties.get("title").is_none());
+    assert!(events[0].properties.get("password").is_none());
     assert!(
         !events[0].to_json().to_string().contains("hunter2"),
         "secret must not reach the sink: {}",
