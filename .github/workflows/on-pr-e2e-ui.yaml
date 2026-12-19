@@ -2,6 +2,7 @@ name: PR e2e-ui
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - 'tests/e2e-ui/**'
       - 'js/src/**'
@@ -17,9 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'ok-to-test') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e-ui:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'ok-to-test') &&
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'ok-to-test')
     uses: ./.github/workflows/integration-e2e-ui.yaml

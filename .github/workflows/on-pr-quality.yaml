@@ -4,6 +4,7 @@ name: Rust Quality Pipeline for PRs
 # The queue checks the cumulative diff. Manual runs and v5 run everything.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   merge_group:
   workflow_dispatch:
   push:
@@ -11,11 +12,15 @@ on:
       - v5
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'ok-to-test') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'ok-to-test') &&
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'ok-to-test')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -108,29 +113,12 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.suites), 'lint')
     uses: ./.github/workflows/on-pr-workflows.yaml
 
+  # A skipped caller reports only "gate". A required job called
+  # "gate / CI gate" must come from a real validation run.
   gate:
-    name: CI gate
-    if: always()
+    if: always() && needs.plan.result != 'skipped'
     needs: [plan, lint, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
-    runs-on: ubuntu-latest
     permissions: {}
-    timeout-minutes: 2
-    steps:
-      - name: Verify every selected suite
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os
-          jobs = json.loads(os.environ["RESULTS"])
-          plan = jobs.pop("plan")
-          if plan["result"] != "success":
-              raise SystemExit("CI planning failed")
-          selected = set(json.loads(plan["outputs"]["suites"]))
-          for name, job in jobs.items():
-              expected = "success" if name in selected else "skipped"
-              if job["result"] != expected:
-                  raise SystemExit(f"{name} was {job['result']}, expected {expected}")
-          if selected - jobs.keys():
-              raise SystemExit(f"Missing suites {selected - jobs.keys()}")
-          PYTHON
+    uses: ./.github/workflows/ci-gate.yaml
+    with:
+      results: ${{ toJSON(needs) }}

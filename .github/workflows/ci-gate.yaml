@@ -1,0 +1,34 @@
+name: Verify CI results
+
+on:
+  workflow_call:
+    inputs:
+      results:
+        type: string
+        required: true
+
+jobs:
+  verify:
+    name: CI gate
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Verify every selected suite
+        env:
+          RESULTS: ${{ inputs.results }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          plan = jobs.pop("plan")
+          if plan["result"] != "success":
+              raise SystemExit("CI planning failed")
+          selected = set(json.loads(plan["outputs"]["suites"]))
+          for name, job in jobs.items():
+              expected = "success" if name in selected else "skipped"
+              if job["result"] != expected:
+                  raise SystemExit(f"{name} was {job['result']}, expected {expected}")
+          if selected - jobs.keys():
+              raise SystemExit(f"Missing suites {selected - jobs.keys()}")
+          PYTHON

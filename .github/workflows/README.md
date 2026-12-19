@@ -7,6 +7,17 @@ existing unbounded-tech quality provider plus the integration/* jobs below —
 
 ## Framework PRs and releases
 
+Apply **`ok-to-test`** to start CI on a PR. This includes draft PRs and
+dependency bots. New pushes run while the label remains. Removing it cancels
+in-flight PR workflows. Changing draft status or editing unrelated labels
+leaves CI alone. Manual dispatch, v5 and main keep their own triggers.
+
+The required check is **`gate / CI gate`**. Without approval the caller
+skips the job named `gate` before any runner starts. It cannot publish a
+successful required verdict. A previous result can remain on an unchanged
+commit, so the queue checks the incoming PR's current label before running
+suites. If GitHub cannot confirm approval, queue validation fails.
+
 GitHub filters these PR workflows with `on.pull_request.paths` before
 allocating runners. Each calls the same reusable workflow as main.
 
@@ -18,7 +29,7 @@ allocating runners. Each calls the same reusable workflow as main.
 | [JS](on-pr-js.yaml) | Client package |
 | [Workflow lint](on-pr-workflows.yaml) | Workflow files |
 
-The core workflow always reports **CI gate**. It checks docs and planner
+The core workflow runs for every approved PR. It checks docs and planner
 tests and verifies the selected jobs. [The planner](../../scripts/ci_plan.py)
 uses both sides of renames, selects individual gateway jobs and routes
 README edits to doctests. [Cargo selection](../../scripts/ci_rust.py)
@@ -27,7 +38,7 @@ Cargo metadata for direct consumers and optional features. Unclassified
 changes select broad validation. Manual dispatch and pushes to v5 run the
 full suite, including the kind deployment.
 
-The merge queue runs **CI gate** on the cumulative diff from the queue base.
+The merge queue runs **gate / CI gate** on the cumulative diff from the queue base.
 This includes independent path-filtered suites. The queue can reuse a
 successful PR workflow when its test merge has the identical Git tree.
 On main, the planner accepts successful PR or queue results from the

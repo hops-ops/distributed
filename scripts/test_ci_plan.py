@@ -5,6 +5,7 @@ import os
 import subprocess
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import ci_plan
@@ -37,6 +38,40 @@ class Selection(unittest.TestCase):
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual(ci_plan.select(paths), expected)
+
+    def test_label_policy_is_consistent_across_native_triggers(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        names = {*ci_plan.NATIVE, "on-pr-quality.yaml", "on-pr-workflows.yaml"}
+        self.assertEqual({p.name for p in workflows.glob("on-pr-*.yaml")}, names)
+        for name in names:
+            with self.subTest(name=name):
+                text = (workflows / name).read_text()
+                self.assertIn("types: [opened, synchronize, reopened, labeled, unlabeled]", text)
+                self.assertIn(
+                    "contains(github.event.pull_request.labels.*.name, 'ok-to-test')", text
+                )
+                self.assertNotIn("pull_request.draft", text)
+                self.assertNotIn("pull_request.user.type", text)
+                # Both the job condition and cancellation group ignore unrelated labels.
+                self.assertEqual(text.count("github.event.label.name == 'ok-to-test'"), 2)
+                self.assertIn("github.event.pull_request.number || github.run_id", text)
+                if name != "on-pr-quality.yaml":
+                    self.assertIn("    paths:", text)
+
+    def test_queue_rechecks_label_even_after_green_pr(self):
+        pr = {"base": {"ref": "main"}, "labels": [{"name": "ok-to-test"}]}
+        with (
+            patch.dict(os.environ, GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-123-head"),
+            patch("ci_plan.api", return_value=pr) as api,
+        ):
+            self.assertEqual(ci_plan.queued_pr(), pr)
+            api.assert_called_once_with("pulls/123")
+            pr["labels"] = [{"name": "dependencies"}]
+            with self.assertRaisesRegex(SystemExit, "ok-to-test"):
+                ci_plan.queued_pr()
+            os.environ["GITHUB_REF"] = "refs/heads/main"
+            with self.assertRaisesRegex(SystemExit, "Cannot identify"):
+                ci_plan.queued_pr()
 
     def test_non_pr_events_select_every_suite(self):
         for event in ("push", "workflow_dispatch"):
@@ -211,6 +246,18 @@ class Reuse(unittest.TestCase):
         for target, replacement in cases:
             with self.subTest(replacement=replacement), patch.dict(target, replacement):
                 self.assertEqual(self.verify(), set())
+
+    def test_unrelated_label_runs_do_not_hide_results(self):
+        runs = self.responses["actions/runs?event=pull_request&head_sha=head&per_page=100"]
+        side = dict(self.run, id=43, referenced_workflows=[])
+        runs["workflow_runs"].insert(0, side)
+        self.responses["actions/runs/43/jobs?per_page=100"] = {
+            "total_count": 1,
+            "jobs": [{"name": "js-client", "conclusion": "skipped"}],
+        }
+        self.assertEqual(self.verify(), {"js-client"})
+        side["conclusion"] = "failure"
+        self.assertEqual(self.verify(), set())
 
     def test_partial_or_unsuccessful_matrix(self):
         for conclusion in ("skipped", "failure", "cancelled", None):
