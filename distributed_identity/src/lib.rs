@@ -1,0 +1,27 @@
+//! Identity, tenancy, and entitlements for [`distributed`].
+//!
+//! This crate is the shared auth surface for apps, `distributed_mcp`, and
+//! automation workers. Webhooks, moderation, feature flags, and the agenda
+//! scheduler live in `distributed_toolkit`.
+
+pub mod crypto;
+pub mod entitlements;
+pub mod error;
+pub mod identity;
+#[cfg(feature = "oidc")]
+pub mod oidc;
+pub mod principal;
+pub mod projections;
+pub mod rbac;
+pub mod read_models;
+pub mod tenancy;
+pub mod zitadel;
+
+pub use entitlements::{Entitlement, EntitlementSubjectKind};
+pub use error::IdentityError;
+pub use identity::{ApiKey, ApiKeyIssue, ApiKeyPrincipalKind, MachineUser, UserAccount};
+pub use principal::{authorize, Permission, Principal, PrincipalKind};
+pub use rbac::OrgRole;
+pub use read_models::AuthUsers;
+pub use tenancy::{Invitation, Organization};
+pub use zitadel::{IdentityUserProvisioned, ZitadelUserProfile};
