@@ -94,13 +94,18 @@ impl ChunkGrid {
     }
 
     /// Chunk that contains world point `(x, y)`.
+    ///
+    /// The axis math runs in `f64` so a finite `f32` position cannot overflow
+    /// the divide. A floored index outside `i32` is rejected: Rust's
+    /// float-to-int cast would otherwise saturate and map distinct
+    /// out-of-range positions onto the same extreme chunk.
     pub fn chunk_at(&self, x: f32, y: f32) -> Result<ChunkCoord, ChunkGridError> {
         if !x.is_finite() || !y.is_finite() {
             return Err(ChunkGridError::InvalidPosition);
         }
         Ok(ChunkCoord {
-            x: ((x - self.origin_x) / self.chunk_size).floor() as i32,
-            y: ((y - self.origin_y) / self.chunk_size).floor() as i32,
+            x: axis_chunk(x, self.origin_x, self.chunk_size)?,
+            y: axis_chunk(y, self.origin_y, self.chunk_size)?,
         })
     }
 
@@ -143,10 +148,11 @@ impl ChunkGrid {
         let mut out = Vec::with_capacity(((radius * 2 + 1) as usize).pow(2));
         for dy in -radius..=radius {
             for dx in -radius..=radius {
-                out.push(ChunkCoord {
-                    x: center.x.saturating_add(dx),
-                    y: center.y.saturating_add(dy),
-                });
+                let (Some(x), Some(y)) = (center.x.checked_add(dx), center.y.checked_add(dy))
+                else {
+                    continue;
+                };
+                out.push(ChunkCoord { x, y });
             }
         }
         out
@@ -283,6 +289,8 @@ pub enum ChunkGridError {
     InvalidPrefix,
     /// World position is not finite.
     InvalidPosition,
+    /// The floored chunk index does not fit in `i32`.
+    OutOfRange,
     /// Hysteresis is negative or not finite.
     InvalidHysteresis,
 }
@@ -294,12 +302,23 @@ impl std::fmt::Display for ChunkGridError {
             Self::InvalidOrigin => "chunk origin must be finite",
             Self::InvalidPrefix => "zone prefix must be non-empty and contain no '.'",
             Self::InvalidPosition => "world position must be finite",
+            Self::OutOfRange => "world position is outside the representable chunk grid",
             Self::InvalidHysteresis => "hysteresis must be a finite number >= 0",
         })
     }
 }
 
 impl std::error::Error for ChunkGridError {}
+
+/// Chunk index of one axis. `f64` keeps the divide finite; the result must
+/// land in `i32` so later casts cannot saturate.
+fn axis_chunk(world: f32, origin: f32, size: f32) -> Result<i32, ChunkGridError> {
+    let index = ((f64::from(world) - f64::from(origin)) / f64::from(size)).floor();
+    if !index.is_finite() || index < f64::from(i32::MIN) || index > f64::from(i32::MAX) {
+        return Err(ChunkGridError::OutOfRange);
+    }
+    Ok(index as i32)
+}
 
 #[cfg(test)]
 mod tests {
@@ -403,5 +422,55 @@ mod tests {
                 .unwrap_err(),
             ChunkGridError::InvalidPrefix
         );
+    }
+
+    #[test]
+    fn rejects_positions_whose_chunk_index_does_not_fit_in_i32() {
+        let grid = ChunkGrid::new(1.0e-20).unwrap();
+        assert_eq!(
+            grid.chunk_at(1.0, 0.0).unwrap_err(),
+            ChunkGridError::OutOfRange
+        );
+        assert_eq!(
+            grid.chunk_at(-1.0, 0.0).unwrap_err(),
+            ChunkGridError::OutOfRange
+        );
+        let wide = ChunkGrid::new(32.0).unwrap();
+        assert_eq!(
+            wide.chunk_at(f32::MAX, 0.0).unwrap_err(),
+            ChunkGridError::OutOfRange
+        );
+        assert_eq!(
+            wide.chunk_at(f32::MIN, 0.0).unwrap_err(),
+            ChunkGridError::OutOfRange
+        );
+        // A representable extreme still maps, and the local frame stays inside.
+        let last = wide.chunk_at(32.0 * (i32::MAX as f32 - 1.0), 0.0);
+        if let Ok(chunk) = last {
+            let (lx, _) = wide.local_of(chunk, 32.0 * (i32::MAX as f32 - 1.0), 0.0);
+            assert!(lx >= 0.0 && lx < wide.chunk_size);
+        }
+    }
+
+    #[test]
+    fn neighborhoods_skip_unrepresentable_offsets_instead_of_duplicating() {
+        let grid = grid();
+        let east = grid.neighborhood(ChunkCoord::new(i32::MAX, 0), 1);
+        assert_eq!(east.len(), 6);
+        assert!(east.contains(&ChunkCoord::new(i32::MAX, 0)));
+        assert!(east.contains(&ChunkCoord::new(i32::MAX - 1, 0)));
+        assert!(!east.iter().any(|c| c.x < i32::MAX - 1));
+        let mut unique = east.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), east.len());
+
+        let corner = grid.observe(ChunkCoord::new(i32::MAX, i32::MAX), 1);
+        assert_eq!(corner.len(), 3);
+        let observed = grid.observe_zone_ids(ChunkCoord::new(i32::MIN, 0), 1);
+        assert_eq!(observed.len(), 5);
+        assert!(!observed
+            .iter()
+            .any(|id| id.contains(&format!("{}", i32::MIN as i64 - 1))));
     }
 }
