@@ -6,9 +6,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::client::{FailingSink, GatedSink};
+use super::client::{FailingSink, GatedSink, NotifyingSink};
 use super::*;
-use crate::bus::{Message, MessageKind, MessageRouter};
+use crate::bus::{Bus, BusConsumer, InMemoryBus, Message, MessageKind, MessageRouter, RunOptions};
 use crate::command::{typed_command, PreparedCommand, Succeeded};
 use crate::command_dispatch::VerifiedPrincipal;
 use crate::microsvc::{CausalCommandContext, HandlerError, Routes, Service, Session, USER_ID_KEY};
@@ -21,6 +21,12 @@ struct PingInput {
     password: Option<String>,
     #[allow(dead_code)]
     title: Option<String>,
+    #[allow(dead_code)]
+    outcome: Option<String>,
+    #[allow(dead_code)]
+    command_id: Option<String>,
+    #[allow(dead_code)]
+    latency_ms: Option<u64>,
 }
 
 #[derive(Serialize, crate::command::CommandOutput)]
@@ -433,4 +439,162 @@ async fn posthog_and_webhook_sinks_post_serialized_batches() {
         webhook_state.authorization.lock().await.as_deref(),
         Some("Bearer tok")
     );
+}
+
+#[tokio::test]
+async fn last_client_drop_flushes_buffered_events() {
+    let sink = NotifyingSink::new();
+    {
+        let client = AnalyticsClient::start(
+            AnalyticsConfig::default()
+                .batch_size(10)
+                .flush_interval(Duration::from_secs(30)),
+            Arc::new(sink.clone()),
+        );
+        client.record(AnalyticsEvent {
+            event_name: "command.todo.ping".into(),
+            distinct_id: "alice".into(),
+            group_id: None,
+            org_id: None,
+            timestamp: "2024-01-01T00:00:00.000Z".into(),
+            properties: serde_json::Map::new(),
+            source: AnalyticsSource::Command,
+        });
+    }
+    sink.wait_for_events().await;
+    assert_eq!(sink.events().len(), 1);
+}
+
+#[test]
+fn empty_forwarder_mappings_are_rejected() {
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default(),
+        Arc::new(InMemoryAnalyticsSink::new()),
+    );
+    match AnalyticsBusForwarder::try_new(client, Vec::new()) {
+        Ok(_) => panic!("empty mappings must be rejected"),
+        Err(error) => assert!(
+            error.to_string().contains("at least one event mapping"),
+            "{error}"
+        ),
+    }
+}
+
+#[test]
+fn prefix_include_filters_subscription_to_concrete_mapping_names() {
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().include_events(["todo.*"]),
+        Arc::new(InMemoryAnalyticsSink::new()),
+    );
+    let forwarder = AnalyticsBusForwarder::new(
+        client,
+        vec![
+            EventMapping::new("todo.created"),
+            EventMapping::new("order.created"),
+        ],
+    );
+    assert_eq!(
+        forwarder.subscription_plan().events,
+        vec!["todo.created".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn in_memory_bus_subscribe_delivers_mapped_events() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default()
+            .batch_size(1)
+            .include_events(["todo.*"]),
+        Arc::new(sink.clone()),
+    );
+    let bus = InMemoryBus::new();
+    bus.publish("todo.created", br#"{"id":"t1","title":"milk"}"#.to_vec())
+        .await
+        .unwrap();
+    bus.publish("order.created", br#"{"id":"o1"}"#.to_vec())
+        .await
+        .unwrap();
+    let forwarder = Arc::new(AnalyticsBusForwarder::new(
+        client.clone(),
+        vec![
+            EventMapping::new("todo.created").properties(["title"]),
+            EventMapping::new("order.created"),
+        ],
+    ));
+    bus.subscribe(forwarder, RunOptions::until_idle())
+        .await
+        .unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1, "prefix filter keeps only todo.created");
+    assert_eq!(events[0].event_name, "todo.created");
+    assert_eq!(events[0].properties["title"], "milk");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn reserved_custom_properties_do_not_overwrite_framework_fields() {
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.custom_property_allowlist = Some(vec![
+        "title".into(),
+        "outcome".into(),
+        "command_id".into(),
+        "latency_ms".into(),
+    ]);
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let service = ping_service(client.clone());
+    dispatch(
+        &service,
+        &command_id(8),
+        json!({
+            "id": "t1",
+            "title": "hello",
+            "outcome": "spoofed",
+            "command_id": "spoofed",
+            "latency_ms": 99999
+        }),
+        session_alice(),
+    )
+    .await
+    .unwrap();
+    client.flush().await;
+    let properties = &sink.events()[0].properties;
+    assert_eq!(properties["title"], "hello");
+    assert_eq!(properties["outcome"], "ok");
+    assert_eq!(properties["command_id"], command_id(8));
+    assert_ne!(properties["latency_ms"], 99999);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn reserved_mapping_properties_do_not_overwrite_forwarder_fields() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(sink.clone()),
+    );
+    let forwarder = AnalyticsBusForwarder::new(
+        client.clone(),
+        vec![EventMapping::new("todo.created").properties(["title", "outcome", "source"])],
+    );
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        serde_json::to_vec(&json!({
+            "id": "t1",
+            "title": "milk",
+            "outcome": "spoofed",
+            "source": "spoofed"
+        }))
+        .unwrap(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    let properties = &sink.events()[0].properties;
+    assert_eq!(properties["title"], "milk");
+    assert_eq!(properties["outcome"], "ok");
+    assert_eq!(properties["source"], "domain_event");
+    client.shutdown().await;
 }

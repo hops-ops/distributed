@@ -9,6 +9,7 @@ use super::config::AnalyticsConfig;
 use super::event::{AnalyticsEvent, AnalyticsSource};
 use super::filter::allowed;
 use super::identity::{aggregate_id, aggregate_type, correlation_id, distinct_id, group_id};
+use super::properties::is_reserved_property;
 use super::redact::{redact_map, redact_value};
 use super::time::rfc3339_utc;
 use crate::microsvc::{CausalDispatchError, CausalDispatchResult, Session};
@@ -157,6 +158,9 @@ fn copy_custom_properties(
         return;
     };
     for key in allow {
+        if is_reserved_property(key) {
+            continue;
+        }
         if let Some(value) = object.get(key) {
             properties.insert(key.clone(), redact_value(value, &config.redact_keys));
         }

@@ -87,6 +87,15 @@ impl AnalyticsConfig {
         self
     }
 
+    /// Capture only these domain event names (exact or `prefix*`).
+    ///
+    /// Prefix patterns filter dispatch. [`super::AnalyticsBusForwarder`] still
+    /// subscribes to the concrete names in its mapping list.
+    pub fn include_events(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.include_events = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+
     /// Bound the in-memory queue. Values below 1 become 1.
     pub fn max_queue_size(mut self, max_queue_size: usize) -> Self {
         self.max_queue_size = max_queue_size.max(1);

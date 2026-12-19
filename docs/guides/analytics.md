@@ -28,7 +28,9 @@ share that path, so attaching the client is enough.
 
 Command input is **not** copied by default. Set `capture_payload` to include
 a redacted `properties.payload`. Custom fields are copied only when listed
-in `custom_property_allowlist`.
+in `custom_property_allowlist`. Names that collide with the framework
+schema (`outcome`, `command_id`, `latency_ms`, `source`, …) are skipped so
+payload fields cannot overwrite those values.
 
 ## Redaction and filters
 
@@ -61,8 +63,12 @@ Use `PostHogSink::new(host, project_api_key)` or
 
 ## Domain events
 
-`AnalyticsBusForwarder` is a `MessageRouter`. Subscribe it like any other
-consumer:
+`AnalyticsBusForwarder` is a `MessageRouter`. Brokers subscribe by concrete
+event name, so pass one mapping per event (for example
+`service.event_names()`). An empty mapping list is rejected: RabbitMQ and
+the other transports skip subscribe when the plan lists no events. Prefix
+filters such as `todo.*` belong on `AnalyticsConfig::include_events`; they
+narrow the mapping list at subscribe time.
 
 ```rust,ignore
 use distributed::analytics::{AnalyticsBusForwarder, EventMapping};
@@ -87,5 +93,6 @@ background batcher (`batch_size`, `flush_interval`). `record` uses
 `distributed.analytics`. A sink error increments `failed` and drops that
 batch. Command results are unchanged.
 
-Call `flush` in tests after dispatch. Call `shutdown` before process exit
-to send the last partial batch.
+Call `flush` in tests after dispatch. Dropping the last `AnalyticsClient`
+handle closes the queue; the worker flushes the last partial batch and
+exits. Call `shutdown` when you need to wait for that flush.

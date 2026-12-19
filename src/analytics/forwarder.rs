@@ -6,6 +6,7 @@ use super::client::AnalyticsClient;
 use super::event::{AnalyticsEvent, AnalyticsSource};
 use super::filter::allowed;
 use super::identity::{aggregate_id, aggregate_type, correlation_id, distinct_id, group_id};
+use super::properties::is_reserved_property;
 use super::redact::{redact_map, redact_value};
 use super::time::rfc3339_utc;
 use crate::bus::{Message, MessageKind, MessageRouter, SubscriptionPlan, TransportError};
@@ -63,11 +64,37 @@ impl EventMapping {
     }
 }
 
+/// Forwarder construction failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwarderConfigError {
+    message: String,
+}
+
+impl ForwarderConfigError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ForwarderConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ForwarderConfigError {}
+
 /// [`MessageRouter`] that turns subscribed domain events into analytics events.
 ///
 /// `bus.subscribe(forwarder, ...)` delivers each matching event. Dispatch
 /// always returns `Ok`: analytics must not nack or retry a committed event.
 /// A full queue drops the analytics copy and leaves the bus delivery acked.
+///
+/// Brokers subscribe by concrete event name. Pass one [`EventMapping`] per
+/// event (for example from [`crate::microsvc::Service::event_names`]). Prefix
+/// filters on [`super::AnalyticsConfig`] still apply at dispatch.
 #[derive(Clone)]
 pub struct AnalyticsBusForwarder {
     client: AnalyticsClient,
@@ -75,10 +102,53 @@ pub struct AnalyticsBusForwarder {
 }
 
 impl AnalyticsBusForwarder {
-    /// Forward events listed in `mappings`. An empty list forwards every event
-    /// that passes the client's include/exclude filters.
+    /// Forward events listed in `mappings`.
+    ///
+    /// # Panics
+    /// When [`Self::try_new`] would fail.
     pub fn new(client: AnalyticsClient, mappings: Vec<EventMapping>) -> Self {
-        Self { client, mappings }
+        Self::try_new(client, mappings).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Forward events listed in `mappings`.
+    ///
+    /// `mappings` must name at least one concrete event. Brokers such as
+    /// RabbitMQ skip subscribe when [`MessageRouter::subscription_plan`] lists
+    /// no events, so an empty mapping list would collect nothing.
+    pub fn try_new(
+        client: AnalyticsClient,
+        mappings: Vec<EventMapping>,
+    ) -> Result<Self, ForwarderConfigError> {
+        if mappings.is_empty() {
+            return Err(ForwarderConfigError::new(
+                "AnalyticsBusForwarder requires at least one event mapping so the bus can subscribe",
+            ));
+        }
+        for mapping in &mappings {
+            if mapping.event.trim().is_empty() {
+                return Err(ForwarderConfigError::new(
+                    "AnalyticsBusForwarder mapping event name must not be empty",
+                ));
+            }
+            if mapping.event.contains('*')
+                || mapping.event.contains('#')
+                || mapping.event.contains('>')
+            {
+                return Err(ForwarderConfigError::new(format!(
+                    "AnalyticsBusForwarder mapping `{}` must be a concrete event name; put prefix filters on AnalyticsConfig::include_events",
+                    mapping.event
+                )));
+            }
+        }
+        Ok(Self { client, mappings })
+    }
+
+    /// One mapping per concrete event name, with no extra field mapping.
+    pub fn for_events(
+        client: AnalyticsClient,
+        events: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, ForwarderConfigError> {
+        Self::try_new(client, events.into_iter().map(EventMapping::new).collect())
     }
 
     /// Client this forwarder records onto.
@@ -113,25 +183,18 @@ impl MessageRouter for AnalyticsBusForwarder {
     }
 
     fn subscription_plan(&self) -> SubscriptionPlan {
-        let events = if self.mappings.is_empty() {
-            self.client
-                .config()
-                .include_events
-                .clone()
-                .unwrap_or_default()
-        } else {
-            self.mappings
-                .iter()
-                .map(|mapping| mapping.event.clone())
-                .filter(|name| {
-                    allowed(
-                        name,
-                        self.client.config().include_events.as_deref(),
-                        &self.client.config().exclude_events,
-                    )
-                })
-                .collect()
-        };
+        let events = self
+            .mappings
+            .iter()
+            .map(|mapping| mapping.event.clone())
+            .filter(|name| {
+                allowed(
+                    name,
+                    self.client.config().include_events.as_deref(),
+                    &self.client.config().exclude_events,
+                )
+            })
+            .collect();
         SubscriptionPlan {
             commands: Vec::new(),
             events,
@@ -209,15 +272,11 @@ fn event_from_message(
     }
     if let Some(mapping) = mapping {
         for key in &mapping.properties {
-            if let Some(value) = payload.get(key) {
-                properties.insert(key.clone(), redact_value(value, &config.redact_keys));
-            }
+            insert_custom_property(&mut properties, key, payload.get(key), &config.redact_keys);
         }
     } else if let Some(allow) = config.custom_property_allowlist.as_ref() {
         for key in allow {
-            if let Some(value) = payload.get(key) {
-                properties.insert(key.clone(), redact_value(value, &config.redact_keys));
-            }
+            insert_custom_property(&mut properties, key, payload.get(key), &config.redact_keys);
         }
     }
     if config.capture_payload {
@@ -237,6 +296,20 @@ fn event_from_message(
         properties,
         source: AnalyticsSource::DomainEvent,
     })
+}
+
+fn insert_custom_property(
+    properties: &mut Map<String, Value>,
+    key: &str,
+    value: Option<&Value>,
+    redact_keys: &[String],
+) {
+    if is_reserved_property(key) {
+        return;
+    }
+    if let Some(value) = value {
+        properties.insert(key.to_string(), redact_value(value, redact_keys));
+    }
 }
 
 fn session_from_message(message: &Message) -> Session {

@@ -20,6 +20,7 @@ mod filter;
 mod forwarder;
 mod identity;
 mod middleware;
+mod properties;
 mod redact;
 mod sink;
 mod time;
@@ -30,7 +31,7 @@ mod tests;
 pub use client::AnalyticsClient;
 pub use config::AnalyticsConfig;
 pub use event::{AnalyticsEvent, AnalyticsSource};
-pub use forwarder::{AnalyticsBusForwarder, EventMapping};
+pub use forwarder::{AnalyticsBusForwarder, EventMapping, ForwarderConfigError};
 pub use middleware::{AnalyticsCommandMiddleware, CommandCapture};
 pub use sink::{
     AnalyticsSink, AnalyticsSinkError, InMemoryAnalyticsSink, PostHogSink, WebhookAnalyticsSink,
