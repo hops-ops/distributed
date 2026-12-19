@@ -1,7 +1,9 @@
 //! Party leader, members, invites, and ready state.
 //!
 //! One [`Party`] per `party_id`. The founder is the leader. Only the leader
-//! invites, kicks, transfers leadership, or disbands.
+//! invites, revokes invites, kicks, transfers leadership, or disbands.
+//! Invitees may accept or decline. Pending invites count against the member
+//! cap until they are accepted, declined, or revoked.
 
 #![allow(missing_docs)]
 
@@ -19,6 +21,10 @@ pub const CREATE: &str = Create::COMMAND;
 pub const INVITE: &str = Invite::COMMAND;
 /// Accept an invite.
 pub const ACCEPT: &str = Accept::COMMAND;
+/// Decline an invite (invitee).
+pub const DECLINE: &str = Decline::COMMAND;
+/// Revoke a pending invite (leader).
+pub const REVOKE: &str = Revoke::COMMAND;
 /// Leave the party.
 pub const LEAVE: &str = Leave::COMMAND;
 /// Kick a member (leader).
@@ -81,6 +87,8 @@ pub struct PartyState {
     pub ready_ids: Vec<String>,
     /// Pending invitee ids.
     pub invite_ids: Vec<String>,
+    /// Member count (discovery field).
+    pub member_count: u32,
     /// True when every member is ready and the party is non-empty.
     pub all_ready: bool,
 }
@@ -100,6 +108,7 @@ impl From<&Party> for PartyState {
             member_ids: party.members.iter().map(|m| m.player_id.clone()).collect(),
             ready_ids: ready_ids.clone(),
             invite_ids: party.invites.clone(),
+            member_count: party.members.len() as u32,
             all_ready: !party.members.is_empty() && ready_ids.len() == party.members.len(),
         }
     }
@@ -189,6 +198,51 @@ impl Party {
             return Err(format!("party is full ({PARTY_MEMBERS_MAX})"));
         }
         self.invite_accepted(actor).map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Decline a pending invite. Already declined is a no-op.
+    #[command(
+        "party.decline",
+        shard = party_id,
+        load = required,
+        outcome = succeeded,
+        roles = ["player"]
+    )]
+    pub fn decline(
+        &mut self,
+        #[principal] actor: &str,
+        input: PartyIdInput,
+    ) -> Result<PartyState, String> {
+        let _ = input;
+        self.require_active()?;
+        let actor = require_id("player_id", actor)?;
+        if !self.invites.iter().any(|id| id == &actor) {
+            return Ok(self.state());
+        }
+        self.invite_declined(actor).map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Revoke a pending invite. Leader only. Already gone is a no-op.
+    #[command(
+        "party.revoke",
+        shard = party_id,
+        load = required,
+        outcome = succeeded,
+        roles = ["player"]
+    )]
+    pub fn revoke(
+        &mut self,
+        #[principal] actor: &str,
+        input: PartyTargetInput,
+    ) -> Result<PartyState, String> {
+        self.require_leader(actor)?;
+        let player_id = require_id("player_id", &input.player_id)?;
+        if !self.invites.iter().any(|id| id == &player_id) {
+            return Ok(self.state());
+        }
+        self.invite_revoked(player_id).map_err(|e| e.to_string())?;
         Ok(self.state())
     }
 
@@ -357,6 +411,16 @@ impl Party {
         });
     }
 
+    #[event("party.invite_declined", version = 1, domain)]
+    fn invite_declined(&mut self, player_id: String) {
+        self.invites.retain(|id| id != &player_id);
+    }
+
+    #[event("party.invite_revoked", version = 1, domain)]
+    fn invite_revoked(&mut self, player_id: String) {
+        self.invites.retain(|id| id != &player_id);
+    }
+
     #[event("party.left", version = 1, domain)]
     fn left(&mut self, player_id: String) {
         self.members.retain(|m| m.player_id != player_id);
@@ -463,6 +527,8 @@ pub fn mount_party(cell: AggregateCell<Party>) -> AggregateCell<Party> {
     cell.mount(Create)
         .mount(Invite)
         .mount(Accept)
+        .mount(Decline)
+        .mount(Revoke)
         .mount(Leave)
         .mount(Kick)
         .mount(TransferLeader)
@@ -515,6 +581,65 @@ mod tests {
             )
             .unwrap();
         assert!(party.state().all_ready);
+    }
+
+    #[test]
+    fn declining_or_revoking_an_invite_frees_a_reserved_slot() {
+        let mut party = Party::default();
+        party.create("party-1", "p1").unwrap();
+        for i in 2..=PARTY_MEMBERS_MAX {
+            party
+                .invite(
+                    "p1",
+                    PartyTargetInput {
+                        party_id: "party-1".into(),
+                        player_id: format!("p{i}"),
+                    },
+                )
+                .unwrap();
+        }
+        let full = party
+            .invite(
+                "p1",
+                PartyTargetInput {
+                    party_id: "party-1".into(),
+                    player_id: "overflow".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(full.contains("party is full"));
+        party
+            .decline(
+                "p2",
+                PartyIdInput {
+                    party_id: "party-1".into(),
+                },
+            )
+            .unwrap();
+        party
+            .invite(
+                "p1",
+                PartyTargetInput {
+                    party_id: "party-1".into(),
+                    player_id: "p9".into(),
+                },
+            )
+            .unwrap();
+        party
+            .revoke(
+                "p1",
+                PartyTargetInput {
+                    party_id: "party-1".into(),
+                    player_id: "p3".into(),
+                },
+            )
+            .unwrap();
+        assert!(!party
+            .state()
+            .invite_ids
+            .iter()
+            .any(|id| id == "p2" || id == "p3"));
+        assert!(party.state().invite_ids.iter().any(|id| id == "p9"));
     }
 
     #[test]

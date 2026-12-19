@@ -426,6 +426,67 @@ async fn party_leader_invites_ready_and_transfer() {
 }
 
 #[tokio::test]
+async fn party_decline_and_revoke_release_reserved_invite_slots() {
+    let clock = clock();
+    let cell = mount_party(cell("Party", "party-cap", &clock));
+    let leader = session("p1", "player");
+    dispatch(
+        &cell,
+        "party.create",
+        json!({ "party_id": "party-cap" }),
+        leader.clone(),
+    )
+    .await
+    .unwrap();
+    for i in 2..=8 {
+        dispatch(
+            &cell,
+            "party.invite",
+            json!({ "party_id": "party-cap", "player_id": format!("p{i}") }),
+            leader.clone(),
+        )
+        .await
+        .unwrap();
+    }
+    let full = dispatch(
+        &cell,
+        "party.invite",
+        json!({ "party_id": "party-cap", "player_id": "overflow" }),
+        leader.clone(),
+    )
+    .await;
+    assert!(rejected_with(full.as_ref().unwrap_err(), "party is full"));
+
+    dispatch(
+        &cell,
+        "party.decline",
+        json!({ "party_id": "party-cap" }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "party.revoke",
+        json!({ "party_id": "party-cap", "player_id": "p3" }),
+        leader.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "party.invite",
+        json!({ "party_id": "party-cap", "player_id": "p9" }),
+        leader,
+    )
+    .await
+    .unwrap();
+    let state = cell.load().await.unwrap().unwrap().state();
+    assert!(!state.invite_ids.iter().any(|id| id == "p2" || id == "p3"));
+    assert!(state.invite_ids.iter().any(|id| id == "p9"));
+}
+
+#[tokio::test]
 async fn content_review_is_rbac_gated_and_keeps_an_audit_trail() {
     let clock = clock();
     let cell = mount_content_review(cell("ContentReview", "r1", &clock));

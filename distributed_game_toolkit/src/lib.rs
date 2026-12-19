@@ -53,7 +53,7 @@ pub use guild::{
 };
 pub use party::{
     mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,
-    SetReadyInput, PARTY,
+    SetReadyInput, DECLINE, PARTY, REVOKE,
 };
 pub use play_session::{
     mount_play_session, LoginInput, PlaySession, PlaySessionState, SessionIdInput, DISCONNECT,
