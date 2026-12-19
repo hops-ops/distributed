@@ -3,8 +3,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Mutex;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,6 +48,80 @@ fn k8s_label_value(raw: &str) -> String {
         raw.to_string()
     } else {
         attempt_label(raw)
+    }
+}
+
+/// Serializes allocation of one attempt on this allocator instance.
+#[derive(Clone, Debug, Default)]
+struct AttemptLocks {
+    gates: Arc<Mutex<HashMap<String, Arc<AttemptGate>>>>,
+}
+
+#[derive(Debug, Default)]
+struct AttemptGate {
+    held: AtomicBool,
+    waiters: Mutex<Vec<std::task::Waker>>,
+}
+
+struct AttemptGuard {
+    gate: Arc<AttemptGate>,
+}
+
+impl Drop for AttemptGuard {
+    fn drop(&mut self) {
+        self.gate.held.store(false, Ordering::SeqCst);
+        let waiters = std::mem::take(&mut *self.gate.waiters.lock().expect("attempt waiters"));
+        for waiter in waiters {
+            waiter.wake();
+        }
+    }
+}
+
+struct AttemptLock<'a> {
+    locks: &'a AttemptLocks,
+    attempt_id: String,
+}
+
+impl Future for AttemptLock<'_> {
+    type Output = AttemptGuard;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let gate = {
+            let mut gates = self.locks.gates.lock().expect("attempt locks");
+            gates
+                .entry(self.attempt_id.clone())
+                .or_insert_with(|| Arc::new(AttemptGate::default()))
+                .clone()
+        };
+        if gate
+            .held
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return Poll::Ready(AttemptGuard { gate });
+        }
+        gate.waiters
+            .lock()
+            .expect("attempt waiters")
+            .push(cx.waker().clone());
+        if gate
+            .held
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            Poll::Ready(AttemptGuard { gate })
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl AttemptLocks {
+    fn acquire(&self, attempt_id: &str) -> AttemptLock<'_> {
+        AttemptLock {
+            locks: self,
+            attempt_id: attempt_id.to_string(),
+        }
     }
 }
 
@@ -550,12 +627,17 @@ impl AgonesConfig {
 pub struct AgonesAllocator<C> {
     config: AgonesConfig,
     client: C,
+    attempt_locks: AttemptLocks,
 }
 
 impl<C> AgonesAllocator<C> {
     /// Allocator with `config` and HTTP `client`.
     pub fn new(config: AgonesConfig, client: C) -> Self {
-        Self { config, client }
+        Self {
+            config,
+            client,
+            attempt_locks: AttemptLocks::default(),
+        }
     }
 
     /// Config.
@@ -735,7 +817,33 @@ impl<C: JsonHttpClient> AgonesAllocator<C> {
             }
         }
         found.sort_by(|left, right| left.allocation_id.cmp(&right.allocation_id));
-        Ok(found.into_iter().next())
+        let mut found = found.into_iter();
+        let Some(keep) = found.next() else {
+            return Ok(None);
+        };
+        // Concurrent callers can both miss the first list and both allocate.
+        // Keep the lowest allocation id so every caller returns the same server.
+        for extra in found {
+            self.release_gameserver(&extra.allocation_id).await?;
+        }
+        Ok(Some(keep))
+    }
+
+    async fn release_gameserver(&self, allocation_id: &str) -> Result<(), AllocatorError> {
+        // Agones returns the GameServer to Ready by deleting the
+        // allocation is not a thing; the GameServer itself is deleted
+        // or the SDK `Shutdown`s. We DELETE the GameServer resource.
+        let url = format!(
+            "{}/apis/agones.dev/v1/namespaces/{}/gameservers/{allocation_id}",
+            self.config.endpoint, self.config.namespace
+        );
+        let headers = self.headers();
+        let status = self.client.delete(&url, &headers).await?;
+        if status == 404 || (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(AllocatorError(format!("agones release HTTP {status}")))
+        }
     }
 }
 
@@ -745,6 +853,11 @@ impl<C: JsonHttpClient> MatchAllocator for AgonesAllocator<C> {
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
         Box::pin(async move {
+            let _guard = if request.attempt_id.is_empty() {
+                None
+            } else {
+                Some(self.attempt_locks.acquire(&request.attempt_id).await)
+            };
             if let Some(existing) = self.find_attempt(&request).await? {
                 return Ok(existing);
             }
@@ -753,6 +866,9 @@ impl<C: JsonHttpClient> MatchAllocator for AgonesAllocator<C> {
             let headers = self.headers();
             match self.client.post_json(&url, &headers, &body).await {
                 Ok((status, response)) if (200..300).contains(&status) => {
+                    if let Some(kept) = self.find_attempt(&request).await? {
+                        return Ok(kept);
+                    }
                     self.parse_allocation(&request, &response)
                 }
                 Ok((status, response)) => {
@@ -774,22 +890,7 @@ impl<C: JsonHttpClient> MatchAllocator for AgonesAllocator<C> {
     }
 
     fn release<'a>(&'a self, allocation_id: &'a str) -> BoxFuture<'a, Result<(), AllocatorError>> {
-        Box::pin(async move {
-            // Agones returns the GameServer to Ready by deleting the
-            // allocation is not a thing; the GameServer itself is deleted
-            // or the SDK `Shutdown`s. We DELETE the GameServer resource.
-            let url = format!(
-                "{}/apis/agones.dev/v1/namespaces/{}/gameservers/{allocation_id}",
-                self.config.endpoint, self.config.namespace
-            );
-            let headers = self.headers();
-            let status = self.client.delete(&url, &headers).await?;
-            if status == 404 || (200..300).contains(&status) {
-                Ok(())
-            } else {
-                Err(AllocatorError(format!("agones release HTTP {status}")))
-            }
-        })
+        Box::pin(async move { self.release_gameserver(allocation_id).await })
     }
 }
 
@@ -875,12 +976,17 @@ impl FlyMachinesConfig {
 pub struct FlyMachinesAllocator<C> {
     config: FlyMachinesConfig,
     client: C,
+    attempt_locks: AttemptLocks,
 }
 
 impl<C> FlyMachinesAllocator<C> {
     /// Allocator with `config` and HTTP `client`.
     pub fn new(config: FlyMachinesConfig, client: C) -> Self {
-        Self { config, client }
+        Self {
+            config,
+            client,
+            attempt_locks: AttemptLocks::default(),
+        }
     }
 
     /// Config.
@@ -1008,7 +1114,25 @@ impl<C: JsonHttpClient> FlyMachinesAllocator<C> {
             }
         }
         found.sort_by(|left, right| left.allocation_id.cmp(&right.allocation_id));
-        Ok(found.into_iter().next())
+        let mut found = found.into_iter();
+        let Some(keep) = found.next() else {
+            return Ok(None);
+        };
+        for extra in found {
+            self.release_machine(&extra.allocation_id).await?;
+        }
+        Ok(Some(keep))
+    }
+
+    async fn release_machine(&self, allocation_id: &str) -> Result<(), AllocatorError> {
+        let url = self.config.delete_url(allocation_id);
+        let headers = self.headers();
+        let status = self.client.delete(&url, &headers).await?;
+        if status == 404 || (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(AllocatorError(format!("fly release HTTP {status}")))
+        }
     }
 }
 
@@ -1018,6 +1142,11 @@ impl<C: JsonHttpClient> MatchAllocator for FlyMachinesAllocator<C> {
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
         Box::pin(async move {
+            let _guard = if request.attempt_id.is_empty() {
+                None
+            } else {
+                Some(self.attempt_locks.acquire(&request.attempt_id).await)
+            };
             if let Some(existing) = self.find_attempt(&request).await? {
                 return Ok(existing);
             }
@@ -1026,6 +1155,9 @@ impl<C: JsonHttpClient> MatchAllocator for FlyMachinesAllocator<C> {
             let headers = self.headers();
             match self.client.post_json(&url, &headers, &body).await {
                 Ok((status, response)) if (200..300).contains(&status) => {
+                    if let Some(kept) = self.find_attempt(&request).await? {
+                        return Ok(kept);
+                    }
                     self.parse_machine(&request, &response)
                 }
                 Ok((status, response)) => {
@@ -1047,16 +1179,7 @@ impl<C: JsonHttpClient> MatchAllocator for FlyMachinesAllocator<C> {
     }
 
     fn release<'a>(&'a self, allocation_id: &'a str) -> BoxFuture<'a, Result<(), AllocatorError>> {
-        Box::pin(async move {
-            let url = self.config.delete_url(allocation_id);
-            let headers = self.headers();
-            let status = self.client.delete(&url, &headers).await?;
-            if status == 404 || (200..300).contains(&status) {
-                Ok(())
-            } else {
-                Err(AllocatorError(format!("fly release HTTP {status}")))
-            }
-        })
+        Box::pin(async move { self.release_machine(allocation_id).await })
     }
 }
 
@@ -1365,6 +1488,162 @@ mod tests {
         assert_eq!(first.allocation_id, "gs-lost");
         assert_eq!(again, first);
         assert_eq!(*allocator.client.posts.lock().expect("posts"), 1);
+        assert_eq!(allocator.client.servers.lock().expect("servers").len(), 1);
+    }
+
+    struct OverlapAgones {
+        servers: Mutex<Vec<Value>>,
+        posts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl JsonHttpClient for OverlapAgones {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            body: &'a Value,
+        ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
+            let attempt = body["spec"]["metadata"]["annotations"][ATTEMPT_ANNOTATION]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let label = body["spec"]["metadata"]["labels"]["attempt-id"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let n = self.posts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let name = format!("gs-{n}");
+            Box::pin(async move {
+                let server = json!({
+                    "metadata": {
+                        "name": name,
+                        "labels": { "attempt-id": label },
+                        "annotations": { ATTEMPT_ANNOTATION: attempt },
+                    },
+                    "status": {
+                        "state": "Allocated",
+                        "gameServerName": name,
+                        "address": "10.0.0.9",
+                        "ports": [{ "port": 7777 }]
+                    }
+                });
+                self.servers.lock().expect("servers").push(server.clone());
+                Ok((201, server))
+            })
+        }
+
+        fn get_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<(u16, Value), AllocatorError>> {
+            let items = self.servers.lock().expect("servers").clone();
+            Box::pin(async move { Ok((200, json!({ "items": items }))) })
+        }
+
+        fn delete<'a>(
+            &'a self,
+            url: &'a str,
+            _headers: &'a [(String, String)],
+        ) -> BoxFuture<'a, Result<u16, AllocatorError>> {
+            let name = url.rsplit('/').next().unwrap_or("").to_string();
+            let mut servers = self.servers.lock().expect("servers");
+            let before = servers.len();
+            servers.retain(|server| server["metadata"]["name"].as_str() != Some(name.as_str()));
+            let status = if servers.len() == before { 404 } else { 200 };
+            Box::pin(async move { Ok(status) })
+        }
+    }
+
+    #[test]
+    fn overlapping_agones_allocates_keep_one_gameserver() {
+        use crate::match_handoff::allocation_attempt_id;
+
+        let allocator = std::sync::Arc::new(AgonesAllocator::new(
+            AgonesConfig::new("https://k8s.example", "games", "iad"),
+            OverlapAgones {
+                servers: Mutex::new(Vec::new()),
+                posts: std::sync::atomic::AtomicUsize::new(0),
+            },
+        ));
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = allocation_attempt_id(&MatchId::new("m-1"), 2);
+        let left = {
+            let allocator = allocator.clone();
+            let req = req.clone();
+            std::thread::spawn(move || block(allocator.allocate(req)).unwrap())
+        };
+        let right = {
+            let allocator = allocator.clone();
+            std::thread::spawn(move || block(allocator.allocate(req)).unwrap())
+        };
+        let first = left.join().unwrap();
+        let second = right.join().unwrap();
+        assert_eq!(first.allocation_id, second.allocation_id);
+        assert_eq!(
+            allocator
+                .client
+                .posts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(allocator.client.servers.lock().expect("servers").len(), 1);
+        assert_eq!(
+            allocator.client.servers.lock().expect("servers")[0]["metadata"]["name"],
+            first.allocation_id
+        );
+    }
+
+    #[test]
+    fn agones_allocate_reconciles_duplicate_servers_for_one_attempt() {
+        use crate::match_handoff::allocation_attempt_id;
+
+        let attempt = allocation_attempt_id(&MatchId::new("m-1"), 2);
+        let label = attempt_label(&attempt);
+        let client = OverlapAgones {
+            servers: Mutex::new(vec![
+                json!({
+                    "metadata": {
+                        "name": "gs-b",
+                        "labels": { "attempt-id": label },
+                        "annotations": { ATTEMPT_ANNOTATION: attempt },
+                    },
+                    "status": {
+                        "state": "Allocated",
+                        "address": "10.0.0.2",
+                        "ports": [{ "port": 7002 }]
+                    }
+                }),
+                json!({
+                    "metadata": {
+                        "name": "gs-a",
+                        "labels": { "attempt-id": label },
+                        "annotations": { ATTEMPT_ANNOTATION: attempt },
+                    },
+                    "status": {
+                        "state": "Allocated",
+                        "address": "10.0.0.1",
+                        "ports": [{ "port": 7001 }]
+                    }
+                }),
+            ]),
+            posts: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let allocator = AgonesAllocator::new(
+            AgonesConfig::new("https://k8s.example", "games", "iad"),
+            client,
+        );
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = attempt;
+        let endpoint = block(allocator.allocate(req)).unwrap();
+        assert_eq!(endpoint.allocation_id, "gs-a");
+        assert_eq!(
+            allocator
+                .client
+                .posts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
         assert_eq!(allocator.client.servers.lock().expect("servers").len(), 1);
     }
 }
