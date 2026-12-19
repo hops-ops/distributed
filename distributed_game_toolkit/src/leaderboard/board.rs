@@ -17,7 +17,7 @@ use distributed::schedule::Capability;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{now_ms, rejected};
+use crate::clock::{now_ms, rejected, saga_reply_message};
 use crate::error::{contains_id, require_id, LEADERBOARD_ENTRIES_MAX};
 use crate::roles::{ADMIN_ROLE, PLAYER_ROLE};
 
@@ -439,11 +439,21 @@ async fn handle_freeze(
         .ok_or_else(|| rejected("no leaderboard"))?;
     if board.frozen {
         let state = board.state();
+        if let Some(reply) = saga_reply_message(ctx, &state, None)? {
+            return repo.outbox(reply).commit(board)?.succeeded(state);
+        }
         return repo.commit(board)?.succeeded(state);
     }
     board.frozen_board().map_err(rejected)?;
     let state = board.state();
-    repo.publish_events().commit(board)?.succeeded(state)
+    if let Some(reply) = saga_reply_message(ctx, &state, None)? {
+        repo.publish_events()
+            .outbox(reply)
+            .commit(board)?
+            .succeeded(state)
+    } else {
+        repo.publish_events().commit(board)?.succeeded(state)
+    }
 }
 
 macro_rules! board_command {

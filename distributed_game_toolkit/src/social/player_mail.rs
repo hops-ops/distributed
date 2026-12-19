@@ -15,7 +15,7 @@ use distributed::schedule::Capability;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{now_ms, rejected};
+use crate::clock::{now_ms, rejected, saga_reply_message};
 use crate::error::{
     clip_text, contains_id, require_id, require_text, MAIL_ATTACHMENTS_MAX, MAIL_BODY_MAX,
     MAIL_MAX, MAIL_SUBJECT_MAX,
@@ -89,6 +89,8 @@ pub struct PlayerMail {
     entity: Entity,
     player_id: String,
     messages: Vec<MailMessage>,
+    last_claimed_mail_id: String,
+    last_claim_grants: Vec<MailAttachment>,
 }
 
 /// Post-transition inbox: one `player_mail` read-model row.
@@ -128,12 +130,8 @@ impl From<&PlayerMail> for PlayerMailState {
 }
 
 impl PlayerMail {
-    /// Outward state.
+    /// Outward state, including the last durable claim fact.
     pub fn state(&self) -> PlayerMailState {
-        self.state_with_claim("", &[])
-    }
-
-    fn state_with_claim(&self, mail_id: &str, grants: &[MailAttachment]) -> PlayerMailState {
         PlayerMailState {
             player_id: self.player_id.clone(),
             message_count: self.messages.len() as u32,
@@ -144,8 +142,9 @@ impl PlayerMail {
                 .filter(|m| !m.attachments.is_empty() && !m.claimed)
                 .count() as u32,
             messages_json: serde_json::to_string(&self.messages).unwrap_or_else(|_| "[]".into()),
-            last_claimed_mail_id: mail_id.to_string(),
-            last_claim_grants_json: serde_json::to_string(grants).unwrap_or_else(|_| "[]".into()),
+            last_claimed_mail_id: self.last_claimed_mail_id.clone(),
+            last_claim_grants_json: serde_json::to_string(&self.last_claim_grants)
+                .unwrap_or_else(|_| "[]".into()),
         }
     }
 
@@ -170,6 +169,26 @@ impl PlayerMail {
 
     fn message(&self, mail_id: &str) -> Option<&MailMessage> {
         self.messages.iter().find(|m| m.mail_id == mail_id)
+    }
+
+    /// Claim attachments once. Returns `false` when the mail was already claimed.
+    pub fn claim(&mut self, principal: &str, mail_id: &str, now: u64) -> Result<bool, String> {
+        self.require_owner(principal)?;
+        let Some(message) = self.message(mail_id) else {
+            return Err("no such mail".into());
+        };
+        if message.expires_at_ms != 0 && message.expires_at_ms <= now {
+            return Err("mail has expired".into());
+        }
+        if message.attachments.is_empty() {
+            return Err("mail has no attachments".into());
+        }
+        if message.claimed {
+            return Ok(false);
+        }
+        self.attachments_claimed(mail_id.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(true)
     }
 }
 
@@ -200,7 +219,9 @@ impl PlayerMail {
 
     #[event("player_mail.attachments_claimed", version = 1, domain)]
     fn attachments_claimed(&mut self, mail_id: String) {
-        if let Some(message) = self.message_mut(&mail_id) {
+        if let Some(message) = self.messages.iter_mut().find(|m| m.mail_id == mail_id) {
+            self.last_claimed_mail_id = mail_id;
+            self.last_claim_grants = message.attachments.clone();
             message.claimed = true;
             message.read = true;
         }
@@ -367,10 +388,18 @@ async fn handle_deliver(
     }
     if mail.message(mail_id.as_str()).is_some() {
         let state = mail.state();
+        if let Some(reply) = saga_reply_message(ctx, &state, None)? {
+            return repo.outbox(reply).commit(mail)?.succeeded(state);
+        }
         return repo.commit(mail)?.succeeded(state);
     }
     if mail.messages.len() >= MAIL_MAX {
-        return Err(rejected(format!("inbox is full ({MAIL_MAX})")));
+        let reason = format!("inbox is full ({MAIL_MAX})");
+        let state = mail.state();
+        if let Some(reply) = saga_reply_message(ctx, &state, Some(reason.clone()))? {
+            return repo.outbox(reply).commit(mail)?.succeeded(state);
+        }
+        return Err(rejected(reason));
     }
     let from_id = if kind == KIND_SYSTEM {
         String::new()
@@ -391,7 +420,14 @@ async fn handle_deliver(
     })
     .map_err(rejected)?;
     let state = mail.state();
-    repo.publish_events().commit(mail)?.succeeded(state)
+    if let Some(reply) = saga_reply_message(ctx, &state, None)? {
+        repo.publish_events()
+            .outbox(reply)
+            .commit(mail)?
+            .succeeded(state)
+    } else {
+        repo.publish_events().commit(mail)?.succeeded(state)
+    }
 }
 
 async fn handle_read(
@@ -431,25 +467,13 @@ async fn handle_claim(
         .get(&player_id)
         .await?
         .ok_or_else(|| rejected("no inbox"))?;
-    mail.require_owner(&principal).map_err(rejected)?;
-    let Some(message) = mail.message(&mail_id) else {
-        return Err(rejected("no such mail"));
-    };
-    if message.expires_at_ms != 0 && message.expires_at_ms <= now {
-        return Err(rejected("mail has expired"));
+    let claimed = mail.claim(&principal, &mail_id, now).map_err(rejected)?;
+    let state = mail.state();
+    if claimed {
+        repo.publish_events().commit(mail)?.succeeded(state)
+    } else {
+        repo.commit(mail)?.succeeded(state)
     }
-    if message.attachments.is_empty() {
-        return Err(rejected("mail has no attachments"));
-    }
-    if message.claimed {
-        let state = mail.state();
-        return repo.commit(mail)?.succeeded(state);
-    }
-    let grants = message.attachments.clone();
-    mail.attachments_claimed(mail_id.clone())
-        .map_err(rejected)?;
-    let state = mail.state_with_claim(&mail_id, &grants);
-    repo.publish_events().commit(mail)?.succeeded(state)
 }
 
 async fn handle_delete(
@@ -641,15 +665,11 @@ mod tests {
     fn claim_attachments_is_idempotent_and_emits_grants_once() {
         let mut mail = inbox();
         mail.delivered(gift("m1")).unwrap();
-        let grants = mail.message("m1").unwrap().attachments.clone();
         mail.attachments_claimed("m1".into()).unwrap();
-        let first = mail.state_with_claim("m1", &grants);
+        let first = mail.state();
+        assert_eq!(first.last_claimed_mail_id, "m1");
         assert!(first.last_claim_grants_json.contains("gold"));
         assert!(mail.message("m1").unwrap().claimed);
-        // A second claim is a no-op at the command layer; the event is not
-        // recorded again.
-        let second = mail.state();
-        assert!(second.last_claimed_mail_id.is_empty());
         assert_eq!(mail.messages().len(), 1);
     }
 

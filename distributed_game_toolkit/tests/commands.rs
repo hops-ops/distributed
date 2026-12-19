@@ -696,7 +696,24 @@ async fn player_mail_claim_is_idempotent() {
     .await
     .unwrap();
     assert_eq!(second["unclaimed_count"], 0);
-    assert_eq!(second["last_claimed_mail_id"], "");
+    assert_eq!(first["last_claimed_mail_id"], "m1");
+    let claimed = cell
+        .durable_outbox()
+        .unwrap()
+        .into_iter()
+        .find(|message| message.event_type.contains("attachments_claimed"))
+        .expect("claim publishes a durable occurrence");
+    let envelope: serde_json::Value = serde_json::from_slice(&claimed.payload).unwrap();
+    let body = envelope["body"].as_str().expect("state body");
+    let decoded = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body).unwrap(),
+    )
+    .unwrap();
+    assert!(decoded.contains("gold"), "{decoded}");
+    assert!(
+        decoded.contains("\"last_claimed_mail_id\":\"m1\""),
+        "{decoded}"
+    );
 }
 
 #[tokio::test]

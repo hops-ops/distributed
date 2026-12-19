@@ -29,8 +29,8 @@ fn command<T: Serialize>(
     SagaCommand::json(destination, kind, payload)
 }
 
-/// After `relationship.send_friend_request`, record the incoming request on
-/// the target cell. Compensation cancels the sender's outgoing request.
+/// Record the outgoing request on the sender, then the incoming request on
+/// the target. Each compensation undoes the same cell that may have applied.
 pub struct FriendRequest;
 
 /// [`FriendRequest`] data.
@@ -49,12 +49,24 @@ impl SagaDefinition for FriendRequest {
     type Data = FriendRequestData;
 
     fn steps() -> &'static [SagaStep] {
-        const STEPS: &[SagaStep] = &[SagaStep::new("record_incoming", STEP_TIMEOUT)];
+        const STEPS: &[SagaStep] = &[
+            SagaStep::new("record_outgoing", STEP_TIMEOUT),
+            SagaStep::new("record_incoming", STEP_TIMEOUT),
+        ];
         STEPS
     }
 
     fn action(step: &str, _saga_id: &str, data: &Self::Data) -> Result<SagaAction, SagaError> {
         match step {
+            "record_outgoing" => command(
+                cell("Relationship", &data.from_id),
+                "relationship.record_outgoing",
+                &RecordPeerInput {
+                    player_id: data.from_id.clone(),
+                    peer_id: data.to_id.clone(),
+                },
+            )
+            .map(Into::into),
             "record_incoming" => command(
                 cell("Relationship", &data.to_id),
                 "relationship.record_incoming",
@@ -75,12 +87,21 @@ impl SagaDefinition for FriendRequest {
         data: &Self::Data,
     ) -> Result<Option<SagaCommand>, SagaError> {
         match step {
-            "record_incoming" => command(
+            "record_outgoing" => command(
                 cell("Relationship", &data.from_id),
                 "relationship.cancel_outgoing",
                 &RecordPeerInput {
                     player_id: data.from_id.clone(),
                     peer_id: data.to_id.clone(),
+                },
+            )
+            .map(Some),
+            "record_incoming" => command(
+                cell("Relationship", &data.to_id),
+                "relationship.cancel_incoming",
+                &RecordPeerInput {
+                    player_id: data.to_id.clone(),
+                    peer_id: data.from_id.clone(),
                 },
             )
             .map(Some),
@@ -109,13 +130,25 @@ impl SagaDefinition for FriendAccept {
     type Data = FriendAcceptData;
 
     fn steps() -> &'static [SagaStep] {
-        const STEPS: &[SagaStep] = &[SagaStep::new("record_friend", STEP_TIMEOUT)];
+        const STEPS: &[SagaStep] = &[
+            SagaStep::new("record_accepter", STEP_TIMEOUT),
+            SagaStep::new("record_requester", STEP_TIMEOUT),
+        ];
         STEPS
     }
 
     fn action(step: &str, _saga_id: &str, data: &Self::Data) -> Result<SagaAction, SagaError> {
         match step {
-            "record_friend" => command(
+            "record_accepter" => command(
+                cell("Relationship", &data.accepter_id),
+                "relationship.record_friend",
+                &RecordPeerInput {
+                    player_id: data.accepter_id.clone(),
+                    peer_id: data.requester_id.clone(),
+                },
+            )
+            .map(Into::into),
+            "record_requester" => command(
                 cell("Relationship", &data.requester_id),
                 "relationship.record_friend",
                 &RecordPeerInput {
@@ -134,18 +167,20 @@ impl SagaDefinition for FriendAccept {
         _saga_id: &str,
         data: &Self::Data,
     ) -> Result<Option<SagaCommand>, SagaError> {
-        match step {
-            "record_friend" => command(
-                cell("Relationship", &data.accepter_id),
-                "relationship.record_unfriend",
-                &RecordPeerInput {
-                    player_id: data.accepter_id.clone(),
-                    peer_id: data.requester_id.clone(),
-                },
-            )
-            .map(Some),
-            other => Err(SagaError::Definition(format!("unknown step {other}"))),
-        }
+        let (player_id, peer_id) = match step {
+            "record_accepter" => (&data.accepter_id, &data.requester_id),
+            "record_requester" => (&data.requester_id, &data.accepter_id),
+            other => return Err(SagaError::Definition(format!("unknown step {other}"))),
+        };
+        command(
+            cell("Relationship", player_id),
+            "relationship.record_unfriend",
+            &RecordPeerInput {
+                player_id: player_id.clone(),
+                peer_id: peer_id.clone(),
+            },
+        )
+        .map(Some)
     }
 }
 
@@ -304,8 +339,8 @@ impl SagaDefinition for SeasonClose {
         _data: &Self::Data,
     ) -> Result<Option<SagaCommand>, SagaError> {
         match step {
-            // Freeze is idempotent and a closed season keeps its snapshot;
-            // there is no thaw command.
+            // Freeze is the durable snapshot handoff. Close is retried until
+            // it succeeds; there is no thaw command.
             "freeze" | "close" => Ok(None),
             other => Err(SagaError::Definition(format!("unknown step {other}"))),
         }
@@ -330,11 +365,12 @@ mod tests {
     use distributed::saga::SagaAction;
 
     #[test]
-    fn friend_request_targets_the_peer_cell_and_compensates_the_sender() {
+    fn friend_request_compensates_the_participant_that_may_have_applied() {
         let data = FriendRequestData {
             from_id: "p1".into(),
             to_id: "p2".into(),
         };
+        assert_eq!(FriendRequest::steps().len(), 2);
         let SagaAction::Single(action) =
             FriendRequest::action("record_incoming", "s1", &data).unwrap()
         else {
@@ -345,8 +381,13 @@ mod tests {
         let compensation = FriendRequest::compensation("record_incoming", 0, "s1", &data)
             .unwrap()
             .unwrap();
-        assert_eq!(compensation.destination, "Relationship:p1");
-        assert_eq!(compensation.command_type, "relationship.cancel_outgoing");
+        assert_eq!(compensation.destination, "Relationship:p2");
+        assert_eq!(compensation.command_type, "relationship.cancel_incoming");
+        let sender = FriendRequest::compensation("record_outgoing", 0, "s1", &data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sender.destination, "Relationship:p1");
+        assert_eq!(sender.command_type, "relationship.cancel_outgoing");
     }
 
     #[test]

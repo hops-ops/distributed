@@ -62,6 +62,7 @@ pub struct SeasonPass {
     claimed_free: Vec<u32>,
     claimed_premium: Vec<u32>,
     applied_grants: Vec<String>,
+    last_claim_reward: String,
     updated_at_ms: u64,
 }
 
@@ -108,10 +109,6 @@ impl From<&SeasonPass> for SeasonPassState {
 impl SeasonPass {
     /// Outward state.
     pub fn state(&self) -> SeasonPassState {
-        self.state_with_claim("")
-    }
-
-    fn state_with_claim(&self, reward: &str) -> SeasonPassState {
         SeasonPassState {
             pass_id: self.pass_id.clone(),
             player_id: self.player_id.clone(),
@@ -121,7 +118,7 @@ impl SeasonPass {
             premium: self.premium,
             claimed_free: self.claimed_free.iter().map(|t| i64::from(*t)).collect(),
             claimed_premium: self.claimed_premium.iter().map(|t| i64::from(*t)).collect(),
-            last_claim_reward: reward.to_string(),
+            last_claim_reward: self.last_claim_reward.clone(),
         }
     }
 
@@ -187,6 +184,13 @@ impl SeasonPass {
         } else if !self.claimed_free.contains(&tier) {
             self.claimed_free.push(tier);
             self.claimed_free.sort();
+        }
+        if let Some(def) = self.tiers.iter().find(|t| t.tier == tier) {
+            self.last_claim_reward = if track == TRACK_PREMIUM {
+                def.premium_reward.clone()
+            } else {
+                def.free_reward.clone()
+            };
         }
         self.updated_at_ms = at_ms;
     }
@@ -364,14 +368,9 @@ async fn handle_claim(
         let state = pass.state();
         return repo.commit(pass)?.succeeded(state);
     }
-    let reward = if track == TRACK_PREMIUM {
-        tier.premium_reward.clone()
-    } else {
-        tier.free_reward.clone()
-    };
     pass.reward_claimed(track.to_string(), input.tier, now)
         .map_err(rejected)?;
-    let state = pass.state_with_claim(&reward);
+    let state = pass.state();
     repo.publish_events().commit(pass)?.succeeded(state)
 }
 

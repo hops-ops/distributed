@@ -14,7 +14,7 @@ use distributed::schedule::Capability;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
-use crate::clock::{now_ms, rejected};
+use crate::clock::{now_ms, rejected, saga_reply_message};
 use crate::error::{require_id, REWARD_BRACKETS_MAX};
 use crate::leaderboard::board::LeaderboardEntry;
 use crate::roles::ADMIN_ROLE;
@@ -249,17 +249,32 @@ async fn handle_close(
         .ok_or_else(|| rejected("no season rollover"))?;
     if rollover.status == STATUS_CLOSED {
         let state = rollover.state();
+        if let Some(reply) = saga_reply_message(ctx, &state, None)? {
+            return repo.outbox(reply).commit(rollover)?.succeeded(state);
+        }
         return repo.commit(rollover)?.succeeded(state);
     }
     if rollover.status != STATUS_OPEN {
-        return Err(rejected("season is not open"));
+        let reason = "season is not open".to_string();
+        let state = rollover.state();
+        if let Some(reply) = saga_reply_message(ctx, &state, Some(reason.clone()))? {
+            return repo.outbox(reply).commit(rollover)?.succeeded(state);
+        }
+        return Err(rejected(reason));
     }
     let mut snapshot = input.snapshot;
     snapshot.sort_by_key(|e| e.rank);
     let rewards = reward_intents(&snapshot, &rollover.brackets);
     rollover.closed(snapshot, rewards, now).map_err(rejected)?;
     let state = rollover.state();
-    repo.publish_events().commit(rollover)?.succeeded(state)
+    if let Some(reply) = saga_reply_message(ctx, &state, None)? {
+        repo.publish_events()
+            .outbox(reply)
+            .commit(rollover)?
+            .succeeded(state)
+    } else {
+        repo.publish_events().commit(rollover)?.succeeded(state)
+    }
 }
 
 macro_rules! rollover_command {

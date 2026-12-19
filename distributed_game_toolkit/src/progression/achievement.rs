@@ -52,6 +52,7 @@ pub struct Achievement {
     player_id: String,
     entries: Vec<AchievementProgress>,
     applied_events: Vec<String>,
+    last_claim_reward: String,
 }
 
 /// Post-transition achievements: one `achievements` read-model row.
@@ -89,10 +90,6 @@ impl From<&Achievement> for AchievementState {
 impl Achievement {
     /// Outward state.
     pub fn state(&self) -> AchievementState {
-        self.state_with_claim("")
-    }
-
-    fn state_with_claim(&self, reward: &str) -> AchievementState {
         AchievementState {
             player_id: self.player_id.clone(),
             unlocked_ids: self
@@ -108,7 +105,7 @@ impl Achievement {
                 .map(|e| e.achievement_id.clone())
                 .collect(),
             entries_json: serde_json::to_string(&self.entries).unwrap_or_else(|_| "[]".into()),
-            last_claim_reward: reward.to_string(),
+            last_claim_reward: self.last_claim_reward.clone(),
         }
     }
 
@@ -172,6 +169,7 @@ impl Achievement {
             .find(|e| e.achievement_id == achievement_id)
         {
             entry.claimed = true;
+            self.last_claim_reward = entry.reward_id.clone();
         }
     }
 }
@@ -307,9 +305,8 @@ async fn handle_claim(
         let state = log.state();
         return repo.commit(log)?.succeeded(state);
     }
-    let reward = entry.reward_id.clone();
     log.claimed(achievement_id).map_err(rejected)?;
-    let state = log.state_with_claim(&reward);
+    let state = log.state();
     repo.publish_events().commit(log)?.succeeded(state)
 }
 

@@ -41,6 +41,8 @@ pub struct Progression {
     level: u32,
     xp_per_level: u64,
     applied_grants: Vec<String>,
+    last_grant_xp: u64,
+    last_levels_gained: u32,
     updated_at_ms: u64,
 }
 
@@ -85,18 +87,14 @@ impl From<&Progression> for ProgressionState {
 impl Progression {
     /// Outward state.
     pub fn state(&self) -> ProgressionState {
-        self.state_after(0, 0)
-    }
-
-    fn state_after(&self, last_grant_xp: u64, last_levels_gained: u32) -> ProgressionState {
         ProgressionState {
             progression_id: self.progression_id.clone(),
             player_id: self.player_id.clone(),
             track: self.track.clone(),
             xp: self.xp,
             level: self.level,
-            last_grant_xp,
-            last_levels_gained,
+            last_grant_xp: self.last_grant_xp,
+            last_levels_gained: self.last_levels_gained,
             updated_at_ms: self.updated_at_ms,
         }
     }
@@ -104,6 +102,32 @@ impl Progression {
     /// XP required to advance from `level` to `level + 1`.
     pub fn xp_to_next(&self, level: u32) -> u64 {
         self.xp_per_level.saturating_mul(u64::from(level.max(1)))
+    }
+
+    /// Apply an idempotent XP grant and any resulting level-ups.
+    /// Returns `false` when `grant_id` was already applied.
+    pub fn apply_grant(&mut self, grant_id: &str, amount: u64, now: u64) -> Result<bool, String> {
+        if amount == 0 {
+            return Err("amount must be at least 1".into());
+        }
+        if contains_id(&self.applied_grants, grant_id) {
+            return Ok(false);
+        }
+        if self.applied_grants.len() >= IDEMPOTENCY_KEYS_MAX {
+            return Err("too many grant ids".into());
+        }
+        self.xp_granted(grant_id.to_string(), amount, now)
+            .map_err(|e| e.to_string())?;
+        while self.level < LEVEL_MAX {
+            let need = self.xp_to_next(self.level);
+            let spent: u64 = (1..self.level).map(|level| self.xp_to_next(level)).sum();
+            if self.xp < spent.saturating_add(need) {
+                break;
+            }
+            let next = self.level + 1;
+            self.leveled_up(next, now).map_err(|e| e.to_string())?;
+        }
+        Ok(true)
     }
 }
 
@@ -130,6 +154,8 @@ impl Progression {
         self.xp = 0;
         self.level = 1;
         self.xp_per_level = xp_per_level;
+        self.last_grant_xp = 0;
+        self.last_levels_gained = 0;
         self.updated_at_ms = at_ms;
     }
 
@@ -137,12 +163,15 @@ impl Progression {
     fn xp_granted(&mut self, grant_id: String, amount: u64, at_ms: u64) {
         insert_sorted(&mut self.applied_grants, grant_id);
         self.xp = self.xp.saturating_add(amount);
+        self.last_grant_xp = amount;
+        self.last_levels_gained = 0;
         self.updated_at_ms = at_ms;
     }
 
     #[event("progression.leveled_up", version = 1, domain)]
     fn leveled_up(&mut self, level: u32, at_ms: u64) {
         self.level = level;
+        self.last_levels_gained = self.last_levels_gained.saturating_add(1);
         self.updated_at_ms = at_ms;
     }
 }
@@ -217,40 +246,21 @@ async fn handle_grant(
 ) -> Result<PreparedCommand<Succeeded<ProgressionState>>, HandlerError> {
     let progression_id = require_id("progression_id", &input.progression_id).map_err(rejected)?;
     let grant_id = require_id("grant_id", &input.grant_id).map_err(rejected)?;
-    if input.amount == 0 {
-        return Err(rejected("amount must be at least 1"));
-    }
     let now = now_ms(ctx)?;
     let repo = ctx.repo();
     let mut progression = repo
         .get(&progression_id)
         .await?
         .ok_or_else(|| rejected("no progression"))?;
-    if contains_id(&progression.applied_grants, &grant_id) {
-        let state = progression.state();
-        return repo.commit(progression)?.succeeded(state);
-    }
-    if progression.applied_grants.len() >= IDEMPOTENCY_KEYS_MAX {
-        return Err(rejected("too many grant ids"));
-    }
-    progression
-        .xp_granted(grant_id, input.amount, now)
+    let applied = progression
+        .apply_grant(&grant_id, input.amount, now)
         .map_err(rejected)?;
-    let mut gained = 0;
-    while progression.level < LEVEL_MAX {
-        let need = progression.xp_to_next(progression.level);
-        let spent: u64 = (1..progression.level)
-            .map(|level| progression.xp_to_next(level))
-            .sum();
-        if progression.xp < spent.saturating_add(need) {
-            break;
-        }
-        let next = progression.level + 1;
-        progression.leveled_up(next, now).map_err(rejected)?;
-        gained += 1;
+    let state = progression.state();
+    if applied {
+        repo.publish_events().commit(progression)?.succeeded(state)
+    } else {
+        repo.commit(progression)?.succeeded(state)
     }
-    let state = progression.state_after(input.amount, gained);
-    repo.publish_events().commit(progression)?.succeeded(state)
 }
 
 macro_rules! progression_command {

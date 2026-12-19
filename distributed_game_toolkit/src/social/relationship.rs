@@ -46,8 +46,12 @@ pub const RECORD_INCOMING: &str = "relationship.record_incoming";
 pub const RECORD_FRIEND: &str = "relationship.record_friend";
 /// Saga: drop a friendship / request on the peer cell.
 pub const RECORD_UNFRIEND: &str = "relationship.record_unfriend";
+/// Saga: record an outgoing request on the sender cell.
+pub const RECORD_OUTGOING: &str = "relationship.record_outgoing";
 /// Saga compensation: drop an outgoing request.
 pub const CANCEL_OUTGOING: &str = "relationship.cancel_outgoing";
+/// Saga compensation: drop an incoming request on the recipient.
+pub const CANCEL_INCOMING: &str = "relationship.cancel_incoming";
 
 /// One player's friend graph.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, distributed::Snapshot)]
@@ -393,6 +397,33 @@ impl Relationship {
         Ok(self.state())
     }
 
+    /// Record an outgoing request (saga step on the sender).
+    pub fn record_outgoing(&mut self, target_id: &str) -> Result<RelationshipState, String> {
+        self.require_initialized()?;
+        let target_id = require_id("target_id", target_id)?;
+        if contains_id(&self.blocked, &target_id) {
+            return Err("cannot friend a blocked player".into());
+        }
+        if contains_id(&self.friends, &target_id) || contains_id(&self.outgoing, &target_id) {
+            return Ok(self.state());
+        }
+        self.friend_request_sent(target_id)
+            .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Drop an incoming request (saga compensation on the recipient).
+    pub fn cancel_incoming(&mut self, from_id: &str) -> Result<RelationshipState, String> {
+        self.require_initialized()?;
+        let from_id = require_id("from_id", from_id)?;
+        if !contains_id(&self.incoming, &from_id) {
+            return Ok(self.state());
+        }
+        self.friend_request_declined(from_id)
+            .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
     /// Drop an outgoing request (saga compensation).
     pub fn cancel_outgoing(&mut self, target_id: &str) -> Result<RelationshipState, String> {
         self.require_initialized()?;
@@ -573,24 +604,29 @@ async fn handle_record(
     if rel.player_id.is_empty() {
         rel.initialized(player_id.clone()).map_err(rejected)?;
     }
+    let compensating = matches!(
+        command.as_str(),
+        CANCEL_OUTGOING | CANCEL_INCOMING | RECORD_UNFRIEND
+    );
     let outcome = if saga_id
         .as_deref()
         .is_some_and(|id| rel.saga_is_cancelled(id))
-        && command != CANCEL_OUTGOING
-        && command != RECORD_UNFRIEND
+        && !compensating
     {
         Err("saga was cancelled".into())
     } else {
+        if compensating {
+            if let Some(id) = saga_id.as_deref() {
+                rel.tombstone_saga(id).map_err(rejected)?;
+            }
+        }
         match command.as_str() {
+            RECORD_OUTGOING => rel.record_outgoing(&peer_id),
             RECORD_INCOMING => rel.receive_friend_request(&peer_id),
             RECORD_FRIEND => rel.record_friend(&peer_id),
             RECORD_UNFRIEND => rel.record_unfriend(&peer_id),
-            CANCEL_OUTGOING => {
-                if let Some(id) = saga_id.as_deref() {
-                    rel.tombstone_saga(id).map_err(rejected)?;
-                }
-                rel.cancel_outgoing(&peer_id)
-            }
+            CANCEL_OUTGOING => rel.cancel_outgoing(&peer_id),
+            CANCEL_INCOMING => rel.cancel_incoming(&peer_id),
             other => Err(format!("unknown relationship command {other}")),
         }
     };
@@ -642,10 +678,12 @@ macro_rules! record_command {
     };
 }
 
+record_command!(RecordOutgoing, RECORD_OUTGOING);
 record_command!(RecordIncoming, RECORD_INCOMING);
 record_command!(RecordFriend, RECORD_FRIEND);
 record_command!(RecordUnfriend, RECORD_UNFRIEND);
 record_command!(CancelOutgoing, CANCEL_OUTGOING);
+record_command!(CancelIncoming, CANCEL_INCOMING);
 
 /// Mount every relationship command.
 pub fn mount_relationship(cell: AggregateCell<Relationship>) -> AggregateCell<Relationship> {
@@ -658,10 +696,12 @@ pub fn mount_relationship(cell: AggregateCell<Relationship>) -> AggregateCell<Re
         .mount(Unblock)
         .mount(Mute)
         .mount(Unmute)
+        .mount(RecordOutgoing)
         .mount(RecordIncoming)
         .mount(RecordFriend)
         .mount(RecordUnfriend)
         .mount(CancelOutgoing)
+        .mount(CancelIncoming)
 }
 
 #[cfg(test)]
@@ -715,6 +755,16 @@ mod tests {
         assert!(rel.state().incoming.is_empty());
         let err = rel.accept_friend_request("p1", target("p3")).unwrap_err();
         assert_eq!(err, "cannot friend a blocked player");
+    }
+
+    #[test]
+    fn cancelled_incoming_stays_cleared_after_a_late_delivery() {
+        let mut recipient = ready("p2");
+        recipient.receive_friend_request("p1").unwrap();
+        recipient.tombstone_saga("saga-1").unwrap();
+        recipient.cancel_incoming("p1").unwrap();
+        assert!(recipient.state().incoming.is_empty());
+        assert!(recipient.saga_is_cancelled("saga-1"));
     }
 
     #[test]
