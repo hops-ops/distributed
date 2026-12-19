@@ -12,6 +12,7 @@
     "build:renderer": "bash ../renderer/build.sh",
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "test:arrival": "node --test tests/mobpit-arrival-browser.mjs",
+    "test:streaming": "node --test --test-concurrency=1 tests/mobpit-arrival-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs",
     "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs"
   },
   "dependencies": {

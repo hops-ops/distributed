@@ -79,5 +79,8 @@ export async function openPit(harness, renderer, name, zone, params = {}) {
 		return status && !status.hidden ? status.textContent : null;
 	});
 	if (failure) throw new Error(failure);
+	if (new URL(page.url()).pathname !== path || (renderer === 'webgpu' && !await page.evaluate(() => !!window.mobpit?.renderer))) {
+		throw new Error(`Requested ${renderer} renderer did not start`);
+	}
 	return { page, errors };
 }

@@ -29,6 +29,8 @@
 #   ./run.sh build          build what Mob Pit on Hops local loads from this
 #                           checkout (JS SDK, WebAssembly, cells worker);
 #                           the Environment's setup runs it (.gitops/local)
+#   ./run.sh test-streaming  build local SDK and run the headless Mob Pit
+#                            room preparation, arrival and GPU recovery tests
 #   ./run.sh smoke          every demo's smoke tests (Rust bots + headless JS,
 #                           generated clients checked, SvelteKit headless)
 #   ./run.sh list           demos this script knows
@@ -575,6 +577,18 @@ case "${1:-}" in
 		ensure_client
 		ensure_generated
 		ensure_cells
+		;;
+	test-streaming)
+		# Use the same checkout as the game client. Each browser test starts
+		# its own celld and gateway with temporary data and an in-memory board.
+		unset REDIS_URL
+		ensure_sdk
+		ensure_client
+		ensure_celld
+		ensure_cells
+		ensure_server
+		ensure_generated
+		(cd "$CLIENT" && npm run build:renderer && GAME_DEMOS_BIN="$BIN" npm run test:streaming)
 		;;
 	smoke) smoke ;;
 	gen) gen "${2:-}" ;;
