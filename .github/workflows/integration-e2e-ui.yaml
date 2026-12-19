@@ -236,7 +236,7 @@ jobs:
         run: docker compose -f docker/docker-compose.yml down -v || true
 
   local-gitops:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     name: e2e-ui Playwright (local GitOps kind)
     runs-on: ubuntu-latest
     timeout-minutes: 120

@@ -4,6 +4,11 @@ name: Application gateway
 # affected PRs and the release tag.
 on:
   workflow_call:
+    inputs:
+      checks:
+        type: string
+        description: JSON array of selected checks
+        default: '["all"]'
   workflow_dispatch:
 
 permissions:
@@ -21,6 +26,7 @@ jobs:
   # `contracts` and `native` jobs, about two minutes each). Every check runs
   # even when an earlier one fails, so one run lists every failure.
   fixtures:
+    if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-fixtures')
     name: fixtures (portable contracts, native adapter)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -66,6 +72,7 @@ jobs:
         run: python3 tests/gateway-native/check_dependencies.py
 
   auth:
+    if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-auth')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -96,6 +103,7 @@ jobs:
         run: npm test
 
   graphql:
+    if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-graphql')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -127,6 +135,7 @@ jobs:
           cargo test -p distributed --no-default-features --features gateway-graphql-native,sqlite --lib sqlite_direct_projection_and_ledger_replay_commit_atomically
 
   freshness:
+    if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-freshness')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -155,6 +164,7 @@ jobs:
         run: cargo test -p distributed_cli client_compiler
 
   worker:
+    if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-worker')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -203,6 +213,7 @@ jobs:
         run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::worker_ -- --ignored --nocapture --test-threads=1'
 
   application:
+    if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-application')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

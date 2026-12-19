@@ -57,8 +57,8 @@ of layers and examples is in
 
 | Target | What it does |
 |---|---|
-| `make test` (alias of `make test-local`) | Starts `compose.yaml`, recreates the test databases, and runs `cargo nextest run --workspace --all-features --all-targets` (one process per test, `.config/nextest.toml`) and then `cargo test --workspace --all-features --doc` against real services with `DISTRIBUTED_REQUIRE_SERVICES` set. The compose stack is torn down afterwards; `KEEP_COMPOSE=1` keeps it. This is what CI's services job runs (with `NEXTEST_PROFILE=ci`). Needs `cargo-nextest`. |
-| `make coverage-local` | `make test-local`'s nextest run under `cargo-llvm-cov`: line coverage of production code per crate and TOTAL, plus `target/coverage/lcov.info` (see `docs/guides/testing.md`, Coverage Reporting). CI runs it on push to `v5` and `main`. Needs `cargo-llvm-cov` and `llvm-tools-preview`. |
+| `make test` (alias of `make test-local`) | Starts `compose.yaml`, recreates the test databases, and runs `cargo nextest run --workspace --all-features --all-targets` (one process per test, `.config/nextest.toml`) and then `cargo test --workspace --all-features --doc` against real services with `DISTRIBUTED_REQUIRE_SERVICES` set. The compose stack is torn down afterwards; `KEEP_COMPOSE=1` keeps it. CI uses the instrumented variant below. Needs `cargo-nextest`. |
+| `make coverage-local` | `make test-local`'s nextest run under `cargo-llvm-cov`: line coverage of production code per crate and TOTAL, plus `target/coverage/lcov.info` (see `docs/guides/testing.md`, Coverage Reporting). The same service session also runs doctests. CI uses `NEXTEST_PROFILE=ci`. Needs `cargo-llvm-cov` and `llvm-tools-preview`. |
 | `make test-cargo` | The same cargo commands without starting compose; set the service URLs yourself. |
 | `make test-cli-lifecycle` | Builds the CLI and runs the bats lifecycle suite (`distributed_cli/tests/bats/lifecycle.bats`). |
 | `make compose-up` / `make compose-down` | Start or stop the services alone. |
@@ -124,13 +124,12 @@ doctests; mark a fragment that cannot compile on its own `rust,ignore`.
 
 ## CI
 
-The PR workflow checks documentation paths and CI selection rules, then
-runs suites selected by `scripts/ci_plan.py` from the merge diff. Shared
-manifests, workflow changes and unknown paths select all PR suites. The
-kind GitOps deployment runs on integration pushes, merge groups and manual
-runs. On `main`, the release workflow verifies matching PR results and runs
-the remaining checks before tagging. See the
-[workflow guide](.github/workflows/README.md) for selection and reuse rules.
-Coverage runs on pushes to `main` and `v5` independently of tagging.
+Native PR path filters select game demos, celld, e2e-ui, JS and workflow
+lint. The core workflow runs docs checks and uses `scripts/ci_plan.py`
+to select suites from the merge diff. Merge groups validate the cumulative
+diff. The release workflow reuses verified results for the same tree and
+runs remaining checks before tagging, including workspace coverage and
+doctests. The kind deployment runs on main, v5 and manual dispatch.
+See the [workflow guide](.github/workflows/README.md).
 
 Run the matching local command above before pushing a change in that area.

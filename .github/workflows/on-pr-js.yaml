@@ -1,0 +1,19 @@
+name: PR js-client
+
+on:
+  pull_request:
+    paths:
+      - 'js/**'
+      - '.github/workflows/integration-js.yaml'
+      - '.github/workflows/on-pr-js.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  js-client:
+    uses: ./.github/workflows/integration-js.yaml

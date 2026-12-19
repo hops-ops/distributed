@@ -1,18 +1,7 @@
-name: Workspace Coverage
+name: Workspace tests and coverage
 
-# Reusable workflow: called from the push pipelines (`on-pr-quality.yaml` on
-# push to v5, `on-push-main-version-and-tag.yaml` on push to main). It runs on
-# pushes only: an instrumented build roughly doubles the services job, and in
-# a called workflow `github.event_name` is the caller's event, so pull
-# requests, merge groups and manual runs skip it. Release tagging does not
-# wait on it.
-#
-# `make coverage-local` runs the same nextest suite as `make test-local`
-# against the compose services, under cargo-llvm-cov, and prints one line
-# coverage number for the workspace's production code: per crate and TOTAL.
-# Test files are excluded by the footprint classifier
-# (scripts/coverage/ignore_regex.py); inline `#[cfg(test)]` blocks still
-# count and doctests do not run (docs/guides/testing.md, "Coverage Reporting").
+# One service session for instrumented nextest and uninstrumented doctests.
+# Both test commands must succeed before this suite can satisfy the gate.
 on:
   workflow_call:
 
@@ -23,10 +12,8 @@ env:
 
 jobs:
   coverage:
-    name: Workspace Coverage (all features, real services)
-    if: ${{ github.event_name == 'push' }}
+    name: Workspace coverage and doctests (all features, real services)
     runs-on: ubuntu-latest
-    # Not yet measured: set from the first runs' cold-cache time, then lower.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -36,7 +23,6 @@ jobs:
         with:
           toolchain: stable
           components: rust-src, llvm-tools-preview
-      # An instrumented build shares nothing with `workspace-services`.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: workspace-coverage
@@ -48,7 +34,7 @@ jobs:
       - uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
         with:
           tool: cargo-nextest@0.9.140,cargo-llvm-cov@0.9.4
-      - name: Measure the workspace against compose services
+      - name: Test the workspace against compose services and measure coverage
         run: make coverage-local CARGO_TEST_ARGS="--workspace --all-features"
         env:
           # No fail-fast, JUnit at target/nextest/ci/junit.xml.

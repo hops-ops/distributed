@@ -7,40 +7,43 @@ existing unbounded-tech quality provider plus the integration/* jobs below —
 
 ## Framework PRs and releases
 
-The PR plan runs the documentation path check and the planner tests. It
-diffs GitHub's test merge against its first parent with rename detection
-disabled, so additions, removals and both paths of a move count. Each path
-selects the first matching rule in [ci_plan.py](../../scripts/ci_plan.py).
-The workflow runs the union of those suites in parallel.
+GitHub filters these PR workflows with `on.pull_request.paths` before
+allocating runners. Each calls the same reusable workflow as main.
 
-- Documentation under `docs/` can finish after planning. README examples
-  compile as Rust doctests, so a README change selects every PR suite.
-- A Worker fixture update selects gateway checks. Rust workspace changes
-  generally include quality, services, each-feature and Wasm builds.
-  Root manifests, shared lockfiles, CI changes and unknown paths select
-  every PR suite.
-- The kind deployment runs on main, v5, merge groups and manual runs.
-  Dispatch **Rust Quality Pipeline for PRs** on a branch for a full run.
-  The same-repository v5 PR continues to rely on its push checks.
+| Workflow | Changes that trigger it |
+| --- | --- |
+| [Game demos](on-pr-game-demos.yaml) | Game code, demos, leaderboard, shared JS source and celld toolchain |
+| [Celld](on-pr-celld.yaml) | Cell fixtures, cell adapters, local NATS profile and celld toolchain |
+| [UI](on-pr-e2e-ui.yaml) | UI fixtures, application, gateway, GraphQL, client generation, CLI lifecycle and shared JS source |
+| [JS](on-pr-js.yaml) | Client package |
+| [Workflow lint](on-pr-workflows.yaml) | Workflow files |
 
-On a push to main, the plan queries GitHub for the merged PR and latest PR
-workflow on its head. Results qualify for 24 hours from run creation.
-GitHub records the tested merge SHA in the local reusable workflow references.
-The planner verifies the PR number, head parent and identical Git tree.
-It uses GitHub job conclusions and requires a complete suite including all
-matrix legs. The plan summary lists reused suites. A skipped job in the
-release workflow requires a matching verified result before tagging.
+The core workflow always reports **CI gate**. It checks docs and planner
+tests and verifies the selected jobs. [The planner](../../scripts/ci_plan.py)
+uses both sides of renames, selects individual gateway jobs and routes
+README edits to doctests. [Cargo selection](../../scripts/ci_rust.py)
+traces lockfile changes through old and new dependency graphs and uses
+Cargo metadata for direct consumers and optional features. Unclassified
+changes select broad validation. Manual dispatch and pushes to v5 run the
+full suite, including the kind deployment.
 
-Forks, direct pushes, stale or incomplete evidence, API errors and different
-trees trigger fresh checks for the affected suites. **Re-run all jobs** on
-main forces fresh validation. The external quality workflow follows a
-mutable branch and runs again on main. The kind deployment always runs
-before tagging on main. Coverage runs independently.
+The merge queue runs **CI gate** on the cumulative diff from the queue base.
+This includes independent path-filtered suites. The queue can reuse a
+successful PR workflow when its test merge has the identical Git tree.
+On main, the planner accepts successful PR or queue results from the
+last 24 hours and runs outstanding checks. Only the combined instrumented
+workspace tests and doctests satisfy the services requirement. The original
+run holds the coverage artifact. The external quality provider and kind
+deployment run on main before tagging.
 
-When adding or splitting a suite, update the job counts and routing rules
-in the planner and the release dependencies and condition together. Run
-`python3 -m unittest discover -s scripts -p test_ci_plan.py` with Python 3.11+
-and lint the edited workflows with `actionlint`.
+Missing evidence, forks, stale results, API errors and changed trees
+cause fresh checks. Re-run all jobs for fresh validation. Main keeps one
+active release workflow and the newest pending push. Active tagging runs
+to completion.
+
+When adding checks, update the path triggers, planner, gate and release
+requirements together. Test with `python3 -m unittest discover -s scripts
+-p test_ci_plan.py` (Python 3.11+) and `actionlint -shellcheck=`.
 
 ## Catalog
 
@@ -48,7 +51,6 @@ and lint the edited workflows with `actionlint`.
 |----------|-----------------|----------|
 | [`quality.yaml`](./quality.yaml) | yes | **Consumers:** fmt → clippy → build → test + coverage (sticky PR comment) |
 | [`test-all-features.yaml`](./test-all-features.yaml) | yes | **This repo:** `cargo hack --each-feature` compile check |
-| [`integration-services.yaml`](./integration-services.yaml) | yes | **This repo:** whole workspace, all features, against `compose.yaml` services via `make test-local`; a test that cannot reach its service fails (`DISTRIBUTED_REQUIRE_SERVICES`) |
 | [`integration-gateway.yaml`](./integration-gateway.yaml) | yes | **This repo:** application gateway contracts, native and Worker adapters |
 | [`integration-game-demos.yaml`](./integration-game-demos.yaml) | yes | **This repo:** `examples/game` smoke |
 | [`integration-*.yaml`](./) | yes | **This repo:** CLI / observability / GraphQL identity+OIDC |
@@ -56,7 +58,7 @@ and lint the edited workflows with `actionlint`.
 | [`integration-celld.yaml`](./integration-celld.yaml) | yes | **This repo:** `tests/e2e-celld` workspace tests, celld storage and cell-alarm proofs (`celld dev`), live celld+NATS |
 | [`integration-wasm32-domains.yaml`](./integration-wasm32-domains.yaml) | yes | **This repo:** every domain crate builds for `wasm32-unknown-unknown` (`scripts/check-wasm32-domains.sh`), and a native-only fixture must fail |
 | [`integration-js.yaml`](./integration-js.yaml) | yes | **This repo:** install, typecheck, test, build, and packed-consumer smoke test for `js/` |
-| [`coverage.yaml`](./coverage.yaml) | yes | **This repo:** `make coverage-local` (the services suite under cargo-llvm-cov): production line coverage per crate and TOTAL in the job summary, `lcov.info` artifact. Push to `v5`/`main` only; not in `version-and-tag.needs` |
+| [`coverage.yaml`](./coverage.yaml) | yes | **This repo:** `make coverage-local` (the services suite under cargo-llvm-cov): production line coverage per crate and TOTAL in the job summary, `lcov.info` artifact. Includes doctests and gates tagging |
 | [`on-pr-quality.yaml`](./on-pr-quality.yaml) | entry | **This repo** PR gate (not the consumer quality contract) |
 | [`on-push-main-version-and-tag.yaml`](./on-push-main-version-and-tag.yaml) | entry | **This repo** main → **vnext** tag |
 | [`on-v-tag-publish.yaml`](./on-v-tag-publish.yaml) | entry | **This repo** crates.io + npm + `distributed` binary release |

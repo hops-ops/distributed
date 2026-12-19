@@ -263,8 +263,8 @@ cd js && npm test                                        # JS unit and conforman
 cd tests/e2e-ui && make test                             # full stack, offline
 ```
 
-`make test-local` is what CI's services job runs
-(`.github/workflows/integration-services.yaml`). It recreates the per-test
+CI runs `make coverage-local` in the services job. Use `make test-local`
+for the same tests without instrumentation. Each recreates the per-test
 Postgres databases, exports every service URL, and sets
 `DISTRIBUTED_REQUIRE_SERVICES`, so a test that cannot reach its service fails
 instead of skipping (see [`tests/common/src/env.rs`](../../tests/common/src/env.rs)).
@@ -274,7 +274,7 @@ Both targets run the tests with [cargo-nextest](https://nexte.st)
 (`cargo install cargo-nextest --locked`), one process per test, then the
 doctests with `cargo test --doc`, which nextest does not run.
 `.config/nextest.toml` sets no retries and a slow-test timeout (reported at
-60 s, killed at 5 min). Its `ci` profile (`NEXTEST_PROFILE=ci make test-local`,
+60 s, killed at 5 min). Its `ci` profile (`NEXTEST_PROFILE=ci make coverage-local`,
 what CI runs) does not stop at the first failure and writes
 `target/nextest/ci/junit.xml`, which the services job uploads when it fails.
 
@@ -397,18 +397,17 @@ What the number counts:
   name: they count as production lines, so this number sits slightly above
   true production coverage. The footprint tool (next section) subtracts them
   and is the exact figure.
-- Doctests are not included (stable cargo-llvm-cov cannot instrument them).
+- Doctests run separately in the same service session, outside the coverage measurement.
 - `distributed_macros` and `distributed_game_macros` are proc-macro crates,
   which run inside rustc: their figure is their expansion while the workspace
   builds plus their own unit tests.
 
-CI runs `make coverage-local` in
-[`coverage.yaml`](../../.github/workflows/coverage.yaml) on every push to
-`v5` and `main` (not on pull requests: the instrumented build roughly doubles
-the services job). The job summary shows the per-crate table and the TOTAL,
-and `lcov.info` is uploaded as the `workspace-coverage-lcov` artifact.
-Release tagging does not wait on it. The pull request `quality` job reports
-no coverage.
+The [workspace job](../../.github/workflows/coverage.yaml) runs the
+instrumented tests and doctests together. The job summary shows the
+per-crate table and TOTAL. The run publishes `workspace-coverage-lcov`.
+Release tagging requires this job to pass on the released tree. When main
+reuses a successful result, the artifact belongs to the original run listed
+in the plan log.
 
 Scripts tested by `python3 -m unittest discover -s scripts/coverage`.
 

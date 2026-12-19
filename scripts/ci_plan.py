@@ -1,43 +1,115 @@
-"""Choose PR suites and identify equivalent checks from a merged PR."""
+"""Select checks for PRs and queued merges, and verify prior runs before reuse."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
-# Number of jobs in a complete PR suite, including matrix legs. A different
-# count or any skipped/unsuccessful job forces the whole suite to run on main.
+from ci_rust import cargo_impact
+
+# PRs trigger these directly with native paths. A merge group must check
+# the combined changes, including anything a PR path filter missed.
+NATIVE = {
+    "on-pr-js.yaml": "js-client",
+    "on-pr-game-demos.yaml": "game-demos",
+    "on-pr-celld.yaml": "celld",
+    "on-pr-e2e-ui.yaml": "e2e-ui",
+}
+GATEWAY = {
+    "gateway-fixtures": "fixtures (portable contracts, native adapter)",
+    "gateway-auth": "auth",
+    "gateway-graphql": "graphql",
+    "gateway-freshness": "freshness",
+    "gateway-worker": "worker",
+    "gateway-application": "application",
+}
+# Expected job counts include every matrix leg. The kind deployment is
+# always required on main and is outside the two reusable UI checks.
 SUITES = {
     "quality": 1,
     "all-features": 1,
     "services": 1,
     "wasm32-domains": 1,
-    "gateway": 6,
     "distributed-cli": 1,
     "observability": 1,
     "graphql": 4,
-    "e2e-ui": 2,  # offline + browser. The kind deployment runs separately.
+    "e2e-ui": 2,
     "js-client": 2,
     "game-demos": 1,
     "celld": 3,
 }
+ALL = set(SUITES) | set(GATEWAY)
 CORE = {"quality", "all-features", "services", "wasm32-domains"}
 GAME = {"game-demos", "wasm32-domains"}
-UI = {"e2e-ui", "gateway", "wasm32-domains"}
-# First matching rule wins for each path. Shared inputs and new areas use
-# the full set by default. Keep README.md in that set for Rust doctests.
+UI = {"e2e-ui", "gateway-application", "wasm32-domains"}
+
+# First matching rule per path, union across all changes. Unknown paths
+# keep broad coverage. The root Cargo files are resolved separately.
 RULES = [
-    (("docs/", ".kb/", ".agents/", ".codex/", "AGENTS.md", "CHANGELOG.md"), set()),
-    (("js/",), {"js-client", "gateway", "e2e-ui", "game-demos"}),
+    (
+        (
+            "docs/",
+            ".kb/",
+            ".agents/",
+            ".codex/",
+            "AGENTS.md",
+            "CHANGELOG.md",
+            ".github/workflows/README.md",
+            ".github/workflows/on-pr-quality.yaml",
+            ".github/workflows/on-push-main-version-and-tag.yaml",
+            "scripts/ci_plan.py",
+            "scripts/ci_rust.py",
+            "scripts/test_ci_plan.py",
+            ".github/workflows/rebuild-cli.yaml",
+            ".github/workflows/on-v-tag-publish.yaml",
+            ".github/workflows/quality.yaml",
+        ),
+        set(),
+    ),
+    ((".github/workflows/on-pr-workflows.yaml",), set()),
+    (("README.md",), {"quality", "services"}),
+    (
+        (
+            "scripts/coverage/",
+            ".config/nextest.toml",
+            "compose.yaml",
+            "Makefile",
+            ".github/workflows/coverage.yaml",
+            ".github/workflows/integration-services.yaml",
+        ),
+        {"services"},
+    ),
+    ((".github/workflows/test-all-features.yaml",), {"all-features"}),
+    (("scripts/check-doc-paths.py",), set()),
+    (("js/",), {"js-client", "gateway-freshness", "e2e-ui", "game-demos"}),
     (("examples/game/sveltekit/", "examples/game/renderer/"), {"game-demos"}),
     (("examples/game/", "game_services/"), GAME),
     (
-        ("distributed_game/", "distributed_game_macros/", "distributed_leaderboard/"),
+        (
+            "distributed_game/",
+            "distributed_game_macros/",
+            "distributed_game_toolkit/",
+            "distributed_leaderboard/",
+        ),
         CORE | GAME | {"celld"},
     ),
-    (("tests/gateway-",), {"gateway"}),
-    (("tests/e2e-ui/ui/", "tests/e2e-ui/gateway/"), {"e2e-ui", "gateway"}),
+    (
+        (
+            "distributed_toolkit/",
+            "distributed_identity/",
+            "distributed_assets/",
+            "distributed_mcp/",
+        ),
+        CORE,
+    ),
+    (("tests/gateway-worker/",), {"gateway-worker"}),
+    (("tests/gateway-native/", "tests/gateway-portable/"), {"gateway-fixtures"}),
+    (("tests/gateway-auth/",), {"gateway-auth", "gateway-worker", "gateway-application"}),
+    (("tests/gateway-postgres/",), {"gateway-freshness"}),
+    (("tests/e2e-ui/ui/", "tests/e2e-ui/gateway/"), {"e2e-ui", "gateway-application"}),
     (("tests/e2e-ui/",), UI | {"celld"}),
     (("tests/celld/", "tests/e2e-celld/"), {"celld"}),
     ((".celld-", "scripts/celld.sh"), GAME | {"celld"}),
@@ -45,9 +117,18 @@ RULES = [
         ("src/application/", "src/microsvc/"),
         CORE | UI | {"distributed-cli", "celld", "graphql", "observability"},
     ),
-    (("distributed_cli/",), CORE | UI | {"distributed-cli", "celld"}),
-    (("src/gateway/", "tests/gateway/"), CORE | {"gateway", "e2e-ui"}),
-    (("src/graphql/", "tests/graphql/"), CORE | UI | {"graphql", "distributed-cli"}),
+    (("distributed_cli/tests/",), {"distributed-cli", "services"}),
+    (("distributed_cli/",), CORE | UI | {"distributed-cli", "celld", "gateway-freshness"}),
+    (("src/gateway/worker/",), CORE | {"gateway-worker"}),
+    ((".github/workflows/integration-gateway.yaml",), set(GATEWAY)),
+    (
+        ("src/gateway/", "tests/gateway/"),
+        CORE | set(GATEWAY) | {"e2e-ui"},
+    ),
+    (
+        ("src/graphql/", "tests/graphql/"),
+        CORE | UI | {"graphql", "distributed-cli", "gateway-graphql", "gateway-worker"},
+    ),
     (("scripts/oidc-", "scripts/ci-bootstrap-graphql-oidc"), {"graphql", "celld", "e2e-ui"}),
     (
         (
@@ -62,32 +143,69 @@ RULES = [
     (("tests/core/", "tests/services/", "tests/transports/", "tests/read_models/"), CORE),
     (
         ("src/", "migrations/", "tests/repositories/"),
-        CORE | UI | {"distributed-cli", "graphql", "observability"},
+        CORE | UI | {"distributed-cli", "graphql", "observability", "gateway-graphql"},
     ),
 ]
+for workflow, suite in NATIVE.items():
+    integration = workflow.replace("on-pr-", "integration-")
+    RULES.append(((f".github/workflows/{workflow}", f".github/workflows/{integration}"), {suite}))
+for suite in ("distributed-cli", "graphql", "observability", "wasm32-domains"):
+    RULES.append(((f".github/workflows/integration-{suite}.yaml",), {suite}))
 
 
-def select(paths):
+def select(paths, base=None):
+    paths = set(paths)
     selected = set()
+    if paths & {"Cargo.toml", "Cargo.lock"}:
+        if not base:
+            return ALL.copy()
+        try:
+            impact = cargo_impact(base)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            impact = None
+        if impact is None:
+            return ALL.copy()
+        manifests, features = impact
+        paths.difference_update({"Cargo.toml", "Cargo.lock"})
+        paths.update(manifests)
+        selected.update(CORE | features)
+        if "gateway" in selected:
+            selected.remove("gateway")
+            selected.update(GATEWAY)
     for path in paths:
         for prefixes, suites in RULES:
             if path.startswith(prefixes):
                 selected.update(suites)
                 break
         else:
-            return set(SUITES)
+            return ALL.copy()
     return selected
 
 
-def pr_suites():
-    if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
-        return set(SUITES)
-    # The shallow checkout includes both parents of GitHub's test merge.
-    # Disabling rename detection selects both the old and new areas.
+def groups(checks):
+    return (checks - GATEWAY.keys()) | ({"gateway"} if checks & GATEWAY.keys() else set())
+
+
+def changed_paths(base):
     diff = subprocess.check_output(
-        ["git", "diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD"]
+        ["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"]
     )
-    return select(os.fsdecode(diff).split("\0")[:-1])
+    return os.fsdecode(diff).split("\0")[:-1]
+
+
+def pr_suites():
+    event = os.environ["GITHUB_EVENT_NAME"]
+    if event == "pull_request":
+        return select(changed_paths("HEAD^1"), "HEAD^1") - set(NATIVE.values())
+    if event == "merge_group":
+        group = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["merge_group"]
+        base = group["base_sha"]
+        paths = changed_paths(base)
+        checks = select(paths, base)
+        if any(path.startswith(".github/workflows/") for path in paths):
+            checks.add("lint")
+        return checks
+    return ALL | {"lint"}
 
 
 def api(path):
@@ -95,7 +213,7 @@ def api(path):
         ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"],
         check=True,
         capture_output=True,
-        timeout=12,
+        timeout=10,
     )
     return json.loads(result.stdout)
 
@@ -103,8 +221,7 @@ def api(path):
 def passed_suites(jobs):
     passed = set()
     for suite, count in SUITES.items():
-        # The external quality provider follows a mutable branch. Recheck
-        # it on main. Only local workflows are bound to the tested tree.
+        # The external provider follows a mutable branch.
         if suite == "quality":
             continue
         group = [
@@ -113,13 +230,92 @@ def passed_suites(jobs):
             if job["name"].startswith(suite + " / ")
             and job["name"] != "e2e-ui / e2e-ui Playwright (local GitOps kind)"
         ]
+        names = {job["name"] for job in group}
+        if suite == "services" and names != {
+            "services / Workspace coverage and doctests (all features, real services)"
+        }:
+            continue
         if (
             len(group) == count
-            and len({job["name"] for job in group}) == count
+            and len(names) == count
             and all(job["conclusion"] == "success" for job in group)
         ):
             passed.add(suite)
+    for check, name in GATEWAY.items():
+        matches = [job["conclusion"] for job in jobs if job["name"] == "gateway / " + name]
+        if matches == ["success"]:
+            passed.add(check)
     return passed
+
+
+def successful(run, repo):
+    return (
+        run["conclusion"] == "success"
+        and run["head_repository"]["full_name"] == repo
+        and datetime.now(UTC) - datetime.fromisoformat(run["created_at"]) <= timedelta(hours=24)
+    )
+
+
+def evidence(run):
+    data = api(f"actions/runs/{run['id']}/jobs?per_page=100")
+    if data["total_count"] != len(data["jobs"]):
+        return set()
+    checks = passed_suites(data["jobs"])
+    print(f"Run {run['id']} passed {sorted(checks)}")
+    return checks
+
+
+def pr_evidence(pr, tree, repo):
+    head = pr["head"]["sha"]
+    runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")
+    allowed = {".github/workflows/" + name for name in [*NATIVE, "on-pr-quality.yaml"]}
+    passed = set()
+    commits = {}
+    for run in runs["workflow_runs"]:
+        if run["path"] not in allowed or run["event"] != "pull_request" or run["head_sha"] != head:
+            continue
+        # Only the latest run of each workflow can supply evidence.
+        allowed.remove(run["path"])
+        if not successful(run, repo):
+            continue
+        refs = {
+            (wf["ref"], wf["sha"])
+            for wf in (run.get("referenced_workflows") or [])
+            if wf["path"].startswith(repo + "/.github/workflows/")
+        }
+        if len(refs) != 1:
+            continue
+        ref, tested = refs.pop()
+        if ref != f"refs/pull/{pr['number']}/merge":
+            continue
+        if tested not in commits:
+            commits[tested] = api(f"git/commits/{tested}")
+        commit = commits[tested]
+        if (
+            commit["tree"]["sha"] == tree
+            and len(commit["parents"]) == 2
+            and commit["parents"][1]["sha"] == head
+        ):
+            passed.update(evidence(run))
+    return passed
+
+
+def queue_evidence(number, tree, repo):
+    runs = api("actions/workflows/on-pr-quality.yaml/runs?event=merge_group&per_page=30")
+    for run in runs["workflow_runs"]:
+        if (
+            run["event"] != "merge_group"
+            or run["path"] != ".github/workflows/on-pr-quality.yaml"
+            or not run["head_branch"].startswith(f"gh-readonly-queue/main/pr-{number}-")
+        ):
+            continue
+        if not successful(run, repo):
+            break
+        tested = run["head_sha"]
+        if api(f"git/commits/{tested}")["tree"]["sha"] == tree:
+            return evidence(run)
+        break
+    return set()
 
 
 def verified_suites(sha, tree, repo):
@@ -135,72 +331,59 @@ def verified_suites(sha, tree, repo):
     if len(matches) != 1:
         return set()
     pr = matches[0]
-    head = pr["head"]["sha"]
-    runs = api(f"actions/workflows/on-pr-quality.yaml/runs?event=pull_request&head_sha={head}")
-    if not runs["workflow_runs"]:
-        return set()
-    run = runs["workflow_runs"][0]
-    if (
-        run["conclusion"] != "success"
-        or run["head_sha"] != head
-        or run["head_repository"]["full_name"] != repo
-        or run["event"] != "pull_request"
-        or run["path"] != ".github/workflows/on-pr-quality.yaml"
-    ):
-        return set()
-    created = datetime.fromisoformat(run["created_at"])
-    if datetime.now(UTC) - created > timedelta(hours=24):
-        return set()
-
-    # run.head_sha is the branch tip. GitHub resolves local workflow calls
-    # against the synthetic merge commit that checkout actually tested.
-    refs = {
-        (wf["ref"], wf["sha"])
-        for wf in run["referenced_workflows"]
-        if wf["path"].startswith(repo + "/.github/workflows/")
-    }
-    if len(refs) != 1:
-        return set()
-    ref, tested = refs.pop()
-    if ref != f"refs/pull/{pr['number']}/merge":
-        return set()
-    commit = api(f"git/commits/{tested}")
-    if (
-        commit["tree"]["sha"] != tree
-        or len(commit["parents"]) != 2
-        or commit["parents"][1]["sha"] != head
-    ):
-        return set()
-
-    jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")
-    if jobs["total_count"] != len(jobs["jobs"]):
-        return set()
-    print(f"Verified PR #{pr['number']} run {run['id']} at tree {tree}")
-    return passed_suites(jobs["jobs"])
+    return pr_evidence(pr, tree, repo) | queue_evidence(pr["number"], tree, repo)
 
 
 def reusable_suites():
     if os.environ["GITHUB_RUN_ATTEMPT"] != "1":
         return set()
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+    repo = os.environ["GITHUB_REPOSITORY"]
     try:
-        return verified_suites(os.environ["GITHUB_SHA"], tree, os.environ["GITHUB_REPOSITORY"])
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as error:
-        print(f"::notice::PR evidence unavailable ({type(error).__name__}). Running all checks.")
+        if os.environ.get("GITHUB_EVENT_NAME") == "merge_group":
+            match = re.fullmatch(
+                r"refs/heads/gh-readonly-queue/main/pr-(\d+)-.+", os.environ["GITHUB_REF"]
+            )
+            if not match:
+                return set()
+            pr = api(f"pulls/{match[1]}")
+            if pr["head"]["repo"]["full_name"] != repo or pr["base"]["ref"] != "main":
+                return set()
+            return pr_evidence(pr, tree, repo)
+        return verified_suites(os.environ["GITHUB_SHA"], tree, repo)
+    except (
+        subprocess.SubprocessError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
+        print(f"::notice::Evidence unavailable ({type(error).__name__}). Running fresh checks.")
         return set()
 
 
 if __name__ == "__main__":
     mode = sys.argv[1]
     if mode == "select":
-        suites = pr_suites()
+        checks = pr_suites()
+        if os.environ["GITHUB_EVENT_NAME"] == "merge_group":
+            checks -= reusable_suites()
+        suites = groups(checks)
         label = "Selected checks"
     elif mode == "reuse":
-        suites = reusable_suites()
-        label = "Verified PR checks reused on main"
+        passed = reusable_suites()
+        checks = ALL - passed
+        suites = groups(ALL) - groups(checks)
+        label = "Verified checks reused on main"
     else:
         raise SystemExit("Expected select or reuse")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print("suites=" + json.dumps(sorted(suites)), file=output)
+        print("checks=" + json.dumps(sorted(checks)), file=output)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-        print(f"**{label}**", ", ".join(sorted(suites)) or "none", file=summary)
+        print(
+            f"**{label}**",
+            ", ".join(sorted(passed if mode == "reuse" else checks)) or "none",
+            file=summary,
+        )

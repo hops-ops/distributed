@@ -1,0 +1,25 @@
+name: PR e2e-ui
+
+on:
+  pull_request:
+    paths:
+      - 'tests/e2e-ui/**'
+      - 'js/src/**'
+      - 'distributed_cli/src/lifecycle/**'
+      - 'distributed_cli/src/client_compiler/**'
+      - 'src/application/**'
+      - 'src/gateway/**'
+      - 'src/graphql/**'
+      - '.github/workflows/integration-e2e-ui.yaml'
+      - '.github/workflows/on-pr-e2e-ui.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-ui:
+    uses: ./.github/workflows/integration-e2e-ui.yaml
