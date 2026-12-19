@@ -13,6 +13,7 @@
 //! portable projections in `e2e-projections`.
 
 mod application;
+pub mod broadcast;
 pub mod handlers;
 mod host;
 mod http;
@@ -22,10 +23,11 @@ pub use application::{
     ClientSurface, ADMIN_CLIENT_SURFACE, CLIENT_SURFACE, CLIENT_SURFACES, E2E_UI_APPLICATION,
     PUBLIC_CLIENT_SURFACE,
 };
+pub use broadcast::{hub as broadcast_hub, spawn_subscriber as spawn_broadcast_subscriber};
 pub use e2e_readmodels::read_models;
 pub use handlers::ingestors::zitadel::spawn_scrape_from_env;
 pub use host::{run, HostOptions};
-pub use http::{gateway_router, serve};
+pub use http::{gateway_router, serve, serve_offline};
 pub use modules::compose::build_service;
 pub use modules::graphql::{
     application, application_manifest, build_graphql_engine, dev_identity,

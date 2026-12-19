@@ -820,12 +820,14 @@ dependencies = [
  "distributed",
  "e2e-readmodels",
  "e2e-service",
+ "futures-util",
  "jsonwebtoken",
  "reqwest",
  "serde_json",
  "sqlx",
  "todo-domain",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "uuid",
 ]
 

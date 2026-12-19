@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use distributed::bus::{InMemoryBus, RunOptions};
-use distributed::microsvc::serve;
 use distributed::microsvc::{SqlStores, SqliteStores};
 use e2e_service::{
     build_graphql_engine, build_service, distributed_client_surface, read_models, CLIENT_SURFACE,
@@ -53,6 +52,8 @@ async fn offline_target() -> String {
     // Offline suite uses a synthetic signed static-JWKS bearer. Durable command
     // tests exercise the same VerifiedPrincipal fence as production.
     let service = build_service(&stores).with_bus(bus.clone());
+    let hub = e2e_service::broadcast_hub();
+    e2e_service::spawn_broadcast_subscriber(bus.clone(), Arc::clone(&hub));
     let gql = build_graphql_engine(
         stores.graphql_pool(),
         &service,
@@ -90,7 +91,7 @@ async fn offline_target() -> String {
     let svc = Arc::clone(&service);
     let bind_c = bind.clone();
     tokio::spawn(async move {
-        let _ = serve(svc, &bind_c).await;
+        let _ = e2e_service::serve_offline(svc, hub, &bind_c).await;
     });
 
     assert!(
@@ -781,4 +782,209 @@ async fn t10_blob_direct_projection_is_immediate_and_owner_filtered() {
     let bob = graphql(&base, &query, "bob", "user").await.unwrap();
     assert!(bob.get("errors").is_none(), "{bob}");
     assert_eq!(bob["data"]["blob_games"], serde_json::json!([]));
+}
+
+/// Todo create reaches SSE and WebSocket subscribers through the playground bus.
+#[tokio::test]
+async fn todo_create_broadcasts_over_sse_and_websocket() {
+    let base = ensure_target().await;
+    let tid = id("tbcast");
+
+    let mut sse = reqwest::Client::new()
+        .get(format!(
+            "{base}/broadcast/sse?channels=public:todos,user:alice"
+        ))
+        .header("x-user-id", "alice")
+        .header(
+            "authorization",
+            format!("Bearer {}", offline_bearer("alice", "user")),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200, "alice may subscribe to her user channel");
+
+    let denied = reqwest::Client::new()
+        .get(format!("{base}/broadcast/sse?channel=user:alice"))
+        .header("x-user-id", "bob")
+        .header(
+            "authorization",
+            format!("Bearer {}", offline_bearer("bob", "user")),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        denied.status(),
+        403,
+        "bob must not join alice's user channel"
+    );
+
+    todos_create(&base, &tid, "Broadcast milk", "alice", "user")
+        .await
+        .unwrap();
+
+    let mut saw_public = false;
+    let mut saw_user = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(saw_public && saw_user) {
+        let event = read_sse_event(&mut sse, deadline).await;
+        if event["event"] == "todo.created" && event["payload"]["todo_id"] == tid {
+            match event["channel"].as_str() {
+                Some("public:todos") => saw_public = true,
+                Some("user:alice") => saw_user = true,
+                other => panic!("unexpected channel {other:?}: {event}"),
+            }
+            assert_eq!(event["payload"]["owner_id"], "alice");
+            assert_eq!(event["payload"]["title"], "Broadcast milk");
+        }
+    }
+
+    let ws_url = base.replacen("http://", "ws://", 1);
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{ws_url}/broadcast/ws"))
+        .await
+        .expect("websocket");
+    use futures_util::SinkExt;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            r#"{"type":"subscribe","channel":"public:todos"}"#.into(),
+        ))
+        .await
+        .unwrap();
+    let subscribed = next_ws_json(&mut socket).await;
+    assert_eq!(subscribed["type"], "subscribed");
+
+    let tid2 = id("tbcastws");
+    todos_create(&base, &tid2, "Broadcast eggs", "alice", "user")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_ws_json(&mut socket))
+            .await
+            .expect("websocket event");
+        if frame["type"] == "event"
+            && frame["event"] == "todo.created"
+            && frame["payload"]["todo_id"] == tid2
+        {
+            assert_eq!(frame["channel"], "public:todos");
+            break;
+        }
+    }
+
+    let last_id = frame_id_from_last_sse(&base, &tid).await;
+    let _ = last_id;
+}
+
+async fn frame_id_from_last_sse(base: &str, todo_id: &str) -> String {
+    let mut sse = reqwest::Client::new()
+        .get(format!("{base}/broadcast/sse?channel=user:alice"))
+        .header("x-user-id", "alice")
+        .header(
+            "authorization",
+            format!("Bearer {}", offline_bearer("alice", "user")),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200);
+    let tid = id("tbcastre");
+    todos_create(base, &tid, "Reconnect replay", "alice", "user")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let first = loop {
+        let event = read_sse_event(&mut sse, deadline).await;
+        if event["payload"]["todo_id"] == tid {
+            break event;
+        }
+    };
+    drop(sse);
+
+    todos_create(base, todo_id, "After disconnect", "alice", "user")
+        .await
+        .ok();
+    let follow = id("tbcastfollow");
+    todos_create(base, &follow, "Catch up", "alice", "user")
+        .await
+        .unwrap();
+
+    let mut resumed = reqwest::Client::new()
+        .get(format!("{base}/broadcast/sse?channel=user:alice"))
+        .header("x-user-id", "alice")
+        .header(
+            "authorization",
+            format!("Bearer {}", offline_bearer("alice", "user")),
+        )
+        .header("Last-Event-ID", first["id"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = read_sse_event(&mut resumed, deadline).await;
+        if event["payload"]["todo_id"] == follow {
+            break;
+        }
+    }
+
+    let denied = reqwest::Client::new()
+        .get(format!("{base}/broadcast/sse?channel=user:alice"))
+        .header("x-user-id", "bob")
+        .header(
+            "authorization",
+            format!("Bearer {}", offline_bearer("bob", "user")),
+        )
+        .header("Last-Event-ID", first["id"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        denied.status(),
+        403,
+        "reconnect after identity change is denied"
+    );
+    first["id"].as_str().unwrap().to_string()
+}
+
+async fn read_sse_event(
+    response: &mut reqwest::Response,
+    deadline: tokio::time::Instant,
+) -> serde_json::Value {
+    let mut buf = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let chunk = tokio::time::timeout(remaining, response.chunk())
+            .await
+            .expect("sse timed out")
+            .expect("sse error")
+            .expect("sse closed");
+        buf.extend_from_slice(&chunk);
+        let text = String::from_utf8_lossy(&buf);
+        for block in text.split("\n\n") {
+            for line in block.lines() {
+                if let Some(data) = line.strip_prefix("data:") {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(data.trim()) {
+                        if value.get("payload").is_some() {
+                            return value;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn next_ws_json(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> serde_json::Value {
+    use futures_util::StreamExt;
+    let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("websocket timed out")
+        .expect("websocket closed")
+        .expect("websocket error");
+    serde_json::from_str(&message.into_text().expect("text frame")).unwrap()
 }

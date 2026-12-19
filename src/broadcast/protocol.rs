@@ -36,6 +36,9 @@ pub enum ClientFrame {
     Subscribe {
         /// Channel name.
         channel: String,
+        /// Stream cursor from the last delivered event, when reconnecting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_event_id: Option<String>,
     },
     /// Stop receiving `channel`.
     Unsubscribe {
@@ -94,6 +97,14 @@ pub enum ServerFrame {
         channel: String,
         /// How many events the receiver missed.
         skipped: u64,
+    },
+    /// The reconnect cursor is no longer in retained history.
+    ///
+    /// Refresh the view from authorized read models, then continue live.
+    /// Broadcast history is not the system of record.
+    HistoryGap {
+        /// Cursor the client presented.
+        last_event_id: String,
     },
 }
 

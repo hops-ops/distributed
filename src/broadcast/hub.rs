@@ -27,6 +27,20 @@ pub const DEFAULT_MAX_CHANNELS: usize = 4096;
 /// Default cap on channels one connection may subscribe to at once.
 pub const DEFAULT_MAX_SUBSCRIPTIONS: usize = 32;
 
+/// What a reconnect cursor can still recover from hub history.
+#[derive(Debug, Clone)]
+pub enum HistoryReplay {
+    /// No cursor: start from live events only.
+    Live,
+    /// Cursor is still in retained history; these events follow it.
+    CatchUp(Vec<Arc<BroadcastMessage>>),
+    /// Cursor is older than retained history or unknown. Refresh read models.
+    Expired {
+        /// The cursor the client presented.
+        last_event_id: String,
+    },
+}
+
 /// One event-to-channel routing rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRoute {
@@ -171,6 +185,15 @@ impl BroadcastHub {
         }
     }
 
+    /// Run `f` while publication is excluded.
+    ///
+    /// SSE uses this to take one consistent cut of every subscribed channel
+    /// queue. The closure must not write to the network.
+    pub(crate) fn with_publish_lock<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = lock(&self.channels);
+        f()
+    }
+
     /// Number of retained channels, including idle channels kept for replay.
     pub fn channel_count(&self) -> usize {
         lock(&self.channels).len()
@@ -229,6 +252,37 @@ impl BroadcastHub {
             .filter(|message| message.seq > last_seq)
             .cloned()
             .collect()
+    }
+
+    /// Replay decision for a reconnect cursor.
+    ///
+    /// Broadcast history is a short catch-up buffer, not the system of
+    /// record. [`HistoryReplay::Expired`] means the cursor is gone: the
+    /// client must refresh from authorized read models, then continue live.
+    pub fn replay_channels(
+        &self,
+        channels: &[String],
+        last_event_id: Option<&str>,
+    ) -> HistoryReplay {
+        let Some(last) = last_event_id.filter(|id| !id.is_empty()) else {
+            return HistoryReplay::Live;
+        };
+        let events = self.history_after_channels(channels, Some(last));
+        let found = {
+            let states = lock(&self.channels);
+            channels.iter().any(|channel| {
+                states
+                    .get(channel)
+                    .is_some_and(|state| state.history.iter().any(|message| message.id == last))
+            })
+        };
+        if found {
+            HistoryReplay::CatchUp(events)
+        } else {
+            HistoryReplay::Expired {
+                last_event_id: last.to_string(),
+            }
+        }
     }
 
     /// Replay buffered events after `last_event_id` across every listed channel.

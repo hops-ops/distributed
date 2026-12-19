@@ -15,6 +15,7 @@ use distributed::microsvc::Service;
 pub fn gateway_router(
     service: Arc<Service>,
     options: &crate::HostOptions,
+    hub: Arc<distributed::broadcast::BroadcastHub>,
 ) -> Result<axum::Router, std::io::Error> {
     use distributed::gateway::{delivery::*, native::*, *};
     use distributed::graphql::OidcGatewayProvider;
@@ -32,7 +33,7 @@ pub fn gateway_router(
         Route::new("auth-api", RoutePath::prefix("/api/auth"), "ui"),
         Route::new("ui", RoutePath::prefix("/"), "ui"),
     ];
-    for path in ["/health", "/healthz", "/metrics", "/graphiql"] {
+    for path in ["/health", "/healthz", "/metrics", "/graphiql", "/broadcast"] {
         routes.push(Route::new(
             format!("http-{}", routes.len()),
             RoutePath::prefix(path),
@@ -99,7 +100,8 @@ pub fn gateway_router(
         NativeAuth::anonymous()
     };
 
-    let service_routes = distributed::microsvc::router(service);
+    let service_routes =
+        distributed::microsvc::router(service).merge(crate::broadcast::router(hub));
 
     NativeGateway::new(
         gateway,
@@ -115,12 +117,24 @@ pub fn gateway_router(
     .map_err(std::io::Error::other)
 }
 
+/// Offline suite listener: GraphQL service routes plus the broadcast hub.
+pub async fn serve_offline(
+    service: Arc<Service>,
+    hub: Arc<distributed::broadcast::BroadcastHub>,
+    bind: &str,
+) -> Result<(), std::io::Error> {
+    let app = distributed::microsvc::router(service).merge(crate::broadcast::router(hub));
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    axum::serve(listener, app).await
+}
+
 /// One backend owns the public listener; SvelteKit remains its UI/auth backend.
 pub async fn serve(
     service: Arc<Service>,
     options: &crate::HostOptions,
+    hub: Arc<distributed::broadcast::BroadcastHub>,
 ) -> Result<(), std::io::Error> {
-    let app = gateway_router(service, options)?;
+    let app = gateway_router(service, options, hub)?;
     let listener = tokio::net::TcpListener::bind(&options.bind).await?;
     axum::serve(listener, app).await
 }

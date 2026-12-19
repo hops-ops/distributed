@@ -94,14 +94,18 @@ async fn host<St: SqlStores>(
     let service = Arc::new(service.try_with_graphql(gql)?);
 
     // `with_bus` also drains the outbox, so the consumer is the only loop.
+    let consumer_stores = stores.clone();
     spawn_service_consumer_loop(move || {
-        build_service(&stores)
+        build_service(&consumer_stores)
             .with_lifecycle(lifecycle.clone())
-            .with_bus(stores.bus(BUS_GROUP))
+            .with_bus(consumer_stores.bus(BUS_GROUP))
     });
     spawn_scrape_from_env(service.clone());
 
+    let hub = crate::broadcast_hub();
+    crate::spawn_broadcast_subscriber(stores.bus("e2e-ui-broadcast"), Arc::clone(&hub));
+
     eprintln!("e2e-ui ({backend}) listening on http://{}", options.bind);
-    serve(service, &options).await?;
+    serve(service, &options, hub).await?;
     Ok(())
 }

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use distributed::broadcast::{BroadcastHub, ClientFrame, ServerFrame};
+use distributed::broadcast::{BroadcastHub, ChannelAuthorizer, ClientFrame, ServerFrame};
 use distributed::bus::{Bus, BusConsumer, InMemoryBus, RunOptions};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -78,6 +78,7 @@ async fn websocket_subscribe_receive_unsubscribe_round_trip() {
         &mut socket,
         &ClientFrame::Subscribe {
             channel: "public:news".into(),
+            last_event_id: None,
         },
     )
     .await;
@@ -143,6 +144,7 @@ async fn websocket_denies_another_users_channel() {
         &mut socket,
         &ClientFrame::Subscribe {
             channel: "user:bob".into(),
+            last_event_id: None,
         },
     )
     .await;
@@ -166,6 +168,7 @@ async fn websocket_fan_out_reaches_two_subscribers() {
             socket,
             &ClientFrame::Subscribe {
                 channel: "public:news".into(),
+                last_event_id: None,
             },
         )
         .await;
@@ -413,6 +416,7 @@ async fn bus_events_reach_websocket_subscribers() {
         &mut socket,
         &ClientFrame::Subscribe {
             channel: "public:todos".into(),
+            last_event_id: None,
         },
     )
     .await;
@@ -476,4 +480,113 @@ fn sse_data_json(text: &str) -> Option<Value> {
         }
     }
     None
+}
+
+fn room_authorizer(
+    session: &distributed::microsvc::Session,
+    channel: &str,
+) -> Result<(), distributed::broadcast::BroadcastError> {
+    if let Some(room) = channel.strip_prefix("private:room.") {
+        if session.get("x-room-id") == Some(room) {
+            return Ok(());
+        }
+        return Err(distributed::broadcast::BroadcastError::Denied {
+            channel: channel.to_string(),
+            reason: "room channel is limited to that room".into(),
+        });
+    }
+    if let Some(game) = channel.strip_prefix("private:game.") {
+        if session.get("x-game-id") == Some(game) {
+            return Ok(());
+        }
+        return Err(distributed::broadcast::BroadcastError::Denied {
+            channel: channel.to_string(),
+            reason: "game channel is limited to that game".into(),
+        });
+    }
+    distributed::broadcast::DefaultChannelAuthorizer.authorize(session, channel)
+}
+
+/// Mob Pit room notice plus a second game's transfer notice: reconnect and isolation.
+#[tokio::test]
+async fn mobpit_room_notification_reconnects_without_crossing_rooms() {
+    let hub = Arc::new(BroadcastHub::builder().authorizer(room_authorizer).build());
+    let addr = start_hub(Arc::clone(&hub)).await;
+
+    let room_a = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channel=private:room.pit-a"
+        ))
+        .header("x-user-id", "alice")
+        .header("x-room-id", "pit-a")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(room_a.status(), 200);
+    let mut room_a = room_a;
+
+    let denied = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channel=private:room.pit-a"
+        ))
+        .header("x-user-id", "bob")
+        .header("x-room-id", "pit-b")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 403);
+
+    let kill = hub
+        .publish(
+            "private:room.pit-a",
+            "mob.killed",
+            json!({"room_id": "pit-a", "mob": "wisp"}),
+        )
+        .unwrap();
+    let notice = read_sse_data(&mut room_a).await;
+    assert_eq!(notice["event"], "mob.killed");
+    assert_eq!(notice["payload"]["room_id"], "pit-a");
+
+    let transfer = hub
+        .publish(
+            "private:game.arena",
+            "transfer.posted",
+            json!({"game_id": "arena", "amount": 4}),
+        )
+        .unwrap();
+    let later = hub
+        .publish(
+            "private:room.pit-a",
+            "mob.killed",
+            json!({"room_id": "pit-a", "mob": "brute"}),
+        )
+        .unwrap();
+    let second = read_sse_data(&mut room_a).await;
+    assert_eq!(second["payload"]["mob"], "brute");
+    drop(room_a);
+
+    let mut resumed = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channel=private:room.pit-a"
+        ))
+        .header("x-user-id", "alice")
+        .header("x-room-id", "pit-a")
+        .header("Last-Event-ID", kill.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    let replayed = read_sse_data(&mut resumed).await;
+    assert_eq!(replayed["id"], later.id);
+    assert_ne!(replayed["id"], transfer.id);
+
+    let moved = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channel=private:room.pit-a"
+        ))
+        .header("x-user-id", "alice")
+        .header("x-room-id", "pit-b")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), 403, "a room change must deny the old room");
 }

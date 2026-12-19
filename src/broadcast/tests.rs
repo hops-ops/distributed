@@ -293,9 +293,16 @@ fn history_after_channels_replays_every_channel_past_the_stream_cursor() {
     assert_eq!(ids, vec![b1.id.as_str(), a2.id.as_str()]);
 }
 
+fn sse_hook_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &LOCK
+}
+
 #[tokio::test]
 async fn sse_holds_a_later_channel_until_the_earlier_event_is_delivered() {
     use crate::broadcast::http::sse_hold;
+
+    let _hook = sse_hook_lock().lock().await;
 
     let hub = Arc::new(BroadcastHub::new());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -345,6 +352,243 @@ async fn sse_holds_a_later_channel_until_the_earlier_event_is_delivered() {
     let replayed = read_sse_json(&mut replay).await;
     assert_eq!(replayed["channel"], "public:b");
     assert_eq!(replayed["id"], second.id);
+}
+
+#[tokio::test]
+async fn sse_cut_keeps_a2_ahead_of_b3_and_replays_it() {
+    use crate::broadcast::http::sse_cut;
+
+    let _hook = sse_hook_lock().lock().await;
+    let hub = Arc::new(BroadcastHub::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::clone(&hub));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    sse_cut::arm();
+    let mut response = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channels=public:a,public:b"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let first = hub.publish("public:a", "tick", json!({"n": 1})).unwrap();
+    sse_cut::wait_until_paused().await;
+    let second = hub.publish("public:a", "tick", json!({"n": 2})).unwrap();
+    let third = hub.publish("public:b", "tick", json!({"n": 3})).unwrap();
+    assert!(first.seq < second.seq && second.seq < third.seq);
+    sse_cut::release();
+
+    let delivered: Vec<_> = {
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.push(read_sse_json(&mut response).await);
+        }
+        events
+    };
+    let seqs: Vec<_> = delivered
+        .iter()
+        .map(|event| event["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        seqs,
+        vec![first.seq, second.seq, third.seq],
+        "{delivered:?}"
+    );
+
+    drop(response);
+    let mut replay = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channels=public:a,public:b"
+        ))
+        .header("Last-Event-ID", first.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    let replayed_second = read_sse_json(&mut replay).await;
+    let replayed_third = read_sse_json(&mut replay).await;
+    assert_eq!(replayed_second["id"], second.id);
+    assert_eq!(replayed_third["id"], third.id);
+
+    drop(replay);
+    let mut caught_up = reqwest::Client::new()
+        .get(format!(
+            "http://{addr}/broadcast/sse?channels=public:a,public:b"
+        ))
+        .header("Last-Event-ID", third.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    let idle = tokio::time::timeout(std::time::Duration::from_millis(150), caught_up.chunk()).await;
+    assert!(
+        idle.is_err(),
+        "reconnect after the highest delivered sequence must not replay earlier events"
+    );
+    sse_cut::release();
+}
+
+#[tokio::test]
+async fn websocket_cut_keeps_a2_ahead_of_b3_and_replays_it() {
+    use crate::broadcast::http::sse_cut;
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let _hook = sse_hook_lock().lock().await;
+    let hub = Arc::new(BroadcastHub::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::clone(&hub));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/broadcast/ws"))
+        .await
+        .unwrap();
+    for channel in ["public:a", "public:b"] {
+        socket
+            .send(Message::Text(
+                serde_json::json!({"type":"subscribe","channel":channel})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let ack = next_ws_json(&mut socket).await;
+        assert_eq!(ack["type"], "subscribed");
+    }
+
+    sse_cut::arm();
+    let first = hub.publish("public:a", "tick", json!({"n": 1})).unwrap();
+    sse_cut::wait_until_paused().await;
+    let second = hub.publish("public:a", "tick", json!({"n": 2})).unwrap();
+    let third = hub.publish("public:b", "tick", json!({"n": 3})).unwrap();
+    sse_cut::release();
+
+    let mut seqs = Vec::new();
+    for _ in 0..3 {
+        let frame = next_ws_json(&mut socket).await;
+        assert_eq!(frame["type"], "event");
+        seqs.push(frame["seq"].as_u64().unwrap());
+    }
+    assert_eq!(seqs, vec![first.seq, second.seq, third.seq]);
+    socket.close(None).await.unwrap();
+
+    let (mut resumed, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/broadcast/ws"))
+        .await
+        .unwrap();
+    resumed
+        .send(Message::Text(
+            serde_json::json!({
+                "type":"subscribe",
+                "channel":"public:a",
+                "last_event_id": first.id,
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _ack = next_ws_json(&mut resumed).await;
+    let replayed = next_ws_json(&mut resumed).await;
+    assert_eq!(replayed["id"], second.id);
+    resumed.close(None).await.unwrap();
+
+    let (mut denied, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/broadcast/ws"))
+        .await
+        .unwrap();
+    denied
+        .send(Message::Text(
+            serde_json::json!({"type":"subscribe","channel":"user:alice"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let error = next_ws_json(&mut denied).await;
+    assert_eq!(error["type"], "error");
+}
+
+async fn next_ws_json(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> serde_json::Value {
+    use futures_util::StreamExt;
+    let message = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next())
+        .await
+        .expect("websocket timed out")
+        .expect("websocket closed")
+        .expect("websocket error");
+    serde_json::from_str(&message.into_text().expect("text frame")).unwrap()
+}
+
+#[tokio::test]
+async fn expired_history_asks_the_client_to_refresh_read_models() {
+    let hub = Arc::new(BroadcastHub::builder().history(1).build());
+    let first = hub.publish("public:news", "tick", json!({"n": 1})).unwrap();
+    hub.publish("public:news", "tick", json!({"n": 2})).unwrap();
+    hub.publish("public:news", "tick", json!({"n": 3})).unwrap();
+    assert!(matches!(
+        hub.replay_channels(&["public:news".into()], Some(&first.id)),
+        crate::broadcast::HistoryReplay::Expired { .. }
+    ));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::clone(&hub));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut response = reqwest::Client::new()
+        .get(format!("http://{addr}/broadcast/sse?channel=public:news"))
+        .header("Last-Event-ID", first.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    let gap = read_sse_event_name(&mut response, "history_gap").await;
+    assert_eq!(gap["type"], "history_gap");
+    assert_eq!(gap["last_event_id"], first.id);
+}
+
+async fn read_sse_event_name(
+    response: &mut reqwest::Response,
+    event_name: &str,
+) -> serde_json::Value {
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let chunk = tokio::time::timeout(remaining, response.chunk())
+            .await
+            .expect("sse timed out")
+            .expect("sse error")
+            .expect("sse closed");
+        buf.extend_from_slice(&chunk);
+        let text = String::from_utf8_lossy(&buf);
+        for block in text.split("\n\n") {
+            let mut name = None;
+            let mut data = None;
+            for line in block.lines() {
+                if let Some(value) = line.strip_prefix("event:") {
+                    name = Some(value.trim());
+                }
+                if let Some(value) = line.strip_prefix("data:") {
+                    data = Some(value.trim());
+                }
+            }
+            if name == Some(event_name) {
+                if let Some(data) = data {
+                    return serde_json::from_str(data).unwrap();
+                }
+            }
+        }
+    }
 }
 
 async fn read_sse_json(response: &mut reqwest::Response) -> serde_json::Value {
@@ -479,7 +723,8 @@ fn client_frame_parses_subscribe_unsubscribe_ping() {
     assert_eq!(
         ClientFrame::parse(r#"{"type":"subscribe","channel":"public:news"}"#).unwrap(),
         ClientFrame::Subscribe {
-            channel: "public:news".into()
+            channel: "public:news".into(),
+            last_event_id: None,
         }
     );
     assert_eq!(

@@ -68,17 +68,28 @@ WebSocket (`GET /broadcast/ws`) is bidirectional JSON:
 ```
 
 Server frames: `subscribed`, `unsubscribed`, `error`, `pong`, `event`,
-`lagged`. An `event` carries `channel`, `event`, `payload`, `id`,
-`timestamp`, and `occurrence_id` when the event came from the bus.
+`lagged`, `history_gap`. An `event` carries `channel`, `event`, `payload`,
+`id`, `seq`, `timestamp`, and `occurrence_id` when the event came from the
+bus. A WebSocket `subscribe` may include `last_event_id`.
 
 SSE (`GET /broadcast/sse?channel=public:news`) is unidirectional. The
 `data` line is the same event object, including `occurrence_id` when
-present. The hub assigns `seq` under the history lock and delivers each
-connection in that order, so `Last-Event-ID` is a stream-wide high-water
-mark: every subscribed channel replays buffered events whose sequence is
-after that cursor. Several channels: `?channels=public:a,public:b`.
-Disconnecting the SSE response drops the subscriptions, including presence
-membership.
+present. The hub assigns `seq` under the history lock and each connection
+takes one cut of its channel queues under that same lock, then releases
+the lock before writing to the socket. Delivery follows `seq`, so
+`Last-Event-ID` is a stream-wide high-water mark: every subscribed channel
+replays buffered events whose sequence is after that cursor. Several
+channels: `?channels=public:a,public:b`. Disconnecting the SSE response
+drops the subscriptions, including presence membership.
+
+## History expiry
+
+Hub history is a short catch-up buffer. Sourced aggregates and authorized
+read models remain the durable view. If a reconnect cursor is no longer in
+retained history, the transport emits `history_gap` with that cursor. The
+client then reloads its view from the authorized read models and continues
+from live events. It must not treat an empty replay as proof that nothing
+changed.
 
 The hub retains at most [`DEFAULT_MAX_CHANNELS`](../../src/broadcast/hub.rs)
 channels and evicts idle ones under that cap. One connection may hold
@@ -99,4 +110,8 @@ or other subscribers.
 
 Unit tests live beside the module in `src/broadcast/tests.rs`. The HTTP
 trust boundary (WebSocket round-trip, SSE, Session denial) is
+`tests/services/broadcast.rs`. The playground mounts the same hub on the
+application bus: `tests/e2e-ui` suite case
+`todo_create_broadcasts_over_sse_and_websocket`. Room isolation and
+reconnect for a Mob Pit-style notice live in
 `tests/services/broadcast.rs`.
