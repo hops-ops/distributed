@@ -112,6 +112,11 @@ path = "tests/player_presence/main.rs"
 required-features = ["cell"]
 
 [[test]]
+name = "match_instance"
+path = "tests/match_instance/main.rs"
+required-features = ["cell"]
+
+[[test]]
 name = "zone_state"
 path = "tests/zone_state/main.rs"
 required-features = ["cell"]

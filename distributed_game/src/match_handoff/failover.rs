@@ -90,10 +90,10 @@ impl SpotFailover {
     /// Save `checkpoint`, allocate a replacement via `allocator`, bump
     /// generation and mint join tickets for every roster player.
     ///
-    /// The replacement is allocated **before** the match leaves
-    /// [`MatchPhase::Active`]. A failed or cancelled allocation therefore
-    /// leaves the instance retryable: call [`Self::execute`] again. A match
-    /// already in [`MatchPhase::FailingOver`] resumes the same handoff.
+    /// Failover intent and a stable attempt id are recorded **before** the
+    /// provider is called. A failed or cancelled allocation leaves the match
+    /// [`MatchPhase::FailingOver`] with that attempt, so a retry reuses the
+    /// same idempotent allocator key.
     pub async fn execute<A: MatchAllocator>(
         &self,
         instance: &mut MatchInstance,
@@ -120,6 +120,9 @@ impl SpotFailover {
             .into());
         }
 
+        events.extend(instance.initiate_failover("spot_interruption")?);
+        let attempt_id = instance.allocation_attempt().unwrap_or("").to_string();
+
         let request = AllocationRequest {
             match_id: instance.match_id().clone(),
             fleet_tier: instance.fleet_tier(),
@@ -128,21 +131,13 @@ impl SpotFailover {
                 .map(|endpoint| endpoint.region.clone())
                 .unwrap_or_default(),
             labels: Default::default(),
+            attempt_id,
         };
         let endpoint = allocator
             .allocate(request)
             .await
             .map_err(SpotFailoverError::Allocate)?;
         let allocation_id = endpoint.allocation_id.clone();
-        if instance.phase() == MatchPhase::Active {
-            match instance.initiate_failover("spot_interruption") {
-                Ok(initiated) => events.extend(initiated),
-                Err(error) => {
-                    let _ = allocator.release(&allocation_id).await;
-                    return Err(error.into());
-                }
-            }
-        }
         match instance.complete_failover(endpoint.clone()) {
             Ok(completed) => events.extend(completed),
             Err(error) => {
@@ -361,8 +356,9 @@ mod tests {
             2_000,
         ));
         assert!(matches!(first, Err(SpotFailoverError::Allocate(_))));
-        assert_eq!(instance.phase(), MatchPhase::Active);
+        assert_eq!(instance.phase(), MatchPhase::FailingOver);
         assert_eq!(instance.generation(), 1);
+        assert_eq!(instance.allocation_attempt(), Some("m-1:2"));
         assert_eq!(instance.checkpoint().unwrap().tick, 12);
 
         let result = block(SpotFailover::new().execute(
@@ -401,5 +397,75 @@ mod tests {
             .events
             .iter()
             .any(|e| matches!(e, MatchEvent::MatchFailoverInitiated { .. })));
+    }
+
+    struct LoseResponseAllocator {
+        inner: InMemoryAllocator,
+        lose_next: std::sync::atomic::AtomicBool,
+        allocations: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MatchAllocator for LoseResponseAllocator {
+        fn allocate<'a>(
+            &'a self,
+            request: AllocationRequest,
+        ) -> crate::facts::BoxFuture<
+            'a,
+            Result<crate::match_handoff::AllocatedEndpoint, AllocatorError>,
+        > {
+            Box::pin(async move {
+                let endpoint = self.inner.allocate(request).await?;
+                self.allocations
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self
+                    .lose_next
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(AllocatorError("response lost after accept".into()));
+                }
+                Ok(endpoint)
+            })
+        }
+
+        fn release<'a>(
+            &'a self,
+            allocation_id: &'a str,
+        ) -> crate::facts::BoxFuture<'a, Result<(), AllocatorError>> {
+            self.inner.release(allocation_id)
+        }
+    }
+
+    #[test]
+    fn lost_allocation_response_retries_the_same_attempt() {
+        let mut instance = active_match();
+        let key = JoinTicketKey::new("secret");
+        let allocator = LoseResponseAllocator {
+            inner: InMemoryAllocator::new("local"),
+            lose_next: std::sync::atomic::AtomicBool::new(true),
+            allocations: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let first = block(SpotFailover::new().execute(
+            &mut instance,
+            &allocator,
+            &key,
+            checkpoint(),
+            2_000,
+        ));
+        assert!(matches!(first, Err(SpotFailoverError::Allocate(_))));
+        assert_eq!(instance.phase(), MatchPhase::FailingOver);
+        assert_eq!(allocator.inner.live().len(), 1);
+        let first_id = allocator.inner.live()[0].allocation_id.clone();
+
+        let result = block(SpotFailover::new().execute(
+            &mut instance,
+            &allocator,
+            &key,
+            checkpoint(),
+            2_100,
+        ))
+        .unwrap();
+        assert_eq!(result.allocation_id, first_id);
+        assert_eq!(allocator.inner.live().len(), 1);
+        assert_eq!(instance.generation(), 2);
     }
 }

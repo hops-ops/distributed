@@ -51,6 +51,7 @@ impl FleetTier {
 
 /// One player on a match roster.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cell", derive(distributed::command::CommandInput))]
 pub struct RosterEntry {
     /// Durable player principal (ticket `sub`).
     pub player_id: String,
@@ -60,6 +61,7 @@ pub struct RosterEntry {
 
 /// Last durable snapshot of match simulation state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cell", derive(distributed::command::CommandInput))]
 pub struct MatchCheckpoint {
     /// Server generation that wrote the checkpoint.
     pub generation: u64,
@@ -152,6 +154,11 @@ pub struct RequestMatch {
     pub requested_at: u64,
 }
 
+/// Stable allocation attempt id for `match_id` at `generation`.
+pub fn allocation_attempt_id(match_id: &MatchId, generation: u64) -> String {
+    format!("{match_id}:{generation}")
+}
+
 /// Domain events of [`MatchInstance`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -175,6 +182,9 @@ pub enum MatchEvent {
     MatchAllocating {
         /// Match id.
         match_id: MatchId,
+        /// Idempotent allocation attempt (`{match_id}:{generation}`).
+        #[serde(default)]
+        attempt_id: String,
     },
     /// A server was allocated; generation becomes 1.
     MatchAllocated {
@@ -200,6 +210,9 @@ pub enum MatchEvent {
         generation: u64,
         /// Why failover started (`spot_interruption`, …).
         reason: String,
+        /// Idempotent replacement attempt (`{match_id}:{generation+1}`).
+        #[serde(default)]
+        attempt_id: String,
     },
     /// Failover finished on a new server; generation incremented.
     MatchFailoverCompleted {
@@ -265,6 +278,13 @@ pub enum MatchError {
         /// Receipt that was refused.
         incoming: String,
     },
+    /// Another allocation attempt is already in flight.
+    AttemptConflict {
+        /// Attempt already recorded.
+        existing: String,
+        /// Attempt that was refused.
+        incoming: String,
+    },
 }
 
 impl std::fmt::Display for MatchError {
@@ -283,6 +303,10 @@ impl std::fmt::Display for MatchError {
             Self::SettlementConflict { existing, incoming } => write!(
                 f,
                 "match already settled with receipt {existing}, refused {incoming}"
+            ),
+            Self::AttemptConflict { existing, incoming } => write!(
+                f,
+                "allocation attempt {existing} is in flight, refused {incoming}"
             ),
         }
     }
@@ -304,6 +328,7 @@ pub struct MatchInstance {
     checkpoint: Option<MatchCheckpoint>,
     settlement: Option<MatchSettlementReceipt>,
     abort_reason: Option<String>,
+    allocation_attempt: Option<String>,
 }
 
 impl MatchInstance {
@@ -371,6 +396,11 @@ impl MatchInstance {
         self.settlement.as_ref()
     }
 
+    /// In-flight allocation attempt, if any.
+    pub fn allocation_attempt(&self) -> Option<&str> {
+        self.allocation_attempt.as_deref()
+    }
+
     /// Apply a previously recorded event (replay).
     pub fn apply(&mut self, event: &MatchEvent) {
         match event {
@@ -389,8 +419,11 @@ impl MatchInstance {
                 self.roster = roster.clone();
                 self.phase = MatchPhase::Requested;
             }
-            MatchEvent::MatchAllocating { .. } => {
+            MatchEvent::MatchAllocating { attempt_id, .. } => {
                 self.phase = MatchPhase::Allocating;
+                if !attempt_id.is_empty() {
+                    self.allocation_attempt = Some(attempt_id.clone());
+                }
             }
             MatchEvent::MatchAllocated {
                 endpoint,
@@ -400,12 +433,16 @@ impl MatchInstance {
                 self.endpoint = Some(endpoint.clone());
                 self.generation = *generation;
                 self.phase = MatchPhase::Active;
+                self.allocation_attempt = None;
             }
             MatchEvent::MatchCheckpointSaved { checkpoint, .. } => {
                 self.checkpoint = Some(checkpoint.clone());
             }
-            MatchEvent::MatchFailoverInitiated { .. } => {
+            MatchEvent::MatchFailoverInitiated { attempt_id, .. } => {
                 self.phase = MatchPhase::FailingOver;
+                if !attempt_id.is_empty() {
+                    self.allocation_attempt = Some(attempt_id.clone());
+                }
             }
             MatchEvent::MatchFailoverCompleted {
                 endpoint,
@@ -415,6 +452,7 @@ impl MatchInstance {
                 self.endpoint = Some(endpoint.clone());
                 self.generation = *generation;
                 self.phase = MatchPhase::Active;
+                self.allocation_attempt = None;
             }
             MatchEvent::MatchReconnectIssued { .. } => {}
             MatchEvent::MatchSettled { receipt, .. } => {
@@ -479,11 +517,37 @@ impl MatchInstance {
         })])
     }
 
-    /// Mark allocation as started.
+    /// Mark allocation as started with the default attempt id
+    /// (`{match_id}:1`).
     pub fn begin_allocating(&mut self) -> Result<Vec<MatchEvent>, MatchError> {
+        let attempt = allocation_attempt_id(&self.match_id, 1);
+        self.begin_allocation_attempt(attempt)
+    }
+
+    /// Persist allocation intent for `attempt_id` before calling a provider.
+    /// The same attempt is idempotent; a different in-flight attempt is refused.
+    pub fn begin_allocation_attempt(
+        &mut self,
+        attempt_id: impl Into<String>,
+    ) -> Result<Vec<MatchEvent>, MatchError> {
+        let attempt_id = attempt_id.into();
+        if attempt_id.is_empty() {
+            return Err(MatchError::InvalidRequest("attempt_id is empty"));
+        }
+        if self.phase == MatchPhase::Allocating {
+            return match self.allocation_attempt.as_deref() {
+                Some(existing) if existing == attempt_id => Ok(Vec::new()),
+                Some(existing) => Err(MatchError::AttemptConflict {
+                    existing: existing.to_string(),
+                    incoming: attempt_id,
+                }),
+                None => Ok(Vec::new()),
+            };
+        }
         self.require_phase("begin_allocating", &[MatchPhase::Requested])?;
         Ok(vec![self.emit(MatchEvent::MatchAllocating {
             match_id: self.match_id.clone(),
+            attempt_id,
         })])
     }
 
@@ -529,16 +593,30 @@ impl MatchInstance {
         })])
     }
 
-    /// Start failover of the live server.
+    /// Start failover of the live server and persist the replacement
+    /// attempt id (`{match_id}:{generation+1}`) before the provider is called.
+    /// Repeating the same in-flight attempt is idempotent.
     pub fn initiate_failover(
         &mut self,
         reason: impl Into<String>,
     ) -> Result<Vec<MatchEvent>, MatchError> {
+        let attempt_id = allocation_attempt_id(&self.match_id, self.generation.saturating_add(1));
+        if self.phase == MatchPhase::FailingOver {
+            return match self.allocation_attempt.as_deref() {
+                Some(existing) if existing == attempt_id => Ok(Vec::new()),
+                Some(existing) => Err(MatchError::AttemptConflict {
+                    existing: existing.to_string(),
+                    incoming: attempt_id,
+                }),
+                None => Ok(Vec::new()),
+            };
+        }
         self.require_phase("initiate_failover", &[MatchPhase::Active])?;
         Ok(vec![self.emit(MatchEvent::MatchFailoverInitiated {
             match_id: self.match_id.clone(),
             generation: self.generation,
             reason: reason.into(),
+            attempt_id,
         })])
     }
 
@@ -818,5 +896,21 @@ mod tests {
             m.begin_allocating(),
             Err(MatchError::InvalidPhase { .. })
         ));
+    }
+
+    #[test]
+    fn allocation_attempt_is_idempotent_and_fences_a_second_attempt() {
+        let mut m = requested();
+        m.begin_allocation_attempt("m-1:1").unwrap();
+        assert!(m.begin_allocation_attempt("m-1:1").unwrap().is_empty());
+        assert!(matches!(
+            m.begin_allocation_attempt("m-1:other"),
+            Err(MatchError::AttemptConflict { .. })
+        ));
+        m.record_allocation(endpoint("alloc-1", 7000)).unwrap();
+        assert_eq!(m.allocation_attempt(), None);
+        m.initiate_failover("spot_interruption").unwrap();
+        assert_eq!(m.allocation_attempt(), Some("m-1:2"));
+        assert!(m.initiate_failover("spot_interruption").unwrap().is_empty());
     }
 }

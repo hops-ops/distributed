@@ -23,6 +23,9 @@
 //! allocation leaves the match retryable.
 
 mod allocator;
+#[cfg(feature = "cell")]
+#[allow(missing_docs)]
+pub mod cell;
 mod failover;
 mod instance;
 mod ticket;
@@ -40,7 +43,8 @@ pub use failover::{
     SpotFailover, SpotFailoverError, SpotFailoverResult, SPOT_INTERRUPTION_BUDGET_MS,
 };
 pub use instance::{
-    FleetTier, MatchCheckpoint, MatchError, MatchEvent, MatchId, MatchInstance, MatchPhase,
-    MatchSettlementReceipt, PlayerReward, RequestMatch, RosterEntry, SettlementOutcome,
+    allocation_attempt_id, FleetTier, MatchCheckpoint, MatchError, MatchEvent, MatchId,
+    MatchInstance, MatchPhase, MatchSettlementReceipt, PlayerReward, RequestMatch, RosterEntry,
+    SettlementOutcome,
 };
 pub use ticket::{JoinTicket, JoinTicketClaims, JoinTicketError, JoinTicketKey};

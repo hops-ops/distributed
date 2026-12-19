@@ -42,6 +42,10 @@ pub struct AllocationRequest {
     /// Extra labels / metadata for the provider.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// Idempotent attempt key (`{match_id}:{generation}`). Retries with the
+    /// same key must return the same allocation.
+    #[serde(default)]
+    pub attempt_id: String,
 }
 
 /// Why allocation or release failed.
@@ -236,6 +240,7 @@ pub struct InMemoryAllocator {
     region: String,
     next_port: AtomicU16,
     live: Mutex<HashMap<String, AllocatedEndpoint>>,
+    by_attempt: Mutex<HashMap<String, String>>,
 }
 
 impl Default for InMemoryAllocator {
@@ -251,6 +256,7 @@ impl InMemoryAllocator {
             region: region.into(),
             next_port: AtomicU16::new(30_000),
             live: Mutex::new(HashMap::new()),
+            by_attempt: Mutex::new(HashMap::new()),
         }
     }
 
@@ -265,6 +271,19 @@ impl MatchAllocator for InMemoryAllocator {
         &'a self,
         request: AllocationRequest,
     ) -> BoxFuture<'a, Result<AllocatedEndpoint, AllocatorError>> {
+        if !request.attempt_id.is_empty() {
+            if let Some(existing_id) = self
+                .by_attempt
+                .lock()
+                .expect("attempts")
+                .get(&request.attempt_id)
+                .cloned()
+            {
+                if let Some(endpoint) = self.live.lock().expect("live").get(&existing_id).cloned() {
+                    return Box::pin(async move { Ok(endpoint) });
+                }
+            }
+        }
         let port = self.next_port.fetch_add(1, Ordering::Relaxed);
         let region = if request.region.is_empty() {
             self.region.clone()
@@ -283,11 +302,23 @@ impl MatchAllocator for InMemoryAllocator {
             .lock()
             .expect("live")
             .insert(endpoint.allocation_id.clone(), endpoint.clone());
+        if !request.attempt_id.is_empty() {
+            self.by_attempt
+                .lock()
+                .expect("attempts")
+                .insert(request.attempt_id.clone(), endpoint.allocation_id.clone());
+        }
         Box::pin(async move { Ok(endpoint) })
     }
 
     fn release<'a>(&'a self, allocation_id: &'a str) -> BoxFuture<'a, Result<(), AllocatorError>> {
         let removed = self.live.lock().expect("live").remove(allocation_id);
+        if removed.is_some() {
+            self.by_attempt
+                .lock()
+                .expect("attempts")
+                .retain(|_, id| id != allocation_id);
+        }
         Box::pin(async move {
             match removed {
                 Some(_) => Ok(()),
@@ -467,6 +498,9 @@ impl<C> AgonesAllocator<C> {
         let mut labels = request.labels.clone();
         labels.insert("match-id".into(), request.match_id.to_string());
         labels.insert("fleet-tier".into(), request.fleet_tier.as_str().into());
+        if !request.attempt_id.is_empty() {
+            labels.insert("attempt-id".into(), request.attempt_id.clone());
+        }
         json!({
             "apiVersion": "allocation.agones.dev/v1",
             "kind": "GameServerAllocation",
@@ -683,11 +717,18 @@ impl<C> FlyMachinesAllocator<C> {
         let mut env = self.config.env.clone();
         env.insert("MATCH_ID".into(), request.match_id.to_string());
         env.insert("FLEET_TIER".into(), request.fleet_tier.as_str().into());
+        if !request.attempt_id.is_empty() {
+            env.insert("ALLOCATION_ATTEMPT".into(), request.attempt_id.clone());
+        }
         for (k, v) in &request.labels {
             env.insert(k.clone(), v.clone());
         }
         json!({
-            "name": format!("match-{}", request.match_id),
+            "name": if request.attempt_id.is_empty() {
+                format!("match-{}", request.match_id)
+            } else {
+                format!("match-{}", request.attempt_id.replace(':', "-"))
+            },
             "region": region,
             "config": {
                 "image": self.config.image,
@@ -809,6 +850,7 @@ mod tests {
             fleet_tier: tier,
             region: "iad".into(),
             labels: BTreeMap::new(),
+            attempt_id: String::new(),
         }
     }
 
@@ -823,6 +865,17 @@ mod tests {
         assert_eq!(second.fleet_tier, FleetTier::OnDemandRanked);
         block(allocator.release(&first.allocation_id)).unwrap();
         assert!(block(allocator.release(&first.allocation_id)).is_err());
+        assert_eq!(allocator.live().len(), 1);
+    }
+
+    #[test]
+    fn in_memory_allocator_reuses_the_same_attempt() {
+        let allocator = InMemoryAllocator::new("local");
+        let mut req = request(FleetTier::SpotStandard);
+        req.attempt_id = "m-1:2".into();
+        let first = block(allocator.allocate(req.clone())).unwrap();
+        let again = block(allocator.allocate(req)).unwrap();
+        assert_eq!(first, again);
         assert_eq!(allocator.live().len(), 1);
     }
 
