@@ -29,6 +29,7 @@ pub struct DripCampaignSagaState {
     pub next_step: u32,
     pub next_run_ms: Option<i64>,
     pub cancel_reason: Option<String>,
+    pub last_intent: Option<NotificationIntent>,
 }
 
 /// Process-manager saga for one contact on one campaign.
@@ -69,6 +70,7 @@ impl From<&DripCampaignSaga> for DripCampaignSagaState {
             next_step: saga.next_step,
             next_run_ms: saga.next_run_ms,
             cancel_reason: saga.cancel_reason.clone(),
+            last_intent: saga.last_intent.clone(),
         }
     }
 }
@@ -166,13 +168,31 @@ impl DripCampaignSaga {
         self.last_intent = None;
     }
 
-    /// Fire the due step and return the notification intent.
-    pub fn advance(&mut self, now_ms: i64) -> ToolkitResult<Option<NotificationIntent>> {
+    /// Fire the scheduled step and return the notification intent.
+    ///
+    /// `expected_step` fences retries: a duplicate delivery of the same step
+    /// returns the stored intent and does not advance a later due step.
+    pub fn advance(
+        &mut self,
+        expected_step: u32,
+        now_ms: i64,
+    ) -> ToolkitResult<Option<NotificationIntent>> {
         if !self.is_created() {
             return Err(ToolkitError::rejected("drip enrollment not found"));
         }
+        if let Some(intent) = &self.last_intent {
+            if intent.step_index == expected_step {
+                return Ok(Some(intent.clone()));
+            }
+        }
         if self.status != DripEnrollmentStatus::Active {
             return Ok(None);
+        }
+        if expected_step != self.next_step {
+            return Err(ToolkitError::rejected(format!(
+                "expected drip step {expected_step}, current step is {}",
+                self.next_step
+            )));
         }
         let Some(due) = self.next_run_ms else {
             return Ok(None);
@@ -289,18 +309,52 @@ mod tests {
         let mut saga = enrolled();
         assert_eq!(saga.next_run_ms, Some(1_000));
         assert_eq!(saga.agenda_job_id(), "drip:camp-1:c1");
-        let first = saga.advance(1_000).unwrap().unwrap();
+        let first = saga.advance(0, 1_000).unwrap().unwrap();
         assert_eq!(first.template, "welcome");
         assert_eq!(saga.next_run_ms, Some(1_000 + 86_400_000));
-        let second = saga.advance(1_000 + 86_400_000).unwrap().unwrap();
+        let replay = saga.advance(0, 1_000 + 86_400_000).unwrap().unwrap();
+        assert_eq!(replay.template, "welcome");
+        assert_eq!(saga.next_step, 1);
+        let second = saga.advance(1, 1_000 + 86_400_000).unwrap().unwrap();
         assert_eq!(second.template, "day-2");
         assert_eq!(saga.status, DripEnrollmentStatus::Completed);
     }
 
     #[test]
+    fn delayed_retry_of_an_earlier_step_does_not_fire_the_next() {
+        let mut saga = DripCampaignSaga::default();
+        saga.start(
+            "enr-zero",
+            "camp-1",
+            "c1",
+            "toolkit.contact.converted",
+            vec![
+                DripStep {
+                    delay_ms: 0,
+                    channel: "email".into(),
+                    template: "welcome".into(),
+                },
+                DripStep {
+                    delay_ms: 0,
+                    channel: "email".into(),
+                    template: "follow-up".into(),
+                },
+            ],
+            1_000,
+            true,
+        )
+        .unwrap();
+        saga.advance(0, 1_000).unwrap();
+        let replay = saga.advance(0, 5_000).unwrap().unwrap();
+        assert_eq!(replay.template, "welcome");
+        assert_eq!(saga.next_step, 1);
+        assert!(saga.advance(2, 5_000).is_err());
+    }
+
+    #[test]
     fn conversion_goal_cancels_remaining_steps() {
         let mut saga = enrolled();
-        saga.advance(1_000).unwrap();
+        saga.advance(0, 1_000).unwrap();
         saga.cancel_on_conversion("unrelated.event").unwrap();
         assert!(saga.is_active());
         saga.cancel_on_conversion("toolkit.contact.converted")
@@ -308,7 +362,7 @@ mod tests {
         assert_eq!(saga.status, DripEnrollmentStatus::Cancelled);
         assert_eq!(saga.cancel_reason.as_deref(), Some("conversion"));
         assert!(saga.next_run_ms.is_none());
-        assert!(saga.advance(1_000 + 86_400_000).unwrap().is_none());
+        assert!(saga.advance(1, 1_000 + 86_400_000).unwrap().is_none());
     }
 
     #[test]
@@ -330,6 +384,6 @@ mod tests {
         let mut saga = enrolled();
         saga.cancel_on_opt_out().unwrap();
         assert_eq!(saga.cancel_reason.as_deref(), Some("opt_out"));
-        assert!(saga.advance(1_000).unwrap().is_none());
+        assert!(saga.advance(0, 1_000).unwrap().is_none());
     }
 }

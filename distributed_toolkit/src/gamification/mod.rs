@@ -17,7 +17,8 @@ pub use achievement::{
 pub use leaderboard::{
     CommunityLeaderboard, CommunityLeaderboardEvent, CommunityLeaderboardOpenedDomainEvent,
     CommunityLeaderboardPointsRecordedDomainEvent, CommunityLeaderboardPointsRevokedDomainEvent,
-    CommunityLeaderboardState, LeaderboardWindow, RankedMember, ScoreEvent,
+    CommunityLeaderboardRefreshedDomainEvent, CommunityLeaderboardState, LeaderboardWindow,
+    RankedMember, ScoreEvent,
 };
 pub use points::{
     skool_level_thresholds, LevelThreshold, PointsLedger, PointsLedgerAwardedDomainEvent,

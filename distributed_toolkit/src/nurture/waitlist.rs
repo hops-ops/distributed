@@ -1,5 +1,7 @@
 //! Position-tracked waitlists with referral priority bumps.
 
+use std::collections::BTreeSet;
+
 use distributed::domain_event::DomainState;
 use distributed::{sourced, Entity, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,7 @@ pub struct Waitlist {
     pub waitlist_id: String,
     pub org_id: String,
     pub entries: Vec<WaitlistEntry>,
+    pub applied_bumps: BTreeSet<String>,
 }
 
 impl From<&Waitlist> for WaitlistState {
@@ -99,6 +102,7 @@ impl Waitlist {
         self.waitlist_id = waitlist_id;
         self.org_id = org_id;
         self.entries = Vec::new();
+        self.applied_bumps = BTreeSet::new();
     }
 
     pub fn join(
@@ -140,9 +144,20 @@ impl Waitlist {
     }
 
     /// Raise a waiting contact after a successful referral.
-    pub fn bump_for_referral(&mut self, contact_id: &str) -> ToolkitResult<()> {
+    ///
+    /// `attribution_id` is the stable referral success key (for example
+    /// `referral_id:referee_id:conversion`). Replaying the same id is a no-op.
+    pub fn bump_for_referral(
+        &mut self,
+        contact_id: &str,
+        attribution_id: impl Into<String>,
+    ) -> ToolkitResult<()> {
         if !self.is_created() {
             return Err(ToolkitError::rejected("waitlist not found"));
+        }
+        let attribution_id = require_nonempty(&attribution_id.into(), "attribution_id")?;
+        if self.applied_bumps.contains(&attribution_id) {
+            return Ok(());
         }
         let Some(entry) = self
             .entries
@@ -152,12 +167,18 @@ impl Waitlist {
             return Err(ToolkitError::rejected("contact is not on the waitlist"));
         };
         let priority = entry.priority.saturating_add(1);
-        self.record_priority_bumped(contact_id.to_string(), priority)?;
+        self.record_priority_bumped(contact_id.to_string(), attribution_id, priority)?;
         Ok(())
     }
 
     #[event("toolkit.waitlist.priority_bumped", version = 1, domain)]
-    fn record_priority_bumped(&mut self, contact_id: String, priority: u32) {
+    fn record_priority_bumped(
+        &mut self,
+        contact_id: String,
+        attribution_id: String,
+        priority: u32,
+    ) {
+        self.applied_bumps.insert(attribution_id);
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -201,10 +222,35 @@ mod tests {
         waitlist.join("cara", 30, Some("ABC123".into())).unwrap();
         assert_eq!(waitlist.position_of("cara"), Some(1));
         assert_eq!(waitlist.position_of("alice"), Some(2));
-        waitlist.bump_for_referral("bob").unwrap();
-        waitlist.bump_for_referral("bob").unwrap();
+        waitlist
+            .bump_for_referral("bob", "ref-1:dave:conversion")
+            .unwrap();
+        let after_first = waitlist.position_of("bob");
+        waitlist
+            .bump_for_referral("bob", "ref-1:dave:conversion")
+            .unwrap();
+        assert_eq!(waitlist.position_of("bob"), after_first);
+        assert_eq!(
+            waitlist
+                .entries
+                .iter()
+                .find(|entry| entry.contact_id == "bob")
+                .map(|entry| entry.priority),
+            Some(1)
+        );
+        waitlist
+            .bump_for_referral("bob", "ref-1:erin:conversion")
+            .unwrap();
         assert_eq!(waitlist.position_of("bob"), Some(1));
         assert_eq!(waitlist.position_of("cara"), Some(2));
+        assert_eq!(
+            waitlist
+                .entries
+                .iter()
+                .find(|entry| entry.contact_id == "bob")
+                .map(|entry| entry.priority),
+            Some(2)
+        );
         waitlist.leave("bob").unwrap();
         assert_eq!(waitlist.position_of("cara"), Some(1));
         waitlist.join("alice", 99, None).unwrap();

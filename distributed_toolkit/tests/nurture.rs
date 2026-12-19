@@ -60,7 +60,7 @@ async fn contact_opt_out_stops_drip_and_waitlist_orders_referrals() {
         contact.can_receive_marketing(),
     )
     .unwrap();
-    saga.advance(10).unwrap();
+    saga.advance(0, 10).unwrap();
     contact.unsubscribe().unwrap();
     saga.cancel_on_opt_out().unwrap();
     enrollments

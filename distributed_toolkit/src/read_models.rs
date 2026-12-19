@@ -317,6 +317,9 @@ impl From<StreakState> for ToolkitStreaks {
 pub struct ToolkitCommunityLeaderboards {
     #[id("org_id")]
     pub org_id: String,
+    pub as_of_ms: i64,
+    #[readmodel(jsonb)]
+    pub score_events: Value,
     #[readmodel(jsonb)]
     pub rankings_7d: Value,
     #[readmodel(jsonb)]
@@ -337,6 +340,8 @@ impl From<CommunityLeaderboardState> for ToolkitCommunityLeaderboards {
     fn from(state: CommunityLeaderboardState) -> Self {
         Self {
             org_id: state.org_id,
+            as_of_ms: state.as_of_ms,
+            score_events: json_or_array(state.score_events),
             rankings_7d: json_or_array(state.rankings_7d),
             rankings_30d: json_or_array(state.rankings_30d),
             rankings_all_time: json_or_array(state.rankings_all_time),
@@ -457,7 +462,7 @@ impl From<DripCampaignState> for ToolkitDripCampaigns {
 }
 
 /// Drip enrollment saga query row.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
 #[table("toolkit_drip_enrollments")]
 pub struct ToolkitDripEnrollments {
     #[id("saga_id")]
@@ -469,6 +474,8 @@ pub struct ToolkitDripEnrollments {
     pub next_step: u32,
     pub next_run_ms: Option<i64>,
     pub cancel_reason: Option<String>,
+    #[readmodel(jsonb)]
+    pub last_intent: Value,
 }
 
 impl AuthorizedReadModel for ToolkitDripEnrollments {
@@ -490,6 +497,7 @@ impl From<DripCampaignSagaState> for ToolkitDripEnrollments {
             next_step: state.next_step,
             next_run_ms: state.next_run_ms,
             cancel_reason: state.cancel_reason,
+            last_intent: json_or_object(state.last_intent),
         }
     }
 }

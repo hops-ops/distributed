@@ -39,10 +39,16 @@ pub struct ScoreEvent {
 }
 
 /// Public leaderboard state: current ranks for each window.
+///
+/// `score_events` lets a query recompute rolling windows against a trusted
+/// clock. `rankings_*` are the windows as of `as_of_ms`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainState)]
 #[domain_state(version = 1)]
 pub struct CommunityLeaderboardState {
     pub org_id: String,
+    pub as_of_ms: i64,
+    pub score_events: Vec<ScoreEvent>,
+    pub all_time: Vec<RankedMember>,
     pub rankings_7d: Vec<RankedMember>,
     pub rankings_30d: Vec<RankedMember>,
     pub rankings_all_time: Vec<RankedMember>,
@@ -110,9 +116,36 @@ impl From<&CommunityLeaderboard> for CommunityLeaderboardState {
     fn from(board: &CommunityLeaderboard) -> Self {
         Self {
             org_id: board.org_id.clone(),
+            as_of_ms: board.as_of_ms,
+            score_events: board.events.clone(),
+            all_time: board.rankings(LeaderboardWindow::AllTime, board.as_of_ms),
             rankings_7d: board.rankings(LeaderboardWindow::Last7Days, board.as_of_ms),
             rankings_30d: board.rankings(LeaderboardWindow::Last30Days, board.as_of_ms),
             rankings_all_time: board.rankings(LeaderboardWindow::AllTime, board.as_of_ms),
+        }
+    }
+}
+
+impl CommunityLeaderboardState {
+    /// Recompute a rolling window at `now_ms` from retained score events.
+    pub fn rankings_at(&self, window: LeaderboardWindow, now_ms: i64) -> Vec<RankedMember> {
+        match window {
+            LeaderboardWindow::AllTime => self.all_time.clone(),
+            LeaderboardWindow::Last7Days | LeaderboardWindow::Last30Days => {
+                let span = match window {
+                    LeaderboardWindow::Last7Days => WINDOW_7D_MS,
+                    LeaderboardWindow::Last30Days => WINDOW_30D_MS,
+                    LeaderboardWindow::AllTime => 0,
+                };
+                let cutoff = now_ms.saturating_sub(span);
+                let mut totals: BTreeMap<String, i64> = BTreeMap::new();
+                for event in &self.score_events {
+                    if event.at_ms > cutoff && event.at_ms <= now_ms {
+                        *totals.entry(event.subject_id.clone()).or_insert(0) += event.delta;
+                    }
+                }
+                rank_totals(totals)
+            }
         }
     }
 }
@@ -211,6 +244,28 @@ impl CommunityLeaderboard {
         Ok(())
     }
 
+    /// Advance rolling windows to `now_ms` without requiring new scores.
+    pub fn refresh(&mut self, now_ms: i64) -> ToolkitResult<()> {
+        if !self.is_created() {
+            return Err(ToolkitError::rejected("leaderboard not found"));
+        }
+        if now_ms < 0 {
+            return Err(ToolkitError::rejected("timestamp is before Unix epoch"));
+        }
+        if now_ms <= self.as_of_ms {
+            return Ok(());
+        }
+        self.record_refreshed(now_ms)?;
+        Ok(())
+    }
+
+    #[event("toolkit.community_leaderboard.refreshed", version = 1, domain)]
+    fn record_refreshed(&mut self, now_ms: i64) {
+        self.as_of_ms = now_ms;
+        let cutoff = self.as_of_ms.saturating_sub(WINDOW_30D_MS);
+        self.events.retain(|event| event.at_ms > cutoff);
+    }
+
     #[event("toolkit.community_leaderboard.points_revoked", version = 1, domain)]
     fn record_points_revoked(
         &mut self,
@@ -277,5 +332,28 @@ mod tests {
         board.record_points("alice", "evt-1", 10, 1).unwrap();
         assert_eq!(board.entity.version(), version);
         assert_eq!(board.all_time["alice"], 10);
+    }
+
+    #[test]
+    fn refresh_expires_rolling_windows_after_a_quiet_period() {
+        let mut board = CommunityLeaderboard::default();
+        board.open("org-1").unwrap();
+        board.record_points("alice", "evt-1", 10, 0).unwrap();
+        let snapshot = CommunityLeaderboardState::from(&board);
+        assert_eq!(snapshot.rankings_7d[0].points, 10);
+
+        let later = DAY_MS * 31;
+        assert!(board
+            .rankings(LeaderboardWindow::Last7Days, later)
+            .is_empty());
+        board.refresh(later).unwrap();
+        let refreshed = CommunityLeaderboardState::from(&board);
+        assert!(refreshed.rankings_7d.is_empty());
+        assert!(refreshed.rankings_30d.is_empty());
+        assert_eq!(refreshed.rankings_all_time[0].points, 10);
+        assert!(refreshed
+            .rankings_at(LeaderboardWindow::Last7Days, later)
+            .is_empty());
+        board.refresh(later).unwrap();
     }
 }
