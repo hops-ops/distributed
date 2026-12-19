@@ -11,10 +11,22 @@ jobs:
   verify:
     name: CI gate
     runs-on: ubuntu-latest
-    permissions: {}
-    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: ${{ fromJSON(inputs.results).plan.result == 'skipped' && 25 || 2 }}
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        if: fromJSON(inputs.results).plan.result == 'skipped'
+        with:
+          persist-credentials: false
+      - name: Verify the latest fast checks for this PR head
+        if: fromJSON(inputs.results).plan.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_plan.py verify-label
       - name: Verify every selected suite
+        if: fromJSON(inputs.results).plan.result != 'skipped'
         env:
           RESULTS: ${{ inputs.results }}
         run: |

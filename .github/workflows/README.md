@@ -32,7 +32,10 @@ starting the game demos. A docs-only change starts no heavy suites.
 New pushes rerun requested checks. Adding or removing a label changes only
 the groups it enables or disables. Keeping either the group label or
 `test:all` keeps that group enabled. Removing `ok-to-test` cancels PR runs.
-Draft status and unrelated labels leave CI alone.
+Changing draft status does nothing. On approved PRs, label changes use a
+small gate job to verify the latest fast run for this head. GitHub checks
+the latest workflow run, so this keeps the verdict current without
+restarting tests. An unfinished run must finish successfully first.
 
 The required check is **`gate / CI gate`**. Without approval the caller
 skips `gate` before any runner starts. A previous result can remain on an
@@ -52,7 +55,13 @@ to v5 run the full suite, including kind.
 The merge queue runs **gate / CI gate** on the cumulative diff from the queue base.
 This includes independent path-filtered suites. The queue can reuse a
 successful PR workflow when its test merge has the identical Git tree.
-On main, the planner accepts successful PR or queue results from the
+The [main trigger](on-push-main-version-and-tag.yaml) skips pushes made up
+only of docs, READMEs, the root changelog and agent instructions, workflow
+files or the listed CI planner scripts. Mixed pushes, deployment inputs,
+embedded CLI skills and unknown paths keep the full release gate. README
+doctests still run when selected in the queue.
+
+For release pushes, the planner accepts successful PR or queue results from the
 last 24 hours and runs outstanding checks. Only the combined instrumented
 workspace tests and doctests satisfy the services requirement. The original
 run holds the coverage artifact. The external quality provider and kind

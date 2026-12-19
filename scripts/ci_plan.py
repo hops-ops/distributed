@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -269,6 +270,45 @@ def evidence(run):
     return checks
 
 
+def verify_label_event():
+    """GitHub only counts the latest workflow run, even on a side label event."""
+    pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    number, head = pr["number"], pr["head"]["sha"]
+    if not any(label["name"].lower() == "ok-to-test" for label in pr["labels"]):
+        raise SystemExit("Missing ok-to-test approval")
+    runs = api(
+        f"actions/workflows/on-pr-quality.yaml/runs?event=pull_request&head_sha={head}&per_page=100"
+    )
+    run = max(
+        (
+            candidate
+            for candidate in runs["workflow_runs"]
+            if candidate["display_title"] == f"PR #{number} fast checks"
+            and candidate["event"] == "pull_request"
+            and candidate["head_sha"] == head
+            and candidate["head_repository"]["full_name"] == pr["head"]["repo"]["full_name"]
+            and candidate["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"])
+        ),
+        key=lambda r: r["run_number"],
+        default=None,
+    )
+    if not run:
+        raise SystemExit("No fast checks for this head. Remove and reapply ok-to-test.")
+    run_id = run["id"]
+    print(f"Verifying fast checks from run {run_id}", flush=True)
+    # A label can be added while validation is running. The job timeout
+    # bounds this wait. Never fall back to an older pass after a failure.
+    while run["status"] != "completed":
+        time.sleep(15)
+        run = api(f"actions/runs/{run_id}")
+    if run["conclusion"] != "success":
+        raise SystemExit(f"Fast checks ended with {run['conclusion']}")
+    jobs = api(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+    for required in ("plan", "gate / CI gate"):
+        if [j["conclusion"] for j in jobs if j["name"] == required] != ["success"]:
+            raise SystemExit(f"Missing successful {required} in run {run_id}")
+
+
 def pr_evidence(pr, tree, repo):
     head = pr["head"]["sha"]
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")
@@ -280,7 +320,10 @@ def pr_evidence(pr, tree, repo):
             continue
         # Side label events can create an all-skipped run on the same SHA.
         # Only the latest run that did work can supply evidence.
-        if run["conclusion"] == "skipped":
+        if run["conclusion"] == "skipped" or (
+            run["path"] == ".github/workflows/on-pr-quality.yaml"
+            and run.get("display_title") == f"PR #{pr['number']} label update"
+        ):
             continue
         allowed.remove(run["path"])
         if not successful(run, repo):
@@ -386,6 +429,9 @@ def reusable_suites(queued=None):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
+    if mode == "verify-label":
+        verify_label_event()
+        sys.exit(0)
     if mode == "select":
         checks = pr_suites()
         if os.environ["GITHUB_EVENT_NAME"] == "merge_group":

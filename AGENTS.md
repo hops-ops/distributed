@@ -131,7 +131,9 @@ bot updates. Removing it cancels PR runs. Add `test:coverage`, `test:gateway`,
 optional workflows with `python3 scripts/ci_pr_workflows.py` after changing
 their path filters or label policy. The merge queue uses `scripts/ci_plan.py`
 to require affected checks on the cumulative diff regardless of optional
-labels. The release workflow reuses verified results for the same tree and
+labels. Main skips docs-only and workflow-only pushes, including the listed
+CI planner scripts. Code and deployment changes still trigger validation.
+The release workflow reuses verified results for the same tree and
 runs remaining checks before tagging, including workspace coverage and
 doctests. The kind deployment runs on main, v5 and manual dispatch.
 See the [workflow guide](.github/workflows/README.md).

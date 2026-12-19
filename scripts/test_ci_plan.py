@@ -5,6 +5,7 @@ import os
 import subprocess
 import unittest
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,6 +117,40 @@ class Selection(unittest.TestCase):
                 os.environ["GITHUB_EVENT_NAME"] = "merge_group"
                 self.assertEqual(ci_plan.pr_suites(), expected)
 
+    def test_main_skips_only_docs_and_ci_pushes(self):
+        path = (
+            Path(__file__).resolve().parents[1]
+            / ".github/workflows/on-push-main-version-and-tag.yaml"
+        )
+        block = path.read_text().split("    paths-ignore:\n", 1)[1].split("\n\n", 1)[0]
+        patterns = [line.strip().removeprefix("- ").strip("'") for line in block.splitlines()]
+
+        def runs(paths):
+            return any(
+                not any(fnmatchcase(path, pattern) for pattern in patterns) for path in paths
+            )
+
+        docs = ["README.md", "docs/guides/testing.md", "distributed_game/README.md"]
+        ci = [
+            ".github/workflows/on-pr-quality.yaml",
+            "scripts/ci_plan.py",
+            "scripts/test_ci_plan.py",
+        ]
+        self.assertFalse(runs(docs + ci))
+        for release_input in [
+            "src/lib.rs",
+            "Cargo.lock",
+            "build.rs",
+            "migrations/inventory.json",
+            "js/src/sdk.ts",
+            ".gitops/deploy/manifest.yaml",
+            "distributed_cli/skills/distributed-usage/SKILL.md",
+            "scripts/ci-bootstrap-graphql-oidc.sh",
+            "new-package/file",
+        ]:
+            with self.subTest(path=release_input):
+                self.assertTrue(runs(docs + ci + [release_input]))
+
     def test_queue_rechecks_label_even_after_green_pr(self):
         pr = {"base": {"ref": "main"}, "labels": [{"name": "ok-to-test"}]}
         with (
@@ -130,6 +165,59 @@ class Selection(unittest.TestCase):
             os.environ["GITHUB_REF"] = "refs/heads/main"
             with self.assertRaisesRegex(SystemExit, "Cannot identify"):
                 ci_plan.queued_pr()
+
+    def test_label_update_verifies_latest_fast_run_on_same_pr_head(self):
+        pr = {
+            "number": 7,
+            "labels": [{"name": "ok-to-test"}],
+            "head": {"sha": "head", "repo": {"full_name": "owner/repo"}},
+        }
+        fast = {
+            "display_title": "PR #7 fast checks",
+            "head_sha": "head",
+            "event": "pull_request",
+            "head_repository": pr["head"]["repo"],
+            "id": 100,
+            "run_number": 2,
+            "status": "completed",
+            "conclusion": "success",
+        }
+        runs = [
+            dict(fast, id=99, run_number=1),
+            fast,
+            dict(fast, display_title="PR #7 label update", run_number=3),
+        ]
+        jobs = [{"name": job, "conclusion": "success"} for job in ("plan", "gate / CI gate")]
+        responses = {
+            "actions/workflows/on-pr-quality.yaml/runs?event=pull_request&head_sha=head&per_page=100": {
+                "workflow_runs": runs
+            },
+            "actions/runs/100/jobs?per_page=100": {"jobs": jobs},
+            "actions/runs/100": dict(fast),
+        }
+        with (
+            patch.dict(os.environ, GITHUB_EVENT_PATH="payload", GITHUB_RUN_NUMBER="4"),
+            patch("pathlib.Path.read_text", return_value=json.dumps({"pull_request": pr})),
+            patch("ci_plan.api", side_effect=responses.__getitem__),
+            patch("ci_plan.time.sleep") as wait,
+            patch("builtins.print"),
+        ):
+            with patch.dict(fast, status="in_progress"):
+                ci_plan.verify_label_event()
+                wait.assert_called_once()
+            for conclusion in ("skipped", "cancelled", "failure"):
+                with patch.dict(fast, conclusion=conclusion), self.assertRaises(SystemExit):
+                    ci_plan.verify_label_event()
+            with patch.dict(jobs[1], conclusion="skipped"), self.assertRaises(SystemExit):
+                ci_plan.verify_label_event()
+            runs.pop(0)
+            for change in [
+                {"display_title": "PR #8 fast checks"},
+                {"head_sha": "other"},
+                {"run_number": 5},
+            ]:
+                with patch.dict(fast, change), self.assertRaises(SystemExit):
+                    ci_plan.verify_label_event()
 
     def test_non_pr_events_select_every_suite(self):
         for event in ("push", "workflow_dispatch"):

@@ -1,4 +1,11 @@
 name: Rust Quality Pipeline for PRs
+# Label-only runs must report the required check again. Give them a distinct
+# name so the verifier can find the actual validation run for this PR head.
+run-name: >-
+  ${{ github.event_name != 'pull_request' && github.ref ||
+      (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ok-to-test' &&
+      format('PR #{0} label update', github.event.number) ||
+      format('PR #{0} fast checks', github.event.number) }}
 
 # PRs run fast checks here. Native path triggers handle JS, workflow
 # lint and optional early integrations independently of the required gate.
@@ -118,9 +125,16 @@ jobs:
   # "gate / CI gate" must come from a real validation run.
   gate:
     if: >-
-      !cancelled() && needs.plan.result != 'skipped' && needs.plan.result != 'cancelled'
+      !cancelled() && needs.plan.result != 'cancelled' &&
+      (needs.plan.result != 'skipped' ||
+       (github.event_name == 'pull_request' &&
+        contains(github.event.pull_request.labels.*.name, 'ok-to-test') &&
+        (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+        github.event.label.name != 'ok-to-test'))
     needs: [plan, lint, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
-    permissions: {}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci-gate.yaml
     with:
       results: ${{ toJSON(needs) }}
