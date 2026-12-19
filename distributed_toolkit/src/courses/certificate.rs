@@ -95,7 +95,7 @@ impl Certificate {
         if enrollment.status == EnrollmentStatus::Withdrawn {
             return Err(ToolkitError::rejected("enrollment is withdrawn"));
         }
-        let progress = course_progress(course, rows);
+        let progress = course_progress(course, enrollment, rows)?;
         if progress.percent_complete < 100 || !progress.quizzes_passed {
             return Err(ToolkitError::rejected(
                 "required lessons and quizzes are not complete",

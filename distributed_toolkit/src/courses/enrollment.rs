@@ -124,8 +124,32 @@ pub fn percent_complete(completed_required: u32, required_total: u32) -> u8 {
     ((u64::from(completed_required) * 100) / u64::from(required_total)) as u8
 }
 
+fn row_belongs_to(course: &Course, enrollment: &Enrollment, row: &LessonProgress) -> bool {
+    row.enrollment_id == enrollment.enrollment_id
+        && row.course_id == course.course_id
+        && row.principal_id == enrollment.principal_id
+}
+
 /// Compute rolled-up progress from the course catalog and lesson rows.
-pub fn course_progress(course: &Course, rows: &[LessonProgress]) -> CourseProgress {
+///
+/// Every row must belong to `enrollment`. A foreign learner's completed lesson
+/// cannot credit this enrollment.
+pub fn course_progress(
+    course: &Course,
+    enrollment: &Enrollment,
+    rows: &[LessonProgress],
+) -> ToolkitResult<CourseProgress> {
+    if enrollment.course_id != course.course_id {
+        return Err(ToolkitError::rejected("enrollment does not match course"));
+    }
+    if rows
+        .iter()
+        .any(|row| !row_belongs_to(course, enrollment, row))
+    {
+        return Err(ToolkitError::rejected(
+            "lesson progress does not belong to this enrollment",
+        ));
+    }
     let required = course.required_lesson_ids();
     let completed_lesson_ids: Vec<String> = rows
         .iter()
@@ -148,13 +172,13 @@ pub fn course_progress(course: &Course, rows: &[LessonProgress]) -> CourseProgre
             rows.iter()
                 .any(|row| row.lesson_id == lesson.lesson_id && row.quiz_passed)
         });
-    CourseProgress {
+    Ok(CourseProgress {
         completed_required,
         required_total,
         percent_complete: percent_complete(completed_required, required_total),
         quizzes_passed,
         completed_lesson_ids,
-    }
+    })
 }
 
 fn entitlement_ok(course: &Course, has_entitlement: bool) -> bool {
@@ -240,7 +264,7 @@ impl Enrollment {
         if course.course_id != self.course_id {
             return Err(ToolkitError::rejected("course does not match enrollment"));
         }
-        let progress = course_progress(course, rows);
+        let progress = course_progress(course, self, rows)?;
         if self.percent_complete == progress.percent_complete
             && self.quizzes_passed == progress.quizzes_passed
             && self.completed_lesson_ids == progress.completed_lesson_ids
@@ -416,5 +440,40 @@ mod tests {
         assert_eq!(enrollment.percent_complete, 100);
         assert_eq!(enrollment.status, EnrollmentStatus::Completed);
         assert!(enrollment.quizzes_passed);
+    }
+
+    #[test]
+    fn progress_rejects_another_learners_completed_rows() {
+        let course = published(None, None);
+        let mut alice = Enrollment::default();
+        alice.enroll(&course, "alice", 1, true, 1).unwrap();
+        let mut bob = Enrollment::default();
+        bob.enroll(&course, "bob", 1, true, 1).unwrap();
+
+        let mut bob_first = LessonProgress::default();
+        bob_first
+            .start("l1", access(&course, &bob, 2, &[]))
+            .unwrap();
+        bob_first.complete(access(&course, &bob, 3, &[])).unwrap();
+        let done = ["l1".to_string()];
+        let mut bob_second = LessonProgress::default();
+        bob_second
+            .start("l2", access(&course, &bob, 4, &done))
+            .unwrap();
+        bob_second
+            .complete(access(&course, &bob, 5, &done))
+            .unwrap();
+
+        assert!(alice
+            .sync_progress(&course, &[bob_first.clone(), bob_second.clone()])
+            .is_err());
+        assert_eq!(alice.percent_complete, 0);
+        assert_eq!(alice.status, EnrollmentStatus::Active);
+
+        let mut certificate = crate::courses::Certificate::default();
+        assert!(certificate
+            .issue(&course, &alice, &[bob_first, bob_second], 6)
+            .is_err());
+        assert!(!certificate.is_created());
     }
 }

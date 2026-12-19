@@ -15,6 +15,7 @@ pub struct CommentState {
     pub comment_id: String,
     pub post_id: String,
     pub board_id: String,
+    pub org_id: String,
     pub author_id: String,
     pub parent_comment_id: Option<String>,
     pub body: String,
@@ -34,6 +35,7 @@ pub struct Comment {
     pub comment_id: String,
     pub post_id: String,
     pub board_id: String,
+    pub org_id: String,
     pub author_id: String,
     pub parent_comment_id: Option<String>,
     pub body: String,
@@ -50,6 +52,7 @@ impl From<&Comment> for CommentState {
             comment_id: comment.comment_id.clone(),
             post_id: comment.post_id.clone(),
             board_id: comment.board_id.clone(),
+            org_id: comment.org_id.clone(),
             author_id: comment.author_id.clone(),
             parent_comment_id: comment.parent_comment_id.clone(),
             body: comment.body.clone(),
@@ -94,6 +97,7 @@ pub(crate) struct CommentCreated {
     comment_id: String,
     post_id: String,
     board_id: String,
+    org_id: String,
     author_id: String,
     parent_comment_id: Option<String>,
     body: String,
@@ -138,6 +142,7 @@ impl Comment {
             comment_id,
             post_id: post.post_id.clone(),
             board_id: post.board_id.clone(),
+            org_id: post.org_id.clone(),
             author_id: actor.principal_id.trim().to_string(),
             parent_comment_id,
             body,
@@ -152,6 +157,7 @@ impl Comment {
         self.comment_id = created.comment_id;
         self.post_id = created.post_id;
         self.board_id = created.board_id;
+        self.org_id = created.org_id;
         self.author_id = created.author_id;
         self.parent_comment_id = created.parent_comment_id;
         self.body = created.body;
@@ -321,6 +327,7 @@ mod tests {
                 &author,
             )
             .unwrap();
+        assert_eq!(comment.org_id, "org-1");
         assert_eq!(reply.parent_comment_id.as_deref(), Some("c1"));
         post.lock(&admin()).unwrap();
         let mut blocked = Comment::default();

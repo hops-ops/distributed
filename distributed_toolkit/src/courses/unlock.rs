@@ -20,6 +20,52 @@ pub struct UnlockContext<'a> {
     pub member_level: u32,
 }
 
+/// Resolve a lesson `content_ref` only when the enrollment may open it.
+pub fn lesson_content_ref<'a>(
+    course: &'a Course,
+    lesson_id: &str,
+    ctx: &UnlockContext<'_>,
+) -> crate::error::ToolkitResult<&'a str> {
+    if !lesson_is_unlocked(course, lesson_id, ctx) {
+        return Err(crate::error::ToolkitError::rejected("lesson is locked"));
+    }
+    course
+        .lesson(lesson_id)
+        .map(|lesson| lesson.content_ref.as_str())
+        .ok_or_else(|| crate::error::ToolkitError::rejected("lesson not found"))
+}
+
+/// Catalog modules with lesson metadata and no `content_ref`.
+pub fn public_catalog(course: &Course) -> Vec<serde_json::Value> {
+    public_catalog_from_modules(&course.modules)
+}
+
+/// Catalog modules with lesson metadata and no `content_ref`.
+pub fn public_catalog_from_modules(
+    modules: &[crate::courses::course::CourseModule],
+) -> Vec<serde_json::Value> {
+    modules
+        .iter()
+        .map(|module| {
+            serde_json::json!({
+                "module_id": module.module_id,
+                "title": module.title,
+                "drip_delay_days": module.drip_delay_days,
+                "lessons": module.lessons.iter().map(|lesson| {
+                    serde_json::json!({
+                        "lesson_id": lesson.lesson_id,
+                        "title": lesson.title,
+                        "kind": lesson.kind.as_str(),
+                        "drip_delay_days": lesson.drip_delay_days,
+                        "required": lesson.required,
+                        "quiz_pass_percent": lesson.quiz_pass_percent,
+                    })
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
 /// Whether `lesson_id` is visible / startable for this enrollment.
 pub fn lesson_is_unlocked(course: &Course, lesson_id: &str, ctx: &UnlockContext<'_>) -> bool {
     if !course.is_created() || course.status != CourseStatus::Published {
@@ -189,5 +235,34 @@ mod tests {
             ..first
         };
         assert!(lesson_is_unlocked(&course, "l2", &second));
+    }
+
+    #[test]
+    fn content_ref_requires_unlock_and_catalog_omits_it() {
+        let course = published_course(false);
+        let enrolled_at = 1_000;
+        let locked = UnlockContext {
+            enrolled_at_ms: enrolled_at,
+            now_ms: enrolled_at + DAY_MS,
+            completed_lesson_ids: &[],
+            has_entitlement: true,
+            member_level: 1,
+        };
+        assert_eq!(
+            lesson_content_ref(&course, "l1", &locked).unwrap(),
+            "text:intro"
+        );
+        assert!(lesson_content_ref(&course, "l2", &locked).is_err());
+        let unpaid = UnlockContext {
+            has_entitlement: false,
+            ..locked.clone()
+        };
+        assert!(lesson_content_ref(&course, "l1", &unpaid).is_err());
+
+        let catalog = public_catalog(&course);
+        let encoded = serde_json::to_string(&catalog).unwrap();
+        assert!(!encoded.contains("content_ref"));
+        assert!(!encoded.contains("text:intro"));
+        assert!(encoded.contains("l1"));
     }
 }

@@ -1,6 +1,6 @@
 //! GraphQL read models and RBAC for toolkit aggregates.
 
-use distributed::graphql::{claim, col, read, AuthorizedReadModel, ModelPermissions};
+use distributed::graphql::{claim, col, lit, read, AuthorizedReadModel, ModelPermissions};
 use distributed::read_model::ReadModel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -186,7 +186,11 @@ pub struct ToolkitBoards {
 impl AuthorizedReadModel for ToolkitBoards {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
-            .grant("user", read().all_columns())
+            .grant(
+                "user",
+                read().all_columns().rows(col("archived").eq(lit(false))),
+            )
+            .grant("moderator", read().all_columns())
             .grant("admin", read().all_columns())
     }
 }
@@ -229,7 +233,25 @@ pub struct ToolkitPosts {
 impl AuthorizedReadModel for ToolkitPosts {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
-            .grant("user", read().all_columns())
+            .grant(
+                "user",
+                read()
+                    .columns([
+                        "post_id",
+                        "board_id",
+                        "org_id",
+                        "author_id",
+                        "title",
+                        "body",
+                        "pinned",
+                        "locked",
+                        "deleted",
+                        "flagged",
+                        "created_at_ms",
+                        "updated_at_ms",
+                    ])
+                    .rows(col("deleted").eq(lit(false))),
+            )
             .grant("moderator", read().all_columns())
             .grant("admin", read().all_columns())
     }
@@ -263,6 +285,7 @@ pub struct ToolkitComments {
     pub comment_id: String,
     pub post_id: String,
     pub board_id: String,
+    pub org_id: String,
     pub author_id: String,
     pub parent_comment_id: Option<String>,
     pub body: String,
@@ -276,7 +299,24 @@ pub struct ToolkitComments {
 impl AuthorizedReadModel for ToolkitComments {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
-            .grant("user", read().all_columns())
+            .grant(
+                "user",
+                read()
+                    .columns([
+                        "comment_id",
+                        "post_id",
+                        "board_id",
+                        "org_id",
+                        "author_id",
+                        "parent_comment_id",
+                        "body",
+                        "deleted",
+                        "flagged",
+                        "created_at_ms",
+                        "updated_at_ms",
+                    ])
+                    .rows(col("deleted").eq(lit(false))),
+            )
             .grant("moderator", read().all_columns())
             .grant("admin", read().all_columns())
     }
@@ -288,6 +328,7 @@ impl From<CommentState> for ToolkitComments {
             comment_id: state.comment_id,
             post_id: state.post_id,
             board_id: state.board_id,
+            org_id: state.org_id,
             author_id: state.author_id,
             parent_comment_id: state.parent_comment_id,
             body: state.body,
@@ -390,6 +431,10 @@ pub struct ToolkitCourses {
     pub required_entitlement: Option<String>,
     pub min_member_level: Option<u32>,
     pub sequential: bool,
+    /// Lesson metadata without `content_ref`. Users read this catalog.
+    #[readmodel(jsonb)]
+    pub catalog: Value,
+    /// Full modules including `content_ref`. Hidden from the `user` role.
     #[readmodel(jsonb)]
     pub modules: Value,
 }
@@ -397,7 +442,23 @@ pub struct ToolkitCourses {
 impl AuthorizedReadModel for ToolkitCourses {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
-            .grant("user", read().all_columns())
+            .grant(
+                "user",
+                read()
+                    .columns([
+                        "course_id",
+                        "org_id",
+                        "title",
+                        "description",
+                        "status",
+                        "required_entitlement",
+                        "min_member_level",
+                        "sequential",
+                        "catalog",
+                    ])
+                    .rows(col("status").eq(lit("published"))),
+            )
+            .grant("moderator", read().all_columns())
             .grant("admin", read().all_columns())
     }
 }
@@ -413,6 +474,10 @@ impl From<CourseState> for ToolkitCourses {
             required_entitlement: state.required_entitlement,
             min_member_level: state.min_member_level,
             sequential: state.sequential,
+            catalog: serde_json::to_value(crate::courses::public_catalog_from_modules(
+                &state.modules,
+            ))
+            .unwrap_or(Value::Array(vec![])),
             modules: serde_json::to_value(state.modules).unwrap_or(Value::Array(vec![])),
         }
     }
@@ -593,5 +658,45 @@ mod tests {
         assert!(ToolkitCertificates::permissions()
             .by_role()
             .contains_key("user"));
+    }
+
+    #[test]
+    fn course_catalog_omits_content_refs() {
+        let course = crate::courses::CourseState {
+            course_id: "c1".into(),
+            org_id: "org-1".into(),
+            title: "Onboarding".into(),
+            description: String::new(),
+            status: "published".into(),
+            required_entitlement: Some("pro".into()),
+            min_member_level: Some(1),
+            sequential: true,
+            modules: vec![crate::courses::CourseModule {
+                module_id: "m1".into(),
+                title: "Week 1".into(),
+                drip_delay_days: Some(2),
+                lessons: vec![crate::courses::Lesson {
+                    lesson_id: "l1".into(),
+                    title: "Intro".into(),
+                    kind: crate::courses::LessonKind::Text,
+                    content_ref: "secret:intro".into(),
+                    drip_delay_days: None,
+                    required: true,
+                    quiz_pass_percent: None,
+                }],
+            }],
+        };
+        let row = ToolkitCourses::from(course);
+        let catalog = row.catalog.to_string();
+        assert!(!catalog.contains("secret:intro"));
+        assert!(!catalog.contains("content_ref"));
+        assert!(row.modules.to_string().contains("secret:intro"));
+        assert!(ToolkitCourses::permissions().by_role().contains_key("user"));
+        assert!(ToolkitPosts::permissions()
+            .by_role()
+            .contains_key("moderator"));
+        assert!(ToolkitComments::permissions()
+            .by_role()
+            .contains_key("moderator"));
     }
 }

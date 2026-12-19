@@ -26,4 +26,7 @@ pub use progress::{
     LessonProgressQuizRecordedDomainEvent, LessonProgressStartedDomainEvent, LessonProgressState,
     ProgressStatus,
 };
-pub use unlock::{drip_unlock_at_ms, lesson_is_unlocked, UnlockContext, DAY_MS};
+pub use unlock::{
+    drip_unlock_at_ms, lesson_content_ref, lesson_is_unlocked, public_catalog,
+    public_catalog_from_modules, UnlockContext, DAY_MS,
+};
