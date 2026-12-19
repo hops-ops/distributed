@@ -436,13 +436,35 @@ impl<D: SagaDefinition> Saga<D> {
                 })?;
                 self.compensate_next(now, &mut messages)?;
             }
-            (SagaPhase::Compensation, SagaSignal::Succeeded { .. }) => {
+            (SagaPhase::Compensation, SagaSignal::Succeeded { output }) => {
+                let follow = D::steps()
+                    .get(step as usize)
+                    .map(|definition| {
+                        D::on_compensation_succeeded(
+                            definition.name,
+                            cursor.member.unwrap_or(0) as usize,
+                            &mut self.data,
+                            output,
+                        )
+                    })
+                    .unwrap_or(super::CompensationFollowUp::Continue);
                 self.record(SagaEvent::CompensationSucceeded {
                     step,
                     member: cursor.member,
-                    message_id: id,
+                    message_id: id.clone(),
                 })?;
-                self.compensate_next(now, &mut messages)?;
+                if follow == super::CompensationFollowUp::ResumeForward {
+                    // The decision reply is the missing success of the timed-out
+                    // step. Record it so replay folds the same data, then continue.
+                    self.record(SagaEvent::StepSucceeded {
+                        step,
+                        message_id: format!("{id}:resumed"),
+                        output: output.clone(),
+                    })?;
+                    self.advance_from(step as usize + 1, now, &mut messages)?;
+                } else {
+                    self.compensate_next(now, &mut messages)?;
+                }
             }
             (SagaPhase::Compensation, SagaSignal::Failed { reason }) if current_attempt => {
                 self.compensation_failed(step, id, reason.clone(), &cursor, now, &mut messages)?;
@@ -888,8 +910,11 @@ impl<D: SagaDefinition> Saga<D> {
                 if let Some(definition) = D::steps().get(step as usize) {
                     D::on_step_succeeded(definition.name, 0, &mut self.data, &output);
                 }
-                self.applied.push(step);
+                if !self.applied.contains(&step) {
+                    self.applied.push(step);
+                }
                 self.processed.insert(message_id);
+                self.status = SagaStatus::Running;
                 self.cursor = None;
             }
             SagaEvent::StepFailed {

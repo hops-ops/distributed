@@ -1,9 +1,13 @@
-//! XP, quests, season passes, and achievements.
+//! XP, quests, season passes, achievements, and leaderboards.
 
 pub mod achievement;
+#[path = "leaderboard/mod.rs"]
+pub mod leaderboard;
 pub mod quest_tracker;
 pub mod season_pass;
 pub mod track;
+
+pub use crate::sagas::SeasonClose;
 
 pub use achievement::{
     install_achievement, mount_achievement, Achievement, AchievementState, ClaimAchievementInput,

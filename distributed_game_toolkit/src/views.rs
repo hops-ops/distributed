@@ -1099,175 +1099,175 @@ impl AuthorizedReadModel for Sanctions {
 /// Upsert a [`PlayerProfiles`] row.
 #[allow(non_snake_case)]
 pub fn SavePlayerProfile() -> Mutation<()> {
-    mutation_file!("src/mutations/save_player_profile.mutation.graphql")
+    mutation_file!("src/players/mutations/save_player_profile.mutation.graphql")
 }
 
 /// Upsert a [`PlaySessions`] row.
 #[allow(non_snake_case)]
 pub fn SavePlaySession() -> Mutation<()> {
-    mutation_file!("src/mutations/save_play_session.mutation.graphql")
+    mutation_file!("src/players/mutations/save_play_session.mutation.graphql")
 }
 
 /// Upsert a [`CommunicationPreferences`] row.
 #[allow(non_snake_case)]
 pub fn SaveCommunicationPreferences() -> Mutation<()> {
-    mutation_file!("src/mutations/save_communication_preferences.mutation.graphql")
+    mutation_file!("src/players/mutations/save_communication_preferences.mutation.graphql")
 }
 
 /// Upsert a [`Guilds`] row.
 #[allow(non_snake_case)]
 pub fn SaveGuild() -> Mutation<()> {
-    mutation_file!("src/mutations/save_guild.mutation.graphql")
+    mutation_file!("src/groups/mutations/save_guild.mutation.graphql")
 }
 
 /// Upsert a [`Parties`] row.
 #[allow(non_snake_case)]
 pub fn SaveParty() -> Mutation<()> {
-    mutation_file!("src/mutations/save_party.mutation.graphql")
+    mutation_file!("src/groups/mutations/save_party.mutation.graphql")
 }
 
 /// Upsert a [`ContentReviews`] row.
 #[allow(non_snake_case)]
 pub fn SaveContentReview() -> Mutation<()> {
-    mutation_file!("src/mutations/save_content_review.mutation.graphql")
+    mutation_file!("src/content/mutations/save_content_review.mutation.graphql")
 }
 
 /// Upsert a [`ContentReleases`] row.
 #[allow(non_snake_case)]
 pub fn SaveContentRelease() -> Mutation<()> {
-    mutation_file!("src/mutations/save_content_release.mutation.graphql")
+    mutation_file!("src/content/mutations/save_content_release.mutation.graphql")
 }
 
 /// Upsert a [`GenerationJobs`] row.
 #[allow(non_snake_case)]
 pub fn SaveGenerationJob() -> Mutation<()> {
-    mutation_file!("src/mutations/save_generation_job.mutation.graphql")
+    mutation_file!("src/content/mutations/save_generation_job.mutation.graphql")
 }
 
 /// Upsert a [`MatchmakingPools`] row.
 #[allow(non_snake_case)]
 pub fn SaveMatchmakingPool() -> Mutation<()> {
-    mutation_file!("src/mutations/save_matchmaking_pool.mutation.graphql")
+    mutation_file!("src/matches/mutations/save_matchmaking_pool.mutation.graphql")
 }
 
 /// Upsert a [`SkillRatings`] row.
 #[allow(non_snake_case)]
 pub fn SaveSkillRating() -> Mutation<()> {
-    mutation_file!("src/mutations/save_skill_rating.mutation.graphql")
+    mutation_file!("src/matches/mutations/save_skill_rating.mutation.graphql")
 }
 
 /// Upsert a [`Lobbies`] row.
 #[allow(non_snake_case)]
 pub fn SaveLobby() -> Mutation<()> {
-    mutation_file!("src/mutations/save_lobby.mutation.graphql")
+    mutation_file!("src/matches/mutations/save_lobby.mutation.graphql")
 }
 
 /// Upsert an [`Inventories`] row.
 #[allow(non_snake_case)]
 pub fn SaveInventory() -> Mutation<()> {
-    mutation_file!("src/mutations/save_inventory.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_inventory.mutation.graphql")
 }
 
 /// Upsert a [`Wallets`] row.
 #[allow(non_snake_case)]
 pub fn SaveWallet() -> Mutation<()> {
-    mutation_file!("src/mutations/save_wallet.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_wallet.mutation.graphql")
 }
 
 /// Upsert a [`TradeSessions`] row.
 #[allow(non_snake_case)]
 pub fn SaveTradeSession() -> Mutation<()> {
-    mutation_file!("src/mutations/save_trade_session.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_trade_session.mutation.graphql")
 }
 
 /// Upsert an [`AuctionListings`] row.
 #[allow(non_snake_case)]
 pub fn SaveAuctionListing() -> Mutation<()> {
-    mutation_file!("src/mutations/save_auction_listing.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_auction_listing.mutation.graphql")
 }
 
 /// Upsert an [`ItemCatalogs`] row.
 #[allow(non_snake_case)]
 pub fn SaveItemCatalog() -> Mutation<()> {
-    mutation_file!("src/mutations/save_item_catalog.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_item_catalog.mutation.graphql")
 }
 
 /// Upsert a [`StoreOffers`] row.
 #[allow(non_snake_case)]
 pub fn SaveStoreOffer() -> Mutation<()> {
-    mutation_file!("src/mutations/save_store_offer.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_store_offer.mutation.graphql")
 }
 
 /// Upsert a [`RedemptionCodes`] row.
 #[allow(non_snake_case)]
 pub fn SaveRedemptionCode() -> Mutation<()> {
-    mutation_file!("src/mutations/save_redemption_code.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_redemption_code.mutation.graphql")
 }
 
 /// Upsert a [`LootRolls`] row.
 #[allow(non_snake_case)]
 pub fn SaveLootRoll() -> Mutation<()> {
-    mutation_file!("src/mutations/save_loot_roll.mutation.graphql")
+    mutation_file!("src/economy/mutations/save_loot_roll.mutation.graphql")
 }
 
 /// Upsert a [`Relationships`] row.
 #[allow(non_snake_case)]
 pub fn SaveRelationship() -> Mutation<()> {
-    mutation_file!("src/mutations/save_relationship.mutation.graphql")
+    mutation_file!("src/groups/mutations/save_relationship.mutation.graphql")
 }
 
 /// Upsert a [`PlayerMail`] row.
 #[allow(non_snake_case)]
 pub fn SavePlayerMail() -> Mutation<()> {
-    mutation_file!("src/mutations/save_player_mail.mutation.graphql")
+    mutation_file!("src/groups/mutations/save_player_mail.mutation.graphql")
 }
 
 /// Upsert a [`Progressions`] row.
 #[allow(non_snake_case)]
 pub fn SaveProgression() -> Mutation<()> {
-    mutation_file!("src/mutations/save_progression.mutation.graphql")
+    mutation_file!("src/progression/mutations/save_progression.mutation.graphql")
 }
 
 /// Upsert a [`QuestTrackers`] row.
 #[allow(non_snake_case)]
 pub fn SaveQuestTracker() -> Mutation<()> {
-    mutation_file!("src/mutations/save_quest_tracker.mutation.graphql")
+    mutation_file!("src/progression/mutations/save_quest_tracker.mutation.graphql")
 }
 
 /// Upsert a [`SeasonPasses`] row.
 #[allow(non_snake_case)]
 pub fn SaveSeasonPass() -> Mutation<()> {
-    mutation_file!("src/mutations/save_season_pass.mutation.graphql")
+    mutation_file!("src/progression/mutations/save_season_pass.mutation.graphql")
 }
 
 /// Upsert an [`Achievements`] row.
 #[allow(non_snake_case)]
 pub fn SaveAchievement() -> Mutation<()> {
-    mutation_file!("src/mutations/save_achievement.mutation.graphql")
+    mutation_file!("src/progression/mutations/save_achievement.mutation.graphql")
 }
 
 /// Upsert a [`Leaderboards`] row.
 #[allow(non_snake_case)]
 pub fn SaveLeaderboard() -> Mutation<()> {
-    mutation_file!("src/mutations/save_leaderboard.mutation.graphql")
+    mutation_file!("src/progression/mutations/save_leaderboard.mutation.graphql")
 }
 
 /// Upsert a [`SeasonRollovers`] row.
 #[allow(non_snake_case)]
 pub fn SaveSeasonRollover() -> Mutation<()> {
-    mutation_file!("src/mutations/save_season_rollover.mutation.graphql")
+    mutation_file!("src/progression/mutations/save_season_rollover.mutation.graphql")
 }
 
 /// Upsert a [`PlayerReports`] row.
 #[allow(non_snake_case)]
 pub fn SavePlayerReport() -> Mutation<()> {
-    mutation_file!("src/mutations/save_player_report.mutation.graphql")
+    mutation_file!("src/safety/mutations/save_player_report.mutation.graphql")
 }
 
 /// Upsert a [`Sanctions`] row.
 #[allow(non_snake_case)]
 pub fn SaveSanction() -> Mutation<()> {
-    mutation_file!("src/mutations/save_sanction.mutation.graphql")
+    mutation_file!("src/safety/mutations/save_sanction.mutation.graphql")
 }
 
 distributed::projection! {
@@ -1865,6 +1865,70 @@ distributed::projection! {
             input: { sanction: body },
         },
     };
+}
+
+/// Player identity, session, and channel-setting tables.
+pub fn player_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(PlayerProfiles::schema().clone())
+        .table_schema(PlaySessions::schema().clone())
+        .table_schema(CommunicationPreferences::schema().clone())
+}
+
+/// Party, guild, relationship, and mail tables.
+pub fn group_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(Guilds::schema().clone())
+        .table_schema(Parties::schema().clone())
+        .table_schema(Relationships::schema().clone())
+        .table_schema(PlayerMail::schema().clone())
+}
+
+/// Matchmaking, rating, and lobby tables.
+pub fn match_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(MatchmakingPools::schema().clone())
+        .table_schema(SkillRatings::schema().clone())
+        .table_schema(Lobbies::schema().clone())
+}
+
+/// Inventory, wallet, trade, auction, and store tables.
+pub fn economy_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(Inventories::schema().clone())
+        .table_schema(Wallets::schema().clone())
+        .table_schema(TradeSessions::schema().clone())
+        .table_schema(AuctionListings::schema().clone())
+        .table_schema(ItemCatalogs::schema().clone())
+        .table_schema(StoreOffers::schema().clone())
+        .table_schema(RedemptionCodes::schema().clone())
+        .table_schema(LootRolls::schema().clone())
+}
+
+/// Progression and leaderboard tables.
+pub fn progression_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(Progressions::schema().clone())
+        .table_schema(QuestTrackers::schema().clone())
+        .table_schema(SeasonPasses::schema().clone())
+        .table_schema(Achievements::schema().clone())
+        .table_schema(Leaderboards::schema().clone())
+        .table_schema(SeasonRollovers::schema().clone())
+}
+
+/// Review, release, and generation tables.
+pub fn content_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(ContentReviews::schema().clone())
+        .table_schema(ContentReleases::schema().clone())
+        .table_schema(GenerationJobs::schema().clone())
+}
+
+/// Report and sanction tables.
+pub fn safety_catalog() -> ReadModelCatalog {
+    ReadModelCatalog::new(APPLICATION)
+        .table_schema(PlayerReports::schema().clone())
+        .table_schema(Sanctions::schema().clone())
 }
 
 /// Physical read-model catalog.

@@ -10,7 +10,8 @@ use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{require_id, LIST_MAX};
+use crate::error::require_id;
+use crate::social::policy::{can_add, require_other, whisper_allowed, SocialSafety};
 
 /// Aggregate type (cell `CommunicationPreferences:{player_id}`).
 pub const COMMUNICATION_PREFERENCES: &str = "CommunicationPreferences";
@@ -123,13 +124,12 @@ impl CommunicationPreferences {
     ) -> Result<CommunicationPreferencesState, String> {
         require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
-        let target = self.require_other(principal, &input.target_id)?;
+        let target = require_other(principal, &input.target_id)?;
         if self.muted.iter().any(|id| id == &target) {
             return Ok(self.state());
         }
-        if self.muted.len() >= LIST_MAX {
-            return Err(format!("at most {LIST_MAX} muted players"));
-        }
+        can_add(&self.muted, &target)
+            .map_err(|_| format!("at most {} muted players", crate::error::LIST_MAX))?;
         self.muted_player(target).map_err(|e| e.to_string())?;
         Ok(self.state())
     }
@@ -172,13 +172,12 @@ impl CommunicationPreferences {
     ) -> Result<CommunicationPreferencesState, String> {
         require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
-        let target = self.require_other(principal, &input.target_id)?;
+        let target = require_other(principal, &input.target_id)?;
         if self.blocked.iter().any(|id| id == &target) {
             return Ok(self.state());
         }
-        if self.blocked.len() >= LIST_MAX {
-            return Err(format!("at most {LIST_MAX} blocked players"));
-        }
+        can_add(&self.blocked, &target)
+            .map_err(|_| format!("at most {} blocked players", crate::error::LIST_MAX))?;
         self.blocked_player(target).map_err(|e| e.to_string())?;
         Ok(self.state())
     }
@@ -286,6 +285,11 @@ impl CommunicationPreferences {
         CommunicationPreferencesState::from(self)
     }
 
+    /// Whisper admission consults the relationship policy, not a second block list.
+    pub fn allows_whisper(&self, sender_id: &str, safety: &SocialSafety) -> bool {
+        whisper_allowed(safety, sender_id, self.allow_whispers)
+    }
+
     fn require_owner(&self, principal: &str) -> Result<(), String> {
         if self.player_id.is_empty() {
             return Err("preferences are not initialized".into());
@@ -294,14 +298,6 @@ impl CommunicationPreferences {
             return Err("not your preferences".into());
         }
         Ok(())
-    }
-
-    fn require_other(&self, principal: &str, target_id: &str) -> Result<String, String> {
-        let target = require_id("target_id", target_id)?;
-        if target == principal {
-            return Err("cannot target yourself".into());
-        }
-        Ok(target)
     }
 }
 

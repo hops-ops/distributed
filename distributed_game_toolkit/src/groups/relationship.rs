@@ -563,11 +563,17 @@ impl Relationship {
     }
 
     fn require_other(&self, principal: &str, target_id: &str) -> Result<String, String> {
-        let target = require_id("target_id", target_id)?;
-        if target == principal {
-            return Err("cannot target yourself".into());
-        }
-        Ok(target)
+        crate::social::policy::require_other(principal, target_id)
+    }
+
+    /// Directional safety snapshot hosts pass to chat, invites, and voice.
+    pub fn safety(&self) -> crate::social::policy::SocialSafety {
+        crate::social::policy::SocialSafety::new(
+            self.player_id.clone(),
+            self.blocked.clone(),
+            self.muted.clone(),
+            self.friends.clone(),
+        )
     }
 }
 

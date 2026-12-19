@@ -31,28 +31,49 @@
 #![warn(missing_docs)]
 
 pub mod clock;
+#[path = "players/communication.rs"]
 pub mod communication;
+pub mod content;
+#[path = "content/release.rs"]
 pub mod content_release;
+#[path = "content/review.rs"]
 pub mod content_review;
+pub mod economy;
 pub mod error;
+pub mod groups;
+#[path = "groups/guild.rs"]
 pub mod guild;
+#[path = "economy/inventory.rs"]
 pub mod inventory;
-pub mod leaderboard;
+pub use progression::leaderboard;
+#[path = "matches/lobby.rs"]
 pub mod lobby;
+pub mod matches;
+#[path = "matches/matchmaking.rs"]
 pub mod matchmaking;
+#[path = "groups/party.rs"]
 pub mod party;
+#[path = "content/generation/mod.rs"]
 pub mod pipelines;
+#[path = "players/session.rs"]
 pub mod play_session;
+#[path = "players/profile.rs"]
 pub mod player_profile;
+pub mod players;
 pub mod progression;
 pub mod roles;
+pub mod safety;
 pub mod sagas;
-pub mod sanctions;
+pub use safety as sanctions;
+#[path = "matches/skill_rating.rs"]
 pub mod skill_rating;
 pub mod social;
+#[path = "economy/store/mod.rs"]
 pub mod store;
+#[path = "economy/trade/mod.rs"]
 pub mod trade;
 pub mod views;
+#[path = "economy/wallet.rs"]
 pub mod wallet;
 
 pub use clock::{now_ms, rejected};
@@ -133,8 +154,9 @@ pub use skill_rating::{
     ALGORITHM_GLICKO2, SKILL_RATING,
 };
 pub use social::{
-    mount_player_mail, mount_relationship, PlayerMail, PlayerMailState, Relationship,
-    RelationshipState, PLAYER_MAIL, RELATIONSHIP,
+    invitation_allowed, mount_player_mail, mount_relationship, reconcile_blocks, voice_allowed,
+    whisper_allowed, PlayerMail, PlayerMailState, Relationship, RelationshipState, SocialSafety,
+    PLAYER_MAIL, RELATIONSHIP,
 };
 pub use store::{
     mount_item_catalog, mount_loot_roll, mount_redemption_code, mount_store_offer, roll_loot,

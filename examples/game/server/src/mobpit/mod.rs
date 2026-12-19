@@ -28,6 +28,7 @@
 pub mod board;
 pub mod crawler;
 pub mod directory;
+pub mod platform;
 pub mod routes;
 pub mod store;
 pub mod world;

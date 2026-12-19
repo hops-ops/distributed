@@ -888,6 +888,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_toolkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "distributed",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "distributed_leaderboard"
 version = "0.1.0"
 dependencies = [
@@ -1153,6 +1165,7 @@ dependencies = [
  "clap",
  "distributed",
  "distributed_game",
+ "distributed_game_toolkit",
  "distributed_leaderboard",
  "futures-util",
  "game_sim",

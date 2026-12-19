@@ -20,8 +20,8 @@ pub use auction::{
 pub use session::{
     install_trade_session, mount_trade_session, ProposeOfferInput, TradeIdInput, TradeItemLine,
     TradeItemLineInput, TradeOffer, TradeOfferInput, TradeSession, TradeSessionState, CANCEL_TRADE,
-    CONFIRM_TRADE, LOCK_OFFER, PROPOSE_OFFER, TRADE_CANCELLED, TRADE_COMPLETED, TRADE_LOCKED,
-    TRADE_OPEN, TRADE_SESSION, TRADE_SETTLING,
+    CONFIRM_TRADE, LOCK_OFFER, PROPOSE_OFFER, TRADE_CANCELLED, TRADE_COMMITTED, TRADE_COMPLETED,
+    TRADE_LOCKED, TRADE_OPEN, TRADE_SESSION, TRADE_SETTLING,
 };
 
 use std::time::Duration;
@@ -33,7 +33,7 @@ use crate::inventory::{
     RECOVER_TRANSFER as INVENTORY_RECOVER,
 };
 use crate::trade::session::{
-    SettlementCommitInput, ABORT_SETTLEMENT, COMMIT_SETTLEMENT, COMPLETE_SETTLEMENT,
+    SettlementCommitInput, COMMIT_SETTLEMENT, COMPLETE_SETTLEMENT, RESOLVE_SETTLEMENT,
 };
 use crate::wallet::{
     WalletTransferInput, ABORT_TRANSFER as WALLET_ABORT, COMMIT_TRANSFER as WALLET_COMMIT,
@@ -73,7 +73,9 @@ pub struct TradeSettlementData {
 /// decision on the confirmed session. Finalize delivers, grants, captures,
 /// and credits. Compensation before commit aborts the reservation. After
 /// commit, compensation recovers each participant forward and completes the
-/// session.
+/// session. When the commit reply is missing, compensation first resolves
+/// the session: an uncommitted trade is aborted, and a committed trade
+/// resumes forward recovery.
 pub struct TradeSettlement;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -294,7 +296,7 @@ impl SagaDefinition for TradeSettlement {
             )?),
             "commit_session" => Some(SagaCommand::json(
                 session_dest(&data.trade_id),
-                ABORT_SETTLEMENT,
+                RESOLVE_SETTLEMENT,
                 &SettlementCommitInput {
                     trade_id: data.trade_id.clone(),
                     session_version: data.session_version,
@@ -324,6 +326,29 @@ impl SagaDefinition for TradeSettlement {
             _ => {}
         }
     }
+
+    fn on_compensation_succeeded(
+        step: &str,
+        _member: usize,
+        data: &mut Self::Data,
+        output: &[u8],
+    ) -> distributed::saga::CompensationFollowUp {
+        if step != "commit_session" {
+            return distributed::saga::CompensationFollowUp::Continue;
+        }
+        let committed = serde_json::from_slice::<crate::trade::TradeSessionState>(output)
+            .map(|state| {
+                state.status == crate::trade::TRADE_COMMITTED
+                    || state.status == crate::trade::TRADE_COMPLETED
+            })
+            .unwrap_or(false);
+        if committed {
+            data.committed = true;
+            distributed::saga::CompensationFollowUp::ResumeForward
+        } else {
+            distributed::saga::CompensationFollowUp::Continue
+        }
+    }
 }
 
 fn recover_after_commit(
@@ -331,56 +356,50 @@ fn recover_after_commit(
     saga_id: &str,
     data: &TradeSettlementData,
 ) -> Result<Option<SagaCommand>, SagaError> {
+    // Delivery and finalization reuse the forward step's operation id.
+    let original = |name: &str| -> Result<Option<SagaCommand>, SagaError> {
+        match TradeSettlement::action(name, saga_id, data)? {
+            SagaAction::Single(command) => Ok(Some(command)),
+            SagaAction::FanOut(_) => Ok(None),
+        }
+    };
     let command = match step {
-        "prepare_initiator_inventory" => Some(SagaCommand::json(
-            session_dest(&data.trade_id),
-            COMPLETE_SETTLEMENT,
-            &SettlementCommitInput {
-                trade_id: data.trade_id.clone(),
-                session_version: data.session_version,
-            },
-        )?),
-        "prepare_counterparty_inventory"
-        | "reserve_counterparty_inventory"
-        | "commit_counterparty_inventory"
+        "prepare_initiator_inventory" => original("complete_session")?,
+        "prepare_counterparty_inventory" | "reserve_counterparty_inventory" => {
+            Some(SagaCommand::json(
+                inventory_dest(&data.counterparty_id),
+                INVENTORY_RECOVER,
+                &inventory_ref(&data.counterparty_id, &format!("{saga_id}:pc"), saga_id),
+            )?)
+        }
+        "commit_counterparty_inventory"
         | "finalize_counterparty_incoming"
-        | "finalize_counterparty_outgoing" => Some(SagaCommand::json(
-            inventory_dest(&data.counterparty_id),
-            INVENTORY_RECOVER,
-            &inventory_ref(&data.counterparty_id, &format!("{saga_id}:rcv-c"), saga_id),
-        )?),
-        "reserve_initiator_inventory"
-        | "commit_initiator_inventory"
-        | "finalize_initiator_outgoing"
-        | "finalize_initiator_incoming" => Some(SagaCommand::json(
+        | "finalize_counterparty_outgoing" => original(step)?,
+        "reserve_initiator_inventory" => Some(SagaCommand::json(
             inventory_dest(&data.initiator_id),
             INVENTORY_RECOVER,
-            &inventory_ref(&data.initiator_id, &format!("{saga_id}:rcv-i"), saga_id),
+            &inventory_ref(&data.initiator_id, &format!("{saga_id}:pi"), saga_id),
         )?),
-        "prepare_initiator_wallet"
-        | "commit_initiator_wallet"
-        | "finalize_initiator_capture"
-        | "finalize_initiator_credit" => Some(SagaCommand::json(
+        "commit_initiator_inventory"
+        | "finalize_initiator_outgoing"
+        | "finalize_initiator_incoming" => original(step)?,
+        "prepare_initiator_wallet" => Some(SagaCommand::json(
             wallet_dest(&data.initiator_id),
             WALLET_RECOVER,
-            &wallet_ref(&data.initiator_id, &format!("{saga_id}:rcv-wi"), saga_id),
+            &wallet_ref(&data.initiator_id, &format!("{saga_id}:pwi"), saga_id),
         )?),
-        "prepare_counterparty_wallet"
-        | "commit_counterparty_wallet"
-        | "finalize_counterparty_credit"
-        | "finalize_counterparty_capture" => Some(SagaCommand::json(
+        "commit_initiator_wallet" | "finalize_initiator_capture" | "finalize_initiator_credit" => {
+            original(step)?
+        }
+        "prepare_counterparty_wallet" => Some(SagaCommand::json(
             wallet_dest(&data.counterparty_id),
             WALLET_RECOVER,
-            &wallet_ref(&data.counterparty_id, &format!("{saga_id}:rcv-wc"), saga_id),
+            &wallet_ref(&data.counterparty_id, &format!("{saga_id}:pwc"), saga_id),
         )?),
-        "complete_session" => Some(SagaCommand::json(
-            session_dest(&data.trade_id),
-            COMPLETE_SETTLEMENT,
-            &SettlementCommitInput {
-                trade_id: data.trade_id.clone(),
-                session_version: data.session_version,
-            },
-        )?),
+        "commit_counterparty_wallet"
+        | "finalize_counterparty_credit"
+        | "finalize_counterparty_capture" => original(step)?,
+        "complete_session" => original("complete_session")?,
         "commit_session" => None,
         _ => None,
     };
@@ -1126,7 +1145,10 @@ mod tests {
             TradeSettlement::compensation("commit_initiator_inventory", 0, "t1", &committed)
                 .unwrap()
                 .unwrap();
-        assert_eq!(recover.command_type, "inventory.recover_transfer");
+        assert_eq!(recover.command_type, "inventory.commit_transfer");
+        let recover_input: crate::inventory::InventoryTransferInput =
+            serde_json::from_slice(&recover.payload).unwrap();
+        assert_eq!(recover_input.op_id, "t1:cii");
         let abort_after_commit =
             TradeSettlement::compensation("prepare_counterparty_wallet", 0, "t1", &committed)
                 .unwrap()

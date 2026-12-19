@@ -13,6 +13,14 @@ async jobs use the core `Bus`, `Saga`, `Schedule`, and `.with_http_command`
 primitives. Cross-cell friendship, mail delivery, and season close are
 defined in [`sagas`](src/sagas.rs).
 
+Sources are grouped by feature under `src/players`, `src/groups`,
+`src/matches`, `src/economy`, `src/progression`, `src/content`, and
+`src/safety`. The previous module paths remain as aliases. Relationship
+block and mute lists are the social-policy owner; communication settings
+consult that policy for whispers, and hosts consult it for invitations and
+voice. Existing communication block lists can be reconciled with
+`social::reconcile_blocks`.
+
 ## Aggregates
 
 | Area | Aggregate | What it records |

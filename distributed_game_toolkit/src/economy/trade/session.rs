@@ -312,9 +312,30 @@ impl TradeSession {
             return Err("trade id mismatch".into());
         }
         if self.status == TRADE_COMMITTED || self.status == TRADE_COMPLETED {
-            return Ok(self.state());
+            return Err("trade is already committed".into());
         }
         if self.status == TRADE_CANCELLED {
+            return Ok(self.state());
+        }
+        if self.status != TRADE_SETTLING {
+            return Err("trade is not settling".into());
+        }
+        self.trade_cancelled("settlement".into())
+            .map_err(|e| e.to_string())?;
+        Ok(self.state())
+    }
+
+    /// Resolve an unknown commit outcome. An uncommitted trade is aborted.
+    /// A committed trade stays committed so settlement can recover forward.
+    pub fn resolve_settlement(&mut self, trade_id: &str) -> Result<TradeSessionState, String> {
+        let trade_id = require_id("trade_id", trade_id)?;
+        if self.trade_id != trade_id {
+            return Err("trade id mismatch".into());
+        }
+        if self.status == TRADE_COMMITTED
+            || self.status == TRADE_COMPLETED
+            || self.status == TRADE_CANCELLED
+        {
             return Ok(self.state());
         }
         if self.status != TRADE_SETTLING {
@@ -553,6 +574,8 @@ pub struct TradeIdInput {
 pub const COMMIT_SETTLEMENT: &str = "trade.commit_settlement";
 /// Abort settlement before commit (transport).
 pub const ABORT_SETTLEMENT: &str = "trade.abort_settlement";
+/// Resolve an unknown commit outcome (transport).
+pub const RESOLVE_SETTLEMENT: &str = "trade.resolve_settlement";
 /// Complete a committed settlement (transport).
 pub const COMPLETE_SETTLEMENT: &str = "trade.complete_settlement";
 
@@ -581,6 +604,7 @@ async fn handle_session_settlement(
             .commit_settlement(&trade_id, input.session_version)
             .map(|_| ()),
         ABORT_SETTLEMENT => trade.abort_settlement(&trade_id).map(|_| ()),
+        RESOLVE_SETTLEMENT => trade.resolve_settlement(&trade_id).map(|_| ()),
         COMPLETE_SETTLEMENT => trade
             .complete_trade(
                 "admin",
@@ -626,6 +650,7 @@ macro_rules! session_settlement_command {
 
 session_settlement_command!(CommitSettlement, COMMIT_SETTLEMENT);
 session_settlement_command!(AbortSettlement, ABORT_SETTLEMENT);
+session_settlement_command!(ResolveSettlement, RESOLVE_SETTLEMENT);
 session_settlement_command!(CompleteSettlement, COMPLETE_SETTLEMENT);
 
 /// Install every trade-session command on service routes.
@@ -641,6 +666,7 @@ where
         .mount(Complete)
         .mount(CommitSettlement)
         .mount(AbortSettlement)
+        .mount(ResolveSettlement)
         .mount(CompleteSettlement)
 }
 
@@ -653,6 +679,7 @@ pub fn mount_trade_session(cell: AggregateCell<TradeSession>) -> AggregateCell<T
         .mount(Complete)
         .mount(CommitSettlement)
         .mount(AbortSettlement)
+        .mount(ResolveSettlement)
         .mount(CompleteSettlement)
 }
 

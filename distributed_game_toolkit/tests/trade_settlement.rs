@@ -582,6 +582,61 @@ async fn post_commit_timeout_recovers_the_committed_trade() {
 }
 
 #[tokio::test]
+async fn delayed_commit_reply_resolves_before_release() {
+    let world = World::new("t-delayed-commit", 10, 10).await;
+    world
+        .saga
+        .start("t-delayed-commit", world.data().await)
+        .await
+        .unwrap();
+    loop {
+        let session = world
+            .session
+            .repo
+            .get("t-delayed-commit")
+            .await
+            .unwrap()
+            .unwrap();
+        if session.state().status == "committed" {
+            break;
+        }
+        let mut batch = Vec::new();
+        batch.extend(world.take_due(&world.saga_outbox).await);
+        batch.extend(world.take_due(&world.inv[0].outbox).await);
+        batch.extend(world.take_due(&world.inv[1].outbox).await);
+        batch.extend(world.take_due(&world.wallets[0].outbox).await);
+        batch.extend(world.take_due(&world.wallets[1].outbox).await);
+        batch.extend(world.take_due(&world.session.outbox).await);
+        assert!(!batch.is_empty(), "settlement stalled before commit");
+        for message in batch {
+            world.deliver(&message).await;
+        }
+    }
+    let delayed = world.take_due(&world.session.outbox).await;
+    assert_eq!(delayed.len(), 1);
+    world.clock.advance(Duration::from_secs(16));
+    world.pump().await;
+    for reply in delayed {
+        world.deliver(&reply).await;
+    }
+    world.pump().await;
+    let session = world
+        .session
+        .repo
+        .get("t-delayed-commit")
+        .await
+        .unwrap()
+        .unwrap();
+    let saga = world.saga.get("t-delayed-commit").await.unwrap().unwrap();
+    assert_eq!(saga.status(), SagaStatus::Completed);
+    assert_eq!(session.state().status, TRADE_COMPLETED);
+    assert_eq!(world.inv[0].qty(P1, "potion").await, 0);
+    assert_eq!(world.inv[1].qty(P2, "potion").await, 2);
+    assert_eq!(world.wallets[0].gold(P1).await, 9);
+    assert_eq!(world.wallets[1].gold(P2).await, 6);
+}
+
+#[tokio::test]
 async fn failed_commit_after_the_session_decision_recovers_forward() {
     let world = World::new("t-commit-fail", 10, 10).await;
     world
