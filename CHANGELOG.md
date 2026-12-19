@@ -1,29 +1,20 @@
-# Distributed 5.0.0
+### What's changed in v5.0.1
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* chore(ci): keep migration bytes intact and support CLI rebuilds from tags (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  Windows checkouts changed SQL line endings and failed the v5.0.0 migration checksum. Keep those files LF on every checkout. Allow read-only archive rebuilds from an existing tag so successful package uploads never have to be repeated.
 
-## Before upgrading
+  Refs [[tasks/v5-cargo-release]]
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+* chore: Clarify description of Distributed framework (by @patrickleet)
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+* chore(deps): update dependency publint to v0.3.25 (#278) (by @renovate[bot])
+
+  Co-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>
+
+* :  (by @cursoragent)
+
+* :  (by @patrickleet)
+
+
+See full diff: [v5.0.0...v5.0.1](https://github.com/hops-ops/distributed/compare/v5.0.0...v5.0.1)
