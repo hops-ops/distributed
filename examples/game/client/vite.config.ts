@@ -10,6 +10,10 @@ import { defineConfig } from 'vite';
 import { distributedGamesOptions } from './distributed.config.js';
 
 const DEMOS = ['mobpit', 'leaderboard'];
+// The WebGPU page is a separate entry so the default build (and CI) does not
+// require the three-rs wasm artifact. Dev still serves mobpit/webgpu/index.html
+// from disk. Set WEBGPU=1 to include it in `vite build`.
+const PAGES = process.env.WEBGPU === '1' ? [...DEMOS, 'mobpit/webgpu'] : DEMOS;
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({
@@ -34,7 +38,7 @@ export default defineConfig({
 		rollupOptions: {
 			input: Object.fromEntries([
 				['index', resolve(__dirname, 'index.html')],
-				...DEMOS.map((demo) => [demo, resolve(__dirname, `${demo}/index.html`)])
+				...PAGES.map((page) => [page.replaceAll('/', '-'), resolve(__dirname, `${page}/index.html`)])
 			])
 		}
 	}

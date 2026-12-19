@@ -9,6 +9,7 @@
     "games": "node scripts/games.mjs",
     "build": "node scripts/games.mjs && tsc --noEmit && vite build",
     "check": "node scripts/games.mjs && tsc --noEmit",
+    "build:renderer": "bash ../renderer/build.sh",
     "test": "node --test --test-concurrency=4 tests/*.test.mjs"
   },
   "dependencies": {
