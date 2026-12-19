@@ -116,7 +116,8 @@ jobs:
   # A skipped caller reports only "gate". A required job called
   # "gate / CI gate" must come from a real validation run.
   gate:
-    if: always() && needs.plan.result != 'skipped'
+    if: >-
+      !cancelled() && needs.plan.result != 'skipped' && needs.plan.result != 'cancelled'
     needs: [plan, lint, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
     permissions: {}
     uses: ./.github/workflows/ci-gate.yaml

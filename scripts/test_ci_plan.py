@@ -55,7 +55,12 @@ class Selection(unittest.TestCase):
                 # Both the job condition and cancellation group ignore unrelated labels.
                 self.assertEqual(text.count("github.event.label.name == 'ok-to-test'"), 2)
                 self.assertIn("github.event.pull_request.number || github.run_id", text)
-                if name != "on-pr-quality.yaml":
+                if name == "on-pr-quality.yaml":
+                    gate = text.split("  gate:\n", 1)[1]
+                    self.assertIn("!cancelled()", gate)
+                    self.assertIn("needs.plan.result != 'skipped'", gate)
+                    self.assertIn("needs.plan.result != 'cancelled'", gate)
+                else:
                     self.assertIn("    paths:", text)
 
     def test_queue_rechecks_label_even_after_green_pr(self):
