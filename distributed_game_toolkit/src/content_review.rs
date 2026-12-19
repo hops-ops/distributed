@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{now_ms, rejected};
 use crate::error::{clip_reason, require_id};
+use crate::pipelines::reply::PendingSagaReply;
 use crate::roles::{ADMIN_ROLE, MODERATOR_ROLE, PLAYER_ROLE};
 
 /// Aggregate type (cell `ContentReview:{review_id}`).
@@ -26,6 +27,8 @@ pub const SUBMIT: &str = "content_review.submit";
 pub const APPROVE: &str = "content_review.approve";
 /// Reject submitted content.
 pub const REJECT: &str = "content_review.reject";
+/// Saga participant: submit a review and reply when it is decided.
+pub const SAGA_SUBMIT: &str = "content_review.saga_submit";
 
 /// Waiting for a moderator.
 pub const STATUS_PENDING: &str = "pending";
@@ -57,6 +60,7 @@ pub struct ContentReview {
     status: String,
     reason: String,
     trail: Vec<ReviewDecision>,
+    pending_saga: Option<PendingSagaReply>,
 }
 
 /// Post-transition review: one `content_reviews` read-model row.
@@ -158,6 +162,16 @@ impl ContentReview {
             reason,
             at_ms,
         });
+    }
+
+    #[event("content_review.saga_armed", version = 1)]
+    fn saga_armed(&mut self, pending: PendingSagaReply) {
+        self.pending_saga = Some(pending);
+    }
+
+    #[event("content_review.saga_cleared", version = 1)]
+    fn saga_cleared(&mut self) {
+        self.pending_saga = None;
     }
 }
 
@@ -284,6 +298,11 @@ fn is_moderator(ctx: &CausalCommandContext<'_, ContentReview>) -> bool {
     ctx.session().has_role(MODERATOR_ROLE) || ctx.session().has_role(ADMIN_ROLE)
 }
 
+fn is_transport(ctx: &CausalCommandContext<'_, ContentReview>) -> bool {
+    ctx.session()
+        .has_role(distributed::microsvc::TRANSPORT_ROLE)
+}
+
 async fn handle_submit(
     ctx: &CausalCommandContext<'_, ContentReview>,
     input: SubmitReviewInput,
@@ -319,20 +338,80 @@ async fn decide(
         .await?
         .ok_or_else(|| rejected("no review"))?;
     let already_decided = review.status != STATUS_PENDING;
-    let state = if approve {
+    if approve {
         review
             .approve(&actor, &input.review_id, &input.reason, now)
-            .map_err(rejected)?
+            .map_err(rejected)?;
     } else {
         review
             .reject(&actor, &input.review_id, &input.reason, now)
-            .map_err(rejected)?
-    };
-    if already_decided {
-        repo.commit(review)?.succeeded(state)
-    } else {
-        repo.publish_events().commit(review)?.succeeded(state)
+            .map_err(rejected)?;
     }
+    let reply = match review.pending_saga.as_ref() {
+        Some(_) if already_decided => None,
+        Some(pending) if review.status == STATUS_APPROVED => {
+            Some(pending.succeeded().map_err(rejected)?)
+        }
+        Some(pending) if review.status == STATUS_REJECTED => {
+            Some(pending.failed("review rejected").map_err(rejected)?)
+        }
+        _ => None,
+    };
+    if reply.is_some() {
+        review.saga_cleared().map_err(rejected)?;
+    }
+    let state = review.state();
+    if reply.is_none() && already_decided {
+        return repo.commit(review)?.succeeded(state);
+    }
+    let mut commit = repo.publish_events();
+    if let Some(reply) = reply {
+        commit = commit.outbox(reply);
+    }
+    commit.commit(review)?.succeeded(state)
+}
+
+async fn handle_saga_submit(
+    ctx: &CausalCommandContext<'_, ContentReview>,
+    input: SubmitReviewInput,
+) -> Result<PreparedCommand<Succeeded<ContentReviewState>>, HandlerError> {
+    let pending = PendingSagaReply::from_context(ctx)?
+        .ok_or_else(|| rejected("saga submit requires a saga command"))?;
+    let submitter = ctx.user_id()?.to_string();
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut review = match repo.get(&input.review_id).await? {
+        Some(review) => review,
+        None => repo.create(),
+    };
+    if review.review_id.is_empty() {
+        review
+            .submit(&submitter, &input.review_id, &input.content_id, now)
+            .map_err(rejected)?;
+    }
+    if review.status == STATUS_APPROVED {
+        let reply = pending.succeeded()?;
+        let state = review.state();
+        return repo
+            .publish_events()
+            .outbox(reply)
+            .commit(review)?
+            .succeeded(state);
+    }
+    if review.status == STATUS_REJECTED {
+        let reply = pending.failed("review rejected")?;
+        let state = review.state();
+        return repo
+            .publish_events()
+            .outbox(reply)
+            .commit(review)?
+            .succeeded(state);
+    }
+    if review.pending_saga.is_none() {
+        review.saga_armed(pending).map_err(rejected)?;
+    }
+    let state = review.state();
+    repo.publish_events().commit(review)?.succeeded(state)
 }
 
 async fn handle_approve(
@@ -394,10 +473,21 @@ review_command_roles!(
     is_moderator,
     handle_reject
 );
+review_command_roles!(
+    SagaSubmit,
+    SAGA_SUBMIT,
+    SubmitReviewInput,
+    [distributed::microsvc::TRANSPORT_ROLE],
+    is_transport,
+    handle_saga_submit
+);
 
 /// Mount every content-review command.
 pub fn mount_content_review(cell: AggregateCell<ContentReview>) -> AggregateCell<ContentReview> {
-    cell.mount(Submit).mount(Approve).mount(Reject)
+    cell.mount(Submit)
+        .mount(Approve)
+        .mount(Reject)
+        .mount(SagaSubmit)
 }
 
 #[cfg(test)]

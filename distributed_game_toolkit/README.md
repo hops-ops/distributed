@@ -2,8 +2,8 @@
 
 Reusable, server-side game-service aggregates for [`distributed`](../README.md).
 Games such as Meridian, Mob Pit, and Dungeon Crawler share these
-`#[sourced]` domains instead of copying identity, social, and content-review
-cells.
+`#[sourced]` domains instead of copying identity, social, content-review,
+and generation-pipeline cells.
 
 The crate is renderer-agnostic: it has no WebGPU, WASM, or renderer
 dependency. Zone runtime primitives stay in
@@ -23,6 +23,12 @@ primitives.
 | Social | `Party` | Leader, members, invites, decline/revoke, ready state |
 | Review | `ContentReview` | Moderator approve/reject with reason and audit trail |
 | Release | `ContentRelease` | Channel/version promotion record |
+| Pipelines | `GenerationJob` | Avatar, biome-kit, voice/foley, and world-chunk generation jobs |
+
+`AssetGenerationSaga`, `VoiceGenerationSaga`, and `WorldCompileSaga` coordinate
+a job with `ContentReview` (UGC and avatars) and `ContentRelease` (staging).
+Native hosts dispatch workers through `GenerationWorkerClient`; the aggregate
+itself stays `wasm32`-clean.
 
 Each aggregate publishes its post-transition state as a domain event.
 [`views`](src/views.rs) projects those events into GraphQL read-model rows.
