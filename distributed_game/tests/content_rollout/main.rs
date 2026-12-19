@@ -71,6 +71,8 @@ async fn an_admin_rolls_content_out_on_the_cells_own_schedule() {
     let s = state(&cell).await;
     assert_eq!((s.version.as_str(), s.target.as_str()), ("", "frostfall"));
     assert_eq!(s.notes, "frostfall notes");
+    assert_eq!(s.manifest_url, None);
+    assert_eq!(s.target_manifest_url, None);
     assert!(
         start(&cell, "c", "emberfall", true).await.is_err(),
         "one rollout at a time"
@@ -104,6 +106,62 @@ async fn an_admin_rolls_content_out_on_the_cells_own_schedule() {
         "that version is live"
     );
     start(&cell, "e", "emberfall", true).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rollout_can_carry_a_cdn_chunk_index_pointer() {
+    let clock = ManualClock::new(SystemTime::UNIX_EPOCH + Duration::from_millis(T0));
+    let cell = cell(&clock);
+    let identity =
+        CellCommandIdentity::new("test", "admin:dev", command_id_for("t", "manifest")).unwrap();
+    let sha = "ab".repeat(32);
+    let input = json!({
+        "world": "world",
+        "version": "openworld",
+        "notes": "cdn chunks",
+        "freeze_ms": 2_000,
+        "hard": false,
+        "manifest_url": "https://cdn.example/world/openworld/index.json",
+        "manifest_sha256": sha,
+    });
+    cell.dispatch_idempotent(START, &identity, input, session(true))
+        .await
+        .unwrap();
+    let s = state(&cell).await;
+    assert_eq!(
+        s.target_manifest_url.as_deref(),
+        Some("https://cdn.example/world/openworld/index.json")
+    );
+    assert_eq!(s.target_manifest_sha256.as_deref(), Some(sha.as_str()));
+    assert_eq!(s.manifest_url, None);
+
+    clock.advance(Duration::from_millis(2_000));
+    assert_eq!(cell.fire_due_schedules().await.unwrap().fired.len(), 1);
+    let s = state(&cell).await;
+    assert_eq!(s.version, "openworld");
+    assert_eq!(
+        s.manifest_url.as_deref(),
+        Some("https://cdn.example/world/openworld/index.json")
+    );
+    assert_eq!(s.manifest_sha256.as_deref(), Some(sha.as_str()));
+    assert_eq!(s.target_manifest_url, None);
+
+    let bad = CellCommandIdentity::new("test", "admin:dev", command_id_for("t", "bad")).unwrap();
+    clock.advance(Duration::from_millis(3_000));
+    cell.fire_due_schedules().await.unwrap();
+    assert!(cell
+        .dispatch_idempotent(
+            START,
+            &bad,
+            json!({
+                "world": "world", "version": "broken", "notes": "",
+                "freeze_ms": 2_000, "hard": false,
+                "manifest_url": "https://cdn.example/world/broken/index.json",
+            }),
+            session(true),
+        )
+        .await
+        .is_err());
 
     // Every phase change left as an outward event.
     let events: Vec<_> = cell

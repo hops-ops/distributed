@@ -41,8 +41,10 @@
 //!
 //! - World structure ([`world`]): zone directory and consistent-hash ring,
 //!   fenced ownership, hibernation snapshots, zone hierarchy with tier-up
-//!   events, handoff with carried state ([`handoff`]) and the content
-//!   barrier / safe-room policy.
+//!   events, handoff with carried state ([`handoff`]), the content
+//!   barrier / safe-room policy, CDN chunk-index pointers on a content
+//!   rollout, shared [`world::player_presence`] and the open-world
+//!   [`world::chunk_grid`].
 //! - Zone to zone ([`zone_message`], [`lease`]): typed messages between
 //!   running zones with verified principals, and leases for lending an
 //!   entity (a chasing mob) to the zone next door without losing or
