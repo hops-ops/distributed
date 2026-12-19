@@ -52,6 +52,8 @@ mod sqlite_repo;
 mod sqlx_repo;
 
 pub mod application;
+#[cfg(feature = "broadcast")]
+pub mod broadcast;
 pub mod bus;
 pub mod clock;
 pub mod command;

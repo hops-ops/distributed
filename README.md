@@ -698,6 +698,7 @@ network servers.
 | Feature | Default | Adds |
 |---|---:|---|
 | `http` | No | Axum HTTP transport for `microsvc`. |
+| `broadcast` | No | `distributed::broadcast`: WebSocket and SSE channel fan-out on the event bus, authorized by `Session` (implies `http`). |
 | `knative` | No | Knative: `bus::KnativeBus` (with `manifests` for the Brokers and Triggers) and the CloudEvents ingress `microsvc::cloud_events_router`, which also serves the Triggers' dead-letter sink (implies `http`). |
 | `grpc` | No | Tonic gRPC transport for `microsvc`. |
 | `graphql` | No | GraphQL query service over read models (pulls in `http` + WebSocket). Pair with `sqlite` and/or `postgres` for a dialect. |
@@ -735,6 +736,7 @@ The principles above are the short version. The guides are the reference.
 | [Projections and read models](docs/guides/projections-and-read-models.md) | Read-model rows, typed JSON columns, Atomic and Eventual projections, source-snapshot fencing, rebuilds |
 | [GraphQL](docs/guides/graphql.md) | The generated query API, permissions, identity (OIDC), live queries, client surfaces |
 | [Outbox, bus and transports](docs/guides/bus-and-outbox.md) | The outbox, schedules and sagas, the bus facade and its adapters, retries and dead letters |
+| [WebSocket and SSE broadcast](docs/guides/broadcast.md) | Channel subscribe, Session authorization, bus-to-channel fan-out, WebSocket and SSE transports |
 | [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, manifests, schema output, metrics |
 | [Service telemetry](docs/guides/observability.md) | Metrics, tracing and operating a service |
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |

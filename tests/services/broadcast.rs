@@ -1,0 +1,305 @@
+//! HTTP edge for the WebSocket and SSE broadcaster.
+//!
+//! Channel authorization, hub fan-out, lag, and bus ingest are owned by
+//! `src/broadcast/tests.rs`. This module is the trust boundary: Session
+//! headers on a real Axum upgrade and SSE response.
+
+#![cfg(feature = "broadcast")]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use distributed::broadcast::{BroadcastHub, ClientFrame, ServerFrame};
+use distributed::bus::{Bus, BusConsumer, InMemoryBus, RunOptions};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+async fn start_hub(hub: Arc<BroadcastHub>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = distributed::broadcast::router(hub);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("{addr}")
+}
+
+async fn connect_ws(
+    addr: &str,
+    user_id: Option<&str>,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let mut request = format!("ws://{addr}/broadcast/ws")
+        .into_client_request()
+        .unwrap();
+    if let Some(user_id) = user_id {
+        request
+            .headers_mut()
+            .insert("x-user-id", user_id.parse().unwrap());
+    }
+    let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+}
+
+async fn next_frame(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> ServerFrame {
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("websocket timed out")
+        .expect("websocket closed")
+        .expect("websocket error");
+    let text = message.into_text().expect("text frame");
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text}: {error}"))
+}
+
+async fn send_frame(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    frame: &ClientFrame,
+) {
+    socket
+        .send(Message::Text(serde_json::to_string(frame).unwrap().into()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn websocket_subscribe_receive_unsubscribe_round_trip() {
+    let hub = Arc::new(BroadcastHub::new());
+    let addr = start_hub(Arc::clone(&hub)).await;
+    let mut socket = connect_ws(&addr, None).await;
+
+    send_frame(
+        &mut socket,
+        &ClientFrame::Subscribe {
+            channel: "public:news".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next_frame(&mut socket).await,
+        ServerFrame::Subscribed {
+            channel: "public:news".into()
+        }
+    );
+
+    send_frame(&mut socket, &ClientFrame::Ping).await;
+    assert_eq!(next_frame(&mut socket).await, ServerFrame::Pong);
+
+    hub.publish("public:news", "news.posted", json!({"headline": "hello"}))
+        .unwrap();
+    match next_frame(&mut socket).await {
+        ServerFrame::Event {
+            channel,
+            event,
+            payload,
+            id,
+            timestamp,
+        } => {
+            assert_eq!(channel, "public:news");
+            assert_eq!(event, "news.posted");
+            assert_eq!(payload["headline"], "hello");
+            assert!(!id.is_empty());
+            assert!(timestamp.ends_with('Z'));
+        }
+        other => panic!("expected event, got {other:?}"),
+    }
+
+    send_frame(
+        &mut socket,
+        &ClientFrame::Unsubscribe {
+            channel: "public:news".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next_frame(&mut socket).await,
+        ServerFrame::Unsubscribed {
+            channel: "public:news".into()
+        }
+    );
+
+    hub.publish("public:news", "news.posted", json!({"headline": "later"}))
+        .unwrap();
+    let missed = tokio::time::timeout(Duration::from_millis(150), socket.next()).await;
+    assert!(
+        missed.is_err(),
+        "unsubscribed socket must not receive later events"
+    );
+}
+
+#[tokio::test]
+async fn websocket_denies_another_users_channel() {
+    let hub = Arc::new(BroadcastHub::new());
+    let addr = start_hub(hub).await;
+    let mut socket = connect_ws(&addr, Some("alice")).await;
+    send_frame(
+        &mut socket,
+        &ClientFrame::Subscribe {
+            channel: "user:bob".into(),
+        },
+    )
+    .await;
+    match next_frame(&mut socket).await {
+        ServerFrame::Error { channel, message } => {
+            assert_eq!(channel.as_deref(), Some("user:bob"));
+            assert!(message.contains("denied"), "{message}");
+        }
+        other => panic!("expected error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn websocket_fan_out_reaches_two_subscribers() {
+    let hub = Arc::new(BroadcastHub::new());
+    let addr = start_hub(Arc::clone(&hub)).await;
+    let mut a = connect_ws(&addr, None).await;
+    let mut b = connect_ws(&addr, None).await;
+    for socket in [&mut a, &mut b] {
+        send_frame(
+            socket,
+            &ClientFrame::Subscribe {
+                channel: "public:news".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            next_frame(socket).await,
+            ServerFrame::Subscribed { .. }
+        ));
+    }
+    hub.publish("public:news", "news.posted", json!({"n": 1}))
+        .unwrap();
+    for socket in [&mut a, &mut b] {
+        match next_frame(socket).await {
+            ServerFrame::Event { payload, .. } => assert_eq!(payload["n"], 1),
+            other => panic!("expected event, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn sse_stream_delivers_events_and_replays_last_event_id() {
+    let hub = Arc::new(BroadcastHub::new());
+    let first = hub
+        .publish("public:news", "news.posted", json!({"n": 1}))
+        .unwrap();
+    hub.publish("public:news", "news.posted", json!({"n": 2}))
+        .unwrap();
+
+    let addr = start_hub(Arc::clone(&hub)).await;
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("http://{addr}/broadcast/sse?channel=public:news"))
+        .header("Last-Event-ID", first.id.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut response = response;
+
+    let replayed = read_sse_data(&mut response).await;
+    assert_eq!(replayed["payload"]["n"], 2);
+    assert_eq!(replayed["channel"], "public:news");
+    assert_eq!(replayed["event"], "news.posted");
+
+    hub.publish("public:news", "news.posted", json!({"n": 3}))
+        .unwrap();
+    let live = read_sse_data(&mut response).await;
+    assert_eq!(live["payload"]["n"], 3);
+}
+
+#[tokio::test]
+async fn sse_denies_private_channel_without_session() {
+    let hub = Arc::new(BroadcastHub::new());
+    let addr = start_hub(hub).await;
+    let response = reqwest::Client::new()
+        .get(format!("http://{addr}/broadcast/sse?channel=user:alice"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+}
+
+#[tokio::test]
+async fn bus_events_reach_websocket_subscribers() {
+    let hub = Arc::new(
+        BroadcastHub::builder()
+            .route("todo.created", "public:todos")
+            .build(),
+    );
+    let addr = start_hub(Arc::clone(&hub)).await;
+    let mut socket = connect_ws(&addr, None).await;
+    send_frame(
+        &mut socket,
+        &ClientFrame::Subscribe {
+            channel: "public:todos".into(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        next_frame(&mut socket).await,
+        ServerFrame::Subscribed { .. }
+    ));
+
+    let bus = InMemoryBus::new();
+    bus.publish(
+        "todo.created",
+        serde_json::to_vec(&json!({"title": "milk"})).unwrap(),
+    )
+    .await
+    .unwrap();
+    bus.subscribe(Arc::clone(&hub), RunOptions::until_idle())
+        .await
+        .unwrap();
+
+    match next_frame(&mut socket).await {
+        ServerFrame::Event { event, payload, .. } => {
+            assert_eq!(event, "todo.created");
+            assert_eq!(payload["title"], "milk");
+        }
+        other => panic!("expected event, got {other:?}"),
+    }
+}
+
+async fn read_sse_data(response: &mut reqwest::Response) -> Value {
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let chunk = tokio::time::timeout(remaining, response.chunk())
+            .await
+            .expect("sse timed out")
+            .expect("sse error")
+            .expect("sse closed");
+        buf.extend_from_slice(&chunk);
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(data) = sse_data_json(&text) {
+            return data;
+        }
+    }
+}
+
+fn sse_data_json(text: &str) -> Option<Value> {
+    for block in text.split("\n\n") {
+        let mut data = None;
+        for line in block.lines() {
+            if let Some(value) = line.strip_prefix("data:") {
+                data = Some(value.trim());
+            }
+        }
+        if let Some(data) = data {
+            if let Ok(value) = serde_json::from_str::<Value>(data) {
+                if value.get("payload").is_some() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}

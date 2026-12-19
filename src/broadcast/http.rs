@@ -1,0 +1,340 @@
+//! Axum routes: WebSocket subscribe/unsubscribe/ping and SSE event streams.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use tokio::sync::{broadcast, mpsc};
+
+use crate::microsvc::{session_from_headers, Session};
+
+use super::error::BroadcastError;
+use super::hub::{BroadcastHub, ConnectionSubscriptions};
+use super::protocol::{BroadcastMessage, ClientFrame, ServerFrame};
+
+/// Default WebSocket path.
+pub const WS_PATH: &str = "/broadcast/ws";
+/// Default SSE path.
+pub const SSE_PATH: &str = "/broadcast/sse";
+
+/// Mount [`WS_PATH`] and [`SSE_PATH`] on a new router.
+pub fn router(hub: Arc<BroadcastHub>) -> Router {
+    Router::new()
+        .route(WS_PATH, get(ws_handler))
+        .route(SSE_PATH, get(sse_handler))
+        .with_state(hub)
+}
+
+/// `GET /broadcast/ws` — upgrade, then speak the JSON subscribe protocol.
+///
+/// Session identity comes from request headers, the same trust boundary as
+/// [`crate::microsvc::Session`]: a trusted proxy must strip client-supplied
+/// identity headers and inject authenticated ones.
+pub(crate) async fn ws_handler(
+    State(hub): State<Arc<BroadcastHub>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let session = session_from_headers(&headers);
+    upgrade.on_upgrade(move |socket| handle_socket(socket, hub, session))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SseQuery {
+    channel: Option<String>,
+    channels: Option<String>,
+}
+
+/// `GET /broadcast/sse?channel=` — unidirectional event stream.
+///
+/// `Last-Event-ID` replays later events still in the channel history.
+/// Several channels: `?channels=public:a,public:b` or repeated `channel`.
+pub(crate) async fn sse_handler(
+    State(hub): State<Arc<BroadcastHub>>,
+    headers: HeaderMap,
+    Query(query): Query<SseQuery>,
+) -> Response {
+    let session = session_from_headers(&headers);
+    let channels = requested_channels(&query);
+    if channels.is_empty() {
+        return error_response(BroadcastError::InvalidChannel(
+            "pass channel or channels".into(),
+        ));
+    }
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+
+    let mut subscriptions = ConnectionSubscriptions::new(Arc::clone(&hub));
+    let mut receivers = Vec::new();
+    let mut replay = Vec::new();
+    for channel in &channels {
+        match subscriptions.subscribe(&session, channel) {
+            Ok(rx) => {
+                receivers.push((channel.clone(), rx));
+                replay.extend(hub.history_after(channel, last_event_id.as_deref()));
+            }
+            Err(error) => return error_response(error),
+        }
+    }
+
+    let stream = sse_stream(subscriptions, receivers, replay);
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+fn requested_channels(query: &SseQuery) -> Vec<String> {
+    let mut channels = Vec::new();
+    if let Some(channel) = query.channel.as_deref() {
+        channels.extend(split_channels(channel));
+    }
+    if let Some(list) = query.channels.as_deref() {
+        channels.extend(split_channels(list));
+    }
+    channels.sort();
+    channels.dedup();
+    channels
+}
+
+fn split_channels(value: &str) -> impl Iterator<Item = String> + '_ {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+}
+
+fn sse_stream(
+    subscriptions: ConnectionSubscriptions,
+    receivers: Vec<(String, broadcast::Receiver<Arc<BroadcastMessage>>)>,
+    replay: Vec<Arc<BroadcastMessage>>,
+) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
+    let (tx, rx) = mpsc::channel::<SseItem>(DEFAULT_SSE_BUFFER);
+    tokio::spawn(async move {
+        let _subscriptions = subscriptions;
+        let mut replayed = std::collections::HashSet::new();
+        for message in replay {
+            replayed.insert(message.id.clone());
+            if tx.send(SseItem::Message(message)).await.is_err() {
+                return;
+            }
+        }
+        let mut joins = Vec::new();
+        for (channel, receiver) in receivers {
+            let tx = tx.clone();
+            let replayed = replayed.clone();
+            joins.push(tokio::spawn(forward_sse(channel, receiver, tx, replayed)));
+        }
+        drop(tx);
+        for join in joins {
+            let _ = join.await;
+        }
+    });
+
+    futures_util::stream::unfold(rx, |mut rx| async move {
+        let item = rx.recv().await?;
+        Some((Ok(item.into_event()), rx))
+    })
+}
+
+const DEFAULT_SSE_BUFFER: usize = 64;
+
+enum SseItem {
+    Message(Arc<BroadcastMessage>),
+    Lagged { channel: String, skipped: u64 },
+}
+
+impl SseItem {
+    fn into_event(self) -> Event {
+        match self {
+            Self::Message(message) => Event::default()
+                .id(message.id.clone())
+                .event(message.event.clone())
+                .data(serde_json::to_string(&*message).unwrap_or_else(|_| "{}".into())),
+            Self::Lagged { channel, skipped } => Event::default().event("lagged").data(
+                serde_json::to_string(&ServerFrame::Lagged { channel, skipped })
+                    .unwrap_or_else(|_| "{}".into()),
+            ),
+        }
+    }
+}
+
+async fn forward_sse(
+    channel: String,
+    mut receiver: broadcast::Receiver<Arc<BroadcastMessage>>,
+    tx: mpsc::Sender<SseItem>,
+    replayed: std::collections::HashSet<String>,
+) {
+    loop {
+        match receiver.recv().await {
+            Ok(message) => {
+                if replayed.contains(&message.id) {
+                    continue;
+                }
+                if tx.send(SseItem::Message(message)).await.is_err() {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                if tx
+                    .send(SseItem::Lagged {
+                        channel: channel.clone(),
+                        skipped,
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+async fn handle_socket(socket: WebSocket, hub: Arc<BroadcastHub>, session: Session) {
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::channel::<ServerFrame>(DEFAULT_SSE_BUFFER);
+    let mut subscriptions = ConnectionSubscriptions::new(Arc::clone(&hub));
+    let mut forwarders: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+
+    loop {
+        tokio::select! {
+            incoming = stream.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let replies = handle_client_frame(
+                            &text,
+                            &session,
+                            &mut subscriptions,
+                            &tx,
+                            &mut forwarders,
+                        );
+                        let mut write_failed = false;
+                        for frame in replies {
+                            let Ok(payload) = serde_json::to_string(&frame) else {
+                                continue;
+                            };
+                            if sink.send(Message::Text(payload.into())).await.is_err() {
+                                write_failed = true;
+                                break;
+                            }
+                        }
+                        if write_failed {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if sink.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Binary(_))) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+            outgoing = rx.recv() => {
+                let Some(frame) = outgoing else { break };
+                let Ok(text) = serde_json::to_string(&frame) else { continue };
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    for (_, handle) in forwarders {
+        handle.abort();
+    }
+}
+
+fn handle_client_frame(
+    text: &str,
+    session: &Session,
+    subscriptions: &mut ConnectionSubscriptions,
+    tx: &mpsc::Sender<ServerFrame>,
+    forwarders: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+) -> Vec<ServerFrame> {
+    let frame = match ClientFrame::parse(text) {
+        Ok(frame) => frame,
+        Err(error) => {
+            return vec![ServerFrame::Error {
+                channel: None,
+                message: error.to_string(),
+            }];
+        }
+    };
+    match frame {
+        ClientFrame::Ping => vec![ServerFrame::Pong],
+        ClientFrame::Subscribe { channel } => match subscriptions.subscribe(session, &channel) {
+            Ok(receiver) => {
+                if let Some(previous) = forwarders.remove(&channel) {
+                    previous.abort();
+                }
+                forwarders.insert(
+                    channel.clone(),
+                    tokio::spawn(forward_ws(channel.clone(), receiver, tx.clone())),
+                );
+                vec![ServerFrame::Subscribed { channel }]
+            }
+            Err(error) => vec![ServerFrame::Error {
+                channel: Some(channel),
+                message: error.to_string(),
+            }],
+        },
+        ClientFrame::Unsubscribe { channel } => {
+            if let Some(handle) = forwarders.remove(&channel) {
+                handle.abort();
+            }
+            subscriptions.unsubscribe(&channel);
+            vec![ServerFrame::Unsubscribed { channel }]
+        }
+    }
+}
+
+async fn forward_ws(
+    channel: String,
+    mut receiver: broadcast::Receiver<Arc<BroadcastMessage>>,
+    tx: mpsc::Sender<ServerFrame>,
+) {
+    loop {
+        match receiver.recv().await {
+            Ok(message) => {
+                if tx.send(ServerFrame::from_message(&message)).await.is_err() {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                if tx
+                    .send(ServerFrame::Lagged {
+                        channel: channel.clone(),
+                        skipped,
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn error_response(error: BroadcastError) -> Response {
+    let status = StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::BAD_REQUEST);
+    (status, error.to_string()).into_response()
+}
