@@ -122,6 +122,75 @@ impl McpPrincipal for RbacPrincipal {
     }
 }
 
+/// Principal built from a framework [`Session`] and [`VerifiedPrincipal`].
+///
+/// The session is kept intact, including organization and row-policy claims.
+/// MCP scopes are an explicit extra filter; command and query RBAC still run
+/// on the preserved session.
+#[derive(Clone, Debug)]
+pub struct FrameworkPrincipal {
+    session: Session,
+    verified: VerifiedPrincipal,
+    subject: String,
+    roles: Vec<String>,
+    scopes: Vec<String>,
+}
+
+impl FrameworkPrincipal {
+    /// Adopt a session and proof the caller already verified.
+    ///
+    /// # Errors
+    ///
+    /// When the session has no subject.
+    pub fn new(
+        session: Session,
+        verified: VerifiedPrincipal,
+        scopes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, McpAuthError> {
+        let subject = session
+            .user_id()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| McpAuthError::Principal("session subject must not be empty".into()))?
+            .to_string();
+        let roles = session
+            .roles()
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let roles = unique_roles(roles)?;
+        Ok(Self {
+            session,
+            verified,
+            subject,
+            roles,
+            scopes: unique(scopes),
+        })
+    }
+}
+
+impl McpPrincipal for FrameworkPrincipal {
+    fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    fn roles(&self) -> &[String] {
+        &self.roles
+    }
+
+    fn scopes(&self) -> &[String] {
+        &self.scopes
+    }
+
+    fn session(&self) -> Session {
+        self.session.clone()
+    }
+
+    fn verified_principal(&self) -> Result<VerifiedPrincipal, McpAuthError> {
+        Ok(self.verified.clone())
+    }
+}
+
 /// Machine-user principal for the upcoming `distributed_identity` crate.
 ///
 /// Entitlements become MCP scopes. Optional RBAC roles are copied onto the
@@ -289,5 +358,22 @@ mod tests {
     fn empty_subject_is_rejected() {
         assert!(RbacPrincipal::new("  ", ["user"]).is_err());
         assert!(MachineUserPrincipal::new("", ["x"]).is_err());
+    }
+
+    #[test]
+    fn framework_principal_preserves_session_claims() {
+        let mut session = Session::new();
+        session.set(USER_ID_KEY, "alice");
+        session.set(ROLE_KEY, "user");
+        session.set("x-org-id", "org-9");
+        let principal = FrameworkPrincipal::new(
+            session,
+            VerifiedPrincipal::internal("alice").unwrap(),
+            ["notes:read"],
+        )
+        .unwrap();
+        assert_eq!(principal.session().get("x-org-id"), Some("org-9"));
+        assert_eq!(principal.roles(), ["user"]);
+        assert!(principal.has_permission("notes:read"));
     }
 }

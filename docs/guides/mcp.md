@@ -51,6 +51,7 @@ against that schema (`type`, `required`, `properties`, `additionalProperties`,
 | Adapter | Use |
 |---|---|
 | `RbacPrincipal` | `distributed` RBAC: subject + roles on the command `Session` |
+| `FrameworkPrincipal` | A verified `Session` and `VerifiedPrincipal`. Keeps organization and row-policy claims. MCP scopes are an extra curation filter. |
 | `MachineUserPrincipal` | Machine-user id + entitlements/scopes. Call `with_roles` to assert `distributed` command roles. |
 | `BearerApiKeyAuthenticator` | `Authorization: Bearer`, `Authorization: ApiKey`, or `X-Api-Key` |
 
@@ -64,9 +65,12 @@ Command tools dispatch through `distributed::command_dispatch::CommandHost`
 with the principal's `Session` and `VerifiedPrincipal`. Pass `commandId` next
 to `arguments` on `tools/call` so a retry of the same logical command replays
 the ledger receipt. The ledger scopes that ID to the authenticated principal.
-When `commandId` is omitted, the server generates a fresh UUIDv7. Query tools
-and resources call the handlers the application registered, so row filters
-stay in application code.
+When `commandId` is omitted, the server generates a fresh UUIDv7.
+`McpServerBuilder::command_from_service` takes the input schema and roles
+from the service's typed command contract. Query tools and resources call
+the handlers the application registered. With the `graphql` feature,
+`GraphqlQuery` runs a document through `GraphqlEngine`, so role grants and
+row policies match a GraphQL query by the same session.
 
 ## Protocol and transports
 

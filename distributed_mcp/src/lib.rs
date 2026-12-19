@@ -10,6 +10,7 @@
 //!   [`CommandTool`], [`QueryTool`] and [`ReadModelResource`].
 //! - [`McpPrincipal`] / [`McpAuthenticator`] — caller identity. Built-in
 //!   adapters: [`RbacPrincipal`] (distributed RBAC roles),
+//!   [`FrameworkPrincipal`] (a verified session, claims preserved),
 //!   [`MachineUserPrincipal`] (entitlements / scopes for the upcoming
 //!   `distributed_identity` crate), [`BearerApiKeyAuthenticator`].
 //! - JSON-RPC methods: `initialize`, `notifications/initialized`, `ping`,
@@ -24,6 +25,8 @@
 mod auth;
 mod catalog;
 mod error;
+#[cfg(feature = "graphql")]
+mod graphql;
 #[cfg(feature = "http")]
 mod http;
 mod principal;
@@ -38,10 +41,13 @@ pub use catalog::{
     ResourceDescriptor, ResourceFn, ResourceHandler,
 };
 pub use error::{McpAuthError, McpError};
+#[cfg(feature = "graphql")]
+pub use graphql::{graphql_query, GraphqlQuery};
 #[cfg(feature = "http")]
 pub use http::{mcp_router, MAX_MCP_BODY_BYTES, MCP_PATH};
 pub use principal::{
-    session_for, MachineUserPrincipal, McpPrincipal, RbacPrincipal, SharedPrincipal,
+    session_for, FrameworkPrincipal, MachineUserPrincipal, McpPrincipal, RbacPrincipal,
+    SharedPrincipal,
 };
 pub use protocol::PROTOCOL_VERSION;
 pub use schema::InputSchema;

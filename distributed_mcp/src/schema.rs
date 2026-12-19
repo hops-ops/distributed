@@ -36,6 +36,17 @@ impl InputSchema {
         Ok(Self { value })
     }
 
+    /// Derive a JSON Schema from a typed command input contract.
+    ///
+    /// # Errors
+    ///
+    /// When the contract cannot be represented as an object schema.
+    pub fn from_command_input(
+        input: &distributed::application::CommandTypeSpec,
+    ) -> Result<Self, crate::McpError> {
+        Self::from_value(command_input_schema(input))
+    }
+
     /// Derive a JSON Schema from `T`. Requires the `schemars` feature.
     ///
     /// # Errors
@@ -80,6 +91,48 @@ impl Default for InputSchema {
 impl From<InputSchema> for Value {
     fn from(schema: InputSchema) -> Self {
         schema.value
+    }
+}
+
+fn command_input_schema(input: &distributed::application::CommandTypeSpec) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for field in &input.fields {
+        properties.insert(field.name.clone(), field_schema(field));
+        if !field.nullable {
+            required.push(Value::String(field.name.clone()));
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+fn field_schema(field: &distributed::application::CommandTypeField) -> Value {
+    let mut schema = if let Some(nested) = &field.nested {
+        command_input_schema(nested)
+    } else if field.type_name == "JSON" {
+        json!({})
+    } else {
+        json!({ "type": json_type_name(&field.type_name) })
+    };
+    if field.list {
+        schema = json!({ "type": "array", "items": schema });
+    }
+    if field.nullable {
+        schema = json!({ "anyOf": [schema, { "type": "null" }] });
+    }
+    schema
+}
+
+fn json_type_name(type_name: &str) -> &'static str {
+    match type_name {
+        "Boolean" => "boolean",
+        "Int" | "BigInt" | "Float" => "number",
+        _ => "string",
     }
 }
 

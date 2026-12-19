@@ -97,6 +97,20 @@ impl CommandTool {
         self.permissions = permissions.into_iter().map(Into::into).collect();
         self
     }
+
+    /// Build a command tool whose input schema comes from the typed command contract.
+    ///
+    /// # Errors
+    ///
+    /// When the contract input cannot be represented as an object schema.
+    pub fn from_spec(
+        name: impl Into<String>,
+        spec: &distributed::application::CommandSpec,
+    ) -> Result<Self, McpError> {
+        Ok(Self::new(name, spec.id.clone())
+            .input_schema(InputSchema::from_command_input(&spec.input)?)
+            .require(spec.roles.clone()))
+    }
 }
 
 /// Query exposed as an MCP tool. Reads projections / read models; never writes.

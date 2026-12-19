@@ -188,6 +188,30 @@ impl McpServerBuilder {
         self
     }
 
+    /// Register a command tool whose schema and roles come from `service`.
+    ///
+    /// # Errors
+    ///
+    /// When the service has no command named `command`, or its contract cannot
+    /// be compiled.
+    pub fn command_from_service(
+        mut self,
+        service: &distributed::microsvc::Service,
+        name: impl Into<String>,
+        command: &str,
+    ) -> Result<Self, McpError> {
+        let specs = service
+            .command_specs()
+            .map_err(|error| McpError::Invalid(error.to_string()))?;
+        let spec = specs
+            .iter()
+            .find(|spec| spec.id == command)
+            .ok_or_else(|| McpError::Invalid(format!("service has no command `{command}`")))?;
+        self.tools
+            .push(RegisteredTool::Command(CommandTool::from_spec(name, spec)?));
+        Ok(self)
+    }
+
     /// Register a query tool.
     #[must_use]
     pub fn query(mut self, tool: QueryTool) -> Self {

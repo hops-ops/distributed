@@ -1507,6 +1507,7 @@ dependencies = [
 name = "distributed_mcp"
 version = "0.1.0"
 dependencies = [
+ "async-graphql",
  "async-trait",
  "axum",
  "distributed",
@@ -1514,6 +1515,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sqlx",
  "subtle",
  "thiserror",
  "tokio",

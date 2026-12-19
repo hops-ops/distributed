@@ -297,6 +297,33 @@ async fn invalid_request_id_is_rejected_before_dispatch() {
 }
 
 #[tokio::test]
+async fn command_from_service_uses_the_typed_contract_schema() {
+    let server = distributed_mcp::McpServer::builder("notes")
+        .authenticator(support::authenticator())
+        .command_host(support::service())
+        .command_from_service(&support::service(), "note_create", "note.create")
+        .unwrap()
+        .build()
+        .unwrap();
+    let listed = as_token(&server, "writer-token", rpc(1, "tools/list", json!({}))).await;
+    let schema = &listed["result"]["tools"][0]["inputSchema"];
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["required"], json!(["id", "title"]));
+    assert_eq!(schema["properties"]["id"]["type"], "string");
+    let rejected = as_token(
+        &server,
+        "writer-token",
+        rpc(
+            2,
+            "tools/call",
+            json!({ "name": "note_create", "arguments": { "id": "n1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(rejected["error"]["code"], -32602);
+}
+
+#[tokio::test]
 async fn tools_call_rejects_non_object_arguments() {
     let server = server(notes_store());
     let response = as_token(
