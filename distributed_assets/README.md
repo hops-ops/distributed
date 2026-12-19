@@ -17,8 +17,8 @@ only. Rendering, Blender and game-specific packing stay in the caller.
   hashes (a biome kit, a character pack, a pipeline output set).
 - Read models `assets`, `asset_tags`, `asset_pack_versions` and
   `asset_pack_members` for lookup by ID, hash, tag or pack version.
-  [`apply_lookup_occurrence`](src/projections.rs) writes the tag and member
-  tables from domain events and drops tag rows removed by retag.
+  [`apply_lookup_occurrence`](src/projections.rs) reconciles tag and member
+  rows to the stored snapshot, so a late event cannot restore a removed tag.
 - Roles `asset-publisher` and `asset-admin`.
 - [`StoragePresigner`](src/storage.rs) with [`InMemoryObjectStore`](src/memory.rs)
   and, under feature `s3`, [`S3CompatibleStore`](src/s3.rs) for AWS S3 and

@@ -67,12 +67,13 @@ pub use pack::{
 };
 pub use projections::{
     apply_lookup_occurrence, asset_tag_rows, pack_member_rows, projection_mounts,
-    read_model_catalog, SaveAsset, SaveAssetPackVersion, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
+    read_model_catalog, reconcile_asset_tags, reconcile_pack_members, SaveAsset,
+    SaveAssetPackVersion, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
 };
 pub use rbac::{
     can_publish_assets, is_asset_admin, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE, ASSET_WRITE_ROLES,
 };
-pub use read_models::{AssetPackMembers, AssetPackVersions, AssetTags, Assets};
+pub use read_models::{AssetPackMembers, AssetPackVersions, AssetTagSets, AssetTags, Assets};
 pub use registry::AssetRegistry;
 #[cfg(feature = "s3")]
 pub use s3::{S3CompatibleStore, S3Config};

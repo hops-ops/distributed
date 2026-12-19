@@ -38,27 +38,12 @@ async fn registered_and_verified_events_upsert_the_assets_row() {
         .commit("alice", &sha, &sha, bytes.len() as u64, "memory://ok")
         .unwrap();
 
-    let bus = InMemoryBus::new();
+    project_asset_events(&stores, asset.pending_domain_events()).await;
     for occurrence in asset.pending_domain_events() {
         apply_lookup_occurrence(&stores.read_models, occurrence)
             .await
             .unwrap();
-        let message: Message = OutboxMessage::from_domain_event_occurrence(occurrence)
-            .unwrap()
-            .into();
-        bus.publish_message(message).await.unwrap();
     }
-
-    let mounts = projection_mounts();
-    Service::new()
-        .named(APPLICATION)
-        .routes(
-            Routes::for_aggregate::<Asset, _>(&stores).consume_projection(mounts.projector(ASSETS)),
-        )
-        .with_bus(bus)
-        .run(RunOptions::until_idle())
-        .await
-        .unwrap();
 
     let row = stores
         .read_models
@@ -113,28 +98,12 @@ async fn pack_publish_projects_a_version_row() {
     )
     .unwrap();
 
-    let bus = InMemoryBus::new();
+    project_pack_events(&stores, pack.pending_domain_events()).await;
     for occurrence in pack.pending_domain_events() {
         apply_lookup_occurrence(&stores.read_models, occurrence)
             .await
             .unwrap();
-        let message: Message = OutboxMessage::from_domain_event_occurrence(occurrence)
-            .unwrap()
-            .into();
-        bus.publish_message(message).await.unwrap();
     }
-
-    let mounts = projection_mounts();
-    Service::new()
-        .named(APPLICATION)
-        .routes(
-            Routes::for_aggregate::<AssetPack, _>(&stores)
-                .consume_projection(mounts.projector(ASSET_PACK_VERSIONS)),
-        )
-        .with_bus(bus)
-        .run(RunOptions::until_idle())
-        .await
-        .unwrap();
 
     let row = stores
         .read_models
@@ -189,17 +158,24 @@ async fn retag_replaces_asset_tag_lookup_rows() {
             "CC-BY-4.0",
         )
         .unwrap();
-    for occurrence in asset.pending_domain_events() {
+    let registered = asset.pending_domain_events().to_vec();
+    project_asset_events(&stores, &registered).await;
+    for occurrence in &registered {
         apply_lookup_occurrence(&stores.read_models, occurrence)
             .await
             .unwrap();
     }
     asset.retag("alice", &sha, vec!["biome".into()]).unwrap();
+    project_asset_events(&stores, asset.pending_domain_events()).await;
     for occurrence in asset.pending_domain_events() {
         apply_lookup_occurrence(&stores.read_models, occurrence)
             .await
             .unwrap();
     }
+    // A late registration must not restore the tag the retag removed.
+    apply_lookup_occurrence(&stores.read_models, &registered[0])
+        .await
+        .unwrap();
 
     let hero = stores
         .read_models
@@ -223,4 +199,124 @@ async fn retag_replaces_asset_tag_lookup_rows() {
         .await
         .unwrap();
     assert!(biome.is_some());
+}
+
+#[tokio::test]
+async fn reversed_and_skipped_retags_follow_the_stored_membership() {
+    let stores = SqliteStores::connect("sqlite::memory:").await.unwrap();
+    stores
+        .bootstrap_read_models(&read_model_catalog())
+        .await
+        .unwrap();
+
+    let sha = sha256_hex(b"hello-asset");
+    let mut asset = Asset::default();
+    asset.set_causation_id("command-order");
+    asset
+        .register(
+            "alice",
+            &sha,
+            &sha,
+            "image/png",
+            11,
+            vec!["hero".into(), "biome".into()],
+            "CC-BY-4.0",
+        )
+        .unwrap();
+    let registered = asset.pending_domain_events().to_vec();
+    asset.retag("alice", &sha, vec!["biome".into()]).unwrap();
+    let first_retag = asset
+        .pending_domain_events()
+        .iter()
+        .find(|event| event.descriptor().name == "asset.retagged")
+        .cloned()
+        .unwrap();
+    asset.retag("alice", &sha, vec!["forest".into()]).unwrap();
+    let second_retag = asset
+        .pending_domain_events()
+        .iter()
+        .rev()
+        .find(|event| event.descriptor().name == "asset.retagged")
+        .cloned()
+        .unwrap();
+
+    // Project the newest snapshot first, then deliver older events.
+    project_asset_events(&stores, asset.pending_domain_events()).await;
+    apply_lookup_occurrence(&stores.read_models, &second_retag)
+        .await
+        .unwrap();
+    apply_lookup_occurrence(&stores.read_models, &registered[0])
+        .await
+        .unwrap();
+    apply_lookup_occurrence(&stores.read_models, &first_retag)
+        .await
+        .unwrap();
+
+    assert!(tag_row(&stores, "hero", &sha).await.is_none());
+    assert!(tag_row(&stores, "biome", &sha).await.is_none());
+    assert!(tag_row(&stores, "forest", &sha).await.is_some());
+}
+
+async fn project_asset_events(
+    stores: &SqliteStores,
+    occurrences: &[distributed::domain_event::DomainEventOccurrence],
+) {
+    let bus = InMemoryBus::new();
+    for occurrence in occurrences {
+        let message: Message = OutboxMessage::from_domain_event_occurrence(occurrence)
+            .unwrap()
+            .into();
+        bus.publish_message(message).await.unwrap();
+    }
+    let mounts = projection_mounts();
+    Service::new()
+        .named(APPLICATION)
+        .routes(
+            Routes::for_aggregate::<Asset, _>(stores).consume_projection(mounts.projector(ASSETS)),
+        )
+        .with_bus(bus)
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+}
+
+async fn project_pack_events(
+    stores: &SqliteStores,
+    occurrences: &[distributed::domain_event::DomainEventOccurrence],
+) {
+    let bus = InMemoryBus::new();
+    for occurrence in occurrences {
+        let message: Message = OutboxMessage::from_domain_event_occurrence(occurrence)
+            .unwrap()
+            .into();
+        bus.publish_message(message).await.unwrap();
+    }
+    let mounts = projection_mounts();
+    Service::new()
+        .named(APPLICATION)
+        .routes(
+            Routes::for_aggregate::<AssetPack, _>(stores)
+                .consume_projection(mounts.projector(ASSET_PACK_VERSIONS)),
+        )
+        .with_bus(bus)
+        .run(RunOptions::until_idle())
+        .await
+        .unwrap();
+}
+
+async fn tag_row(
+    stores: &SqliteStores,
+    tag: &str,
+    asset_id: &str,
+) -> Option<distributed::read_model::Versioned<AssetTags>> {
+    stores
+        .read_models
+        .workspace()
+        .load::<AssetTags>(RowKey::new([
+            ("tag", RowValue::String(tag.into())),
+            ("asset_id", RowValue::String(asset_id.into())),
+        ]))
+        .one()
+        .await
+        .unwrap()
 }

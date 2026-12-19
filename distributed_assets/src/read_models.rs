@@ -40,6 +40,23 @@ pub struct Assets {
     pub failure_reason: String,
 }
 
+/// Last reconciled tag membership for one asset.
+///
+/// Lookup writes compare this fence with the stored `assets` row so a late
+/// event cannot restore tags the snapshot has already replaced.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[readmodel(primary_key = ["asset_id"])]
+pub struct AssetTagSets {
+    /// Asset id.
+    #[readmodel(id)]
+    pub asset_id: String,
+    /// Tags present on the stored asset row at the last reconcile.
+    #[readmodel(jsonb)]
+    pub tags: Vec<String>,
+    /// `_sourced_version` of the `assets` row this fence was taken from.
+    pub assets_version: i64,
+}
+
 /// Tag index: query assets by tag.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
 #[readmodel(primary_key = ["tag", "asset_id"])]
@@ -91,6 +108,14 @@ fn catalog_grant() -> distributed::graphql::ReadPermission {
 }
 
 impl AuthorizedReadModel for Assets {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(ASSET_PUBLISHER_ROLE, catalog_grant())
+            .grant(ASSET_ADMIN_ROLE, catalog_grant())
+    }
+}
+
+impl AuthorizedReadModel for AssetTagSets {
     fn permissions() -> ModelPermissions<Self> {
         ModelPermissions::new()
             .grant(ASSET_PUBLISHER_ROLE, catalog_grant())
