@@ -23,5 +23,5 @@ pub use identity::{ApiKey, ApiKeyIssue, ApiKeyPrincipalKind, MachineUser, UserAc
 pub use principal::{authorize, Permission, Principal, PrincipalKind};
 pub use rbac::OrgRole;
 pub use read_models::AuthUsers;
-pub use tenancy::{Invitation, Organization};
+pub use tenancy::{accept_invitation_and_join, Invitation, Organization};
 pub use zitadel::{IdentityUserProvisioned, ZitadelUserProfile};

@@ -120,6 +120,30 @@ impl Organization {
         Ok(())
     }
 
+    /// Add the invitee after the invitation stream has accepted them.
+    ///
+    /// Idempotent: a retry after a crash between the two commits is a no-op
+    /// when the member is already present. The invitation's role is the
+    /// authority; the invitee does not need to be a manager.
+    pub fn join_from_invitation(
+        &mut self,
+        user_id: impl Into<String>,
+        role: OrgRole,
+    ) -> IdentityResult<()> {
+        if !self.is_created() {
+            return Err(IdentityError::rejected("organization not found"));
+        }
+        if role == OrgRole::Owner {
+            return Err(IdentityError::rejected("cannot add a second owner"));
+        }
+        let user_id = require_nonempty(&user_id.into(), "user_id")?;
+        if self.role_of(&user_id).is_some() {
+            return Ok(());
+        }
+        self.record_member_added(user_id, role)?;
+        Ok(())
+    }
+
     #[event("identity.organization.member_added", version = 1, domain)]
     fn record_member_added(&mut self, user_id: String, role: OrgRole) {
         self.members.push(Member { user_id, role });

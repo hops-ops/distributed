@@ -80,8 +80,11 @@ impl crate::principal::Principal for UserAccount {
     fn permissions(&self) -> &[String] {
         &[]
     }
+}
 
-    fn can(&self, _permission: &str) -> bool {
+impl UserAccount {
+    /// Whether the account exists and is active. Status is not a permission.
+    pub fn is_active(&self) -> bool {
         self.is_created() && self.status == AccountStatus::Active
     }
 }
@@ -223,5 +226,20 @@ mod tests {
             .provision("https://issuer.example", "sub-2", "b@example.com", "Bob")
             .unwrap_err();
         assert!(err.to_string().contains("different issuer"));
+    }
+
+    #[test]
+    fn active_account_does_not_grant_admin_permissions() {
+        use crate::principal::{authorize, Principal};
+
+        let mut account = UserAccount::default();
+        account
+            .provision("https://issuer.example", "sub-1", "a@example.com", "Ada")
+            .unwrap();
+        assert!(account.is_active());
+        assert!(account.roles().is_empty());
+        assert!(account.permissions().is_empty());
+        assert!(!authorize(&account, "admin"));
+        assert!(!account.can("identity.organization.manage"));
     }
 }

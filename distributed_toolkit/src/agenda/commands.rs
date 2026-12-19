@@ -1,13 +1,15 @@
 //! Agenda command handlers: schedule on `distributed::schedule`, dispatch on the bus.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::SystemTime;
 
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::schedule::schedule_guard;
 use distributed::microsvc::{
-    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand,
+    PreparedCommandHandler, Routes,
 };
 use distributed::outbox::OutboxMessage;
 use distributed::schedule::{Capability, Schedule};
@@ -28,16 +30,6 @@ pub const AGENDA_RESUME: &str = "agenda.resume";
 pub const AGENDA_CANCEL: &str = "agenda.cancel";
 pub const AGENDA_RUN_NOW: &str = "agenda.run_now";
 pub const AGENDA_TICK: &str = "agenda.tick";
-
-static ALLOWLIST: RwLock<Option<AgendaAllowlist>> = RwLock::new(None);
-
-fn current_allowlist() -> AgendaAllowlist {
-    ALLOWLIST
-        .read()
-        .ok()
-        .and_then(|guard| guard.clone())
-        .unwrap_or_default()
-}
 
 /// Commands a caller may ask Agenda to dispatch, and the roles that may
 /// schedule each one. Admin may schedule any listed command.
@@ -182,34 +174,87 @@ pub fn mount_agenda<D>(routes: Routes<D>, allowlist: AgendaAllowlist) -> Routes<
 where
     D: CausalRouteDependencies<Aggregate = Agenda> + Send + Sync + 'static,
 {
-    if let Ok(mut slot) = ALLOWLIST.write() {
-        *slot = Some(allowlist);
-    }
     let mut routes = routes;
-    routes = AgendaNow.install(routes);
-    routes = AgendaSchedule.install(routes);
-    routes = AgendaEvery.install(routes);
+    routes = AgendaNow(allowlist.clone()).install(routes);
+    routes = AgendaSchedule(allowlist.clone()).install(routes);
+    routes = AgendaEvery(allowlist.clone()).install(routes);
     routes = AgendaPause.install(routes);
     routes = AgendaResume.install(routes);
     routes = AgendaCancel.install(routes);
-    routes = AgendaRunNow.install(routes);
+    routes = AgendaRunNow(allowlist).install(routes);
     AgendaTick.install(routes)
 }
 
-struct AgendaNow;
-struct AgendaSchedule;
-struct AgendaEvery;
+struct AgendaNow(AgendaAllowlist);
+struct AgendaSchedule(AgendaAllowlist);
+struct AgendaEvery(AgendaAllowlist);
 struct AgendaPause;
 struct AgendaResume;
 struct AgendaCancel;
-struct AgendaRunNow;
+struct AgendaRunNow(AgendaAllowlist);
 struct AgendaTick;
+
+struct BoundNow(AgendaAllowlist);
+struct BoundSchedule(AgendaAllowlist);
+struct BoundEvery(AgendaAllowlist);
+struct BoundRunNow(AgendaAllowlist);
+
+type Prepared<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<PreparedCommand<Succeeded<AgendaPayload>>, HandlerError>>
+            + Send
+            + 'a,
+    >,
+>;
+
+impl<'a> PreparedCommandHandler<'a, Agenda, NowInput, Succeeded<AgendaPayload>> for BoundNow {
+    type Future = Prepared<'a>;
+
+    fn call(&self, ctx: &'a CausalCommandContext<'a, Agenda>, input: NowInput) -> Self::Future {
+        let allowlist = self.0.clone();
+        Box::pin(async move { handle_now(ctx, input, &allowlist).await })
+    }
+}
+
+impl<'a> PreparedCommandHandler<'a, Agenda, ScheduleInput, Succeeded<AgendaPayload>>
+    for BoundSchedule
+{
+    type Future = Prepared<'a>;
+
+    fn call(
+        &self,
+        ctx: &'a CausalCommandContext<'a, Agenda>,
+        input: ScheduleInput,
+    ) -> Self::Future {
+        let allowlist = self.0.clone();
+        Box::pin(async move { handle_schedule(ctx, input, &allowlist).await })
+    }
+}
+
+impl<'a> PreparedCommandHandler<'a, Agenda, EveryInput, Succeeded<AgendaPayload>> for BoundEvery {
+    type Future = Prepared<'a>;
+
+    fn call(&self, ctx: &'a CausalCommandContext<'a, Agenda>, input: EveryInput) -> Self::Future {
+        let allowlist = self.0.clone();
+        Box::pin(async move { handle_every(ctx, input, &allowlist).await })
+    }
+}
+
+impl<'a> PreparedCommandHandler<'a, Agenda, JobIdInput, Succeeded<AgendaPayload>> for BoundRunNow {
+    type Future = Prepared<'a>;
+
+    fn call(&self, ctx: &'a CausalCommandContext<'a, Agenda>, input: JobIdInput) -> Self::Future {
+        let allowlist = self.0.clone();
+        Box::pin(async move { handle_run_now(ctx, input, &allowlist).await })
+    }
+}
 
 impl<D> PortableCommand<D> for AgendaNow
 where
     D: CausalRouteDependencies<Aggregate = Agenda> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
+        let allowlist = self.0;
         routes
             .typed_command(
                 typed_command::<NowInput, Succeeded<AgendaPayload>>(AGENDA_NOW)
@@ -220,16 +265,9 @@ where
             .shard_by(|input: &NowInput| input.job_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, Agenda>| authenticated(ctx),
-                handle_now_cmd,
+                BoundNow(allowlist),
             )
     }
-}
-
-async fn handle_now_cmd(
-    ctx: &CausalCommandContext<'_, Agenda>,
-    input: NowInput,
-) -> Result<PreparedCommand<Succeeded<AgendaPayload>>, HandlerError> {
-    handle_now(ctx, input, &current_allowlist()).await
 }
 
 impl<D> PortableCommand<D> for AgendaSchedule
@@ -237,6 +275,7 @@ where
     D: CausalRouteDependencies<Aggregate = Agenda> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
+        let allowlist = self.0;
         routes
             .typed_command(
                 typed_command::<ScheduleInput, Succeeded<AgendaPayload>>(AGENDA_SCHEDULE)
@@ -247,16 +286,9 @@ where
             .shard_by(|input: &ScheduleInput| input.job_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, Agenda>| authenticated(ctx),
-                handle_schedule_cmd,
+                BoundSchedule(allowlist),
             )
     }
-}
-
-async fn handle_schedule_cmd(
-    ctx: &CausalCommandContext<'_, Agenda>,
-    input: ScheduleInput,
-) -> Result<PreparedCommand<Succeeded<AgendaPayload>>, HandlerError> {
-    handle_schedule(ctx, input, &current_allowlist()).await
 }
 
 impl<D> PortableCommand<D> for AgendaEvery
@@ -264,6 +296,7 @@ where
     D: CausalRouteDependencies<Aggregate = Agenda> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
+        let allowlist = self.0;
         routes
             .typed_command(
                 typed_command::<EveryInput, Succeeded<AgendaPayload>>(AGENDA_EVERY)
@@ -274,16 +307,9 @@ where
             .shard_by(|input: &EveryInput| input.job_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, Agenda>| authenticated(ctx),
-                handle_every_cmd,
+                BoundEvery(allowlist),
             )
     }
-}
-
-async fn handle_every_cmd(
-    ctx: &CausalCommandContext<'_, Agenda>,
-    input: EveryInput,
-) -> Result<PreparedCommand<Succeeded<AgendaPayload>>, HandlerError> {
-    handle_every(ctx, input, &current_allowlist()).await
 }
 
 impl<D> PortableCommand<D> for AgendaPause
@@ -349,6 +375,7 @@ where
     D: CausalRouteDependencies<Aggregate = Agenda> + Send + Sync + 'static,
 {
     fn install(self, routes: Routes<D>) -> Routes<D> {
+        let allowlist = self.0;
         routes
             .typed_command(
                 typed_command::<JobIdInput, Succeeded<AgendaPayload>>(AGENDA_RUN_NOW)
@@ -359,7 +386,7 @@ where
             .shard_by(|input: &JobIdInput| input.job_id.clone())
             .guarded(
                 |ctx: &CausalCommandContext<'_, Agenda>| authenticated(ctx),
-                handle_run_now_cmd,
+                BoundRunNow(allowlist),
             )
     }
 }
@@ -541,13 +568,6 @@ async fn handle_cancel(
     ctx.cancel_schedule(TICK_SCHEDULE)?;
     let payload = payload_of(&job);
     repo.publish_events().commit(job)?.succeeded(payload)
-}
-
-async fn handle_run_now_cmd(
-    ctx: &CausalCommandContext<'_, Agenda>,
-    input: JobIdInput,
-) -> Result<PreparedCommand<Succeeded<AgendaPayload>>, HandlerError> {
-    handle_run_now(ctx, input, &current_allowlist()).await
 }
 
 async fn handle_run_now(

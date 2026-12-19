@@ -6,7 +6,8 @@ use distributed_identity::identity::ApiKeyPrincipalKind;
 use distributed_identity::principal::Principal;
 use distributed_identity::rbac::OrgRole;
 use distributed_identity::{
-    ApiKey, ApiKeyIssue, Entitlement, Invitation, MachineUser, Organization, UserAccount,
+    accept_invitation_and_join, ApiKey, ApiKeyIssue, Entitlement, Invitation, MachineUser,
+    Organization, UserAccount,
 };
 
 #[tokio::test]
@@ -97,4 +98,46 @@ async fn machine_user_api_key_org_invite_and_entitlement_round_trip() {
         )
         .unwrap();
     grants.publish_events().commit(&mut grant).await.unwrap();
+}
+
+#[tokio::test]
+async fn invitation_join_survives_a_crash_between_the_two_commits() {
+    let orgs = InMemoryRepository::new().aggregate::<Organization>();
+    let invites = InMemoryRepository::new().aggregate::<Invitation>();
+
+    let mut org = Organization::default();
+    org.create("org-1", "Acme", "alice").unwrap();
+    orgs.publish_events().commit(&mut org).await.unwrap();
+
+    let mut invite = Invitation::default();
+    invite
+        .create(
+            "inv-1",
+            "org-1",
+            "cara@example.com",
+            OrgRole::Member,
+            "tok",
+            9_999,
+        )
+        .unwrap();
+    invites.publish_events().commit(&mut invite).await.unwrap();
+
+    // Crash window: invitation accepted and committed, membership not yet written.
+    let mut invite = invites.get("inv-1").await.unwrap().unwrap();
+    invite.accept("tok", "cara", 1).unwrap();
+    invites.publish_events().commit(&mut invite).await.unwrap();
+
+    let mut invite = invites.get("inv-1").await.unwrap().unwrap();
+    let mut org = orgs.get("org-1").await.unwrap().unwrap();
+    accept_invitation_and_join(&mut invite, &mut org, "tok", "cara", 2).unwrap();
+    orgs.publish_events().commit(&mut org).await.unwrap();
+
+    let mut invite = invites.get("inv-1").await.unwrap().unwrap();
+    let mut org = orgs.get("org-1").await.unwrap().unwrap();
+    accept_invitation_and_join(&mut invite, &mut org, "tok", "cara", 3).unwrap();
+    orgs.publish_events().commit(&mut org).await.unwrap();
+
+    let org = orgs.get("org-1").await.unwrap().unwrap();
+    assert_eq!(org.role_of("cara"), Some(OrgRole::Member));
+    assert_eq!(org.members.len(), 2);
 }

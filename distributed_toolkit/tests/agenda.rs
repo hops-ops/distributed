@@ -227,3 +227,88 @@ async fn agenda_rbac_rejects_commands_off_the_allowlist() {
     assert!(guest.is_err(), "guest role must be rejected");
     worker.stop().await;
 }
+
+async fn service_with(
+    allowlist: AgendaAllowlist,
+) -> (
+    Arc<Service>,
+    distributed::microsvc::schedule::ScheduleWorkerHandle,
+) {
+    let repo = InMemoryRepository::new();
+    let (repo, worker) = ScheduleWorker::attach(
+        repo,
+        ScheduleWorkerConfig::default().with_poll_interval(Duration::from_millis(20)),
+    );
+    let routes = mount_agenda(
+        distributed::microsvc::Routes::new().with_repo(repo.queued().aggregate::<Agenda>()),
+        allowlist,
+    );
+    let service = Arc::new(Service::new().named("toolkit-agenda").routes(routes));
+    let handle = worker.spawn(service.clone());
+    (service, handle)
+}
+
+#[tokio::test]
+async fn two_mounted_services_keep_independent_allowlists() {
+    let (mail, mail_worker) =
+        service_with(AgendaAllowlist::new().allow("mail.send", &["user"])).await;
+    let (billing, billing_worker) =
+        service_with(AgendaAllowlist::new().allow("billing.charge", &["user"])).await;
+    let principal = VerifiedPrincipal::internal("alice").unwrap();
+
+    mail.dispatch_causal(
+        AGENDA_NOW,
+        "0190a000-0000-7000-8000-000000000021",
+        json!({
+            "job_id": "mail-1",
+            "name": "mail-1",
+            "command": "mail.send",
+            "payload": {},
+            "metadata": {}
+        }),
+        user_session(),
+        principal.clone(),
+    )
+    .await
+    .unwrap();
+
+    let mail_denied = mail
+        .dispatch_causal(
+            AGENDA_NOW,
+            "0190a000-0000-7000-8000-000000000022",
+            json!({
+                "job_id": "mail-2",
+                "name": "mail-2",
+                "command": "billing.charge",
+                "payload": {},
+                "metadata": {}
+            }),
+            user_session(),
+            principal.clone(),
+        )
+        .await;
+    assert!(
+        mail_denied.is_err(),
+        "mail service must keep its own allowlist"
+    );
+
+    billing
+        .dispatch_causal(
+            AGENDA_NOW,
+            "0190a000-0000-7000-8000-000000000023",
+            json!({
+                "job_id": "bill-1",
+                "name": "bill-1",
+                "command": "billing.charge",
+                "payload": {},
+                "metadata": {}
+            }),
+            user_session(),
+            principal,
+        )
+        .await
+        .unwrap();
+
+    mail_worker.stop().await;
+    billing_worker.stop().await;
+}
