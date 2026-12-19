@@ -20,7 +20,7 @@ primitives.
 | Sessions | `PlaySession` | Login, heartbeat, disconnect (host clock) |
 | Safety | `CommunicationPreferences` | Mute/block lists, whisper and chat flags |
 | Social | `Guild` | Membership, roles, invites, disband |
-| Social | `Party` | Leader, members, invites, ready state |
+| Social | `Party` | Leader, members, invites, decline/revoke, ready state |
 | Match flow | `MatchmakingPool` | Solo and party queues, MMR windows, ready-check, `MatchFormed` |
 | Match flow | `SkillRating` | Elo and Glicko-2 ratings, placement, season soft-reset |
 | Match flow | `Lobby` | Host migration, join codes, voting, launch handoff |
@@ -29,6 +29,12 @@ primitives.
 
 Each aggregate publishes its post-transition state as a domain event.
 [`views`](src/views.rs) projects those events into GraphQL read-model rows.
+
+Parties are private groups. The `parties` GraphQL grant for `player` exposes
+discovery columns only (`party_id`, `status`, `leader_id`, `member_count`).
+Roster, pending invite ids, and ready ids are limited to `moderator` and
+`admin`. Pending party invites count against the member cap; `party.decline`
+and `party.revoke` release those slots.
 
 ## Tests
 

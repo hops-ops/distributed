@@ -436,6 +436,67 @@ async fn party_leader_invites_ready_and_transfer() {
 }
 
 #[tokio::test]
+async fn party_decline_and_revoke_release_reserved_invite_slots() {
+    let clock = clock();
+    let cell = mount_party(cell("Party", "party-cap", &clock));
+    let leader = session("p1", "player");
+    dispatch(
+        &cell,
+        "party.create",
+        json!({ "party_id": "party-cap" }),
+        leader.clone(),
+    )
+    .await
+    .unwrap();
+    for i in 2..=8 {
+        dispatch(
+            &cell,
+            "party.invite",
+            json!({ "party_id": "party-cap", "player_id": format!("p{i}") }),
+            leader.clone(),
+        )
+        .await
+        .unwrap();
+    }
+    let full = dispatch(
+        &cell,
+        "party.invite",
+        json!({ "party_id": "party-cap", "player_id": "overflow" }),
+        leader.clone(),
+    )
+    .await;
+    assert!(rejected_with(full.as_ref().unwrap_err(), "party is full"));
+
+    dispatch(
+        &cell,
+        "party.decline",
+        json!({ "party_id": "party-cap" }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "party.revoke",
+        json!({ "party_id": "party-cap", "player_id": "p3" }),
+        leader.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "party.invite",
+        json!({ "party_id": "party-cap", "player_id": "p9" }),
+        leader,
+    )
+    .await
+    .unwrap();
+    let state = cell.load().await.unwrap().unwrap().state();
+    assert!(!state.invite_ids.iter().any(|id| id == "p2" || id == "p3"));
+    assert!(state.invite_ids.iter().any(|id| id == "p9"));
+}
+
+#[tokio::test]
 async fn content_review_is_rbac_gated_and_keeps_an_audit_trail() {
     let clock = clock();
     let cell = mount_content_review(cell("ContentReview", "r1", &clock));
@@ -549,19 +610,46 @@ async fn matchmaking_solo_party_ready_check_and_dodge_requeue() {
     .await
     .unwrap();
 
+    let player_enqueue = dispatch(
+        &cell,
+        ENQUEUE_SOLO,
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "player_id": "p1",
+            "mmr": 9999.0
+        }),
+        session("p1", "player"),
+    )
+    .await;
+    assert!(
+        matches!(player_enqueue, Err(CausalDispatchError::Forbidden)),
+        "{player_enqueue:?}"
+    );
+
     dispatch(
         &cell,
         ENQUEUE_SOLO,
-        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1500.0 }),
-        session("p1", "player"),
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "player_id": "p1",
+            "mmr": 1500.0
+        }),
+        admin.clone(),
     )
     .await
     .unwrap();
     dispatch(
         &cell,
         ENQUEUE_SOLO,
-        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1520.0 }),
-        session("p2", "player"),
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "player_id": "p2",
+            "mmr": 1520.0
+        }),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -605,8 +693,13 @@ async fn matchmaking_solo_party_ready_check_and_dodge_requeue() {
     dispatch(
         &cell,
         ENQUEUE_SOLO,
-        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1510.0 }),
-        session("p3", "player"),
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "player_id": "p3",
+            "mmr": 1510.0
+        }),
+        admin.clone(),
     )
     .await
     .unwrap();
@@ -679,23 +772,33 @@ async fn matchmaking_solo_party_ready_check_and_dodge_requeue() {
                 { "player_id": "a2", "mmr": 1510.0 }
             ]
         }),
-        session("a1", "player"),
+        session("admin", "admin"),
     )
     .await
     .unwrap();
     dispatch(
         &party_pool,
         ENQUEUE_SOLO,
-        json!({ "game_mode": "custom", "region": "eu", "mmr": 1490.0 }),
-        session("b1", "player"),
+        json!({
+            "game_mode": "custom",
+            "region": "eu",
+            "player_id": "b1",
+            "mmr": 1490.0
+        }),
+        session("admin", "admin"),
     )
     .await
     .unwrap();
     dispatch(
         &party_pool,
         ENQUEUE_SOLO,
-        json!({ "game_mode": "custom", "region": "eu", "mmr": 1505.0 }),
-        session("b2", "player"),
+        json!({
+            "game_mode": "custom",
+            "region": "eu",
+            "player_id": "b2",
+            "mmr": 1505.0
+        }),
+        session("admin", "admin"),
     )
     .await
     .unwrap();
@@ -735,7 +838,7 @@ async fn skill_rating_elo_is_idempotent_on_match_id() {
             "ladder_id": "ranked",
             "algorithm": ALGORITHM_ELO,
             "rating": 0.0,
-            "placement_matches": 5,
+            "placement_matches": 0,
             "season_id": "season-1"
         }),
         session("p1", "player"),

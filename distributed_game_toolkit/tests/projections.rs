@@ -198,8 +198,13 @@ async fn every_aggregate_projects_its_post_transition_row() {
     dispatch(
         &pools,
         ENQUEUE_SOLO,
-        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1500.0 }),
-        player.clone(),
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "player_id": "p1",
+            "mmr": 1500.0
+        }),
+        session("admin", "admin"),
     )
     .await
     .unwrap();
@@ -214,7 +219,7 @@ async fn every_aggregate_projects_its_post_transition_row() {
             "ladder_id": "ranked",
             "algorithm": ALGORITHM_ELO,
             "rating": 0.0,
-            "placement_matches": 5,
+            "placement_matches": 0,
             "season_id": "season-1"
         }),
         player.clone(),

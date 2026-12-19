@@ -187,16 +187,14 @@ impl SkillRating {
             return Err("players may only initialize their own rating".into());
         }
         let algorithm = parse_algorithm(&input.algorithm)?;
-        let rating = if input.rating == 0.0 {
-            DEFAULT_RATING
-        } else {
-            validate_mmr("rating", input.rating)?
-        };
-        let placement_required = if input.placement_matches == 0 {
-            DEFAULT_PLACEMENT_MATCHES
-        } else {
-            input.placement_matches
-        };
+        if input.rating != 0.0 && (input.rating - DEFAULT_RATING).abs() > f64::EPSILON {
+            return Err("starting rating is fixed by the ladder".into());
+        }
+        if input.placement_matches != 0 && input.placement_matches != DEFAULT_PLACEMENT_MATCHES {
+            return Err("placement length is fixed by the ladder".into());
+        }
+        let rating = DEFAULT_RATING;
+        let placement_required = DEFAULT_PLACEMENT_MATCHES;
         let season_id = if input.season_id.trim().is_empty() {
             "season-1".to_string()
         } else {
@@ -538,7 +536,7 @@ mod tests {
             ladder_id: "ranked".into(),
             algorithm: algorithm.into(),
             rating: 0.0,
-            placement_matches: 2,
+            placement_matches: 0,
             season_id: "season-1".into(),
         }
     }
@@ -565,10 +563,28 @@ mod tests {
         // Placement K is 64, expected 0.5, so +32.
         assert!((rating.state().rating - 1532.0).abs() < 1e-9);
         assert!(rating.state().in_placement);
-        rating
-            .apply_match_outcome("admin", outcome("m2", 1.0, rating.state().rating))
-            .unwrap();
+        for i in 2..=DEFAULT_PLACEMENT_MATCHES {
+            rating
+                .apply_match_outcome(
+                    "admin",
+                    outcome(&format!("m{i}"), 1.0, rating.state().rating),
+                )
+                .unwrap();
+        }
         assert!(!rating.state().in_placement);
+    }
+
+    #[test]
+    fn initialize_rejects_a_self_selected_rating_or_placement_count() {
+        let mut rating = SkillRating::default();
+        let mut input = init_input(ALGORITHM_ELO);
+        input.rating = 2400.0;
+        let err = rating.initialize("p1", input).unwrap_err();
+        assert!(err.contains("starting rating"), "{err}");
+        let mut input = init_input(ALGORITHM_ELO);
+        input.placement_matches = 1;
+        let err = rating.initialize("p1", input).unwrap_err();
+        assert!(err.contains("placement length"), "{err}");
     }
 
     #[test]

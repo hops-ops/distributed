@@ -269,7 +269,7 @@ impl Lobby {
             return Err(format!("max_slots must be 1..={LOBBY_SLOTS_MAX}"));
         }
         let join_code = if input.join_code.trim().is_empty() {
-            derive_join_code(&lobby_id)
+            generate_join_code()
         } else {
             validate_join_code(&input.join_code)?
         };
@@ -829,20 +829,14 @@ fn normalize_options(field: &str, options: &[String]) -> Result<Vec<String>, Str
     Ok(normalized)
 }
 
-fn derive_join_code(lobby_id: &str) -> String {
-    let mut hash: u32 = 2_166_136_261;
-    for byte in lobby_id.as_bytes() {
-        hash ^= u32::from(*byte);
-        hash = hash.wrapping_mul(16_777_619);
-    }
-    format!("{hash:06X}")
+fn generate_join_code() -> String {
+    uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
         .chars()
-        .rev()
         .take(6)
         .collect::<String>()
-        .chars()
-        .rev()
-        .collect()
+        .to_ascii_uppercase()
 }
 
 fn plurality(votes: &[LobbyVote]) -> String {
@@ -1165,6 +1159,36 @@ mod tests {
             lobby.launch().map(|launch| launch.map_id.as_str()),
             Some("dust")
         );
+    }
+
+    #[test]
+    fn knowing_the_lobby_id_is_not_enough_to_join_a_private_lobby() {
+        let mut lobby = Lobby::default();
+        let mut input = create_input();
+        input.join_code.clear();
+        lobby.create("p1", input).unwrap();
+        let derived_from_id = "LOBBY1";
+        let denied = lobby
+            .join(
+                "p2",
+                JoinLobbyInput {
+                    lobby_id: "lobby-1".into(),
+                    join_code: derived_from_id.into(),
+                },
+            )
+            .unwrap_err();
+        assert!(denied.contains("join code"), "{denied}");
+        lobby
+            .join(
+                "p2",
+                JoinLobbyInput {
+                    lobby_id: "lobby-1".into(),
+                    join_code: lobby.join_code().to_string(),
+                },
+            )
+            .unwrap();
+        assert_ne!(lobby.join_code(), derived_from_id);
+        assert_eq!(lobby.join_code().len(), 6);
     }
 
     #[test]

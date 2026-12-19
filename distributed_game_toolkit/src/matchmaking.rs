@@ -1,11 +1,14 @@
 //! Matchmaking pools keyed by `(game_mode, region)`.
 //!
 //! One [`MatchmakingPool`] per `{game_mode}:{region}`. Solo tickets and full
-//! party tickets share a queue. A matching pass widens each ticket's MMR
-//! window with wait time, never splits a party across teams, proposes a
-//! match, and runs a ready-check. Queue dodges drop the declining tickets
-//! and requeue accepting players at priority. [`MatchFormed`] is the
-//! handoff payload for instanced server allocation.
+//! party tickets share a queue. Enqueue is admin-only: the matchmaker
+//! resolves party membership from [`crate::party::Party`] and MMR from
+//! [`crate::skill_rating::SkillRating`] before writing a ticket. A matching
+//! pass widens each ticket's MMR window with wait time, never splits a
+//! party across teams, proposes a match, and runs a ready-check. Queue
+//! dodges drop the declining tickets and requeue accepting players at
+//! priority. [`MatchFormed`] is the handoff payload for instanced server
+//! allocation.
 //!
 //! Times come from the host clock (`ctx.now()`), never from the caller.
 
@@ -32,9 +35,10 @@ use crate::roles::{ADMIN_ROLE, PLAYER_ROLE};
 pub const MATCHMAKING_POOL: &str = "MatchmakingPool";
 /// Create or replace pool configuration (admin).
 pub const CONFIGURE: &str = "matchmaking.configure";
-/// Enqueue the session principal as a solo ticket.
+/// Enqueue a solo ticket. Admin / matchmaker only: MMR comes from SkillRating.
 pub const ENQUEUE_SOLO: &str = "matchmaking.enqueue_solo";
-/// Enqueue a full party ticket.
+/// Enqueue a full party ticket. Admin / matchmaker only: roster and MMR
+/// come from the Party aggregate and SkillRating.
 pub const ENQUEUE_PARTY: &str = "matchmaking.enqueue_party";
 /// Cancel the caller's ticket.
 pub const CANCEL: &str = "matchmaking.cancel";
@@ -429,14 +433,14 @@ impl MatchmakingPool {
     }
 
     /// Enqueue a full party. The party occupies consecutive slots on one team.
+    /// The caller is the trusted matchmaker, which resolved membership from
+    /// the Party aggregate and MMR from SkillRating.
     pub fn enqueue_party(
         &mut self,
-        actor: &str,
         input: &EnqueuePartyInput,
         now_ms: u64,
     ) -> Result<MatchmakingPoolState, String> {
         self.require_open()?;
-        let actor = require_id("player_id", actor)?;
         let party_id = require_id("party_id", &input.party_id)?;
         if input.members.is_empty() {
             return Err("party ticket needs at least one member".into());
@@ -460,9 +464,6 @@ impl MatchmakingPool {
             }
             mmr_sum += mmr;
             player_ids.push(player_id);
-        }
-        if !player_ids.iter().any(|id| id == &actor) {
-            return Err("only a party member may queue the party".into());
         }
         if self
             .tickets
@@ -835,7 +836,8 @@ pub struct ConfigurePoolInput {
     pub is_ranked: bool,
 }
 
-/// [`ENQUEUE_SOLO`] input.
+/// [`ENQUEUE_SOLO`] input. Issued by the trusted matchmaker after reading
+/// the player's SkillRating.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct EnqueueSoloInput {
@@ -843,7 +845,9 @@ pub struct EnqueueSoloInput {
     pub game_mode: String,
     /// Region.
     pub region: String,
-    /// Ticket MMR.
+    /// Player to queue.
+    pub player_id: String,
+    /// Ticket MMR resolved from SkillRating.
     pub mmr: f64,
 }
 
@@ -930,11 +934,10 @@ async fn handle_enqueue_solo(
     ctx: &CausalCommandContext<'_, MatchmakingPool>,
     input: EnqueueSoloInput,
 ) -> Result<PreparedCommand<Succeeded<MatchmakingPoolState>>, HandlerError> {
-    let player_id = ctx.user_id()?.to_string();
     let now = now_ms(ctx)?;
     let (_pool_id, mut pool) = load_pool(ctx, &input.game_mode, &input.region, false).await?;
     let state = pool
-        .enqueue_solo(&player_id, input.mmr, now)
+        .enqueue_solo(&input.player_id, input.mmr, now)
         .map_err(rejected)?;
     ctx.repo().publish_events().commit(pool)?.succeeded(state)
 }
@@ -943,10 +946,9 @@ async fn handle_enqueue_party(
     ctx: &CausalCommandContext<'_, MatchmakingPool>,
     input: EnqueuePartyInput,
 ) -> Result<PreparedCommand<Succeeded<MatchmakingPoolState>>, HandlerError> {
-    let actor = ctx.user_id()?.to_string();
     let now = now_ms(ctx)?;
     let (_pool_id, mut pool) = load_pool(ctx, &input.game_mode, &input.region, false).await?;
-    let state = pool.enqueue_party(&actor, &input, now).map_err(rejected)?;
+    let state = pool.enqueue_party(&input, now).map_err(rejected)?;
     ctx.repo().publish_events().commit(pool)?.succeeded(state)
 }
 
@@ -1045,16 +1047,16 @@ pool_command!(
     EnqueueSolo,
     ENQUEUE_SOLO,
     EnqueueSoloInput,
-    [PLAYER_ROLE, ADMIN_ROLE],
-    is_player,
+    [ADMIN_ROLE],
+    is_admin,
     handle_enqueue_solo
 );
 pool_command!(
     EnqueueParty,
     ENQUEUE_PARTY,
     EnqueuePartyInput,
-    [PLAYER_ROLE, ADMIN_ROLE],
-    is_player,
+    [ADMIN_ROLE],
+    is_admin,
     handle_enqueue_party
 );
 pool_command!(
@@ -1176,7 +1178,6 @@ mod tests {
         input.team_size = 2;
         pool.configure(&input).unwrap();
         pool.enqueue_party(
-            "a1",
             &EnqueuePartyInput {
                 game_mode: "ranked".into(),
                 region: "us-east".into(),
@@ -1215,7 +1216,6 @@ mod tests {
         let mut pool = configured();
         let err = pool
             .enqueue_party(
-                "a1",
                 &EnqueuePartyInput {
                     game_mode: "ranked".into(),
                     region: "us-east".into(),

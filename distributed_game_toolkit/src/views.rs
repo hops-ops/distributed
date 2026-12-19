@@ -53,8 +53,9 @@ use crate::matchmaking::{
 };
 use crate::party::{
     PartyCreatedDomainEvent, PartyDisbandedDomainEvent, PartyInviteAcceptedDomainEvent,
-    PartyInvitedDomainEvent, PartyKickedDomainEvent, PartyLeaderLeftDomainEvent,
-    PartyLeaderTransferredDomainEvent, PartyLeftDomainEvent, PartyReadyChangedDomainEvent,
+    PartyInviteDeclinedDomainEvent, PartyInviteRevokedDomainEvent, PartyInvitedDomainEvent,
+    PartyKickedDomainEvent, PartyLeaderLeftDomainEvent, PartyLeaderTransferredDomainEvent,
+    PartyLeftDomainEvent, PartyReadyChangedDomainEvent,
 };
 use crate::play_session::{
     PlaySessionDisconnectedDomainEvent, PlaySessionHeartbeatDomainEvent,
@@ -168,6 +169,8 @@ pub struct Parties {
     pub ready_ids: Vec<String>,
     /// Pending invites.
     pub invite_ids: Vec<String>,
+    /// Member count.
+    pub member_count: i64,
     /// Every member is ready.
     pub all_ready: bool,
 }
@@ -364,8 +367,17 @@ impl AuthorizedReadModel for Guilds {
 }
 
 impl AuthorizedReadModel for Parties {
+    /// Parties are private groups. Players may list discovery fields only;
+    /// roster, pending invites, and ready state stay off the public surface.
+    /// Moderators and admins see the full row.
     fn permissions() -> ModelPermissions<Self> {
-        ModelPermissions::new().grant(PLAYER_ROLE, read().all_columns())
+        ModelPermissions::new()
+            .grant(
+                PLAYER_ROLE,
+                read().columns(["party_id", "status", "leader_id", "member_count"]),
+            )
+            .grant(MODERATOR_ROLE, read().all_columns())
+            .grant(ADMIN_ROLE, read().all_columns())
     }
 }
 
@@ -556,6 +568,8 @@ distributed::projection! {
                 PartyCreatedDomainEvent,
                 PartyInvitedDomainEvent,
                 PartyInviteAcceptedDomainEvent,
+                PartyInviteDeclinedDomainEvent,
+                PartyInviteRevokedDomainEvent,
                 PartyLeftDomainEvent,
                 PartyLeaderLeftDomainEvent,
                 PartyKickedDomainEvent,
@@ -725,5 +739,13 @@ mod tests {
         assert_eq!(read_model_catalog().tables.len(), 10);
         let projectors = projectors();
         assert_eq!(projectors.len(), 10);
+    }
+
+    #[test]
+    fn party_permissions_grant_players_moderators_and_admins() {
+        let grants = Parties::permissions().by_role();
+        assert!(grants.contains_key(PLAYER_ROLE));
+        assert!(grants.contains_key(MODERATOR_ROLE));
+        assert!(grants.contains_key(ADMIN_ROLE));
     }
 }
