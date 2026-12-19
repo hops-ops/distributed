@@ -1198,13 +1198,14 @@ trait and its ABI (`run_abi`, `call_bytes`).
 
 | Feature | Adds | Deps |
 |---|---|---|
-| *(default)* | Zone/host runtime, facts queue, protocol, schema, replication, authoring derives, game surface, predicted steps (compiles to `wasm32-unknown-unknown`, where `#[predict]` exports its steps) | `serde`, `serde_json`, `distributed_game_macros` |
+| *(default)* | Zone/host runtime, facts queue, protocol, schema, replication, authoring derives, game surface, predicted steps (compiles to `wasm32-unknown-unknown`, where `#[predict]` exports its steps), `match_handoff` (`MatchInstance`, HMAC `JoinTicket`s, in-memory / Agones / Fly request builders, Spot failover) | `serde`, `serde_json`, `distributed_game_macros`, `hmac`, `sha2`, `base64` |
 | `runtime` | `spawn_fact_worker` on Tokio | `tokio` (rt, time, sync) |
 | `cell` | `cell::command_id_for` / `trusted_session` / `run_fact_batch`; `cell::fact_session_from_headers` / `session_stamp` for cells (also wasm32); `stamp_event_record`; the `world::zone_lease` and `world::zone_state` cell aggregates | `distributed`, `sha2`, `base64` |
 | `cell` (also) | `command_sink::CommandFactSink<H: FactHost>`: facts → commands through any fact host, routed by command (`FactRoute`); `world::zone_activity` | |
 | `command-host` | `FactHost` for `CelldCommandHost` / `Service` (`CelldFactSink`) | `cell` + `distributed/http` |
 | `celld-zone` | `celld_zone`: any `Zone` as a celld Durable Object (`ZoneObject`, `celld_zone_object!`, `forward_to_zone`), facts object to object (`CelldObjectHost`), `serve_cell` / `ZoneActivityCell` for the worker's cells (wasm32) | `cell`, `ticket`, `cloudflare-workers` + `js-sys`, `wasm-bindgen(-futures)` |
-| `ticket` | `ticket`: HS256 admission and transfer tickets without the axum server | `hmac`, `sha2`, `base64` |
+| `ticket` | `ticket`: HS256 admission and transfer tickets without the axum server | – (HMAC deps are always linked) |
+| `match-alloc` | native `reqwest` client for `AgonesAllocator` / `FlyMachinesAllocator` HTTP | `reqwest`, `tokio` |
 | `celld` | `celld::CelldFactSink` (the command sink over a remote-only `CelldCommandHost`): facts → celld cells over the internal HTTP path; `celld::CellZoneOwnership`: zone leases in celld `ZoneLease` cells; `celld::CellZoneStateStore`: hibernation snapshots in celld `ZoneState` cells | `command-host` + `reqwest`, `uuid` |
 | `cloudflare-workers` | `world::zone_state::celld_worker`: the `zone-state/{zone}` route of a celld worker (cell + R2 bucket binding for large snapshots) | `cell` + `worker` |
 | `metrics` | `metrics::GameMetrics` per-zone Prometheus text | – |
@@ -1483,6 +1484,7 @@ ledger reservation and commit.
 | `world::content_rollout` (feature `cell`) | a world's live content version as a cell: `content_rollout.start` freezes zones, then the cell applies and settles on its own schedule. Optional `manifest_url` + `manifest_sha256` on start (and on `ContentState`) are a CDN chunk-index pointer so celld cells and watchers push the pointer instead of streaming chunk meshes. Callers that omit the fields keep a version-only rollout. |
 | `world::player_presence` (feature `cell`) | per-player presence (`PlayerPresence:{principal}`) fed by lifecycle facts; late facts lose to a newer stamp. |
 | `world::chunk_grid` (`ChunkGrid`, `ChunkCoord`) | content-agnostic open-world chunks: configurable size and origin, 3×3 (or radius-N) neighbour observer sets, and seamless border handoffs between adjacent `celld_zone` chunks without doorways. |
+| `match_handoff` (`MatchInstance`, `JoinTicket`, `MatchAllocator`, `SpotFailover`) | instanced matches requested from an open-world zone: allocate a server (`SpotStandard` / `OnDemandRanked`), mint short-lived HMAC join tickets, checkpoint and fail a Spot server over inside 120 seconds by bumping `generation` so tickets for the evicted server stop verifying. Settlement is idempotent on `receipt_id` and returns players to their zone. |
 | `ZoneTopology` (`DottedTopology` default: `eldoria.port.docks` → `eldoria.port` → `eldoria`) | parent links for tier-up events. |
 
 **Per-zone host settings.** `GameServer::with_host_config(|zone_id, host|
