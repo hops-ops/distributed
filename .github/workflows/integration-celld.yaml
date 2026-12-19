@@ -92,7 +92,7 @@ jobs:
         run: scripts/expect-tests-passed.sh 6 cargo test -p distributed_game --features celld,net --test celld_zone -- --ignored
       - name: Retain storage proof results and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: celld-storage-proof
           path: |
