@@ -4,7 +4,8 @@ Identity, tenancy, and entitlements for apps on [`distributed`](../README.md).
 
 `distributed_mcp`, automation workers, `distributed_assets`, and
 `distributed_game_toolkit` can depend on this crate without pulling in
-webhooks, moderation, or the agenda scheduler (`distributed_toolkit`).
+webhooks, moderation, the agenda scheduler, community, or courses
+(`distributed_toolkit`).
 
 ## What it provides
 

@@ -1,8 +1,8 @@
 //! Identity, tenancy, and entitlements for [`distributed`].
 //!
 //! This crate is the shared auth surface for apps, `distributed_mcp`, and
-//! automation workers. Webhooks, moderation, feature flags, and the agenda
-//! scheduler live in `distributed_toolkit`.
+//! automation workers. Webhooks, moderation, feature flags, the agenda
+//! scheduler, community, and courses live in `distributed_toolkit`.
 
 pub mod crypto;
 pub mod entitlements;

@@ -39,3 +39,41 @@ fn agenda_define_projects_status_spec_and_next_run() {
         Some(&RowValue::String("mail.send".into()))
     );
 }
+
+#[test]
+fn board_create_projects_visibility_and_posting() {
+    let mut board = distributed_toolkit::community::Board::default();
+    board
+        .create(
+            distributed_toolkit::community::CreateBoard {
+                board_id: "b1".into(),
+                org_id: "org-1".into(),
+                name: "General".into(),
+                visibility: distributed_toolkit::community::BoardVisibility::Public,
+                posting: distributed_toolkit::community::PostingPermission::Members,
+                entitlement_key: None,
+            },
+            &distributed_toolkit::community::CommunityActor {
+                principal_id: "admin".into(),
+                is_org_member: true,
+                is_moderator: true,
+                is_admin: true,
+                entitlement_keys: Vec::new(),
+            },
+        )
+        .unwrap();
+    let occurrence = board.entity.pending_domain_events().last().unwrap();
+    let lowered = distributed_toolkit::projections::BOARDS
+        .server_executor()
+        .unwrap()
+        .plan(occurrence)
+        .unwrap();
+    let [(resolved, record)] = lowered.records().collect::<Vec<_>>()[..] else {
+        panic!("expected one record");
+    };
+    assert_eq!(resolved.kind(), MutationKind::Upsert);
+    assert_eq!(
+        record.values().get("visibility"),
+        Some(&RowValue::String("public".into()))
+    );
+}
