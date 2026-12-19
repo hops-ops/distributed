@@ -53,6 +53,68 @@ pub fn graphql_query(engine: Arc<GraphqlEngine>, query: impl Into<String>) -> Gr
     GraphqlQuery::new(engine, query)
 }
 
+/// Run one curated command through the GraphQL mutation surface.
+///
+/// The request carries the verified principal and command host, so the engine
+/// attaches protocol authority and modeled projection metadata.
+pub(crate) async fn dispatch_command(
+    engine: &GraphqlEngine,
+    host: distributed::command_dispatch::SharedCommandHost,
+    tool: &crate::catalog::CommandTool,
+    arguments: Value,
+    command_id: &str,
+    principal: SharedPrincipal,
+) -> Result<Value, McpError> {
+    let field = tool.graphql_field.as_deref().ok_or_else(|| {
+        McpError::Failed(format!(
+            "command tool `{}` has no GraphQL mutation field",
+            tool.name
+        ))
+    })?;
+    let input_type = tool.graphql_input_type.as_deref().ok_or_else(|| {
+        McpError::Failed(format!(
+            "command tool `{}` has no GraphQL input type",
+            tool.name
+        ))
+    })?;
+    let selection = if tool.graphql_selection.is_empty() {
+        "__typename"
+    } else {
+        tool.graphql_selection.as_str()
+    };
+    let document = format!(
+        "mutation($commandId: String!, $input: {input_type}!) {{ {field}(commandId: $commandId, input: $input) {{ {selection} }} }}"
+    );
+    let verified = principal
+        .verified_principal()
+        .map_err(|_| McpError::Unauthorized)?;
+    let mut request = async_graphql::Request::new(document)
+        .variables(async_graphql::Variables::from_json(json!({
+            "commandId": command_id,
+            "input": arguments,
+        })))
+        .data(verified)
+        .data(host);
+    if let Some(contract) = engine.client_contract() {
+        request.extensions.insert(
+            "distributedContract".to_string(),
+            async_graphql::Value::String(contract.to_string()),
+        );
+    }
+    let response = engine.execute(&principal.session(), request).await;
+    if !response.errors.is_empty() {
+        let message = response
+            .errors
+            .first()
+            .map(|error| error.message.clone())
+            .unwrap_or_else(|| "GraphQL command failed".into());
+        return Err(McpError::Failed(message));
+    }
+    let data = serde_json::to_value(&response.data)
+        .map_err(|error| McpError::Failed(error.to_string()))?;
+    Ok(data.get(field).cloned().unwrap_or(data))
+}
+
 /// Resource handler that lists and reads rows through [`GraphqlEngine`].
 ///
 /// List and by-primary-key queries run with the caller's session, so role

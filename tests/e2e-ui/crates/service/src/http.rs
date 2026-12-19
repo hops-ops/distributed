@@ -32,7 +32,7 @@ pub fn gateway_router(
         Route::new("auth-api", RoutePath::prefix("/api/auth"), "ui"),
         Route::new("ui", RoutePath::prefix("/"), "ui"),
     ];
-    for path in ["/health", "/healthz", "/metrics", "/graphiql"] {
+    for path in ["/health", "/healthz", "/metrics", "/graphiql", "/mcp"] {
         routes.push(Route::new(
             format!("http-{}", routes.len()),
             RoutePath::prefix(path),
@@ -99,7 +99,10 @@ pub fn gateway_router(
         NativeAuth::anonymous()
     };
 
-    let service_routes = distributed::microsvc::router(service);
+    let mcp = crate::modules::mcp::build_mcp_server(Arc::clone(&service), &options.public_origin)
+        .map_err(std::io::Error::other)?;
+    let service_routes =
+        distributed::microsvc::router(service).merge(distributed_mcp::mcp_router(mcp));
 
     NativeGateway::new(
         gateway,

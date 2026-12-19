@@ -7,6 +7,8 @@ description = "Todo service library: commands, projectors, GraphQL"
 
 [dependencies]
 distributed = { workspace = true }
+distributed_mcp = { workspace = true }
+async-trait = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

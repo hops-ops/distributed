@@ -368,7 +368,10 @@ pub async fn run(options: ServiceOptions) -> Result<(), Box<dyn std::error::Erro
     // Under `distributed dev`, only the active generation may project.
     spawn_projector(repo.clone(), bus_pool.clone(), LifecycleGate::from_env());
     spawn_board_notices(engine.clone(), bus_pool);
-    let app = http::router(engine, &options.allowed_origins);
+    let mcp = mcp::build_mcp_server(Arc::clone(&engine), &options.allowed_origins)
+        .map_err(|error| format!("mobpit MCP: {error}"))?;
+    let app =
+        http::router(engine, &options.allowed_origins).merge(distributed_mcp::mcp_router(mcp));
     let listener = tokio::net::TcpListener::bind(&options.bind).await?;
     eprintln!(
         "mobpit-service: player_stats @live on http://{}/graphql",
@@ -384,3 +387,4 @@ pub async fn run(options: ServiceOptions) -> Result<(), Box<dyn std::error::Erro
 }
 
 pub mod http;
+pub mod mcp;

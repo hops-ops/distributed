@@ -277,7 +277,12 @@ impl OidcValidator {
             .map(|(session, _)| session)
     }
 
-    pub(crate) async fn validate_and_map_principal_async(
+    /// Validate one bearer token and return the session with its verified principal.
+    ///
+    /// Command dispatch and MCP both need this pair: the session carries role
+    /// and row-policy claims, and the principal is the proof the command host
+    /// admits.
+    pub async fn validate_and_map_principal_async(
         &self,
         token: &str,
     ) -> Result<(Session, VerifiedPrincipal), ValidationError> {

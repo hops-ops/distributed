@@ -32,3 +32,6 @@ pub use modules::graphql::{
     distributed_admin_client_surface, distributed_client_surface,
     distributed_public_client_surface, identity_from_env, oidc_bearer_config,
 };
+pub use modules::mcp::{
+    build_mcp_server, TODOS_LIST_TOOL, TODO_CREATE_TOOL, TODO_FORCE_ARCHIVE_TOOL,
+};

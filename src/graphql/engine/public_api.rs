@@ -184,6 +184,11 @@ impl GraphqlEngine {
         self.inner.identity.config()
     }
 
+    /// Client contract mutations must present, when the engine requires one.
+    pub fn client_contract(&self) -> Option<&str> {
+        self.inner.client_contract.as_deref()
+    }
+
     pub(crate) fn identity(&self) -> &IdentityResolver {
         &self.inner.identity
     }

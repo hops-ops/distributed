@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use distributed::bus::{InMemoryBus, RunOptions};
-use distributed::microsvc::serve;
 use distributed::microsvc::{SqlStores, SqliteStores};
 use e2e_service::{
     build_graphql_engine, build_service, distributed_client_surface, read_models, CLIENT_SURFACE,
 };
 use e2e_suite::{
     assert_http_commands_disabled, cases, graphql, graphql_for_application, graphql_raw,
-    new_command_id, offline_bearer, offline_oidc_identity, todos_archive, todos_complete,
-    todos_create, todos_force_archive, todos_purge, todos_rename, todos_reopen, wait_ready,
+    mcp_with_bearer, new_command_id, offline_bearer, offline_oidc_identity, todos_archive,
+    todos_complete, todos_create, todos_force_archive, todos_purge, todos_rename, todos_reopen,
+    wait_ready,
 };
 
 async fn ensure_target() -> String {
@@ -33,6 +33,10 @@ async fn ensure_target() -> String {
 }
 
 async fn offline_target() -> String {
+    offline_fixture().await.0
+}
+
+async fn offline_fixture() -> (String, SqliteStores) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -88,16 +92,22 @@ async fn offline_target() -> String {
     });
 
     let svc = Arc::clone(&service);
-    let bind_c = bind.clone();
+    let options = e2e_service::HostOptions {
+        bind: bind.clone(),
+        identity: offline_oidc_identity(),
+        public_origin: base.clone(),
+        ui_origin: "http://127.0.0.1:9".into(),
+        delivery: Default::default(),
+    };
     tokio::spawn(async move {
-        let _ = serve(svc, &bind_c).await;
+        let _ = e2e_service::serve(svc, &options).await;
     });
 
     assert!(
         wait_ready(&base, Duration::from_secs(10)).await,
         "in-process todo service not ready at {base}"
     );
-    base
+    (base, stores)
 }
 
 #[tokio::test]
@@ -781,4 +791,349 @@ async fn t10_blob_direct_projection_is_immediate_and_owner_filtered() {
     let bob = graphql(&base, &query, "bob", "user").await.unwrap();
     assert!(bob.get("errors").is_none(), "{bob}");
     assert_eq!(bob["data"]["blob_games"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn t7_mcp_permissions_and_todo_reads() {
+    let (base, offline_stores) = if let Ok(url) = std::env::var("E2E_BASE_URL") {
+        if url.is_empty() {
+            let (base, stores) = offline_fixture().await;
+            (base, Some(stores))
+        } else {
+            assert!(
+                wait_ready(&url, Duration::from_secs(30)).await,
+                "E2E_BASE_URL={url} not ready"
+            );
+            (url, None)
+        }
+    } else {
+        let (base, stores) = offline_fixture().await;
+        (base, Some(stores))
+    };
+    let anonymous = e2e_suite::mcp_anonymous(
+        &base,
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        anonymous,
+        401,
+        "{}: missing bearer must fail closed",
+        cases::MCP
+    );
+
+    let (_, listed) = e2e_suite::mcp(
+        &base,
+        "alice",
+        "user",
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .unwrap();
+    let names = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        names
+            .iter()
+            .any(|name| name == e2e_service::TODO_CREATE_TOOL),
+        "{}: user should see todo_create, got {names:?}",
+        cases::MCP
+    );
+    assert!(
+        names
+            .iter()
+            .any(|name| name == e2e_service::TODOS_LIST_TOOL),
+        "{}: user should see todos_list, got {names:?}",
+        cases::MCP
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|name| name == e2e_service::TODO_FORCE_ARCHIVE_TOOL),
+        "{}: user must not see admin force-archive, got {names:?}",
+        cases::MCP
+    );
+
+    let (_, denied) = e2e_suite::mcp(
+        &base,
+        "alice",
+        "user",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": e2e_service::TODO_FORCE_ARCHIVE_TOOL,
+                "arguments": { "todo_id": "missing" }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        denied["error"]["code"],
+        -32003,
+        "{}: user force-archive must be forbidden: {denied}",
+        cases::MCP
+    );
+
+    let tid = id("tmcp");
+    let command_id = new_command_id();
+    let create = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": e2e_service::TODO_CREATE_TOOL,
+            "commandId": command_id,
+            "arguments": { "todo_id": tid, "title": "MCP todo" }
+        }
+    });
+    let (_, created) = e2e_suite::mcp(&base, "alice", "user", create.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        created["result"]["isError"],
+        false,
+        "{}: create failed: {created}",
+        cases::MCP
+    );
+    let mut replay_body = create.clone();
+    replay_body["id"] = serde_json::json!(10);
+    let (_, replay) = e2e_suite::mcp(&base, "alice", "user", replay_body)
+        .await
+        .unwrap();
+    assert_eq!(
+        replay["result"]["structuredContent"],
+        created["result"]["structuredContent"],
+        "{}: retry with a different JSON-RPC id and the same commandId must replay",
+        cases::MCP
+    );
+    if let Some(stores) = &offline_stores {
+        let created_events: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM aggregate_events WHERE aggregate_type = 'todo' AND aggregate_id = ? AND event_name = 'todo.created'",
+        )
+        .bind(&tid)
+        .fetch_one(stores.events.pool())
+        .await
+        .expect("event stream");
+        assert_eq!(
+            created_events.0,
+            1,
+            "{}: retry must leave one todo.created event",
+            cases::MCP
+        );
+    }
+
+    let mut alice_row = None;
+    for _ in 0..100 {
+        let (_, listed) = e2e_suite::mcp(
+            &base,
+            "alice",
+            "user",
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": e2e_service::TODOS_LIST_TOOL, "arguments": {} }
+            }),
+        )
+        .await
+        .unwrap();
+        if let Some(rows) = listed["result"]["structuredContent"]["todos"].as_array() {
+            if let Some(row) = rows.iter().find(|row| row["todo_id"] == tid) {
+                alice_row = Some(row.clone());
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let alice_row = alice_row.unwrap_or_else(|| panic!("{}: alice never saw {tid}", cases::MCP));
+    assert_eq!(alice_row["owner_id"], "alice");
+    let (_, listed_after) = e2e_suite::mcp(
+        &base,
+        "alice",
+        "user",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": e2e_service::TODOS_LIST_TOOL, "arguments": {} }
+        }),
+    )
+    .await
+    .unwrap();
+    let projected = listed_after["result"]["structuredContent"]["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["todo_id"] == tid)
+        .count();
+    assert_eq!(
+        projected,
+        1,
+        "{}: projection must show one effective create: {listed_after}",
+        cases::MCP
+    );
+
+    let graphql_alice = graphql(
+        &base,
+        "{ todos { todo_id owner_id title status } }",
+        "alice",
+        "user",
+    )
+    .await
+    .unwrap();
+    let graphql_ids = graphql_alice["data"]["todos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["todo_id"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        graphql_ids.iter().any(|id| id == &tid),
+        "{}: GraphQL should show the MCP-created todo",
+        cases::MCP
+    );
+
+    let (_, bob_list) = e2e_suite::mcp(
+        &base,
+        "bob",
+        "user",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": e2e_service::TODOS_LIST_TOOL, "arguments": {} }
+        }),
+    )
+    .await
+    .unwrap();
+    let bob_sees = bob_list["result"]["structuredContent"]["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["todo_id"] == tid);
+    assert!(
+        !bob_sees,
+        "{}: bob must not see alice's todo through MCP: {bob_list}",
+        cases::MCP
+    );
+
+    let (_, alice_read) = e2e_suite::mcp(
+        &base,
+        "alice",
+        "user",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "resources/read",
+            "params": { "uri": format!("distributed://todos/{tid}") }
+        }),
+    )
+    .await
+    .unwrap();
+    let text = alice_read["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        text.contains(&tid),
+        "{}: alice should read her todo resource: {alice_read}",
+        cases::MCP
+    );
+
+    let (_, bob_read) = e2e_suite::mcp(
+        &base,
+        "bob",
+        "user",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "resources/read",
+            "params": { "uri": format!("distributed://todos/{tid}") }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bob_read["error"]["code"],
+        -32004,
+        "{}: bob must not read alice's todo resource: {bob_read}",
+        cases::MCP
+    );
+
+    let (_, admin_list) = e2e_suite::mcp(
+        &base,
+        "admin-user",
+        "admin",
+        serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .unwrap();
+    let admin_names = admin_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        admin_names
+            .iter()
+            .any(|name| name == e2e_service::TODO_FORCE_ARCHIVE_TOOL),
+        "{}: admin should see force-archive, got {admin_names:?}",
+        cases::MCP
+    );
+    // Refresh the admin session after dropping the admin grant. Discovery
+    // and a direct call with the previously known tool name both fail closed.
+    // This fixture maps an authenticated token with no matching role to
+    // `user`, so the revoked grant is `admin`.
+    let revoked = offline_bearer("admin-user", "user");
+    let (_, revoked_list) = mcp_with_bearer(
+        &base,
+        &revoked,
+        serde_json::json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .unwrap();
+    let revoked_names = revoked_list["result"]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|tool| tool["name"].as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        !revoked_names
+            .iter()
+            .any(|name| name == e2e_service::TODO_FORCE_ARCHIVE_TOOL),
+        "{}: refreshed session must not discover force-archive, got {revoked_names:?}",
+        cases::MCP
+    );
+    let (_, revoked_call) = mcp_with_bearer(
+        &base,
+        &revoked,
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": e2e_service::TODO_FORCE_ARCHIVE_TOOL,
+                "arguments": { "todo_id": tid }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        revoked_call["error"]["code"],
+        -32003,
+        "{}: refreshed session must not invoke the known admin tool: {revoked_call}",
+        cases::MCP
+    );
+
+    eprintln!("{} ok {tid}", cases::MCP);
 }

@@ -750,6 +750,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_mcp"
+version = "0.1.0"
+dependencies = [
+ "async-graphql",
+ "async-trait",
+ "axum",
+ "distributed",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -798,10 +814,12 @@ dependencies = [
 name = "e2e-service"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "blob-domain",
  "chat-domain",
  "distributed",
+ "distributed_mcp",
  "e2e-projections",
  "e2e-readmodels",
  "reqwest",

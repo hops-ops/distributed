@@ -45,3 +45,4 @@ rsa = "0.9"
 rand = "0.8"
 base64 = "0.22"
 uuid = { version = "1", features = ["v7"] }
+distributed_mcp = { path = "../../distributed_mcp", default-features = false, features = ["http", "graphql"] }

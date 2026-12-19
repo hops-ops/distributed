@@ -63,6 +63,12 @@ pub struct CommandTool {
     pub(crate) command: String,
     pub(crate) input_schema: InputSchema,
     pub(crate) permissions: Vec<String>,
+    /// GraphQL mutation field, when the tool was registered from a command spec.
+    pub(crate) graphql_field: Option<String>,
+    /// GraphQL input type name for that mutation.
+    pub(crate) graphql_input_type: Option<String>,
+    /// Scalar output fields selected from the mutation payload.
+    pub(crate) graphql_selection: String,
 }
 
 impl CommandTool {
@@ -74,7 +80,29 @@ impl CommandTool {
             command: command.into(),
             input_schema: InputSchema::object(),
             permissions: Vec::new(),
+            graphql_field: None,
+            graphql_input_type: None,
+            graphql_selection: String::new(),
         }
+    }
+
+    /// Copy GraphQL mutation identity from the typed command contract.
+    #[must_use]
+    pub(crate) fn with_command_spec(
+        mut self,
+        spec: &distributed::application::CommandSpec,
+    ) -> Self {
+        self.graphql_field = Some(spec.field_name.clone());
+        self.graphql_input_type = Some(spec.input.name.clone());
+        self.graphql_selection = spec
+            .output
+            .fields
+            .iter()
+            .filter(|field| field.nested.is_none())
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self
     }
 
     /// Tool description shown to MCP clients.
@@ -109,7 +137,8 @@ impl CommandTool {
     ) -> Result<Self, McpError> {
         Ok(Self::new(name, spec.id.clone())
             .input_schema(InputSchema::from_command_input(&spec.input)?)
-            .require(spec.roles.clone()))
+            .require(spec.roles.clone())
+            .with_command_spec(spec))
     }
 }
 

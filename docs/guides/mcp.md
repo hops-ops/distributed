@@ -73,6 +73,9 @@ schema that does not match that contract. Query tools and resources call
 the handlers the application registered. With the `graphql` feature,
 `GraphqlQuery` and `GraphqlResource` run through `GraphqlEngine`, so role
 grants and row policies match a GraphQL query by the same session.
+`McpServerBuilder::graphql_commands` sends curated command tools through
+that same engine, so eventual commands receive the protocol authority
+GraphQL mutations already use.
 
 ## Protocol and transports
 
@@ -86,6 +89,13 @@ JSON-RPC 2.0 methods: `initialize`, `notifications/initialized`, `ping`,
   header. `GET /mcp` is 405 (no standalone SSE stream).
 - **Stdio**: `server.serve_stdio(principal).await` for a local CLI or agent.
   The process owner configures the principal.
+
+`tests/e2e-ui` mounts this HTTP transport at `POST /mcp` on the public
+gateway. The suite signs in with the same OIDC bearer as GraphQL, then
+checks permission-scoped tool discovery, command dispatch and replay,
+grant revocation, and owner-filtered todo reads. Mob Pit opts in one
+viewer-scoped read (`xpMyRank`) and leaves administrative operations off
+the catalog.
 
 ## Tests
 

@@ -913,6 +913,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_mcp"
+version = "0.1.0"
+dependencies = [
+ "async-graphql",
+ "async-trait",
+ "axum",
+ "distributed",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1778,10 +1794,12 @@ name = "mobpit_service"
 version = "0.1.0"
 dependencies = [
  "async-graphql",
+ "async-trait",
  "axum",
  "distributed",
  "distributed_game",
  "distributed_leaderboard",
+ "distributed_mcp",
  "futures-util",
  "game_demos",
  "mobpit_crawler",

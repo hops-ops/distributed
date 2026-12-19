@@ -8,5 +8,6 @@ pub mod chat;
 pub mod compose;
 pub mod graphql;
 pub mod identity;
+pub mod mcp;
 pub mod projections;
 pub mod todo;

@@ -19,6 +19,8 @@ pub struct McpServer {
     version: String,
     authenticator: Arc<dyn McpAuthenticator>,
     command_host: Option<SharedCommandHost>,
+    #[cfg(feature = "graphql")]
+    graphql_engine: Option<Arc<distributed::graphql::GraphqlEngine>>,
     tools: Arc<Vec<RegisteredTool>>,
     resources: Arc<Vec<ReadModelResource>>,
     allowed_origins: Arc<Vec<String>>,
@@ -84,11 +86,25 @@ impl McpServer {
             .command_host
             .as_ref()
             .ok_or_else(|| McpError::Failed("command tools require a command host".into()))?;
+        let input = command_input(arguments)?;
+        #[cfg(feature = "graphql")]
+        if let Some(engine) = &self.graphql_engine {
+            if tool.graphql_field.is_some() {
+                return crate::graphql::dispatch_command(
+                    engine,
+                    Arc::clone(host),
+                    tool,
+                    input,
+                    command_id,
+                    principal,
+                )
+                .await;
+            }
+        }
         let session = principal.session();
         let verified = principal
             .verified_principal()
             .map_err(|_| McpError::Unauthorized)?;
-        let input = command_input(arguments)?;
         let result = host
             .invoke(&tool.command, command_id, input, session, verified, None)
             .await
@@ -116,6 +132,8 @@ pub struct McpServerBuilder {
     version: String,
     authenticator: Option<Arc<dyn McpAuthenticator>>,
     command_host: Option<SharedCommandHost>,
+    #[cfg(feature = "graphql")]
+    graphql_engine: Option<Arc<distributed::graphql::GraphqlEngine>>,
     tools: Vec<RegisteredTool>,
     resources: Vec<ReadModelResource>,
     allowed_origins: Vec<String>,
@@ -129,10 +147,28 @@ impl McpServerBuilder {
             version: env!("CARGO_PKG_VERSION").to_string(),
             authenticator: None,
             command_host: None,
+            #[cfg(feature = "graphql")]
+            graphql_engine: None,
             tools: Vec::new(),
             resources: Vec::new(),
             allowed_origins: Vec::new(),
         }
+    }
+
+    /// Dispatch curated command tools through this GraphQL engine.
+    ///
+    /// The engine attaches protocol authority and modeled projection metadata,
+    /// so eventual commands complete the same way they do on `/graphql`.
+    /// Tools registered from a service contract use that contract's mutation
+    /// field. Other command tools still go through [`Self::command_host`].
+    #[cfg(feature = "graphql")]
+    #[must_use]
+    pub fn graphql_commands(
+        mut self,
+        engine: impl Into<Arc<distributed::graphql::GraphqlEngine>>,
+    ) -> Self {
+        self.graphql_engine = Some(engine.into());
+        self
     }
 
     /// Allow these browser `Origin` values on the HTTP transport.
@@ -247,6 +283,7 @@ impl McpServerBuilder {
         if tool.permissions.is_empty() {
             tool.permissions = spec.roles.clone();
         }
+        tool = tool.with_command_spec(spec);
         self.tools.push(RegisteredTool::Command(tool));
         Ok(self)
     }
@@ -329,6 +366,8 @@ impl McpServerBuilder {
             version: self.version,
             authenticator,
             command_host: self.command_host,
+            #[cfg(feature = "graphql")]
+            graphql_engine: self.graphql_engine,
             tools: Arc::new(self.tools),
             resources: Arc::new(self.resources),
             allowed_origins: Arc::new(self.allowed_origins),
