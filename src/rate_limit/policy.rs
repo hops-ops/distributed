@@ -75,7 +75,8 @@ pub enum RateLimitAlgorithm {
 /// One component of a rate-limit key, read from the [`Session`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyPart {
-    /// [`USER_ID_KEY`] (`x-user-id`). Missing values become `anonymous`.
+    /// [`USER_ID_KEY`] (`x-user-id`). A missing value is encoded as missing,
+    /// distinct from a present claim whose text is `anonymous`.
     UserId,
     /// The same identity as [`UserId`](Self::UserId); named for callers that
     /// think in principals rather than user ids.
@@ -122,7 +123,8 @@ pub struct RateLimitPolicy {
     pub quota: Quota,
     /// Counting algorithm.
     pub algorithm: RateLimitAlgorithm,
-    /// Key components, joined with `|`. Defaults to user id + command.
+    /// Key components, encoded so part boundaries and missing claims stay
+    /// distinct. Defaults to user id + command.
     pub keys: Vec<KeyPart>,
 }
 
@@ -150,44 +152,76 @@ impl RateLimitPolicy {
 }
 
 /// Build the store key for `session` and `command` under `policy`.
+///
+/// Each part is length-prefixed, and a missing claim is marked missing, so
+/// `("a|b", "c")` and `("a", "b|c")` do not share a bucket and a missing
+/// claim does not collide with the literal value `anonymous`.
 pub fn extract_rate_limit_key(
     policy: &RateLimitPolicy,
     session: &Session,
     command: &str,
 ) -> String {
+    let default_parts = [KeyPart::UserId, KeyPart::Command];
     let parts = if policy.keys.is_empty() {
-        vec![KeyPart::UserId, KeyPart::Command]
+        default_parts.as_slice()
     } else {
-        policy.keys.clone()
+        policy.keys.as_slice()
     };
-    parts
-        .iter()
-        .map(|part| key_part_value(part, session, command))
-        .collect::<Vec<_>>()
-        .join("|")
+    let mut key = String::new();
+    for part in parts {
+        encode_key_part(&mut key, part, session, command);
+    }
+    key
 }
 
-fn key_part_value(part: &KeyPart, session: &Session, command: &str) -> String {
+fn encode_key_part(key: &mut String, part: &KeyPart, session: &Session, command: &str) {
     match part {
-        KeyPart::UserId | KeyPart::Principal => session
-            .user_id()
-            .or_else(|| session.get(USER_ID_KEY))
-            .filter(|value| !value.is_empty())
-            .unwrap_or("anonymous")
-            .to_string(),
-        KeyPart::ApiKey { claim } | KeyPart::Ip { claim } | KeyPart::Claim { name: claim } => {
-            session
-                .get(claim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("anonymous")
-                .to_string()
+        KeyPart::UserId | KeyPart::Principal => {
+            push_optional(key, "user", present(session_user_id(session)));
+        }
+        KeyPart::ApiKey { claim } => {
+            push_named_claim(key, "api", claim, present(session.get(claim)));
+        }
+        KeyPart::Ip { claim } => {
+            push_named_claim(key, "ip", claim, present(session.get(claim)));
+        }
+        KeyPart::Claim { name } => {
+            push_named_claim(key, "claim", name, present(session.get(name)));
         }
         KeyPart::Command => {
-            if command.is_empty() {
-                "unknown".into()
-            } else {
-                command.to_string()
-            }
+            push_optional(key, "cmd", present(Some(command)));
         }
     }
+}
+
+fn session_user_id(session: &Session) -> Option<&str> {
+    session.user_id().or_else(|| session.get(USER_ID_KEY))
+}
+
+fn present(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.is_empty())
+}
+
+fn push_named_claim(key: &mut String, tag: &str, claim: &str, value: Option<&str>) {
+    push_present(key, tag, claim);
+    push_optional(key, "val", value);
+}
+
+fn push_optional(key: &mut String, tag: &str, value: Option<&str>) {
+    match value {
+        Some(value) => push_present(key, tag, value),
+        None => {
+            key.push_str(tag);
+            key.push_str(":m;");
+        }
+    }
+}
+
+fn push_present(key: &mut String, tag: &str, value: &str) {
+    key.push_str(tag);
+    key.push(':');
+    key.push_str(&value.len().to_string());
+    key.push(':');
+    key.push_str(value);
+    key.push(';');
 }

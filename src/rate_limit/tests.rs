@@ -163,7 +163,49 @@ fn key_extraction_covers_user_api_key_ip_and_command() {
         ]);
     assert_eq!(
         extract_rate_limit_key(&policy, &session, "todo.create"),
-        "alice|k-1|203.0.113.9|todo.create"
+        "user:5:alice;api:9:x-api-key;val:3:k-1;ip:15:x-forwarded-for;val:11:203.0.113.9;cmd:11:todo.create;"
+    );
+}
+
+#[test]
+fn claim_values_containing_the_separator_do_not_share_a_key() {
+    let policy =
+        RateLimitPolicy::per_principal(Quota::per_window(1, Duration::from_secs(1))).keys([
+            KeyPart::Claim {
+                name: "tenant".into(),
+            },
+            KeyPart::Claim {
+                name: "region".into(),
+            },
+        ]);
+    let mut left = Session::new();
+    left.set("tenant", "a|b");
+    left.set("region", "c");
+    let mut right = Session::new();
+    right.set("tenant", "a");
+    right.set("region", "b|c");
+    assert_ne!(
+        extract_rate_limit_key(&policy, &left, "todo.create"),
+        extract_rate_limit_key(&policy, &right, "todo.create"),
+        "claim boundaries must not depend on the characters inside a value"
+    );
+}
+
+#[test]
+fn a_missing_claim_does_not_share_a_key_with_the_literal_anonymous() {
+    let policy =
+        RateLimitPolicy::per_principal(Quota::per_window(1, Duration::from_secs(1))).keys([
+            KeyPart::Claim {
+                name: "tenant".into(),
+            },
+        ]);
+    let missing = Session::new();
+    let mut literal = Session::new();
+    literal.set("tenant", "anonymous");
+    assert_ne!(
+        extract_rate_limit_key(&policy, &missing, "todo.create"),
+        extract_rate_limit_key(&policy, &literal, "todo.create"),
+        "a missing claim must not share a bucket with the value anonymous"
     );
 }
 
