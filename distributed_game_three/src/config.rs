@@ -66,6 +66,11 @@ pub struct RendererConfig {
     pub distance_max: f64,
     /// Multiplier applied per wheel notch.
     pub zoom_step: f64,
+    /// MSAA sample count for the offscreen target.
+    pub samples: u32,
+    /// When true, the canvas and target use the sRGB view of the surface
+    /// format. Mob Pit's Babylon palette match uses `false` (unorm).
+    pub srgb: bool,
 }
 
 impl Default for RendererConfig {
@@ -86,6 +91,8 @@ impl Default for RendererConfig {
             distance_min: 6.0,
             distance_max: 60.0,
             zoom_step: 1.08,
+            samples: 1,
+            srgb: true,
         }
     }
 }

@@ -78,8 +78,8 @@ pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. The reusable scene,
 camera, mesh, lighting and frame loop live in
 [`distributed_game_three`](../../distributed_game_three/README.md).
 `examples/game/renderer` is the Mob Pit wasm-bindgen page on top of that
-crate (Rust 1.100, excluded from this repo's workspace). Babylon at
-`/mobpit/` is unchanged.
+crate (Rust 1.100, excluded from this repo's workspace). The Babylon and
+WebGPU pages share their HUD panels and weather palette.
 
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
@@ -90,9 +90,10 @@ examples/game/run.sh mobpit
 The page keeps `client.ts` for watches, handoffs and the input pacer. The
 predicted step and the room meshes call `pit_step` / `pit_room` / `terrain`
 inside the renderer. Proximity wake and the bow path still use the generated
-pure module. Needs a WebGPU browser; there is no WebGL2 fallback. Build,
-caveats (the wgpu vendor patch Cargo will not apply, `Light::Sun`, shadows)
-and what is not drawn yet are in `examples/game/renderer/README.md`.
+pure module. The WebGPU renderer draws the biome grid, props, players, mobs,
+combat effects and health bars with the same camera and UI behavior. Needs a
+WebGPU browser; there is no WebGL2 fallback. See
+[the renderer guide](renderer/README.md) for build details and upstream caveats.
 `npm run check` and the default `vite build` do not require the wasm
 artifact. `WEBGPU=1 npx vite build` includes the page after `build.sh`.
 

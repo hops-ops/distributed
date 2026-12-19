@@ -1,3 +1,6 @@
+//! Browser WebGPU types inside `three-rs-wasm` geometries are not `Send`.
+//! The scene API still takes `Arc`, matching that crate's own wasm allowance.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 //! Mob Pit drawn by [`distributed_game_three`] on WebGPU, with the predicted
 //! step and the room layout called in-process.
 //!
@@ -13,6 +16,12 @@
 //! from the generated pure-function module.
 
 mod step;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod terrain_mesh;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod wall_layout;
 
 pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 

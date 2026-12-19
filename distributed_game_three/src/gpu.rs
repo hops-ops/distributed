@@ -16,6 +16,7 @@ use three_rs_wasm::math::{Color, Quaternion, Vector3};
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
 use three_rs_wasm::renderer::Renderer;
 use three_rs_wasm::scene::{Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
+use three_rs_wasm::shader::ShaderProgram;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
@@ -97,6 +98,9 @@ pub struct GpuApp {
     input: OrbitInput,
     follow: Vec3,
     frames: u32,
+    srgb: bool,
+    hemi: Object3D,
+    sun: Object3D,
 }
 
 impl GpuApp {
@@ -130,15 +134,20 @@ impl GpuApp {
         let mut configuration = surface
             .get_default_config(&renderer.adapter, width, height)
             .ok_or_else(|| GpuError("WebGPU canvas surface is unavailable".to_owned()))?;
-        configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
+        let target_format = if config.srgb {
+            configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
+            configuration.format.add_srgb_suffix()
+        } else {
+            configuration.format
+        };
         surface.configure(&renderer.device, &configuration);
         let mut target = RenderTarget::with_options(
             &renderer.device,
             width,
             height,
             RenderTargetOptions {
-                samples: 1,
-                format: configuration.format.add_srgb_suffix(),
+                samples: config.samples.max(1),
+                format: target_format,
                 // The sRGB view format encodes once. Encoding in the shader as
                 // well would bake sRGB into an sRGB target.
                 encode_srgb: false,
@@ -199,6 +208,9 @@ impl GpuApp {
             input: OrbitInput::new(),
             follow,
             frames: 0,
+            srgb: config.srgb,
+            hemi,
+            sun,
         })
     }
 
@@ -375,6 +387,129 @@ impl GpuApp {
         self.spawn(parent, geometry, color, pose)
     }
 
+    /// Live scene.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// Mutable live scene.
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
+    /// three-rs renderer (device, adapter, blit).
+    pub fn renderer(&self) -> &Renderer {
+        &self.renderer
+    }
+
+    /// Canvas this app mounted.
+    pub fn canvas(&self) -> &HtmlCanvasElement {
+        &self.canvas
+    }
+
+    /// Perspective camera node.
+    #[must_use]
+    pub fn camera_node(&self) -> Object3D {
+        self.camera_node
+    }
+
+    /// Hemisphere light node.
+    #[must_use]
+    pub fn hemi_node(&self) -> Object3D {
+        self.hemi
+    }
+
+    /// Directional sun node.
+    #[must_use]
+    pub fn sun_node(&self) -> Object3D {
+        self.sun
+    }
+
+    /// Current drawing-buffer size.
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        (self.configuration.width, self.configuration.height)
+    }
+
+    /// Compile a custom output shader against this device.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the shader fails to compile.
+    pub async fn compile_output_shader(&self, source: &str) -> Result<ShaderProgram, GpuError> {
+        ShaderProgram::with_output(&self.renderer, source)
+            .await
+            .map_err(|err| GpuError(err.to_string()))
+    }
+
+    /// Upload indexed mesh data.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when attributes or normals cannot be built.
+    pub fn upload_mesh(&self, mesh: &MeshData) -> Result<BufferGeometry, GpuError> {
+        buffer_from_mesh(mesh)
+    }
+
+    /// Parent a mesh with an explicit material.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the parent handle is stale.
+    pub fn spawn_with_material(
+        &mut self,
+        parent: GpuNode,
+        geometry: Arc<BufferGeometry>,
+        material: Arc<Material>,
+        pose: Pose,
+    ) -> Result<GpuNode, GpuError> {
+        let handle = self
+            .scene
+            .insert(NodeKind::Mesh(Mesh::new(geometry, material)));
+        self.scene
+            .add(parent, handle)
+            .map_err(|err| GpuError(err.to_string()))?;
+        let node = self
+            .scene
+            .get_mut(handle)
+            .map_err(|err| GpuError(err.to_string()))?;
+        node.position = to_three(pose.position);
+        node.scale = to_three(pose.scale);
+        node.quaternion = Quaternion::from_rotation_y(pose.yaw);
+        Ok(handle)
+    }
+
+    /// Aim `node` at `target`.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the handle is stale.
+    pub fn look_at(&mut self, node: GpuNode, target: Vec3) -> Result<(), GpuError> {
+        self.scene
+            .look_at(node, to_three(target))
+            .map_err(|err| GpuError(err.to_string()))
+    }
+
+    /// Match the drawing buffer to the canvas CSS size.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the target cannot be resized.
+    pub fn resize_to_canvas(&mut self) -> Result<(), GpuError> {
+        self.resize()
+    }
+
+    /// Resize if needed, draw the current camera, blit, present. The caller
+    /// places the camera first.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the device rejects the frame.
+    pub fn present(&mut self) -> Result<(), GpuError> {
+        self.resize()?;
+        self.draw_and_blit()
+    }
+
     /// Resize if needed, place the camera, draw, blit, present.
     ///
     /// # Errors
@@ -383,6 +518,10 @@ impl GpuApp {
     pub fn render(&mut self) -> Result<(), GpuError> {
         self.resize()?;
         self.place_camera()?;
+        self.draw_and_blit()
+    }
+
+    fn draw_and_blit(&mut self) -> Result<(), GpuError> {
         self.renderer
             .render(&mut self.scene, self.camera_node, &self.target)
             .map_err(|err| GpuError(err.to_string()))?;
@@ -390,7 +529,11 @@ impl GpuApp {
             .surface
             .get_current_texture()
             .map_err(|err| GpuError(err.to_string()))?;
-        let format = self.configuration.format.add_srgb_suffix();
+        let format = if self.srgb {
+            self.configuration.format.add_srgb_suffix()
+        } else {
+            self.configuration.format
+        };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(format),
             ..Default::default()
@@ -608,6 +751,9 @@ fn buffer_from_mesh(mesh: &MeshData) -> Result<BufferGeometry, GpuError> {
     geometry.set_index(Some(mesh.indices.clone()));
     geometry
         .compute_vertex_normals()
+        .map_err(|err| GpuError(err.to_string()))?;
+    geometry
+        .compute_bounding_sphere()
         .map_err(|err| GpuError(err.to_string()))?;
     Ok(geometry)
 }

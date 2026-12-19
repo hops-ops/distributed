@@ -29,6 +29,11 @@ pub mod scene;
 #[cfg(target_arch = "wasm32")]
 pub mod gpu;
 
+/// The pinned `three-rs-wasm` crate, re-exported so a game wasm module can
+/// name scene types without a second git dependency.
+#[cfg(target_arch = "wasm32")]
+pub use three_rs_wasm;
+
 pub use camera::{CameraRig, ViewMode};
 pub use config::{ConfigError, RendererConfig};
 pub use coords::{game_to_three, three_to_game, yaw_to_quaternion};

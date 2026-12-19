@@ -16,6 +16,9 @@ import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } f
 
 import {
 	BUTTON,
+	PATTERNS,
+	PIT_WORLD,
+	pitFields,
 	PIT_RULES,
 	isMob,
 	isPillar,
@@ -27,6 +30,9 @@ import {
 } from '../generated/mobpit/index.ts';
 import { DevApi } from '../shared/dev-api.ts';
 import { Hud } from '../shared/hud.ts';
+import { Trauma, easeOutCubic } from '../shared/feel.ts';
+import { createMobPitPanels, div } from './panels.ts';
+import { BIOME_LIGHT, roomSkyAt } from './presentation.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
@@ -34,6 +40,10 @@ import {
 	MobPitApi,
 	parseRoom,
 	ROOM_SIZE,
+	roomZone,
+	TIERS,
+	type ShotRecord,
+	type Vec3,
 	withoutHomeCopies,
 	type MobPitClient
 } from './client.ts';
@@ -46,10 +56,20 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = {
+	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
+	setTint(tint: number): void;
+	setLod(on: boolean): void;
+	shake(x: number, y: number, roll: number): void;
+	project(x: number, up: number, y: number): Float64Array;
+	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
-	setFollow(x: number, up: number, y: number): void;
-	sync(json: string): void;
-	render(): void;
+	setFollow(x: number, up: number, y: number, dtMs: number): void;
+	lodCounts(): Uint32Array;
+	triangles(): number;
+	sync(json: string, dtMs: number): void;
+	render(dtMs: number): void;
+	effectStats(): Uint32Array;
+	cameraState(): Float64Array;
 	forwardX(): number;
 	forwardY(): number;
 	aimYaw(): number;
@@ -163,7 +183,7 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 
 type Drawn = {
 	k: string;
-	kind: 'player' | 'mob';
+	kind: 'player' | 'mob' | 'ghost';
 	rx: number;
 	ry: number;
 	x: number;
@@ -173,6 +193,12 @@ type Drawn = {
 	tier: number;
 	mine: boolean;
 	dead: boolean;
+	hp: number;
+	swing?: number;
+	state?: number;
+	tele?: number;
+	teleRadius?: number;
+	interest?: number;
 };
 
 function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
@@ -192,7 +218,11 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 			face: mob.face,
 			tier: mob.tier,
 			mine: false,
-			dead: false
+			dead: false,
+			hp: mob.hp,
+			state: mob.state,
+			tele: mob.tele,
+			teleRadius: TIERS[mob.tier || 1]?.tele ?? 1
 		};
 	}
 	if (!isPlayer(entity)) return undefined;
@@ -208,7 +238,9 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		face: player.face,
 		tier: 0,
 		mine,
-		dead: player.dead
+		dead: player.dead,
+		hp: player.hp,
+		swing: player.swing
 	};
 }
 
@@ -220,50 +252,172 @@ void loadRenderer()
 	.catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
 
 function start(step: RendererGlue['pitStepFields'], view: PitView): void {
-	let pit: MobPitClient | undefined = undefined;
+	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
 		// the authority room exist, return nothing: the same as the scratch
 		// module before setContext. Read the room at call time so a doorway
 		// handoff (authority already moved) steps in the new room.
-		if (pit === undefined) return {};
-		const hello = pit.hello();
-		const room = parseRoom(pit.room() ?? '');
+		if (predictionClient === undefined) return {};
+		const hello = predictionClient.hello();
+		const room = parseRoom(predictionClient.room() ?? '');
 		if (hello === undefined || room === undefined) return {};
 		return unpackStep(step(packState(state), packInput(input), hello.seed, room[0], room[1]));
 	};
-	pit = createMobPitClient({
+	const pit = createMobPitClient({
 		api,
 		pinContent,
 		wake: wakeInitial,
 		liveVersion: async () => (await pitApi.content()).state?.version ?? '',
 		predict
 	});
+	predictionClient = pit;
 	const client = pit.client;
 
 	const hud = new Hud({
 		title: 'Mob Pit · WebGPU',
-		hint: 'three-rs-wasm WebGPU. WASD move · Space attack · R / click laser · E dash · Q jump · V first person · drag orbits · wheel zooms. Babylon stays at /mobpit/.',
+		hint: 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 		client,
 		devApi: api
 	});
+	hud.root.classList.add('webgpu-hud');
+	let debug = params.get('debug') !== '0';
+	hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
 	hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
-	hud.toggle('First-person view (click to look)', false, (on) => view.setView(on ? 'first' : 'third'), 'v', PAD.r3);
+	hud.toggle(
+		'First-person view (click to look, R / click / RT fires)',
+		false,
+		(on) => {
+			view.setView(on ? 'first' : 'third');
+			if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
+		},
+		'v',
+		PAD.r3
+	);
 	let compensated = true;
 	hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
+	let ghostOn = true;
+	hud.toggle('Server ghost', true, (on) => (ghostOn = on), 'g');
+	let cullOn = true;
+	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
+	let lodOn = true;
 	hud.toggle(
-		'Wake rooms in reach',
+		'Level of detail (props and mobs)',
+		true,
+		(on) => {
+			lodOn = on;
+			view.setLod(on);
+		},
+		'l'
+	);
+	hud.toggle(
+		'Wake rooms in reach (doorway neighbours you walk up to)',
 		wakeInitial,
 		(on) => {
-			pit?.setWakeRooms(on);
+			pit.setWakeRooms(on);
 			try {
 				localStorage.setItem(WAKE_KEY, on ? 'on' : 'off');
 			} catch {
-				// Private mode: the toggle still applies for this page.
+				/* private mode */
 			}
 		},
 		'n'
 	);
+	let corrections = 0;
+	let lastCorrection = 0;
+	client.on('correction', (c) => {
+		corrections += 1;
+		lastCorrection = Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0);
+	});
+
+	const labels = div('labels', canvas.parentElement!);
+	const labelNodes = new Map<string, HTMLDivElement>();
+	const activeLabels = new Set<string>();
+	function label(key: string, x: number, y: number, up: number, text: string, cls = ''): void {
+		activeLabels.add(key);
+		let el = labelNodes.get(key);
+		if (el === undefined) {
+			el = div(`label ${cls}`.trim(), labels);
+			labelNodes.set(key, el);
+		}
+		if (el.textContent !== text) el.textContent = text;
+		el.className = `label ${cls}`.trim();
+		const point = view.project(x, up, y);
+		el.style.display = point.length === 2 ? '' : 'none';
+		if (point.length === 2) el.style.transform = `translate(${point[0]}px, ${point[1]}px) translate(-50%, -100%)`;
+	}
+
+	const popups = new Map<string, { zone: string; x: number; y: number; text: string; cls: string; born: number; until: number }>();
+	const panels = createMobPitPanels({
+		pit,
+		api,
+		pitApi,
+		hud,
+		pinContent,
+		params,
+		debug: () => debug,
+		popup(key, zone, x, y, text, cls, ttl) {
+			const now = performance.now();
+			const existing = popups.get(key);
+			popups.set(key, {
+				zone: /:(pit\.-?\d+\.-?\d+):/.exec(key)?.[1] ?? zone,
+				x,
+				y,
+				text,
+				cls: `pit-pop ${cls}`,
+				born: existing?.born ?? now,
+				until: now + ttl
+			});
+		}
+	});
+	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
+	let effectSeq = 0;
+	const worldPoint = (zone: string, point: Vec3): Vec3 => {
+		const [rx, ry] = parseRoom(zone) ?? [0, 0];
+		return [point[0] + rx * ROOM_SIZE, point[1] + ry * ROOM_SIZE, point[2]];
+	};
+	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3): string {
+		const born = performance.now();
+		effects.set(key, { points, color, radius, born, until: born + ms, normal });
+		return key;
+	}
+	function marker(record: ShotRecord): void {
+		const p = (pt: Vec3) => worldPoint(record.zone, pt);
+		const start = p([record.origin[0], record.origin[1], record.origin[2] - 0.3]);
+		const points = [start, ...record.path.map((h) => p(h.point))];
+		effect(points, 0xff3b5c, 0.05, 220);
+		for (const h of record.path) if (h.normal !== undefined) effect([p(h.point)], 0xffe28a, 0.22, 700, undefined, h.normal);
+		const key = effect([p(record.point)], 0xffd166, 0.175, 4000);
+		pit.verdict(record.id).then((v) => {
+			if (effects.has(key)) effect([p([v.x, v.y, v.z])], v.hit !== undefined ? 0x3ddc84 : 0xff5252, 0.175, 1200, key);
+			const path = v.path.map((h) => p([h.x, h.y, h.z]));
+			effect([start, ...(path.length ? path : [p([v.x, v.y, v.z])])], v.hit !== undefined ? 0x3ddc84 : 0xff8a8a, 0.02, 440);
+			if (v.hit !== undefined) trauma.add(0.3);
+		});
+	}
+	pit.on('beam', (b, zone) => {
+		const points = [[b.x, b.y, b.z] as Vec3, ...b.path.map((h): Vec3 => [h.x, h.y, h.z]), [b.endX, b.endY, b.endZ] as Vec3];
+		effect(
+			points.map((p) => worldPoint(zone, p)),
+			b.hit !== undefined ? 0x3ddc84 : 0xff8a8a,
+			0.04,
+			440
+		);
+	});
+
+	let lastRoom: string | undefined;
+	let roomLayout: ReturnType<typeof pit.pures.pitRoom> | undefined;
+	let lastSeed: number | undefined;
+	const health = new Map<string, { hp: number; stopUntil: number; row: Drawn }>();
+	const crossing = new Map<string, { row: Drawn; until: number }>();
+	const slides = new Map<string, { from: Drawn; born: number }>();
+	const killed = new Map<string, number>();
+	pit.on('kill', (event, zone) => {
+		const key = `${zone}:${event.mob}`;
+		killed.set(key, performance.now());
+		crossing.delete(key);
+	});
 
 	const sampler = new InputSampler();
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -277,7 +431,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		if (event.button !== 0) return;
 		if (view.view() === 'first') {
 			if (document.pointerLockElement !== canvas) {
-				void canvas.requestPointerLock?.();
+				Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
 				return;
 			}
 			fireQueued = true;
@@ -303,7 +457,8 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
-			buttons: (sample.action ? BUTTON.attack : 0) | (sample.alt ? BUTTON.dash : 0) | (sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0),
+			buttons:
+				(sample.action ? BUTTON.attack : 0) | (sample.alt ? BUTTON.dash : 0) | (sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0),
 			yaw: view.aimYaw(),
 			pitch: view.aimPitch(),
 			shot: 0,
@@ -311,10 +466,11 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		};
 		const now = performance.now();
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
-			const shot = pit?.aimShot(input.yaw, input.pitch, compensated, first);
+			const shot = pit.aimShot(input.yaw, input.pitch, compensated, first);
 			if (shot !== undefined) {
 				input = { ...input, ...shot.input, buttons: input.buttons | shot.input.buttons };
 				lastFireAt = now;
+				marker(shot.record);
 			}
 		}
 		fireQueued = false;
@@ -327,6 +483,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	document.body.append(crosshair);
 
 	let last = performance.now();
+	let lastTriangleSample = 0;
 	const frame = (now: number): void => {
 		const dt = Math.min(now - last, 50) / 1000;
 		last = now;
@@ -335,50 +492,312 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
-				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.orbit, (stick.y * STICK_PITCH * dt) / LOOK_PX.orbit);
+				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.orbit, (-stick.y * STICK_PITCH * dt) / LOOK_PX.orbit);
 			}
 		}
 		commandFrames.update(now, sendCommandFrame);
-		const hello = pit?.hello();
-		const here = parseRoom(pit?.room() ?? '');
-		if (hello !== undefined && here !== undefined) view.setFocus(hello.seed, here[0], here[1]);
+		const here = pit.room();
+		const hello = pit.hello();
+		const at = parseRoom(here ?? DEFAULT_ZONE);
+		const seed = hello?.seed ?? PIT_WORLD.defaultSeed;
+		if (at !== undefined) {
+			view.setFocus(seed, at[0], at[1]);
+			if (pit.pures.loaded() && (here !== lastRoom || seed !== lastSeed || roomLayout === undefined)) {
+				roomLayout = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
+				lastRoom = here;
+				lastSeed = seed;
+				hud.row(
+					'Room',
+					`${here ?? DEFAULT_ZONE} · ${PIT_WORLD.biomes[roomLayout.biome] ?? '?'} · ${PATTERNS[roomLayout.pattern] ?? '?'} · danger ${roomLayout.danger} · ${roomLayout.mobs.length} mobs${roomLayout.boss ? ' · BOSS ROOM' : ''}`
+				);
+			}
+		}
+		const weather = pit.world()?.weather ?? 0;
+		const sky = roomSkyAt(weather, roomLayout?.bossDistance ?? 6);
+		const hex = Number.parseInt(sky.clear.slice(1), 16);
+		const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
+		const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);
+		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
+		view.setTint(pit.content().pack.tint);
+		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
 		const authority = client.authority;
 		const drawn: Drawn[] = [];
-		let me: { hp: number; dead: boolean; x: number; y: number; z: number } | undefined;
+		const seen = new Set<string>();
+		const names = new Map<string, string>();
+		const hits: { row: Drawn; drop: number }[] = [];
+		let me: Drawn | undefined;
+		let culled = 0;
 		for (const entity of rendered) {
 			const mine =
 				entity.predicted ||
 				(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
 			const row = drawnOf(entity, mine);
 			if (row === undefined) continue;
-			drawn.push(row);
-			if (mine && isPlayer(entity)) {
+			seen.add(row.k);
+			if (isPlayer(entity)) {
 				const player = playerFields(entity);
-				me = { hp: player.hp, dead: player.dead, x: row.rx * ROOM_SIZE + player.x, y: row.ry * ROOM_SIZE + player.y, z: player.z };
+				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
+			}
+			const previous = health.get(row.k);
+			if (previous !== undefined && previous.hp > row.hp) hits.push({ row, drop: previous.hp - row.hp });
+			if (previous === undefined && row.kind === 'mob') {
+				for (const [key, held] of crossing) {
+					const other = held.row;
+					if (
+						other.tier !== row.tier ||
+						Math.hypot((other.rx - row.rx) * ROOM_SIZE + other.x - row.x, (other.ry - row.ry) * ROOM_SIZE + other.y - row.y) > 3
+					)
+						continue;
+					crossing.delete(key);
+					slides.set(row.k, { from: other, born: now });
+					break;
+				}
+			}
+			const slide = slides.get(row.k);
+			if (slide !== undefined) {
+				const k = Math.min(1, (now - slide.born) / 150);
+				if (k >= 1) slides.delete(row.k);
+				else {
+					const t = easeOutCubic(k);
+					row.x += ((slide.from.rx - row.rx) * ROOM_SIZE + slide.from.x - row.x) * (1 - t);
+					row.y += ((slide.from.ry - row.ry) * ROOM_SIZE + slide.from.y - row.y) * (1 - t);
+				}
+			}
+			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp } : row;
+			health.set(row.k, { hp: row.hp, stopUntil: previous?.stopUntil ?? 0, row: displayed });
+			if (mine && row.kind === 'player') {
+				displayed.interest = hello?.viewRadius ?? 0;
+				me = displayed;
+			}
+			const x = displayed.rx * ROOM_SIZE + displayed.x;
+			const y = displayed.ry * ROOM_SIZE + displayed.y;
+			// Test several points around the body so it remains visible at the viewport edge.
+			const radius = row.kind === 'mob' ? (row.teleRadius ?? 3) : 3;
+			if (
+				cullOn &&
+				!mine &&
+				view.project(x, row.z + 1, y).length === 0 &&
+				[
+					[radius, 0],
+					[-radius, 0],
+					[0, radius],
+					[0, -radius]
+				].every(([dx, dy]) => view.project(x + dx!, row.z + 1, y + dy!).length === 0)
+			) {
+				culled += 1;
+				continue;
+			}
+			drawn.push(displayed);
+		}
+		const stop = (row: Drawn, duration: number) => {
+			const state = health.get(row.k);
+			if (state !== undefined) state.stopUntil = Math.max(state.stopUntil, now + duration);
+		};
+		const distance = (a: Drawn, b: Drawn) => Math.hypot((a.rx - b.rx) * ROOM_SIZE + a.x - b.x, (a.ry - b.ry) * ROOM_SIZE + a.y - b.y);
+		for (const hit of hits) {
+			const size = Math.min(1, hit.drop / 25);
+			stop(hit.row, 50 + 50 * size);
+			if (hit.row.mine) {
+				trauma.add(0.3 + 0.3 * size);
+				let nearest: Drawn | undefined;
+				let best = 5;
+				for (const row of drawn) {
+					if (row.kind !== 'mob') continue;
+					const d = distance(row, hit.row);
+					if (d < best) {
+						best = d;
+						nearest = row;
+					}
+				}
+				if (nearest !== undefined) stop(nearest, 50 + 50 * size);
+			} else if (
+				me !== undefined &&
+				me.swing &&
+				hit.row.kind === 'mob' &&
+				distance(me, hit.row) < PIT_RULES.attackRange + PIT_WORLD.playerRadius + 1
+			) {
+				trauma.add(0.3);
+				stop(me, 50 + 50 * size);
 			}
 		}
-		if (me !== undefined) view.setFollow(me.x, me.z + 1.2, me.y);
+		for (const [key, previous] of health) {
+			if (seen.has(key)) continue;
+			const row = previous.row;
+			if (row.kind === 'mob' && !killed.has(key) && Math.max(Math.abs(row.x), Math.abs(row.y)) > ROOM_SIZE / 2 - 3)
+				crossing.set(key, { row, until: now + 500 });
+			health.delete(key);
+		}
+		for (const [key, value] of crossing) {
+			if (now >= value.until) crossing.delete(key);
+			else drawn.push(value.row);
+		}
+		for (const [key, time] of killed) if (now - time > 2000) killed.delete(key);
+		const first = view.view() === 'first';
+		const authoritative = client.predictor?.authoritative();
+		let ghostGap: number | undefined;
+		if (authoritative !== undefined && authority !== undefined) {
+			const g = playerFields({ fields: authoritative });
+			const [rx, ry] = parseRoom(authority.zoneId) ?? [0, 0];
+			if (me !== undefined) ghostGap = Math.hypot((rx - me.rx) * ROOM_SIZE + g.x - me.x, (ry - me.ry) * ROOM_SIZE + g.y - me.y);
+			if (ghostOn && (me === undefined || Math.hypot(ghostGap ?? 0, g.z - me.z) > (first ? 0.8 : 0.02)))
+				drawn.push({
+					k: 'server-ghost',
+					kind: 'ghost',
+					rx,
+					ry,
+					x: g.x,
+					y: g.y,
+					z: g.z,
+					face: g.face,
+					tier: 0,
+					mine: false,
+					dead: g.dead,
+					hp: g.hp
+				});
+		}
+		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
+		const shake = trauma.update(dt);
+		view.shake(shake.x, shake.y, shake.roll);
+		const loopTime = performance.now() - loopStart;
+		const renderStart = performance.now();
 		try {
-			view.sync(JSON.stringify(drawn));
-			view.render();
+			view.sync(JSON.stringify(drawn), dt * 1000);
+			for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
+			view.effects(
+				JSON.stringify(
+					[...effects].map(([id, value]) => ({
+						id,
+						...value,
+						opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
+					}))
+				)
+			);
+			view.render(dt * 1000);
 		} catch (error) {
 			fail(`WebGPU frame failed: ${String(error)}`);
 			return;
 		}
-		crosshair.style.display = view.view() === 'first' ? '' : 'none';
+		const renderTime = performance.now() - renderStart;
+		activeLabels.clear();
+		for (const row of drawn) {
+			if (row.kind !== 'player' || (row.mine && first)) continue;
+			label(row.k, row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + 2.3, names.get(row.k) ?? '', row.mine ? 'me' : '');
+		}
+		if (at !== undefined)
+			for (const [dx, dy] of [
+				[1, 0],
+				[-1, 0],
+				[0, 1],
+				[0, -1]
+			] as const) {
+				label(
+					`door-${dx}-${dy}`,
+					at[0] * ROOM_SIZE + dx * PIT_WORLD.half,
+					at[1] * ROOM_SIZE + dy * PIT_WORLD.half,
+					0.7,
+					`→ ${roomZone(at[0] + dx, at[1] + dy)}`,
+					'door'
+				);
+			}
+		for (const [key, p] of popups) {
+			if (now >= p.until) {
+				popups.delete(key);
+				continue;
+			}
+			const [rx, ry] = parseRoom(p.zone) ?? [0, 0];
+			label(
+				`popup:${key}`,
+				rx * ROOM_SIZE + p.x,
+				ry * ROOM_SIZE + p.y,
+				1.8 + 0.5 * easeOutCubic(Math.min(1, (now - p.born) / 300)),
+				p.text,
+				p.cls
+			);
+		}
+		for (const [key, el] of labelNodes)
+			if (!activeLabels.has(key)) {
+				el.remove();
+				labelNodes.delete(key);
+			}
+		crosshair.style.display = first ? '' : 'none';
 		hud.frame({ entities: rendered.length });
-		hud.row('Renderer', view.info());
+		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
+		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
+		hud.row('You', api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
+		hud.row('HP', me === undefined ? '—' : me.dead ? 'dead' : String(me.hp));
+		hud.row('Facts pending (zone)', String(stats?.pending ?? 0));
+		hud.row('Facts saved (zone)', String(stats?.committed ?? 0));
+		hud.row('My unsaved kills', String(pit.unsaved.size));
+		hud.row('Kills in this room', String(stats?.kills ?? 0));
+		hud.row('Room tick interval', `${(stats?.tickMs ?? 0).toFixed(1)} ms avg · ${(stats?.tickMaxMs ?? 0).toFixed(1)} max`);
 		hud.row('Prediction', client.predictionEnabled ? 'on (pit_step in the renderer wasm)' : 'off (raw round trip)');
 		hud.row('Pending inputs', String(client.predictor?.pending.length ?? 0));
-		hud.row('HP', me === undefined ? '—' : me.dead ? 'dead' : String(me.hp));
-		const awake = [...(pit?.near() ?? [])];
-		hud.row('Wake rooms in reach (N)', pit?.wakeRooms() ? (awake.length === 0 ? 'on · no doorway in reach' : `on · ${awake.join(', ')}`) : 'off');
+		hud.row('Ack seq', String(client.predictor?.lastAck ?? 0));
+		hud.row('Corrections', `${corrections} (last ${lastCorrection.toFixed(3)} m)`);
+		hud.row('Entities drawn / off screen', `${drawn.length} / ${culled}`);
+		hud.row('LOD near / mid / far', `${Array.from(view.lodCounts()).join(' / ')}${lodOn ? '' : ' (off: all full)'}`);
+		if (now - lastTriangleSample > 250) {
+			lastTriangleSample = now;
+			hud.row('Triangles drawn', String(view.triangles()));
+		}
+		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);
+		hud.row('Ghost gap', ghostGap === undefined ? '—' : `${ghostGap.toFixed(2)} m`);
+		const neighbours = [...pit.neighbours().values()];
+		hud.row(
+			'Next door',
+			`${neighbours.filter((s) => s === 'watching').length} rooms watched · ${neighbours.filter((s) => s === 'asleep').length} asleep (not woken)`
+		);
+		const awake = [...pit.near()];
+		hud.row(
+			'Wake rooms in reach (N)',
+			pit.wakeRooms()
+				? awake.length === 0
+					? 'on · no doorway in reach'
+					: `on · keeping ${awake.join(', ')} awake`
+				: 'off (every neighbour a passive watcher)'
+		);
+		panels.update(now, rendered, me, first);
+		const ranged = pit.rangedStats;
+		hud.row(
+			'Ranged',
+			`${ranged.shots} shots · ${ranged.confirmedHits} hits confirmed · ${ranged.agreed}/${ranged.resolved} as seen · last rewind ${ranged.lastAgeMs.toFixed(0)} ms${compensated ? '' : ' (compensation OFF)'}`
+		);
+		hud.row(
+			'Interest',
+			hello === undefined ? '—' : `${hello.viewRadius} m ring · ${rendered.filter((e) => isMob(e) && !e.stale).length} mobs replicated`
+		);
+		hud.row('Renderer', view.info());
 		hud.row('View', view.view());
 		requestAnimationFrame(frame);
 	};
 	requestAnimationFrame(frame);
 
+	window.mobpit = {
+		client,
+		api,
+		pitApi,
+		pit,
+		rooms: panels.rooms,
+		boards: panels.boards,
+		renderer: view,
+		feel: () => ({
+			trauma: trauma.value,
+			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
+			effects: effects.size,
+			pools: (() => {
+				const [beams, liveBeams, sparks, liveSparks, markers, liveMarkers, created, reused, meshes] = Array.from(view.effectStats());
+				return {
+					beams: { size: beams, active: liveBeams },
+					sparks: { size: sparks, active: liveSparks },
+					markers: { size: markers, active: liveMarkers },
+					created,
+					reused,
+					meshes
+				};
+			})()
+		})
+	};
 	void (async () => {
 		const live = await pitApi.content().catch(() => undefined);
 		client.setContentVersion(live?.state?.version ?? '');

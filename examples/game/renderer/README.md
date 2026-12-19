@@ -1,8 +1,8 @@
 # Mob Pit WebGPU renderer
 
 A Mob Pit page on [`distributed_game_three`](../../../distributed_game_three),
-the shared `three-rs-wasm` client renderer. The Babylon.js page at
-`/mobpit/` is unchanged. This crate is a separate workspace
+the shared `three-rs-wasm` client renderer. It uses the same procedural
+world, presentation, and HUD as the Babylon.js page at `/mobpit/`. This crate is a separate workspace
 (`examples/game/renderer`), excluded from the framework workspace and from
 `examples/game/server`, because it is a wasm-pack cdylib and
 `three-rs-wasm` is edition 2024 and pins Rust 1.100
@@ -18,7 +18,10 @@ crate keeps `pit_step`, `pit_room` / `terrain` meshes and the JS bindings.
 | Predicted `pit_step` | This crate, `step_components`, called from the page's `predict` hook. The generated scratch-buffer module is not loaded. |
 | Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room. GPU upload goes through `distributed_game_three`. |
 | Proximity wake (`roomsInReach`) and bow path (`laserPath`) | Still the generated pure module inside `client.ts` |
-| Canvas, keys, HUD, WebSocket | `client/src/mobpit/webgpu.ts` |
+| Scene meshes, fog, lights, camera, HUD projection and combat effects | This crate, in Rust and WebGPU |
+| Canvas, keys, network statistics and effects events | `client/src/mobpit/webgpu.ts` |
+| Minimap, durable facts, XP, leaderboard, world events and admin UI | `client/src/mobpit/panels.ts`, shared with Babylon |
+| Weather palette and biome light tint | `client/src/mobpit/presentation.ts`, shared with Babylon |
 
 The step crossing is a flat `f64` slice (`x y vx vy dash cd z vz air buf held`,
 then `mx my buttons yaw pitch shot delayMs`), not the 64 KiB `dg_predict_*`
@@ -65,6 +68,7 @@ Native checks, no GPU:
 cd examples/game/renderer
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
 The page needs a browser with WebGPU. `three-rs-wasm` has no WebGL2
@@ -102,17 +106,20 @@ commit, not of this demo.
   directional light whose direction is `(position - target)`.
 - **Shadow maps stay off.** `cast_shadow` defaults to false. Turning them on
   needs a configured shadow map; an unconfigured one fails the frame.
-- **No `CylinderGeometry`.** Columns and trees are boxes; boulders and mobs
-  are `SphereGeometry`. `BufferGeometry` covers the terrain mesh and ramp
-  wedges.
-- **Tone mapping is `None`.** The offscreen target uses the canvas format's
-  sRGB view (`add_srgb_suffix`) with `encode_srgb: false`, then
-  `blit_with_tone_mapping(..., ToneMapping::None)`. Encoding in the shader
-  and in an sRGB attachment would apply the transfer twice.
+- **No `CylinderGeometry`.** The renderer builds cylinders, cones and capsules
+  from indexed `BufferGeometry`, with distance-based detail for props and
+  round mobs. `BufferGeometry` also covers terrain, ramp wedges and draped
+  slam warnings.
+- **Tone mapping is `None`.** For Mob Pit's Babylon StandardMaterial look,
+  the WebGPU scene uses the authored palette components directly on an unorm
+  target. Light intensity compensates the normalized Phong lobe and a shared
+  output shader corrects three-rs's axial smoothstep fog to radial linear fog.
+  Texture, transparency and the presentation blit use the same color space.
 - **Coordinates.** The game plane is x, y with height z. three-rs is Y-up:
-  three x = game x, three y = height, three z = game y. Room `(x, y)` sits
-  at `(x, y) * ROOM_SIZE`. Facing uses `Quaternion::from_rotation_y(-face)`
-  so yaw 0 looks along +game x.
+  three x = game x, three y = height, three z = -game y. Room meshes are
+  mirrored in Z and positioned relative to the authority room (floating
+  origin). Entity yaw uses `Quaternion::from_rotation_y(face)` so yaw 0
+  looks along +game x and camera-relative movement agrees with Babylon.
 - **`Object3D` is `Copy`.** Handles are cheap. Page-lifetime input closures
   are `Closure::forget`d; they leak for the life of the tab, which is the
   usual wasm-bindgen pattern.
@@ -120,9 +127,51 @@ commit, not of this demo.
   rapier3d 0.36. Authoritative movement stays `pit_step`. Rapier is linked
   by `three-rs-wasm` and not called.
 
-## Still open
+## Presentation
 
-Beams, nameplates, weather, fog, the minimap, hit-stop, and screen shake
-stay on the Babylon page. The WebGPU page sends bow shots (the wire path
-through `aimShot`) and does not draw the beam. Proximity wake and the laser
-query still go through the generated scratch-buffer pure module.
+Both pages show biome-tinted grid floors and walls, round props, tier-specific
+mobs and player capsules, health bars, names and doors, predicted and
+confirmed laser paths, impact marks, swings and terrain-draped slam warnings.
+Weather and boss proximity affect fog and lighting. The camera supports orbit
+and first person, with camera-relative controls, hit stop and shake.
+
+The WebGPU page renders the replicated entities and the predicted local
+player in Rust. It matches the Babylon palette, grid spacing, radial fog,
+light intensity, and inertial orbit/zoom. Both pages trim their drawn terrain
+to the room boundary, and each room draws half of its doorway strip. Wall
+segments stop at the adjoining corner posts so the top faces never overlap
+at a four-room junction. The physics still samples the two-metre passages
+beyond the boundary. The
+WebGPU server ghost appears when the authoritative and predicted poses
+differ visibly. Beam segments, impact discs and shot markers reuse scene
+nodes and share their fade materials. Proximity wake and the laser query still go
+through the generated scratch-buffer pure module.
+
+## Native WebGPU browser verification
+
+From the repository root, prepare the demo and renderer, then use the opt-in
+Playwright suite. It starts its own temporary celld and gateway, so the live
+preview's world is unaffected by the boss fight and content rollout.
+
+```sh
+examples/game/run.sh build
+cargo build --manifest-path examples/game/server/Cargo.toml
+examples/game/renderer/build.sh
+cd examples/game/client
+npx playwright install chromium
+CELLD_BIN="$(../../../scripts/celld.sh check)" \
+  GAME_DEMOS_BIN="$PWD/../server/target/debug/game-demos" \
+  CELLD_ESBUILD="$PWD/node_modules/.bin/esbuild" \
+  npm run test:webgpu
+```
+
+The browser suite checks all four biomes and weather levels, settled camera
+motion, a multiplayer boss fight, live and pinned content clients, effect
+pool reuse, and six consecutive rendered room handoffs. The shooting soak
+reports average frame rate, Wasm linear memory, JS heap after collection and
+Chromium renderer/GPU process RSS. `MOBPIT_WEBGPU_SOAK_S` defaults to 120;
+`MOBPIT_WEBGPU_SCREENSHOTS` saves comparison and gameplay screenshots when set
+to a directory. `MOBPIT_CHROMIUM` selects an existing Chromium executable;
+`MOBPIT_WEBGPU_SWIFTSHADER=1` opts into software rendering for headless machines
+that have no native WebGPU adapter. The default client test suite does not
+require the renderer artifact or a browser installation.
