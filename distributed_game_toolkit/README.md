@@ -2,8 +2,8 @@
 
 Reusable, server-side game-service aggregates for [`distributed`](../README.md).
 Games such as Meridian, Mob Pit, and Dungeon Crawler share these
-`#[sourced]` domains instead of copying identity, social, and content-review
-cells.
+`#[sourced]` domains instead of copying identity, social, matchmaking, and
+content-review cells.
 
 The crate is renderer-agnostic: it has no WebGPU, WASM, or renderer
 dependency. Zone runtime primitives stay in
@@ -21,6 +21,9 @@ primitives.
 | Safety | `CommunicationPreferences` | Mute/block lists, whisper and chat flags |
 | Social | `Guild` | Membership, roles, invites, disband |
 | Social | `Party` | Leader, members, invites, ready state |
+| Match flow | `MatchmakingPool` | Solo and party queues, MMR windows, ready-check, `MatchFormed` |
+| Match flow | `SkillRating` | Elo and Glicko-2 ratings, placement, season soft-reset |
+| Match flow | `Lobby` | Host migration, join codes, voting, launch handoff |
 | Review | `ContentReview` | Moderator approve/reject with reason and audit trail |
 | Release | `ContentRelease` | Channel/version promotion record |
 

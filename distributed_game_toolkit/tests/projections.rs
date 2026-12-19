@@ -18,12 +18,16 @@ use distributed_game_toolkit::communication::mount_communication_preferences;
 use distributed_game_toolkit::content_release::{mount_content_release, PROMOTE};
 use distributed_game_toolkit::content_review::{mount_content_review, APPROVE, SUBMIT};
 use distributed_game_toolkit::guild::mount_guild;
+use distributed_game_toolkit::lobby::mount_lobby;
+use distributed_game_toolkit::matchmaking::{mount_matchmaking, CONFIGURE, ENQUEUE_SOLO};
 use distributed_game_toolkit::party::mount_party;
 use distributed_game_toolkit::play_session::{mount_play_session, LOGIN};
 use distributed_game_toolkit::player_profile::mount_player_profile;
+use distributed_game_toolkit::skill_rating::{mount_skill_rating, ALGORITHM_ELO, INITIALIZE};
 use distributed_game_toolkit::views::{
     projectors, read_model_catalog, APPLICATION, COMMUNICATION_PREFERENCES, CONTENT_RELEASES,
-    CONTENT_REVIEWS, GUILDS, PARTIES, PLAYER_PROFILES, PLAY_SESSIONS,
+    CONTENT_REVIEWS, GUILDS, LOBBIES, MATCHMAKING_POOLS, PARTIES, PLAYER_PROFILES, PLAY_SESSIONS,
+    SKILL_RATINGS,
 };
 use serde_json::json;
 use support::{cell, clock, dispatch, session};
@@ -69,6 +73,24 @@ async fn project_releases(
     projection: ModeledProjection,
 ) -> Result<(), HandlerError> {
     projection.apply(CONTENT_RELEASES, &context).await
+}
+async fn project_matchmaking(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(MATCHMAKING_POOLS, &context).await
+}
+async fn project_ratings(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(SKILL_RATINGS, &context).await
+}
+async fn project_lobbies(
+    context: CausalProjectorContext,
+    projection: ModeledProjection,
+) -> Result<(), HandlerError> {
+    projection.apply(LOBBIES, &context).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -154,6 +176,71 @@ async fn every_aggregate_projects_its_post_transition_row() {
     .await
     .unwrap();
 
+    let pools = mount_matchmaking(cell("MatchmakingPool", "ranked:us-east", &clock));
+    dispatch(
+        &pools,
+        CONFIGURE,
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "team_count": 2,
+            "team_size": 1,
+            "initial_mmr_spread": 50.0,
+            "mmr_widen_per_second": 25.0,
+            "max_spread": 200.0,
+            "ready_check_timeout_ms": 10_000,
+            "is_ranked": true
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &pools,
+        ENQUEUE_SOLO,
+        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1500.0 }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let ratings = mount_skill_rating(cell("SkillRating", "p1:ranked", &clock));
+    dispatch(
+        &ratings,
+        INITIALIZE,
+        json!({
+            "rating_id": "p1:ranked",
+            "player_id": "p1",
+            "ladder_id": "ranked",
+            "algorithm": ALGORITHM_ELO,
+            "rating": 0.0,
+            "placement_matches": 5,
+            "season_id": "season-1"
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let lobbies = mount_lobby(cell("Lobby", "lobby-1", &clock));
+    dispatch(
+        &lobbies,
+        "lobby.create",
+        json!({
+            "lobby_id": "lobby-1",
+            "kind": "custom",
+            "visibility": "Public",
+            "join_code": "",
+            "max_slots": 4,
+            "map_options": ["dust"],
+            "rule_options": ["standard"],
+            "backfill": false
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
     let dir = std::env::temp_dir().join(format!(
         "game-toolkit-proj-{}-{}",
         std::process::id(),
@@ -173,8 +260,11 @@ async fn every_aggregate_projects_its_post_transition_row() {
     messages.extend(parties.durable_outbox().unwrap());
     messages.extend(reviews.durable_outbox().unwrap());
     messages.extend(releases.durable_outbox().unwrap());
+    messages.extend(pools.durable_outbox().unwrap());
+    messages.extend(ratings.durable_outbox().unwrap());
+    messages.extend(lobbies.durable_outbox().unwrap());
     assert!(
-        messages.len() >= 8,
+        messages.len() >= 11,
         "expected outward events from every aggregate, got {}",
         messages.len()
     );
@@ -191,7 +281,8 @@ async fn every_aggregate_projects_its_post_transition_row() {
         .unwrap();
     let read_models = repo.clone();
     spawn_service_consumer_loop(move || {
-        let [profiles, sessions, preferences, guilds, parties, reviews, releases] = projectors();
+        let [profiles, sessions, preferences, guilds, parties, reviews, releases, matchmaking, ratings, lobbies] =
+            projectors();
         Service::new()
             .named(APPLICATION)
             .routes(
@@ -210,7 +301,13 @@ async fn every_aggregate_projects_its_post_transition_row() {
                     .modeled_projector(reviews)
                     .handle(project_reviews)
                     .modeled_projector(releases)
-                    .handle(project_releases),
+                    .handle(project_releases)
+                    .modeled_projector(matchmaking)
+                    .handle(project_matchmaking)
+                    .modeled_projector(ratings)
+                    .handle(project_ratings)
+                    .modeled_projector(lobbies)
+                    .handle(project_lobbies),
             )
             .with_bus(SqliteBus::new(pool.clone()))
     });
@@ -259,6 +356,24 @@ async fn every_aggregate_projects_its_post_transition_row() {
                 .fetch_optional(repo.pool())
                 .await
                 .unwrap();
+        let pools: Option<(String, i64)> =
+            sqlx::query_as("SELECT pool_id, queued_count FROM matchmaking_pools WHERE pool_id = ?")
+                .bind("ranked:us-east")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let ratings: Option<(String, String)> =
+            sqlx::query_as("SELECT rating_id, algorithm FROM skill_ratings WHERE rating_id = ?")
+                .bind("p1:ranked")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let lobbies: Option<(String, String)> =
+            sqlx::query_as("SELECT lobby_id, host_id FROM lobbies WHERE lobby_id = ?")
+                .bind("lobby-1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
         if profiles.as_ref().is_some_and(|(_, handle)| handle == "ada")
             && sessions
                 .as_ref()
@@ -272,12 +387,17 @@ async fn every_aggregate_projects_its_post_transition_row() {
             && releases
                 .as_ref()
                 .is_some_and(|(_, version)| version == "1.0.0")
+            && pools.as_ref().is_some_and(|(_, queued)| *queued == 1)
+            && ratings
+                .as_ref()
+                .is_some_and(|(_, algorithm)| algorithm == "elo")
+            && lobbies.as_ref().is_some_and(|(_, host)| host == "p1")
         {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(20),
-            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?}"
+            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?} pools={pools:?} ratings={ratings:?} lobbies={lobbies:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

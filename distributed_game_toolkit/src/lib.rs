@@ -2,12 +2,13 @@
 //!
 //! Multiple games (Meridian, Mob Pit, Dungeon Crawler, and future titles)
 //! share these [`sourced`](distributed::sourced) domains instead of copying
-//! identity, social, and content-review cells:
+//! identity, social, matchmaking, and content-review cells:
 //!
 //! | Area | Aggregates |
 //! |---|---|
 //! | Identity and sessions | [`PlayerProfile`], [`PlaySession`] |
 //! | Social and safety | [`CommunicationPreferences`], [`Guild`], [`Party`] |
+//! | Match flow | [`MatchmakingPool`], [`SkillRating`], [`Lobby`] |
 //! | Content and review | [`ContentReview`], [`ContentRelease`] |
 //!
 //! Zone runtime primitives stay in `distributed_game`: `ZoneLease`,
@@ -27,10 +28,13 @@ pub mod content_release;
 pub mod content_review;
 pub mod error;
 pub mod guild;
+pub mod lobby;
+pub mod matchmaking;
 pub mod party;
 pub mod play_session;
 pub mod player_profile;
 pub mod roles;
+pub mod skill_rating;
 pub mod views;
 
 pub use clock::{now_ms, rejected};
@@ -51,6 +55,18 @@ pub use guild::{
     mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
     SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
 };
+pub use lobby::{
+    mount_lobby, CreateLobbyInput, JoinLobbyInput, Lobby, LobbyBackfillInput, LobbyIdInput,
+    LobbyJoinCodeInput, LobbyLaunch, LobbyMember, LobbyReadyInput, LobbyState, LobbyTargetInput,
+    LobbyVisibilityInput, LobbyVote, LobbyVoteInput, LOBBY, STATUS_CLOSED as LOBBY_STATUS_CLOSED,
+    STATUS_LAUNCHED, STATUS_OPEN as LOBBY_STATUS_OPEN, VISIBILITY_FRIENDS_ONLY,
+    VISIBILITY_INVITE_ONLY, VISIBILITY_PUBLIC,
+};
+pub use matchmaking::{
+    mount_matchmaking, ConfigurePoolInput, EnqueuePartyInput, EnqueueSoloInput, MatchFormed,
+    MatchResponseInput, MatchmakingPool, MatchmakingPoolState, PartyTicketMember, PoolIdInput,
+    ProposedMatch, QueueTicket, MATCHMAKING_POOL,
+};
 pub use party::{
     mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,
     SetReadyInput, PARTY,
@@ -64,7 +80,12 @@ pub use player_profile::{
     RegisterProfileInput, RemoveMetadataInput, RenameProfileInput, SetHandleInput, PLAYER_PROFILE,
 };
 pub use roles::{ADMIN_ROLE, CONTENT_ADMIN_ROLE, MODERATOR_ROLE, PLAYER_ROLE};
+pub use skill_rating::{
+    mount_skill_rating, ApplyMatchOutcomeInput, InitializeRatingInput, MatchOpponent,
+    SeasonSoftResetInput, SkillRating, SkillRatingState, ALGORITHM_ELO, ALGORITHM_GLICKO2,
+    SKILL_RATING,
+};
 pub use views::{
-    projectors, read_model_catalog, ContentReleases, ContentReviews, Guilds, Parties, PlaySessions,
-    PlayerProfiles, APPLICATION,
+    projectors, read_model_catalog, ContentReleases, ContentReviews, Guilds, Lobbies,
+    MatchmakingPools, Parties, PlaySessions, PlayerProfiles, SkillRatings, APPLICATION,
 };

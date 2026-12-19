@@ -10,11 +10,21 @@ use distributed_game_toolkit::content_review::{
     mount_content_review, APPROVE, REJECT, STATUS_APPROVED, STATUS_PENDING, STATUS_REJECTED, SUBMIT,
 };
 use distributed_game_toolkit::guild::mount_guild;
+use distributed_game_toolkit::lobby::{
+    mount_lobby, LaunchMatch, STATUS_LAUNCHED, VISIBILITY_INVITE_ONLY,
+};
+use distributed_game_toolkit::matchmaking::{
+    mount_matchmaking, ACCEPT_MATCH, CONFIGURE, DECLINE_MATCH, ENQUEUE_PARTY, ENQUEUE_SOLO,
+    EXPIRE_READY_CHECK, RUN_MATCHING,
+};
 use distributed_game_toolkit::party::mount_party;
 use distributed_game_toolkit::play_session::{
     mount_play_session, DISCONNECT, HEARTBEAT, LOGIN, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
 use distributed_game_toolkit::player_profile::mount_player_profile;
+use distributed_game_toolkit::skill_rating::{
+    mount_skill_rating, ALGORITHM_ELO, APPLY_MATCH_OUTCOME, INITIALIZE,
+};
 use serde_json::json;
 use support::{cell, clock, dispatch, dispatch_id, rejected_with, session};
 
@@ -489,6 +499,374 @@ async fn content_review_is_rbac_gated_and_keeps_an_audit_trail() {
         "already decided"
     ));
     let _ = STATUS_REJECTED;
+}
+
+#[tokio::test]
+async fn matchmaking_solo_party_ready_check_and_dodge_requeue() {
+    let clock = clock();
+    let pool_id = "ranked:us-east";
+    let cell = mount_matchmaking(cell("MatchmakingPool", pool_id, &clock));
+    let admin = session("admin", "admin");
+
+    let denied = dispatch(
+        &cell,
+        CONFIGURE,
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "team_count": 2,
+            "team_size": 1,
+            "initial_mmr_spread": 50.0,
+            "mmr_widen_per_second": 25.0,
+            "max_spread": 200.0,
+            "ready_check_timeout_ms": 10_000,
+            "is_ranked": true
+        }),
+        session("p1", "player"),
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(CausalDispatchError::Forbidden)),
+        "{denied:?}"
+    );
+
+    dispatch(
+        &cell,
+        CONFIGURE,
+        json!({
+            "game_mode": "ranked",
+            "region": "us-east",
+            "team_count": 2,
+            "team_size": 1,
+            "initial_mmr_spread": 50.0,
+            "mmr_widen_per_second": 25.0,
+            "max_spread": 200.0,
+            "ready_check_timeout_ms": 10_000,
+            "is_ranked": true
+        }),
+        admin.clone(),
+    )
+    .await
+    .unwrap();
+
+    dispatch(
+        &cell,
+        ENQUEUE_SOLO,
+        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1500.0 }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        ENQUEUE_SOLO,
+        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1520.0 }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        RUN_MATCHING,
+        json!({ "game_mode": "ranked", "region": "us-east" }),
+        admin.clone(),
+    )
+    .await
+    .unwrap();
+    let pending = cell
+        .load()
+        .await
+        .unwrap()
+        .unwrap()
+        .pending()
+        .cloned()
+        .expect("proposal");
+    dispatch(
+        &cell,
+        ACCEPT_MATCH,
+        json!({ "game_mode": "ranked", "region": "us-east", "match_id": pending.match_id }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        DECLINE_MATCH,
+        json!({ "game_mode": "ranked", "region": "us-east", "match_id": pending.match_id }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    let pool = cell.load().await.unwrap().unwrap();
+    assert_eq!(pool.tickets().len(), 1);
+    assert!(pool.tickets()[0].priority);
+    assert_eq!(pool.tickets()[0].player_ids, vec!["p1"]);
+
+    dispatch(
+        &cell,
+        ENQUEUE_SOLO,
+        json!({ "game_mode": "ranked", "region": "us-east", "mmr": 1510.0 }),
+        session("p3", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        RUN_MATCHING,
+        json!({ "game_mode": "ranked", "region": "us-east" }),
+        admin.clone(),
+    )
+    .await
+    .unwrap();
+    let pending = cell
+        .load()
+        .await
+        .unwrap()
+        .unwrap()
+        .pending()
+        .cloned()
+        .expect("second proposal");
+    dispatch(
+        &cell,
+        ACCEPT_MATCH,
+        json!({ "game_mode": "ranked", "region": "us-east", "match_id": pending.match_id }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    clock.advance(std::time::Duration::from_millis(10_000));
+    dispatch(
+        &cell,
+        EXPIRE_READY_CHECK,
+        json!({ "game_mode": "ranked", "region": "us-east" }),
+        admin,
+    )
+    .await
+    .unwrap();
+    let pool = cell.load().await.unwrap().unwrap();
+    assert_eq!(pool.tickets().len(), 1);
+    assert_eq!(pool.tickets()[0].player_ids, vec!["p1"]);
+
+    let party_clock = support::clock();
+    let party_pool = mount_matchmaking(support::cell("MatchmakingPool", "custom:eu", &party_clock));
+    dispatch(
+        &party_pool,
+        CONFIGURE,
+        json!({
+            "game_mode": "custom",
+            "region": "eu",
+            "team_count": 2,
+            "team_size": 2,
+            "initial_mmr_spread": 80.0,
+            "mmr_widen_per_second": 10.0,
+            "max_spread": 200.0,
+            "ready_check_timeout_ms": 5_000,
+            "is_ranked": false
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &party_pool,
+        ENQUEUE_PARTY,
+        json!({
+            "game_mode": "custom",
+            "region": "eu",
+            "party_id": "party-a",
+            "members": [
+                { "player_id": "a1", "mmr": 1500.0 },
+                { "player_id": "a2", "mmr": 1510.0 }
+            ]
+        }),
+        session("a1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &party_pool,
+        ENQUEUE_SOLO,
+        json!({ "game_mode": "custom", "region": "eu", "mmr": 1490.0 }),
+        session("b1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &party_pool,
+        ENQUEUE_SOLO,
+        json!({ "game_mode": "custom", "region": "eu", "mmr": 1505.0 }),
+        session("b2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &party_pool,
+        RUN_MATCHING,
+        json!({ "game_mode": "custom", "region": "eu" }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    let pending = party_pool
+        .load()
+        .await
+        .unwrap()
+        .unwrap()
+        .pending()
+        .cloned()
+        .expect("party proposal");
+    let together = pending
+        .teams
+        .iter()
+        .any(|team| team.contains(&"a1".into()) && team.contains(&"a2".into()));
+    assert!(together, "{:?}", pending.teams);
+}
+
+#[tokio::test]
+async fn skill_rating_elo_is_idempotent_on_match_id() {
+    let clock = clock();
+    let cell = mount_skill_rating(cell("SkillRating", "p1:ranked", &clock));
+    dispatch(
+        &cell,
+        INITIALIZE,
+        json!({
+            "rating_id": "p1:ranked",
+            "player_id": "p1",
+            "ladder_id": "ranked",
+            "algorithm": ALGORITHM_ELO,
+            "rating": 0.0,
+            "placement_matches": 5,
+            "season_id": "season-1"
+        }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+
+    let denied = dispatch(
+        &cell,
+        APPLY_MATCH_OUTCOME,
+        json!({
+            "rating_id": "p1:ranked",
+            "match_id": "m1",
+            "score": 1.0,
+            "opponents": [{ "rating": 1500.0, "rd": 30.0 }]
+        }),
+        session("p1", "player"),
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(CausalDispatchError::Forbidden)),
+        "{denied:?}"
+    );
+
+    dispatch(
+        &cell,
+        APPLY_MATCH_OUTCOME,
+        json!({
+            "rating_id": "p1:ranked",
+            "match_id": "m1",
+            "score": 1.0,
+            "opponents": [{ "rating": 1500.0, "rd": 30.0 }]
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    let after = cell.load().await.unwrap().unwrap().state().rating;
+    dispatch(
+        &cell,
+        APPLY_MATCH_OUTCOME,
+        json!({
+            "rating_id": "p1:ranked",
+            "match_id": "m1",
+            "score": 0.0,
+            "opponents": [{ "rating": 1500.0, "rd": 30.0 }]
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    let state = cell.load().await.unwrap().unwrap().state();
+    assert_eq!(state.rating, after);
+    assert_eq!(state.games_played, 1);
+}
+
+#[tokio::test]
+async fn lobby_host_migration_voting_and_launch() {
+    let clock = clock();
+    let cell = mount_lobby(cell("Lobby", "lobby-1", &clock));
+    dispatch(
+        &cell,
+        "lobby.create",
+        json!({
+            "lobby_id": "lobby-1",
+            "kind": "custom",
+            "visibility": VISIBILITY_INVITE_ONLY,
+            "join_code": "JOIN42",
+            "max_slots": 4,
+            "map_options": ["dust", "forge"],
+            "rule_options": ["standard"],
+            "backfill": false
+        }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "lobby.join",
+        json!({ "lobby_id": "lobby-1", "join_code": "JOIN42" }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "lobby.vote_map",
+        json!({ "lobby_id": "lobby-1", "choice": "forge" }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "lobby.leave",
+        json!({ "lobby_id": "lobby-1" }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cell.load().await.unwrap().unwrap().state().host_id, "p2");
+
+    dispatch(
+        &cell,
+        "lobby.set_ready",
+        json!({ "lobby_id": "lobby-1", "ready": true }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "lobby.vote_map",
+        json!({ "lobby_id": "lobby-1", "choice": "dust" }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "lobby.launch_match",
+        json!({ "lobby_id": "lobby-1" }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    let state = cell.load().await.unwrap().unwrap().state();
+    assert_eq!(state.status, STATUS_LAUNCHED);
+    assert_eq!(state.launch_map, "dust");
+    let _ = LaunchMatch::COMMAND;
 }
 
 #[tokio::test]

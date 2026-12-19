@@ -30,6 +30,22 @@ pub const REASON_MAX: usize = 500;
 pub const ID_MAX: usize = 64;
 /// Longest content version string.
 pub const VERSION_MAX: usize = 64;
+/// Most teams a matchmaking pool may form.
+pub const TEAM_COUNT_MAX: u32 = 8;
+/// Most players on one matchmaking team.
+pub const TEAM_SIZE_MAX: u32 = 8;
+/// Most tickets waiting in one pool.
+pub const QUEUE_MAX: usize = 256;
+/// Most applied match ids retained on one skill rating.
+pub const APPLIED_MATCHES_MAX: usize = 256;
+/// Most players in one lobby.
+pub const LOBBY_SLOTS_MAX: u32 = 16;
+/// Shortest private join code.
+pub const JOIN_CODE_MIN: usize = 4;
+/// Longest private join code.
+pub const JOIN_CODE_MAX: usize = 12;
+/// Most map or rule vote options.
+pub const VOTE_OPTIONS_MAX: usize = 16;
 
 /// Trim `value` and reject empty or over-long identifiers.
 pub fn require_id(field: &str, value: &str) -> Result<String, String> {
@@ -131,6 +147,48 @@ pub fn validate_version(value: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Finite skill rating or MMR.
+pub fn validate_mmr(field: &str, value: f64) -> Result<f64, String> {
+    if !value.is_finite() {
+        return Err(format!("{field} must be a finite number"));
+    }
+    Ok(canonical_f64(value))
+}
+
+/// Round to 1e-6 so domain-event JSON stays canonical across a serde round-trip.
+pub fn canonical_f64(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+/// Private lobby join code: trimmed ASCII alphanumeric, [`JOIN_CODE_MIN`]..=[`JOIN_CODE_MAX`].
+pub fn validate_join_code(value: &str) -> Result<String, String> {
+    let trimmed = value.trim().to_ascii_uppercase();
+    let len = trimmed.len();
+    if !(JOIN_CODE_MIN..=JOIN_CODE_MAX).contains(&len) {
+        return Err(format!(
+            "join_code must be {JOIN_CODE_MIN}..={JOIN_CODE_MAX} characters"
+        ));
+    }
+    if !trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("join_code may contain only ASCII letters and digits".into());
+    }
+    Ok(trimmed)
+}
+
+/// Composite cell shard for a matchmaking pool: `{game_mode}:{region}`.
+pub fn pool_shard(game_mode: &str, region: &str) -> Result<String, String> {
+    let game_mode = require_id("game_mode", game_mode)?;
+    let region = require_id("region", region)?;
+    Ok(format!("{game_mode}:{region}"))
+}
+
+/// Composite cell shard for a skill rating: `{player_id}:{ladder_id}`.
+pub fn rating_shard(player_id: &str, ladder_id: &str) -> Result<String, String> {
+    let player_id = require_id("player_id", player_id)?;
+    let ladder_id = require_id("ladder_id", ladder_id)?;
+    Ok(format!("{player_id}:{ladder_id}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +213,20 @@ mod tests {
         assert_eq!(require_id("guild_id", "raid-1").unwrap(), "raid-1");
         assert!(require_id("guild_id", "").is_err());
         assert!(require_id("guild_id", "no spaces").is_err());
+    }
+
+    #[test]
+    fn pool_and_rating_shards_join_validated_ids() {
+        assert_eq!(pool_shard("ranked", "us-east").unwrap(), "ranked:us-east");
+        assert_eq!(rating_shard("p1", "season-1").unwrap(), "p1:season-1");
+        assert!(pool_shard("ranked mode", "us-east").is_err());
+    }
+
+    #[test]
+    fn join_codes_are_normalized_and_mmr_must_be_finite() {
+        assert_eq!(validate_join_code(" ab12 ").unwrap(), "AB12");
+        assert!(validate_join_code("ab").is_err());
+        assert!(validate_mmr("mmr", f64::NAN).is_err());
+        assert_eq!(validate_mmr("mmr", 1500.0).unwrap(), 1500.0);
     }
 }
