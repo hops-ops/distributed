@@ -81,6 +81,14 @@ let forwarder = AnalyticsBusForwarder::new(
 bus.subscribe(std::sync::Arc::new(forwarder), RunOptions::default()).await?;
 ```
 
+The forwarder decodes a canonical `DomainEventOccurrence` when the bus
+payload is one: it maps and redacts the decoded body, and records the
+occurrence id as `idempotency_key`. A payload that looks like an occurrence
+but fails validation is dropped. Any other JSON is treated as a raw
+integration event. Command capture sets `replayed` when the ledger returns
+an earlier receipt, and uses the command id as `idempotency_key`. PostHog
+batches copy that key to `$insert_id`.
+
 Forwarder dispatch always succeeds. A full analytics queue drops the
 analytics copy; the bus delivery is still acknowledged.
 

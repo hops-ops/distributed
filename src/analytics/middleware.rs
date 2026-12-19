@@ -108,9 +108,9 @@ pub(super) fn build_command_event(
     result: &Result<CausalDispatchResult, CausalDispatchError>,
 ) -> AnalyticsEvent {
     let latency_ms = started.elapsed().as_millis() as u64;
-    let (outcome, error_kind) = match result {
-        Ok(_) => ("ok", None),
-        Err(error) => ("error", Some(error.code().to_string())),
+    let (outcome, error_kind, replayed) = match result {
+        Ok(result) => ("ok", None, result.replayed()),
+        Err(error) => ("error", Some(error.code().to_string()), false),
     };
     let group = group_id(session, config);
     let mut properties = Map::new();
@@ -125,6 +125,8 @@ pub(super) fn build_command_event(
     properties.insert("latency_ms".into(), json!(latency_ms));
     properties.insert("command".into(), json!(command));
     properties.insert("command_id".into(), json!(command_id));
+    properties.insert("idempotency_key".into(), json!(command_id));
+    properties.insert("replayed".into(), json!(replayed));
     properties.insert("source".into(), json!(AnalyticsSource::Command.as_str()));
     if let Some(correlation) = correlation_id(session) {
         properties.insert("correlation_id".into(), json!(correlation));

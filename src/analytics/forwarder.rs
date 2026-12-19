@@ -10,7 +10,9 @@ use super::properties::is_reserved_property;
 use super::redact::{redact_map, redact_value};
 use super::time::rfc3339_utc;
 use crate::bus::{Message, MessageKind, MessageRouter, SubscriptionPlan, TransportError};
+use crate::domain_event::DomainEventOccurrence;
 use crate::microsvc::Session;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Declarative mapping from a domain event name to an analytics event.
 #[derive(Debug, Clone)]
@@ -220,7 +222,8 @@ fn event_from_message(
     message: &Message,
 ) -> Option<AnalyticsEvent> {
     let config = client.config();
-    let payload = serde_json::from_slice::<Value>(message.payload()).unwrap_or(Value::Null);
+    let decoded = decode_event_payload(message)?;
+    let payload = &decoded.body;
     let session = session_from_message(message);
     let mut distinct = distinct_id(&session, config);
     if distinct == "anonymous" {
@@ -247,11 +250,17 @@ fn event_from_message(
         .unwrap_or_else(|| message.name().to_string());
 
     let mut properties = Map::new();
-    properties.insert(
-        "aggregate_type".into(),
-        json!(aggregate_type(message.name())),
-    );
-    if let Some(id) = aggregate_id(message.name(), &payload) {
+    let aggregate = if decoded.aggregate_type.is_empty() {
+        aggregate_type(message.name()).to_string()
+    } else {
+        decoded.aggregate_type.clone()
+    };
+    properties.insert("aggregate_type".into(), json!(aggregate));
+    if let Some(id) = decoded
+        .aggregate_id
+        .clone()
+        .or_else(|| aggregate_id(message.name(), payload))
+    {
         properties.insert("aggregate_id".into(), json!(id));
     }
     properties.insert("outcome".into(), json!("ok"));
@@ -263,11 +272,20 @@ fn event_from_message(
     if let Some(id) = message.id() {
         properties.insert("message_id".into(), json!(id));
     }
-    if let Some(correlation) = correlation_id(&session).or_else(|| {
-        message
-            .metadata(crate::trace_context::CORRELATION_ID)
-            .map(str::to_string)
-    }) {
+    if let Some(id) = decoded.occurrence_id.as_deref() {
+        properties.insert("occurrence_id".into(), json!(id));
+        properties.insert("idempotency_key".into(), json!(id));
+    } else if let Some(id) = message.id() {
+        properties.insert("idempotency_key".into(), json!(id));
+    }
+    if let Some(correlation) = correlation_id(&session)
+        .or_else(|| decoded.correlation_id.clone())
+        .or_else(|| {
+            message
+                .metadata(crate::trace_context::CORRELATION_ID)
+                .map(str::to_string)
+        })
+    {
         properties.insert("correlation_id".into(), json!(correlation));
     }
     if let Some(mapping) = mapping {
@@ -280,10 +298,7 @@ fn event_from_message(
         }
     }
     if config.capture_payload {
-        properties.insert(
-            "payload".into(),
-            redact_value(&payload, &config.redact_keys),
-        );
+        properties.insert("payload".into(), redact_value(payload, &config.redact_keys));
     }
     let properties = redact_map(&properties, &config.redact_keys);
 
@@ -292,10 +307,77 @@ fn event_from_message(
         distinct_id: distinct,
         group_id: group.clone(),
         org_id: group,
-        timestamp: rfc3339_utc(crate::time::now()),
+        timestamp: decoded
+            .timestamp
+            .unwrap_or_else(|| rfc3339_utc(crate::time::now())),
         properties,
         source: AnalyticsSource::DomainEvent,
     })
+}
+
+struct DecodedEventPayload {
+    body: Value,
+    occurrence_id: Option<String>,
+    aggregate_type: String,
+    aggregate_id: Option<String>,
+    correlation_id: Option<String>,
+    timestamp: Option<String>,
+}
+
+/// Decode a canonical [`DomainEventOccurrence`] when the bus payload is one.
+/// A payload that looks like an occurrence but fails validation is dropped
+/// rather than forwarded as opaque bytes. Any other JSON is a raw integration
+/// event.
+fn decode_event_payload(message: &Message) -> Option<DecodedEventPayload> {
+    match DomainEventOccurrence::from_canonical_bytes(message.payload()) {
+        Ok(occurrence) => {
+            let body =
+                serde_json::from_slice::<Value>(occurrence.body_bytes()).unwrap_or(Value::Null);
+            let aggregate_id = {
+                let id = occurrence.aggregate_id();
+                if id.is_empty() {
+                    None
+                } else {
+                    Some(id.to_string())
+                }
+            };
+            Some(DecodedEventPayload {
+                body,
+                occurrence_id: Some(occurrence.id().to_string()),
+                aggregate_type: occurrence.aggregate_type().to_string(),
+                aggregate_id,
+                correlation_id: occurrence
+                    .meta(crate::trace_context::CORRELATION_ID)
+                    .map(str::to_string),
+                timestamp: Some(rfc3339_utc(
+                    UNIX_EPOCH + Duration::from_millis(occurrence.occurred_at_unix_ms()),
+                )),
+            })
+        }
+        Err(_) if looks_like_occurrence(message.payload()) => {
+            tracing::warn!(
+                target: "distributed.analytics",
+                event = message.name(),
+                "dropping analytics copy of an invalid domain-event occurrence"
+            );
+            None
+        }
+        Err(_) => Some(DecodedEventPayload {
+            body: serde_json::from_slice::<Value>(message.payload()).unwrap_or(Value::Null),
+            occurrence_id: None,
+            aggregate_type: String::new(),
+            aggregate_id: None,
+            correlation_id: None,
+            timestamp: None,
+        }),
+    }
+}
+
+fn looks_like_occurrence(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|value| value.get("occurrence_version").cloned())
+        .is_some()
 }
 
 fn insert_custom_property(

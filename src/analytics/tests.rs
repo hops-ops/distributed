@@ -12,7 +12,7 @@ use crate::bus::{Bus, BusConsumer, InMemoryBus, Message, MessageKind, MessageRou
 use crate::command::{typed_command, PreparedCommand, Succeeded};
 use crate::command_dispatch::VerifiedPrincipal;
 use crate::microsvc::{CausalCommandContext, HandlerError, Routes, Service, Session, USER_ID_KEY};
-use crate::InMemoryRepository;
+use crate::{AggregateBuilder, InMemoryRepository};
 
 #[derive(Deserialize, crate::command::CommandInput)]
 struct PingInput {
@@ -596,5 +596,144 @@ async fn reserved_mapping_properties_do_not_overwrite_forwarder_fields() {
     assert_eq!(properties["title"], "milk");
     assert_eq!(properties["outcome"], "ok");
     assert_eq!(properties["source"], "domain_event");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn command_receipt_replay_is_marked_and_keeps_the_command_id_key() {
+    let sink = InMemoryAnalyticsSink::new();
+    let client = AnalyticsClient::start(
+        AnalyticsConfig::default().batch_size(1),
+        Arc::new(sink.clone()),
+    );
+    let service = ping_service(client.clone());
+    let id = command_id(9);
+    dispatch(&service, &id, json!({ "id": "t1" }), session_alice())
+        .await
+        .unwrap();
+    dispatch(&service, &id, json!({ "id": "t1" }), session_alice())
+        .await
+        .unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].properties["replayed"], false);
+    assert_eq!(events[1].properties["replayed"], true);
+    assert_eq!(events[0].properties["idempotency_key"], id);
+    assert_eq!(events[1].properties["idempotency_key"], id);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn occurrence_envelope_maps_decoded_body_and_redacts_nested_secrets() {
+    use crate::outbox_worker::OutboxStore;
+
+    #[derive(
+        Clone, Debug, PartialEq, Eq, Serialize, Deserialize, crate::domain_event::DomainState,
+    )]
+    #[domain_state(version = 1)]
+    struct SecretTodoState {
+        id: String,
+        title: String,
+        password: String,
+    }
+
+    #[derive(Default, crate::Snapshot)]
+    struct SecretTodo {
+        entity: crate::Entity,
+        title: String,
+        password: String,
+    }
+
+    impl From<&SecretTodo> for SecretTodoState {
+        fn from(todo: &SecretTodo) -> Self {
+            Self {
+                id: todo.entity.id().to_string(),
+                title: todo.title.clone(),
+                password: todo.password.clone(),
+            }
+        }
+    }
+
+    #[crate::sourced(
+        entity,
+        aggregate_type = "secret_todo",
+        domain_state = SecretTodoState
+    )]
+    impl SecretTodo {
+        #[event("secret_todo.created", version = 1, domain)]
+        fn create(&mut self, id: String, title: String, password: String) {
+            self.entity.set_id(id);
+            self.title = title;
+            self.password = password;
+        }
+    }
+
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.capture_payload = true;
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let repo = InMemoryRepository::new().aggregate::<SecretTodo>();
+    let mut todo = SecretTodo::default();
+    todo.create("t1".into(), "milk".into(), "hunter2".into())
+        .unwrap();
+    repo.publish_events().commit(&mut todo).await.unwrap();
+    let pending = repo.repo().outbox_store().pending(10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let occurrence = pending[0].domain_event_occurrence().unwrap();
+
+    let bus = InMemoryBus::new();
+    bus.publish_message(
+        Message::new(
+            occurrence.descriptor().name.to_string(),
+            MessageKind::Event,
+            pending[0].payload.clone(),
+        )
+        .with_id(occurrence.id().to_string()),
+    )
+    .await
+    .unwrap();
+    let forwarder = Arc::new(AnalyticsBusForwarder::new(
+        client.clone(),
+        vec![EventMapping::new("secret_todo.created").properties(["title", "password"])],
+    ));
+    bus.subscribe(forwarder, RunOptions::until_idle())
+        .await
+        .unwrap();
+    client.flush().await;
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].properties["title"], "milk");
+    assert_eq!(events[0].properties["password"], "[redacted]");
+    assert_eq!(events[0].properties["payload"]["password"], "[redacted]");
+    assert_eq!(events[0].properties["payload"]["title"], "milk");
+    assert_eq!(events[0].properties["occurrence_id"], occurrence.id());
+    assert_eq!(events[0].properties["idempotency_key"], occurrence.id());
+    assert_eq!(events[0].properties["aggregate_id"], "t1");
+    assert_eq!(events[0].properties["aggregate_type"], "secret_todo");
+    assert!(
+        !events[0].to_json().to_string().contains("hunter2"),
+        "secret must not reach the sink: {}",
+        events[0].to_json()
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_occurrence_envelope_is_not_forwarded() {
+    let sink = InMemoryAnalyticsSink::new();
+    let mut config = AnalyticsConfig::default().batch_size(1);
+    config.capture_payload = true;
+    let client = AnalyticsClient::start(config, Arc::new(sink.clone()));
+    let forwarder =
+        AnalyticsBusForwarder::new(client.clone(), vec![EventMapping::new("todo.created")]);
+    let message = Message::new(
+        "todo.created",
+        MessageKind::Event,
+        br#"{"occurrence_version":1,"body":"c2VjcmV0","password":"hunter2"}"#.to_vec(),
+    );
+    forwarder.dispatch(&message).await.unwrap();
+    client.flush().await;
+    assert!(sink.is_empty());
     client.shutdown().await;
 }

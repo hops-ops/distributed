@@ -14,6 +14,9 @@ pub(super) const RESERVED_PROPERTY_KEYS: &[&str] = &[
     "payload",
     "domain_event",
     "message_id",
+    "occurrence_id",
+    "idempotency_key",
+    "replayed",
     "custom",
 ];
 

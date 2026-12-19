@@ -124,12 +124,16 @@ fn posthog_event(event: &AnalyticsEvent) -> Value {
         properties.insert("$groups".into(), json!({ "organization": group }));
         properties.insert("org_id".into(), json!(group));
     }
-    json!({
+    let mut body = json!({
         "event": event.event_name,
         "distinct_id": event.distinct_id,
         "timestamp": event.timestamp,
         "properties": properties,
-    })
+    });
+    if let Some(insert_id) = event.properties.get("idempotency_key") {
+        body["properties"]["$insert_id"] = insert_id.clone();
+    }
+    body
 }
 
 #[async_trait]
