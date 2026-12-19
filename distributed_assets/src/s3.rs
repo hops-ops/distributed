@@ -7,7 +7,7 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::error::AssetError;
-use crate::storage::{verify_bytes, PresignUpload, PresignedUrl, StoragePresigner, VerifiedObject};
+use crate::storage::{PresignUpload, PresignedUrl, StoragePresigner, VerifiedObject};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -50,6 +50,8 @@ impl S3CompatibleStore {
             ));
         }
         let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| AssetError::unavailable(e.to_string()))?;
         Ok(Self { config, client })
@@ -59,24 +61,17 @@ impl S3CompatibleStore {
         let endpoint = self.config.endpoint.trim_end_matches('/');
         let parsed = reqwest::Url::parse(endpoint)
             .map_err(|e| AssetError::invalid(format!("invalid S3 endpoint: {e}")))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| AssetError::invalid("S3 endpoint has no host"))?
-            .to_string();
+        let host = signed_host(&parsed)?;
         let encoded_key = encode_key(key);
         if self.config.path_style {
             let url = format!("{endpoint}/{}/{encoded_key}", self.config.bucket);
             let canonical_uri = format!("/{}/{encoded_key}", self.config.bucket);
             Ok((url, host, canonical_uri))
         } else {
-            let url = format!(
-                "{}://{}.{}/{encoded_key}",
-                parsed.scheme(),
-                self.config.bucket,
-                host
-            );
+            let vhost = format!("{}.{host}", self.config.bucket);
+            let url = format!("{}://{vhost}/{encoded_key}", parsed.scheme());
             let canonical_uri = format!("/{encoded_key}");
-            Ok((url, format!("{}.{host}", self.config.bucket), canonical_uri))
+            Ok((url, vhost, canonical_uri))
         }
     }
 
@@ -98,12 +93,21 @@ impl S3CompatibleStore {
             "{}/{}/{}/s3/aws4_request",
             self.config.access_key, date, self.config.region
         );
+        let checksum = extra_headers
+            .iter()
+            .find(|(name, _)| name == "x-amz-checksum-sha256")
+            .map(|(_, value)| value.clone());
+        let signed_headers = if checksum.is_some() {
+            "host;x-amz-checksum-sha256"
+        } else {
+            "host"
+        };
         let mut query = [
             ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_string()),
             ("X-Amz-Credential", credential.clone()),
             ("X-Amz-Date", datetime.clone()),
             ("X-Amz-Expires", expires_secs.to_string()),
-            ("X-Amz-SignedHeaders", "host".to_string()),
+            ("X-Amz-SignedHeaders", signed_headers.to_string()),
         ];
         query.sort_by(|a, b| a.0.cmp(b.0));
         let canonical_query = query
@@ -111,8 +115,12 @@ impl S3CompatibleStore {
             .map(|(k, v)| format!("{}={}", uri_encode(k, true), uri_encode(v, true)))
             .collect::<Vec<_>>()
             .join("&");
+        let canonical_headers = match &checksum {
+            Some(value) => format!("host:{host}\nx-amz-checksum-sha256:{value}\n"),
+            None => format!("host:{host}\n"),
+        };
         let canonical_request = format!(
-            "{method}\n{canonical_uri}\n{canonical_query}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD"
+            "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\nUNSIGNED-PAYLOAD"
         );
         let scope = format!("{date}/{}/s3/aws4_request", self.config.region);
         let string_to_sign = format!(
@@ -134,11 +142,15 @@ impl S3CompatibleStore {
 #[async_trait]
 impl StoragePresigner for S3CompatibleStore {
     async fn presign_upload(&self, request: PresignUpload) -> Result<PresignedUrl, AssetError> {
+        let checksum = checksum_sha256_b64(&request.sha256)?;
         self.presign(
             "PUT",
             &request.key,
             request.expires,
-            vec![("content-type".into(), request.content_type)],
+            vec![
+                ("content-type".into(), request.content_type),
+                ("x-amz-checksum-sha256".into(), checksum),
+            ],
         )
     }
 
@@ -172,12 +184,68 @@ impl StoragePresigner for S3CompatibleStore {
                 response.status()
             )));
         }
-        let bytes = response
-            .bytes()
+        if let Some(len) = response.content_length() {
+            if len != expected_size {
+                return Err(AssetError::invalid(format!(
+                    "sha256 mismatch: object {key} is {len} bytes, expected {expected_size}"
+                )));
+            }
+        }
+        let mut hasher = sha2::Sha256::new();
+        let mut read = 0_u64;
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|e| AssetError::unavailable(e.to_string()))?;
-        verify_bytes(key, &bytes, expected_sha256, expected_size)
+            .map_err(|e| AssetError::unavailable(e.to_string()))?
+        {
+            read = read.saturating_add(chunk.len() as u64);
+            if read > expected_size {
+                return Err(AssetError::invalid(format!(
+                    "sha256 mismatch: object {key} exceeds {expected_size} bytes"
+                )));
+            }
+            hasher.update(&chunk);
+        }
+        if read != expected_size {
+            return Err(AssetError::invalid(format!(
+                "sha256 mismatch: object {key} is {read} bytes, expected {expected_size}"
+            )));
+        }
+        let actual = hex_encode(&hasher.finalize());
+        let expected = crate::ids::parse_sha256(expected_sha256)?;
+        if actual != expected {
+            return Err(AssetError::invalid(format!(
+                "sha256 mismatch: object {key} hashed to {actual}, expected {expected}"
+            )));
+        }
+        Ok(VerifiedObject {
+            key: key.to_string(),
+            sha256: actual,
+            byte_size: expected_size,
+        })
     }
+}
+
+fn signed_host(parsed: &reqwest::Url) -> Result<String, AssetError> {
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AssetError::invalid("S3 endpoint has no host"))?;
+    Ok(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+fn checksum_sha256_b64(sha256_hex: &str) -> Result<String, AssetError> {
+    let digest = crate::ids::parse_sha256(sha256_hex)?;
+    let mut bytes = Vec::with_capacity(32);
+    for pair in digest.as_bytes().as_chunks::<2>().0 {
+        let hex = std::str::from_utf8(pair).map_err(|e| AssetError::invalid(e.to_string()))?;
+        bytes.push(u8::from_str_radix(hex, 16).map_err(|e| AssetError::invalid(e.to_string()))?);
+    }
+    use base64::Engine as _;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 fn signing_key(secret: &str, date: &str, region: &str) -> Vec<u8> {
@@ -277,5 +345,21 @@ mod tests {
         assert!(signed.url.contains("X-Amz-Signature="));
         assert!(signed.url.contains("/assets/assets/abc"));
         assert_eq!(signed.method, "PUT");
+    }
+
+    #[test]
+    fn path_style_preserves_endpoint_port() {
+        let store = S3CompatibleStore::new(S3Config {
+            endpoint: "http://localhost:9000".into(),
+            region: "us-east-1".into(),
+            bucket: "assets".into(),
+            access_key: "AKID".into(),
+            secret_key: "SECRET".into(),
+            path_style: true,
+        })
+        .unwrap();
+        let (url, host, _) = store.object_url("assets/abc").unwrap();
+        assert_eq!(host, "localhost:9000");
+        assert!(url.starts_with("http://localhost:9000/assets/assets/abc"));
     }
 }

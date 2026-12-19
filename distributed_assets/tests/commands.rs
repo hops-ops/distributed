@@ -2,6 +2,8 @@
 
 use distributed::microsvc::cell_host::{AggregateCell, CellCommandIdentity};
 use distributed::microsvc::{CausalDispatchError, Session, ROLE_KEY, USER_ID_KEY};
+use std::sync::Arc;
+
 use distributed_assets::{
     sha256_hex, storage_key_for, Asset, AssetPack, Commit, Fail, InMemoryObjectStore, PackMember,
     Publish, Register, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE, STATUS_FAILED, STATUS_PENDING,
@@ -41,11 +43,11 @@ where
     Ok(result.payload().clone())
 }
 
-fn asset_cell(id: &str) -> AggregateCell<Asset> {
+fn asset_cell(id: &str, store: Arc<InMemoryObjectStore>) -> AggregateCell<Asset> {
     AggregateCell::<Asset>::new(id)
         .unwrap()
         .mount(Register)
-        .mount(Commit)
+        .mount(Commit::new(store))
         .mount(Fail)
 }
 
@@ -69,7 +71,9 @@ fn register_input(sha: &str) -> serde_json::Value {
 async fn register_and_commit_round_trip() {
     let bytes = b"hello-asset";
     let sha = sha256_hex(bytes);
-    let cell = asset_cell(&sha);
+    let store = Arc::new(InMemoryObjectStore::new());
+    store.put(storage_key_for(&sha), bytes.to_vec());
+    let cell = asset_cell(&sha, store);
     let registered = dispatch(
         &cell,
         "asset.register",
@@ -89,8 +93,6 @@ async fn register_and_commit_round_trip() {
         "0190a000-0000-7000-8000-000000000002",
         json!({
             "asset_id": sha,
-            "observed_sha256": sha,
-            "observed_size": 11,
             "storage_url": "memory://assets/x"
         }),
         session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
@@ -103,7 +105,7 @@ async fn register_and_commit_round_trip() {
 #[tokio::test]
 async fn replaying_the_same_command_id_is_idempotent() {
     let sha = sha256_hex(b"hello-asset");
-    let cell = asset_cell(&sha);
+    let cell = asset_cell(&sha, Arc::new(InMemoryObjectStore::new()));
     let input = register_input(&sha);
     let session = session(Some("alice"), Some(ASSET_PUBLISHER_ROLE));
     let first = dispatch(
@@ -131,7 +133,7 @@ async fn replaying_the_same_command_id_is_idempotent() {
 #[tokio::test]
 async fn anonymous_and_wrong_role_are_unauthorized() {
     let sha = sha256_hex(b"hello-asset");
-    let cell = asset_cell(&sha);
+    let cell = asset_cell(&sha, Arc::new(InMemoryObjectStore::new()));
     let anonymous = dispatch(
         &cell,
         "asset.register",
@@ -168,8 +170,9 @@ async fn anonymous_and_wrong_role_are_unauthorized() {
 #[tokio::test]
 async fn commit_rejects_sha256_mismatch_and_marks_failed() {
     let sha = sha256_hex(b"hello-asset");
-    let other = sha256_hex(b"tampered");
-    let cell = asset_cell(&sha);
+    let store = Arc::new(InMemoryObjectStore::new());
+    store.put(storage_key_for(&sha), b"tampered!!!".to_vec());
+    let cell = asset_cell(&sha, store);
     dispatch(
         &cell,
         "asset.register",
@@ -185,8 +188,6 @@ async fn commit_rejects_sha256_mismatch_and_marks_failed() {
         "0190a000-0000-7000-8000-000000000031",
         json!({
             "asset_id": sha,
-            "observed_sha256": other,
-            "observed_size": 11,
             "storage_url": null
         }),
         session(Some("alice"), Some(ASSET_PUBLISHER_ROLE)),
@@ -208,7 +209,7 @@ async fn commit_rejects_sha256_mismatch_and_marks_failed() {
 #[tokio::test]
 async fn publisher_cannot_fail_an_asset_admin_can() {
     let sha = sha256_hex(b"hello-asset");
-    let cell = asset_cell(&sha);
+    let cell = asset_cell(&sha, Arc::new(InMemoryObjectStore::new()));
     dispatch(
         &cell,
         "asset.register",

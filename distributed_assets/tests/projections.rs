@@ -6,8 +6,9 @@ use distributed::outbox::OutboxMessage;
 use distributed::read_model::ReadModelWorkspaceExt;
 use distributed::table::{RowKey, RowValue};
 use distributed_assets::{
-    projection_mounts, read_model_catalog, sha256_hex, Asset, AssetPack, AssetPackVersions, Assets,
-    PackMember, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
+    asset_tag_rows, pack_member_rows, projection_mounts, read_model_catalog, sha256_hex, Asset,
+    AssetPack, AssetPackMembers, AssetPackVersions, AssetTags, Assets, PackMember, APPLICATION,
+    ASSETS, ASSET_PACK_VERSIONS,
 };
 
 #[tokio::test]
@@ -75,6 +76,36 @@ async fn registered_and_verified_events_upsert_the_assets_row() {
     assert_eq!(row.data.verification_status, "verified");
     assert_eq!(row.data.uploader, "alice");
     assert!(row.data.tags_csv.contains(",hero,"));
+
+    let mut workspace = stores.read_models.workspace();
+    for tag in asset_tag_rows(&distributed_assets::AssetState {
+        asset_id: row.data.asset_id.clone(),
+        sha256: row.data.sha256.clone(),
+        mime_type: row.data.mime_type.clone(),
+        byte_size: row.data.byte_size as u64,
+        storage_key: row.data.storage_key.clone(),
+        storage_url: row.data.storage_url.clone(),
+        tags: row.data.tags.clone(),
+        tags_csv: row.data.tags_csv.clone(),
+        license: row.data.license.clone(),
+        uploader: row.data.uploader.clone(),
+        verification_status: row.data.verification_status.clone(),
+        failure_reason: row.data.failure_reason.clone(),
+    }) {
+        workspace.upsert(&tag).unwrap();
+    }
+    workspace.commit().await.unwrap();
+    let tagged = stores
+        .read_models
+        .workspace()
+        .load::<AssetTags>(RowKey::new([
+            ("tag", RowValue::String("hero".into())),
+            ("asset_id", RowValue::String(sha.clone())),
+        ]))
+        .one()
+        .await
+        .unwrap();
+    assert!(tagged.is_some());
 }
 
 #[tokio::test]
@@ -132,4 +163,32 @@ async fn pack_publish_projects_a_version_row() {
         .expect("pack version row");
     assert_eq!(row.data.member_count, 1);
     assert_eq!(row.data.published_by, "alice");
+
+    let mut workspace = stores.read_models.workspace();
+    for member in pack_member_rows(&distributed_assets::AssetPackState {
+        pack_id: row.data.pack_id.clone(),
+        version: row.data.version.clone(),
+        manifest_sha256: row.data.manifest_sha256.clone(),
+        published_by: row.data.published_by.clone(),
+        member_count: row.data.member_count as u64,
+        members: row.data.members.clone(),
+    }) {
+        workspace.upsert(&member).unwrap();
+    }
+    workspace.commit().await.unwrap();
+    let stored = stores
+        .read_models
+        .workspace()
+        .load::<AssetPackMembers>(RowKey::new([
+            ("pack_id", RowValue::String("biome-kit".into())),
+            ("version", RowValue::String("1.0.0".into())),
+            (
+                "asset_id",
+                RowValue::String(row.data.members[0].asset_id.clone()),
+            ),
+        ]))
+        .one()
+        .await
+        .unwrap();
+    assert!(stored.is_some());
 }

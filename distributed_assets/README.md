@@ -28,7 +28,8 @@ only. Rendering, Blender and game-specific packing stay in the caller.
    size, tags and license. The aggregate is `pending`.
 2. The storage adapter issues a presigned PUT for `assets/{sha256}`.
 3. The client uploads bytes to object storage.
-4. `asset.commit` reads the object, hashes it, and records `verified` or
-   rejects a mismatch (`failed`).
+4. `asset.commit` (or [`AssetRegistry::commit_verified`](src/registry.rs))
+   reads the object, hashes it, and records `verified` or `failed`. The
+   public command does not accept a caller-supplied digest.
 
 See the crate docs in `src/lib.rs`.

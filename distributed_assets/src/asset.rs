@@ -14,6 +14,8 @@ pub const ASSET: &str = "asset";
 pub const REGISTER: &str = "asset.register";
 /// Commit / verify command.
 pub const COMMIT: &str = "asset.commit";
+/// Admin commit / verify command.
+pub const ADMIN_COMMIT: &str = "asset.admin_commit";
 /// Record a verification failure.
 pub const FAIL: &str = "asset.fail";
 /// Replace metadata tags.
@@ -178,16 +180,13 @@ pub struct RegisterAsset {
     pub license: String,
 }
 
-/// `asset.commit` input. `observed_sha256` is the digest of the stored bytes.
+/// `asset.commit` input. The handler hashes object storage; callers do not
+/// supply the observed digest.
 #[derive(Debug, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct CommitAsset {
     /// Asset id.
     pub asset_id: String,
-    /// Digest computed from object storage.
-    pub observed_sha256: String,
-    /// Size observed in object storage.
-    pub observed_size: u64,
     /// URL recorded after a successful commit.
     pub storage_url: Option<String>,
 }
@@ -289,11 +288,12 @@ impl Asset {
                 "mime_type must be 1..=255 bytes".into(),
             ));
         }
-        if byte_size == 0 {
+        if byte_size == 0 || byte_size > i64::MAX as u64 {
             return Err(AssetCommandError::Invalid(
-                "byte_size must be greater than zero".into(),
+                "byte_size must be between 1 and i64::MAX".into(),
             ));
         }
+        let mime_type = mime_type.trim();
         if license.len() > 512 {
             return Err(AssetCommandError::Invalid(
                 "license must be at most 512 bytes".into(),
@@ -319,7 +319,7 @@ impl Asset {
         self.registered(
             asset_id,
             sha256.clone(),
-            mime_type.trim().to_string(),
+            mime_type.to_string(),
             byte_size,
             storage_key_for(&sha256),
             storage_url,
@@ -331,19 +331,13 @@ impl Asset {
     }
 
     /// Mark the asset verified when the observed digest matches.
-    #[command(
-        "asset.commit",
-        shard = asset_id,
-        load = required,
-        input = CommitAsset,
-        outcome = Succeeded<AssetState>,
-        payload = AssetState::from_asset,
-        roles = ["asset-publisher", "asset-admin"],
-        field = "assets_commit"
-    )]
+    ///
+    /// Public `asset.commit` / `asset.admin_commit` mounts verify object
+    /// storage first and then call this transition with the server-derived
+    /// digest. Callers must not treat a client-supplied observation as proof.
     pub fn commit(
         &mut self,
-        #[principal] actor: &str,
+        actor: &str,
         asset_id: &str,
         observed_sha256: &str,
         observed_size: u64,
@@ -380,19 +374,9 @@ impl Asset {
     }
 
     /// Admin commit of any uploader's asset. Hash verification is unchanged.
-    #[command(
-        "asset.admin_commit",
-        shard = asset_id,
-        load = required,
-        input = CommitAsset,
-        outcome = Succeeded<AssetState>,
-        payload = AssetState::from_asset,
-        roles = ["asset-admin"],
-        field = "assets_admin_commit"
-    )]
     pub fn admin_commit(
         &mut self,
-        #[principal] actor: &str,
+        actor: &str,
         asset_id: &str,
         observed_sha256: &str,
         observed_size: u64,

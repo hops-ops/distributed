@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::asset::{Asset, AssetState, STATUS_VERIFIED};
 use crate::error::AssetError;
 use crate::ids::{parse_sha256, storage_key_for};
-use crate::rbac::can_publish_assets;
+use crate::rbac::can_mutate_asset;
 use crate::storage::{PresignUpload, PresignedUrl, StoragePresigner, DEFAULT_PRESIGN_TTL};
 use distributed::microsvc::Session;
 
@@ -35,13 +35,22 @@ impl<S: StoragePresigner> AssetRegistry<S> {
         asset: &Asset,
         expires: Duration,
     ) -> Result<PresignedUrl, AssetError> {
-        if !can_publish_assets(session) {
+        let actor = session
+            .user_id()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| AssetError::forbidden("presign requires a principal"))?;
+        if !can_mutate_asset(session, actor, asset.uploader()) {
             return Err(AssetError::forbidden(
-                "presign requires asset-publisher or asset-admin",
+                "presign requires the uploader or asset-admin",
             ));
         }
         if asset.sha256().is_empty() {
             return Err(AssetError::invalid("asset is not registered"));
+        }
+        if asset.verification_status() == STATUS_VERIFIED {
+            return Err(AssetError::invalid(
+                "verified assets cannot be uploaded again",
+            ));
         }
         let state = asset.state();
         self.storage
@@ -62,14 +71,15 @@ impl<S: StoragePresigner> AssetRegistry<S> {
         asset: &mut Asset,
         storage_url: Option<String>,
     ) -> Result<AssetState, AssetError> {
-        if !can_publish_assets(session) {
-            return Err(AssetError::forbidden(
-                "commit requires asset-publisher or asset-admin",
-            ));
-        }
         let actor = session
             .user_id()
+            .filter(|id| !id.is_empty())
             .ok_or_else(|| AssetError::forbidden("commit requires a principal"))?;
+        if !can_mutate_asset(session, actor, asset.uploader()) {
+            return Err(AssetError::forbidden(
+                "commit requires the uploader or asset-admin",
+            ));
+        }
         let state = asset.state();
         let key = if state.storage_key.is_empty() {
             storage_key_for(&state.sha256)

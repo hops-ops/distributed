@@ -24,6 +24,10 @@ pub fn is_sha256_hex(value: &str) -> bool {
 }
 
 /// Normalize and validate a SHA-256 hex digest.
+///
+/// Digests are accepted in either case and stored lowercase. Command inputs
+/// that also serve as aggregate ids must already be canonical; see
+/// [`parse_asset_id`].
 pub fn parse_sha256(value: &str) -> Result<String, AssetError> {
     let digest = value.trim().to_ascii_lowercase();
     if !is_sha256_hex(&digest) {
@@ -34,10 +38,17 @@ pub fn parse_sha256(value: &str) -> Result<String, AssetError> {
     Ok(digest)
 }
 
-/// Asset IDs are the content hash.
+/// Asset IDs are the content hash and must already be canonical lowercase.
+///
+/// Routing and cell load use the raw input field, so an uppercase id would
+/// address a different stream than the lowercase entity created at register.
 pub fn parse_asset_id(value: &str) -> Result<String, AssetError> {
-    parse_sha256(value)
-        .map_err(|_| AssetError::invalid("asset_id must be the lowercase hex SHA-256 of the bytes"))
+    if !is_sha256_hex(value) {
+        return Err(AssetError::invalid(
+            "asset_id must be the lowercase hex SHA-256 of the bytes",
+        ));
+    }
+    Ok(value.to_string())
 }
 
 /// Object key for an asset's bytes.
@@ -45,12 +56,11 @@ pub fn storage_key_for(sha256: &str) -> String {
     format!("assets/{sha256}")
 }
 
-/// Validate a pack id: 1..=128 bytes of `[A-Za-z0-9._-]`.
+/// Validate a pack id: 1..=128 bytes of `[A-Za-z0-9._-]`, no surrounding space.
 pub fn parse_pack_id(value: &str) -> Result<String, AssetError> {
-    let id = value.trim();
-    if id.is_empty()
-        || id.len() > 128
-        || !id
+    if value.is_empty()
+        || value.len() > 128
+        || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
@@ -58,15 +68,14 @@ pub fn parse_pack_id(value: &str) -> Result<String, AssetError> {
             "pack_id must be 1..=128 characters of [A-Za-z0-9._-]",
         ));
     }
-    Ok(id.to_string())
+    Ok(value.to_string())
 }
 
 /// Validate a pack version label.
 pub fn parse_pack_version(value: &str) -> Result<String, AssetError> {
-    let version = value.trim();
-    if version.is_empty()
-        || version.len() > 64
-        || !version
+    if value.is_empty()
+        || value.len() > 64
+        || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
@@ -74,7 +83,7 @@ pub fn parse_pack_version(value: &str) -> Result<String, AssetError> {
             "pack version must be 1..=64 characters of [A-Za-z0-9._-]",
         ));
     }
-    Ok(version.to_string())
+    Ok(value.to_string())
 }
 
 /// Canonical digest of a pack manifest (sorted `asset_id:sha256` lines).
@@ -95,17 +104,17 @@ pub fn normalize_tags(tags: &[String]) -> Result<Vec<String>, AssetError> {
         if tag.is_empty() {
             continue;
         }
-        if tag.len() > 64 || tag.chars().any(|c| c.is_control()) {
+        if tag.len() > 64 || tag.contains(',') || tag.chars().any(|c| c.is_control()) {
             return Err(AssetError::invalid(
-                "each tag must be 1..=64 bytes without control characters",
+                "each tag must be 1..=64 bytes without commas or control characters",
             ));
         }
         if !out.iter().any(|existing| existing == tag) {
+            if out.len() == 32 {
+                return Err(AssetError::invalid("an asset may have at most 32 tags"));
+            }
             out.push(tag.to_string());
         }
-    }
-    if out.len() > 32 {
-        return Err(AssetError::invalid("an asset may have at most 32 tags"));
     }
     out.sort();
     Ok(out)
@@ -131,6 +140,9 @@ mod tests {
             parse_sha256(upper).unwrap(),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+        assert!(parse_asset_id(upper).is_err());
+        assert!(parse_pack_id(" biome-kit ").is_err());
+        assert!(normalize_tags(&["hero,biome".into()]).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use distributed::graphql::{GraphqlEngine, IdentityConfig, ReadModels};
 use distributed::microsvc::{Session, SqlStores, SqliteStores, ROLE_KEY, USER_ID_KEY};
 use distributed::read_model::ReadModelWorkspaceExt;
 use distributed_assets::{
-    read_model_catalog, sha256_hex, AssetPackVersions, Assets, PackMember, APPLICATION,
+    read_model_catalog, sha256_hex, AssetPackVersions, AssetTags, Assets, PackMember, APPLICATION,
     ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE,
 };
 
@@ -13,6 +13,7 @@ fn read_models() -> ReadModels {
     ReadModels::new(APPLICATION)
         .model::<Assets>()
         .model::<AssetPackVersions>()
+        .model::<AssetTags>()
 }
 
 fn session(role: &str) -> Session {
@@ -51,6 +52,12 @@ async fn seed(stores: &SqliteStores, sha: &str) {
                 asset_id: sha.to_string(),
                 sha256: sha.to_string(),
             }],
+        })
+        .unwrap();
+    workspace
+        .upsert(&AssetTags {
+            tag: "hero".into(),
+            asset_id: sha.to_string(),
         })
         .unwrap();
     workspace.commit().await.unwrap();
@@ -108,6 +115,18 @@ async fn queries_assets_by_id_hash_tag_and_pack_version() {
         .await;
     let by_tag = serde_json::to_value(&by_tag).unwrap();
     assert_eq!(by_tag["data"]["assets"][0]["asset_id"], sha, "{by_tag}");
+
+    let by_tag_row = engine
+        .execute(
+            &publisher,
+            Request::new(r#"{ asset_tags(where: { tag: { _eq: "hero" } }) { tag asset_id } }"#),
+        )
+        .await;
+    let by_tag_row = serde_json::to_value(&by_tag_row).unwrap();
+    assert_eq!(
+        by_tag_row["data"]["asset_tags"][0]["asset_id"], sha,
+        "{by_tag_row}"
+    );
 
     let by_pack = engine
         .execute(

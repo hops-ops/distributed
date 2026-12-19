@@ -25,6 +25,7 @@
 #![warn(missing_docs)]
 
 mod asset;
+mod commands;
 mod error;
 mod ids;
 mod memory;
@@ -39,9 +40,10 @@ mod storage;
 
 pub use asset::{
     actor_can_mutate, tags_csv, Asset, AssetCommandError, AssetState, CommitAsset, FailAsset,
-    RegisterAsset, RetagAsset, ASSET, COMMIT, FAIL, REGISTER, RETAG, STATUS_FAILED, STATUS_PENDING,
-    STATUS_VERIFIED,
+    RegisterAsset, RetagAsset, ADMIN_COMMIT, ASSET, COMMIT, FAIL, REGISTER, RETAG, STATUS_FAILED,
+    STATUS_PENDING, STATUS_VERIFIED,
 };
+pub use commands::{AdminCommit, Commit};
 pub use error::{AssetError, AssetErrorKind};
 pub use ids::{
     is_sha256_hex, manifest_sha256, normalize_tags, parse_asset_id, parse_pack_id,
@@ -53,8 +55,8 @@ pub use pack::{
     PUBLISH,
 };
 pub use projections::{
-    projection_mounts, read_model_catalog, SaveAsset, SaveAssetPackVersion, APPLICATION, ASSETS,
-    ASSET_PACK_VERSIONS,
+    asset_tag_rows, pack_member_rows, projection_mounts, read_model_catalog, SaveAsset,
+    SaveAssetPackVersion, APPLICATION, ASSETS, ASSET_PACK_VERSIONS,
 };
 pub use rbac::{
     can_publish_assets, is_asset_admin, ASSET_ADMIN_ROLE, ASSET_PUBLISHER_ROLE, ASSET_WRITE_ROLES,
@@ -68,7 +70,7 @@ pub use storage::{
     DEFAULT_PRESIGN_TTL,
 };
 
-/// Generated command mounts (`Register`, `Commit`, `Publish`, ...).
-pub use asset::{AdminCommit, AdminRetag, Commit, Fail, Register, Retag};
+/// Generated command mounts (`Register`, `Fail`, `Publish`, ...).
+pub use asset::{AdminRetag, Fail, Register, Retag};
 /// Generated pack command mount.
 pub use pack::Publish;

@@ -7,12 +7,14 @@ use distributed::projection::LocalProjectionMounts;
 use distributed::read_model::RelationalReadModel;
 use distributed::table::ReadModelCatalog;
 
+use crate::asset::AssetState;
 use crate::asset::{
     AssetFailedDomainEvent, AssetRegisteredDomainEvent, AssetRetaggedDomainEvent,
     AssetVerifiedDomainEvent,
 };
 use crate::pack::AssetPackPublishedDomainEvent;
-use crate::read_models::{AssetPackVersions, Assets};
+use crate::pack::AssetPackState;
+use crate::read_models::{AssetPackMembers, AssetPackVersions, AssetTags, Assets};
 
 /// Application name for the asset catalog.
 pub const APPLICATION: &str = "distributed-assets";
@@ -77,6 +79,32 @@ pub fn read_model_catalog() -> ReadModelCatalog {
         .table_schema(AssetPackVersions::schema().clone())
         .table_schema(crate::read_models::AssetTags::schema().clone())
         .table_schema(crate::read_models::AssetPackMembers::schema().clone())
+}
+
+/// Tag lookup rows for one asset state.
+pub fn asset_tag_rows(state: &AssetState) -> Vec<AssetTags> {
+    state
+        .tags
+        .iter()
+        .map(|tag| AssetTags {
+            tag: tag.clone(),
+            asset_id: state.asset_id.clone(),
+        })
+        .collect()
+}
+
+/// Member lookup rows for one pack version.
+pub fn pack_member_rows(state: &AssetPackState) -> Vec<AssetPackMembers> {
+    state
+        .members
+        .iter()
+        .map(|member| AssetPackMembers {
+            pack_id: state.pack_id.clone(),
+            version: state.version.clone(),
+            asset_id: member.asset_id.clone(),
+            sha256: member.sha256.clone(),
+        })
+        .collect()
 }
 
 /// Projection mounts for a consumer service named [`APPLICATION`].

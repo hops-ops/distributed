@@ -17,10 +17,11 @@ graphql = ["distributed/graphql"]
 # SQLite stores for projections and integration tests.
 sqlite = ["distributed/sqlite"]
 # S3/R2-compatible SigV4 presigner and object GET for sha256 verification.
-s3 = ["dep:reqwest", "dep:hmac"]
+s3 = ["dep:reqwest", "dep:hmac", "dep:base64"]
 
 [dependencies]
 async-trait = "0.1"
+base64 = { version = "0.23", optional = true }
 distributed = { workspace = true }
 hmac = { version = "0.12", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
