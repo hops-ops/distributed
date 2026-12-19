@@ -1,10 +1,12 @@
 //! Mute / block lists and whisper / chat settings.
 //!
-//! One [`CommunicationPreferences`] per principal.
+//! One [`CommunicationPreferences`] per `player_id`. Commands carry
+//! `player_id` as the cell shard and check it against the session principal.
 
 #![allow(missing_docs)]
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +90,7 @@ impl CommunicationPreferences {
     /// Create default preferences (whispers and chat allowed). Idempotent.
     #[command(
         "communication_preferences.initialize",
-        shard = principal,
+        shard = player_id,
         load = or_create,
         outcome = succeeded,
         roles = ["player"]
@@ -96,20 +98,20 @@ impl CommunicationPreferences {
     pub fn initialize(
         &mut self,
         #[principal] principal: &str,
-        _input: EmptyInput,
+        input: EmptyInput,
     ) -> Result<CommunicationPreferencesState, String> {
+        let player_id = require_actor(principal, &input.player_id)?;
         if !self.player_id.is_empty() {
             return Ok(self.state());
         }
-        self.initialized(principal.to_string())
-            .map_err(|e| e.to_string())?;
+        self.initialized(player_id).map_err(|e| e.to_string())?;
         Ok(self.state())
     }
 
     /// Mute `target_id`. Already muted is a no-op.
     #[command(
         "communication_preferences.mute",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -119,6 +121,7 @@ impl CommunicationPreferences {
         #[principal] principal: &str,
         input: TargetInput,
     ) -> Result<CommunicationPreferencesState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let target = self.require_other(principal, &input.target_id)?;
         if self.muted.iter().any(|id| id == &target) {
@@ -134,7 +137,7 @@ impl CommunicationPreferences {
     /// Unmute `target_id`. Already unmuted is a no-op.
     #[command(
         "communication_preferences.unmute",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -144,6 +147,7 @@ impl CommunicationPreferences {
         #[principal] principal: &str,
         input: TargetInput,
     ) -> Result<CommunicationPreferencesState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let target = require_id("target_id", &input.target_id)?;
         if !self.muted.iter().any(|id| id == &target) {
@@ -156,7 +160,7 @@ impl CommunicationPreferences {
     /// Block `target_id`. Already blocked is a no-op.
     #[command(
         "communication_preferences.block",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -166,6 +170,7 @@ impl CommunicationPreferences {
         #[principal] principal: &str,
         input: TargetInput,
     ) -> Result<CommunicationPreferencesState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let target = self.require_other(principal, &input.target_id)?;
         if self.blocked.iter().any(|id| id == &target) {
@@ -181,7 +186,7 @@ impl CommunicationPreferences {
     /// Unblock `target_id`. Already unblocked is a no-op.
     #[command(
         "communication_preferences.unblock",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -191,6 +196,7 @@ impl CommunicationPreferences {
         #[principal] principal: &str,
         input: TargetInput,
     ) -> Result<CommunicationPreferencesState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let target = require_id("target_id", &input.target_id)?;
         if !self.blocked.iter().any(|id| id == &target) {
@@ -203,7 +209,7 @@ impl CommunicationPreferences {
     /// Replace whisper / chat flags. Unchanged flags are a no-op.
     #[command(
         "communication_preferences.set_chat",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -213,6 +219,7 @@ impl CommunicationPreferences {
         #[principal] principal: &str,
         input: ChatSettingsInput,
     ) -> Result<CommunicationPreferencesState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         if self.allow_whispers == input.allow_whispers
             && self.allow_party_chat == input.allow_party_chat
@@ -298,15 +305,20 @@ impl CommunicationPreferences {
     }
 }
 
-/// Empty input for commands that take only the session principal.
+/// Preferences owner (the cell shard).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
-pub struct EmptyInput {}
+pub struct EmptyInput {
+    /// Player whose preferences to initialize.
+    pub player_id: String,
+}
 
 /// Mute / block target.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct TargetInput {
+    /// Preferences owner (the cell shard).
+    pub player_id: String,
     /// Player to mute or block.
     pub target_id: String,
 }
@@ -315,12 +327,37 @@ pub struct TargetInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct ChatSettingsInput {
+    /// Preferences owner (the cell shard).
+    pub player_id: String,
     /// Incoming whispers accepted.
     pub allow_whispers: bool,
     /// Party chat accepted.
     pub allow_party_chat: bool,
     /// Guild chat accepted.
     pub allow_guild_chat: bool,
+}
+
+fn require_actor(principal: &str, player_id: &str) -> Result<String, String> {
+    let player_id = require_id("player_id", player_id)?;
+    if principal == player_id {
+        Ok(player_id)
+    } else {
+        Err("not your preferences".into())
+    }
+}
+
+/// Install every communication-preferences command on service routes.
+pub fn install_communication_preferences<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = CommunicationPreferences> + Send + Sync + 'static,
+{
+    routes
+        .mount(Initialize)
+        .mount(Mute)
+        .mount(Unmute)
+        .mount(Block)
+        .mount(Unblock)
+        .mount(SetChat)
 }
 
 /// Mount every communication-preferences command.
@@ -341,7 +378,14 @@ mod tests {
 
     fn ready() -> CommunicationPreferences {
         let mut prefs = CommunicationPreferences::default();
-        prefs.initialize("p1", EmptyInput {}).unwrap();
+        prefs
+            .initialize(
+                "p1",
+                EmptyInput {
+                    player_id: "p1".into(),
+                },
+            )
+            .unwrap();
         prefs
     }
 
@@ -352,6 +396,7 @@ mod tests {
             .mute(
                 "p1",
                 TargetInput {
+                    player_id: "p1".into(),
                     target_id: "p2".into(),
                 },
             )
@@ -360,6 +405,7 @@ mod tests {
             .mute(
                 "p1",
                 TargetInput {
+                    player_id: "p1".into(),
                     target_id: "p2".into(),
                 },
             )
@@ -369,6 +415,7 @@ mod tests {
             .mute(
                 "p1",
                 TargetInput {
+                    player_id: "p1".into(),
                     target_id: "p1".into(),
                 },
             )

@@ -1251,6 +1251,28 @@ job_command!(
     handle_saga_cancel
 );
 
+/// Install every generation-job command on service routes.
+pub fn install_generation_job<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = GenerationJob> + Send + Sync + 'static,
+{
+    routes
+        .mount(Submit)
+        .mount(RecordDispatch)
+        .mount(Heartbeat)
+        .mount(Complete)
+        .mount(Verify)
+        .mount(AttachReview)
+        .mount(RecordModeration)
+        .mount(MarkReady)
+        .mount(Retry)
+        .mount(Fail)
+        .mount(Cancel)
+        .mount(SagaGenerate)
+        .mount(SagaVerify)
+        .mount(SagaCancel)
+}
+
 /// Mount every generation-job command.
 pub fn mount_generation_job(cell: AggregateCell<GenerationJob>) -> AggregateCell<GenerationJob> {
     cell.mount(Submit)

@@ -194,7 +194,7 @@ impl Wallet {
     /// `transaction_id` is a no-op.
     #[command(
         "wallet.debit",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -226,7 +226,7 @@ impl Wallet {
     /// tombstoned hold id is rejected.
     #[command(
         "wallet.hold",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -304,7 +304,7 @@ impl Wallet {
     /// Release a hold back to available. Missing hold records a tombstone.
     #[command(
         "wallet.release_hold",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -921,6 +921,7 @@ macro_rules! wallet_transfer_command {
                         Succeeded<WalletTransferReceipt>,
                     >($command))
                     .roles([TRANSPORT_ROLE])
+                    .shard_by(|input: &WalletTransferInput| input.player_id.clone())
                     .handle(handle_wallet_transfer)
             }
         }

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -211,6 +212,14 @@ pub struct PublishCatalogInput {
     pub items: Vec<ItemDefInput>,
     /// Loot tables.
     pub loot_tables: Vec<LootTableInput>,
+}
+
+/// Install catalog commands on service routes.
+pub fn install_item_catalog<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = ItemCatalog> + Send + Sync + 'static,
+{
+    routes.mount(Publish)
 }
 
 /// Mount catalog commands.

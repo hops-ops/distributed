@@ -8,12 +8,12 @@ pub mod board;
 pub mod season_rollover;
 
 pub use board::{
-    mount_leaderboard, AroundQuery, BoardIdInput, Leaderboard, LeaderboardEntry, LeaderboardState,
-    OpenBoardInput, RankQuery, SubmitScoreInput, TopQuery, LEADERBOARD, POLICY_BEST,
-    POLICY_CUMULATIVE, POLICY_REPLACE, SCOPE_FRIEND, SCOPE_GLOBAL, SCOPE_GUILD, SCOPE_REGIONAL,
-    SORT_HIGHEST, SORT_LOWEST,
+    install_leaderboard, mount_leaderboard, AroundQuery, BoardIdInput, Leaderboard,
+    LeaderboardEntry, LeaderboardState, OpenBoardInput, RankQuery, SubmitScoreInput, TopQuery,
+    LEADERBOARD, POLICY_BEST, POLICY_CUMULATIVE, POLICY_REPLACE, SCOPE_FRIEND, SCOPE_GLOBAL,
+    SCOPE_GUILD, SCOPE_REGIONAL, SORT_HIGHEST, SORT_LOWEST,
 };
 pub use season_rollover::{
-    mount_season_rollover, CloseSeasonInput, RewardBracket, RewardIntent, SeasonRollover,
-    SeasonRolloverState, SEASON_ROLLOVER,
+    install_season_rollover, mount_season_rollover, CloseSeasonInput, RewardBracket, RewardIntent,
+    SeasonRollover, SeasonRolloverState, SEASON_ROLLOVER,
 };

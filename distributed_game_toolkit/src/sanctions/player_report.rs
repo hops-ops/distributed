@@ -315,6 +315,14 @@ report_command!(
     handle_resolve
 );
 
+/// Install every player-report command on service routes.
+pub fn install_player_report<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = PlayerReport> + Send + Sync + 'static,
+{
+    routes.mount(Submit).mount(Resolve)
+}
+
 /// Mount every player-report command.
 pub fn mount_player_report(cell: AggregateCell<PlayerReport>) -> AggregateCell<PlayerReport> {
     cell.mount(Submit).mount(Resolve)

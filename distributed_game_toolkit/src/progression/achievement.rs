@@ -356,6 +356,14 @@ achievement_command!(
     handle_claim
 );
 
+/// Install every achievement command on service routes.
+pub fn install_achievement<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Achievement> + Send + Sync + 'static,
+{
+    routes.mount(Initialize).mount(Progress).mount(Claim)
+}
+
 /// Mount every achievement command.
 pub fn mount_achievement(cell: AggregateCell<Achievement>) -> AggregateCell<Achievement> {
     cell.mount(Initialize).mount(Progress).mount(Claim)

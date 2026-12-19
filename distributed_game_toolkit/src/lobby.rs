@@ -8,6 +8,7 @@
 #![allow(missing_docs)]
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -953,6 +954,27 @@ pub struct LobbyBackfillInput {
     pub lobby_id: String,
     /// Backfill enabled.
     pub backfill: bool,
+}
+
+/// Install every lobby command on service routes.
+pub fn install_lobby<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Lobby> + Send + Sync + 'static,
+{
+    routes
+        .mount(Create)
+        .mount(Join)
+        .mount(Leave)
+        .mount(Invite)
+        .mount(Kick)
+        .mount(SetReady)
+        .mount(SetVisibility)
+        .mount(SetJoinCode)
+        .mount(VoteMap)
+        .mount(VoteRule)
+        .mount(SetBackfill)
+        .mount(LaunchMatch)
+        .mount(Close)
 }
 
 /// Mount every lobby command.

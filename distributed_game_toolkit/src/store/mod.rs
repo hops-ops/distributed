@@ -14,20 +14,20 @@ pub mod loot;
 pub mod offer;
 
 pub use catalog::{
-    mount_item_catalog, ItemCatalog, ItemCatalogState, ItemDef, ItemDefInput, LootTableInput,
-    PublishCatalogInput, ITEM_CATALOG, PUBLISH_CATALOG,
+    install_item_catalog, mount_item_catalog, ItemCatalog, ItemCatalogState, ItemDef, ItemDefInput,
+    LootTableInput, PublishCatalogInput, ITEM_CATALOG, PUBLISH_CATALOG,
 };
 pub use code::{
-    mount_redemption_code, ClaimCodeInput, CreateCodeInput, RedemptionCode, RedemptionCodeState,
-    CLAIM_CODE, CREATE_CODE, REDEMPTION_CODE,
+    install_redemption_code, mount_redemption_code, ClaimCodeInput, CreateCodeInput,
+    RedemptionCode, RedemptionCodeState, CLAIM_CODE, CREATE_CODE, REDEMPTION_CODE,
 };
 pub use loot::{
-    mount_loot_roll, roll_loot, splitmix64, LootEntry, LootEntryInput, LootRoll, LootRollResult,
-    LootRollState, RollLootInput, LOOT_ROLL, ROLL_LOOT,
+    install_loot_roll, mount_loot_roll, roll_loot, splitmix64, LootEntry, LootEntryInput, LootRoll,
+    LootRollResult, LootRollState, RollLootInput, LOOT_ROLL, ROLL_LOOT,
 };
 pub use offer::{
-    mount_store_offer, CreateOfferInput, PurchaseOfferInput, StoreOffer, StoreOfferState,
-    CREATE_OFFER, PURCHASE, STORE_OFFER,
+    install_store_offer, mount_store_offer, CreateOfferInput, PurchaseOfferInput, StoreOffer,
+    StoreOfferState, CREATE_OFFER, PURCHASE, STORE_OFFER,
 };
 
 #[cfg(test)]

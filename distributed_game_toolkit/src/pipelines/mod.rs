@@ -14,12 +14,12 @@ pub mod saga;
 pub mod worker;
 
 pub use job::{
-    mount_generation_job, retry_backoff_ms, ArtifactRef, AttachReviewInput, CompleteJobInput,
-    GenerationJob, GenerationJobState, JobError, JobIdInput, JobReasonInput, MarkReadyInput,
-    RecordDispatchInput, RecordModerationInput, SubmitJobInput, WorkerFailureInput, WorkerRunInput,
-    ATTACH_REVIEW, CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, FAIL, GENERATION_JOB, HEARTBEAT,
-    MARK_READY, RECORD_DISPATCH, RECORD_MODERATION, RETRY, SAGA_CANCEL, SAGA_GENERATE, SAGA_VERIFY,
-    STATUS_CANCELLED, STATUS_DISPATCHED, STATUS_FAILED, STATUS_GENERATING,
+    install_generation_job, mount_generation_job, retry_backoff_ms, ArtifactRef, AttachReviewInput,
+    CompleteJobInput, GenerationJob, GenerationJobState, JobError, JobIdInput, JobReasonInput,
+    MarkReadyInput, RecordDispatchInput, RecordModerationInput, SubmitJobInput, WorkerFailureInput,
+    WorkerRunInput, ATTACH_REVIEW, CANCEL, COMPLETE, DEFAULT_MAX_ATTEMPTS, FAIL, GENERATION_JOB,
+    HEARTBEAT, MARK_READY, RECORD_DISPATCH, RECORD_MODERATION, RETRY, SAGA_CANCEL, SAGA_GENERATE,
+    SAGA_VERIFY, STATUS_CANCELLED, STATUS_DISPATCHED, STATUS_FAILED, STATUS_GENERATING,
     STATUS_PENDING_MODERATION, STATUS_READY, STATUS_REQUESTED, STATUS_VERIFYING, SUBMIT, VERIFY,
 };
 pub use kind::{PipelineKind, WORKER_PHOTO_TO_3D, WORKER_VOICE_FORGE, WORKER_WORLD_COMPILER};

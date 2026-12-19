@@ -617,6 +617,7 @@ macro_rules! session_settlement_command {
                         Succeeded<TradeSessionState>,
                     >($command))
                     .roles([TRANSPORT_ROLE])
+                    .shard_by(|input: &SettlementCommitInput| input.trade_id.clone())
                     .handle(handle_session_settlement)
             }
         }

@@ -7,6 +7,7 @@
 #![allow(missing_docs)]
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -516,6 +517,17 @@ pub struct SeasonSoftResetInput {
     pub season_id: String,
     /// Pull toward [`DEFAULT_RATING`]. `0` means `0.5`.
     pub pull: f64,
+}
+
+/// Install every skill-rating command on service routes.
+pub fn install_skill_rating<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = SkillRating> + Send + Sync + 'static,
+{
+    routes
+        .mount(Initialize)
+        .mount(ApplyMatchOutcome)
+        .mount(SeasonSoftReset)
 }
 
 /// Mount every skill-rating command.

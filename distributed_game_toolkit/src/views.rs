@@ -47,6 +47,13 @@ use crate::inventory::{
     InventoryTransferAbortedDomainEvent, InventoryTransferCommittedDomainEvent,
     InventoryTransferPreparedDomainEvent,
 };
+use crate::leaderboard::board::{
+    LeaderboardFrozenDomainEvent, LeaderboardOpenedDomainEvent,
+    LeaderboardScoreSubmittedDomainEvent,
+};
+use crate::leaderboard::season_rollover::{
+    SeasonRolloverClosedDomainEvent, SeasonRolloverConfiguredDomainEvent,
+};
 use crate::lobby::{
     LobbyBackfillChangedDomainEvent, LobbyClosedDomainEvent, LobbyCreatedDomainEvent,
     LobbyHostLeftDomainEvent, LobbyInvitedDomainEvent, LobbyJoinCodeChangedDomainEvent,
@@ -60,13 +67,6 @@ use crate::matchmaking::{
     MatchmakingPoolMatchProposedDomainEvent, MatchmakingPoolPartyEnqueuedDomainEvent,
     MatchmakingPoolReadyCheckExpiredDomainEvent, MatchmakingPoolSoloEnqueuedDomainEvent,
     MatchmakingPoolTicketCancelledDomainEvent,
-};
-use crate::leaderboard::board::{
-    LeaderboardFrozenDomainEvent, LeaderboardOpenedDomainEvent,
-    LeaderboardScoreSubmittedDomainEvent,
-};
-use crate::leaderboard::season_rollover::{
-    SeasonRolloverClosedDomainEvent, SeasonRolloverConfiguredDomainEvent,
 };
 use crate::progression::achievement::{
     AchievementClaimedDomainEvent, AchievementInitializedDomainEvent,
@@ -131,6 +131,10 @@ use crate::player_profile::{
     PlayerProfileRenamedDomainEvent,
 };
 use crate::roles::{ADMIN_ROLE, MODERATOR_ROLE, PLAYER_ROLE};
+use crate::skill_rating::{
+    SkillRatingInitializedDomainEvent, SkillRatingOutcomeAppliedDomainEvent,
+    SkillRatingSeasonResetDomainEvent,
+};
 use crate::store::catalog::ItemCatalogPublishedDomainEvent;
 use crate::store::code::{RedemptionCodeClaimedDomainEvent, RedemptionCodeCreatedDomainEvent};
 use crate::store::loot::LootRollRolledDomainEvent;
@@ -152,10 +156,6 @@ use crate::wallet::{
     WalletTransferAbortedDomainEvent, WalletTransferCapturedDomainEvent,
     WalletTransferCommittedDomainEvent, WalletTransferCreditedDomainEvent,
     WalletTransferPreparedDomainEvent, WalletTxRecordedDomainEvent,
-};
-use crate::skill_rating::{
-    SkillRatingInitializedDomainEvent, SkillRatingOutcomeAppliedDomainEvent,
-    SkillRatingSeasonResetDomainEvent,
 };
 
 /// Application of the read model (catalog and projector owner).

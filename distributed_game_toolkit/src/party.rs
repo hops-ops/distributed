@@ -8,6 +8,7 @@
 #![allow(missing_docs)]
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -520,6 +521,24 @@ pub struct SetReadyInput {
     pub party_id: String,
     /// Ready flag.
     pub ready: bool,
+}
+
+/// Install every party command on service routes.
+pub fn install_party<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Party> + Send + Sync + 'static,
+{
+    routes
+        .mount(Create)
+        .mount(Invite)
+        .mount(Accept)
+        .mount(Decline)
+        .mount(Revoke)
+        .mount(Leave)
+        .mount(Kick)
+        .mount(TransferLeader)
+        .mount(SetReady)
+        .mount(Disband)
 }
 
 /// Mount every party command.

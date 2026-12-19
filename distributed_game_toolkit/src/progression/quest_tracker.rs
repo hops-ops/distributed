@@ -588,6 +588,20 @@ quest_command!(
     handle_reset
 );
 
+/// Install every quest-tracker command on service routes.
+pub fn install_quest_tracker<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = QuestTracker> + Send + Sync + 'static,
+{
+    routes
+        .mount(Initialize)
+        .mount(Accept)
+        .mount(Advance)
+        .mount(Complete)
+        .mount(Abandon)
+        .mount(Reset)
+}
+
 /// Mount every quest-tracker command.
 pub fn mount_quest_tracker(cell: AggregateCell<QuestTracker>) -> AggregateCell<QuestTracker> {
     cell.mount(Initialize)

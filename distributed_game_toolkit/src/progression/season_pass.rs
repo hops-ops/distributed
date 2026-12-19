@@ -427,6 +427,18 @@ pass_command!(
     handle_claim
 );
 
+/// Install every season-pass command on service routes.
+pub fn install_season_pass<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = SeasonPass> + Send + Sync + 'static,
+{
+    routes
+        .mount(Open)
+        .mount(GrantXp)
+        .mount(UnlockPremium)
+        .mount(Claim)
+}
+
 /// Mount every season-pass command.
 pub fn mount_season_pass(cell: AggregateCell<SeasonPass>) -> AggregateCell<SeasonPass> {
     cell.mount(Open)

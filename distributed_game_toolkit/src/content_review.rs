@@ -482,6 +482,18 @@ review_command_roles!(
     handle_saga_submit
 );
 
+/// Install every content-review command on service routes.
+pub fn install_content_review<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = ContentReview> + Send + Sync + 'static,
+{
+    routes
+        .mount(Submit)
+        .mount(Approve)
+        .mount(Reject)
+        .mount(SagaSubmit)
+}
+
 /// Mount every content-review command.
 pub fn mount_content_review(cell: AggregateCell<ContentReview>) -> AggregateCell<ContentReview> {
     cell.mount(Submit)

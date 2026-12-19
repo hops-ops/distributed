@@ -1,19 +1,21 @@
 //! Player identity: display name, handle, entitlements, and metadata.
 //!
-//! One [`PlayerProfile`] per principal (`PlayerProfile:{player_id}`). The
-//! principal is the verified session, never a field of the input.
+//! One [`PlayerProfile`] per `player_id` (`PlayerProfile:{player_id}`).
+//! Player-facing commands carry `player_id` as the cell shard. The handler
+//! checks that shard against the verified session principal.
 
 #![allow(missing_docs)]
 
 use std::collections::BTreeMap;
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{
-    validate_display_name, validate_entitlement, validate_handle, validate_metadata_entry,
-    ENTITLEMENTS_MAX, METADATA_MAX,
+    require_id, validate_display_name, validate_entitlement, validate_handle,
+    validate_metadata_entry, ENTITLEMENTS_MAX, METADATA_MAX,
 };
 
 /// Aggregate type (cell `PlayerProfile:{player_id}`).
@@ -94,7 +96,7 @@ impl PlayerProfile {
     /// current state (idempotent).
     #[command(
         "player_profile.register",
-        shard = principal,
+        shard = player_id,
         load = or_create,
         outcome = succeeded,
         roles = ["player"]
@@ -104,12 +106,13 @@ impl PlayerProfile {
         #[principal] principal: &str,
         input: RegisterProfileInput,
     ) -> Result<PlayerProfileState, String> {
+        let player_id = require_actor(principal, &input.player_id)?;
         if !self.player_id.is_empty() {
             return Ok(self.state());
         }
         let display_name = validate_display_name(&input.display_name)?;
         let handle = validate_handle(&input.handle)?;
-        self.registered(principal.to_string(), display_name, handle)
+        self.registered(player_id, display_name, handle)
             .map_err(|e| e.to_string())?;
         Ok(self.state())
     }
@@ -117,7 +120,7 @@ impl PlayerProfile {
     /// Change the display name. The same name is a no-op.
     #[command(
         "player_profile.rename",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -127,6 +130,7 @@ impl PlayerProfile {
         #[principal] principal: &str,
         input: RenameProfileInput,
     ) -> Result<PlayerProfileState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let display_name = validate_display_name(&input.display_name)?;
         if self.display_name == display_name {
@@ -139,7 +143,7 @@ impl PlayerProfile {
     /// Change the handle. The same handle is a no-op.
     #[command(
         "player_profile.set_handle",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -149,6 +153,7 @@ impl PlayerProfile {
         #[principal] principal: &str,
         input: SetHandleInput,
     ) -> Result<PlayerProfileState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let handle = validate_handle(&input.handle)?;
         if self.handle == handle {
@@ -210,7 +215,7 @@ impl PlayerProfile {
     /// Set one metadata key. The same value is a no-op.
     #[command(
         "player_profile.set_metadata",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -220,6 +225,7 @@ impl PlayerProfile {
         #[principal] principal: &str,
         input: MetadataInput,
     ) -> Result<PlayerProfileState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let (key, value) = validate_metadata_entry(&input.key, &input.value)?;
         if self.metadata.get(&key) == Some(&value) {
@@ -235,7 +241,7 @@ impl PlayerProfile {
     /// Remove one metadata key. Already absent is a no-op.
     #[command(
         "player_profile.remove_metadata",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -245,6 +251,7 @@ impl PlayerProfile {
         #[principal] principal: &str,
         input: RemoveMetadataInput,
     ) -> Result<PlayerProfileState, String> {
+        require_actor(principal, &input.player_id)?;
         self.require_owner(principal)?;
         let key = input.key.trim().to_string();
         if key.is_empty() {
@@ -330,6 +337,8 @@ impl PlayerProfile {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterProfileInput {
+    /// Profile to create (the cell shard).
+    pub player_id: String,
     /// Display name.
     pub display_name: String,
     /// Handle.
@@ -340,6 +349,8 @@ pub struct RegisterProfileInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct RenameProfileInput {
+    /// Profile to change (the cell shard).
+    pub player_id: String,
     /// New display name.
     pub display_name: String,
 }
@@ -348,6 +359,8 @@ pub struct RenameProfileInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct SetHandleInput {
+    /// Profile to change (the cell shard).
+    pub player_id: String,
     /// New handle.
     pub handle: String,
 }
@@ -366,6 +379,8 @@ pub struct EntitlementInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct MetadataInput {
+    /// Profile to change (the cell shard).
+    pub player_id: String,
     /// Metadata key.
     pub key: String,
     /// Metadata value.
@@ -376,8 +391,34 @@ pub struct MetadataInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveMetadataInput {
+    /// Profile to change (the cell shard).
+    pub player_id: String,
     /// Metadata key.
     pub key: String,
+}
+
+fn require_actor(principal: &str, player_id: &str) -> Result<String, String> {
+    let player_id = require_id("player_id", player_id)?;
+    if principal == player_id {
+        Ok(player_id)
+    } else {
+        Err("not your profile".into())
+    }
+}
+
+/// Install every player-profile command on service routes.
+pub fn install_player_profile<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = PlayerProfile> + Send + Sync + 'static,
+{
+    routes
+        .mount(Register)
+        .mount(Rename)
+        .mount(SetHandle)
+        .mount(GrantEntitlement)
+        .mount(RevokeEntitlement)
+        .mount(SetMetadata)
+        .mount(RemoveMetadata)
 }
 
 /// Mount every player-profile command on a `PlayerProfile` cell.
@@ -402,6 +443,7 @@ mod tests {
             .register(
                 "p1",
                 RegisterProfileInput {
+                    player_id: "p1".into(),
                     display_name: "Ada".into(),
                     handle: "ada".into(),
                 },
@@ -413,6 +455,7 @@ mod tests {
             .register(
                 "p1",
                 RegisterProfileInput {
+                    player_id: "p1".into(),
                     display_name: "Other".into(),
                     handle: "other".into(),
                 },
@@ -429,6 +472,7 @@ mod tests {
             .register(
                 "p1",
                 RegisterProfileInput {
+                    player_id: "p1".into(),
                     display_name: "Ada".into(),
                     handle: "ada".into(),
                 },
@@ -438,6 +482,7 @@ mod tests {
             .rename(
                 "p2",
                 RenameProfileInput {
+                    player_id: "p1".into(),
                     display_name: "Eve".into(),
                 },
             )

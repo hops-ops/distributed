@@ -6,18 +6,18 @@ pub mod season_pass;
 pub mod track;
 
 pub use achievement::{
-    mount_achievement, Achievement, AchievementState, ClaimAchievementInput,
+    install_achievement, mount_achievement, Achievement, AchievementState, ClaimAchievementInput,
     ProgressAchievementInput, ACHIEVEMENT,
 };
 pub use quest_tracker::{
-    mount_quest_tracker, AcceptQuestInput, AdvanceQuestInput, QuestIdInput, QuestTracker,
-    QuestTrackerState, ResetQuestsInput, QUEST_TRACKER,
+    install_quest_tracker, mount_quest_tracker, AcceptQuestInput, AdvanceQuestInput, QuestIdInput,
+    QuestTracker, QuestTrackerState, ResetQuestsInput, QUEST_TRACKER,
 };
 pub use season_pass::{
-    mount_season_pass, ClaimPassInput, GrantPassXpInput, OpenSeasonPassInput, SeasonPass,
-    SeasonPassState, SEASON_PASS,
+    install_season_pass, mount_season_pass, ClaimPassInput, GrantPassXpInput, OpenSeasonPassInput,
+    SeasonPass, SeasonPassState, SEASON_PASS,
 };
 pub use track::{
-    mount_progression, GrantXpInput, OpenProgressionInput, Progression, ProgressionState,
-    PROGRESSION,
+    install_progression, mount_progression, GrantXpInput, OpenProgressionInput, Progression,
+    ProgressionState, PROGRESSION,
 };

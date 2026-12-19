@@ -247,6 +247,14 @@ where
     }
 }
 
+/// Install every content-release command on service routes.
+pub fn install_content_release<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = ContentRelease> + Send + Sync + 'static,
+{
+    routes.mount(Promote).mount(SagaPromote)
+}
+
 /// Mount every content-release command.
 pub fn mount_content_release(cell: AggregateCell<ContentRelease>) -> AggregateCell<ContentRelease> {
     cell.mount(Promote).mount(SagaPromote)

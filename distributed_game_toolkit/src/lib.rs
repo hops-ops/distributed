@@ -36,8 +36,8 @@ pub mod content_release;
 pub mod content_review;
 pub mod error;
 pub mod guild;
-pub mod leaderboard;
 pub mod inventory;
+pub mod leaderboard;
 pub mod lobby;
 pub mod matchmaking;
 pub mod party;
@@ -48,8 +48,8 @@ pub mod progression;
 pub mod roles;
 pub mod sagas;
 pub mod sanctions;
-pub mod social;
 pub mod skill_rating;
+pub mod social;
 pub mod store;
 pub mod trade;
 pub mod views;
@@ -57,36 +57,38 @@ pub mod wallet;
 
 pub use clock::{now_ms, rejected};
 pub use communication::{
-    mount_communication_preferences, ChatSettingsInput, CommunicationPreferences,
-    CommunicationPreferencesState, EmptyInput, TargetInput, COMMUNICATION_PREFERENCES,
+    install_communication_preferences, mount_communication_preferences, ChatSettingsInput,
+    CommunicationPreferences, CommunicationPreferencesState, EmptyInput, TargetInput,
+    COMMUNICATION_PREFERENCES,
 };
 pub use content_release::{
-    mount_content_release, ContentRelease, ContentReleaseState, Promote, PromoteReleaseInput,
-    CONTENT_RELEASE, PROMOTE,
+    install_content_release, mount_content_release, ContentRelease, ContentReleaseState, Promote,
+    PromoteReleaseInput, CONTENT_RELEASE, PROMOTE,
 };
 pub use content_review::{
-    mount_content_review, Approve, ContentReview, ContentReviewState, DecideReviewInput, Reject,
-    ReviewDecision, Submit, SubmitReviewInput, APPROVE, CONTENT_REVIEW, REJECT, STATUS_APPROVED,
-    STATUS_PENDING, STATUS_REJECTED, SUBMIT,
+    install_content_review, mount_content_review, Approve, ContentReview, ContentReviewState,
+    DecideReviewInput, Reject, ReviewDecision, Submit, SubmitReviewInput, APPROVE, CONTENT_REVIEW,
+    REJECT, STATUS_APPROVED, STATUS_PENDING, STATUS_REJECTED, SUBMIT,
 };
 pub use guild::{
-    mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
-    SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
+    install_guild, mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState,
+    GuildTargetInput, SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
+};
+pub use inventory::{
+    install_inventory, mount_inventory, ConsumeItemInput, CraftItemInput, EquipItemInput,
+    GrantItemInput, Inventory, InventoryState, LockItemInput, UnequipItemInput, UnlockItemInput,
+    INVENTORY,
 };
 pub use leaderboard::{
     mount_leaderboard, mount_season_rollover, Leaderboard, LeaderboardState, SeasonRollover,
     SeasonRolloverState, LEADERBOARD, SEASON_ROLLOVER,
 };
-pub use inventory::{
-    mount_inventory, ConsumeItemInput, CraftItemInput, EquipItemInput, GrantItemInput, Inventory,
-    InventoryState, LockItemInput, UnequipItemInput, UnlockItemInput, INVENTORY,
-};
 pub use lobby::{
-    mount_lobby, CreateLobbyInput, JoinLobbyInput, Lobby, LobbyBackfillInput, LobbyIdInput,
-    LobbyJoinCodeInput, LobbyLaunch, LobbyMember, LobbyReadyInput, LobbyState, LobbyTargetInput,
-    LobbyVisibilityInput, LobbyVote, LobbyVoteInput, LOBBY, STATUS_CLOSED as LOBBY_STATUS_CLOSED,
-    STATUS_LAUNCHED, STATUS_OPEN as LOBBY_STATUS_OPEN, VISIBILITY_FRIENDS_ONLY,
-    VISIBILITY_INVITE_ONLY, VISIBILITY_PUBLIC,
+    install_lobby, mount_lobby, CreateLobbyInput, JoinLobbyInput, Lobby, LobbyBackfillInput,
+    LobbyIdInput, LobbyJoinCodeInput, LobbyLaunch, LobbyMember, LobbyReadyInput, LobbyState,
+    LobbyTargetInput, LobbyVisibilityInput, LobbyVote, LobbyVoteInput, LOBBY,
+    STATUS_CLOSED as LOBBY_STATUS_CLOSED, STATUS_LAUNCHED, STATUS_OPEN as LOBBY_STATUS_OPEN,
+    VISIBILITY_FRIENDS_ONLY, VISIBILITY_INVITE_ONLY, VISIBILITY_PUBLIC,
 };
 pub use matchmaking::{
     mount_matchmaking, mount_matchmaking_routes, ConfigurePoolInput, EnqueuePartyInput,
@@ -95,21 +97,23 @@ pub use matchmaking::{
     MATCHMAKING_POOL,
 };
 pub use party::{
-    mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,
-    SetReadyInput, DECLINE, PARTY, REVOKE,
+    install_party, mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState,
+    PartyTargetInput, SetReadyInput, DECLINE, PARTY, REVOKE,
 };
 pub use pipelines::{
-    mount_generation_job, AssetGenerationSaga, GenerationJob, GenerationJobState,
-    GenerationSagaData, PipelineKind, VoiceGenerationSaga, WorldCompileSaga, GENERATION_JOB,
+    install_generation_job, mount_generation_job, AssetGenerationSaga, GenerationJob,
+    GenerationJobState, GenerationSagaData, PipelineKind, VoiceGenerationSaga, WorldCompileSaga,
+    GENERATION_JOB,
 };
 pub use play_session::{
-    mount_play_session, Disconnect, Heartbeat, Login, LoginInput, PlaySession, PlaySessionState,
-    SessionIdInput, DISCONNECT, HEARTBEAT, LOGIN, PLAY_SESSION, STATUS_CONNECTED,
-    STATUS_DISCONNECTED,
+    install_play_session, mount_play_session, Disconnect, Heartbeat, Login, LoginInput,
+    PlaySession, PlaySessionState, SessionIdInput, DISCONNECT, HEARTBEAT, LOGIN, PLAY_SESSION,
+    STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
 pub use player_profile::{
-    mount_player_profile, EntitlementInput, MetadataInput, PlayerProfile, PlayerProfileState,
-    RegisterProfileInput, RemoveMetadataInput, RenameProfileInput, SetHandleInput, PLAYER_PROFILE,
+    install_player_profile, mount_player_profile, EntitlementInput, MetadataInput, PlayerProfile,
+    PlayerProfileState, RegisterProfileInput, RemoveMetadataInput, RenameProfileInput,
+    SetHandleInput, PLAYER_PROFILE,
 };
 pub use progression::{
     mount_achievement, mount_progression, mount_quest_tracker, mount_season_pass, Achievement,
@@ -123,14 +127,14 @@ pub use sanctions::{
     active_sanctions, mount_player_report, mount_sanction, PlayerReport, PlayerReportState,
     Sanction, SanctionState, PLAYER_REPORT, SANCTION,
 };
+pub use skill_rating::{
+    install_skill_rating, mount_skill_rating, ApplyMatchOutcomeInput, InitializeRatingInput,
+    MatchOpponent, SeasonSoftResetInput, SkillRating, SkillRatingState, ALGORITHM_ELO,
+    ALGORITHM_GLICKO2, SKILL_RATING,
+};
 pub use social::{
     mount_player_mail, mount_relationship, PlayerMail, PlayerMailState, Relationship,
     RelationshipState, PLAYER_MAIL, RELATIONSHIP,
-};
-pub use skill_rating::{
-    mount_skill_rating, ApplyMatchOutcomeInput, InitializeRatingInput, MatchOpponent,
-    SeasonSoftResetInput, SkillRating, SkillRatingState, ALGORITHM_ELO, ALGORITHM_GLICKO2,
-    SKILL_RATING,
 };
 pub use store::{
     mount_item_catalog, mount_loot_roll, mount_redemption_code, mount_store_offer, roll_loot,
@@ -144,8 +148,8 @@ pub use trade::{
 pub use views::{
     projectors, read_model_catalog, Achievements, AuctionListings, ContentReleases, ContentReviews,
     GenerationJobs, Guilds, Inventories, ItemCatalogs, Leaderboards, Lobbies, LootRolls,
-    MatchmakingPools, Parties, PlayerProfiles, PlayerReports, PlaySessions,
-    Progressions, QuestTrackers, RedemptionCodes, Relationships, Sanctions, SeasonPasses,
-    SeasonRollovers, SkillRatings, StoreOffers, TradeSessions, Wallets, APPLICATION,
+    MatchmakingPools, Parties, PlaySessions, PlayerProfiles, PlayerReports, Progressions,
+    QuestTrackers, RedemptionCodes, Relationships, Sanctions, SeasonPasses, SeasonRollovers,
+    SkillRatings, StoreOffers, TradeSessions, Wallets, APPLICATION,
 };
-pub use wallet::{mount_wallet, Wallet, WalletState, WALLET};
+pub use wallet::{install_wallet, mount_wallet, Wallet, WalletState, WALLET};

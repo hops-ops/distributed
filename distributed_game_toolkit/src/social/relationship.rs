@@ -118,7 +118,7 @@ impl Relationship {
     /// Create an empty graph. Idempotent.
     #[command(
         "relationship.initialize",
-        shard = principal,
+        shard = player_id,
         load = or_create,
         outcome = succeeded,
         roles = ["player"]
@@ -126,13 +126,16 @@ impl Relationship {
     pub fn initialize(
         &mut self,
         #[principal] principal: &str,
-        _input: crate::communication::EmptyInput,
+        input: RelationshipInitInput,
     ) -> Result<RelationshipState, String> {
+        let player_id = require_id("player_id", &input.player_id)?;
+        if player_id != principal {
+            return Err("not your relationship graph".into());
+        }
         if !self.player_id.is_empty() {
             return Ok(self.state());
         }
-        self.initialized(principal.to_string())
-            .map_err(|e| e.to_string())?;
+        self.initialized(player_id).map_err(|e| e.to_string())?;
         Ok(self.state())
     }
 
@@ -140,7 +143,7 @@ impl Relationship {
     /// is a no-op. Incoming from the same player auto-accepts.
     #[command(
         "relationship.send_friend_request",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -175,7 +178,7 @@ impl Relationship {
     /// Accept an incoming request. Already friends is a no-op.
     #[command(
         "relationship.accept_friend_request",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -207,7 +210,7 @@ impl Relationship {
     /// Decline an incoming request. Already absent is a no-op.
     #[command(
         "relationship.decline_friend_request",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -230,7 +233,7 @@ impl Relationship {
     /// Remove a friend. Already absent is a no-op.
     #[command(
         "relationship.remove_friend",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -253,7 +256,7 @@ impl Relationship {
     /// blocked is a no-op.
     #[command(
         "relationship.block",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -278,7 +281,7 @@ impl Relationship {
     /// Unblock `target_id`. Already unblocked is a no-op.
     #[command(
         "relationship.unblock",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -300,7 +303,7 @@ impl Relationship {
     /// Mute `target_id`. Already muted is a no-op.
     #[command(
         "relationship.mute",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -325,7 +328,7 @@ impl Relationship {
     /// Unmute `target_id`. Already unmuted is a no-op.
     #[command(
         "relationship.unmute",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -572,8 +575,18 @@ impl Relationship {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct RelationshipTargetInput {
+    /// Graph owner (the cell shard).
+    pub player_id: String,
     /// Other player.
     pub target_id: String,
+}
+
+/// Initialize a relationship graph.
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
+#[serde(deny_unknown_fields)]
+pub struct RelationshipInitInput {
+    /// Graph owner (the cell shard).
+    pub player_id: String,
 }
 
 /// Saga participant input: the cell owner plus the peer.
@@ -685,6 +698,29 @@ record_command!(RecordUnfriend, RECORD_UNFRIEND);
 record_command!(CancelOutgoing, CANCEL_OUTGOING);
 record_command!(CancelIncoming, CANCEL_INCOMING);
 
+/// Install every relationship command on service routes.
+pub fn install_relationship<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Relationship> + Send + Sync + 'static,
+{
+    routes
+        .mount(Initialize)
+        .mount(SendFriendRequest)
+        .mount(AcceptFriendRequest)
+        .mount(DeclineFriendRequest)
+        .mount(RemoveFriend)
+        .mount(Block)
+        .mount(Unblock)
+        .mount(Mute)
+        .mount(Unmute)
+        .mount(RecordOutgoing)
+        .mount(RecordIncoming)
+        .mount(RecordFriend)
+        .mount(RecordUnfriend)
+        .mount(CancelOutgoing)
+        .mount(CancelIncoming)
+}
+
 /// Mount every relationship command.
 pub fn mount_relationship(cell: AggregateCell<Relationship>) -> AggregateCell<Relationship> {
     cell.mount(Initialize)
@@ -707,16 +743,22 @@ pub fn mount_relationship(cell: AggregateCell<Relationship>) -> AggregateCell<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::communication::EmptyInput;
 
     fn ready(player: &str) -> Relationship {
         let mut rel = Relationship::default();
-        rel.initialize(player, EmptyInput {}).unwrap();
+        rel.initialize(
+            player,
+            RelationshipInitInput {
+                player_id: player.into(),
+            },
+        )
+        .unwrap();
         rel
     }
 
-    fn target(id: &str) -> RelationshipTargetInput {
+    fn target(owner: &str, id: &str) -> RelationshipTargetInput {
         RelationshipTargetInput {
+            player_id: owner.into(),
             target_id: id.into(),
         }
     }
@@ -724,17 +766,17 @@ mod tests {
     #[test]
     fn send_accept_and_block_clear_friendship() {
         let mut a = ready("p1");
-        a.send_friend_request("p1", target("p2")).unwrap();
+        a.send_friend_request("p1", target("p1", "p2")).unwrap();
         assert_eq!(a.state().outgoing, vec!["p2"]);
 
         let mut b = ready("p2");
         b.receive_friend_request("p1").unwrap();
-        b.accept_friend_request("p2", target("p1")).unwrap();
+        b.accept_friend_request("p2", target("p2", "p1")).unwrap();
         a.record_friend("p2").unwrap();
         assert_eq!(a.state().friends, vec!["p2"]);
         assert_eq!(b.state().friends, vec!["p1"]);
 
-        a.block("p1", target("p2")).unwrap();
+        a.block("p1", target("p1", "p2")).unwrap();
         assert!(a.state().friends.is_empty());
         assert!(a.is_blocked("p2"));
         let err = b.receive_friend_request("p1");
@@ -747,13 +789,17 @@ mod tests {
     #[test]
     fn blocked_player_cannot_send_or_be_accepted() {
         let mut rel = ready("p1");
-        rel.block("p1", target("p2")).unwrap();
-        let err = rel.send_friend_request("p1", target("p2")).unwrap_err();
+        rel.block("p1", target("p1", "p2")).unwrap();
+        let err = rel
+            .send_friend_request("p1", target("p1", "p2"))
+            .unwrap_err();
         assert_eq!(err, "cannot friend a blocked player");
         rel.receive_friend_request("p3").unwrap();
-        rel.block("p1", target("p3")).unwrap();
+        rel.block("p1", target("p1", "p3")).unwrap();
         assert!(rel.state().incoming.is_empty());
-        let err = rel.accept_friend_request("p1", target("p3")).unwrap_err();
+        let err = rel
+            .accept_friend_request("p1", target("p1", "p3"))
+            .unwrap_err();
         assert_eq!(err, "cannot friend a blocked player");
     }
 
@@ -770,10 +816,10 @@ mod tests {
     #[test]
     fn mute_is_independent_of_friendship_and_idempotent() {
         let mut rel = ready("p1");
-        rel.mute("p1", target("p2")).unwrap();
-        rel.mute("p1", target("p2")).unwrap();
+        rel.mute("p1", target("p1", "p2")).unwrap();
+        rel.mute("p1", target("p1", "p2")).unwrap();
         assert_eq!(rel.state().muted, vec!["p2"]);
-        rel.unmute("p1", target("p2")).unwrap();
+        rel.unmute("p1", target("p1", "p2")).unwrap();
         assert!(rel.state().muted.is_empty());
     }
 }

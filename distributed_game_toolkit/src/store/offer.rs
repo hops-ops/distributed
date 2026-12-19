@@ -308,9 +308,18 @@ where
                 Succeeded<StoreOfferState>,
             >(PURCHASE))
             .roles([PLAYER_ROLE])
+            .shard_by(|input: &PurchaseOfferInput| input.offer_id.clone())
             .requires(Capability::Clock)
             .guarded(is_player, handle_purchase)
     }
+}
+
+/// Install every store-offer command on service routes.
+pub fn install_store_offer<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = StoreOffer> + Send + Sync + 'static,
+{
+    routes.mount(CreateOffer).mount(Purchase)
 }
 
 /// Mount store offer commands.

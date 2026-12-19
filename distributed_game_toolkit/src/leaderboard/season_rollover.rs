@@ -312,6 +312,14 @@ rollover_command!(
 );
 rollover_command!(Close, CLOSE, CloseSeasonInput, true, handle_close);
 
+/// Install every season-rollover command on service routes.
+pub fn install_season_rollover<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = SeasonRollover> + Send + Sync + 'static,
+{
+    routes.mount(Configure).mount(Close)
+}
+
 /// Mount every season-rollover command.
 pub fn mount_season_rollover(cell: AggregateCell<SeasonRollover>) -> AggregateCell<SeasonRollover> {
     cell.mount(Configure).mount(Close)

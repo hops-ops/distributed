@@ -3,6 +3,7 @@
 #![allow(missing_docs)]
 
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{CausalRouteDependencies, Routes};
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -226,6 +227,14 @@ pub struct RollLootInput {
     /// Table entries (copied onto the roll so the result stays auditable if
     /// the catalog later changes).
     pub entries: Vec<LootEntryInput>,
+}
+
+/// Install loot roll commands on service routes.
+pub fn install_loot_roll<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = LootRoll> + Send + Sync + 'static,
+{
+    routes.mount(Roll)
 }
 
 /// Mount loot roll commands.

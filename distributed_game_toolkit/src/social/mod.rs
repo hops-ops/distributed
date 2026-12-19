@@ -9,10 +9,10 @@ pub mod player_mail;
 pub mod relationship;
 
 pub use player_mail::{
-    mount_player_mail, ClaimMailInput, DeliverMailInput, MailAttachment, MailIdInput, MailMessage,
-    PlayerMail, PlayerMailState, PLAYER_MAIL,
+    install_player_mail, mount_player_mail, ClaimMailInput, DeliverMailInput, MailAttachment,
+    MailIdInput, MailMessage, PlayerMail, PlayerMailState, PLAYER_MAIL,
 };
 pub use relationship::{
-    mount_relationship, RecordPeerInput, Relationship, RelationshipState, RelationshipTargetInput,
-    RELATIONSHIP,
+    install_relationship, mount_relationship, RecordPeerInput, Relationship, RelationshipInitInput,
+    RelationshipState, RelationshipTargetInput, RELATIONSHIP,
 };

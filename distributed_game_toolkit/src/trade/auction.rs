@@ -578,6 +578,7 @@ macro_rules! auction_clock_command {
                         $command,
                     ))
                     .roles($roles)
+                    .shard_by(|input: &$input| input.listing_id.clone())
                     .requires(Capability::Clock)
                     .guarded($guard, $handler)
             }
@@ -609,6 +610,19 @@ auction_clock_command!(
     is_admin,
     handle_settle
 );
+
+/// Install every auction command on service routes.
+pub fn install_auction_listing<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = AuctionListing> + Send + Sync + 'static,
+{
+    routes
+        .mount(Create)
+        .mount(Bid)
+        .mount(Buyout)
+        .mount(Cancel)
+        .mount(Settle)
+}
 
 /// Mount every auction command.
 pub fn mount_auction_listing(cell: AggregateCell<AuctionListing>) -> AggregateCell<AuctionListing> {

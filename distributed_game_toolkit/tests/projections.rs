@@ -19,13 +19,19 @@ use distributed_game_toolkit::content_release::{mount_content_release, PROMOTE};
 use distributed_game_toolkit::content_review::{mount_content_review, APPROVE, SUBMIT};
 use distributed_game_toolkit::guild::mount_guild;
 use distributed_game_toolkit::inventory::mount_inventory;
+use distributed_game_toolkit::leaderboard::{mount_leaderboard, mount_season_rollover};
 use distributed_game_toolkit::lobby::mount_lobby;
 use distributed_game_toolkit::matchmaking::{mount_matchmaking, CONFIGURE, ENQUEUE_SOLO};
 use distributed_game_toolkit::party::mount_party;
 use distributed_game_toolkit::pipelines::{mount_generation_job, SUBMIT as JOB_SUBMIT};
 use distributed_game_toolkit::play_session::{mount_play_session, LOGIN};
 use distributed_game_toolkit::player_profile::mount_player_profile;
+use distributed_game_toolkit::progression::{
+    mount_achievement, mount_progression, mount_quest_tracker, mount_season_pass,
+};
+use distributed_game_toolkit::sanctions::{mount_player_report, mount_sanction};
 use distributed_game_toolkit::skill_rating::{mount_skill_rating, ALGORITHM_ELO, INITIALIZE};
+use distributed_game_toolkit::social::{mount_player_mail, mount_relationship};
 use distributed_game_toolkit::store::{
     mount_item_catalog, mount_loot_roll, mount_redemption_code, mount_store_offer,
 };
@@ -228,7 +234,7 @@ async fn every_aggregate_projects_its_post_transition_row() {
     dispatch(
         &profiles,
         "player_profile.register",
-        json!({ "display_name": "Ada", "handle": "ada" }),
+        json!({ "player_id": "p1", "display_name": "Ada", "handle": "ada" }),
         player.clone(),
     )
     .await
@@ -248,7 +254,7 @@ async fn every_aggregate_projects_its_post_transition_row() {
     dispatch(
         &prefs,
         "communication_preferences.initialize",
-        json!({}),
+        json!({ "player_id": "p1" }),
         player.clone(),
     )
     .await
@@ -527,6 +533,139 @@ async fn every_aggregate_projects_its_post_transition_row() {
     .await
     .unwrap();
 
+    let relationships = mount_relationship(cell("Relationship", "p1", &clock));
+    dispatch(
+        &relationships,
+        "relationship.initialize",
+        json!({ "player_id": "p1" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let mail = mount_player_mail(cell("PlayerMail", "p1", &clock));
+    dispatch(
+        &mail,
+        "player_mail.deliver",
+        json!({
+            "player_id": "p1",
+            "mail_id": "m1",
+            "kind": "system",
+            "subject": "Gift",
+            "body": "Enjoy",
+            "attachments": [],
+            "expires_at_ms": 0
+        }),
+        session("gm", "moderator"),
+    )
+    .await
+    .unwrap();
+
+    let progressions = mount_progression(cell("Progression", "p1:combat", &clock));
+    dispatch(
+        &progressions,
+        "progression.open",
+        json!({ "progression_id": "p1:combat", "track": "combat", "xp_per_level": 100 }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let quests = mount_quest_tracker(cell("QuestTracker", "p1", &clock));
+    dispatch(
+        &quests,
+        "quest_tracker.initialize",
+        json!({ "player_id": "p1" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let passes = mount_season_pass(cell("SeasonPass", "p1:s1", &clock));
+    dispatch(
+        &passes,
+        "season_pass.open",
+        json!({
+            "pass_id": "p1:s1",
+            "season_id": "s1",
+            "tiers": [{
+                "tier": 1,
+                "xp_required": 10,
+                "free_reward": "free-1",
+                "premium_reward": "prem-1"
+            }]
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let achievements = mount_achievement(cell("Achievement", "p1", &clock));
+    dispatch(
+        &achievements,
+        "achievement.initialize",
+        json!({ "player_id": "p1" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let leaderboards = mount_leaderboard(cell("Leaderboard", "b1", &clock));
+    dispatch(
+        &leaderboards,
+        "leaderboard.open",
+        json!({
+            "board_id": "b1",
+            "sort_order": "highest",
+            "score_policy": "best",
+            "scope": "global",
+            "scope_id": ""
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let rollovers = mount_season_rollover(cell("SeasonRollover", "s1", &clock));
+    dispatch(
+        &rollovers,
+        "season_rollover.configure",
+        json!({
+            "season_id": "s1",
+            "board_id": "b1",
+            "brackets": [{ "from_rank": 1, "to_rank": 1, "reward_id": "gold" }]
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let reports = mount_player_report(cell("PlayerReport", "rep-1", &clock));
+    dispatch(
+        &reports,
+        "player_report.submit",
+        json!({
+            "report_id": "rep-1",
+            "subject_id": "p2",
+            "category": "cheat",
+            "evidence": ["replay-1"],
+            "details": "speed"
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let sanctions = mount_sanction(cell("Sanction", "p1", &clock));
+    dispatch(
+        &sanctions,
+        "sanction.initialize",
+        json!({ "player_id": "p1" }),
+        session("mod", "moderator"),
+    )
+    .await
+    .unwrap();
+
     let dir = std::env::temp_dir().join(format!(
         "game-toolkit-proj-{}-{}",
         std::process::id(),
@@ -558,8 +697,18 @@ async fn every_aggregate_projects_its_post_transition_row() {
     messages.extend(offers.durable_outbox().unwrap());
     messages.extend(codes.durable_outbox().unwrap());
     messages.extend(rolls.durable_outbox().unwrap());
+    messages.extend(relationships.durable_outbox().unwrap());
+    messages.extend(mail.durable_outbox().unwrap());
+    messages.extend(progressions.durable_outbox().unwrap());
+    messages.extend(quests.durable_outbox().unwrap());
+    messages.extend(passes.durable_outbox().unwrap());
+    messages.extend(achievements.durable_outbox().unwrap());
+    messages.extend(leaderboards.durable_outbox().unwrap());
+    messages.extend(rollovers.durable_outbox().unwrap());
+    messages.extend(reports.durable_outbox().unwrap());
+    messages.extend(sanctions.durable_outbox().unwrap());
     assert!(
-        messages.len() >= 21,
+        messages.len() >= 31,
         "expected outward events from every aggregate, got {}",
         messages.len()
     );
@@ -761,6 +910,66 @@ async fn every_aggregate_projects_its_post_transition_row() {
                 .fetch_optional(repo.pool())
                 .await
                 .unwrap();
+        let relationships: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM relationships WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let mail: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM player_mail WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let progressions: Option<(String,)> =
+            sqlx::query_as("SELECT progression_id FROM progressions WHERE progression_id = ?")
+                .bind("p1:combat")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let quests: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM quest_trackers WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let passes: Option<(String,)> =
+            sqlx::query_as("SELECT pass_id FROM season_passes WHERE pass_id = ?")
+                .bind("p1:s1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let achievements: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM achievements WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let leaderboards: Option<(String,)> =
+            sqlx::query_as("SELECT board_id FROM leaderboards WHERE board_id = ?")
+                .bind("b1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let rollovers: Option<(String,)> =
+            sqlx::query_as("SELECT season_id FROM season_rollovers WHERE season_id = ?")
+                .bind("s1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let reports: Option<(String,)> =
+            sqlx::query_as("SELECT report_id FROM player_reports WHERE report_id = ?")
+                .bind("rep-1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
+        let sanctions: Option<(String,)> =
+            sqlx::query_as("SELECT player_id FROM sanctions WHERE player_id = ?")
+                .bind("p1")
+                .fetch_optional(repo.pool())
+                .await
+                .unwrap();
         if profiles.as_ref().is_some_and(|(_, handle)| handle == "ada")
             && sessions
                 .as_ref()
@@ -792,12 +1001,22 @@ async fn every_aggregate_projects_its_post_transition_row() {
             && offers.is_some()
             && codes.is_some()
             && rolls.as_ref().is_some_and(|(_, seed)| *seed == 42)
+            && relationships.is_some()
+            && mail.is_some()
+            && progressions.is_some()
+            && quests.is_some()
+            && passes.is_some()
+            && achievements.is_some()
+            && leaderboards.is_some()
+            && rollovers.is_some()
+            && reports.is_some()
+            && sanctions.is_some()
         {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(20),
-            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?} jobs={jobs:?} pools={pools:?} ratings={ratings:?} lobbies={lobbies:?} inventories={inventories:?} wallets={wallets:?} trades={trades:?} auctions={auctions:?} catalogs={catalogs:?} offers={offers:?} codes={codes:?} rolls={rolls:?}"
+            "projection timed out: profiles={profiles:?} sessions={sessions:?} prefs={prefs:?} guilds={guilds:?} parties={parties:?} reviews={reviews:?} releases={releases:?} jobs={jobs:?} pools={pools:?} ratings={ratings:?} lobbies={lobbies:?} inventories={inventories:?} wallets={wallets:?} trades={trades:?} auctions={auctions:?} catalogs={catalogs:?} offers={offers:?} codes={codes:?} rolls={rolls:?} relationships={relationships:?} mail={mail:?} progressions={progressions:?} quests={quests:?} passes={passes:?} achievements={achievements:?} leaderboards={leaderboards:?} rollovers={rollovers:?} reports={reports:?} sanctions={sanctions:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

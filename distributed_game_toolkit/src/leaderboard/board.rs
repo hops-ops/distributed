@@ -510,6 +510,14 @@ board_command!(
     handle_freeze
 );
 
+/// Install every leaderboard command on service routes.
+pub fn install_leaderboard<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Leaderboard> + Send + Sync + 'static,
+{
+    routes.mount(Open).mount(Submit).mount(Freeze)
+}
+
 /// Mount every leaderboard command.
 pub fn mount_leaderboard(cell: AggregateCell<Leaderboard>) -> AggregateCell<Leaderboard> {
     cell.mount(Open).mount(Submit).mount(Freeze)

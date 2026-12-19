@@ -259,9 +259,18 @@ where
                 Succeeded<RedemptionCodeState>,
             >(CLAIM_CODE))
             .roles([PLAYER_ROLE])
+            .shard_by(|input: &ClaimCodeInput| input.code_id.clone())
             .requires(Capability::Clock)
             .guarded(is_player, handle_claim)
     }
+}
+
+/// Install every redemption-code command on service routes.
+pub fn install_redemption_code<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = RedemptionCode> + Send + Sync + 'static,
+{
+    routes.mount(Create).mount(Claim)
 }
 
 /// Mount redemption code commands.

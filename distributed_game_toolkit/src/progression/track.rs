@@ -301,6 +301,14 @@ progression_command!(
     handle_grant
 );
 
+/// Install every progression command on service routes.
+pub fn install_progression<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Progression> + Send + Sync + 'static,
+{
+    routes.mount(Open).mount(GrantXp)
+}
+
 /// Mount every progression command.
 pub fn mount_progression(cell: AggregateCell<Progression>) -> AggregateCell<Progression> {
     cell.mount(Open).mount(GrantXp)

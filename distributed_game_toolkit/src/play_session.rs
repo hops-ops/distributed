@@ -295,6 +295,14 @@ session_command!(Login, LOGIN, LoginInput, handle_login);
 session_command!(Heartbeat, HEARTBEAT, SessionIdInput, handle_heartbeat);
 session_command!(Disconnect, DISCONNECT, SessionIdInput, handle_disconnect);
 
+/// Install every play-session command on service routes.
+pub fn install_play_session<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = PlaySession> + Send + Sync + 'static,
+{
+    routes.mount(Login).mount(Heartbeat).mount(Disconnect)
+}
+
 /// Mount every play-session command.
 pub fn mount_play_session(cell: AggregateCell<PlaySession>) -> AggregateCell<PlaySession> {
     cell.mount(Login).mount(Heartbeat).mount(Disconnect)

@@ -40,7 +40,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
     let denied = dispatch(
         &cell,
         "player_profile.register",
-        json!({ "display_name": "Ada", "handle": "ada" }),
+        json!({ "player_id": "p1", "display_name": "Ada", "handle": "ada" }),
         session("p1", "guest"),
     )
     .await;
@@ -52,7 +52,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
     let created = dispatch(
         &cell,
         "player_profile.register",
-        json!({ "display_name": "Ada", "handle": "Ada_1" }),
+        json!({ "player_id": "p1", "display_name": "Ada", "handle": "Ada_1" }),
         player.clone(),
     )
     .await
@@ -64,7 +64,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
         &cell,
         "player_profile.rename",
         replay_id,
-        json!({ "display_name": "Ada Lovelace" }),
+        json!({ "player_id": "p1", "display_name": "Ada Lovelace" }),
         player.clone(),
     )
     .await
@@ -73,7 +73,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
         &cell,
         "player_profile.rename",
         replay_id,
-        json!({ "display_name": "Ada Lovelace" }),
+        json!({ "player_id": "p1", "display_name": "Ada Lovelace" }),
         player.clone(),
     )
     .await
@@ -83,7 +83,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
     dispatch(
         &cell,
         "player_profile.rename",
-        json!({ "display_name": "Ada Lovelace" }),
+        json!({ "player_id": "p1", "display_name": "Ada Lovelace" }),
         player.clone(),
     )
     .await
@@ -92,7 +92,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
     let stolen = dispatch(
         &cell,
         "player_profile.rename",
-        json!({ "display_name": "Eve" }),
+        json!({ "player_id": "p1", "display_name": "Eve" }),
         session("p2", "player"),
     )
     .await;
@@ -126,7 +126,7 @@ async fn player_profile_commands_events_idempotency_and_rbac() {
     dispatch(
         &cell,
         "player_profile.set_metadata",
-        json!({ "key": "title", "value": "captain" }),
+        json!({ "player_id": "p1", "key": "title", "value": "captain" }),
         player.clone(),
     )
     .await
@@ -221,7 +221,7 @@ async fn communication_preferences_mute_block_and_chat_are_owner_scoped() {
     dispatch(
         &cell,
         "communication_preferences.initialize",
-        json!({}),
+        json!({ "player_id": "p1" }),
         player.clone(),
     )
     .await
@@ -229,7 +229,7 @@ async fn communication_preferences_mute_block_and_chat_are_owner_scoped() {
     dispatch(
         &cell,
         "communication_preferences.mute",
-        json!({ "target_id": "p2" }),
+        json!({ "player_id": "p1", "target_id": "p2" }),
         player.clone(),
     )
     .await
@@ -237,7 +237,7 @@ async fn communication_preferences_mute_block_and_chat_are_owner_scoped() {
     dispatch(
         &cell,
         "communication_preferences.mute",
-        json!({ "target_id": "p2" }),
+        json!({ "player_id": "p1", "target_id": "p2" }),
         player.clone(),
     )
     .await
@@ -245,7 +245,7 @@ async fn communication_preferences_mute_block_and_chat_are_owner_scoped() {
     dispatch(
         &cell,
         "communication_preferences.block",
-        json!({ "target_id": "p3" }),
+        json!({ "player_id": "p1", "target_id": "p3" }),
         player.clone(),
     )
     .await
@@ -254,6 +254,7 @@ async fn communication_preferences_mute_block_and_chat_are_owner_scoped() {
         &cell,
         "communication_preferences.set_chat",
         json!({
+            "player_id": "p1",
             "allow_whispers": false,
             "allow_party_chat": true,
             "allow_guild_chat": false
@@ -266,7 +267,7 @@ async fn communication_preferences_mute_block_and_chat_are_owner_scoped() {
     let other = dispatch(
         &cell,
         "communication_preferences.unmute",
-        json!({ "target_id": "p2" }),
+        json!({ "player_id": "p1", "target_id": "p2" }),
         session("p9", "player"),
     )
     .await;
@@ -1196,13 +1197,18 @@ async fn relationship_friend_block_and_mute_invariants() {
     let cell =
         distributed_game_toolkit::social::mount_relationship(cell("Relationship", "p1", &clock));
     let player = session("p1", "player");
-    dispatch(&cell, "relationship.initialize", json!({}), player.clone())
-        .await
-        .unwrap();
+    dispatch(
+        &cell,
+        "relationship.initialize",
+        json!({ "player_id": "p1" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
     dispatch(
         &cell,
         "relationship.send_friend_request",
-        json!({ "target_id": "p2" }),
+        json!({ "player_id": "p1", "target_id": "p2" }),
         player.clone(),
     )
     .await
@@ -1210,7 +1216,7 @@ async fn relationship_friend_block_and_mute_invariants() {
     dispatch(
         &cell,
         "relationship.mute",
-        json!({ "target_id": "p3" }),
+        json!({ "player_id": "p1", "target_id": "p3" }),
         player.clone(),
     )
     .await
@@ -1218,7 +1224,7 @@ async fn relationship_friend_block_and_mute_invariants() {
     dispatch(
         &cell,
         "relationship.block",
-        json!({ "target_id": "p2" }),
+        json!({ "player_id": "p1", "target_id": "p2" }),
         player.clone(),
     )
     .await
@@ -1226,7 +1232,7 @@ async fn relationship_friend_block_and_mute_invariants() {
     let blocked = dispatch(
         &cell,
         "relationship.send_friend_request",
-        json!({ "target_id": "p2" }),
+        json!({ "player_id": "p1", "target_id": "p2" }),
         player,
     )
     .await;

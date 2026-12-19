@@ -622,6 +622,20 @@ mail_command!(
     handle_expire
 );
 
+/// Install every player-mail command on service routes.
+pub fn install_player_mail<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = PlayerMail> + Send + Sync + 'static,
+{
+    routes
+        .mount(Initialize)
+        .mount(Deliver)
+        .mount(ReadMail)
+        .mount(ClaimAttachments)
+        .mount(DeleteMail)
+        .mount(ExpireMail)
+}
+
 /// Mount every player-mail command.
 pub fn mount_player_mail(cell: AggregateCell<PlayerMail>) -> AggregateCell<PlayerMail> {
     cell.mount(Initialize)

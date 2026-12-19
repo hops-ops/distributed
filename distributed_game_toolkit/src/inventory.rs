@@ -262,7 +262,7 @@ impl Inventory {
     /// Consume items. The same `op_id` is a no-op. Locked quantity is unavailable.
     #[command(
         "inventory.consume",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -272,7 +272,9 @@ impl Inventory {
         #[principal] principal: &str,
         input: ConsumeItemInput,
     ) -> Result<InventoryState, String> {
+        let player_id = require_id("player_id", &input.player_id)?;
         self.require_owner(principal)?;
+        self.require_actor(principal, &player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         if self.already_applied(&op_id) {
             return Ok(self.state());
@@ -287,7 +289,7 @@ impl Inventory {
     /// lock id is rejected so a late lock after unlock cannot escrow items.
     #[command(
         "inventory.lock",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -329,7 +331,7 @@ impl Inventory {
     /// Unlock `lock_id`. Missing lock records a tombstone (idempotent).
     #[command(
         "inventory.unlock",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -361,7 +363,7 @@ impl Inventory {
     /// Equip a unique instance into `slot`. Soulbound and unlocked only as owned.
     #[command(
         "inventory.equip",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -371,7 +373,9 @@ impl Inventory {
         #[principal] principal: &str,
         input: EquipItemInput,
     ) -> Result<InventoryState, String> {
+        let player_id = require_id("player_id", &input.player_id)?;
         self.require_owner(principal)?;
+        self.require_actor(principal, &player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         if self.already_applied(&op_id) {
             return Ok(self.state());
@@ -400,7 +404,7 @@ impl Inventory {
     /// Unequip `slot`. Empty slot is a no-op after recording `op_id`.
     #[command(
         "inventory.unequip",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -410,7 +414,9 @@ impl Inventory {
         #[principal] principal: &str,
         input: UnequipItemInput,
     ) -> Result<InventoryState, String> {
+        let player_id = require_id("player_id", &input.player_id)?;
         self.require_owner(principal)?;
+        self.require_actor(principal, &player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         if self.already_applied(&op_id) {
             return Ok(self.state());
@@ -428,7 +434,7 @@ impl Inventory {
     /// Consume ingredients and grant the output in one event.
     #[command(
         "inventory.craft",
-        shard = principal,
+        shard = player_id,
         load = required,
         outcome = succeeded,
         roles = ["player"]
@@ -438,12 +444,15 @@ impl Inventory {
         #[principal] principal: &str,
         input: CraftItemInput,
     ) -> Result<InventoryState, String> {
+        let player_id = require_id("player_id", &input.player_id)?;
         self.require_owner(principal)?;
+        self.require_actor(principal, &player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         if self.already_applied(&op_id) {
             return Ok(self.state());
         }
         let consumed = self.plan_consume(&ConsumeItemInput {
+            player_id: player_id.clone(),
             op_id: op_id.clone(),
             stacks: input.ingredients.clone(),
             instance_ids: input.ingredient_instance_ids.clone(),
@@ -1392,6 +1401,8 @@ pub struct GrantItemInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct ConsumeItemInput {
+    /// Inventory owner.
+    pub player_id: String,
     /// Idempotency id.
     pub op_id: String,
     /// Stackable consumes.
@@ -1432,6 +1443,8 @@ pub struct UnlockItemInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct EquipItemInput {
+    /// Inventory owner.
+    pub player_id: String,
     /// Idempotency id.
     pub op_id: String,
     /// Unique instance.
@@ -1444,6 +1457,8 @@ pub struct EquipItemInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct UnequipItemInput {
+    /// Inventory owner.
+    pub player_id: String,
     /// Idempotency id.
     pub op_id: String,
     /// Equipment slot.
@@ -1454,6 +1469,8 @@ pub struct UnequipItemInput {
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct CraftItemInput {
+    /// Inventory owner.
+    pub player_id: String,
     /// Idempotency id.
     pub op_id: String,
     /// Ingredient stacks.
@@ -1653,6 +1670,7 @@ macro_rules! inventory_transfer_command {
                         Succeeded<InventoryTransferReceipt>,
                     >($command))
                     .roles([TRANSPORT_ROLE])
+                    .shard_by(|input: &InventoryTransferInput| input.player_id.clone())
                     .handle(handle_inventory_transfer)
             }
         }
@@ -1752,6 +1770,7 @@ mod tests {
             .consume(
                 "p1",
                 ConsumeItemInput {
+                    player_id: "p1".into(),
                     op_id: "c1".into(),
                     stacks: vec![StackLineInput {
                         item_def_id: "potion".into(),
@@ -1766,6 +1785,7 @@ mod tests {
             .consume(
                 "p1",
                 ConsumeItemInput {
+                    player_id: "p1".into(),
                     op_id: "c1".into(),
                     stacks: vec![StackLineInput {
                         item_def_id: "potion".into(),
@@ -1820,6 +1840,7 @@ mod tests {
             .equip(
                 "p1",
                 EquipItemInput {
+                    player_id: "p1".into(),
                     op_id: "eq1".into(),
                     instance_id: "sword-1".into(),
                     slot: "mainhand".into(),
@@ -1841,6 +1862,7 @@ mod tests {
             .unequip(
                 "p1",
                 UnequipItemInput {
+                    player_id: "p1".into(),
                     op_id: "uq1".into(),
                     slot: "mainhand".into(),
                 },
@@ -1901,6 +1923,7 @@ mod tests {
             .craft(
                 "p1",
                 CraftItemInput {
+                    player_id: "p1".into(),
                     op_id: "craft-1".into(),
                     ingredients: vec![StackLineInput {
                         item_def_id: "ore".into(),
@@ -1921,6 +1944,7 @@ mod tests {
             .craft(
                 "p1",
                 CraftItemInput {
+                    player_id: "p1".into(),
                     op_id: "craft-1".into(),
                     ingredients: vec![StackLineInput {
                         item_def_id: "ore".into(),
@@ -1942,6 +1966,7 @@ mod tests {
         let missing = inventory.craft(
             "p1",
             CraftItemInput {
+                player_id: "p1".into(),
                 op_id: "craft-2".into(),
                 ingredients: vec![StackLineInput {
                     item_def_id: "ore".into(),
@@ -2002,6 +2027,7 @@ mod tests {
         let consume = inventory.consume(
             "p1",
             ConsumeItemInput {
+                player_id: "p1".into(),
                 op_id: "c1".into(),
                 stacks: vec![StackLineInput {
                     item_def_id: "potion".into(),

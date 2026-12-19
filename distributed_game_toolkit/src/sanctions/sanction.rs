@@ -574,6 +574,19 @@ sanction_command!(
     handle_expire
 );
 
+/// Install every sanction command on service routes.
+pub fn install_sanction<D>(routes: Routes<D>) -> Routes<D>
+where
+    D: CausalRouteDependencies<Aggregate = Sanction> + Send + Sync + 'static,
+{
+    routes
+        .mount(Initialize)
+        .mount(Apply)
+        .mount(Appeal)
+        .mount(Revoke)
+        .mount(Expire)
+}
+
 /// Mount every sanction command.
 pub fn mount_sanction(cell: AggregateCell<Sanction>) -> AggregateCell<Sanction> {
     cell.mount(Initialize)
