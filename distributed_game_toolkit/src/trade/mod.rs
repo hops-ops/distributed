@@ -27,8 +27,8 @@ pub use session::{
 use std::time::Duration;
 
 use crate::inventory::{
-    DeliverLockedInput, GrantItemInput, InstanceGrantInput, LockItemInput, StackLineInput,
-    UnlockItemInput,
+    DeliverLockedInput, DeliverLockedReceipt, GrantItemInput, GrantedItems, Inventory,
+    LockItemInput, StackLineInput, UnlockItemInput,
 };
 use crate::wallet::{WalletAmountInput, WalletHoldInput, WalletHoldRefInput};
 use distributed::saga::{SagaAction, SagaCommand, SagaDefinition, SagaError, SagaStep};
@@ -47,6 +47,10 @@ pub struct TradeSettlementData {
     pub initiator_offer: TradeOffer,
     /// Counterparty offer.
     pub counterparty_offer: TradeOffer,
+    /// Authoritative items delivered from the initiator lock.
+    pub initiator_delivered_json: String,
+    /// Authoritative items delivered from the counterparty lock.
+    pub counterparty_delivered_json: String,
 }
 
 /// Cross-cell trade settlement: lock both inventories, hold both wallets,
@@ -126,11 +130,12 @@ impl SagaDefinition for TradeSettlement {
             "receive_counterparty_items" => json_cmd(
                 inventory_dest(&data.counterparty_id),
                 "inventory.grant",
-                &grant_from_offer(
+                &grant_from_delivery(
                     &data.counterparty_id,
                     &format!("{saga_id}:rcv-c"),
+                    &data.initiator_delivered_json,
                     &data.initiator_offer,
-                ),
+                )?,
             ),
             "deliver_counterparty_items" => json_cmd(
                 inventory_dest(&data.counterparty_id),
@@ -144,11 +149,12 @@ impl SagaDefinition for TradeSettlement {
             "receive_initiator_items" => json_cmd(
                 inventory_dest(&data.initiator_id),
                 "inventory.grant",
-                &grant_from_offer(
+                &grant_from_delivery(
                     &data.initiator_id,
                     &format!("{saga_id}:rcv-i"),
+                    &data.counterparty_delivered_json,
                     &data.counterparty_offer,
-                ),
+                )?,
             ),
             "capture_initiator_hold" => json_cmd(
                 wallet_dest(&data.initiator_id),
@@ -242,6 +248,32 @@ impl SagaDefinition for TradeSettlement {
         };
         Ok(command)
     }
+
+    fn on_step_succeeded(step: &str, _member: usize, data: &mut Self::Data, output: &[u8]) {
+        let delivered = delivered_json_from_output(output);
+        match step {
+            "deliver_initiator_items" => data.initiator_delivered_json = delivered,
+            "deliver_counterparty_items" => data.counterparty_delivered_json = delivered,
+            _ => {}
+        }
+    }
+}
+
+fn delivered_json_from_output(output: &[u8]) -> String {
+    if let Ok(receipt) = serde_json::from_slice::<DeliverLockedReceipt>(output) {
+        return receipt.delivered_json;
+    }
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(output) {
+        if let Some(inner) = value.get("succeeded").or_else(|| value.get("payload")) {
+            if let Ok(receipt) = serde_json::from_value::<DeliverLockedReceipt>(inner.clone()) {
+                return receipt.delivered_json;
+            }
+        }
+        if let Some(json) = value.get("delivered_json").and_then(|v| v.as_str()) {
+            return json.to_string();
+        }
+    }
+    String::new()
 }
 
 fn json_cmd<T: Serialize>(
@@ -297,36 +329,29 @@ fn hold_input(player_id: &str, tx: &str, hold_id: &str, offer: &TradeOffer) -> W
     }
 }
 
-fn grant_from_offer(player_id: &str, op_id: &str, offer: &TradeOffer) -> GrantItemInput {
-    let mut stacks = Vec::new();
-    let mut instances = Vec::new();
-    for line in &offer.items {
-        if line.instance_id.is_empty() {
-            stacks.push(StackLineInput {
-                item_def_id: line.item_def_id.clone(),
-                quantity: line.quantity,
-                stack_cap: 999,
-            });
-        } else {
-            instances.push(InstanceGrantInput {
-                instance_id: line.instance_id.clone(),
-                item_def_id: if line.item_def_id.is_empty() {
-                    "item".into()
-                } else {
-                    line.item_def_id.clone()
-                },
-                durability: 1,
-                attributes_json: "{}".into(),
-                soulbound: false,
-            });
-        }
+fn grant_from_delivery(
+    player_id: &str,
+    op_id: &str,
+    delivered_json: &str,
+    offer: &TradeOffer,
+) -> Result<GrantItemInput, SagaError> {
+    if offer.items.is_empty() {
+        return Ok(GrantItemInput {
+            player_id: player_id.into(),
+            op_id: op_id.into(),
+            stacks: vec![],
+            instances: vec![],
+        });
     }
-    GrantItemInput {
-        player_id: player_id.into(),
-        op_id: op_id.into(),
-        stacks,
-        instances,
+    let granted: GrantedItems = serde_json::from_str(delivered_json).map_err(|err| {
+        SagaError::Definition(format!("delivered items are not authoritative: {err}"))
+    })?;
+    if granted.stacks.is_empty() && granted.instances.is_empty() {
+        return Err(SagaError::Definition(
+            "delivery receipt is missing escrowed items".into(),
+        ));
     }
+    Ok(Inventory::grant_input(player_id, op_id, &granted))
 }
 
 fn credit_input(player_id: &str, tx: &str, offer: &TradeOffer) -> WalletAmountInput {
@@ -461,6 +486,27 @@ pub fn settle_trade_in_memory(
     Ok(())
 }
 
+fn validate_offer_against_inventory(
+    inventory: &crate::inventory::Inventory,
+    offer: &TradeOffer,
+) -> Result<(), String> {
+    for line in &offer.items {
+        if line.instance_id.is_empty() {
+            continue;
+        }
+        let instance = inventory
+            .instance(&line.instance_id)
+            .ok_or_else(|| format!("unknown instance {}", line.instance_id))?;
+        if !line.item_def_id.is_empty() && instance.item_def_id != line.item_def_id {
+            return Err(format!(
+                "offer item_def_id {} does not match instance {}",
+                line.item_def_id, instance.item_def_id
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn lock_offer_now(
     inventory: &mut crate::inventory::Inventory,
     player_id: &str,
@@ -471,6 +517,7 @@ fn lock_offer_now(
     if offer.items.is_empty() {
         return Ok(());
     }
+    validate_offer_against_inventory(inventory, offer)?;
     inventory
         .lock(player_id, lock_input(player_id, op_id, lock_id, offer))
         .map(|_| ())
@@ -551,6 +598,7 @@ fn deliver_and_grant(
     if offer.items.is_empty() {
         return Ok(());
     }
+    let granted = from.escrow_grant(lock_id)?;
     from.deliver_locked(
         "admin",
         DeliverLockedInput {
@@ -561,7 +609,7 @@ fn deliver_and_grant(
     )?;
     to.grant(
         "admin",
-        grant_from_offer(to_id, &format!("{trade_id}:g{side}"), offer),
+        Inventory::grant_input(to_id, &format!("{trade_id}:g{side}"), &granted),
     )?;
     Ok(())
 }
@@ -603,7 +651,7 @@ fn capture_and_credit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inventory::{GrantItemInput, Inventory, StackLineInput};
+    use crate::inventory::{GrantItemInput, InstanceGrantInput, Inventory, StackLineInput};
     use crate::wallet::{Wallet, WalletAmountInput};
 
     fn offer_gold(amount: u64) -> TradeOfferInput {
@@ -914,7 +962,7 @@ mod tests {
                     min_bid: 10,
                     buyout: 50,
                     house_fee_bps: 500,
-                    ends_at_ms: 9,
+                    ends_at_ms: 100,
                 },
             )
             .unwrap();
@@ -926,6 +974,7 @@ mod tests {
                     amount: 10,
                     hold_id: "h-b1".into(),
                 },
+                10,
             )
             .unwrap();
         listing
@@ -936,6 +985,7 @@ mod tests {
                     amount: 12,
                     hold_id: "h-b2".into(),
                 },
+                11,
             )
             .unwrap();
         assert_eq!(listing.last_outbid().unwrap().bidder_id, "b1");
@@ -947,6 +997,7 @@ mod tests {
                     listing_id: "l1".into(),
                     hold_id: "h-b3".into(),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(listing.state().status, AUCTION_SOLD);
@@ -955,10 +1006,10 @@ mod tests {
         assert_eq!(listing.seller_proceeds(), 48);
         listing
             .settle_auction(
-                "admin",
                 ListingIdInput {
                     listing_id: "l1".into(),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(listing.state().status, AUCTION_SETTLED);
@@ -1011,6 +1062,8 @@ mod tests {
                 currency: "gold".into(),
                 amount: 4,
             },
+            initiator_delivered_json: String::new(),
+            counterparty_delivered_json: String::new(),
         };
         let action = TradeSettlement::action("lock_initiator_items", "t1", &data).unwrap();
         match action {
@@ -1025,5 +1078,180 @@ mod tests {
             .unwrap();
         assert_eq!(compensation.command_type, "wallet.release_hold");
         assert_eq!(TradeSettlement::steps().len(), 12);
+    }
+
+    #[test]
+    fn unique_trade_preserves_instance_metadata_and_rejects_mismatched_defs() {
+        let mut inv_a = Inventory::default();
+        let mut inv_b = Inventory::default();
+        inv_a
+            .grant(
+                "admin",
+                GrantItemInput {
+                    player_id: "p1".into(),
+                    op_id: "g-sword".into(),
+                    stacks: vec![],
+                    instances: vec![InstanceGrantInput {
+                        instance_id: "sword-1".into(),
+                        item_def_id: "sword".into(),
+                        durability: 37,
+                        attributes_json: "{\"plus\":2}".into(),
+                        soulbound: false,
+                    }],
+                },
+            )
+            .unwrap();
+        inv_b
+            .grant(
+                "admin",
+                GrantItemInput {
+                    player_id: "p2".into(),
+                    op_id: "g-rag".into(),
+                    stacks: vec![StackLineInput {
+                        item_def_id: "rag".into(),
+                        quantity: 1,
+                        stack_cap: 10,
+                    }],
+                    instances: vec![],
+                },
+            )
+            .unwrap();
+        let mut wal_a = Wallet::default();
+        let mut wal_b = Wallet::default();
+        wal_a
+            .credit(
+                "admin",
+                WalletAmountInput {
+                    player_id: "p1".into(),
+                    transaction_id: "ma".into(),
+                    currency: "gold".into(),
+                    amount: 1,
+                },
+            )
+            .unwrap();
+        wal_b
+            .credit(
+                "admin",
+                WalletAmountInput {
+                    player_id: "p2".into(),
+                    transaction_id: "mb".into(),
+                    currency: "gold".into(),
+                    amount: 1,
+                },
+            )
+            .unwrap();
+
+        let mismatched = TradeOffer {
+            items: vec![TradeItemLine {
+                item_def_id: "legendary".into(),
+                instance_id: "sword-1".into(),
+                quantity: 1,
+            }],
+            currency: String::new(),
+            amount: 0,
+        };
+        let empty = TradeOffer {
+            items: vec![],
+            currency: "gold".into(),
+            amount: 0,
+        };
+        let mismatch = settle_trade_in_memory(
+            "t-mismatch",
+            &mut inv_a,
+            &mut inv_b,
+            &mut wal_a,
+            &mut wal_b,
+            &mismatched,
+            &empty,
+        );
+        assert!(mismatch.unwrap_err().contains("does not match"));
+        assert_eq!(inv_a.instance("sword-1").unwrap().durability, 37);
+
+        let honest = TradeOffer {
+            items: vec![TradeItemLine {
+                item_def_id: "sword".into(),
+                instance_id: "sword-1".into(),
+                quantity: 1,
+            }],
+            currency: String::new(),
+            amount: 0,
+        };
+        settle_trade_in_memory(
+            "t-unique", &mut inv_a, &mut inv_b, &mut wal_a, &mut wal_b, &honest, &empty,
+        )
+        .unwrap();
+        let received = inv_b.instance("sword-1").unwrap();
+        assert_eq!(received.item_def_id, "sword");
+        assert_eq!(received.durability, 37);
+        assert_eq!(received.attributes_json, "{\"plus\":2}");
+        assert!(inv_a.instance("sword-1").is_none());
+    }
+
+    #[test]
+    fn auction_deadline_blocks_late_bids_and_early_settlement() {
+        let mut listing = AuctionListing::default();
+        listing
+            .create_listing(
+                "seller",
+                CreateListingInput {
+                    listing_id: "l-deadline".into(),
+                    item_def_id: "sword".into(),
+                    instance_id: String::new(),
+                    quantity: 1,
+                    currency: "gold".into(),
+                    min_bid: 10,
+                    buyout: 40,
+                    house_fee_bps: 0,
+                    ends_at_ms: 50,
+                },
+            )
+            .unwrap();
+        listing
+            .place_bid(
+                "b1",
+                PlaceBidInput {
+                    listing_id: "l-deadline".into(),
+                    amount: 10,
+                    hold_id: "h1".into(),
+                },
+                20,
+            )
+            .unwrap();
+        let early_settle = listing.settle_auction(
+            ListingIdInput {
+                listing_id: "l-deadline".into(),
+            },
+            20,
+        );
+        assert!(early_settle.unwrap_err().contains("has not ended"));
+        let late_bid = listing.place_bid(
+            "b2",
+            PlaceBidInput {
+                listing_id: "l-deadline".into(),
+                amount: 12,
+                hold_id: "h2".into(),
+            },
+            50,
+        );
+        assert!(late_bid.unwrap_err().contains("has ended"));
+        let late_buyout = listing.buyout(
+            "b3",
+            BuyoutInput {
+                listing_id: "l-deadline".into(),
+                hold_id: "h3".into(),
+            },
+            51,
+        );
+        assert!(late_buyout.unwrap_err().contains("has ended"));
+        listing
+            .settle_auction(
+                ListingIdInput {
+                    listing_id: "l-deadline".into(),
+                },
+                50,
+            )
+            .unwrap();
+        assert_eq!(listing.state().status, AUCTION_SETTLED);
+        assert_eq!(listing.high_bidder_id(), "b1");
     }
 }

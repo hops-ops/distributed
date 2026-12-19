@@ -4,11 +4,18 @@
 
 use std::collections::BTreeSet;
 
+use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+};
+use distributed::schedule::Capability;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
+use crate::clock::{now_ms, rejected};
 use crate::error::{require_currency, require_id};
+use crate::roles::PLAYER_ROLE;
 
 /// Aggregate type (cell `RedemptionCode:{code_id}`).
 pub const REDEMPTION_CODE: &str = "RedemptionCode";
@@ -146,31 +153,8 @@ impl RedemptionCode {
         Ok(self.state())
     }
 
-    /// Claim the code. The same player claiming again is a no-op.
-    #[command(
-        "code.claim",
-        shard = code_id,
-        load = required,
-        outcome = succeeded,
-        roles = ["player"]
-    )]
-    pub fn claim(
-        &mut self,
-        #[principal] player: &str,
-        input: ClaimCodeInput,
-    ) -> Result<RedemptionCodeState, String> {
-        let now_ms = input.now_ms;
-        self.claim_at(player, input, now_ms)
-    }
-
-    /// Claim using an explicit clock.
-    pub fn claim_at(
-        &mut self,
-        player: &str,
-        input: ClaimCodeInput,
-        now_ms: u64,
-    ) -> Result<RedemptionCodeState, String> {
-        let _ = input;
+    /// Claim using the host clock. The same player claiming again is a no-op.
+    pub fn claim_at(&mut self, player: &str, now_ms: u64) -> Result<RedemptionCodeState, String> {
         if self.code_id.is_empty() {
             return Err("code does not exist".into());
         }
@@ -234,14 +218,50 @@ pub struct CreateCodeInput {
     pub reward_amount: u64,
 }
 
-/// Claim input.
+/// Claim input. Expiry is checked against the host clock.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimCodeInput {
     /// Code id.
     pub code_id: String,
-    /// Clock (tests).
-    pub now_ms: u64,
+}
+
+fn is_player(ctx: &CausalCommandContext<'_, RedemptionCode>) -> bool {
+    ctx.session().has_role(PLAYER_ROLE)
+}
+
+async fn handle_claim(
+    ctx: &CausalCommandContext<'_, RedemptionCode>,
+    input: ClaimCodeInput,
+) -> Result<PreparedCommand<Succeeded<RedemptionCodeState>>, HandlerError> {
+    let code_id = require_id("code_id", &input.code_id).map_err(rejected)?;
+    let player_id = ctx.user_id()?.to_string();
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut code = repo
+        .get(&code_id)
+        .await?
+        .ok_or_else(|| rejected("code does not exist"))?;
+    code.claim_at(&player_id, now).map_err(rejected)?;
+    let state = code.state();
+    repo.publish_events().commit(code)?.succeeded(state)
+}
+
+struct Claim;
+impl<D> PortableCommand<D> for Claim
+where
+    D: CausalRouteDependencies<Aggregate = RedemptionCode> + Send + Sync + 'static,
+{
+    fn install(self, routes: Routes<D>) -> Routes<D> {
+        routes
+            .typed_command(typed_command::<
+                ClaimCodeInput,
+                Succeeded<RedemptionCodeState>,
+            >(CLAIM_CODE))
+            .roles([PLAYER_ROLE])
+            .requires(Capability::Clock)
+            .guarded(is_player, handle_claim)
+    }
 }
 
 /// Mount redemption code commands.
@@ -252,4 +272,4 @@ pub fn mount_redemption_code(cell: AggregateCell<RedemptionCode>) -> AggregateCe
 /// Create code command name.
 pub const CREATE_CODE: &str = Create::COMMAND;
 /// Claim command name.
-pub const CLAIM_CODE: &str = Claim::COMMAND;
+pub const CLAIM_CODE: &str = "code.claim";

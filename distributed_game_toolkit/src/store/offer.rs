@@ -4,14 +4,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+};
+use distributed::schedule::Capability;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
+use crate::clock::{now_ms, rejected};
 use crate::error::{
     require_amount, require_currency, require_id, require_op_id, require_quantity,
     PURCHASE_LIMIT_MAX,
 };
+use crate::roles::{session_entitlements, PLAYER_ROLE};
 
 /// Aggregate type (cell `StoreOffer:{offer_id}`).
 pub const STORE_OFFER: &str = "StoreOffer";
@@ -161,36 +168,20 @@ impl StoreOffer {
         Ok(self.state())
     }
 
-    /// Record a purchase. `now_ms` is supplied by the host command path; unit
-    /// tests pass it directly. The same `purchase_id` is a no-op.
-    #[command(
-        "store.purchase",
-        shard = offer_id,
-        load = required,
-        outcome = succeeded,
-        roles = ["player"]
-    )]
-    pub fn purchase(
-        &mut self,
-        #[principal] player: &str,
-        input: PurchaseOfferInput,
-    ) -> Result<StoreOfferState, String> {
-        let now_ms = input.now_ms;
-        self.purchase_at(player, input, now_ms)
-    }
-
-    /// Purchase using an explicit clock (tests and host handlers).
+    /// Purchase using the host clock and entitlements resolved by the host.
+    /// The same `purchase_id` is a no-op.
     pub fn purchase_at(
         &mut self,
         player: &str,
-        input: PurchaseOfferInput,
+        purchase_id: &str,
         now_ms: u64,
+        entitlements: &[String],
     ) -> Result<StoreOfferState, String> {
         if self.offer_id.is_empty() {
             return Err("offer does not exist".into());
         }
         let player_id = require_id("player_id", player)?;
-        let purchase_id = require_op_id("purchase_id", &input.purchase_id)?;
+        let purchase_id = require_op_id("purchase_id", purchase_id)?;
         if self.applied.contains(&purchase_id) {
             return Ok(self.state());
         }
@@ -201,10 +192,7 @@ impl StoreOffer {
             return Err("offer has ended".into());
         }
         if !self.entitlement.is_empty()
-            && !input
-                .entitlements
-                .iter()
-                .any(|held| held == &self.entitlement)
+            && !entitlements.iter().any(|held| held == &self.entitlement)
         {
             return Err("entitlement required".into());
         }
@@ -274,8 +262,7 @@ pub struct CreateOfferInput {
     pub entitlement: String,
 }
 
-/// Purchase input. `now_ms` is ignored on the generated command path when a
-/// host handler stamps the clock; unit tests set it.
+/// Purchase input. Time and entitlements come from the host, never the caller.
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandInput)]
 #[serde(deny_unknown_fields)]
 pub struct PurchaseOfferInput {
@@ -283,10 +270,47 @@ pub struct PurchaseOfferInput {
     pub offer_id: String,
     /// Idempotency id.
     pub purchase_id: String,
-    /// Caller entitlements (host should fill from the profile).
-    pub entitlements: Vec<String>,
-    /// Clock (tests). Host deployments should overwrite from `ctx.now()`.
-    pub now_ms: u64,
+}
+
+fn is_player(ctx: &CausalCommandContext<'_, StoreOffer>) -> bool {
+    ctx.session().has_role(PLAYER_ROLE)
+}
+
+async fn handle_purchase(
+    ctx: &CausalCommandContext<'_, StoreOffer>,
+    input: PurchaseOfferInput,
+) -> Result<PreparedCommand<Succeeded<StoreOfferState>>, HandlerError> {
+    let offer_id = require_id("offer_id", &input.offer_id).map_err(rejected)?;
+    let player_id = ctx.user_id()?.to_string();
+    let now = now_ms(ctx)?;
+    let entitlements = session_entitlements(ctx.session());
+    let repo = ctx.repo();
+    let mut offer = repo
+        .get(&offer_id)
+        .await?
+        .ok_or_else(|| rejected("offer does not exist"))?;
+    offer
+        .purchase_at(&player_id, &input.purchase_id, now, &entitlements)
+        .map_err(rejected)?;
+    let state = offer.state();
+    repo.publish_events().commit(offer)?.succeeded(state)
+}
+
+struct Purchase;
+impl<D> PortableCommand<D> for Purchase
+where
+    D: CausalRouteDependencies<Aggregate = StoreOffer> + Send + Sync + 'static,
+{
+    fn install(self, routes: Routes<D>) -> Routes<D> {
+        routes
+            .typed_command(typed_command::<
+                PurchaseOfferInput,
+                Succeeded<StoreOfferState>,
+            >(PURCHASE))
+            .roles([PLAYER_ROLE])
+            .requires(Capability::Clock)
+            .guarded(is_player, handle_purchase)
+    }
 }
 
 /// Mount store offer commands.
@@ -297,4 +321,4 @@ pub fn mount_store_offer(cell: AggregateCell<StoreOffer>) -> AggregateCell<Store
 /// Create offer command name.
 pub const CREATE_OFFER: &str = CreateOffer::COMMAND;
 /// Purchase command name.
-pub const PURCHASE: &str = Purchase::COMMAND;
+pub const PURCHASE: &str = "store.purchase";

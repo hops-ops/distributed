@@ -2,14 +2,21 @@
 
 #![allow(missing_docs)]
 
+use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::AggregateCell;
+use distributed::microsvc::{
+    CausalCommandContext, CausalRouteDependencies, HandlerError, PortableCommand, Routes,
+};
+use distributed::schedule::Capability;
 use distributed::{sourced, Entity};
 use serde::{Deserialize, Serialize};
 
+use crate::clock::{now_ms, rejected};
 use crate::error::{
     require_amount, require_currency, require_id, require_op_id, require_quantity,
     AUCTION_BIDS_MAX, HOUSE_FEE_BPS_MAX,
 };
+use crate::roles::{ADMIN_ROLE, PLAYER_ROLE};
 
 /// Aggregate type (cell `AuctionListing:{listing_id}`).
 pub const AUCTION_LISTING: &str = "AuctionListing";
@@ -202,19 +209,15 @@ impl AuctionListing {
     }
 
     /// Place a bid. A previous high bidder is recorded as outbid (refund).
-    #[command(
-        "auction.bid",
-        shard = listing_id,
-        load = required,
-        outcome = succeeded,
-        roles = ["player"]
-    )]
+    /// Bids after `ends_at_ms` are rejected when a deadline is set.
     pub fn place_bid(
         &mut self,
-        #[principal] bidder: &str,
+        bidder: &str,
         input: PlaceBidInput,
+        now_ms: u64,
     ) -> Result<AuctionListingState, String> {
         self.require_active()?;
+        self.require_before_end(now_ms)?;
         let bidder_id = require_id("bidder_id", bidder)?;
         if bidder_id == self.seller_id {
             return Err("seller cannot bid".into());
@@ -237,20 +240,15 @@ impl AuctionListing {
         Ok(self.state())
     }
 
-    /// Buy out at the listed price.
-    #[command(
-        "auction.buyout",
-        shard = listing_id,
-        load = required,
-        outcome = succeeded,
-        roles = ["player"]
-    )]
+    /// Buy out at the listed price. Early buyout is allowed until the deadline.
     pub fn buyout(
         &mut self,
-        #[principal] buyer: &str,
+        buyer: &str,
         input: BuyoutInput,
+        now_ms: u64,
     ) -> Result<AuctionListingState, String> {
         self.require_active()?;
+        self.require_before_end(now_ms)?;
         if self.buyout == 0 {
             return Err("listing has no buyout".into());
         }
@@ -289,27 +287,25 @@ impl AuctionListing {
         Ok(self.state())
     }
 
-    /// Settle after buyout or after the listing ends with a high bidder.
-    #[command(
-        "auction.settle",
-        shard = listing_id,
-        load = required,
-        outcome = succeeded,
-        roles = ["admin"]
-    )]
+    /// Settle after buyout, or after the listing ends with a high bidder.
+    /// Active listings cannot settle before `ends_at_ms` when a deadline is set.
     pub fn settle_auction(
         &mut self,
-        #[principal] _admin: &str,
         input: ListingIdInput,
+        now_ms: u64,
     ) -> Result<AuctionListingState, String> {
         let _ = input;
         if self.status == AUCTION_SETTLED {
             return Ok(self.state());
         }
-        if self.status != AUCTION_SOLD && !(self.status == AUCTION_ACTIVE && self.high_bid > 0) {
+        if self.status == AUCTION_ACTIVE {
+            if self.ends_at_ms == 0 || now_ms < self.ends_at_ms {
+                return Err("listing has not ended".into());
+            }
+        } else if self.status != AUCTION_SOLD {
             return Err("nothing to settle".into());
         }
-        if self.high_bidder_id.is_empty() {
+        if self.high_bidder_id.is_empty() || self.high_bid == 0 {
             return Err("no winning bid".into());
         }
         self.settled().map_err(|e| e.to_string())?;
@@ -447,6 +443,14 @@ impl AuctionListing {
             Ok(())
         }
     }
+
+    fn require_before_end(&self, now_ms: u64) -> Result<(), String> {
+        if self.ends_at_ms > 0 && now_ms >= self.ends_at_ms {
+            Err("listing has ended".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Create listing input.
@@ -503,6 +507,109 @@ pub struct ListingIdInput {
     pub listing_id: String,
 }
 
+fn is_player(ctx: &CausalCommandContext<'_, AuctionListing>) -> bool {
+    ctx.session().has_role(PLAYER_ROLE)
+}
+
+fn is_admin(ctx: &CausalCommandContext<'_, AuctionListing>) -> bool {
+    ctx.session().has_role(ADMIN_ROLE)
+}
+
+async fn handle_bid(
+    ctx: &CausalCommandContext<'_, AuctionListing>,
+    input: PlaceBidInput,
+) -> Result<PreparedCommand<Succeeded<AuctionListingState>>, HandlerError> {
+    let listing_id = require_id("listing_id", &input.listing_id).map_err(rejected)?;
+    let bidder = ctx.user_id()?.to_string();
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut listing = repo
+        .get(&listing_id)
+        .await?
+        .ok_or_else(|| rejected("listing does not exist"))?;
+    listing.place_bid(&bidder, input, now).map_err(rejected)?;
+    let state = listing.state();
+    repo.publish_events().commit(listing)?.succeeded(state)
+}
+
+async fn handle_buyout(
+    ctx: &CausalCommandContext<'_, AuctionListing>,
+    input: BuyoutInput,
+) -> Result<PreparedCommand<Succeeded<AuctionListingState>>, HandlerError> {
+    let listing_id = require_id("listing_id", &input.listing_id).map_err(rejected)?;
+    let buyer = ctx.user_id()?.to_string();
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut listing = repo
+        .get(&listing_id)
+        .await?
+        .ok_or_else(|| rejected("listing does not exist"))?;
+    listing.buyout(&buyer, input, now).map_err(rejected)?;
+    let state = listing.state();
+    repo.publish_events().commit(listing)?.succeeded(state)
+}
+
+async fn handle_settle(
+    ctx: &CausalCommandContext<'_, AuctionListing>,
+    input: ListingIdInput,
+) -> Result<PreparedCommand<Succeeded<AuctionListingState>>, HandlerError> {
+    let listing_id = require_id("listing_id", &input.listing_id).map_err(rejected)?;
+    let now = now_ms(ctx)?;
+    let repo = ctx.repo();
+    let mut listing = repo
+        .get(&listing_id)
+        .await?
+        .ok_or_else(|| rejected("listing does not exist"))?;
+    listing.settle_auction(input, now).map_err(rejected)?;
+    let state = listing.state();
+    repo.publish_events().commit(listing)?.succeeded(state)
+}
+
+macro_rules! auction_clock_command {
+    ($name:ident, $command:expr, $input:ty, $roles:expr, $guard:expr, $handler:expr) => {
+        struct $name;
+        impl<D> PortableCommand<D> for $name
+        where
+            D: CausalRouteDependencies<Aggregate = AuctionListing> + Send + Sync + 'static,
+        {
+            fn install(self, routes: Routes<D>) -> Routes<D> {
+                routes
+                    .typed_command(typed_command::<$input, Succeeded<AuctionListingState>>(
+                        $command,
+                    ))
+                    .roles($roles)
+                    .requires(Capability::Clock)
+                    .guarded($guard, $handler)
+            }
+        }
+    };
+}
+
+auction_clock_command!(
+    Bid,
+    PLACE_BID,
+    PlaceBidInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_bid
+);
+auction_clock_command!(
+    Buyout,
+    BUYOUT,
+    BuyoutInput,
+    [PLAYER_ROLE],
+    is_player,
+    handle_buyout
+);
+auction_clock_command!(
+    Settle,
+    SETTLE_AUCTION,
+    ListingIdInput,
+    [ADMIN_ROLE],
+    is_admin,
+    handle_settle
+);
+
 /// Mount every auction command.
 pub fn mount_auction_listing(cell: AggregateCell<AuctionListing>) -> AggregateCell<AuctionListing> {
     cell.mount(Create)
@@ -515,10 +622,10 @@ pub fn mount_auction_listing(cell: AggregateCell<AuctionListing>) -> AggregateCe
 /// Create listing command.
 pub const CREATE_LISTING: &str = Create::COMMAND;
 /// Place bid command.
-pub const PLACE_BID: &str = Bid::COMMAND;
+pub const PLACE_BID: &str = "auction.bid";
 /// Buyout command.
-pub const BUYOUT: &str = Buyout::COMMAND;
+pub const BUYOUT: &str = "auction.buyout";
 /// Cancel listing command.
 pub const CANCEL_LISTING: &str = Cancel::COMMAND;
 /// Settle command.
-pub const SETTLE_AUCTION: &str = Settle::COMMAND;
+pub const SETTLE_AUCTION: &str = "auction.settle";

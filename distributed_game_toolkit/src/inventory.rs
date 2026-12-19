@@ -90,6 +90,8 @@ pub struct Inventory {
     /// Unlock tombstones: a late lock with this id is rejected.
     tombstones: BTreeSet<String>,
     applied_ops: BTreeSet<String>,
+    /// Last delivered escrow payload, so a retried deliver can re-grant it.
+    last_delivery: Option<GrantedItems>,
 }
 
 /// Post-transition inventory: one `inventories` read-model row.
@@ -428,24 +430,25 @@ impl Inventory {
         &mut self,
         #[principal] _admin: &str,
         input: DeliverLockedInput,
-    ) -> Result<InventoryState, String> {
+    ) -> Result<DeliverLockedReceipt, String> {
         let player_id = require_id("player_id", &input.player_id)?;
         self.require_owner_id(&player_id)?;
         let op_id = require_op_id("op_id", &input.op_id)?;
         let lock_id = require_op_id("lock_id", &input.lock_id)?;
         if self.already_applied(&op_id) {
-            return Ok(self.state());
+            return Ok(self.delivery_receipt());
         }
         let Some(lock) = self.locks.get(&lock_id).cloned() else {
             if self.tombstones.contains(&lock_id) {
                 return Err("lock was cancelled".into());
             }
             self.op_recorded(op_id).map_err(|e| e.to_string())?;
-            return Ok(self.state());
+            return Ok(self.delivery_receipt());
         };
-        self.locked_delivered(op_id, lock)
+        let delivered = self.grant_payload_for_lock(&lock)?;
+        self.locked_delivered(op_id, lock, delivered)
             .map_err(|e| e.to_string())?;
-        Ok(self.state())
+        Ok(self.delivery_receipt())
     }
 
     #[event("inventory.items_granted", version = 1, domain)]
@@ -530,7 +533,8 @@ impl Inventory {
     }
 
     #[event("inventory.locked_delivered", version = 1, domain)]
-    fn locked_delivered(&mut self, op_id: String, lock: InventoryLock) {
+    fn locked_delivered(&mut self, op_id: String, lock: InventoryLock, delivered: GrantedItems) {
+        self.last_delivery = Some(delivered);
         for (item_def_id, quantity) in &lock.stacks {
             if let Some(stack) = self.stacks.get_mut(item_def_id) {
                 stack.locked = stack.locked.saturating_sub(*quantity);
@@ -592,6 +596,80 @@ impl Inventory {
     /// Active lock, if held.
     pub fn lock_record(&self, lock_id: &str) -> Option<&InventoryLock> {
         self.locks.get(lock_id)
+    }
+
+    /// Authoritative grant payload for items currently held by `lock_id`.
+    pub fn grant_payload_for_lock(&self, lock: &InventoryLock) -> Result<GrantedItems, String> {
+        let mut stacks = Vec::new();
+        for (item_def_id, quantity) in &lock.stacks {
+            let stack_cap = self
+                .stacks
+                .get(item_def_id)
+                .map(|stack| stack.stack_cap)
+                .unwrap_or(1);
+            stacks.push(StackGrant {
+                item_def_id: item_def_id.clone(),
+                quantity: *quantity,
+                stack_cap,
+            });
+        }
+        let mut instances = Vec::new();
+        for instance_id in &lock.instances {
+            let mut instance = self
+                .instances
+                .get(instance_id)
+                .cloned()
+                .ok_or_else(|| format!("locked instance {instance_id} is missing"))?;
+            instance.lock_id.clear();
+            instance.equipped_slot.clear();
+            instances.push(instance);
+        }
+        Ok(GrantedItems { stacks, instances })
+    }
+
+    /// Convert a delivered payload into a grant command for `player_id`.
+    pub fn grant_input(player_id: &str, op_id: &str, granted: &GrantedItems) -> GrantItemInput {
+        GrantItemInput {
+            player_id: player_id.into(),
+            op_id: op_id.into(),
+            stacks: granted
+                .stacks
+                .iter()
+                .map(|line| StackLineInput {
+                    item_def_id: line.item_def_id.clone(),
+                    quantity: line.quantity,
+                    stack_cap: line.stack_cap,
+                })
+                .collect(),
+            instances: granted
+                .instances
+                .iter()
+                .map(|instance| InstanceGrantInput {
+                    instance_id: instance.instance_id.clone(),
+                    item_def_id: instance.item_def_id.clone(),
+                    durability: instance.durability,
+                    attributes_json: instance.attributes_json.clone(),
+                    soulbound: instance.soulbound,
+                })
+                .collect(),
+        }
+    }
+
+    /// Grant payload for an active lock id.
+    pub fn escrow_grant(&self, lock_id: &str) -> Result<GrantedItems, String> {
+        let lock = self
+            .locks
+            .get(lock_id)
+            .ok_or_else(|| "unknown lock".to_string())?;
+        self.grant_payload_for_lock(lock)
+    }
+
+    fn delivery_receipt(&self) -> DeliverLockedReceipt {
+        DeliverLockedReceipt {
+            player_id: self.player_id.clone(),
+            delivered_json: serde_json::to_string(&self.last_delivery.clone().unwrap_or_default())
+                .unwrap_or_else(|_| "{}".into()),
+        }
     }
 
     fn already_applied(&self, op_id: &str) -> bool {
@@ -987,6 +1065,24 @@ pub struct DeliverLockedInput {
     pub op_id: String,
     /// Escrow lock id.
     pub lock_id: String,
+}
+
+/// Delivery receipt carrying the authoritative escrowed items.
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    distributed::command::CommandOutput,
+)]
+pub struct DeliverLockedReceipt {
+    /// Inventory owner.
+    pub player_id: String,
+    /// [`GrantedItems`] JSON of the delivered stacks and unique instances.
+    pub delivered_json: String,
 }
 
 /// Mount every inventory command.

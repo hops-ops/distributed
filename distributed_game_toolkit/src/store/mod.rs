@@ -90,74 +90,17 @@ mod tests {
                 },
             )
             .unwrap();
-        let early = offer.purchase_at(
-            "p1",
-            PurchaseOfferInput {
-                offer_id: "starter".into(),
-                purchase_id: "buy-1".into(),
-                entitlements: vec!["founder".into()],
-                now_ms: 50,
-            },
-            50,
-        );
+        let founder = vec!["founder".into()];
+        let early = offer.purchase_at("p1", "buy-1", 50, &founder);
         assert!(early.unwrap_err().contains("not yet"));
-        let missing = offer.purchase_at(
-            "p1",
-            PurchaseOfferInput {
-                offer_id: "starter".into(),
-                purchase_id: "buy-1".into(),
-                entitlements: vec![],
-                now_ms: 150,
-            },
-            150,
-        );
+        let missing = offer.purchase_at("p1", "buy-1", 150, &[]);
         assert!(missing.unwrap_err().contains("entitlement"));
-        offer
-            .purchase_at(
-                "p1",
-                PurchaseOfferInput {
-                    offer_id: "starter".into(),
-                    purchase_id: "buy-1".into(),
-                    entitlements: vec!["founder".into()],
-                    now_ms: 150,
-                },
-                150,
-            )
-            .unwrap();
-        offer
-            .purchase_at(
-                "p1",
-                PurchaseOfferInput {
-                    offer_id: "starter".into(),
-                    purchase_id: "buy-1".into(),
-                    entitlements: vec!["founder".into()],
-                    now_ms: 150,
-                },
-                150,
-            )
-            .unwrap();
+        offer.purchase_at("p1", "buy-1", 150, &founder).unwrap();
+        offer.purchase_at("p1", "buy-1", 150, &founder).unwrap();
         assert_eq!(offer.purchases_of("p1"), 1);
-        let limit = offer.purchase_at(
-            "p1",
-            PurchaseOfferInput {
-                offer_id: "starter".into(),
-                purchase_id: "buy-2".into(),
-                entitlements: vec!["founder".into()],
-                now_ms: 150,
-            },
-            150,
-        );
+        let limit = offer.purchase_at("p1", "buy-2", 150, &founder);
         assert!(limit.unwrap_err().contains("limit"));
-        let ended = offer.purchase_at(
-            "p2",
-            PurchaseOfferInput {
-                offer_id: "starter".into(),
-                purchase_id: "buy-3".into(),
-                entitlements: vec!["founder".into()],
-                now_ms: 200,
-            },
-            200,
-        );
+        let ended = offer.purchase_at("p2", "buy-3", 200, &founder);
         assert!(ended.unwrap_err().contains("ended"));
     }
 
@@ -177,42 +120,11 @@ mod tests {
             },
         )
         .unwrap();
-        code.claim_at(
-            "p1",
-            ClaimCodeInput {
-                code_id: "welcome".into(),
-                now_ms: 10,
-            },
-            10,
-        )
-        .unwrap();
-        code.claim_at(
-            "p1",
-            ClaimCodeInput {
-                code_id: "welcome".into(),
-                now_ms: 11,
-            },
-            11,
-        )
-        .unwrap();
+        code.claim_at("p1", 10).unwrap();
+        code.claim_at("p1", 11).unwrap();
         assert_eq!(code.state().uses, 1);
-        code.claim_at(
-            "p2",
-            ClaimCodeInput {
-                code_id: "welcome".into(),
-                now_ms: 12,
-            },
-            12,
-        )
-        .unwrap();
-        let capped = code.claim_at(
-            "p3",
-            ClaimCodeInput {
-                code_id: "welcome".into(),
-                now_ms: 13,
-            },
-            13,
-        );
+        code.claim_at("p2", 12).unwrap();
+        let capped = code.claim_at("p3", 13);
         assert!(capped.unwrap_err().contains("remaining"));
         let mut expired = RedemptionCode::default();
         expired
@@ -229,14 +141,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let late = expired.claim_at(
-            "p1",
-            ClaimCodeInput {
-                code_id: "old".into(),
-                now_ms: 5,
-            },
-            5,
-        );
+        let late = expired.claim_at("p1", 5);
         assert!(late.unwrap_err().contains("expired"));
     }
 
