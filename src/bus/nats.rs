@@ -40,7 +40,7 @@ fn external_dedup_id(payload: &[u8]) -> String {
     digest.update(b"distributed.nats.external-occurrence.v1\0");
     // Canonical occurrence bytes include the immutable logical source identity.
     digest.update(payload);
-    format!("external:sha256:{:x}", digest.finalize())
+    format!("external:sha256:{}", crate::hex_lower(&digest.finalize()))
 }
 
 /// The dedup id the publisher writes for `message`: the content-bound id for

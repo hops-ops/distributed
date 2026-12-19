@@ -998,7 +998,7 @@ fn opaque_ref(
     digest.update(domain);
     digest.update([0]);
     digest.update(bytes);
-    Ok(format!("{prefix}:sha256:{:x}", digest.finalize()))
+    Ok(format!("{prefix}:sha256:{}", crate::hex_lower(&digest.finalize())))
 }
 
 fn physical_field(

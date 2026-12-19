@@ -32,7 +32,7 @@ impl FlightKey {
             admission.validator,
             freshness
         ]))?;
-        Ok(Self(format!("{:x}", Sha256::digest(bytes))))
+        Ok(Self(crate::hex_lower(&Sha256::digest(bytes))))
     }
 }
 /// Explicit coordinator bounds, independent of snapshot cache activation.

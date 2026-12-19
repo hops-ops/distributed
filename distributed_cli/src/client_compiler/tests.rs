@@ -38,7 +38,7 @@ pub(super) fn refresh_schema_fingerprint(value: &mut JsonValue) {
 
 fn fingerprint(label: &str) -> String {
     let digest = Sha256::digest(label.as_bytes());
-    format!("sha256:{digest:x}")
+    format!("sha256:{}", crate::hex_lower(&digest))
 }
 
 fn scalar_codecs() -> JsonValue {

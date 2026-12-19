@@ -245,7 +245,7 @@ impl GatewayVersionStore {
     fn trigger_name(&self, table: &str) -> String {
         let digest =
             Sha256::digest(format!("gateway-version-v1:{}:{table}", self.namespace).as_bytes());
-        format!("dg_v_{digest:x}")[..55].into()
+        format!("dg_v_{}", crate::hex_lower(&digest))[..55].into()
     }
     pub(crate) fn envelope_coverage(&self) -> bool {
         self.proof_tables.len() == PROOF_TABLES.len()

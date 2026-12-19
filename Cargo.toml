@@ -105,17 +105,17 @@ lapin = { version = "4", optional = true }
 rdkafka = { version = "0.39", features = ["cmake-build", "tokio"], optional = true }
 redis = { version = "1.7.1", default-features = false, features = ["script", "streams", "tokio-comp", "connection-manager"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
-jsonwebtoken = { version = "9", optional = true }
+jsonwebtoken = { version = "10", features = ["rust_crypto"], optional = true }
 bitcode = { version = "0.6.9", features = ["serde"] }
 futures-channel = { version = "0.3", features = ["sink"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-hmac = { version = "0.12", optional = true }
+hmac = { version = "0.13", optional = true }
 subtle = { version = "2", optional = true }
 opentelemetry = { version = "0.32", default-features = false, features = ["trace"], optional = true }
 opentelemetry_sdk = { version = "0.32", default-features = false, features = ["trace"], optional = true }
 serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.129"
-sha2 = "0.10"
+sha2 = "0.11"
 distributed_macros = { workspace = true }
 sqlx = { version = "0.9", default-features = false, optional = true }
 tonic = { version = "0.14", default-features = false, features = ["router", "transport", "codegen"], optional = true }
@@ -135,7 +135,7 @@ uuid = { version = "1", features = ["v7", "js"] }
 [build-dependencies]
 serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.128"
-sha2 = "0.10"
+sha2 = "0.11"
 tonic-build = { version = "0.14", default-features = false, features = ["transport"] }
 
 [dev-dependencies]
@@ -161,5 +161,5 @@ tokio = { version = "1", features = ["full", "test-util"] }
 tokio-stream = "0.1"
 tokio-tungstenite = "0.30"
 tonic = { version = "0.14", default-features = false, features = ["router", "transport", "codegen"] }
-rsa = "0.9"
-rand = "0.8"
+rsa = "0.10"
+rand = "0.10"

@@ -504,7 +504,7 @@ mod tests {
         let canonical = occurrence.canonical_bytes().unwrap();
         let actual_value: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
         let digest = Sha256::digest(&canonical);
-        let actual_digest = format!("sha256:{digest:x}");
+        let actual_digest = format!("sha256:{}", crate::hex_lower(&digest));
 
         assert_eq!(actual_value, fixture["occurrence"]);
         assert_eq!(actual_digest, fixture["canonical_occurrence_fingerprint"]);

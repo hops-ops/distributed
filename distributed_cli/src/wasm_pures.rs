@@ -152,7 +152,7 @@ fn build_wasm_pures(
             rust_package: pure.rust_package.clone(),
             import: pure.import.clone(),
         };
-        let stamp_name = format!("{:x}.json", Sha256::digest(pure.import.as_bytes()));
+        let stamp_name = format!("{}.json", crate::hex_lower(&Sha256::digest(pure.import.as_bytes())));
         let stamp_path = project_root.join(".distributed/wasm").join(stamp_name);
         if stamp_matches(&stamp_path, &destination, &stamp)? {
             eprintln!("distributed: browser WASM {} is current", pure.import);
@@ -387,7 +387,7 @@ pub(crate) fn package_source_identity(
         hash.update(&content);
         hash.update([0]);
     }
-    Ok(format!("sha256:{:x}", hash.finalize()))
+    Ok(format!("sha256:{}", crate::hex_lower(&hash.finalize())))
 }
 
 fn collect_source_files(
@@ -1034,8 +1034,8 @@ mod tests {
             import: "wasm/blob/blob_domain".into(),
         };
         let stamp_path = workspace.root.join(".distributed/wasm").join(format!(
-            "{:x}.json",
-            Sha256::digest("wasm/blob/blob_domain".as_bytes())
+            "{}.json",
+            crate::hex_lower(&Sha256::digest("wasm/blob/blob_domain".as_bytes()))
         ));
         fs::create_dir_all(stamp_path.parent().unwrap()).unwrap();
         fs::write(&stamp_path, serde_json::to_vec(&stamp).unwrap()).unwrap();

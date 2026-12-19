@@ -491,7 +491,8 @@ fn generic_inner_type<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
 /// Return a lowercase SHA-256 descriptor fingerprint.
 pub(crate) fn schema_fingerprint(schema: &str) -> String {
     let digest = Sha256::digest(schema.as_bytes());
-    format!("sha256:{digest:x}")
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
 }
 
 pub(crate) fn validate_domain_event_name_literal(name: &LitStr) -> syn::Result<()> {

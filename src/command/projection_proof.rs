@@ -319,7 +319,7 @@ fn fingerprint_values<'a>(
         serde_json::to_vec(&canonical)
             .expect("canonical row projection fingerprint serialization cannot fail"),
     );
-    format!("sha256:{:x}", digest.finalize())
+    format!("sha256:{}", crate::hex_lower(&digest.finalize()))
 }
 
 fn canonical_row_value(value: &RowValue) -> serde_json::Value {

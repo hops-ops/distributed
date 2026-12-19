@@ -43,14 +43,14 @@ fn mint_keys() -> TestKeys {
 }
 
 fn mint_keys_with_kid(kid: &str) -> TestKeys {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let private = RsaPrivateKey::new(&mut rng, 2048).expect("rsa key");
     let public = RsaPublicKey::from(&private);
     let pem = private.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF).unwrap();
     let encoding = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
     let kid = kid.to_string();
-    let n = b64url(&public.n().to_bytes_be());
-    let e = b64url(&public.e().to_bytes_be());
+    let n = b64url(&public.n().to_be_bytes_trimmed_vartime());
+    let e = b64url(&public.e().to_be_bytes_trimmed_vartime());
     let jwks_json = json!({
         "keys": [{
             "kty": "RSA",

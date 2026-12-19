@@ -103,7 +103,7 @@ impl CellSqlRepository {
                 return Err(RepositoryError::Model("cell SQL schema is newer than this runtime".into()));
             }
             for (row, migration) in applied.iter().zip(&migrations) {
-                let checksum = format!("{:x}", Sha256::digest(migration.sql.as_bytes()));
+                let checksum = crate::hex_lower(&Sha256::digest(migration.sql.as_bytes()));
                 if row.integer("version")? != migration.version || row.text("checksum")? != checksum {
                     return Err(RepositoryError::Model("cell SQL migration history differs from this runtime".into()));
                 }
@@ -112,7 +112,7 @@ impl CellSqlRepository {
                 // Execute the original validated migration as a whole; never
                 // split SQL on semicolons or maintain a parallel schema copy.
                 executor.execute(Statement::new(migration.sql)).await?;
-                let checksum = format!("{:x}", Sha256::digest(migration.sql.as_bytes()));
+                let checksum = crate::hex_lower(&Sha256::digest(migration.sql.as_bytes()));
                 executor.execute(Statement::new("INSERT INTO __distributed_cell_migrations (version, checksum) VALUES (")
                     .bind(migration.version.into()).sql(", ").bind(checksum.as_str().into()).sql(")")).await?;
             }

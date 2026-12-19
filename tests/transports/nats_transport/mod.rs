@@ -152,7 +152,7 @@ async fn archive_and_live_decode_reject_the_same_poisoned_identity_and_kind_head
             hash.update(&bytes);
             headers.insert(
                 "Nats-Msg-Id",
-                format!("external:sha256:{:x}", hash.finalize()),
+                format!("external:sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()),
             );
             if case == "duplicate" {
                 headers.append("X-Distributed-Id", "forged-extra");
