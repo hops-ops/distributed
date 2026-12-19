@@ -46,8 +46,6 @@ import { InputPacer, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import {
 	BUTTON,
-	CONTENT_PACKS,
-	GATE_ROOM,
 	PIT_RULES,
 	PIT_WORLD,
 	isMob,
@@ -55,13 +53,11 @@ import {
 	isPit,
 	mobFields,
 	PATTERNS,
-	WEATHER,
 	pitFields,
 	playerFields,
 	type PitFields,
 	type ContentPack,
 	type PitInput,
-	type Platform,
 	type Ramp,
 	type RoomTerrain
 } from '../generated/mobpit/index.ts';
@@ -70,8 +66,9 @@ import { Hud } from '../shared/hud.ts';
 import { cameraRelative, InputSampler, PAD, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { createRing, createStage, material } from '../shared/scene.ts';
+import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
+import { BIOME_LIGHT, roomSkyAt, SKY, visibleTerrain } from './presentation.ts';
 import {
-	createBoardWatcher,
 	createMobPitClient,
 	DEFAULT_ZONE,
 	MobPitApi,
@@ -80,11 +77,7 @@ import {
 	roomZone,
 	TIERS,
 	withoutHomeCopies,
-	type BoardSnapshot,
-	type ShotRecord,
-	type RoomInfo,
-	type RoomStatus,
-	type TiersAround
+	type ShotRecord
 } from './client.ts';
 
 /** The rooms' floor, generated from the simulation's constants (`game_sim::mobpit::pit_world`). */
@@ -148,26 +141,13 @@ const { scene } = stage;
 // distance fades. `clearM` is how far past the player it stays clear, `fadeM`
 // how much further until the fog is solid.
 scene.fogMode = Scene.FOGMODE_LINEAR;
-const SKY: Record<string, { clear: string; clearM: number; fadeM: number; light: number }> = {
-	storm: { clear: '#1c2230', clearM: 12, fadeM: 34, light: 0.7 },
-	rain: { clear: '#2e3a4a', clearM: 16, fadeM: 40, light: 0.8 },
-	clearing: { clear: '#56708c', clearM: 24, fadeM: 50, light: 0.95 },
-	clear: { clear: '#8fc3f0', clearM: 36, fadeM: 70, light: 1.1 }
-};
 const lights = scene.lights.map((l) => ({ light: l, base: l.intensity }));
-/** Light tint per biome (highlands, steppe, forest, meadow). */
-const BIOME_LIGHT = ['#d6dcea', '#ffe1b3', '#b9dfb4', '#eaf6cf'];
 /** Fog and darkness of the current room: its borough's weather × closeness to a boss. */
 function roomSky(): { clear: string; clearM: number; fadeM: number; light: number; near: number } {
-	const sky = SKY[WEATHER[pit.world()?.weather ?? 0] ?? 'storm'] ?? SKY.storm!;
 	const here = parseRoom(pit.room() ?? DEFAULT_ZONE);
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 	const distance = here !== undefined && pit.pures.loaded() ? pit.pures.pitRoom({ seed, x: here[0], y: here[1] }).bossDistance : 6;
-	// 1 in a boss room, 0 six rooms away. Near a boss the fog closes in to
-	// half the distance and the light drops by a fifth, never to black.
-	const near = Math.max(0, 1 - distance / 6);
-	const close = 1 - 0.5 * near;
-	return { clear: sky.clear, clearM: sky.clearM * close, fadeM: sky.fadeM * close, light: sky.light * (1 - 0.2 * near), near };
+	return roomSkyAt(pit.world()?.weather ?? 0, distance);
 }
 let fogClearM = SKY.storm!.clearM;
 let fogFadeM = SKY.storm!.fadeM;
@@ -233,408 +213,8 @@ client.on('correction', (c) => {
 	lastCorrection = Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0);
 });
 
-// ---- side panels: XP bar, durable facts graph, mini leaderboard ----
-const xpPanel = div('pit-xp', document.body);
-// First person: your health in the HUD (your own head and its bar are hidden).
-const hpRow = div('pit-hp', xpPanel);
-const hpLabel = div('pit-hp-label', hpRow);
-const hpFillBar = div('pit-hp-fill', div('pit-hp-bar', hpRow));
-hpRow.style.display = 'none';
-const xpLabel = div('pit-xp-label', xpPanel);
-const xpBar = div('pit-xp-bar', xpPanel);
-const xpFill = div('pit-xp-fill', xpBar);
-const factsPanel = div('pit-facts', document.body);
-factsPanel.innerHTML = `<h2>Durable facts</h2>
-	<div class="pit-big"><span data-k="pending">0</span><small> pending</small> <span data-k="saved">0</span><small> saved ✓</small></div>
-	<canvas width="260" height="90"></canvas>
-	<div class="pit-legend"><span class="c-pending">■ pending facts</span> <span class="c-tick">■ tick interval (ms)</span></div>
-	<div class="pit-note" data-k="note"></div>
-	<h2>Leaderboard <a href="/leaderboard/" target="_blank">open ↗</a></h2>
-	<ol data-k="board"></ol>`;
-const graph = factsPanel.querySelector('canvas') as HTMLCanvasElement;
-const field = (k: string) => factsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
-const deathBanner = div('pit-death', document.body);
-// Top centre, one column: the borough's world event (scheduled by its cell;
-// a banner while it runs), then the toasts under it.
-const topStack = div('pit-top', document.body);
-const eventBanner = div('pit-event', topStack);
-eventBanner.style.display = 'none';
-const EVENT_TEXT: Record<string, string> = {
-	invasion: 'INVASION — the mobs of this borough come at you from afar and rise again at once',
-	frenzy: 'FRENZY — the mobs of this borough are 40 % faster',
-	blessing: 'BLESSING — you heal five times as fast in this borough'
-};
-deathBanner.style.display = 'none';
-// ---- live content: freeze overlay, old-client banner, admin panel ----
-const freezeOverlay = div('pit-freeze', document.body);
-freezeOverlay.style.display = 'none';
-const staleBanner = div('pit-stale', document.body);
-staleBanner.style.display = 'none';
-client.on('resume', (zone, message) => {
-	if (zone !== client.authority?.zoneId || message.version === '' && message.notes === '') return;
-	const pack = CONTENT_PACKS.find((p) => p.version === message.version);
-	toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`);
-});
-const adminParam = params.get('admin');
-const adminSecret = (() => {
-	try {
-		if (adminParam !== null) localStorage.setItem('game-demos.mobpit.admin', adminParam);
-		return adminParam ?? localStorage.getItem('game-demos.mobpit.admin') ?? undefined;
-	} catch {
-		return adminParam ?? undefined;
-	}
-})();
-if (adminSecret !== undefined && adminSecret !== '') {
-	const panel = div('pit-admin', document.body);
-	panel.innerHTML = `<h2>World admin <small>(dev, admin secret)</small></h2>
-		<input data-k="notes" placeholder="change notes (default: the pack's)" />
-		<label><input type="checkbox" data-k="hard" /> hard (reload old clients now)</label>
-		<div data-k="packs"></div><div class="pit-note" data-k="result"></div>`;
-	const q = (k: string) => panel.querySelector(`[data-k="${k}"]`) as HTMLInputElement;
-	for (const pack of CONTENT_PACKS) {
-		const button = document.createElement('button');
-		button.textContent = `Roll out ${pack.name}`;
-		button.addEventListener('click', () => {
-			q('result').textContent = 'rolling out…';
-			pitApi
-				.rollout(adminSecret, { version: pack.version, notes: q('notes').value.trim() || undefined, hard: q('hard').checked })
-				.then(() => (q('result').textContent = `rolling out ${pack.name}: every room freezes, then resumes on it`))
-				.catch((error: unknown) => (q('result').textContent = String(error)));
-		});
-		q('packs').append(button);
-	}
-}
-
-function div(className: string, parent: HTMLElement): HTMLDivElement {
-	const d = document.createElement('div');
-	d.className = className;
-	parent.append(d);
-	return d;
-}
-
-// ---- rooms: minimap from the zone status read model, toasts, debug ----
-const roomsPanel = div('pit-rooms', document.body);
-roomsPanel.innerHTML = `<h2>Rooms <small data-k="here"></small></h2>
-	<canvas width="256" height="256" title="Scroll to zoom"></canvas>
-	<div class="pit-legend"><span class="c-active">■ active</span> <span class="c-dormant">■ dormant</span> <span class="c-hibernated">■ asleep</span> <span class="c-cold">■ never ran</span> <span class="c-watched">┄ watched</span> <span class="c-watched">□ kept awake</span> <span class="c-me">▲ you</span> <span class="c-other">● players</span> <span class="c-mob">● mobs</span></div>
-	<div class="pit-debug" data-k="debug"></div>`;
-const roomsMap = roomsPanel.querySelector('canvas') as HTMLCanvasElement;
-const roomsField = (k: string) => roomsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
-const toasts = div('pit-toasts', topStack);
-const rooms = new Map<string, RoomStatus>();
-let roomInfo: RoomInfo | undefined;
-/** Recent room info samples (one activation), for the dropped-tick rate. */
-const tickSamples: { at: number; activation: string; dropped: number }[] = [];
-/** Window of the overlay's dropped-tick count. */
-const DROP_WINDOW_MS = 30_000;
-const STATUS_COLOR: Record<string, string> = { active: '#4caf50', dormant: '#f2c94c', hibernated: '#6c7aa0' };
-const BIOME_COLOR = ['#8a8f99', '#c9a86a', '#3f7d4e', '#7fbf6a'];
-
-function toast(text: string): void {
-	const t = div('pit-toast', toasts);
-	t.textContent = text;
-	setTimeout(() => t.remove(), 5000);
-}
-
-async function pollRooms(): Promise<void> {
-	for (;;) {
-		try {
-			const { rooms: rows } = await pitApi.rooms();
-			for (const row of rows) {
-				const before = rooms.get(row.zone);
-				if (before !== undefined && before.status !== row.status) {
-					if (row.status === 'active' && row.restored && row.activations > before.activations) {
-						toast(`${row.zone} woke up from hibernation — its mobs are back`);
-					} else if (row.status === 'hibernated') {
-						toast(`${row.zone} went to sleep (snapshot in celld storage)`);
-					}
-				}
-				rooms.set(row.zone, row);
-			}
-		} catch {
-			// The services restarting: keep the last view.
-		}
-		await new Promise((r) => setTimeout(r, 500));
-	}
-}
-void pollRooms();
-
-async function pollRoomInfo(): Promise<void> {
-	for (;;) {
-		const here = pit.room();
-		if (debug && here !== undefined) {
-			roomInfo = await pitApi.roomInfo(here).catch(() => roomInfo);
-			if (roomInfo !== undefined && roomInfo.zone === here) {
-				const now = performance.now();
-				const last = tickSamples.at(-1);
-				if (last !== undefined && last.activation !== `${roomInfo.zone}/${roomInfo.activation}`) tickSamples.length = 0;
-				tickSamples.push({ at: now, activation: `${roomInfo.zone}/${roomInfo.activation}`, dropped: roomInfo.droppedTicks });
-				while (tickSamples.length > 1 && now - tickSamples[0]!.at > DROP_WINDOW_MS) tickSamples.shift();
-			}
-		}
-		await new Promise((r) => setTimeout(r, 1000));
-	}
-}
-void pollRoomInfo();
-
-let tiers: TiersAround | undefined;
-async function pollTiers(): Promise<void> {
-	for (;;) {
-		const here = pit.room();
-		if (here !== undefined) tiers = await pitApi.tiers(here).catch(() => tiers);
-		await new Promise((r) => setTimeout(r, 2000));
-	}
-}
-void pollTiers();
-
-/** A dot on the minimap, in world metres (room (x, y) is centred on (x, y) × ROOM_SIZE). */
-type MiniDot = { wx: number; wy: number; kind: 'me' | 'player' | 'mob'; tier: number; face: number; dead: boolean };
-const miniDots: MiniDot[] = [];
-let miniMe: MiniDot | undefined;
-/** Metres across the minimap; the mouse wheel zooms. */
-let miniSpanM = 4 * ROOM_SIZE;
-roomsMap.addEventListener(
-	'wheel',
-	(event) => {
-		event.preventDefault();
-		miniSpanM = Math.min(12 * ROOM_SIZE, Math.max(1.5 * ROOM_SIZE, miniSpanM * Math.exp(event.deltaY * 0.0015)));
-	},
-	{ passive: false }
-);
-type Box = { x0: number; y0: number; x1: number; y1: number };
-type MiniLayout = { biome: number; obstacles: { x: number; y: number; r: number }[]; ramps: readonly Ramp[]; holes: readonly Box[]; platforms: readonly Platform[]; open: number };
-const roomLayouts = new Map<string, MiniLayout>();
-function roomLayout(seed: number, x: number, y: number): MiniLayout | undefined {
-	if (!pit.pures.loaded()) return undefined;
-	const key = `${seed}:${x}:${y}`;
-	let layout = roomLayouts.get(key);
-	if (layout === undefined) {
-		const room = pit.pures.pitRoom({ seed, x, y });
-		layout = { biome: room.biome, obstacles: room.obstacles.map(({ x, y, r }) => ({ x, y, r })), ramps: room.ramps, holes: room.holes, platforms: room.platforms, open: room.open };
-		if (roomLayouts.size > 400) roomLayouts.clear();
-		roomLayouts.set(key, layout);
-	}
-	return layout;
-}
-const mod = (n: number, m: number) => ((n % m) + m) % m;
-
-/**
- * The minimap: a top-down map that follows you every frame. Rooms show their
- * biome floor, walls with doorway gaps and obstacles; the room's state (zone
- * status read model) is the tile's border; you, other players and mobs are
- * dots at their live positions (your room and the watched rooms next door).
- * A watched neighbour has a dashed cyan border; one you keep awake
- * (proximity wake) a solid one.
- */
-function drawRooms(): void {
-	const ctx = roomsMap.getContext('2d');
-	const here = parseRoom(pit.room() ?? DEFAULT_ZONE);
-	if (ctx === null || here === undefined) return;
-	const { width, height } = roomsMap;
-	const s = width / miniSpanM;
-	// Centre on you (between frames of a handoff: your room's centre).
-	const cx = miniMe?.wx ?? here[0] * ROOM_SIZE;
-	const cy = miniMe?.wy ?? here[1] * ROOM_SIZE;
-	const toMap = (wx: number, wy: number): [number, number] => [width / 2 + (wx - cx) * s, height / 2 - (wy - cy) * s];
-	ctx.fillStyle = '#0b0d12';
-	ctx.fillRect(0, 0, width, height);
-	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
-	const reach = Math.ceil(miniSpanM / ROOM_SIZE / 2) + 1;
-	const rx0 = Math.round(cx / ROOM_SIZE);
-	const ry0 = Math.round(cy / ROOM_SIZE);
-	const door = PIT_WORLD.doorHalf;
-	// Node names only say something when the rooms run on more than one node.
-	const manyNodes = new Set([...rooms.values()].map((r) => r.node).filter((n) => n !== '')).size > 1;
-	ctx.font = '10px monospace';
-	for (let ry = ry0 - reach; ry <= ry0 + reach; ry++) {
-		for (let rx = rx0 - reach; rx <= rx0 + reach; rx++) {
-			const zone = roomZone(rx, ry);
-			const row = rooms.get(zone);
-			const layout = roomLayout(seed, rx, ry);
-			const [x0, y0] = toMap(rx * ROOM_SIZE - HALF, ry * ROOM_SIZE + HALF);
-			const size = HALF * 2 * s;
-			// Floor: biome colour, dimmer for rooms that never ran.
-			ctx.fillStyle = `${BIOME_COLOR[layout?.biome ?? 0] ?? '#333'}${row === undefined ? '33' : '66'}`;
-			ctx.fillRect(x0, y0, size, size);
-			// Obstacles.
-			if (layout !== undefined && s > 0.6) {
-				ctx.fillStyle = '#0b0d12aa';
-				for (const o of layout.obstacles) {
-					const [ox, oy] = toMap(rx * ROOM_SIZE + o.x, ry * ROOM_SIZE + o.y);
-					ctx.beginPath();
-					ctx.arc(ox, oy, Math.max(1, o.r * s), 0, Math.PI * 2);
-					ctx.fill();
-				}
-			}
-			// Ramps: their footprint, red when too steep to walk.
-			if (layout !== undefined && s > 0.6) {
-				for (const r of layout.ramps) {
-					const [ax, ay] = toMap(rx * ROOM_SIZE + r.x0, ry * ROOM_SIZE + r.y1);
-					ctx.fillStyle = r.degrees <= 45 ? '#c9c2b088' : '#d0703f99';
-					ctx.fillRect(ax, ay, (r.x1 - r.x0) * s, (r.y1 - r.y0) * s);
-				}
-				// Holes black, then platforms and stepping stones over them.
-				const box = (b: Box, fill: string) => {
-					const [ax, ay] = toMap(rx * ROOM_SIZE + b.x0, ry * ROOM_SIZE + b.y1);
-					ctx.fillStyle = fill;
-					ctx.fillRect(ax, ay, (b.x1 - b.x0) * s, (b.y1 - b.y0) * s);
-				};
-				for (const h of layout.holes) box(h, '#000000ee');
-				for (const p of layout.platforms) box(p, p.height > 0 ? '#b8a88caa' : '#8c7f6acc');
-			}
-			// Walls with a doorway gap in the middle of each.
-			ctx.strokeStyle = '#9aa3b2';
-			ctx.lineWidth = 1;
-			const wall = (ax: number, ay: number, bx: number, by: number) => {
-				ctx.beginPath();
-				ctx.moveTo(...toMap(rx * ROOM_SIZE + ax, ry * ROOM_SIZE + ay));
-				ctx.lineTo(...toMap(rx * ROOM_SIZE + bx, ry * ROOM_SIZE + by));
-				ctx.stroke();
-			};
-			// Open sides (no wall) are left out.
-			const open = layout?.open ?? 0;
-			for (const sign of [-1, 1]) {
-				if ((open & (sign > 0 ? 4 : 8)) === 0) {
-					wall(-HALF, sign * HALF, -door, sign * HALF);
-					wall(door, sign * HALF, HALF, sign * HALF);
-				}
-				if ((open & (sign > 0 ? 1 : 2)) === 0) {
-					wall(sign * HALF, -HALF, sign * HALF, -door);
-					wall(sign * HALF, door, sign * HALF, HALF);
-				}
-			}
-			// Room state as the tile's inner border.
-			const status = row === undefined ? undefined : STATUS_COLOR[row.status];
-			if (status !== undefined) {
-				ctx.strokeStyle = status;
-				ctx.lineWidth = 2;
-				ctx.strokeRect(x0 + 3, y0 + 3, size - 6, size - 6);
-			}
-			const watched = pit.neighbours().get(zone);
-			if (pit.near().has(zone)) {
-				ctx.strokeStyle = '#4dd0e1';
-				ctx.lineWidth = 2;
-				ctx.strokeRect(x0 + 6, y0 + 6, size - 12, size - 12);
-			} else if (watched === 'watching' && !(rx === here[0] && ry === here[1])) {
-				ctx.strokeStyle = '#4dd0e1';
-				ctx.lineWidth = 1;
-				ctx.setLineDash([3, 3]);
-				ctx.strokeRect(x0 + 6, y0 + 6, size - 12, size - 12);
-				ctx.setLineDash([]);
-			}
-			if (size > 36) {
-				ctx.fillStyle = '#e6e9ef';
-				if (row !== undefined && row.players > 0) ctx.fillText(`${row.players}p`, x0 + 6, y0 + 14);
-				if (debug && manyNodes && row !== undefined && row.node !== '') ctx.fillText(row.node.replace(/^(celld-|node-)/, ''), x0 + 6, y0 + size - 6);
-			}
-			// Boss rooms: a red mark (grey while the boss is down) and the hood's tier.
-			const hood = tiers?.hoods.find((h) => h.bossRoom[0] === rx && h.bossRoom[1] === ry);
-			if (hood !== undefined) {
-				const [bx, by] = toMap(rx * ROOM_SIZE, ry * ROOM_SIZE);
-				ctx.fillStyle = hood.bossDown ? '#777' : '#ff2d55';
-				ctx.beginPath();
-				ctx.arc(bx, by, Math.max(4, 3 * s), 0, Math.PI * 2);
-				ctx.fill();
-				ctx.fillStyle = '#fff';
-				ctx.fillText(`T${hood.tier}`, bx + 7, by - 5);
-			}
-		}
-	}
-	// Hood (3 × 3 rooms) and borough (9 × 9) borders: the left / bottom wall of
-	// every room whose index is a multiple of 3 (9).
-	for (let r = rx0 - reach; r <= rx0 + reach; r++) {
-		if (mod(r, 3) !== 0) continue;
-		const borough = mod(r, 9) === 0;
-		const [x] = toMap(r * ROOM_SIZE - HALF, 0);
-		ctx.strokeStyle = borough ? '#ffd166' : '#8a6dd1';
-		ctx.lineWidth = borough ? 2.5 : 1.25;
-		ctx.beginPath();
-		ctx.moveTo(x, 0);
-		ctx.lineTo(x, height);
-		ctx.stroke();
-	}
-	for (let r = ry0 - reach; r <= ry0 + reach; r++) {
-		if (mod(r, 3) !== 0) continue;
-		const borough = mod(r, 9) === 0;
-		const [, y] = toMap(0, r * ROOM_SIZE - HALF);
-		ctx.strokeStyle = borough ? '#ffd166' : '#8a6dd1';
-		ctx.lineWidth = borough ? 2.5 : 1.25;
-		ctx.beginPath();
-		ctx.moveTo(0, y);
-		ctx.lineTo(width, y);
-		ctx.stroke();
-	}
-	// Your interest ring.
-	const viewRadius = pit.hello()?.viewRadius;
-	if (miniMe !== undefined && viewRadius !== undefined) {
-		ctx.strokeStyle = '#ffffff22';
-		ctx.lineWidth = 1;
-		ctx.beginPath();
-		ctx.arc(width / 2, height / 2, viewRadius * s, 0, Math.PI * 2);
-		ctx.stroke();
-	}
-	// Mobs, other players, then you on top.
-	for (const d of miniDots) {
-		const [x, y] = toMap(d.wx, d.wy);
-		if (x < -4 || y < -4 || x > width + 4 || y > height + 4) continue;
-		ctx.fillStyle = d.kind === 'mob' ? (d.tier >= 4 ? '#ff2d55' : '#ff8a65') : d.dead ? '#666' : '#64b5f6';
-		ctx.beginPath();
-		ctx.arc(x, y, d.kind === 'mob' ? (d.tier >= 4 ? 3.5 : 2) : 3, 0, Math.PI * 2);
-		ctx.fill();
-	}
-	if (miniMe !== undefined) {
-		const [x, y] = toMap(miniMe.wx, miniMe.wy);
-		const f = miniMe.face;
-		const tip = (a: number, r: number): [number, number] => [x + Math.cos(f + a) * r, y - Math.sin(f + a) * r];
-		ctx.fillStyle = miniMe.dead ? '#888' : '#ffffff';
-		ctx.strokeStyle = '#0b0d12';
-		ctx.lineWidth = 1.5;
-		ctx.beginPath();
-		ctx.moveTo(...tip(0, 8));
-		ctx.lineTo(...tip(2.5, 5));
-		ctx.lineTo(...tip(-2.5, 5));
-		ctx.closePath();
-		ctx.stroke();
-		ctx.fill();
-	}
-}
-
-function renderDebug(): void {
-	const el = roomsField('debug');
-	roomsField('here').textContent = pit.room() ?? '';
-	if (!debug) {
-		el.textContent = '';
-		return;
-	}
-	const info = roomInfo;
-	if (info === undefined || info.zone !== pit.room()) {
-		el.textContent = 'room object: …';
-		return;
-	}
-	const node = info.node === '' ? 'unknown (celld does not tell code its node; set CELLD_ZONE_NODES)' : info.node;
-	el.innerHTML = `<b>celld object</b> ${info.zone}<br>node ${node}<br>isolate ${info.isolate} · activation ${info.activation}` +
-		`<br>wakes ${info.wakes} · ${info.restored ? 'restored from snapshot' : 'fresh'} · ${info.players} players` +
-		`<br>tick ${info.hz} Hz · late p50 ${info.lateMs.p50.toFixed(1)} / p99 ${info.lateMs.p99.toFixed(1)} ms` +
-		`<br>${tickHealth(info)}`;
-}
-
-/**
- * Dropped ticks over the last ~30 s: a room on a degraded celld state shows
- * a rising count (and a late p99 in the hundreds of ms) before play feels
- * it. Red past 1 % of the window's ticks.
- */
-function tickHealth(info: RoomInfo): string {
-	const first = tickSamples[0];
-	const last = tickSamples.at(-1);
-	if (first === undefined || last === undefined || last.at - first.at < 2000) {
-		return `dropped ticks ${info.droppedTicks} (measuring…)`;
-	}
-	const span = last.at - first.at;
-	const recent = last.dropped - first.dropped;
-	const bad = recent > (info.hz * span) / 1000 / 100 || info.lateMs.p99 > 50;
-	const color = bad ? '#ff6b6b' : '#7bd88f';
-	return `<span style="color:${color}">dropped ticks ${recent} in ${Math.round(span / 1000)} s</span> · ${info.droppedTicks} this activation`;
-}
+const panels = createMobPitPanels({ pit, api, pitApi, hud, pinContent, params, debug: () => debug, popup });
+const { boards, rooms } = panels;
 
 // ---- materials and templates ----
 const mats = {
@@ -779,7 +359,7 @@ const templates = (() => {
 	wall.setEnabled(false);
 	const doorMat = material(scene, 'door', '#4dd0e1', 0.55);
 	doorMat.emissiveColor = Color3.FromHexString('#4dd0e1');
-	const gate = MeshBuilder.CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.3, height: 0.08 }, scene);
+	const gate = MeshBuilder.CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.15, height: 0.08 }, scene);
 	gate.material = doorMat;
 	gate.isPickable = false;
 	gate.setEnabled(false);
@@ -857,27 +437,7 @@ function groundAt(zoneId: string, x: number, y: number): number {
 
 /** A room's ground as one mesh (room-local, scene axes: x, up, y): cells touching a hole are left open. */
 function terrainMesh(name: string, t: RoomTerrain, biome: number): Mesh {
-	const positions: number[] = [];
-	const uvs: number[] = [];
-	const indices: number[] = [];
-	for (let j = 0; j < t.ny; j += 1) {
-		for (let i = 0; i < t.nx; i += 1) {
-			const x = t.minX + i * t.cell;
-			const y = t.minY + j * t.cell;
-			const h = t.heights[j * t.nx + i]!;
-			positions.push(x, isHole(h) ? 0 : h, y);
-			uvs.push(x / (HALF * 2) + 0.5, y / (HALF * 2) + 0.5);
-		}
-	}
-	for (let j = 0; j + 1 < t.ny; j += 1) {
-		for (let i = 0; i + 1 < t.nx; i += 1) {
-			const a = j * t.nx + i;
-			const corners = [a, a + 1, a + t.nx, a + t.nx + 1];
-			if (corners.some((k) => isHole(t.heights[k]!))) continue;
-			// Same winding as the ramps' top (front faces up, normals up).
-			indices.push(a, a + 1, a + t.nx + 1, a, a + t.nx + 1, a + t.nx);
-		}
-	}
+	const { positions, uvs, indices } = visibleTerrain(t);
 	const data = new VertexData();
 	data.positions = positions;
 	data.indices = indices;
@@ -988,8 +548,8 @@ function createChunk(room: Room): Chunk {
 			const post = add(wall, `post-${side}${along}`, side * out, along * out, WALL_H / 2);
 			post.scaling.set(WALL_T / templates.segment, 1, 1);
 		}
-		if (!openH) add(templates.gate, `door-h${side}`, 0, side * HALF, 0.04);
-		if (!openV) add(templates.gate, `door-v${side}`, side * HALF, 0, 0.04, Math.PI / 2);
+		if (!openH) add(templates.gate, `door-h${side}`, 0, side * (HALF - 0.075), 0.04);
+		if (!openV) add(templates.gate, `door-v${side}`, side * (HALF - 0.075), 0, 0.04, Math.PI / 2);
 	}
 	const lods: Lod[] = [];
 	// The room's seeded obstacles (what the step collides with).
@@ -1390,93 +950,7 @@ pit.on('kill', (kill, zoneId) => {
 		dispose(held.visual);
 		crossing.delete(key);
 	}
-	// Entity ids are per room: a kill next door is never yours.
-	const mine = zoneId === pit.room() && kill.killer === pit.hello()?.entity;
-	const tier = TIERS[kill.tier]?.name ?? 'Mob';
-	if (mine) popup(kill.key, zoneId, kill.x, kill.y, `${tier} slain · saving…`, 'pending', 60_000);
-	else popup(kill.key, zoneId, kill.x, kill.y, `${kill.killerName} slew a ${tier}`, 'other', 2000);
 });
-let savedCount = 0;
-pit.on('saved', (saved, zoneId) => {
-	if (saved.ok) {
-		savedCount += 1;
-		const waited = saved.waitedMs >= 200 ? ` (${(saved.waitedMs / 1000).toFixed(1)} s)` : '';
-		popup(saved.key, zoneId, saved.x, saved.y, `+${saved.xp} XP saved ✓${waited}`, 'saved', 2500);
-	} else {
-		popup(saved.key, zoneId, saved.x, saved.y, `save failed: ${saved.error ?? '?'}`, 'failed', 4000);
-	}
-});
-pit.on('bossDown', (b, zoneId) => {
-	if (zoneId === pit.room()) toast(`${b.by} felled the boss! The hood is now tier ${b.hoodTier} — its rooms get tougher`);
-});
-let lastWeather: number | undefined;
-let lastEvent = '';
-pit.on('world', (w, zoneId) => {
-	if (zoneId !== pit.room()) return;
-	if (w.event !== lastEvent && w.event !== '') toast(`World event in borough ${w.boroughX},${w.boroughY}: ${w.event}`);
-	lastEvent = w.event;
-	if (lastWeather !== undefined && w.weather > lastWeather) toast(`The sky over the borough lifts: ${WEATHER[w.weather]}`);
-	lastWeather = w.weather;
-});
-pit.on('died', (d) => {
-	deathBanner.textContent = 'You died — respawning…';
-	deathBanner.style.display = '';
-	setTimeout(() => (deathBanner.style.display = 'none'), d.respawnMs);
-});
-pit.on('hello', (hello) => {
-	if (hello.restored) toast(`You entered ${roomZone(hello.roomX, hello.roomY)}: restored from hibernation (${hello.roomKills} kills here so far)`);
-});
-const boards = createBoardWatcher(pitApi, 1000);
-boards.on((board) => renderBoard(board));
-
-function renderBoard(board: BoardSnapshot): void {
-	const me = api.last?.principal;
-	const list = field('board');
-	list.replaceChildren(
-		...board.kills.slice(0, 5).map((row) => {
-			const li = document.createElement('li');
-			li.textContent = `${row.name} — ${row.score} kills`;
-			if (row.member === me) li.className = 'me';
-			return li;
-		})
-	);
-}
-
-// ---- durable-facts graph ----
-type Sample = { pending: number; tick: number };
-const samples: Sample[] = [];
-let lastSampleAt = 0;
-
-function drawGraph(): void {
-	const ctx = graph.getContext('2d');
-	if (ctx === null) return;
-	const { width, height } = graph;
-	ctx.clearRect(0, 0, width, height);
-	ctx.strokeStyle = '#2a3240';
-	ctx.beginPath();
-	ctx.moveTo(0, height - 0.5);
-	ctx.lineTo(width, height - 0.5);
-	ctx.stroke();
-	const maxPending = Math.max(4, ...samples.map((s) => s.pending));
-	const series = (pick: (s: Sample) => number, max: number, color: string) => {
-		ctx.strokeStyle = color;
-		ctx.lineWidth = 2;
-		ctx.beginPath();
-		samples.forEach((s, i) => {
-			const x = (i / 119) * width;
-			const y = height - 2 - (Math.min(pick(s), max) / max) * (height - 6);
-			if (i === 0) ctx.moveTo(x, y);
-			else ctx.lineTo(x, y);
-		});
-		ctx.stroke();
-	};
-	series((s) => s.tick, 100, '#6cc4ff');
-	series((s) => s.pending, maxPending, '#f2a65a');
-	ctx.fillStyle = '#8793a6';
-	ctx.font = '10px monospace';
-	ctx.fillText(`pending max ${maxPending}`, 4, 10);
-	ctx.fillText('tick 0–100 ms', width - 80, 10);
-}
 
 // ---- input ----
 const sampler = new InputSampler();
@@ -1793,7 +1267,6 @@ stage.onFrame((now, dtMs) => {
 	const authority = client.authority;
 	// One copy of a mob crossing between two watched rooms.
 	const rendered = withoutHomeCopies(client.render());
-	miniDots.length = 0;
 	const seen = new Set<string>();
 	let me: { at: Vector3; hp: number; dead: boolean } | undefined;
 	let stats: PitFields | undefined;
@@ -1819,19 +1292,6 @@ stage.onFrame((now, dtMs) => {
 		const visual = visualFor(entity, mine);
 		seen.add(entity.key);
 		const visible = !entity.stale;
-		const entityRoom = parseRoom(entity.zoneId);
-		if (entityRoom !== undefined && visible) {
-			const base = { wx: entityRoom[0] * ROOM_SIZE, wy: entityRoom[1] * ROOM_SIZE };
-			if (visual.kind === 'mob') {
-				const m = mobFields(entity);
-				miniDots.push({ wx: base.wx + m.x, wy: base.wy + m.y, kind: 'mob', tier: visual.tier, face: m.face, dead: false });
-			} else {
-				const p = playerFields(entity);
-				const dot: MiniDot = { wx: base.wx + p.x, wy: base.wy + p.y, kind: mine ? 'me' : 'player', tier: 0, face: p.face, dead: p.dead };
-				if (mine) miniMe = dot;
-				else miniDots.push(dot);
-			}
-		}
 		if (visual.kind === 'mob') watchHealth(visual, mobFields(entity).hp / 100);
 		else {
 			const p = playerFields(entity);
@@ -1958,13 +1418,6 @@ stage.onFrame((now, dtMs) => {
 	if (me !== undefined) stage.follow(me.at.x, me.at.z, dtMs, me.at.y - 0.9);
 	stage.shake(trauma.update(dtMs / 1000));
 	crosshair.style.display = stage.view() === 'first' ? '' : 'none';
-	hpRow.style.display = stage.view() === 'first' && me !== undefined ? '' : 'none';
-	if (me !== undefined) {
-		const share = me.dead ? 0 : Math.max(0, Math.min(1, me.hp / PLAYER_HP));
-		hpLabel.textContent = me.dead ? 'HP — dead' : `HP ${me.hp} / ${PLAYER_HP}`;
-		hpFillBar.style.width = `${share * 100}%`;
-		hpFillBar.className = `pit-hp-fill${share < 0.3 ? ' low' : share < 0.6 ? ' mid' : ''}`;
-	}
 
 	// The server's own copy of you (authoritative, behind by the round
 	// trip): a wireframe ghost in the room that owns you.
@@ -2008,50 +1461,12 @@ stage.onFrame((now, dtMs) => {
 	hud.row('Next door', `${around.filter((s) => s === 'watching').length} rooms watched · ${around.filter((s) => s === 'asleep').length} asleep (not woken)`);
 	const awake = [...pit.near()];
 	hud.row('Wake rooms in reach (N)', pit.wakeRooms() ? `on · ${awake.length === 0 ? 'no doorway in reach' : `keeping ${awake.join(', ')} awake`}` : 'off (every neighbour a passive watcher)');
-	const w = pit.world();
-	hud.row('Hood', w === undefined ? '—' : `${w.hoodX},${w.hoodY} · tier ${w.hoodTier} · boss ${w.bossDown ? `down (${w.lastBy})` : 'standing'}`);
-	hud.row('Borough', w === undefined ? '—' : `${w.boroughX},${w.boroughY} · ${WEATHER[w.weather]} · ${w.boroughBossesDown}/9 bosses down`);
-	hud.row('City', w === undefined || w.banner === '' ? '—' : w.banner);
-	const left = w === undefined || w.event === '' ? 0 : Math.max(0, Math.round((w.eventUntilMs - Date.now()) / 1000));
-	hud.row('World event', w === undefined || w.event === '' ? 'none (the borough schedules the next)' : `${w.event} · ${left} s left`);
-	eventBanner.style.display = w !== undefined && w.event !== '' ? '' : 'none';
-	if (w !== undefined && w.event !== '') eventBanner.textContent = `${EVENT_TEXT[w.event] ?? w.event} · ${left} s`;
-	const c = pit.content();
-	tintMobs(c.pack);
-	hud.row('Content', `${c.pack.name}${pinContent ? ' (old client: no live patch)' : ''} · world ${CONTENT_PACKS.find((p) => p.version === c.worldVersion)?.name ?? c.worldVersion}${c.reloads.length > 0 ? ` · ${c.reloads.length} reload(s)` : ''}`);
-	freezeOverlay.style.display = c.frozen === undefined ? 'none' : '';
-	if (c.frozen !== undefined) {
-		const target = CONTENT_PACKS.find((p) => p.version === c.frozen!.version)?.name ?? c.frozen.version;
-		freezeOverlay.innerHTML = `<b>SYSTEM: an administrator has paused the world to update it to ${target}.</b><br/>${c.frozen.notes}`;
-	}
-	staleBanner.style.display = c.stale ? '' : 'none';
-	if (c.stale) {
-		const world = CONTENT_PACKS.find((p) => p.version === c.worldVersion)?.name ?? c.worldVersion;
-		staleBanner.textContent = `Your client runs ${c.pack.name}; the world runs ${world}. Only the entrance (${GATE_ROOM}) lets you through — it updates you.${c.staleNotice === undefined ? '' : ' (that doorway is closed to you)'}`;
-	}
+	tintMobs(pit.content().pack);
 	const r = pit.rangedStats;
 	hud.row('Ranged', `${r.shots} shots · ${r.confirmedHits} hits confirmed · ${r.agreed}/${r.resolved} as seen · last rewind ${r.lastAgeMs.toFixed(0)} ms${compensated ? '' : ' (compensation OFF)'}`);
 	hud.row('Interest', hello === undefined ? '—' : `${hello.viewRadius} m ring · ${rendered.filter((e) => isMob(e) && !e.stale).length} mobs replicated`);
-	const profile = pit.profile();
-	if (profile !== undefined) {
-		const span = Math.max(1, profile.nextLevelXp - profile.levelXp);
-		xpFill.style.width = `${Math.min(100, ((profile.xp - profile.levelXp) / span) * 100).toFixed(1)}%`;
-		xpLabel.textContent = `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`;
-	} else {
-		xpLabel.textContent = 'Loading your Crawler cell…';
-	}
-	field('pending').textContent = String(pending);
-	field('saved').textContent = String(savedCount);
-	field('note').textContent = 'Kills settle in your Crawler cell next to the room on celld; the tick never waits for them.';
 	if (here !== undefined) showRoom(here);
-	drawRooms();
-	if (now - lastSampleAt > 250) {
-		renderDebug();
-		lastSampleAt = now;
-		samples.push({ pending, tick: tickMs });
-		if (samples.length > 120) samples.shift();
-		drawGraph();
-	}
+	panels.update(now, rendered, me, stage.view() === 'first');
 });
 
 declare global {
