@@ -111,6 +111,11 @@ pub(crate) struct CommentCreated {
     domain_state = CommentState,
 )]
 impl Comment {
+    /// Create a comment using the caller's current [`Post`] snapshot.
+    ///
+    /// Lock and deletion checks apply to that snapshot. The post stream and
+    /// the comment stream are separate, so a later lock does not rewrite an
+    /// already accepted comment.
     pub fn create(
         &mut self,
         spec: CreateComment,
@@ -176,6 +181,11 @@ impl Comment {
         at_ms: i64,
     ) -> ToolkitResult<()> {
         self.require_live()?;
+        if post.post_id != self.post_id {
+            return Err(ToolkitError::rejected(
+                "comment does not belong to this post",
+            ));
+        }
         if post.locked && !(actor.is_moderator || actor.is_admin) {
             return Err(ToolkitError::rejected("thread is locked"));
         }
@@ -347,6 +357,22 @@ mod tests {
         comment.soft_delete(&author, 6).unwrap();
         assert!(comment.deleted);
         assert!(comment.edit(&post, &author, "x", 7).is_err());
+
+        let mut other = live_post();
+        other.post_id = "other".into();
+        let mut live = Comment::default();
+        live.create(
+            CreateComment {
+                comment_id: "c9".into(),
+                parent_comment_id: None,
+                body: "Hi".into(),
+                at_ms: 8,
+            },
+            &live_post(),
+            &author,
+        )
+        .unwrap();
+        assert!(live.edit(&other, &author, "nope", 9).is_err());
     }
 
     #[test]

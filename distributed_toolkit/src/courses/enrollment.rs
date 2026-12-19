@@ -265,24 +265,30 @@ impl Enrollment {
             return Err(ToolkitError::rejected("course does not match enrollment"));
         }
         let progress = course_progress(course, self, rows)?;
-        if self.percent_complete == progress.percent_complete
-            && self.quizzes_passed == progress.quizzes_passed
-            && self.completed_lesson_ids == progress.completed_lesson_ids
-            && (progress.percent_complete < 100
-                || !progress.quizzes_passed
+        let mut completed_lesson_ids = self.completed_lesson_ids.clone();
+        for lesson_id in progress.completed_lesson_ids {
+            if !completed_lesson_ids.iter().any(|done| done == &lesson_id) {
+                completed_lesson_ids.push(lesson_id);
+            }
+        }
+        let required = course.required_lesson_ids();
+        let completed_required = required
+            .iter()
+            .filter(|id| completed_lesson_ids.iter().any(|done| done == *id))
+            .count() as u32;
+        let percent_complete = percent_complete(completed_required, required.len() as u32);
+        let quizzes_passed = self.quizzes_passed || progress.quizzes_passed;
+        if self.percent_complete == percent_complete
+            && self.quizzes_passed == quizzes_passed
+            && self.completed_lesson_ids == completed_lesson_ids
+            && (percent_complete < 100
+                || !quizzes_passed
                 || self.status == EnrollmentStatus::Completed)
         {
             return Ok(());
         }
-        self.record_progress_synced(
-            progress.percent_complete,
-            progress.quizzes_passed,
-            progress.completed_lesson_ids.clone(),
-        )?;
-        if progress.percent_complete == 100
-            && progress.quizzes_passed
-            && self.status == EnrollmentStatus::Active
-        {
+        self.record_progress_synced(percent_complete, quizzes_passed, completed_lesson_ids)?;
+        if percent_complete == 100 && quizzes_passed && self.status == EnrollmentStatus::Active {
             self.record_completed()?;
         }
         Ok(())
@@ -475,5 +481,38 @@ mod tests {
             .issue(&course, &alice, &[bob_first, bob_second], 6)
             .is_err());
         assert!(!certificate.is_created());
+    }
+
+    #[test]
+    fn stale_progress_sync_does_not_erase_completions() {
+        let course = published(None, None);
+        let mut enrollment = Enrollment::default();
+        enrollment.enroll(&course, "alice", 1, true, 1).unwrap();
+
+        let mut first = LessonProgress::default();
+        first
+            .start("l1", access(&course, &enrollment, 2, &[]))
+            .unwrap();
+        first
+            .complete(access(&course, &enrollment, 3, &[]))
+            .unwrap();
+        let done = ["l1".to_string()];
+        let mut second = LessonProgress::default();
+        second
+            .start("l2", access(&course, &enrollment, 4, &done))
+            .unwrap();
+        second
+            .complete(access(&course, &enrollment, 5, &done))
+            .unwrap();
+        enrollment
+            .sync_progress(&course, &[first.clone(), second])
+            .unwrap();
+        assert_eq!(enrollment.status, EnrollmentStatus::Completed);
+        assert_eq!(enrollment.percent_complete, 100);
+
+        enrollment.sync_progress(&course, &[first]).unwrap();
+        assert_eq!(enrollment.percent_complete, 100);
+        assert_eq!(enrollment.status, EnrollmentStatus::Completed);
+        assert_eq!(enrollment.completed_lesson_ids.len(), 2);
     }
 }
