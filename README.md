@@ -740,6 +740,7 @@ The principles above are the short version. The guides are the reference.
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
+| [Babylon.js game renderer](distributed_game_babylon/README.md) | `distributed_game_babylon`: Babylon.js stage, camera, LOD, culling |
 
 Contracts and limits, one topic each:
 [bus contract](docs/bus-contract.md) ·
@@ -766,6 +767,7 @@ src/                      # the `distributed` crate
 distributed_macros/       # its proc macros (re-exported by `distributed`)
 distributed_cli/          # the `distributed` CLI; also a library
 distributed_game/         # multiplayer zone runtime (+ distributed_game_macros/)
+distributed_game_babylon/ # Babylon.js client renderer for game titles
 distributed_leaderboard/  # sorted-set leaderboards as a projection target
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
 examples/quickstart/      # the no-Docker quickstart

@@ -34,6 +34,7 @@ TOP_LEVEL_DIRS = {
     ".github",
     "distributed_cli",
     "distributed_game",
+    "distributed_game_babylon",
     "distributed_game_macros",
     "distributed_leaderboard",
     "distributed_macros",

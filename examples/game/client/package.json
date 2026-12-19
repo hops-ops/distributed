@@ -15,7 +15,8 @@
   },
   "dependencies": {
     "@babylonjs/core": "9.30.0",
-    "@hops-ops/distributed": "file:../../../js"
+    "@hops-ops/distributed": "file:../../../js",
+    "@hops-ops/distributed-game-babylon": "file:../../../distributed_game_babylon"
   },
   "devDependencies": {
     "playwright": "1.61.1",

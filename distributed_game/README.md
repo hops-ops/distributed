@@ -16,8 +16,9 @@ the same event-sourced storage the rest of `distributed` uses.
 persistence of outcomes, and world layout across servers.
 
 **It is not:** a renderer, a physics engine or a content pipeline. Bring
-your own physics and step it inside `on_tick`. The demos use Babylon.js in
-the browser, but the client SDK has no rendering dependency.
+your own physics and step it inside `on_tick`. The client SDK has no
+rendering dependency. The Babylon.js demos draw with
+[`distributed_game_babylon`](../distributed_game_babylon/README.md).
 
 ## Contents
 

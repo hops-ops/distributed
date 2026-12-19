@@ -91,7 +91,7 @@ RULES = [
     (("scripts/check-doc-paths.py",), set()),
     (("js/",), {"js-client", "gateway-freshness", "e2e-ui", "game-demos"}),
     (("examples/game/sveltekit/", "examples/game/renderer/"), {"game-demos"}),
-    (("examples/game/", "game_services/"), GAME),
+    (("examples/game/", "game_services/", "distributed_game_babylon/"), GAME),
     (
         (
             "distributed_game/",

@@ -31,7 +31,13 @@ export default defineConfig({
 			'/metrics': server
 		},
 		// The SDK is a symlinked local package (file:../../../js).
-		fs: { allow: [resolve(__dirname, '..'), resolve(__dirname, '../../../js')] }
+		fs: {
+			allow: [
+				resolve(__dirname, '..'),
+				resolve(__dirname, '../../../js'),
+				resolve(__dirname, '../../../distributed_game_babylon')
+			]
+		}
 	},
 	build: {
 		chunkSizeWarningLimit: 2000,
