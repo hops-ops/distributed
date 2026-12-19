@@ -118,19 +118,19 @@ python3 scripts/check-doc-paths.py
 
 It fails when README.md, AGENTS.md or a file under `docs/` (except
 `docs/reviews/`) links to a missing file or heading, or names a backticked
-repo path that does not exist. CI runs it in the Each-Feature Check job
-(`.github/workflows/test-all-features.yaml`). README Rust snippets are
+repo path that does not exist. The PR and main workflows run it in their
+`plan` jobs. README Rust snippets are
 doctests; mark a fragment that cannot compile on its own `rust,ignore`.
 
 ## CI
 
-`.github/workflows/on-pr-quality.yaml` runs on every pull request. It calls
-the shared quality workflow (`cargo build` and `cargo test` of the root
-package, default features), then one workflow
-per area: `test-all-features.yaml` (each feature alone, plus the docs path
-check), `integration-services.yaml` (`make test-local`), and
-`integration-{gateway,distributed-cli,observability,graphql,e2e-ui,js,game-demos,celld,wasm32-domains}.yaml`.
-On push to `v5` (this workflow) and `main`
-(`on-push-main-version-and-tag.yaml`), `coverage.yaml` also runs
-`make coverage-local`; release tagging does not wait on it.
+The PR workflow checks documentation paths and CI selection rules, then
+runs suites selected by `scripts/ci_plan.py` from the merge diff. Shared
+manifests, workflow changes and unknown paths select all PR suites. The
+kind GitOps deployment runs on integration pushes, merge groups and manual
+runs. On `main`, the release workflow verifies matching PR results and runs
+the remaining checks before tagging. See the
+[workflow guide](.github/workflows/README.md) for selection and reuse rules.
+Coverage runs on pushes to `main` and `v5` independently of tagging.
+
 Run the matching local command above before pushing a change in that area.
