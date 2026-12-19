@@ -1,0 +1,391 @@
+/** Opt-in, real Chromium WebGPU QA against an isolated celld and gateway. */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { BUTTON, isMob, mobFields, PIT_WORLD, playerFields } from '../src/generated/mobpit/index.ts';
+import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
+import { DevApi } from '../src/shared/dev-api.ts';
+import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
+import { ADMIN_SECRET } from './helpers/mobpit.mjs';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const screenshotDir = process.env.MOBPIT_WEBGPU_SCREENSHOTS;
+async function screenshot(page, name) {
+	if (!screenshotDir) return;
+	mkdirSync(screenshotDir, { recursive: true });
+	await page.screenshot({ path: join(screenshotDir, `${name}.png`) });
+}
+
+/** Decode the two real compositor captures in Chromium, avoiding a second
+ * PNG dependency. The mean is the absolute RGB-channel error on 0–255. */
+async function imageDifference(page, captures) {
+	return page.evaluate(
+		async (images) => {
+			const pixels = await Promise.all(
+				images.map(async (image) => {
+					const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+					const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+					const context = canvas.getContext('2d');
+					context.drawImage(bitmap, 0, 0);
+					bitmap.close();
+					return context.getImageData(0, 0, canvas.width, canvas.height).data;
+				})
+			);
+			let total = 0;
+			for (let i = 0; i < pixels[0].length; i += 4) {
+				for (let channel = 0; channel < 3; channel++) total += Math.abs(pixels[0][i + channel] - pixels[1][i + channel]);
+			}
+			return total / ((pixels[0].length / 4) * 3);
+		},
+		captures.map((capture) => capture.toString('base64'))
+	);
+}
+
+async function checkRenderer(tab) {
+	assert.deepEqual(tab.errors, []);
+	if (await tab.page.locator('#webgpu-status').count()) {
+		assert.equal(
+			await tab.page.locator('#webgpu-status').evaluate((el) => el.hidden),
+			true,
+			await tab.page.locator('#webgpu-status').textContent()
+		);
+		assert.ok(await tab.page.evaluate(() => window.mobpit.renderer.triangles() > 0));
+	}
+}
+
+/** Across identical pointer gestures, compare the settled orbit, then wheel zoom. */
+async function cameraGesture(tab, gpu) {
+	const { page } = tab;
+	await page.bringToFront();
+	const camera = () =>
+		page.evaluate((isGpu) => {
+			const g = window.mobpit;
+			return isGpu ? Array.from(g.renderer.cameraState()) : [g.camera.alpha, g.camera.beta, g.camera.radius];
+		}, gpu);
+	const before = await camera();
+	await page.mouse.move(640, 350);
+	await page.mouse.down();
+	await page.mouse.move(740, 390, { steps: 12 });
+	await page.mouse.up();
+	await page.waitForTimeout(1300);
+	const rotated = await camera();
+	await page.mouse.wheel(0, 100);
+	await page.waitForTimeout(1300);
+	const zoomed = await camera();
+	return [rotated[0] - before[0], rotated[1] - before[1], zoomed[2] - rotated[2]];
+}
+
+test('WebGPU and Babylon orbit, zoom and presentation agree across the four biomes', { timeout: 240_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		for (const [biome, zone] of [
+			[0, 'pit.3.4'],
+			[1, 'pit.-3.-1'],
+			[2, 'pit.0.0'],
+			[3, 'pit.-1.-2']
+		]) {
+			const tabs = await Promise.all([openPit(h, 'babylon', `Babylon-${biome}`, zone), openPit(h, 'webgpu', `WebGPU-${biome}`, zone)]);
+			for (const tab of tabs) {
+				await tab.page.waitForFunction((expected) => {
+					const p = window.mobpit.pit;
+					const hello = p.hello();
+					return p.pures.loaded() && p.pures.pitRoom({ seed: hello.seed, x: hello.roomX, y: hello.roomY }).biome === expected;
+				}, biome);
+				// Freeze only the drawn pose for repeatable visual comparisons.
+				// The real clients and rooms continue to run on the isolated server.
+				await tab.page.evaluate(() => {
+					const g = window.mobpit;
+					const mine = g.client.render().find((e) => e.predicted);
+					const fixed = { ...mine, fields: { ...mine.fields, x: 4.5, y: 4.5, z: 0, face: 0, hp: 100, dead: false, swing: 0 } };
+					g.client.render = () => [fixed];
+					const world = g.pit.world.bind(g.pit);
+					g.pit.world = () => ({ ...world(), weather: window.calibrationWeather ?? 0 });
+				});
+				await tab.page.addStyleTag({ content: 'body > :not(.stage), .labels { visibility: hidden !important; }' });
+			}
+			for (let weather = 0; weather < 4; weather++) {
+				await Promise.all(
+					tabs.map(({ page }) =>
+						page.evaluate((value) => {
+							window.calibrationWeather = value;
+						}, weather)
+					)
+				);
+				await sleep(2350);
+				const captures = await Promise.all(tabs.map(({ page }) => page.screenshot()));
+				if (screenshotDir) {
+					mkdirSync(screenshotDir, { recursive: true });
+					captures.forEach((capture, i) =>
+						writeFileSync(join(screenshotDir, `biome-${biome}-weather-${weather}-${i === 0 ? 'babylon' : 'webgpu'}.png`), capture)
+					);
+				}
+				// Storm lightning is independently randomized in the two clients.
+				// The steady-weather captures must have matching authored colors,
+				// fog, geometry and framing (with a margin for GPU rasterization).
+				if (weather !== 0) {
+					const error = await imageDifference(tabs[0].page, captures);
+					console.log(`biome ${biome} weather ${weather}: mean RGB error ${error.toFixed(2)}`);
+					assert.ok(error < 6, `biome ${biome}, weather ${weather}: ${error.toFixed(2)} mean RGB error`);
+				}
+				for (const tab of tabs) await checkRenderer(tab);
+			}
+			if (biome === 2) {
+				const babylon = await cameraGesture(tabs[0], false);
+				const gpu = await cameraGesture(tabs[1], true);
+				console.log('camera gesture [alpha rad, beta rad, zoom m]', { babylon, gpu });
+				assert.ok(Math.abs(babylon[0] - gpu[0]) < 0.15, 'orbit yaw');
+				assert.ok(Math.abs(babylon[1] - gpu[1]) < 0.1, 'orbit pitch');
+				assert.ok(Math.abs(babylon[2] - gpu[2]) < 0.5, 'wheel distance');
+			}
+			await Promise.all(tabs.map(({ page }) => page.close()));
+		}
+	} finally {
+		await h.stop();
+	}
+});
+
+/** The browser pages observe the real boss fight and the same live content protocol. */
+test('multiplayer boss fight and content rollout are visible in WebGPU and Babylon', { timeout: 240_000 }, async () => {
+	const h = await startBrowserPit();
+	const party = [];
+	try {
+		const api = new MobPitApi(h.server.httpUrl, h.server.roomsUrl);
+		const bot = (name) =>
+			createMobPitClient({
+				api: new DevApi({ base: h.server.httpUrl, name: () => name, storage: memoryStorage() }),
+				roomsBase: h.server.roomsUrl,
+				neighbours: false
+			});
+		const scout = bot('Scout');
+		party.push(scout);
+		await scout.pures.ready;
+		const bossRoom = [0, 1, 2]
+			.flatMap((x) => [0, 1, 2].map((y) => [x, y]))
+			.find(([x, y]) => scout.pures.pitRoom({ seed: PIT_WORLD.defaultSeed, x, y }).boss);
+		assert.ok(bossRoom);
+		const zone = `pit.${bossRoom[0]}.${bossRoom[1]}`;
+		const gpu = await openPit(h, 'webgpu', 'GpuParty', zone);
+		const babylon = await openPit(h, 'babylon', 'BabylonParty', zone);
+		const tabs = [gpu, babylon];
+		for (const [tab, other] of [
+			[gpu, 'BabylonParty'],
+			[babylon, 'GpuParty']
+		]) {
+			await tab.page.waitForFunction((name) => window.mobpit.client.render().some((e) => e.fields.name === name && !e.stale), other);
+			await tab.page.evaluate(() => {
+				window.bossDownSeen = false;
+				window.mobpit.pit.on('bossDown', () => {
+					window.bossDownSeen = true;
+				});
+			});
+		}
+		const fighters = ['Ana', 'Bo', 'Cy', 'Di'].map(bot);
+		party.push(...fighters);
+		await Promise.all(fighters.map((p) => p.client.connect(zone)));
+		await Promise.all(fighters.map((p) => p.ready));
+		let fell = false;
+		fighters[0].on('bossDown', () => {
+			fell = true;
+		});
+		const boss = () => fighters[0].client.render().find((e) => isMob(e) && e.zoneId === zone && mobFields(e).tier === 4 && !e.stale);
+		await until(() => boss() !== undefined, 10_000, 'boss replicated');
+		await gpu.page.keyboard.press('KeyR');
+		await babylon.page.keyboard.press('KeyR');
+		const deadline = Date.now() + 120_000;
+		while (!fell && Date.now() < deadline) {
+			const b = boss();
+			for (const player of fighters) {
+				const me = player.me();
+				let input = { mx: 0, my: 0, buttons: 0 };
+				if (b && me) {
+					const at = playerFields(me),
+						target = mobFields(b);
+					const dx = target.x - at.x,
+						dy = target.y - at.y;
+					const d = Math.max(Math.hypot(dx, dy), 1e-3);
+					const near = d < 2.6,
+						k = (near ? 40 : 127) / d;
+					input = { mx: Math.round(dx * k), my: Math.round(dy * k), buttons: near ? BUTTON.attack : 0 };
+				}
+				player.client.sendInput(input);
+			}
+			await sleep(1000 / 30);
+		}
+		assert.ok(fell, 'boss fell in multiplayer');
+		for (const tab of tabs) {
+			await tab.page.waitForFunction(() => window.bossDownSeen && window.mobpit.pit.world()?.bossDown, null, { timeout: 20_000 });
+			await checkRenderer(tab);
+		}
+		await screenshot(gpu.page, 'webgpu-boss-down');
+		for (const player of fighters) player.close();
+		const old = await openPit(h, 'webgpu', 'OldGpu', zone, { old: '1' });
+		tabs.push(old);
+		await api.rollout(ADMIN_SECRET, { version: 'frostfall', notes: 'Browser rollout verification', freezeMs: 2500 });
+		await Promise.all(
+			tabs.map(({ page }) =>
+				page.waitForFunction(
+					() => window.mobpit.pit.content().frozen && getComputedStyle(document.querySelector('.pit-freeze')).display !== 'none',
+					null,
+					{ timeout: 12_000 }
+				)
+			)
+		);
+		await screenshot(gpu.page, 'webgpu-frozen');
+		await Promise.all(
+			[gpu, babylon].map(({ page }) =>
+				page.waitForFunction(() => window.mobpit.pit.content().version === 'frostfall' && !window.mobpit.pit.content().frozen, null, {
+					timeout: 20_000
+				})
+			)
+		);
+		await old.page.waitForFunction(
+			() => window.mobpit.pit.content().stale && getComputedStyle(document.querySelector('.pit-stale')).display !== 'none',
+			null,
+			{ timeout: 20_000 }
+		);
+		for (const tab of tabs) await checkRenderer(tab);
+		await screenshot(gpu.page, 'webgpu-frostfall');
+		console.log('boss fight, cross-render multiplayer, freeze, resume and old-client banner passed');
+	} finally {
+		for (const player of party) player.close();
+		await h.stop();
+	}
+});
+
+/** Samples the actual Wasm linear memory, JS heap after GC, and Chromium process RSS. */
+async function memorySampler(h, page) {
+	const session = await page.context().newCDPSession(page);
+	const system = await h.browser.newBrowserCDPSession();
+	await session.send('Performance.enable');
+	return async () => {
+		await session.send('HeapProfiler.collectGarbage');
+		const metrics = Object.fromEntries((await session.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
+		const processInfo = (await system.send('SystemInfo.getProcessInfo')).processInfo.filter((p) => ['renderer', 'GPU'].includes(p.type));
+		let rss = null;
+		if (process.platform !== 'win32') {
+			const sizes = processInfo.map((p) => {
+				try {
+					return Number(execFileSync('ps', ['-o', 'rss=', '-p', String(p.id)], { encoding: 'utf8' }).trim()) * 1024 || 0;
+				} catch {
+					return 0;
+				}
+			});
+			rss = sizes.reduce((a, b) => a + b, 0);
+		}
+		const sample = await page.evaluate(async () => {
+			const g = window.mobpit;
+			const wasm = await (await import('/mobpit-renderer/mobpit_renderer.js')).default();
+			return {
+				frame: Number(g.renderer.info().match(/frame (\d+)/)?.[1]),
+				now: performance.now(),
+				wasm: wasm.memory.buffer.byteLength,
+				shots: g.pit.rangedStats.shots,
+				zone: g.pit.room(),
+				pools: g.feel().pools
+			};
+		});
+		return { ...sample, jsHeap: metrics.JSHeapUsedSize, rss };
+	};
+}
+
+test('pooled effects stay reusable during sustained shooting and repeated rendered handoffs', { timeout: 600_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const gpu = await openPit(h, 'webgpu', 'SoakGpu', 'pit.23.-6');
+		const { page } = gpu;
+		await page.waitForTimeout(1500);
+		const pooling = await page.evaluate(() => {
+			const view = window.mobpit.renderer;
+			const effect = (id, points, normal) => ({ id, points, normal, color: 0xff3b5c, radius: 0.05, born: 1, opacity: 0.5 });
+			const burst = (cycle) => [
+				effect(`beam-${cycle}`, [
+					[1, 1, 1],
+					[2, 2, 1],
+					[4, 2, 1]
+				]),
+				effect(`spark-${cycle}`, [[2, 2, 1]], [0, 0, 1]),
+				effect(`marker-${cycle}`, [[4, 2, 1]])
+			];
+			view.effects(JSON.stringify(burst(0)));
+			view.effects('[]');
+			const start = Array.from(view.effectStats());
+			for (let cycle = 1; cycle <= 150; cycle++) {
+				view.effects(JSON.stringify(burst(cycle)));
+				view.effects('[]');
+			}
+			return { start, end: Array.from(view.effectStats()) };
+		});
+		assert.equal(pooling.end[6], pooling.start[6], 'no new effect slots after warmup');
+		assert.equal(pooling.end[8], pooling.start[8], 'no new mesh allocations after warmup');
+		assert.equal(pooling.end[7] - pooling.start[7], 450, 'all 450 effects reused slots');
+		const sample = await memorySampler(h, page);
+		const before = await sample();
+		const pos = () =>
+			page.evaluate(() => {
+				const p = window.mobpit.pit;
+				const me = p.me();
+				return { x: me?.fields.x, y: me?.fields.y, zone: p.room(), active: p.client.predictor?.active };
+			});
+		// The seeded colonnades share a clear east-west lane along y=0.
+		const steerDeadline = Date.now() + 10_000;
+		while (Math.abs((await pos()).y) > 0.55 && Date.now() < steerDeadline) {
+			const current = await pos();
+			const key = current.y > 0 ? 'KeyS' : 'KeyW';
+			await page.keyboard.down(key);
+			await page.waitForTimeout(100);
+			await page.keyboard.up(key);
+		}
+		assert.ok(Math.abs((await pos()).y) <= 1.5, 'aligned with the lane');
+		const metrics = [];
+		for (const [target, key] of [
+			['pit.24.-6', 'KeyD'],
+			['pit.25.-6', 'KeyD'],
+			['pit.26.-6', 'KeyD'],
+			['pit.25.-6', 'KeyA'],
+			['pit.24.-6', 'KeyA'],
+			['pit.23.-6', 'KeyA']
+		]) {
+			const started = Date.now();
+			await page.keyboard.down(key);
+			try {
+				for (;;) {
+					const p = await pos();
+					if (p.zone === target && p.active) break;
+					assert.ok(Date.now() - started < 30_000, `handoff to ${target}: ${JSON.stringify(p)}`);
+					await page.keyboard.press('KeyR');
+					await page.waitForTimeout(500);
+				}
+			} finally {
+				await page.keyboard.up(key);
+			}
+			await checkRenderer(gpu);
+			metrics.push(await sample());
+		}
+		const seconds = Number(process.env.MOBPIT_WEBGPU_SOAK_S ?? 120);
+		const untilTime = Date.now() + seconds * 1000;
+		const shooting = [];
+		let nextSample = Date.now() + 30_000;
+		while (Date.now() < untilTime) {
+			await page.keyboard.press('KeyR');
+			await page.waitForTimeout(500);
+			if (Date.now() >= nextSample) {
+				await checkRenderer(gpu);
+				shooting.push(await sample());
+				nextSample += 30_000;
+			}
+		}
+		await page.waitForTimeout(4200);
+		const after = await sample();
+		const fps = ((after.frame - before.frame) * 1000) / (after.now - before.now);
+		assert.ok(fps > 0 && after.shots > before.shots, 'live renderer continues shooting');
+		assert.ok(after.pools.reused > before.pools.reused, 'gameplay reused effects');
+		assert.equal(after.pools.beams.active + after.pools.sparks.active + after.pools.markers.active, 0, 'all effects expired');
+		await checkRenderer(gpu);
+		console.log('render soak', JSON.stringify({ fps, before, crossings: metrics, shooting, after }));
+		await screenshot(page, 'webgpu-after-soak');
+	} finally {
+		await h.stop();
+	}
+});

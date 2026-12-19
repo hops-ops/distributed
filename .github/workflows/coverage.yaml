@@ -47,7 +47,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
       - uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
         with:
-          tool: cargo-nextest@0.9.140,cargo-llvm-cov@0.9.1
+          tool: cargo-nextest@0.9.140,cargo-llvm-cov@0.9.4
       - name: Measure the workspace against compose services
         run: make coverage-local CARGO_TEST_ARGS="--workspace --all-features"
         env:

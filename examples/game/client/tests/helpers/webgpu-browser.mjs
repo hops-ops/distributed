@@ -1,0 +1,83 @@
+/** Browser-only renderer checks share the real Mob Pit test services and a Vite proxy. */
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { freePort } from './celld.mjs';
+import { startPit } from './mobpit.mjs';
+
+const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
+
+export async function startBrowserPit() {
+	const server = await startPit('mobpit');
+	let vite;
+	let browser;
+	try {
+		const port = await freePort();
+		// The test uses the already-generated client, exactly like the local
+		// demo. Its own gateway and temp celld store isolate rollouts and kills.
+		const saved = { GAME_CODEGEN: process.env.GAME_CODEGEN, GAME_DEMOS_SERVER: process.env.GAME_DEMOS_SERVER };
+		try {
+			process.env.GAME_CODEGEN = 'external';
+			process.env.GAME_DEMOS_SERVER = server.httpUrl;
+			vite = await createServer({ root: CLIENT, server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
+		} finally {
+			for (const [key, value] of Object.entries(saved)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+		await vite.listen();
+		const args = ['--enable-unsafe-webgpu'];
+		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-angle=swiftshader');
+		browser = await chromium.launch({
+			channel: 'chromium',
+			executablePath: process.env.MOBPIT_CHROMIUM,
+			headless: true,
+			args
+		});
+		const url = `http://127.0.0.1:${port}`;
+		return {
+			server,
+			browser,
+			url,
+			async stop() {
+				try {
+					await browser.close();
+				} finally {
+					try {
+						await vite.close();
+					} finally {
+						await server.stop();
+					}
+				}
+			}
+		};
+	} catch (error) {
+		await browser?.close();
+		await vite?.close();
+		await server.stop();
+		throw error;
+	}
+}
+
+/** Separate contexts are separate players, even when both renderer pages use localhost. */
+export async function openPit(harness, renderer, name, zone, params = {}) {
+	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+	const errors = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
+	const query = new URLSearchParams({ name, zone, ...params });
+	await page.goto(`${harness.url}${path}?${query}`);
+	await page.waitForFunction(
+		() =>
+			(window.mobpit?.pit?.hello() && window.mobpit?.pit?.me()?.predicted) || document.querySelector('#webgpu-status')?.hidden === false,
+		null,
+		{ timeout: 30_000 }
+	);
+	const failure = await page.evaluate(() => {
+		const status = document.querySelector('#webgpu-status');
+		return status && !status.hidden ? status.textContent : null;
+	});
+	if (failure) throw new Error(failure);
+	return { page, errors };
+}
