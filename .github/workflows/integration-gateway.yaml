@@ -1,7 +1,7 @@
 name: Application gateway
 
 # Reusable workflow: wired from on-pr-quality and on-push-main, so it gates
-# every PR, main and the release tag.
+# affected PRs and the release tag.
 on:
   workflow_call:
   workflow_dispatch:

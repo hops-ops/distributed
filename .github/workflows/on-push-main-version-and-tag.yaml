@@ -10,6 +10,25 @@ permissions:
   contents: write
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-doc-paths.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_plan.py reuse
+
   # Framework monorepo keeps its existing quality provider. Reusable
   # quality.yaml is for Distributed *consumers* (see workflows README).
   quality:
@@ -20,36 +39,59 @@ jobs:
       cargo_incremental: true
 
   all-features:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'all-features') }}
     uses: ./.github/workflows/test-all-features.yaml
 
   services:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'services') }}
     uses: ./.github/workflows/integration-services.yaml
 
   gateway:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'gateway') }}
     uses: ./.github/workflows/integration-gateway.yaml
 
   distributed-cli:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'distributed-cli') }}
     uses: ./.github/workflows/integration-distributed-cli.yaml
 
   observability:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'observability') }}
     uses: ./.github/workflows/integration-observability.yaml
 
   graphql:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'graphql') }}
     uses: ./.github/workflows/integration-graphql.yaml
 
   e2e-ui:
+    needs: plan
+    with:
+      reuse-standard: ${{ contains(fromJSON(needs.plan.outputs.suites), 'e2e-ui') }}
     uses: ./.github/workflows/integration-e2e-ui.yaml
 
   js-client:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'js-client') }}
     uses: ./.github/workflows/integration-js.yaml
 
   game-demos:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'game-demos') }}
     uses: ./.github/workflows/integration-game-demos.yaml
 
   celld:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'celld') }}
     uses: ./.github/workflows/integration-celld.yaml
 
   wasm32-domains:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.suites), 'wasm32-domains') }}
     uses: ./.github/workflows/integration-wasm32-domains.yaml
 
   # Workspace coverage (coverage.yaml). Not in version-and-tag's `needs`:
@@ -61,7 +103,21 @@ jobs:
   # Some commits such as chore: will not trigger a version bump and tag; this is by design.
   version-and-tag:
     name: Version and Tag
-    needs: [quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
+    needs: [plan, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
+    # A skipped suite counts only if plan verified its PR result.
+    if: >-
+      !cancelled() && !failure() && needs.plan.result == 'success' &&
+      needs.quality.result == 'success' && needs.e2e-ui.result == 'success' &&
+      (needs.all-features.result == 'success' || (needs.all-features.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'all-features'))) &&
+      (needs.services.result == 'success' || (needs.services.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'services'))) &&
+      (needs.gateway.result == 'success' || (needs.gateway.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'gateway'))) &&
+      (needs.distributed-cli.result == 'success' || (needs.distributed-cli.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'distributed-cli'))) &&
+      (needs.observability.result == 'success' || (needs.observability.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'observability'))) &&
+      (needs.graphql.result == 'success' || (needs.graphql.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'graphql'))) &&
+      (needs.js-client.result == 'success' || (needs.js-client.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'js-client'))) &&
+      (needs.game-demos.result == 'success' || (needs.game-demos.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'game-demos'))) &&
+      (needs.celld.result == 'success' || (needs.celld.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'celld'))) &&
+      (needs.wasm32-domains.result == 'success' || (needs.wasm32-domains.result == 'skipped' && contains(fromJSON(needs.plan.outputs.suites), 'wasm32-domains')))
     uses: unbounded-tech/workflow-vnext-tag/.github/workflows/workflow.yaml@v1.22.3
     secrets:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}

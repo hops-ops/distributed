@@ -9,6 +9,11 @@ name: e2e-ui fixture (offline + browser + local GitOps)
 #   then the Secrets and Environment steps of the local-gitops job (tests/e2e-ui/README.md)
 on:
   workflow_call:
+    inputs:
+      reuse-standard:
+        description: Offline and live browser checks passed on the same tree
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,6 +26,7 @@ env:
 
 jobs:
   offline:
+    if: ${{ !inputs.reuse-standard }}
     name: e2e-ui offline (domain + suite + UI unit)
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -70,6 +76,7 @@ jobs:
         run: make ci-offline DISTRIBUTED=../../target/debug/distributed
 
   browser:
+    if: ${{ !inputs.reuse-standard }}
     name: e2e-ui Playwright (live stack)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -229,6 +236,7 @@ jobs:
         run: docker compose -f docker/docker-compose.yml down -v || true
 
   local-gitops:
+    if: github.event_name != 'pull_request'
     name: e2e-ui Playwright (local GitOps kind)
     runs-on: ubuntu-latest
     timeout-minutes: 120

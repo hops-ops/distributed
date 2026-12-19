@@ -5,6 +5,43 @@ depend on the framework). This monorepo’s own PR/main gates stay on the
 existing unbounded-tech quality provider plus the integration/* jobs below —
 `quality.yaml` is **not** wired into `on-pr-quality` / `on-push-main` here.
 
+## Framework PRs and releases
+
+The PR plan runs the documentation path check and the planner tests. It
+diffs GitHub's test merge against its first parent with rename detection
+disabled, so additions, removals and both paths of a move count. Each path
+selects the first matching rule in [ci_plan.py](../../scripts/ci_plan.py).
+The workflow runs the union of those suites in parallel.
+
+- Documentation under `docs/` can finish after planning. README examples
+  compile as Rust doctests, so a README change selects every PR suite.
+- A Worker fixture update selects gateway checks. Rust workspace changes
+  generally include quality, services, each-feature and Wasm builds.
+  Root manifests, shared lockfiles, CI changes and unknown paths select
+  every PR suite.
+- The kind deployment runs on main, v5, merge groups and manual runs.
+  Dispatch **Rust Quality Pipeline for PRs** on a branch for a full run.
+  The same-repository v5 PR continues to rely on its push checks.
+
+On a push to main, the plan queries GitHub for the merged PR and latest PR
+workflow on its head. Results qualify for 24 hours from run creation.
+GitHub records the tested merge SHA in the local reusable workflow references.
+The planner verifies the PR number, head parent and identical Git tree.
+It uses GitHub job conclusions and requires a complete suite including all
+matrix legs. The plan summary lists reused suites. A skipped job in the
+release workflow requires a matching verified result before tagging.
+
+Forks, direct pushes, stale or incomplete evidence, API errors and different
+trees trigger fresh checks for the affected suites. **Re-run all jobs** on
+main forces fresh validation. The external quality workflow follows a
+mutable branch and runs again on main. The kind deployment always runs
+before tagging on main. Coverage runs independently.
+
+When adding or splitting a suite, update the job counts and routing rules
+in the planner and the release dependencies and condition together. Run
+`python3 -m unittest discover -s scripts -p test_ci_plan.py` with Python 3.11+
+and lint the edited workflows with `actionlint`.
+
 ## Catalog
 
 | Workflow | `workflow_call` | Audience |
