@@ -30,6 +30,38 @@ pub const REASON_MAX: usize = 500;
 pub const ID_MAX: usize = 64;
 /// Longest content version string.
 pub const VERSION_MAX: usize = 64;
+/// Most friends on one relationship cell.
+pub const FRIENDS_MAX: usize = 256;
+/// Most pending friend requests on one side.
+pub const FRIEND_REQUESTS_MAX: usize = 64;
+/// Most mail messages kept in one inbox.
+pub const MAIL_MAX: usize = 128;
+/// Longest mail subject.
+pub const MAIL_SUBJECT_MAX: usize = 80;
+/// Longest mail body.
+pub const MAIL_BODY_MAX: usize = 2_000;
+/// Most attachments on one mail.
+pub const MAIL_ATTACHMENTS_MAX: usize = 8;
+/// Most idempotency keys retained on a progression / quest / pass cell.
+pub const IDEMPOTENCY_KEYS_MAX: usize = 512;
+/// Most quests tracked per player.
+pub const QUESTS_MAX: usize = 64;
+/// Most objectives on one quest.
+pub const OBJECTIVES_MAX: usize = 16;
+/// Most season-pass tiers.
+pub const SEASON_TIERS_MAX: usize = 100;
+/// Most achievements on one cell.
+pub const ACHIEVEMENTS_MAX: usize = 128;
+/// Most leaderboard entries retained on the aggregate.
+pub const LEADERBOARD_ENTRIES_MAX: usize = 1_000;
+/// Most reward brackets on a season rollover.
+pub const REWARD_BRACKETS_MAX: usize = 16;
+/// Most evidence refs on one report.
+pub const EVIDENCE_MAX: usize = 16;
+/// Most sanctions retained on one player ledger.
+pub const SANCTIONS_MAX: usize = 64;
+/// Most audit-trail entries on a sanction ledger.
+pub const SANCTION_TRAIL_MAX: usize = 128;
 
 /// Trim `value` and reject empty or over-long identifiers.
 pub fn require_id(field: &str, value: &str) -> Result<String, String> {
@@ -129,6 +161,39 @@ pub fn validate_version(value: &str) -> Result<String, String> {
         return Err(format!("version must be 1..={VERSION_MAX} characters"));
     }
     Ok(trimmed.to_string())
+}
+
+/// Free-form text clipped to `max` characters after trim.
+pub fn clip_text(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+/// Required non-empty text of at most `max` characters.
+pub fn require_text(field: &str, value: &str, max: usize) -> Result<String, String> {
+    let trimmed = value.trim();
+    let len = trimmed.chars().count();
+    if len == 0 || len > max {
+        return Err(format!("{field} must be 1..={max} characters"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// True when `ids` already contains `id`.
+pub fn contains_id(ids: &[String], id: &str) -> bool {
+    ids.iter().any(|held| held == id)
+}
+
+/// Insert `id` into a sorted unique list.
+pub fn insert_sorted(ids: &mut Vec<String>, id: String) {
+    if !contains_id(ids, &id) {
+        ids.push(id);
+        ids.sort();
+    }
+}
+
+/// Remove `id` from a list.
+pub fn remove_id(ids: &mut Vec<String>, id: &str) {
+    ids.retain(|held| held != id);
 }
 
 #[cfg(test)]

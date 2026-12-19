@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the track's post-transition `ProgressionState`.
+mutation SaveProgression {
+  upsert_progressions(object: $input.progression)
+}

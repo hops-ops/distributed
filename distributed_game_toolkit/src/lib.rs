@@ -8,13 +8,18 @@
 //! |---|---|
 //! | Identity and sessions | [`PlayerProfile`], [`PlaySession`] |
 //! | Social and safety | [`CommunicationPreferences`], [`Guild`], [`Party`] |
+//! | Friends and mail | [`Relationship`], [`PlayerMail`] |
+//! | Progression | [`Progression`], [`QuestTracker`], [`SeasonPass`], [`Achievement`] |
+//! | Leaderboards | [`Leaderboard`], [`SeasonRollover`] |
+//! | Sanctions | [`PlayerReport`], [`Sanction`] |
 //! | Content and review | [`ContentReview`], [`ContentRelease`] |
 //!
 //! Zone runtime primitives stay in `distributed_game`: `ZoneLease`,
 //! `ZoneState`, `ZoneActivity`, `ContentRollout`, and `PlayerPresence` are
 //! not redefined here. This crate has no WebGPU, WASM, or renderer
 //! dependency. External async jobs use the core `Bus`, `Saga`, `Schedule`,
-//! and `.with_http_command` primitives.
+//! and `.with_http_command` primitives. Cross-cell friendship, mail
+//! delivery, and season close are [`sagas`].
 //!
 //! Each aggregate publishes its post-transition state as a domain event.
 //! [`views`] projects those events into GraphQL read-model rows.
@@ -27,10 +32,15 @@ pub mod content_release;
 pub mod content_review;
 pub mod error;
 pub mod guild;
+pub mod leaderboard;
 pub mod party;
 pub mod play_session;
 pub mod player_profile;
+pub mod progression;
 pub mod roles;
+pub mod sagas;
+pub mod sanctions;
+pub mod social;
 pub mod views;
 
 pub use clock::{now_ms, rejected};
@@ -51,6 +61,10 @@ pub use guild::{
     mount_guild, CreateGuildInput, Guild, GuildIdInput, GuildMember, GuildState, GuildTargetInput,
     SetGuildRoleInput, GUILD, ROLE_LEADER, ROLE_MEMBER, ROLE_OFFICER,
 };
+pub use leaderboard::{
+    mount_leaderboard, mount_season_rollover, Leaderboard, LeaderboardState, SeasonRollover,
+    SeasonRolloverState, LEADERBOARD, SEASON_ROLLOVER,
+};
 pub use party::{
     mount_party, CreatePartyInput, Party, PartyIdInput, PartyMember, PartyState, PartyTargetInput,
     SetReadyInput, PARTY,
@@ -63,7 +77,20 @@ pub use player_profile::{
     mount_player_profile, EntitlementInput, MetadataInput, PlayerProfile, PlayerProfileState,
     RegisterProfileInput, RemoveMetadataInput, RenameProfileInput, SetHandleInput, PLAYER_PROFILE,
 };
+pub use progression::{
+    mount_achievement, mount_progression, mount_quest_tracker, mount_season_pass, Achievement,
+    AchievementState, Progression, ProgressionState, QuestTracker, QuestTrackerState, SeasonPass,
+    SeasonPassState, ACHIEVEMENT, PROGRESSION, QUEST_TRACKER, SEASON_PASS,
+};
 pub use roles::{ADMIN_ROLE, CONTENT_ADMIN_ROLE, MODERATOR_ROLE, PLAYER_ROLE};
+pub use sanctions::{
+    active_sanctions, mount_player_report, mount_sanction, PlayerReport, PlayerReportState,
+    Sanction, SanctionState, PLAYER_REPORT, SANCTION,
+};
+pub use social::{
+    mount_player_mail, mount_relationship, PlayerMail, PlayerMailState, Relationship,
+    RelationshipState, PLAYER_MAIL, RELATIONSHIP,
+};
 pub use views::{
     projectors, read_model_catalog, ContentReleases, ContentReviews, Guilds, Parties, PlaySessions,
     PlayerProfiles, APPLICATION,

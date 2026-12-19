@@ -542,3 +542,403 @@ async fn content_release_promotion_requires_content_admin_and_is_idempotent() {
     assert_eq!(next["previous_version"], "1.2.0");
     assert_eq!(next["promotions"], 2);
 }
+
+#[tokio::test]
+async fn relationship_friend_block_and_mute_invariants() {
+    let clock = clock();
+    let cell =
+        distributed_game_toolkit::social::mount_relationship(cell("Relationship", "p1", &clock));
+    let player = session("p1", "player");
+    dispatch(&cell, "relationship.initialize", json!({}), player.clone())
+        .await
+        .unwrap();
+    dispatch(
+        &cell,
+        "relationship.send_friend_request",
+        json!({ "target_id": "p2" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "relationship.mute",
+        json!({ "target_id": "p3" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &cell,
+        "relationship.block",
+        json!({ "target_id": "p2" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    let blocked = dispatch(
+        &cell,
+        "relationship.send_friend_request",
+        json!({ "target_id": "p2" }),
+        player,
+    )
+    .await;
+    assert!(rejected_with(
+        blocked.as_ref().unwrap_err(),
+        "blocked player"
+    ));
+    let state = cell.load().await.unwrap().unwrap().state();
+    assert_eq!(state.blocked, vec!["p2"]);
+    assert_eq!(state.muted, vec!["p3"]);
+    assert!(state.outgoing.is_empty());
+}
+
+#[tokio::test]
+async fn player_mail_claim_is_idempotent() {
+    let clock = clock();
+    let cell =
+        distributed_game_toolkit::social::mount_player_mail(cell("PlayerMail", "p1", &clock));
+    dispatch(
+        &cell,
+        "player_mail.deliver",
+        json!({
+            "player_id": "p1",
+            "mail_id": "m1",
+            "kind": "system",
+            "subject": "Gift",
+            "body": "Enjoy",
+            "attachments": [{ "kind": "currency", "id": "gold", "quantity": 5 }],
+            "expires_at_ms": 0
+        }),
+        session("gm", "moderator"),
+    )
+    .await
+    .unwrap();
+    let first = dispatch(
+        &cell,
+        "player_mail.claim",
+        json!({ "player_id": "p1", "mail_id": "m1" }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    assert!(first["last_claim_grants_json"]
+        .as_str()
+        .unwrap()
+        .contains("gold"));
+    let second = dispatch(
+        &cell,
+        "player_mail.claim",
+        json!({ "player_id": "p1", "mail_id": "m1" }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["unclaimed_count"], 0);
+    assert_eq!(second["last_claimed_mail_id"], "");
+}
+
+#[tokio::test]
+async fn progression_quest_and_season_pass_are_idempotent() {
+    let clock = clock();
+    let xp = distributed_game_toolkit::progression::mount_progression(cell(
+        "Progression",
+        "p1:combat",
+        &clock,
+    ));
+    let player = session("p1", "player");
+    dispatch(
+        &xp,
+        "progression.open",
+        json!({ "progression_id": "p1:combat", "track": "combat", "xp_per_level": 100 }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &xp,
+        "progression.grant_xp",
+        json!({ "progression_id": "p1:combat", "grant_id": "g1", "amount": 250 }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    let replay = dispatch(
+        &xp,
+        "progression.grant_xp",
+        json!({ "progression_id": "p1:combat", "grant_id": "g1", "amount": 250 }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay["xp"], 250);
+    assert_eq!(replay["level"], 2);
+
+    let quests = distributed_game_toolkit::progression::mount_quest_tracker(cell(
+        "QuestTracker",
+        "p1",
+        &clock,
+    ));
+    dispatch(
+        &quests,
+        "quest_tracker.initialize",
+        json!({ "player_id": "p1" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &quests,
+        "quest_tracker.accept",
+        json!({
+            "player_id": "p1",
+            "quest_id": "q1",
+            "cadence": "daily",
+            "objectives": [{ "objective_id": "kills", "current": 0, "target": 1 }]
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &quests,
+        "quest_tracker.advance",
+        json!({
+            "player_id": "p1",
+            "quest_id": "q1",
+            "objective_id": "kills",
+            "amount": 1,
+            "event_id": "e1"
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &quests,
+        "quest_tracker.advance",
+        json!({
+            "player_id": "p1",
+            "quest_id": "q1",
+            "objective_id": "kills",
+            "amount": 1,
+            "event_id": "e1"
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &quests,
+        "quest_tracker.complete",
+        json!({ "player_id": "p1", "quest_id": "q1" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+
+    let pass = distributed_game_toolkit::progression::mount_season_pass(cell(
+        "SeasonPass",
+        "p1:s1",
+        &clock,
+    ));
+    dispatch(
+        &pass,
+        "season_pass.open",
+        json!({
+            "pass_id": "p1:s1",
+            "season_id": "s1",
+            "tiers": [{
+                "tier": 1,
+                "xp_required": 10,
+                "free_reward": "free-1",
+                "premium_reward": "prem-1"
+            }]
+        }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &pass,
+        "season_pass.grant_xp",
+        json!({ "pass_id": "p1:s1", "grant_id": "sx1", "amount": 10 }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &pass,
+        "season_pass.claim",
+        json!({ "pass_id": "p1:s1", "tier": 1, "track": "free" }),
+        player.clone(),
+    )
+    .await
+    .unwrap();
+    let claimed = dispatch(
+        &pass,
+        "season_pass.claim",
+        json!({ "pass_id": "p1:s1", "tier": 1, "track": "free" }),
+        player,
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed["claimed_free"], json!([1]));
+}
+
+#[tokio::test]
+async fn leaderboard_ranks_and_season_rollover_freezes() {
+    let clock = clock();
+    let board =
+        distributed_game_toolkit::leaderboard::mount_leaderboard(cell("Leaderboard", "b1", &clock));
+    dispatch(
+        &board,
+        "leaderboard.open",
+        json!({
+            "board_id": "b1",
+            "sort_order": "highest",
+            "score_policy": "best",
+            "scope": "global",
+            "scope_id": ""
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &board,
+        "leaderboard.submit",
+        json!({ "board_id": "b1", "score": 10 }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    clock.advance(std::time::Duration::from_millis(5));
+    dispatch(
+        &board,
+        "leaderboard.submit",
+        json!({ "board_id": "b1", "score": 10 }),
+        session("p2", "player"),
+    )
+    .await
+    .unwrap();
+    let state = board.load().await.unwrap().unwrap().state();
+    assert!(state.entries_json.contains("\"player_id\":\"p1\""));
+    let ranked: Vec<serde_json::Value> = serde_json::from_str(&state.entries_json).unwrap();
+    assert_eq!(ranked[0]["player_id"], "p1");
+
+    dispatch(
+        &board,
+        "leaderboard.freeze",
+        json!({ "board_id": "b1" }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+
+    let rollover = distributed_game_toolkit::leaderboard::mount_season_rollover(cell(
+        "SeasonRollover",
+        "s1",
+        &clock,
+    ));
+    dispatch(
+        &rollover,
+        "season_rollover.configure",
+        json!({
+            "season_id": "s1",
+            "board_id": "b1",
+            "brackets": [{ "from_rank": 1, "to_rank": 1, "reward_id": "gold" }]
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    let closed = dispatch(
+        &rollover,
+        "season_rollover.close",
+        json!({
+            "season_id": "s1",
+            "snapshot": ranked
+        }),
+        session("admin", "admin"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(closed["status"], "closed");
+    assert!(closed["rewards_json"].as_str().unwrap().contains("gold"));
+}
+
+#[tokio::test]
+async fn sanctions_apply_appeal_revoke_and_active_helper() {
+    let clock = clock();
+    let sanctions =
+        distributed_game_toolkit::sanctions::mount_sanction(cell("Sanction", "p1", &clock));
+    dispatch(
+        &sanctions,
+        "sanction.apply",
+        json!({
+            "player_id": "p1",
+            "sanction_id": "s1",
+            "kind": "mute",
+            "reason": "spam",
+            "duration_ms": 60_000
+        }),
+        session("mod", "moderator"),
+    )
+    .await
+    .unwrap();
+    let applied = sanctions.load().await.unwrap().unwrap();
+    assert!(applied.state_at(support::T0).muted);
+    dispatch(
+        &sanctions,
+        "sanction.appeal",
+        json!({ "player_id": "p1", "sanction_id": "s1", "appeal": "sorry" }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &sanctions,
+        "sanction.revoke",
+        json!({ "player_id": "p1", "sanction_id": "s1", "reason": "ok" }),
+        session("mod", "moderator"),
+    )
+    .await
+    .unwrap();
+    let ledger = sanctions.load().await.unwrap().unwrap();
+    assert!(!ledger.state_at(support::T0).muted);
+    assert!(distributed_game_toolkit::active_sanctions(ledger.records(), support::T0).is_empty());
+    assert!(ledger.trail().len() >= 3);
+
+    let reports = distributed_game_toolkit::sanctions::mount_player_report(cell(
+        "PlayerReport",
+        "r1",
+        &clock,
+    ));
+    dispatch(
+        &reports,
+        "player_report.submit",
+        json!({
+            "report_id": "r1",
+            "subject_id": "p2",
+            "category": "cheat",
+            "evidence": ["replay-1"],
+            "details": "speed"
+        }),
+        session("p1", "player"),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &reports,
+        "player_report.resolve",
+        json!({ "report_id": "r1", "status": "upheld", "resolution": "confirmed" }),
+        session("mod", "moderator"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reports.load().await.unwrap().unwrap().state().status,
+        "upheld"
+    );
+}

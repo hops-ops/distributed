@@ -10,7 +10,8 @@ dependency. Zone runtime primitives stay in
 [`distributed_game`](../distributed_game/README.md) (`ZoneLease`,
 `ZoneState`, `ZoneActivity`, `ContentRollout`, `PlayerPresence`). External
 async jobs use the core `Bus`, `Saga`, `Schedule`, and `.with_http_command`
-primitives.
+primitives. Cross-cell friendship, mail delivery, and season close are
+defined in [`sagas`](src/sagas.rs).
 
 ## Aggregates
 
@@ -21,6 +22,16 @@ primitives.
 | Safety | `CommunicationPreferences` | Mute/block lists, whisper and chat flags |
 | Social | `Guild` | Membership, roles, invites, disband |
 | Social | `Party` | Leader, members, invites, ready state |
+| Social | `Relationship` | Friends, requests, directional block/mute |
+| Social | `PlayerMail` | Inbox, attachments, idempotent claims, expiry |
+| Progression | `Progression` | XP/level curve with idempotent grants |
+| Progression | `QuestTracker` | Accept, advance, complete, abandon, daily/weekly reset |
+| Progression | `SeasonPass` | Free and premium tiers with idempotent claims |
+| Progression | `Achievement` | Unlock progress and idempotent reward claims |
+| Leaderboard | `Leaderboard` | Ranked scores, top-N and around-player queries |
+| Leaderboard | `SeasonRollover` | Frozen snapshot and reward-grant intents |
+| Sanctions | `PlayerReport` | Behavior reports, evidence, resolution |
+| Sanctions | `Sanction` | Mute, queue cooldown, bans, appeals, audit trail |
 | Review | `ContentReview` | Moderator approve/reject with reason and audit trail |
 | Release | `ContentRelease` | Channel/version promotion record |
 
