@@ -1,11 +1,13 @@
 //! GraphQL read models and RBAC for toolkit aggregates.
 
-use distributed::graphql::{claim, col, read, AuthorizedReadModel, ModelPermissions};
+use distributed::graphql::{claim, col, lit, read, AuthorizedReadModel, ModelPermissions};
 use distributed::read_model::ReadModel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agenda::AgendaState;
+use crate::community::{BoardState, CommentState, CommunityEventState, PostState, ReactionState};
+use crate::courses::{CertificateState, CourseState, EnrollmentState, LessonProgressState};
 use crate::billing::{BillingAccountState, BillingWebhookReceiptState, SubscriptionState};
 use crate::entitlements::FeatureFlagState;
 use crate::moderation::ModerationReviewState;
@@ -374,6 +376,457 @@ impl From<BillingWebhookReceiptState> for ToolkitBillingWebhookReceipts {
     }
 }
 
+/// Board / space query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_boards")]
+pub struct ToolkitBoards {
+    #[id("board_id")]
+    pub board_id: String,
+    pub org_id: String,
+    pub name: String,
+    pub visibility: String,
+    pub posting: String,
+    pub entitlement_key: Option<String>,
+    #[readmodel(jsonb)]
+    pub pinned_post_ids: Vec<String>,
+    pub archived: bool,
+}
+
+impl AuthorizedReadModel for ToolkitBoards {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read().all_columns().rows(col("archived").eq(lit(false))),
+            )
+            .grant("moderator", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<BoardState> for ToolkitBoards {
+    fn from(state: BoardState) -> Self {
+        Self {
+            board_id: state.board_id,
+            org_id: state.org_id,
+            name: state.name,
+            visibility: state.visibility,
+            posting: state.posting,
+            entitlement_key: state.entitlement_key,
+            pinned_post_ids: state.pinned_post_ids,
+            archived: state.archived,
+        }
+    }
+}
+
+/// Post query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_posts")]
+pub struct ToolkitPosts {
+    #[id("post_id")]
+    pub post_id: String,
+    pub board_id: String,
+    pub org_id: String,
+    pub author_id: String,
+    pub title: String,
+    pub body: String,
+    pub pinned: bool,
+    pub locked: bool,
+    pub deleted: bool,
+    pub flagged: bool,
+    pub flag_reason: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl AuthorizedReadModel for ToolkitPosts {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .columns([
+                        "post_id",
+                        "board_id",
+                        "org_id",
+                        "author_id",
+                        "title",
+                        "body",
+                        "pinned",
+                        "locked",
+                        "deleted",
+                        "flagged",
+                        "created_at_ms",
+                        "updated_at_ms",
+                    ])
+                    .rows(col("deleted").eq(lit(false))),
+            )
+            .grant("moderator", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<PostState> for ToolkitPosts {
+    fn from(state: PostState) -> Self {
+        Self {
+            post_id: state.post_id,
+            board_id: state.board_id,
+            org_id: state.org_id,
+            author_id: state.author_id,
+            title: state.title,
+            body: state.body,
+            pinned: state.pinned,
+            locked: state.locked,
+            deleted: state.deleted,
+            flagged: state.flagged,
+            flag_reason: state.flag_reason,
+            created_at_ms: state.created_at_ms,
+            updated_at_ms: state.updated_at_ms,
+        }
+    }
+}
+
+/// Comment query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_comments")]
+pub struct ToolkitComments {
+    #[id("comment_id")]
+    pub comment_id: String,
+    pub post_id: String,
+    pub board_id: String,
+    pub org_id: String,
+    pub author_id: String,
+    pub parent_comment_id: Option<String>,
+    pub body: String,
+    pub deleted: bool,
+    pub flagged: bool,
+    pub flag_reason: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl AuthorizedReadModel for ToolkitComments {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .columns([
+                        "comment_id",
+                        "post_id",
+                        "board_id",
+                        "org_id",
+                        "author_id",
+                        "parent_comment_id",
+                        "body",
+                        "deleted",
+                        "flagged",
+                        "created_at_ms",
+                        "updated_at_ms",
+                    ])
+                    .rows(col("deleted").eq(lit(false))),
+            )
+            .grant("moderator", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<CommentState> for ToolkitComments {
+    fn from(state: CommentState) -> Self {
+        Self {
+            comment_id: state.comment_id,
+            post_id: state.post_id,
+            board_id: state.board_id,
+            org_id: state.org_id,
+            author_id: state.author_id,
+            parent_comment_id: state.parent_comment_id,
+            body: state.body,
+            deleted: state.deleted,
+            flagged: state.flagged,
+            flag_reason: state.flag_reason,
+            created_at_ms: state.created_at_ms,
+            updated_at_ms: state.updated_at_ms,
+        }
+    }
+}
+
+/// Reaction query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_reactions")]
+pub struct ToolkitReactions {
+    #[id("reaction_id")]
+    pub reaction_id: String,
+    pub principal_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub emoji: String,
+    pub active: bool,
+}
+
+impl AuthorizedReadModel for ToolkitReactions {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant("user", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<ReactionState> for ToolkitReactions {
+    fn from(state: ReactionState) -> Self {
+        Self {
+            reaction_id: state.reaction_id,
+            principal_id: state.principal_id,
+            target_kind: state.target_kind,
+            target_id: state.target_id,
+            emoji: state.emoji,
+            active: state.active,
+        }
+    }
+}
+
+/// Community event query row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_community_events")]
+pub struct ToolkitCommunityEvents {
+    #[id("event_id")]
+    pub event_id: String,
+    pub org_id: String,
+    pub board_id: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub starts_at_ms: i64,
+    pub ends_at_ms: i64,
+    pub capacity: Option<u32>,
+    pub status: String,
+    #[readmodel(jsonb)]
+    pub rsvps: Value,
+}
+
+impl AuthorizedReadModel for ToolkitCommunityEvents {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant("user", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<CommunityEventState> for ToolkitCommunityEvents {
+    fn from(state: CommunityEventState) -> Self {
+        Self {
+            event_id: state.event_id,
+            org_id: state.org_id,
+            board_id: state.board_id,
+            title: state.title,
+            description: state.description,
+            starts_at_ms: state.starts_at_ms,
+            ends_at_ms: state.ends_at_ms,
+            capacity: state.capacity,
+            status: state.status,
+            rsvps: serde_json::to_value(state.rsvps).unwrap_or(Value::Array(vec![])),
+        }
+    }
+}
+
+/// Course catalog query row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_courses")]
+pub struct ToolkitCourses {
+    #[id("course_id")]
+    pub course_id: String,
+    pub org_id: String,
+    pub title: String,
+    pub description: String,
+    pub status: String,
+    pub required_entitlement: Option<String>,
+    pub min_member_level: Option<u32>,
+    pub sequential: bool,
+    /// Lesson metadata without `content_ref`. Users read this catalog.
+    #[readmodel(jsonb)]
+    pub catalog: Value,
+    /// Full modules including `content_ref`. Hidden from the `user` role.
+    #[readmodel(jsonb)]
+    pub modules: Value,
+}
+
+impl AuthorizedReadModel for ToolkitCourses {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .columns([
+                        "course_id",
+                        "org_id",
+                        "title",
+                        "description",
+                        "status",
+                        "required_entitlement",
+                        "min_member_level",
+                        "sequential",
+                        "catalog",
+                    ])
+                    .rows(col("status").eq(lit("published"))),
+            )
+            .grant("moderator", read().all_columns())
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<CourseState> for ToolkitCourses {
+    fn from(state: CourseState) -> Self {
+        Self {
+            course_id: state.course_id,
+            org_id: state.org_id,
+            title: state.title,
+            description: state.description,
+            status: state.status,
+            required_entitlement: state.required_entitlement,
+            min_member_level: state.min_member_level,
+            sequential: state.sequential,
+            catalog: serde_json::to_value(crate::courses::public_catalog_from_modules(
+                &state.modules,
+            ))
+            .unwrap_or(Value::Array(vec![])),
+            modules: serde_json::to_value(state.modules).unwrap_or(Value::Array(vec![])),
+        }
+    }
+}
+
+/// Enrollment query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_enrollments")]
+pub struct ToolkitEnrollments {
+    #[id("enrollment_id")]
+    pub enrollment_id: String,
+    pub course_id: String,
+    pub org_id: String,
+    pub principal_id: String,
+    pub status: String,
+    pub enrolled_at_ms: i64,
+    pub percent_complete: u8,
+    pub quizzes_passed: bool,
+    #[readmodel(jsonb)]
+    pub completed_lesson_ids: Vec<String>,
+}
+
+impl AuthorizedReadModel for ToolkitEnrollments {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .all_columns()
+                    .rows(col("principal_id").eq(claim("x-user-id"))),
+            )
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<EnrollmentState> for ToolkitEnrollments {
+    fn from(state: EnrollmentState) -> Self {
+        Self {
+            enrollment_id: state.enrollment_id,
+            course_id: state.course_id,
+            org_id: state.org_id,
+            principal_id: state.principal_id,
+            status: state.status,
+            enrolled_at_ms: state.enrolled_at_ms,
+            percent_complete: state.percent_complete,
+            quizzes_passed: state.quizzes_passed,
+            completed_lesson_ids: state.completed_lesson_ids,
+        }
+    }
+}
+
+/// Lesson progress query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_lesson_progress")]
+pub struct ToolkitLessonProgress {
+    #[id("progress_id")]
+    pub progress_id: String,
+    pub enrollment_id: String,
+    pub course_id: String,
+    pub lesson_id: String,
+    pub principal_id: String,
+    pub status: String,
+    pub started_at_ms: Option<i64>,
+    pub completed_at_ms: Option<i64>,
+    pub quiz_score: Option<u8>,
+    pub quiz_passed: bool,
+}
+
+impl AuthorizedReadModel for ToolkitLessonProgress {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .all_columns()
+                    .rows(col("principal_id").eq(claim("x-user-id"))),
+            )
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<LessonProgressState> for ToolkitLessonProgress {
+    fn from(state: LessonProgressState) -> Self {
+        Self {
+            progress_id: state.progress_id,
+            enrollment_id: state.enrollment_id,
+            course_id: state.course_id,
+            lesson_id: state.lesson_id,
+            principal_id: state.principal_id,
+            status: state.status,
+            started_at_ms: state.started_at_ms,
+            completed_at_ms: state.completed_at_ms,
+            quiz_score: state.quiz_score,
+            quiz_passed: state.quiz_passed,
+        }
+    }
+}
+
+/// Certificate query row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ReadModel)]
+#[table("toolkit_certificates")]
+pub struct ToolkitCertificates {
+    #[id("certificate_id")]
+    pub certificate_id: String,
+    pub course_id: String,
+    pub enrollment_id: String,
+    pub principal_id: String,
+    pub verification_code: String,
+    pub issued_at_ms: i64,
+    pub revoked: bool,
+}
+
+impl AuthorizedReadModel for ToolkitCertificates {
+    fn permissions() -> ModelPermissions<Self> {
+        ModelPermissions::new()
+            .grant(
+                "user",
+                read()
+                    .all_columns()
+                    .rows(col("principal_id").eq(claim("x-user-id"))),
+            )
+            .grant("admin", read().all_columns())
+    }
+}
+
+impl From<CertificateState> for ToolkitCertificates {
+    fn from(state: CertificateState) -> Self {
+        Self {
+            certificate_id: state.certificate_id,
+            course_id: state.course_id,
+            enrollment_id: state.enrollment_id,
+            principal_id: state.principal_id,
+            verification_code: state.verification_code,
+            issued_at_ms: state.issued_at_ms,
+            revoked: state.revoked,
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +858,55 @@ mod tests {
         assert!(ToolkitAgendaJobs::permissions()
             .by_role()
             .contains_key("machine"));
+    }
+
+    #[test]
+    fn enrollments_are_scoped_to_the_principal() {
+        let permissions = ToolkitEnrollments::permissions().by_role();
+        assert!(permissions.contains_key("user"));
+        assert!(permissions.contains_key("admin"));
+        assert!(ToolkitCertificates::permissions()
+            .by_role()
+            .contains_key("user"));
+    }
+
+    #[test]
+    fn course_catalog_omits_content_refs() {
+        let course = crate::courses::CourseState {
+            course_id: "c1".into(),
+            org_id: "org-1".into(),
+            title: "Onboarding".into(),
+            description: String::new(),
+            status: "published".into(),
+            required_entitlement: Some("pro".into()),
+            min_member_level: Some(1),
+            sequential: true,
+            modules: vec![crate::courses::CourseModule {
+                module_id: "m1".into(),
+                title: "Week 1".into(),
+                drip_delay_days: Some(2),
+                lessons: vec![crate::courses::Lesson {
+                    lesson_id: "l1".into(),
+                    title: "Intro".into(),
+                    kind: crate::courses::LessonKind::Text,
+                    content_ref: "secret:intro".into(),
+                    drip_delay_days: None,
+                    required: true,
+                    quiz_pass_percent: None,
+                }],
+            }],
+        };
+        let row = ToolkitCourses::from(course);
+        let catalog = row.catalog.to_string();
+        assert!(!catalog.contains("secret:intro"));
+        assert!(!catalog.contains("content_ref"));
+        assert!(row.modules.to_string().contains("secret:intro"));
+        assert!(ToolkitCourses::permissions().by_role().contains_key("user"));
+        assert!(ToolkitPosts::permissions()
+            .by_role()
+            .contains_key("moderator"));
+        assert!(ToolkitComments::permissions()
+            .by_role()
+            .contains_key("moderator"));
     }
 }

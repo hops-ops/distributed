@@ -2,13 +2,13 @@
 
 Web-app building blocks on [`distributed`](../README.md) and
 [`distributed_identity`](../distributed_identity/README.md): feature flags,
-outbound webhooks, moderation reviews, notifications, billing, search, and
-an agenda.js-style command scheduler.
+outbound webhooks, moderation reviews, notifications, billing, search,
+community boards, courses, and an agenda.js-style command scheduler.
 
 Identity (OIDC, users, machine users, API keys, orgs, entitlements) lives in
 `distributed_identity` so `distributed_mcp` and automation workers can depend
 on that crate without webhooks, moderation, notifications, billing, search,
-or scheduling.
+community, courses, or scheduling.
 
 ## Agenda
 
@@ -56,6 +56,19 @@ ignores stale document versions so a late upsert cannot revive a delete.
 is the deterministic test/dev backend.
 Postgres helpers build `tsvector` / `plainto_tsquery` SQL. Meilisearch and
 Typesense HTTP JSON adapters compile on native targets.
+
+## Community
+
+`Board` (space), `Post`, threaded `Comment`, idempotent `Reaction`, and
+`CommunityEvent` with RSVP / waitlist. Flagging a post or comment records
+the subject for a `ModerationReview`.
+
+## Courses
+
+`Course` modules and lessons (video / text / quiz / downloadable), drip
+delays compatible with agenda day math, `Enrollment` gated by entitlement
+or member level, `LessonProgress`, and `Certificate` with a deterministic
+verification code.
 
 ```bash
 cargo test -p distributed_identity

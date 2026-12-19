@@ -4,10 +4,12 @@
 //! Identity, tenancy, and entitlements live in `distributed_identity` so MCP
 //! servers and automation workers can depend on that crate alone. This crate
 //! adds feature flags, outbound webhooks, moderation reviews, notifications,
-//! billing, search, and the agenda.js-style command scheduler.
+//! billing, search, community, courses, and the agenda.js-style command scheduler.
 
 pub mod agenda;
 pub mod billing;
+pub mod community;
+pub mod courses;
 pub mod entitlements;
 pub mod error;
 pub mod moderation;
@@ -21,6 +23,8 @@ pub mod webhooks;
 
 pub use agenda::Agenda;
 pub use billing::{BillingAccount, Subscription};
+pub use community::{Board, Comment, CommunityEvent, Post, Reaction};
+pub use courses::{Certificate, Course, Enrollment, LessonProgress};
 pub use distributed_identity as identity;
 pub use entitlements::FeatureFlag;
 pub use error::ToolkitError;

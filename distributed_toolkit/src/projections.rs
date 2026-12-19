@@ -9,6 +9,26 @@ use crate::agenda::{
     AgendaPausedDomainEvent, AgendaRanDomainEvent, AgendaRedefinedDomainEvent,
     AgendaResumedDomainEvent, AgendaState,
 };
+use crate::community::{
+    BoardArchivedDomainEvent, BoardCreatedDomainEvent, BoardPinnedDomainEvent,
+    BoardPostingSetDomainEvent, BoardState, BoardUnpinnedDomainEvent,
+    BoardVisibilitySetDomainEvent, CommentCreatedDomainEvent, CommentDeletedDomainEvent,
+    CommentEditedDomainEvent, CommentFlaggedDomainEvent, CommentState,
+    CommunityEventCancelledDomainEvent, CommunityEventCreatedDomainEvent,
+    CommunityEventRsvpSetDomainEvent, CommunityEventState,
+    CommunityEventWaitlistPromotedDomainEvent, PostCreatedDomainEvent, PostDeletedDomainEvent,
+    PostEditedDomainEvent, PostFlaggedDomainEvent, PostLockedDomainEvent, PostPinnedDomainEvent,
+    PostState, PostUnlockedDomainEvent, PostUnpinnedDomainEvent, ReactionAddedDomainEvent,
+    ReactionRemovedDomainEvent, ReactionState,
+};
+use crate::courses::{
+    CertificateIssuedDomainEvent, CertificateRevokedDomainEvent, CertificateState,
+    CourseArchivedDomainEvent, CourseCreatedDomainEvent, CourseModulesSetDomainEvent,
+    CoursePublishedDomainEvent, CourseState, EnrollmentCompletedDomainEvent,
+    EnrollmentCreatedDomainEvent, EnrollmentProgressSyncedDomainEvent, EnrollmentState,
+    EnrollmentWithdrawnDomainEvent, LessonProgressCompletedDomainEvent,
+    LessonProgressQuizRecordedDomainEvent, LessonProgressStartedDomainEvent, LessonProgressState,
+};
 use crate::billing::{
     BillingAccountCustomerLinkedDomainEvent, BillingAccountOpenedDomainEvent, BillingAccountState,
     BillingWebhookReceiptProcessedDomainEvent, BillingWebhookReceiptState,
@@ -30,8 +50,10 @@ use crate::notifications::{
     NotificationState,
 };
 use crate::read_models::{
-    ToolkitAgendaJobs, ToolkitBillingAccounts, ToolkitBillingWebhookReceipts, ToolkitFeatureFlags,
-    ToolkitModerationReviews, ToolkitNotificationPreferences, ToolkitNotifications,
+    ToolkitAgendaJobs, ToolkitBillingAccounts, ToolkitBillingWebhookReceipts, ToolkitBoards,
+    ToolkitCertificates, ToolkitComments, ToolkitCommunityEvents, ToolkitCourses,
+    ToolkitEnrollments, ToolkitFeatureFlags, ToolkitLessonProgress, ToolkitModerationReviews,
+    ToolkitNotificationPreferences, ToolkitNotifications, ToolkitPosts, ToolkitReactions,
     ToolkitSubscriptions, ToolkitWebhookEndpoints,
 };
 use crate::webhooks::{
@@ -84,6 +106,29 @@ save_mutation!(
     SaveBillingWebhookReceipt,
     "src/mutations/save_billing_webhook_receipt.mutation.graphql"
 );
+
+save_mutation!(SaveBoard, "src/mutations/save_board.mutation.graphql");
+save_mutation!(SavePost, "src/mutations/save_post.mutation.graphql");
+save_mutation!(SaveComment, "src/mutations/save_comment.mutation.graphql");
+save_mutation!(SaveReaction, "src/mutations/save_reaction.mutation.graphql");
+save_mutation!(
+    SaveCommunityEvent,
+    "src/mutations/save_community_event.mutation.graphql"
+);
+save_mutation!(SaveCourse, "src/mutations/save_course.mutation.graphql");
+save_mutation!(
+    SaveEnrollment,
+    "src/mutations/save_enrollment.mutation.graphql"
+);
+save_mutation!(
+    SaveLessonProgress,
+    "src/mutations/save_lesson_progress.mutation.graphql"
+);
+save_mutation!(
+    SaveCertificate,
+    "src/mutations/save_certificate.mutation.graphql"
+);
+
 
 distributed::projection! {
     pub const FEATURE_FLAGS: ProjectionDescriptor<EventualOnly> = {
@@ -245,6 +290,175 @@ distributed::projection! {
     };
 }
 
+distributed::projection! {
+    pub const BOARDS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_boards",
+        version: 1,
+        model: ToolkitBoards,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                BoardCreatedDomainEvent,
+                BoardVisibilitySetDomainEvent,
+                BoardPostingSetDomainEvent,
+                BoardPinnedDomainEvent,
+                BoardUnpinnedDomainEvent,
+                BoardArchivedDomainEvent,
+            ],
+            mutation: SaveBoard,
+            input: { board: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const POSTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_posts",
+        version: 1,
+        model: ToolkitPosts,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                PostCreatedDomainEvent,
+                PostEditedDomainEvent,
+                PostDeletedDomainEvent,
+                PostPinnedDomainEvent,
+                PostUnpinnedDomainEvent,
+                PostLockedDomainEvent,
+                PostUnlockedDomainEvent,
+                PostFlaggedDomainEvent,
+            ],
+            mutation: SavePost,
+            input: { post: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const COMMENTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_comments",
+        version: 1,
+        model: ToolkitComments,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                CommentCreatedDomainEvent,
+                CommentEditedDomainEvent,
+                CommentDeletedDomainEvent,
+                CommentFlaggedDomainEvent,
+            ],
+            mutation: SaveComment,
+            input: { comment: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const REACTIONS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_reactions",
+        version: 1,
+        model: ToolkitReactions,
+        source: aggregate_snapshot,
+        on {
+            events: [ReactionAddedDomainEvent, ReactionRemovedDomainEvent],
+            mutation: SaveReaction,
+            input: { reaction: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const COMMUNITY_EVENTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_community_events",
+        version: 1,
+        model: ToolkitCommunityEvents,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                CommunityEventCreatedDomainEvent,
+                CommunityEventRsvpSetDomainEvent,
+                CommunityEventWaitlistPromotedDomainEvent,
+                CommunityEventCancelledDomainEvent,
+            ],
+            mutation: SaveCommunityEvent,
+            input: { event: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const COURSES: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_courses",
+        version: 1,
+        model: ToolkitCourses,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                CourseCreatedDomainEvent,
+                CourseModulesSetDomainEvent,
+                CoursePublishedDomainEvent,
+                CourseArchivedDomainEvent,
+            ],
+            mutation: SaveCourse,
+            input: { course: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const ENROLLMENTS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_enrollments",
+        version: 1,
+        model: ToolkitEnrollments,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                EnrollmentCreatedDomainEvent,
+                EnrollmentProgressSyncedDomainEvent,
+                EnrollmentCompletedDomainEvent,
+                EnrollmentWithdrawnDomainEvent,
+            ],
+            mutation: SaveEnrollment,
+            input: { enrollment: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const LESSON_PROGRESS: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_lesson_progress",
+        version: 1,
+        model: ToolkitLessonProgress,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                LessonProgressStartedDomainEvent,
+                LessonProgressCompletedDomainEvent,
+                LessonProgressQuizRecordedDomainEvent,
+            ],
+            mutation: SaveLessonProgress,
+            input: { progress: body },
+        },
+    };
+}
+
+distributed::projection! {
+    pub const CERTIFICATES: ProjectionDescriptor<EventualOnly> = {
+        name: "project_toolkit_certificates",
+        version: 1,
+        model: ToolkitCertificates,
+        source: aggregate_snapshot,
+        on {
+            events: [
+                CertificateIssuedDomainEvent,
+                CertificateRevokedDomainEvent,
+            ],
+            mutation: SaveCertificate,
+            input: { certificate: body },
+        },
+    };
+}
+
 #[allow(dead_code)]
 fn _state_types() {
     let _ = (
@@ -257,5 +471,14 @@ fn _state_types() {
         std::any::type_name::<BillingAccountState>(),
         std::any::type_name::<SubscriptionState>(),
         std::any::type_name::<BillingWebhookReceiptState>(),
+        std::any::type_name::<BoardState>(),
+        std::any::type_name::<PostState>(),
+        std::any::type_name::<CommentState>(),
+        std::any::type_name::<ReactionState>(),
+        std::any::type_name::<CommunityEventState>(),
+        std::any::type_name::<CourseState>(),
+        std::any::type_name::<EnrollmentState>(),
+        std::any::type_name::<LessonProgressState>(),
+        std::any::type_name::<CertificateState>(),
     );
 }

@@ -2,7 +2,8 @@
 //!
 //! This crate is the shared auth surface for apps, `distributed_mcp`, and
 //! automation workers. Webhooks, moderation, feature flags, notifications,
-//! billing, search, and the agenda scheduler live in `distributed_toolkit`.
+//! billing, search, community, courses, and the agenda scheduler live in
+//! `distributed_toolkit`.
 
 pub mod crypto;
 pub mod entitlements;
