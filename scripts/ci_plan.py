@@ -5,18 +5,18 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from ci_pr_workflows import GROUPS
 from ci_rust import cargo_impact
 
 # PRs trigger these directly with native paths. A merge group must check
 # the combined changes, including anything a PR path filter missed.
 NATIVE = {
-    "on-pr-js.yaml": "js-client",
-    "on-pr-game-demos.yaml": "game-demos",
-    "on-pr-celld.yaml": "celld",
-    "on-pr-e2e-ui.yaml": "e2e-ui",
+    "on-pr-js.yaml": ("js-client", "integration-js"),
+    **{f"on-pr-{name}.yaml": (job, callee) for name, (job, callee, _, _) in GROUPS.items()},
 }
 GATEWAY = {
     "gateway-fixtures": "fixtures (portable contracts, native adapter)",
@@ -42,6 +42,9 @@ SUITES = {
     "celld": 3,
 }
 ALL = set(SUITES) | set(GATEWAY)
+# The core PR gate never waits on an optional workflow. Merge groups use
+# the full selector, including every affected individual gateway check.
+FAST_PR = ALL - {job for job, _ in NATIVE.values()} - set(GATEWAY)
 CORE = {"quality", "all-features", "services", "wasm32-domains"}
 GAME = {"game-demos", "wasm32-domains"}
 UI = {"e2e-ui", "gateway-application", "wasm32-domains"}
@@ -62,6 +65,7 @@ RULES = [
             ".github/workflows/ci-gate.yaml",
             ".github/workflows/on-push-main-version-and-tag.yaml",
             "scripts/ci_plan.py",
+            "scripts/ci_pr_workflows.py",
             "scripts/ci_rust.py",
             "scripts/test_ci_plan.py",
             ".github/workflows/rebuild-cli.yaml",
@@ -78,7 +82,6 @@ RULES = [
             ".config/nextest.toml",
             "compose.yaml",
             "Makefile",
-            ".github/workflows/coverage.yaml",
             ".github/workflows/integration-services.yaml",
         ),
         {"services"},
@@ -121,7 +124,6 @@ RULES = [
     (("distributed_cli/tests/",), {"distributed-cli", "services"}),
     (("distributed_cli/",), CORE | UI | {"distributed-cli", "celld", "gateway-freshness"}),
     (("src/gateway/worker/",), CORE | {"gateway-worker"}),
-    ((".github/workflows/integration-gateway.yaml",), set(GATEWAY)),
     (
         ("src/gateway/", "tests/gateway/"),
         CORE | set(GATEWAY) | {"e2e-ui"},
@@ -147,10 +149,10 @@ RULES = [
         CORE | UI | {"distributed-cli", "graphql", "observability", "gateway-graphql"},
     ),
 ]
-for workflow, suite in NATIVE.items():
-    integration = workflow.replace("on-pr-", "integration-")
-    RULES.append(((f".github/workflows/{workflow}", f".github/workflows/{integration}"), {suite}))
-for suite in ("distributed-cli", "graphql", "observability", "wasm32-domains"):
+for workflow, (suite, callee) in NATIVE.items():
+    checks = set(GATEWAY) if suite == "gateway" else {suite}
+    RULES.append(((f".github/workflows/{workflow}", f".github/workflows/{callee}.yaml"), checks))
+for suite in ("distributed-cli", "observability", "wasm32-domains"):
     RULES.append(((f".github/workflows/integration-{suite}.yaml",), {suite}))
 
 
@@ -197,7 +199,7 @@ def changed_paths(base):
 def pr_suites():
     event = os.environ["GITHUB_EVENT_NAME"]
     if event == "pull_request":
-        return select(changed_paths("HEAD^1"), "HEAD^1") - set(NATIVE.values())
+        return select(changed_paths("HEAD^1"), "HEAD^1") & FAST_PR
     if event == "merge_group":
         group = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["merge_group"]
         base = group["base_sha"]
@@ -268,6 +270,45 @@ def evidence(run):
     return checks
 
 
+def verify_label_event():
+    """GitHub only counts the latest workflow run, even on a side label event."""
+    pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    number, head = pr["number"], pr["head"]["sha"]
+    if not any(label["name"].lower() == "ok-to-test" for label in pr["labels"]):
+        raise SystemExit("Missing ok-to-test approval")
+    runs = api(
+        f"actions/workflows/on-pr-quality.yaml/runs?event=pull_request&head_sha={head}&per_page=100"
+    )
+    run = max(
+        (
+            candidate
+            for candidate in runs["workflow_runs"]
+            if candidate["display_title"] == f"PR #{number} fast checks"
+            and candidate["event"] == "pull_request"
+            and candidate["head_sha"] == head
+            and candidate["head_repository"]["full_name"] == pr["head"]["repo"]["full_name"]
+            and candidate["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"])
+        ),
+        key=lambda r: r["run_number"],
+        default=None,
+    )
+    if not run:
+        raise SystemExit("No fast checks for this head. Remove and reapply ok-to-test.")
+    run_id = run["id"]
+    print(f"Verifying fast checks from run {run_id}", flush=True)
+    # A label can be added while validation is running. The job timeout
+    # bounds this wait. Never fall back to an older pass after a failure.
+    while run["status"] != "completed":
+        time.sleep(15)
+        run = api(f"actions/runs/{run_id}")
+    if run["conclusion"] != "success":
+        raise SystemExit(f"Fast checks ended with {run['conclusion']}")
+    jobs = api(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+    for required in ("plan", "gate / CI gate"):
+        if [j["conclusion"] for j in jobs if j["name"] == required] != ["success"]:
+            raise SystemExit(f"Missing successful {required} in run {run_id}")
+
+
 def pr_evidence(pr, tree, repo):
     head = pr["head"]["sha"]
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")
@@ -279,7 +320,10 @@ def pr_evidence(pr, tree, repo):
             continue
         # Side label events can create an all-skipped run on the same SHA.
         # Only the latest run that did work can supply evidence.
-        if run["conclusion"] == "skipped":
+        if run["conclusion"] == "skipped" or (
+            run["path"] == ".github/workflows/on-pr-quality.yaml"
+            and run.get("display_title") == f"PR #{pr['number']} label update"
+        ):
             continue
         allowed.remove(run["path"])
         if not successful(run, repo):
@@ -385,6 +429,9 @@ def reusable_suites(queued=None):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
+    if mode == "verify-label":
+        verify_label_event()
+        sys.exit(0)
     if mode == "select":
         checks = pr_suites()
         if os.environ["GITHUB_EVENT_NAME"] == "merge_group":

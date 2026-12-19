@@ -4,6 +4,20 @@ on:
   push:
     branches:
       - main
+    # Pure documentation and CI changes already ran their PR/queue checks.
+    # Keep unknown inputs, deployment manifests and CLI-embedded Markdown.
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - '**/README.md'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/**'
+      - 'scripts/ci_plan.py'
+      - 'scripts/ci_pr_workflows.py'
+      - 'scripts/ci_rust.py'
+      - 'scripts/test_ci_plan.py'
 
 # Only the newest waiting push needs validation. Never interrupt a tag push.
 concurrency:

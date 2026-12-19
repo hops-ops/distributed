@@ -7,41 +7,61 @@ existing unbounded-tech quality provider plus the integration/* jobs below —
 
 ## Framework PRs and releases
 
-Apply **`ok-to-test`** to start CI on a PR. This includes draft PRs and
-dependency bots. New pushes run while the label remains. Removing it cancels
-in-flight PR workflows. Changing draft status or editing unrelated labels
-leaves CI alone. Manual dispatch, v5 and main keep their own triggers.
+Apply **`ok-to-test`** to start fast checks on any PR, including drafts and
+bot updates. The core workflow checks docs, tests the planner and runs the
+affected Rust quality, feature, wasm, CLI and observability jobs. Native
+`pull_request.paths` triggers handle [JS](on-pr-js.yaml) and
+[workflow lint](on-pr-workflows.yaml).
+
+### Run integrations before entering the queue
+
+Add any of these labels alongside `ok-to-test`. GitHub applies native path
+filters first. For example, a UI change can request `test:e2e` without
+starting the game demos. A docs-only change starts no heavy suites.
+
+| Optional label | What runs on matching paths |
+| --- | --- |
+| `test:coverage` | [Instrumented workspace tests and doctests](on-pr-coverage.yaml) |
+| `test:gateway` | [All six gateway checks](on-pr-gateway.yaml) |
+| `test:game` | [Game demos and leaderboard checks](on-pr-game-demos.yaml) |
+| `test:celld` | [Cell fixtures, storage and live NATS](on-pr-celld.yaml) |
+| `test:oidc` | [GraphQL identity and three live OIDC providers](on-pr-oidc.yaml) |
+| `test:e2e` | [UI offline and live browser suites](on-pr-e2e-ui.yaml) |
+| `test:all` | All six groups whose paths match |
+
+New pushes rerun requested checks. Adding or removing a label changes only
+the groups it enables or disables. Keeping either the group label or
+`test:all` keeps that group enabled. Removing `ok-to-test` cancels PR runs.
+Changing draft status does nothing. On approved PRs, label changes use a
+small gate job to verify the latest fast run for this head. GitHub checks
+the latest workflow run, so this keeps the verdict current without
+restarting tests. An unfinished run must finish successfully first.
 
 The required check is **`gate / CI gate`**. Without approval the caller
-skips the job named `gate` before any runner starts. It cannot publish a
-successful required verdict. A previous result can remain on an unchanged
-commit, so the queue checks the incoming PR's current label before running
-suites. If GitHub cannot confirm approval, queue validation fails.
+skips `gate` before any runner starts. A previous result can remain on an
+unchanged commit, so the queue confirms the incoming PR still has
+`ok-to-test` before running suites. If approval cannot be verified, queue
+validation fails.
 
-GitHub filters these PR workflows with `on.pull_request.paths` before
-allocating runners. Each calls the same reusable workflow as main.
+### Merge and release
 
-| Workflow | Changes that trigger it |
-| --- | --- |
-| [Game demos](on-pr-game-demos.yaml) | Game code, demos, leaderboard, shared JS source and celld toolchain |
-| [Celld](on-pr-celld.yaml) | Cell fixtures, cell adapters, local NATS profile and celld toolchain |
-| [UI](on-pr-e2e-ui.yaml) | UI fixtures, application, gateway, GraphQL, client generation, CLI lifecycle and shared JS source |
-| [JS](on-pr-js.yaml) | Client package |
-| [Workflow lint](on-pr-workflows.yaml) | Workflow files |
-
-The core workflow runs for every approved PR. It checks docs and planner
-tests and verifies the selected jobs. [The planner](../../scripts/ci_plan.py)
-uses both sides of renames, selects individual gateway jobs and routes
-README edits to doctests. [Cargo selection](../../scripts/ci_rust.py)
-traces lockfile changes through old and new dependency graphs and uses
-Cargo metadata for direct consumers and optional features. Unclassified
-changes select broad validation. Manual dispatch and pushes to v5 run the
-full suite, including the kind deployment.
+Optional PR results can save time. They never determine which checks are
+required. [The planner](../../scripts/ci_plan.py) checks both sides of renames
+and selects gateway checks individually. [Cargo selection](../../scripts/ci_rust.py)
+uses both lockfile graphs and Cargo metadata. Unknown changes get the full
+set of fast PR checks and broad queue validation. Manual dispatch and pushes
+to v5 run the full suite, including kind.
 
 The merge queue runs **gate / CI gate** on the cumulative diff from the queue base.
 This includes independent path-filtered suites. The queue can reuse a
 successful PR workflow when its test merge has the identical Git tree.
-On main, the planner accepts successful PR or queue results from the
+The [main trigger](on-push-main-version-and-tag.yaml) skips pushes made up
+only of docs, READMEs, the root changelog and agent instructions, workflow
+files or the listed CI planner scripts. Mixed pushes, deployment inputs,
+embedded CLI skills and unknown paths keep the full release gate. README
+doctests still run when selected in the queue.
+
+For release pushes, the planner accepts successful PR or queue results from the
 last 24 hours and runs outstanding checks. Only the combined instrumented
 workspace tests and doctests satisfy the services requirement. The original
 run holds the coverage artifact. The external quality provider and kind
@@ -52,8 +72,9 @@ cause fresh checks. Re-run all jobs for fresh validation. Main keeps one
 active release workflow and the newest pending push. Active tagging runs
 to completion.
 
-When adding checks, update the path triggers, planner, gate and release
-requirements together. Test with `python3 -m unittest discover -s scripts
+Edit [the generator](../../scripts/ci_pr_workflows.py) for optional label
+and path changes, then run `python3 scripts/ci_pr_workflows.py`. When adding
+checks, update the planner, gate and release requirements together. Test with `python3 -m unittest discover -s scripts
 -p test_ci_plan.py` (Python 3.11+) and `actionlint -shellcheck=`.
 
 ## Catalog
