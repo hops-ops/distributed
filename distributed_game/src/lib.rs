@@ -49,6 +49,12 @@
 //!   running zones with verified principals, and leases for lending an
 //!   entity (a chasing mob) to the zone next door without losing or
 //!   duplicating it.
+//! - Instanced matches ([`match_handoff`]): [`match_handoff::MatchInstance`]
+//!   lifecycle from an open-world zone onto an allocated game server,
+//!   short-lived signed [`match_handoff::JoinTicket`]s, pluggable
+//!   [`match_handoff::MatchAllocator`]s (Agones, Fly Machines, local /
+//!   in-memory) and a 120-second Spot interruption failover that bumps
+//!   `generation` so tickets for the evicted server stop verifying.
 //!
 //! # Extension seams (later phases)
 //! Metrics hook [`AdvanceReport`] and [`replication::DeltaStats`]; plain
@@ -86,6 +92,7 @@ pub mod input;
 pub mod interest;
 pub mod lease;
 pub mod lifecycle;
+pub mod match_handoff;
 #[cfg(feature = "metrics")]
 pub mod metrics;
 #[cfg(feature = "net")]
@@ -144,6 +151,12 @@ pub use input::{
 };
 pub use interest::{InterestConfig, UpdateRates, View};
 pub use lease::{Held, LeaseTimings, Lent, TransferId, TransferIds};
+pub use match_handoff::{
+    AllocatedEndpoint, AllocationRequest, AllocatorError, FleetTier, InMemoryAllocator, JoinTicket,
+    JoinTicketClaims, JoinTicketError, JoinTicketKey, MatchAllocator, MatchCheckpoint, MatchError,
+    MatchEvent, MatchId, MatchInstance, MatchPhase, MatchSettlementReceipt, RosterEntry,
+    SpotFailover, SpotFailoverResult, SPOT_INTERRUPTION_BUDGET_MS,
+};
 pub use prediction::{PredictContext, PredictStep};
 pub use protocol::{ClientMessage, ClientMirror, Origin, Role, ServerMessage, PROTOCOL_VERSION};
 pub use pure::GamePure;
