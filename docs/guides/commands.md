@@ -392,6 +392,38 @@ refused, and the message must carry an id. The ledger command ID is derived
 from that id, so a redelivery replays the receipt. For finer-grained control, call the `listen` / `subscribe` facade
 methods directly. See [Service Bus](bus-and-outbox.md#service-bus).
 
+### Per-principal rate limiting
+
+`Service::with_rate_limit` installs a [`distributed::rate_limit::RateLimiter`].
+The default [`InMemoryRateLimiter`] keys each request by session user id and
+command name, and counts with a token bucket (`burst` capacity, `sustained`
+tokens per `window`) or a sliding window. [`RateLimitPolicy`] can also key on
+an API-key claim, a client-IP claim, or any other session claim.
+[`StoreRateLimiter`] sends the same decision to a [`RateLimitStore`] so several
+processes can share one quota.
+
+The check runs after the lifecycle gate and **before** the command loads its
+aggregate or runs its handler. HTTP answers a refusal with `429`,
+`Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`.
+A `429` is retryable: wait, then send the same command ID.
+
+```rust,ignore
+use std::time::Duration;
+use distributed::microsvc::Service;
+use distributed::rate_limit::{InMemoryRateLimiter, Quota, RateLimitPolicy};
+
+let service = Service::new()
+    .named("todos")
+    .with_rate_limit(InMemoryRateLimiter::new(RateLimitPolicy::per_principal(
+        Quota {
+            burst: 20,
+            sustained: 60,
+            window: Duration::from_secs(60),
+        },
+    )))
+    .routes(routes);
+```
+
 ### Error Handling
 
 A command that does not commit returns a `CausalDispatchError`; the HTTP and
@@ -409,6 +441,7 @@ retry runs the command again:
 | Command ID reused for different input, or still in progress | 409 | `COMMAND_ID_REUSE` / `COMMAND_IN_PROGRESS` |
 | Command ID past its replay retention | 410 | `COMMAND_EXPIRED` |
 | Handler `Rejected`, guard returned `false` | 422 | `REJECTED` |
+| Per-principal quota exhausted (`Service::with_rate_limit`) | 429 | `RATE_LIMITED` |
 | Repository or other host failure | 500 | `INTERNAL` |
 | Lost the aggregate's stream-version race to concurrent writers; nothing committed, retry | 503 | `CONCURRENT_WRITE` |
 | Service lifecycle gate closed (HTTP) | 503 | `APPLICATION_RELOADING` |
@@ -422,13 +455,15 @@ same ID answers the same status, `code` and body until its retention expires
 a missing user or role) is refused again for the same reason. So:
 
 - Retry with the **same** command ID only on a 5xx (`INTERNAL`,
-  `CONCURRENT_WRITE`, `APPLICATION_RELOADING`) or a transport error (no
-  response). A 5xx records nothing final, so the retry runs the command
-  again; if the first attempt did commit, the retry replays its receipt.
-- A 4xx is final for that ID. Retrying it with the same ID cannot succeed: it
-  replays the same 4xx. To try again after changing the input or the state, send
-  a **new** command ID. `409 COMMAND_IN_PROGRESS` is the exception: the first
-  attempt is still running, so retry it later with the same ID.
+  `CONCURRENT_WRITE`, `APPLICATION_RELOADING`), a `429 RATE_LIMITED`, or a
+  transport error (no response). A 5xx or a 429 records nothing final, so the
+  retry runs the command again; if the first attempt did commit, the retry
+  replays its receipt.
+- Any other 4xx is final for that ID. Retrying it with the same ID cannot
+  succeed: it replays the same 4xx. To try again after changing the input or
+  the state, send a **new** command ID. `409 COMMAND_IN_PROGRESS` is the
+  exception: the first attempt is still running, so retry it later with the
+  same ID.
 
 Aggregate cells (celld / Durable Objects) keep the same contract and make a
 replay free: it reads the recorded answer and commits nothing, not even an

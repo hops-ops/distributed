@@ -77,6 +77,7 @@ pub mod outbox_worker;
 pub mod prelude;
 pub mod projection;
 pub mod projection_protocol;
+pub mod rate_limit;
 pub mod read_model;
 pub mod saga;
 pub mod schedule;

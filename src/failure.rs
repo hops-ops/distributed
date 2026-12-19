@@ -62,7 +62,9 @@ impl Failure {
         let status = error.status_code();
         let kind = if matches!(
             error,
-            CausalDispatchError::InProgress | CausalDispatchError::ConcurrentWrite
+            CausalDispatchError::InProgress
+                | CausalDispatchError::ConcurrentWrite
+                | CausalDispatchError::RateLimited { .. }
         ) || status >= 500
         {
             "retryable"
