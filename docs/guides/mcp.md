@@ -67,10 +67,12 @@ to `arguments` on `tools/call` so a retry of the same logical command replays
 the ledger receipt. The ledger scopes that ID to the authenticated principal.
 When `commandId` is omitted, the server generates a fresh UUIDv7.
 `McpServerBuilder::command_from_service` takes the input schema and roles
-from the service's typed command contract. Query tools and resources call
+from the service's typed command contract.
+`McpServerBuilder::command_matching_service` rejects a caller-supplied
+schema that does not match that contract. Query tools and resources call
 the handlers the application registered. With the `graphql` feature,
-`GraphqlQuery` runs a document through `GraphqlEngine`, so role grants and
-row policies match a GraphQL query by the same session.
+`GraphqlQuery` and `GraphqlResource` run through `GraphqlEngine`, so role
+grants and row policies match a GraphQL query by the same session.
 
 ## Protocol and transports
 

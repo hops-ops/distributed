@@ -321,6 +321,21 @@ async fn command_from_service_uses_the_typed_contract_schema() {
     )
     .await;
     assert_eq!(rejected["error"]["code"], -32602);
+
+    let mismatch = distributed_mcp::McpServer::builder("notes")
+        .authenticator(support::authenticator())
+        .command_host(support::service())
+        .command_matching_service(
+            &support::service(),
+            distributed_mcp::CommandTool::new("note_create", "note.create").input_schema(
+                distributed_mcp::InputSchema::from_value(json!({
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } }
+                }))
+                .unwrap(),
+            ),
+        );
+    assert!(mismatch.is_err());
 }
 
 #[tokio::test]

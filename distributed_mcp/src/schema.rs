@@ -155,6 +155,16 @@ fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), crate
             )));
         }
     }
+    if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
+        let matched = options
+            .iter()
+            .any(|option| validate_value(option, value, path).is_ok());
+        if !matched {
+            return Err(crate::McpError::InvalidParams(format!(
+                "{path} does not match any allowed schema"
+            )));
+        }
+    }
     if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
         if !allowed.iter().any(|item| item == value) {
             return Err(crate::McpError::InvalidParams(format!(
@@ -240,6 +250,24 @@ mod tests {
         assert!(schema
             .validate(&serde_json::json!({ "id": 1, "title": "Hello" }))
             .is_err());
+    }
+
+    #[test]
+    fn validate_enforces_any_of() {
+        let schema = InputSchema::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "title": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+            }
+        }))
+        .unwrap();
+        assert!(schema
+            .validate(&serde_json::json!({ "title": "Hello" }))
+            .is_ok());
+        assert!(schema
+            .validate(&serde_json::json!({ "title": null }))
+            .is_ok());
+        assert!(schema.validate(&serde_json::json!({ "title": 1 })).is_err());
     }
 
     #[cfg(feature = "schemars")]

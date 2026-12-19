@@ -9,6 +9,7 @@ use crate::auth::McpAuthenticator;
 use crate::catalog::{validate_name, CommandTool, QueryTool, ReadModelResource, RegisteredTool};
 use crate::principal::SharedPrincipal;
 use crate::protocol::{handle_bytes, handle_message, templates_overlap};
+use crate::schema::InputSchema;
 use crate::McpError;
 
 /// Built MCP server: curated catalog, authenticator, optional command host.
@@ -209,6 +210,44 @@ impl McpServerBuilder {
             .ok_or_else(|| McpError::Invalid(format!("service has no command `{command}`")))?;
         self.tools
             .push(RegisteredTool::Command(CommandTool::from_spec(name, spec)?));
+        Ok(self)
+    }
+
+    /// Register a command tool and require its schema to match the service contract.
+    ///
+    /// A tool that still has the default open object schema receives the
+    /// contract schema. A caller-supplied schema must equal that contract.
+    ///
+    /// # Errors
+    ///
+    /// When the command is missing, or the tool schema does not match it.
+    pub fn command_matching_service(
+        mut self,
+        service: &distributed::microsvc::Service,
+        mut tool: CommandTool,
+    ) -> Result<Self, McpError> {
+        let specs = service
+            .command_specs()
+            .map_err(|error| McpError::Invalid(error.to_string()))?;
+        let spec = specs
+            .iter()
+            .find(|spec| spec.id == tool.command)
+            .ok_or_else(|| {
+                McpError::Invalid(format!("service has no command `{}`", tool.command))
+            })?;
+        let derived = InputSchema::from_command_input(&spec.input)?;
+        if tool.input_schema == InputSchema::object() {
+            tool.input_schema = derived;
+        } else if tool.input_schema != derived {
+            return Err(McpError::Invalid(format!(
+                "tool `{}` schema does not match command `{}`",
+                tool.name, tool.command
+            )));
+        }
+        if tool.permissions.is_empty() {
+            tool.permissions = spec.roles.clone();
+        }
+        self.tools.push(RegisteredTool::Command(tool));
         Ok(self)
     }
 

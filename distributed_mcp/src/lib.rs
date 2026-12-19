@@ -42,7 +42,7 @@ pub use catalog::{
 };
 pub use error::{McpAuthError, McpError};
 #[cfg(feature = "graphql")]
-pub use graphql::{graphql_query, GraphqlQuery};
+pub use graphql::{graphql_query, GraphqlQuery, GraphqlResource};
 #[cfg(feature = "http")]
 pub use http::{mcp_router, MAX_MCP_BODY_BYTES, MCP_PATH};
 pub use principal::{
