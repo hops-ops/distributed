@@ -293,7 +293,7 @@ impl TypedServiceCommandBinding {
             .expect("serializing canonical command inventory cannot fail");
         Ok(Self {
             service_id: service_id.to_string(),
-            structural_fingerprint: format!("sha256:{:x}", Sha256::digest(bytes)),
+            structural_fingerprint: format!("sha256:{}", crate::hex_lower(&Sha256::digest(bytes))),
             types,
         })
     }

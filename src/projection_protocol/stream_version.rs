@@ -97,7 +97,7 @@ impl StreamVersion {
             return Ok(Self {
                 external: true,
                 aggregate_type: source.producer.clone(),
-                aggregate_id: format!("external:{:x}", stream.finalize()),
+                aggregate_id: format!("external:{}", crate::hex_lower(&stream.finalize())),
                 sequence: source.position,
                 publication_ordinal: 0,
                 occurrence_id: event.id().into(),

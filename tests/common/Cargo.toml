@@ -34,11 +34,11 @@ distributed = { path = "../..", default-features = false }
 async-graphql = "7"
 axum = "0.8"
 base64 = "0.23.0"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rand = "0.8"
+rand = "0.10"
 rdkafka = { version = "0.39", optional = true }
-rsa = "0.9"
+rsa = "0.10"
 serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.128"
 bitcode = { version = "0.6.9", features = ["serde"] }

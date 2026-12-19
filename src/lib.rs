@@ -108,3 +108,12 @@ pub type SourcedResult<T = ()> = std::result::Result<T, EventRecordError>;
 pub use distributed_macros::{
     command, command_input_defaults, mutation, mutation_file, sourced, Snapshot,
 };
+
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}

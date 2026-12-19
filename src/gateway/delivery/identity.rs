@@ -89,7 +89,7 @@ impl OperationKey {
         let bytes = canonical_json(&serde_json::json!([
             identity, document, name, variables, extensions
         ]))?;
-        Ok(Self(format!("{:x}", Sha256::digest(bytes))))
+        Ok(Self(crate::hex_lower(&Sha256::digest(bytes))))
     }
     /// Stable digest used only after admission.
     pub fn as_str(&self) -> &str {

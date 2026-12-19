@@ -9,7 +9,7 @@ use distributed::microsvc::{CausalCommandContext, HandlerError, Routes, Service}
 use distributed::{Aggregate, AggregateRepository, Entity, EventRecord, InMemoryRepository};
 use futures_util::{SinkExt, StreamExt};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use rand::thread_rng;
+use rand::rng as thread_rng;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
@@ -131,9 +131,9 @@ impl TestKeys {
         let encoding = EncodingKey::from_rsa_pem(pem.as_bytes()).expect("test RSA encoding key");
         let kid = "causal-transport-test-key".to_string();
         let modulus =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_bytes_be());
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime());
         let exponent =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_bytes_be());
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime());
         let jwks = json!({
             "keys": [{
                 "kty": "RSA",

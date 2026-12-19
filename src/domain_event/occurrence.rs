@@ -314,7 +314,7 @@ impl DomainEventOccurrence {
         hash.update(self.occurred_at_unix_ms.to_be_bytes());
         hash_component(&mut hash, &canonical_json_bytes(&self.descriptor)?);
         hash_component(&mut hash, &self.body);
-        Ok(format!("dd1:sha256:{:x}", hash.finalize()))
+        Ok(format!("dd1:sha256:{}", crate::hex_lower(&hash.finalize())))
     }
 
     /// Return the canonical occurrence envelope version.
@@ -565,7 +565,7 @@ fn external_id(source: &ExternalEventSource) -> String {
     if let Some(variant) = &source.variant {
         hash_component(&mut digest, variant.as_bytes());
     }
-    format!("ee1:sha256:{:x}", digest.finalize())
+    format!("ee1:sha256:{}", crate::hex_lower(&digest.finalize()))
 }
 
 fn occurrence_id(descriptor: &DomainEventDescriptor, envelope: &DomainEventEnvelope) -> String {
@@ -579,7 +579,7 @@ fn occurrence_id(descriptor: &DomainEventDescriptor, envelope: &DomainEventEnvel
     digest.update(descriptor.version.to_be_bytes());
     hash_component(&mut digest, descriptor.body.fingerprint.as_bytes());
     let digest = digest.finalize();
-    format!("de1:sha256:{digest:x}")
+    format!("de1:sha256:{}", crate::hex_lower(&digest))
 }
 
 fn hash_component(digest: &mut Sha256, value: &[u8]) {

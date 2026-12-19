@@ -265,7 +265,7 @@ pub(crate) fn protocol_trusted_presets(
 }
 
 pub(crate) fn operation_fingerprint(document: &str) -> String {
-    format!("sha256:{:x}", Sha256::digest(document.as_bytes()))
+    format!("sha256:{}", crate::hex_lower(&Sha256::digest(document.as_bytes())))
 }
 
 /// Until the query executor owns an operation-wide database transaction, two

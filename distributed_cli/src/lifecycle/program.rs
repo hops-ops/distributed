@@ -125,7 +125,7 @@ pub(crate) fn seal(
 }
 
 fn identity(value: &impl Serialize) -> Result<String, serde_json::Error> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+    Ok(crate::hex_lower(&Sha256::digest(serde_json::to_vec(value)?)))
 }
 
 fn files(root: &Path, public: bool) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
@@ -175,15 +175,14 @@ fn files(root: &Path, public: bool) -> Result<BTreeMap<String, String>, Box<dyn 
             if files.len() >= MAX_HASHED_FILES || metadata.len() > MAX_HASHED_FILE_BYTES {
                 return Err(format!("UI build exceeds hashing bounds at {path}").into());
             }
-            let mut digest = Sha256::new();
-            let mut file = fs::File::open(entry.path())?.take(MAX_HASHED_FILE_BYTES + 1);
-            let size = io::copy(&mut file, &mut digest)?;
+            let file = fs::File::open(entry.path())?.take(MAX_HASHED_FILE_BYTES + 1);
+            let (size, digest) = crate::sha256_reader(file)?;
             total += size;
             if size != metadata.len() || total > MAX_HASHED_TOTAL_BYTES {
                 return Err(format!("UI build changed or exceeded size limit at {path}").into());
             }
             if files
-                .insert(path, format!("{:x}", digest.finalize()))
+                .insert(path, crate::hex_lower(&digest))
                 .is_some()
             {
                 return Err("duplicate UI path".into());

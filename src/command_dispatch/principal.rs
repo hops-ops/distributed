@@ -202,7 +202,7 @@ impl VerifiedPrincipal {
             "tenant_partitions": self.tenant_partitions,
         }))
         .expect("verified principal partition values are JSON serializable");
-        format!("v1:sha256:{:x}", Sha256::digest(canonical))
+        format!("v1:sha256:{}", crate::hex_lower(&Sha256::digest(canonical)))
     }
 }
 

@@ -221,7 +221,7 @@ fn deterministic_failure_id(input: &TrustedProjectionInput) -> String {
         digest.update(part);
     }
     digest.update(input.generation.get().to_be_bytes());
-    format!("{:x}", digest.finalize())
+    crate::hex_lower(&digest.finalize())
 }
 
 pub(in crate::microsvc) fn projection_error_is_retryable(error: &ProjectionProtocolError) -> bool {
