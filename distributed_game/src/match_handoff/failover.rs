@@ -1,6 +1,9 @@
 //! Spot interruption failover: checkpoint, allocate a replacement, bump
 //! generation, issue fresh join tickets. The coordinator is meant to finish
 //! well inside [`SPOT_INTERRUPTION_BUDGET_MS`] (the EC2 120-second notice).
+//! Allocation happens before the match leaves [`MatchPhase::Active`], so a
+//! failed allocate can be retried; a match already [`MatchPhase::FailingOver`]
+//! resumes the same handoff.
 
 use super::allocator::{AllocationRequest, AllocatorError, MatchAllocator};
 use super::instance::{MatchCheckpoint, MatchError, MatchEvent, MatchInstance, MatchPhase};

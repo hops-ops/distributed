@@ -19,7 +19,8 @@
 //! `match-alloc` feature and `cfg(not(target_arch = "wasm32"))`.
 //!
 //! [`SpotFailover`] runs the interruption handoff: save a checkpoint,
-//! allocate a replacement, bump generation, issue fresh tickets.
+//! allocate a replacement, bump generation, issue fresh tickets. A failed
+//! allocation leaves the match retryable.
 
 mod allocator;
 mod failover;
