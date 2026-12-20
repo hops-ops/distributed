@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import { requireRole } from '../runtime/auth.js';
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { AccessState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -18,15 +14,11 @@
 		state?: AccessState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'access',
-			initial ?? { orgs: [], currentOrgId: null, members: [], features: {}, roles: ['member'] }
-		)
+	const { resolved, live } = useDomainStore<AccessState>(
+		() => client,
+		'access',
+		() => initial ?? { orgs: [], currentOrgId: null, members: [], features: {}, roles: ['member'] }
 	);
-	onDestroy(() => live.destroy());
 	const member = $derived(live.value.members.find((entry) => entry.id === memberId));
 
 	async function change(event: Event) {

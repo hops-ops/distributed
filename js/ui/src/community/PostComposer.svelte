@@ -1,11 +1,8 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { untrack } from 'svelte';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { CommunityState } from '../runtime/models.js';
-	import { OptimisticStore } from '../runtime/optimistic-store.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
+	import type { OptimisticStore } from '../runtime/optimistic-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -20,18 +17,14 @@
 		store?: OptimisticStore<CommunityState>;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		store ??
-			bindDomainStore(
-				resolved,
-				'community',
-				initial ?? { spaceId: 'space', categories: ['general'], posts: [] }
-			)
+	const { resolved, live } = useDomainStore<CommunityState>(
+		() => client,
+		'community',
+		() => initial ?? { spaceId: 'space', categories: ['general'], posts: [] },
+		() => store
 	);
-	onDestroy(() => live.destroy());
 	let body = $state('');
-	let selected = $state(category);
+	let selected = $state(untrack(() => category));
 
 	async function submit(event: Event) {
 		event.preventDefault();

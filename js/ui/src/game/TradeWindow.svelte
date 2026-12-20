@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { TradeState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -15,25 +11,21 @@
 		state?: TradeState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'trade',
-			initial ?? {
-				tradeId: null,
-				partnerName: null,
-				mine: [],
-				theirs: [],
-				myLocked: false,
-				theirLocked: false,
-				myConfirmed: false,
-				theirConfirmed: false,
-				status: 'idle'
-			}
-		)
+	const { resolved, live } = useDomainStore<TradeState>(
+		() => client,
+		'trade',
+		() => initial ?? {
+			tradeId: null,
+			partnerName: null,
+			mine: [],
+			theirs: [],
+			myLocked: false,
+			theirLocked: false,
+			myConfirmed: false,
+			theirConfirmed: false,
+			status: 'idle'
+		}
 	);
-	onDestroy(() => live.destroy());
 
 	async function lock() {
 		await live.store.mutate(

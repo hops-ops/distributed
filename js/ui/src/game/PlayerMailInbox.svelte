@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { MailState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -15,9 +11,11 @@
 		state?: MailState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(bindDomainStore(resolved, 'mail', initial ?? { messages: [] }));
-	onDestroy(() => live.destroy());
+	const { resolved, live } = useDomainStore<MailState>(
+		() => client,
+		'mail',
+		() => initial ?? { messages: [] }
+	);
 
 	async function claim(id: string) {
 		await live.store.mutate(

@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { SocialMember, SocialState } from '../runtime/models.js';
-	import { OptimisticStore } from '../runtime/optimistic-store.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
+	import type { OptimisticStore } from '../runtime/optimistic-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -22,19 +18,15 @@
 		member?: SocialMember;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		store ??
-			bindDomainStore(
-				resolved,
-				'social',
-				initial ?? {
-					selfId: resolved.session().userId,
-					members: member === undefined ? [] : [member]
-				}
-			)
+	const { resolved, live } = useDomainStore<SocialState>(
+		() => client,
+		'social',
+		resolved => initial ?? {
+			selfId: resolved.session().userId,
+			members: member === undefined ? [] : [member]
+		},
+		() => store
 	);
-	onDestroy(() => live.destroy());
 
 	const currentMember = $derived(live.value.members.find((entry) => entry.id === memberId));
 

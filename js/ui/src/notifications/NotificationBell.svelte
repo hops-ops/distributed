@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import NotificationFeed from './NotificationFeed.svelte';
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { NotificationState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -16,11 +12,11 @@
 		state?: NotificationState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(resolved, 'notifications', initial ?? { items: [] })
+	const { resolved, live } = useDomainStore<NotificationState>(
+		() => client,
+		'notifications',
+		() => initial ?? { items: [] }
 	);
-	onDestroy(() => live.destroy());
 
 	let open = $state(false);
 	const unread = $derived(live.value.items.filter((item) => !item.read).length);

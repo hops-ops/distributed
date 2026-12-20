@@ -5,12 +5,13 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { hydrate, mount, unmount } from 'svelte';
+import { flushSync, hydrate, mount, unmount } from 'svelte';
 
 import { demoProps, listServerComponents } from './helpers.mjs';
 
+test.before(() => { GlobalRegistrator.register({ url: 'https://distributed.test/' }); });
+
 test('every component mounts, reacts, and hydrates', async () => {
-	GlobalRegistrator.register({ url: 'https://distributed.test/' });
 	const html = JSON.parse(
 		execFileSync(process.execPath, ['tests/ssr-html.mjs'], {
 			cwd: new URL('..', import.meta.url),
@@ -34,5 +35,27 @@ test('every component mounts, reacts, and hydrates', async () => {
 		assert.ok(target.innerHTML.length > 0, `${name} hydrated empty`);
 		unmount(hydrated);
 		target.remove();
+	}
+});
+
+test('closing and reopening an inventory releases both client subscriptions', async () => {
+	const { default: InventoryGrid } = await import('../dist/game/InventoryGrid.svelte.js');
+	let active = 0;
+	const subscribe = () => {
+		active++;
+		return () => { active--; };
+	};
+	const client = {
+		...demoProps().client,
+		subscribeLive: subscribe,
+		subscribeConnection: subscribe
+	};
+	for (let i = 0; i < 2; i++) {
+		const target = document.createElement('div');
+		const instance = mount(InventoryGrid, { target, props: { client } });
+		flushSync();
+		assert.equal(active, 2);
+		await unmount(instance);
+		assert.equal(active, 0);
 	}
 });

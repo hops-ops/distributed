@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { CourseState } from '../runtime/models.js';
-	import { OptimisticStore } from '../runtime/optimistic-store.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
+	import type { OptimisticStore } from '../runtime/optimistic-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -20,9 +16,12 @@
 		store?: OptimisticStore<CourseState>;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(store ?? bindDomainStore(resolved, 'learning', course));
-	onDestroy(() => live.destroy());
+	const { resolved, live } = useDomainStore<CourseState>(
+		() => client,
+		'learning',
+		() => course,
+		() => store
+	);
 	$effect(() => {
 		if (store === undefined) live.store.replaceConfirmed(course);
 	});

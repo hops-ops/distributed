@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { MatchState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -15,15 +11,11 @@
 		state?: MatchState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'match',
-			initial ?? { status: 'idle', queuedAt: null, proposal: null, countdownSeconds: 0, lobby: [] }
-		)
+	const { resolved, live } = useDomainStore<MatchState>(
+		() => client,
+		'match',
+		() => initial ?? { status: 'idle', queuedAt: null, proposal: null, countdownSeconds: 0, lobby: [] }
 	);
-	onDestroy(() => live.destroy());
 
 	const proposal = $derived(live.value.proposal);
 

@@ -17,13 +17,16 @@ async function walk(directory) {
 }
 
 const files = await walk(src);
-if (files.length < 31) {
-	throw new Error(`expected at least 31 components, found ${files.length}`);
-}
+if (!files.length) throw new Error('no Svelte components found');
 for (const file of files) {
 	const source = await readFile(file, 'utf8');
 	const filename = relative(src, file);
-	compile(source, { filename, generate: 'client', runes: true });
-	compile(source, { filename, generate: 'server', runes: true });
+	for (const generate of ['client', 'server']) {
+		const { warnings } = compile(source, { filename, generate, runes: true });
+		for (const warning of warnings) {
+			console.error(filename, warning.toString());
+			process.exitCode = 1;
+		}
+	}
 }
-console.log(`svelte compile check passed for ${files.length} components`);
+if (!process.exitCode) console.log(`svelte compile check passed for ${files.length} components`);

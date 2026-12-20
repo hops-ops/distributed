@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { AccessState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -15,15 +11,11 @@
 		state?: AccessState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'access',
-			initial ?? { orgs: [], currentOrgId: null, members: [], features: {}, roles: ['member'] }
-		)
+	const { resolved, live } = useDomainStore<AccessState>(
+		() => client,
+		'access',
+		() => initial ?? { orgs: [], currentOrgId: null, members: [], features: {}, roles: ['member'] }
 	);
-	onDestroy(() => live.destroy());
 	let email = $state('');
 	let role = $state('member');
 

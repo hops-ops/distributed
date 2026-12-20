@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { InventoryState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -15,11 +11,11 @@
 		state?: InventoryState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(resolved, 'inventory', initial ?? { slots: 8, items: [] })
+	const { live } = useDomainStore<InventoryState>(
+		() => client,
+		'inventory',
+		() => initial ?? { slots: 8, items: [] }
 	);
-	onDestroy(() => live.destroy());
 
 	const slots = $derived(
 		Array.from({ length: live.value.slots }, (_, slot) => live.value.items.find((item) => item.slot === slot))

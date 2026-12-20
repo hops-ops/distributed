@@ -1,13 +1,9 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import CommentThread from './CommentThread.svelte';
 	import PostComposer from './PostComposer.svelte';
 	import ReactionBar from './ReactionBar.svelte';
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { CommunityPost, CommunityState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -21,15 +17,11 @@
 		post?: import('svelte').Snippet<[CommunityPost]>;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'community',
-			initial ?? { spaceId: 'space', categories: ['general'], posts: [] }
-		)
+	const { live } = useDomainStore<CommunityState>(
+		() => client,
+		'community',
+		() => initial ?? { spaceId: 'space', categories: ['general'], posts: [] }
 	);
-	onDestroy(() => live.destroy());
 	const posts = $derived(
 		category === undefined
 			? live.value.posts

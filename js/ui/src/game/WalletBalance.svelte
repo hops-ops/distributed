@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { WalletState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -15,11 +11,11 @@
 		state?: WalletState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(resolved, 'wallet', initial ?? { currency: 'gold', balance: 0, pending: 0 })
+	const { live } = useDomainStore<WalletState>(
+		() => client,
+		'wallet',
+		() => initial ?? { currency: 'gold', balance: 0, pending: 0 }
 	);
-	onDestroy(() => live.destroy());
 </script>
 
 <p class="dui dui-card" aria-label="Wallet balance">

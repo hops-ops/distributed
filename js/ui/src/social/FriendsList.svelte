@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import MemberCard from './MemberCard.svelte';
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { SocialState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -16,11 +12,11 @@
 		state?: SocialState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(resolved, 'social', initial ?? { selfId: resolved.session().userId, members: [] })
+	const { live } = useDomainStore<SocialState>(
+		() => client,
+		'social',
+		resolved => initial ?? { selfId: resolved.session().userId, members: [] }
 	);
-	onDestroy(() => live.destroy());
 	const friends = $derived(live.value.members.filter((member) => member.friendship === 'friends'));
 </script>
 

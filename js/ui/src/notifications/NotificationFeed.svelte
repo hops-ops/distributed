@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { NotificationItem, NotificationState } from '../runtime/models.js';
-	import { OptimisticStore } from '../runtime/optimistic-store.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
+	import type { OptimisticStore } from '../runtime/optimistic-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -20,11 +16,12 @@
 		item?: import('svelte').Snippet<[NotificationItem]>;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		store ?? bindDomainStore(resolved, 'notifications', initial ?? { items: [] })
+	const { resolved, live } = useDomainStore<NotificationState>(
+		() => client,
+		'notifications',
+		() => initial ?? { items: [] },
+		() => store
 	);
-	onDestroy(() => live.destroy());
 
 	async function markRead(id: string) {
 		await live.store.mutate(

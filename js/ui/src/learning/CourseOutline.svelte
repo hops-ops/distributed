@@ -1,12 +1,8 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import CourseProgressBar from './CourseProgressBar.svelte';
 	import LessonCompleteButton from './LessonCompleteButton.svelte';
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { CourseState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -17,10 +13,12 @@
 		course: CourseState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(bindDomainStore(resolved, 'learning', course));
-	onDestroy(() => live.destroy());
-	const headingId = `dui-course-title-${course.courseId}`;
+	const { live } = useDomainStore<CourseState>(
+		() => client,
+		'learning',
+		() => course
+	);
+	const headingId = $derived(`dui-course-title-${live.value.courseId}`);
 </script>
 
 <section class="dui dui-card dui-stack" aria-labelledby={headingId}>

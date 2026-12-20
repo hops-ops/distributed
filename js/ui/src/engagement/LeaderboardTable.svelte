@@ -1,10 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { EngagementState, LeaderboardRow } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -19,21 +15,17 @@
 		row?: import('svelte').Snippet<[LeaderboardRow]>;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'engagement',
-			initial ?? {
-				points: 0,
-				level: 1,
-				streakDays: 0,
-				streakActiveToday: false,
-				leaderboard: []
-			}
-		)
+	const { resolved, live } = useDomainStore<EngagementState>(
+		() => client,
+		'engagement',
+		() => initial ?? {
+			points: 0,
+			level: 1,
+			streakDays: 0,
+			streakActiveToday: false,
+			leaderboard: []
+		}
 	);
-	onDestroy(() => live.destroy());
 	let sessionUserId = $state(resolved.session().userId);
 	$effect(() => {
 		sessionUserId = resolved.session().userId;

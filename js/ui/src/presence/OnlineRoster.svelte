@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import PresenceDot from './PresenceDot.svelte';
-	import { bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { useDomainStore } from '../runtime/bind.js';
 	import type { PresenceMember, PresenceState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -20,13 +16,11 @@
 		member?: import('svelte').Snippet<[PresenceMember]>;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const seed: PresenceState = initial ?? {
-		selfId: resolved.session().userId,
-		members: []
-	};
-	const live = createOptimisticRuneStore(bindDomainStore(resolved, 'presence', seed));
-	onDestroy(() => live.destroy());
+	const { live } = useDomainStore<PresenceState>(
+		() => client,
+		'presence',
+		resolved => initial ?? { selfId: resolved.session().userId, members: [] }
+	);
 
 	const members = $derived(live.value.members);
 	const onlineCount = $derived(members.filter((member) => member.status !== 'offline').length);

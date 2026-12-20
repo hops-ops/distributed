@@ -1,11 +1,7 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-
 	import PresenceDot from '../presence/PresenceDot.svelte';
-	import { authorize, bindDomainStore } from '../runtime/bind.js';
-	import { resolveUiClient } from '../runtime/context.js';
+	import { authorize, useDomainStore } from '../runtime/bind.js';
 	import type { PartyState } from '../runtime/models.js';
-	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
@@ -16,15 +12,11 @@
 		state?: PartyState;
 	} = $props();
 
-	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'party',
-			initial ?? { partyId: null, members: [], invites: [], selfId: resolved.session().userId }
-		)
+	const { resolved, live } = useDomainStore<PartyState>(
+		() => client,
+		'party',
+		resolved => initial ?? { partyId: null, members: [], invites: [], selfId: resolved.session().userId }
 	);
-	onDestroy(() => live.destroy());
 	const selfId = $derived(live.value.selfId ?? resolved.session().userId);
 	const self = $derived(live.value.members.find((member) => member.id === selfId));
 
