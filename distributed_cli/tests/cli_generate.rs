@@ -5,6 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+fn shared_target_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("distributed-generate-shared-target");
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn project_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "distributed-generate-{name}-{}",
@@ -215,11 +221,10 @@ mod snapshot_order {
     )
     .unwrap();
 
-    let target_dir = dir.join("target");
     let output = Command::new("cargo")
         .args(["test", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target_dir)
+        .env("CARGO_TARGET_DIR", shared_target_dir())
         .output()
         .expect("cargo test generated crate");
     assert!(
@@ -282,11 +287,10 @@ pub mod routes {
     )
     .unwrap();
 
-    let target_dir = dir.join("target");
     let output = Command::new("cargo")
         .args(["test", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target_dir)
+        .env("CARGO_TARGET_DIR", shared_target_dir())
         .output()
         .expect("cargo test generated Owner crate");
     assert!(
@@ -367,11 +371,10 @@ pub mod routes {
     )
     .unwrap();
 
-    let target_dir = dir.join("target");
     let output = Command::new("cargo")
         .args(["test", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target_dir)
+        .env("CARGO_TARGET_DIR", shared_target_dir())
         .output()
         .expect("cargo test generated collision crate");
     assert!(
@@ -540,11 +543,11 @@ mod consumer {
     .unwrap();
 }
 
-fn cargo_test_manifest(manifest: &Path, target_dir: &Path) {
+fn cargo_test_manifest(manifest: &Path) {
     let output = Command::new("cargo")
         .args(["test", "--manifest-path"])
         .arg(manifest)
-        .env("CARGO_TARGET_DIR", target_dir)
+        .env("CARGO_TARGET_DIR", shared_target_dir())
         .output()
         .expect("cargo test consumer fixture");
     assert!(
@@ -561,7 +564,7 @@ fn scaffolded_feature_serves_an_authenticated_command_in_a_standalone_app() {
     scaffold_order_feature(&dir);
     assert_regeneration_keeps_hand_edit(&dir);
     write_consumer_crate(&dir, false);
-    cargo_test_manifest(&dir.join("Cargo.toml"), &dir.join("target"));
+    cargo_test_manifest(&dir.join("Cargo.toml"));
 }
 
 #[test]
@@ -577,7 +580,7 @@ fn scaffolded_feature_serves_an_authenticated_command_in_a_workspace_member() {
     scaffold_order_feature(&member);
     assert_regeneration_keeps_hand_edit(&member);
     write_consumer_crate(&member, true);
-    cargo_test_manifest(&member.join("Cargo.toml"), &root.join("target"));
+    cargo_test_manifest(&member.join("Cargo.toml"));
 }
 
 fn orders_manifest() -> String {

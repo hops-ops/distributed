@@ -75,6 +75,25 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 filter = "binary_id(distributed_game::celld_zone)"
 test-group = "celld-dev"
 
+# `cli_generate` compile fixtures each build a scratch crate with a nested
+# `cargo`. They share one target directory, so they run one at a time. A cold
+# build, including under coverage instrumentation, exceeds the default
+# five-minute kill.
+[test-groups.generate-compile]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = '''
+binary_id(distributed_cli::cli_generate)
+& (test(=generated_modules_compile_and_their_unit_tests_pass)
+  | test(=generated_owner_modules_compile_despite_owner_id_field)
+  | test(=generated_collision_prone_names_compile)
+  | test(=scaffolded_feature_serves_an_authenticated_command_in_a_standalone_app)
+  | test(=scaffolded_feature_serves_an_authenticated_command_in_a_workspace_member))
+'''
+test-group = "generate-compile"
+slow-timeout = { period = "120s", terminate-after = 10 }
+
 [[profile.default.overrides]]
 filter = '''
 binary_id(distributed)
