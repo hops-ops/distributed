@@ -18,17 +18,32 @@ function assertPlayable(sample, kind, destination) {
 async function alignWithDoorway(page) {
 	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
 	// The seeded colonnades share a clear east-west lane along y=0.
-	const steerDeadline = Date.now() + 10_000;
-	while (Math.abs(await y()) > 0.55 && Date.now() < steerDeadline) {
-		await page.keyboard.press((await y()) > 0 ? 'KeyS' : 'KeyW', { delay: 100 });
+	// A fixed key pulse can fall entirely between frames on a software GPU.
+	// Hold until the player reaches or crosses the centre, then let braking settle.
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const start = await y();
+		if (Math.abs(start) <= 0.55) break;
+		const key = start > 0 ? 'KeyS' : 'KeyW';
+		await page.keyboard.down(key);
+		try {
+			await page.waitForFunction(sign => sign * window.mobpit.pit.me().fields.y <= 0.55,
+				Math.sign(start), { timeout: 10_000 });
+		} finally {
+			await page.keyboard.up(key);
+		}
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 	}
-	assert.ok(Math.abs(await y()) <= 1.5, 'aligned with clear lane');
+	const offset = await y();
+	assert.ok(Math.abs(offset) <= 1.5, `aligned with clear lane, y=${offset}`);
 }
+
+// Exercise the real Babylon render loop with a smaller framebuffer on CPU renderers.
+const viewport = { width: 640, height: 360 };
 
 test('repeated doorways keep the moving server ghost and input queue close to baseline', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const page = await h.browser.newPage();
+		const page = await h.browser.newPage({ viewport });
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
 		let delayNext = false;
@@ -55,7 +70,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		});
 		await alignWithDoorway(page);
 		const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
-		const initial = median(await page.evaluate(async () => {
+		const idleQueue = async () => median(await page.evaluate(async () => {
 			const pending = [];
 			const until = performance.now() + 500;
 			do {
@@ -64,6 +79,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 			} while (performance.now() < until);
 			return pending;
 		}));
+		const initial = await idleQueue();
 		const samples = [];
 		for (let i = 0; i < 12; i++) {
 			if (i === 6) delayNext = true;
@@ -79,10 +95,12 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 				// Sample in motion, after the bridge settles. Idle poses can coincide
 				// even with a full queue of unacknowledged commands.
 				await page.waitForTimeout(350);
-				samples.push(await page.evaluate(async () => {
+				samples.push(await page.evaluate(async direction => {
 					const p = window.mobpit.pit;
 					const frames = [];
-					const until = performance.now() + 300;
+					const start = performance.now();
+					// Several renders can see one authoritative snapshot. Keep those
+					// samples, but require a moving window within a bounded time.
 					do {
 						await new Promise(requestAnimationFrame);
 						const { authority, predictor } = p.client;
@@ -91,25 +109,36 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 						const raw = authority.replica.get(p.hello().entity).fields;
 						if (me.zoneId !== authority.zoneId || g.x !== raw.x || g.y !== raw.y) throw Error('ghost/authority mismatch');
 						frames.push({ gap: Math.hypot(me.fields.x - g.x, me.fields.y - g.y), pending: predictor.pending.length, x: g.x });
-					} while (performance.now() < until);
+						if (frames.length >= 3 && performance.now() - start >= 300 &&
+							(g.x - frames[0].x) * direction > 0.5) break;
+					} while (performance.now() - start < 1_500);
 					return frames;
-				}));
+				}, i % 2 ? -1 : 1));
 			} finally {
 				await page.keyboard.up(key);
 			}
 		}
 		assert.deepEqual(errors, []);
 		const summary = samples.map((frames, i) => {
+			assert.ok(frames.length >= 3, `insufficient renders at doorway ${i + 1}: ${frames.length}`);
 			const movement = (frames.at(-1).x - frames[0].x) * (i % 2 ? -1 : 1);
 			assert.ok(movement > 0.5, `server moved through doorway ${i + 1}: ${movement}`);
 			return { gap: median(frames.map(f => f.gap)), pending: median(frames.map(f => f.pending)) };
 		});
-		console.log('moving server ghost', { initial, crossings: summary });
-		// Compare blocks of crossings so a single late packet cannot fail the
-		// run. Allow two 30 Hz inputs (~0.33 m at 5 m/s) plus pose smoothing.
-		const late = key => median(summary.slice(-4).map(s => s[key]));
-		assert.ok(late('pending') <= initial + 2, 'pending commands accumulated across handoffs');
-		assert.ok(late('gap') <= median(summary.slice(0, 4).map(s => s.gap)) + 0.45, 'server ghost drifted across handoffs');
+		// Compare idle depth in the original room as well. A backlog already
+		// present on the first return must not become the moving baseline.
+		const final = await idleQueue();
+		console.log('moving server ghost', { initial, final, crossings: summary });
+		assert.ok(final <= initial + 2, 'pending commands accumulated on return to the original room');
+		// Only the eastbound socket goes through Playwright. Compare three
+		// moving visits per direction before and after the delayed admission
+		// so a constant extra packet batch on one route cancels out.
+		for (const direction of [0, 1]) {
+			const visits = summary.filter((_, i) => i % 2 === direction);
+			const growth = key => median(visits.slice(3).map(s => s[key])) - median(visits.slice(0, 3).map(s => s[key]));
+			assert.ok(growth('pending') <= 2, 'pending commands accumulated across handoffs');
+			assert.ok(growth('gap') <= 0.45, 'server ghost drifted across handoffs');
+		}
 	} finally {
 		await h.stop();
 	}
@@ -121,6 +150,7 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
 		const { page, errors } = await openPit(h, 'babylon', 'ArrivalBrowser', source);
+		await page.setViewportSize(viewport);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		const prepared = () => page.evaluate(() => window.mobpit.preparation());
 		await page.waitForFunction(() => {
