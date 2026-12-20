@@ -280,6 +280,12 @@ and `vite dev` on `SVELTEKIT_PORT` (default 5573). What each piece replaces:
   createMobpitClient({ url, ticket: gameTicketSource() }), { zone, events:
   EVENTS })` and renders `status`, `zone`, `rttMs`, `predictionReady`,
   `error`, `events('kill')` and `events('saved')` as Svelte markup.
+  The Community panel mounts `@hops-ops/distributed-ui` presence and game
+  widgets (`PresenceDot`, `OnlineRoster`, `PartyRoster`, `PartyInviteBanner`,
+  `MatchQueueButton`, `LobbyReadyCheck`, `TradeWindow`, `InventoryGrid`,
+  `WalletBalance`, `PlayerMailInbox`) through an in-demo client adapter,
+  because `distributed_game_toolkit` party/trade/mail routes are not on this
+  branch yet.
   `src/lib/pit/loop.ts` is the canvas render and input loop (one input per
   tick via `InputPacer`), plain TypeScript started from an `$effect`; Svelte
   never sees per-frame state. **Auto-hunt** steers to the nearest mob (used

@@ -14,7 +14,8 @@
   "dependencies": {
     "@auth/core": "0.41.3",
     "@auth/sveltekit": "1.11.3",
-    "@hops-ops/distributed": "file:../../../js"
+    "@hops-ops/distributed": "file:../../../js",
+    "@hops-ops/distributed-ui": "file:../../../js/ui"
   },
   "devDependencies": {
     "@sveltejs/adapter-node": "5.2.12",

@@ -19,6 +19,7 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
 | `examples/quickstart/` | The no-Docker quickstart crate (workspace member). |
 | `js/` | `@hops-ops/distributed`, the JS/TS client. |
+| `js/ui/` | `@hops-ops/distributed-ui`, client-only Svelte 5 community and game HUD components. |
 | `tests/e2e-ui/` | The full-stack playground and template. Its own Cargo workspace and `Cargo.lock`. |
 | `tests/e2e-celld/` | The same application on celld cells. |
 | `examples/game/` | Game demos and the Mob Pit app. Its own workspace. |
@@ -75,6 +76,9 @@ default ports. The service URLs are the variables at the top of the
 cd js
 npm ci
 npm run quality   # typecheck, generated-file check, tests, pack smoke test, publint
+cd ui
+npm ci
+npm run quality   # typecheck, Svelte compile, SSR/client tests, pack smoke, publint
 ```
 
 ## The e2e-ui application

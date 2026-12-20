@@ -85,6 +85,15 @@ ensure_sdk() {
 		log "building js SDK"
 		(cd "$REPO/js" && npm run build >/dev/null)
 	fi
+	if [[ ! -d "$REPO/js/ui/node_modules" ]]; then
+		log "installing js UI dependencies"
+		(cd "$REPO/js/ui" && npm ci --no-audit --no-fund)
+	fi
+	local ui_marker="$REPO/js/ui/dist/index.js"
+	if [[ ! -f "$ui_marker" ]] || [[ -n "$(find "$REPO/js/ui/src" -newer "$ui_marker" -print -quit)" ]]; then
+		log "building js UI package"
+		(cd "$REPO/js/ui" && npm run build >/dev/null)
+	fi
 }
 
 ensure_client() {

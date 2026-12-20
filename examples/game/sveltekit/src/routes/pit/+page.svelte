@@ -7,6 +7,7 @@
 	import MyStats from '$lib/pit/MyStats.svelte';
 	import Rooms from '$lib/pit/Rooms.svelte';
 	import Events from '$lib/pit/Events.svelte';
+	import CommunityHud from '$lib/community/CommunityHud.svelte';
 	import { neighbourRooms, pitHandoffFrame, startPitLoop, startProximityWake } from '$lib/pit/loop';
 
 	let { data } = $props();
@@ -288,6 +289,14 @@
 <main>
 	<canvas bind:this={canvas} width="640" height="640"></canvas>
 	<aside>
+		<section data-testid="community">
+			<h2>Community</h2>
+			<CommunityHud
+				principal={data.principal}
+				displayName={data.session?.user?.name ?? data.principal}
+				zone={game.zone}
+			/>
+		</section>
 		<section class="hud" data-testid="hud">
 			<div>status <b data-testid="status">{game.status}</b></div>
 			<div>room <b data-testid="zone">{game.zone ?? '–'}</b></div>
