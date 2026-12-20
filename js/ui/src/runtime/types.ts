@@ -92,6 +92,8 @@ export type UiClient = Readonly<{
 		listener: (event: UiLiveEvent) => void
 	): UiUnsubscribe;
 	refresh?(channel: string): Promise<void>;
+	/** Current confirmed read model for a channel, when the host can supply it. */
+	read?(channel: string): unknown;
 }>;
 
 export type OptimisticPatch<TState> = Readonly<{

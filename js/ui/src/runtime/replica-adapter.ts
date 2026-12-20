@@ -11,8 +11,9 @@ export type ReplicaLike = Readonly<{
 }>;
 
 export type ReplicaWatchLike = Readonly<{
-	get(): { data?: unknown; live?: string; errors?: readonly { message: string }[] };
+	get(): { data?: unknown; complete?: boolean; live?: string; errors?: readonly { message: string }[] };
 	subscribe(listener: (snapshot: unknown) => void): () => void;
+	refresh?(): Promise<void>;
 	refetch?(): Promise<void>;
 	destroy?(): void;
 }>;
@@ -34,6 +35,18 @@ function connectionOf(replica: ReplicaLike | undefined): UiConnectionState {
 	return replica.liveConnection === 'reconnecting' ? 'reconnecting' : 'online';
 }
 
+function snapshotEvent(snapshot: unknown): UiLiveEvent | undefined {
+	const value = snapshot as { data?: unknown; complete?: boolean; live?: string };
+	if (value.live === 'reconnecting') {
+		return { type: 'connection', connection: 'reconnecting' };
+	}
+	if (value.complete === false) return undefined;
+	return {
+		type: 'snapshot',
+		payload: value.data
+	};
+}
+
 /**
  * Bind a Distributed replica, generated commands and session source to the
  * UI client contract. Live `reset` / gap frames should be forwarded by the
@@ -41,28 +54,32 @@ function connectionOf(replica: ReplicaLike | undefined): UiConnectionState {
  */
 export function createReplicaUiClient(options: ReplicaUiAdapterOptions): UiClient {
 	const listeners = new Map<string, Set<(event: UiLiveEvent) => void>>();
+	const latest = new Map<string, UiLiveEvent>();
+	const watchStops = new Map<string, () => void>();
 
 	const emit = (channel: string, event: UiLiveEvent): void => {
+		latest.set(channel, event);
 		const set = listeners.get(channel);
 		if (set === undefined) return;
 		for (const listener of [...set]) listener(event);
 	};
 
-	if (options.channels !== undefined) {
-		for (const [channel, watch] of Object.entries(options.channels)) {
-			watch.subscribe((snapshot) => {
-				const live = (snapshot as { live?: string }).live;
-				if (live === 'reconnecting') {
-					emit(channel, { type: 'connection', connection: 'reconnecting' });
-					return;
-				}
-				emit(channel, {
-					type: 'snapshot',
-					payload: (snapshot as { data?: unknown }).data
-				});
-			});
-		}
-	}
+	const ensureWatch = (channel: string): void => {
+		if (watchStops.has(channel)) return;
+		const watch = options.channels?.[channel];
+		if (watch === undefined) return;
+		const stop = watch.subscribe((snapshot) => {
+			const event = snapshotEvent(snapshot);
+			if (event === undefined) return;
+			if (event.type === 'snapshot' && latest.get(channel)?.type === 'connection') {
+				emit(channel, { type: 'connection', connection: 'online' });
+			}
+			emit(channel, event);
+		});
+		watchStops.set(channel, stop);
+		const current = snapshotEvent(watch.get());
+		if (current !== undefined) latest.set(channel, current);
+	};
 
 	return {
 		session: options.session,
@@ -75,21 +92,30 @@ export function createReplicaUiClient(options: ReplicaUiAdapterOptions): UiClien
 					})
 			: undefined,
 		execute: options.execute,
+		read: (channel) => latest.get(channel)?.payload,
 		subscribeLive: (channel, listener) => {
+			ensureWatch(channel);
 			let set = listeners.get(channel);
 			if (set === undefined) {
 				set = new Set();
 				listeners.set(channel, set);
 			}
 			set.add(listener);
+			const current = latest.get(channel);
+			if (current !== undefined) listener(current);
 			return () => {
 				set!.delete(listener);
+				if (set!.size > 0) return;
+				watchStops.get(channel)?.();
+				watchStops.delete(channel);
 			};
 		},
 		refresh: async (channel) => {
 			const watch = options.channels?.[channel];
-			if (watch?.refetch !== undefined) await watch.refetch();
-			emit(channel, { type: 'history_gap', reason: 'refresh' });
+			if (watch?.refresh !== undefined) await watch.refresh();
+			else if (watch?.refetch !== undefined) await watch.refetch();
+			const current = watch === undefined ? undefined : snapshotEvent(watch.get());
+			if (current !== undefined) emit(channel, current);
 		}
 	};
 }

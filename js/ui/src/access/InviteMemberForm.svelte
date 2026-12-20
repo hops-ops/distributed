@@ -31,8 +31,7 @@
 		event.preventDefault();
 		const value = email.trim();
 		if (value.length === 0) return;
-		email = '';
-		await live.store.mutate(
+		const result = await live.store.mutate(
 			'access.inviteMember',
 			{ email: value, role },
 			(state, commandId) => ({
@@ -44,6 +43,7 @@
 			}),
 			{ authorize: authorize(resolved) }
 		);
+		if (result.status === 'succeeded' && email.trim() === value) email = '';
 	}
 </script>
 

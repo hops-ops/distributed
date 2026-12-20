@@ -15,7 +15,13 @@
 		fallback?: Snippet;
 	} = $props();
 
-	const on = $derived(enabled ?? (feature !== undefined ? Boolean(features?.[feature]) : false));
+	const on = $derived(
+		enabled ??
+			(feature !== undefined &&
+			features !== undefined &&
+			Object.hasOwn(features, feature) &&
+			features[feature] === true)
+	);
 </script>
 
 {#if on}

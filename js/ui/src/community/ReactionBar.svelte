@@ -4,26 +4,30 @@
 	import { authorize, bindDomainStore } from '../runtime/bind.js';
 	import { resolveUiClient } from '../runtime/context.js';
 	import type { CommunityPost, CommunityState } from '../runtime/models.js';
+	import { OptimisticStore } from '../runtime/optimistic-store.js';
 	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
 		client,
 		post,
-		state: initial
+		state: initial,
+		store
 	}: {
 		client?: UiClient;
 		post: CommunityPost;
 		state?: CommunityState;
+		store?: OptimisticStore<CommunityState>;
 	} = $props();
 
 	const resolved = resolveUiClient(client);
 	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'community',
-			initial ?? { spaceId: 'space', categories: [], posts: [post] }
-		)
+		store ??
+			bindDomainStore(
+				resolved,
+				'community',
+				initial ?? { spaceId: 'space', categories: [], posts: [post] }
+			)
 	);
 	onDestroy(() => live.destroy());
 	const current = $derived(live.value.posts.find((entry) => entry.id === post.id) ?? post);

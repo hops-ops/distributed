@@ -10,7 +10,8 @@
 	let {
 		client,
 		state: initial,
-		selfId
+		selfId,
+		row: rowSnippet
 	}: {
 		client?: UiClient;
 		state?: EngagementState;
@@ -33,7 +34,14 @@
 		)
 	);
 	onDestroy(() => live.destroy());
-	const me = $derived(selfId ?? resolved.session().userId);
+	let sessionUserId = $state(resolved.session().userId);
+	$effect(() => {
+		sessionUserId = resolved.session().userId;
+		return resolved.subscribeSession?.((session) => {
+			sessionUserId = session.userId;
+		});
+	});
+	const me = $derived(selfId ?? sessionUserId);
 </script>
 
 <section class="dui dui-card" aria-label="Leaderboard">
@@ -43,9 +51,13 @@
 	<ol class="dui-stack" style="list-style:none;padding:0;margin:0">
 		{#each live.value.leaderboard as entry (entry.memberId)}
 			<li class="dui-row" data-self={entry.memberId === me ? 'true' : 'false'}>
-				<span>#{entry.rank}</span>
-				<strong>{entry.name}</strong>
-				<span class="dui-muted">{entry.points} pts · L{entry.level}</span>
+				{#if rowSnippet}
+					{@render rowSnippet(entry)}
+				{:else}
+					<span>#{entry.rank}</span>
+					<strong>{entry.name}</strong>
+					<span class="dui-muted">{entry.points} pts · L{entry.level}</span>
+				{/if}
 			</li>
 		{/each}
 	</ol>

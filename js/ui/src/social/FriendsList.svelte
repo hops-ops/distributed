@@ -29,7 +29,7 @@
 		<p class="dui-muted">No friends yet.</p>
 	{:else}
 		{#each friends as member (member.id)}
-			<MemberCard {client} {member} state={live.value} />
+			<MemberCard {client} {member} state={live.value} store={live.store} />
 		{/each}
 	{/if}
 </section>

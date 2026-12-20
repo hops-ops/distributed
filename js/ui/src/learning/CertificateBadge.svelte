@@ -11,7 +11,9 @@
 	} = $props();
 
 	const progress = $derived(courseProgress(course));
-	const earned = $derived(course.certificateId !== null || progress.percent === 100);
+	const earned = $derived(
+		course.certificateId !== null || (progress.total > 0 && progress.completed === progress.total)
+	);
 </script>
 
 <figure class="dui dui-card" aria-label="Certificate">

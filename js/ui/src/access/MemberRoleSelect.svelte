@@ -30,16 +30,19 @@
 	const member = $derived(live.value.members.find((entry) => entry.id === memberId));
 
 	async function change(event: Event) {
-		const role = (event.currentTarget as HTMLSelectElement).value;
-		await live.store.mutate(
+		const select = event.currentTarget as HTMLSelectElement;
+		const role = select.value;
+		const id = memberId;
+		const result = await live.store.mutate(
 			'access.setRole',
-			{ memberId, role },
+			{ memberId: id, role },
 			(state) => ({
 				...state,
-				members: state.members.map((entry) => (entry.id === memberId ? { ...entry, role } : entry))
+				members: state.members.map((entry) => (entry.id === id ? { ...entry, role } : entry))
 			}),
 			{ authorize: () => requireRole(resolved.session(), ['admin', 'moderator']) }
 		);
+		if (result.status !== 'succeeded') select.value = member?.role ?? '';
 	}
 </script>
 

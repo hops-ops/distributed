@@ -4,26 +4,30 @@
 	import { authorize, bindDomainStore } from '../runtime/bind.js';
 	import { resolveUiClient } from '../runtime/context.js';
 	import type { CommunityState } from '../runtime/models.js';
+	import { OptimisticStore } from '../runtime/optimistic-store.js';
 	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
 		client,
 		state: initial,
-		category = 'general'
+		category = 'general',
+		store
 	}: {
 		client?: UiClient;
 		state?: CommunityState;
 		category?: string;
+		store?: OptimisticStore<CommunityState>;
 	} = $props();
 
 	const resolved = resolveUiClient(client);
 	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'community',
-			initial ?? { spaceId: 'space', categories: ['general'], posts: [] }
-		)
+		store ??
+			bindDomainStore(
+				resolved,
+				'community',
+				initial ?? { spaceId: 'space', categories: ['general'], posts: [] }
+			)
 	);
 	onDestroy(() => live.destroy());
 	let body = $state('');
@@ -33,8 +37,7 @@
 		event.preventDefault();
 		const text = body.trim();
 		if (text.length === 0) return;
-		body = '';
-		await live.store.mutate(
+		const result = await live.store.mutate(
 			'community.createPost',
 			{ body: text, category: selected },
 			(state, commandId) => ({
@@ -59,6 +62,15 @@
 			}),
 			{ authorize: authorize(resolved) }
 		);
+		if (result.status === 'succeeded') {
+			if (body.trim() === text) body = '';
+			live.store.replaceConfirmed({
+				...live.store.getSnapshot().confirmed,
+				posts: live.store.getSnapshot().confirmed.posts.map((post) =>
+					post.id === `pending-${result.commandId}` ? { ...post, pending: false } : post
+				)
+			});
+		}
 	}
 </script>
 

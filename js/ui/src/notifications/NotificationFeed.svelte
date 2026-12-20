@@ -11,7 +11,8 @@
 	let {
 		client,
 		state: initial,
-		store
+		store,
+		item: itemSnippet
 	}: {
 		client?: UiClient;
 		state?: NotificationState;
@@ -20,13 +21,10 @@
 	} = $props();
 
 	const resolved = resolveUiClient(client);
-	const owned = store === undefined;
 	const live = createOptimisticRuneStore(
 		store ?? bindDomainStore(resolved, 'notifications', initial ?? { items: [] })
 	);
-	onDestroy(() => {
-		if (owned) live.destroy();
-	});
+	onDestroy(() => live.destroy());
 
 	async function markRead(id: string) {
 		await live.store.mutate(
@@ -59,8 +57,12 @@
 		<ul class="dui-stack" style="list-style:none;padding:0;margin:0">
 			{#each live.value.items as item (item.id)}
 				<li class="dui-card" data-read={item.read}>
+					{#if itemSnippet}
+						{@render itemSnippet(item)}
+					{:else}
 					<strong>{item.title}</strong>
 					<p class="dui-muted">{item.body}</p>
+					{/if}
 					<div class="dui-row">
 						{#if !item.read}
 							<button class="dui-btn" type="button" onclick={() => markRead(item.id)}>Mark read</button>

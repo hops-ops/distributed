@@ -41,7 +41,7 @@
 	{#if live.connection === 'reconnecting'}
 		<p class="dui-muted" role="status">Reconnecting…</p>
 	{/if}
-	<PostComposer {client} state={live.value} {category} />
+	<PostComposer {client} state={live.value} {category} store={live.store} />
 	{#each posts as post (post.id)}
 		<article class="dui dui-card dui-stack">
 			<header class="dui-row">
@@ -50,8 +50,8 @@
 				{#if post.pending}<span class="dui-muted">publishing…</span>{/if}
 			</header>
 			<p>{post.body}</p>
-			<ReactionBar {client} {post} state={live.value} />
-			<CommentThread {client} {post} state={live.value} />
+			<ReactionBar {client} {post} state={live.value} store={live.store} />
+			<CommentThread {client} {post} state={live.value} store={live.store} />
 		</article>
 	{/each}
 	{#if live.error}<p class="dui-error" role="alert">{live.error.message}</p>{/if}

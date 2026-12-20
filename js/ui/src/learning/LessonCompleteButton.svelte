@@ -4,37 +4,44 @@
 	import { authorize, bindDomainStore } from '../runtime/bind.js';
 	import { resolveUiClient } from '../runtime/context.js';
 	import type { CourseState } from '../runtime/models.js';
+	import { OptimisticStore } from '../runtime/optimistic-store.js';
 	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
 		client,
 		lessonId,
-		course
+		course,
+		store
 	}: {
 		client?: UiClient;
 		lessonId: string;
 		course: CourseState;
+		store?: OptimisticStore<CourseState>;
 	} = $props();
 
 	const resolved = resolveUiClient(client);
-	const live = createOptimisticRuneStore(bindDomainStore(resolved, 'learning', course));
+	const live = createOptimisticRuneStore(store ?? bindDomainStore(resolved, 'learning', course));
 	onDestroy(() => live.destroy());
+	$effect(() => {
+		if (store === undefined) live.store.replaceConfirmed(course);
+	});
 
 	const lesson = $derived(
 		live.value.modules.flatMap((courseModule) => courseModule.lessons).find((entry) => entry.id === lessonId)
 	);
 
 	async function complete() {
+		const id = lessonId;
 		await live.store.mutate(
 			'learning.completeLesson',
-			{ lessonId },
+			{ lessonId: id },
 			(state) => ({
 				...state,
 				modules: state.modules.map((courseModule) => ({
 					...courseModule,
 					lessons: courseModule.lessons.map((entry) =>
-						entry.id === lessonId ? { ...entry, completed: true } : entry
+						entry.id === id ? { ...entry, completed: true } : entry
 					)
 				}))
 			}),

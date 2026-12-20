@@ -32,13 +32,15 @@
 	onDestroy(() => live.destroy());
 
 	async function change(event: Event) {
-		const orgId = (event.currentTarget as HTMLSelectElement).value;
-		await live.store.mutate(
+		const select = event.currentTarget as HTMLSelectElement;
+		const orgId = select.value;
+		const result = await live.store.mutate(
 			'access.switchOrg',
 			{ orgId },
 			(state) => ({ ...state, currentOrgId: orgId }),
 			{ authorize: authorize(resolved) }
 		);
+		if (result.status !== 'succeeded') select.value = live.value.currentOrgId ?? '';
 	}
 </script>
 

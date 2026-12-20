@@ -2,6 +2,11 @@ import { requireAuthenticated } from './auth.js';
 import { OptimisticStore } from './optimistic-store.js';
 import type { UiClient } from './types.js';
 
+export function seedChannel<TState>(client: UiClient, channel: string, fallback: TState): TState {
+	const value = client.read?.(channel);
+	return value === undefined ? fallback : (value as TState);
+}
+
 export function bindDomainStore<TState>(
 	client: UiClient,
 	channel: string,
@@ -9,7 +14,7 @@ export function bindDomainStore<TState>(
 	reduceLive?: (state: TState, event: { type: string; payload?: unknown }) => TState
 ): OptimisticStore<TState> {
 	return new OptimisticStore<TState>({
-		initial,
+		initial: seedChannel(client, channel, initial),
 		client,
 		channel,
 		reduceLive:

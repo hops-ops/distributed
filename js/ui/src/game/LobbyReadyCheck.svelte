@@ -25,19 +25,25 @@
 	);
 	onDestroy(() => live.destroy());
 
+	const proposal = $derived(live.value.proposal);
+
 	async function accept() {
+		const proposalId = proposal?.id;
+		if (proposalId === undefined) return;
 		await live.store.mutate(
 			'match.accept',
-			{ proposalId: live.value.proposal?.id },
+			{ proposalId },
 			(state) => ({ ...state, status: 'ready', countdownSeconds: 5 }),
 			{ authorize: authorize(resolved) }
 		);
 	}
 
 	async function decline() {
+		const proposalId = proposal?.id;
+		if (proposalId === undefined) return;
 		await live.store.mutate(
 			'match.decline',
-			{ proposalId: live.value.proposal?.id },
+			{ proposalId },
 			(state) => ({ ...state, status: 'idle', proposal: null, countdownSeconds: 0 }),
 			{ authorize: authorize(resolved) }
 		);
@@ -45,14 +51,14 @@
 </script>
 
 <section class="dui dui-card dui-stack" aria-label="Lobby ready check">
-	{#if live.value.status === 'proposed' || live.value.proposal}
+	{#if live.value.status === 'ready'}
+		<p role="status">Starting in {live.value.countdownSeconds}s</p>
+	{:else if proposal !== null && (live.value.status === 'proposed' || live.value.status === 'queued')}
 		<p>Match found. Accept to lock in.</p>
 		<div class="dui-row">
 			<button class="dui-btn dui-btn-primary" type="button" onclick={accept}>Accept</button>
 			<button class="dui-btn" type="button" onclick={decline}>Decline</button>
 		</div>
-	{:else if live.value.status === 'ready'}
-		<p role="status">Starting in {live.value.countdownSeconds}s</p>
 	{:else}
 		<p class="dui-muted">No match proposal.</p>
 	{/if}

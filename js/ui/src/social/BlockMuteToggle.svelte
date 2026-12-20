@@ -3,36 +3,51 @@
 
 	import { authorize, bindDomainStore } from '../runtime/bind.js';
 	import { resolveUiClient } from '../runtime/context.js';
-	import type { SocialState } from '../runtime/models.js';
+	import type { SocialMember, SocialState } from '../runtime/models.js';
+	import { OptimisticStore } from '../runtime/optimistic-store.js';
 	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
 		client,
 		memberId,
-		state: initial
+		state: initial,
+		store,
+		member
 	}: {
 		client?: UiClient;
 		memberId: string;
 		state?: SocialState;
+		store?: OptimisticStore<SocialState>;
+		member?: SocialMember;
 	} = $props();
 
 	const resolved = resolveUiClient(client);
 	const live = createOptimisticRuneStore(
-		bindDomainStore(resolved, 'social', initial ?? { selfId: resolved.session().userId, members: [] })
+		store ??
+			bindDomainStore(
+				resolved,
+				'social',
+				initial ?? {
+					selfId: resolved.session().userId,
+					members: member === undefined ? [] : [member]
+				}
+			)
 	);
 	onDestroy(() => live.destroy());
-	const member = $derived(live.value.members.find((entry) => entry.id === memberId));
+	const currentMember = $derived(live.value.members.find((entry) => entry.id === memberId));
 
 	async function toggle(kind: 'block' | 'mute') {
-		const next = kind === 'block' ? !member?.blocked : !member?.muted;
+		const id = memberId;
+		const current = live.value.members.find((entry) => entry.id === id);
+		const next = kind === 'block' ? !current?.blocked : !current?.muted;
 		await live.store.mutate(
 			kind === 'block' ? 'social.block' : 'social.mute',
-			{ memberId, [kind === 'block' ? 'blocked' : 'muted']: next },
+			{ memberId: id, [kind === 'block' ? 'blocked' : 'muted']: next },
 			(state) => ({
 				...state,
 				members: state.members.map((entry) =>
-					entry.id === memberId
+					entry.id === id
 						? kind === 'block'
 							? { ...entry, blocked: next, friendship: next ? 'blocked' : 'none' }
 							: { ...entry, muted: next }
@@ -48,18 +63,18 @@
 	<button
 		class="dui-btn"
 		type="button"
-		aria-pressed={member?.muted ?? false}
+		aria-pressed={currentMember?.muted ?? false}
 		onclick={() => toggle('mute')}
 	>
-		{member?.muted ? 'Unmute' : 'Mute'}
+		{currentMember?.muted ? 'Unmute' : 'Mute'}
 	</button>
 	<button
 		class="dui-btn dui-btn-danger"
 		type="button"
-		aria-pressed={member?.blocked ?? false}
+		aria-pressed={currentMember?.blocked ?? false}
 		onclick={() => toggle('block')}
 	>
-		{member?.blocked ? 'Unblock' : 'Block'}
+		{currentMember?.blocked ? 'Unblock' : 'Block'}
 	</button>
 	{#if live.error}<span class="dui-error" role="alert">{live.error.message}</span>{/if}
 </div>

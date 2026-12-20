@@ -48,7 +48,11 @@
 		await live.store.mutate(
 			'trade.confirm',
 			{ tradeId: live.value.tradeId },
-			(state) => ({ ...state, myConfirmed: true, status: 'completed' }),
+			(state) => ({
+				...state,
+				myConfirmed: true,
+				status: state.theirConfirmed ? 'completed' : 'locked'
+			}),
 			{ authorize: authorize(resolved) }
 		);
 	}
@@ -84,11 +88,30 @@
 		</div>
 	</div>
 	<div class="dui-row">
-		<button class="dui-btn" type="button" onclick={lock} disabled={live.value.myLocked}>Lock</button>
-		<button class="dui-btn dui-btn-primary" type="button" onclick={confirm} disabled={!live.value.myLocked}>
+		<button
+			class="dui-btn"
+			type="button"
+			onclick={lock}
+			disabled={live.value.myLocked || (live.value.status !== 'open' && live.value.status !== 'locked')}
+		>
+			Lock
+		</button>
+		<button
+			class="dui-btn dui-btn-primary"
+			type="button"
+			onclick={confirm}
+			disabled={!live.value.myLocked || live.value.myConfirmed || live.value.status === 'cancelled'}
+		>
 			Confirm
 		</button>
-		<button class="dui-btn dui-btn-danger" type="button" onclick={cancel}>Cancel</button>
+		<button
+			class="dui-btn dui-btn-danger"
+			type="button"
+			onclick={cancel}
+			disabled={live.value.status === 'cancelled' || live.value.status === 'completed' || live.value.status === 'idle'}
+		>
+			Cancel
+		</button>
 	</div>
 	<p class="dui-muted" role="status">{live.value.status}</p>
 	{#if live.error}<p class="dui-error" role="alert">{live.error.message}</p>{/if}

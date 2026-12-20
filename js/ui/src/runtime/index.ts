@@ -16,7 +16,7 @@ export {
 	type ReplicaUiAdapterOptions,
 	type ReplicaWatchLike
 } from './replica-adapter.js';
-export { bindDomainStore } from './bind.js';
+export { bindDomainStore, seedChannel } from './bind.js';
 export { courseProgress, moduleProgress } from './progress.js';
 export type * from './models.js';
 export type * from './types.js';

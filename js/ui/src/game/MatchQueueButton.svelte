@@ -25,7 +25,10 @@
 	);
 	onDestroy(() => live.destroy());
 
+	const canQueue = $derived(live.value.status === 'idle' || live.value.status === 'queued');
+
 	async function toggle() {
+		if (!canQueue) return;
 		if (live.value.status === 'queued') {
 			await live.store.mutate(
 				'match.cancel',
@@ -45,7 +48,7 @@
 </script>
 
 <div class="dui dui-row">
-	<button class="dui-btn dui-btn-primary" type="button" onclick={toggle}>
+	<button class="dui-btn dui-btn-primary" type="button" onclick={toggle} disabled={!canQueue || live.pending.length > 0}>
 		{live.value.status === 'queued' ? 'Cancel queue' : 'Find match'}
 	</button>
 	<span class="dui-muted" role="status">{live.value.status}</span>

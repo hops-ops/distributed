@@ -16,8 +16,10 @@ export class OptimisticRuneStore<TState> {
 	#subscribe: () => void;
 	#updates = new Set<() => void>();
 	#stop: () => void;
+	#ownsStore: boolean;
 
 	constructor(options: OptimisticStoreOptions<TState> | OptimisticStore<TState>) {
+		this.#ownsStore = !(options instanceof OptimisticStore);
 		this.store = options instanceof OptimisticStore ? options : new OptimisticStore(options);
 		this.#snapshot = this.store.getSnapshot();
 		this.#subscribe = createSubscriber((update) => {
@@ -55,7 +57,7 @@ export class OptimisticRuneStore<TState> {
 
 	destroy(): void {
 		this.#stop();
-		this.store.destroy();
+		if (this.#ownsStore) this.store.destroy();
 	}
 }
 

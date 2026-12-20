@@ -40,6 +40,9 @@ export class OptimisticStore<TState> {
 	#patches: OptimisticPatch<TState>[] = [];
 	#seen = new Set<string>();
 	#pending = new Set<string>();
+	#settled = new Set<string>();
+	#writeGeneration = 0;
+	#mutateGeneration = new Map<string, number>();
 	#error: UiErrorState | undefined;
 	#connection: UiConnectionState = 'online';
 	#refreshing = false;
@@ -83,11 +86,12 @@ export class OptimisticStore<TState> {
 
 	replaceConfirmed(next: TState): void {
 		this.#confirmed = next;
+		this.#writeGeneration += 1;
 		this.#emit();
 	}
 
 	applyOptimistic(patch: OptimisticPatch<TState>): void {
-		if (this.#pending.has(patch.commandId)) return;
+		if (this.#pending.has(patch.commandId) || this.#settled.has(patch.commandId)) return;
 		this.#patches = [...this.#patches, patch];
 		this.#pending.add(patch.commandId);
 		this.#error = undefined;
@@ -96,16 +100,26 @@ export class OptimisticStore<TState> {
 
 	confirm(commandId: string, next?: TState): void {
 		const patch = this.#patches.find((entry) => entry.commandId === commandId);
+		const started = this.#mutateGeneration.get(commandId);
 		this.#patches = this.#patches.filter((entry) => entry.commandId !== commandId);
 		this.#pending.delete(commandId);
-		if (next !== undefined) this.#confirmed = next;
-		else if (patch !== undefined) this.#confirmed = patch.apply(this.#confirmed);
+		this.#settled.add(commandId);
+		this.#mutateGeneration.delete(commandId);
+		if (next !== undefined) {
+			this.#confirmed = next;
+			this.#writeGeneration += 1;
+		} else if (patch !== undefined && started === this.#writeGeneration) {
+			this.#confirmed = patch.apply(this.#confirmed);
+			this.#writeGeneration += 1;
+		}
 		this.#emit();
 	}
 
 	rollback(commandId: string, error?: UiErrorState): void {
 		this.#patches = this.#patches.filter((patch) => patch.commandId !== commandId);
 		this.#pending.delete(commandId);
+		this.#settled.add(commandId);
+		this.#mutateGeneration.delete(commandId);
 		if (error !== undefined) this.#error = error;
 		this.#emit();
 	}
@@ -127,6 +141,7 @@ export class OptimisticStore<TState> {
 		if (event.type === 'heartbeat') return;
 		if (this.#reduceLive !== undefined) {
 			this.#confirmed = this.#reduceLive(this.#confirmed, event);
+			this.#writeGeneration += 1;
 			this.#emit();
 		}
 	}
@@ -137,12 +152,17 @@ export class OptimisticStore<TState> {
 		this.#emit();
 		try {
 			if (this.#load !== undefined) {
+				const started = this.#writeGeneration;
 				const next = await this.#load();
 				if (generation !== this.#refreshGeneration) return;
-				this.#confirmed = next;
+				if (started === this.#writeGeneration) {
+					this.#confirmed = next;
+					this.#writeGeneration += 1;
+				}
 			} else if (this.#client?.refresh !== undefined && this.#channel !== undefined) {
 				await this.#client.refresh(this.#channel);
 			}
+			if (generation !== this.#refreshGeneration) return;
 			if (reason === 'history_gap') this.#seen.clear();
 			this.#error = undefined;
 		} catch (cause) {
@@ -188,6 +208,7 @@ export class OptimisticStore<TState> {
 			return { status: 'failed', commandId, message: error.message };
 		}
 
+		this.#mutateGeneration.set(commandId, this.#writeGeneration);
 		this.applyOptimistic({
 			commandId,
 			apply: (state) => apply(state, commandId)

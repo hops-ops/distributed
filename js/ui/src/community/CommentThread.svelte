@@ -4,26 +4,30 @@
 	import { authorize, bindDomainStore } from '../runtime/bind.js';
 	import { resolveUiClient } from '../runtime/context.js';
 	import type { CommunityPost, CommunityState } from '../runtime/models.js';
+	import { OptimisticStore } from '../runtime/optimistic-store.js';
 	import { createOptimisticRuneStore } from '../runtime/rune-store.js';
 	import type { UiClient } from '../runtime/types.js';
 
 	let {
 		client,
 		post,
-		state: initial
+		state: initial,
+		store
 	}: {
 		client?: UiClient;
 		post: CommunityPost;
 		state?: CommunityState;
+		store?: OptimisticStore<CommunityState>;
 	} = $props();
 
 	const resolved = resolveUiClient(client);
 	const live = createOptimisticRuneStore(
-		bindDomainStore(
-			resolved,
-			'community',
-			initial ?? { spaceId: 'space', categories: [], posts: [post] }
-		)
+		store ??
+			bindDomainStore(
+				resolved,
+				'community',
+				initial ?? { spaceId: 'space', categories: [], posts: [post] }
+			)
 	);
 	onDestroy(() => live.destroy());
 	const current = $derived(live.value.posts.find((entry) => entry.id === post.id) ?? post);
@@ -33,14 +37,14 @@
 		event.preventDefault();
 		const body = draft.trim();
 		if (body.length === 0) return;
-		draft = '';
-		await live.store.mutate(
+		const postId = post.id;
+		const result = await live.store.mutate(
 			'community.createComment',
-			{ postId: post.id, body },
+			{ postId, body },
 			(state, commandId) => ({
 				...state,
 				posts: state.posts.map((entry) =>
-					entry.id === post.id
+					entry.id === postId
 						? {
 								...entry,
 								comments: [
@@ -60,6 +64,23 @@
 			}),
 			{ authorize: authorize(resolved) }
 		);
+		if (result.status === 'succeeded') {
+			if (draft.trim() === body) draft = '';
+			const confirmed = live.store.getSnapshot().confirmed;
+			live.store.replaceConfirmed({
+				...confirmed,
+				posts: confirmed.posts.map((entry) =>
+					entry.id === postId
+						? {
+								...entry,
+								comments: entry.comments.map((comment) =>
+									comment.id === `pending-${result.commandId}` ? { ...comment, pending: false } : comment
+								)
+							}
+						: entry
+				)
+			});
+		}
 	}
 </script>
 

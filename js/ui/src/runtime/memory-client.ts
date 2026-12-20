@@ -256,19 +256,27 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 	const sessionListeners = new Set<(session: UiSession) => void>();
 	const connectionListeners = new Set<(state: UiConnectionState) => void>();
 	const commands: UiCommandRequest[] = [];
+	let snapshotSeq = 0;
 
 	const emit = (channel: string, event: UiLiveEvent): void => {
 		const set = live.get(channel);
 		if (set === undefined) return;
-		for (const listener of [...set]) listener(event);
+		for (const listener of [...set]) {
+			try {
+				listener(event);
+			} catch {
+				// Observer failures must not change command settlement.
+			}
+		}
 	};
 
 	const snapshot = (channel: string): void => {
 		if (!(channel in world)) return;
+		snapshotSeq += 1;
 		emit(channel, {
 			type: 'snapshot',
 			payload: world[channel as keyof CommunityWorld],
-			eventId: `snap-${channel}-${Date.now()}`
+			eventId: `snap-${channel}-${snapshotSeq}`
 		});
 	};
 
@@ -391,7 +399,7 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 			}
 			case 'community.createPost': {
 				const post = {
-					id: `post-${request.commandId.slice(0, 8)}`,
+					id: `post-${request.commandId}`,
 					authorId: session.userId ?? 'anon',
 					authorName: session.displayName ?? 'You',
 					body: String(input.body ?? ''),
@@ -422,7 +430,7 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 										comments: [
 											...post.comments,
 											{
-												id: `c-${request.commandId.slice(0, 8)}`,
+												id: `c-${request.commandId}`,
 												authorId: session.userId ?? 'anon',
 												authorName: session.displayName ?? 'You',
 												body: String(input.body ?? ''),
@@ -465,7 +473,7 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 						members: [
 							...world.access.members,
 							{
-								id: `invite-${request.commandId.slice(0, 8)}`,
+								id: `invite-${request.commandId}`,
 								name: String(input.email),
 								email: String(input.email),
 								role: String(input.role ?? 'member')
@@ -641,15 +649,37 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 				break;
 			}
 			case 'inventory.transfer': {
+				const quantity = Number(input.quantity ?? 1);
+				const item = world.inventory.items.find((entry) => entry.id === input.itemId);
+				if (!Number.isFinite(quantity) || quantity <= 0 || item === undefined || item.quantity < quantity) {
+					const result: UiCommandResult = {
+						status: 'rejected',
+						commandId: request.commandId,
+						code: 'INVALID_TRANSFER',
+						message: 'Transfer quantity exceeds available stock'
+					};
+					seenCommands.set(request.commandId, result);
+					return result;
+				}
 				world = {
 					...world,
-					inventory: transferItem(world.inventory, String(input.itemId), Number(input.quantity ?? 1))
+					inventory: transferItem(world.inventory, String(input.itemId), quantity)
 				};
 				snapshot('inventory');
 				break;
 			}
 			case 'mail.claim': {
 				const message = world.mail.messages.find((entry) => entry.id === input.id);
+				if (message === undefined || message.claimed) {
+					const result: UiCommandResult = {
+						status: 'rejected',
+						commandId: request.commandId,
+						code: 'ALREADY_CLAIMED',
+						message: 'Mail attachment is already claimed'
+					};
+					seenCommands.set(request.commandId, result);
+					return result;
+				}
 				world = {
 					...world,
 					mail: {
@@ -658,7 +688,7 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 						)
 					},
 					wallet:
-						message?.attachment !== undefined
+						message.attachment !== undefined
 							? { ...world.wallet, balance: world.wallet.balance + 25 }
 							: world.wallet
 				};
@@ -712,6 +742,7 @@ export function createMemoryUiClient(options: MemoryClientOptions = {}): MemoryU
 		refresh: async (channel) => {
 			snapshot(channel);
 		},
+		read: (channel) => (channel in world ? world[channel as keyof CommunityWorld] : undefined),
 		world: () => world,
 		setSession: (next) => {
 			session = next;

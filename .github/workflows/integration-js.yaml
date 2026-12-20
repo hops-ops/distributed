@@ -42,7 +42,7 @@ jobs:
 
       - name: Run package compatibility checks on current Node
         if: matrix.node-version == '24'
-        run: npm run check && npm run pack:smoke && npm run publint
+        run: npm run check && npm run build && npm run pack:smoke && npm run publint
 
       - name: Install UI package dependencies
         working-directory: js/ui
@@ -56,4 +56,4 @@ jobs:
       - name: Run UI package compatibility checks on current Node
         if: matrix.node-version == '24'
         working-directory: js/ui
-        run: npm run check && npm run pack:smoke && npm run publint
+        run: npm run check && npm run build && npm run pack:smoke && npm run publint
