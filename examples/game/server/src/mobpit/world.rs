@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::assets::ContentCatalog;
 use super::board::Leaderboards;
 use super::directory::CrawlerDirectory;
 use super::store::{CelldOptions, CrawlerCells};
@@ -90,6 +91,7 @@ pub struct MobPitWorld {
     projection: Arc<OnceLock<ProjectionBus>>,
     directory: OnceLock<CrawlerDirectory>,
     rooms: OnceLock<ZoneStatusView>,
+    assets: OnceLock<ContentCatalog>,
     bus_url: String,
     read_models_url: String,
 }
@@ -126,6 +128,7 @@ impl MobPitWorld {
             read_models_url: options.read_models_url(),
             directory: OnceLock::new(),
             rooms: OnceLock::new(),
+            assets: OnceLock::new(),
             boot: random_hex(8),
             data_dir: options.data_dir,
             cells: Arc::new(CrawlerCells::new(&options.celld)?),
@@ -179,11 +182,25 @@ impl MobPitWorld {
         self.rooms
             .set(rooms)
             .map_err(|_| "projection already attached".to_string())?;
+        let analytics = crate::analytics::start(crate::analytics::SinkMode::from_env());
+        crate::analytics::spawn_forwarder(bus.pool().clone(), analytics.client);
         self.projection
             .set(bus)
             .map_err(|_| "projection already attached".to_string())?;
+        let catalog = ContentCatalog::open(&self.data_dir.join("assets.db")).await?;
+        catalog.publish_builtin_packs().await?;
+        self.assets
+            .set(catalog)
+            .map_err(|_| "content catalog already attached".to_string())?;
         tokio::spawn(feed_board(Arc::downgrade(self)));
         Ok(())
+    }
+
+    /// Content-pack asset catalog, attached with the projection.
+    pub fn assets(&self) -> Result<&ContentCatalog, String> {
+        self.assets
+            .get()
+            .ok_or_else(|| "content catalog is not attached".into())
     }
 
     /// The attached projection bus, if any.

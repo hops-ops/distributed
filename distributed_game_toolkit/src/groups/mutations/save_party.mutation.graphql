@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the party's post-transition `PartyState`.
+mutation SaveParty {
+  upsert_parties(object: $input.party)
+}

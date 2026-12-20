@@ -43,6 +43,16 @@ pub enum CausalDispatchError {
     /// command ID is released: retrying it runs the command again.
     ConcurrentWrite,
     Internal(String),
+    /// The caller's [`crate::rate_limit::RateLimiter`] refused the command
+    /// before the aggregate was loaded or the handler ran.
+    RateLimited {
+        /// Seconds the caller should wait (`Retry-After`).
+        retry_after_secs: u64,
+        /// Quota remaining (always 0 on a refusal).
+        remaining: u32,
+        /// Configured ceiling.
+        limit: u32,
+    },
 }
 
 impl CausalDispatchError {
@@ -65,6 +75,7 @@ impl CausalDispatchError {
             },
             Self::ConcurrentWrite => "CONCURRENT_WRITE",
             Self::Internal(_) => "INTERNAL",
+            Self::RateLimited { .. } => "RATE_LIMITED",
         }
     }
 
@@ -79,6 +90,7 @@ impl CausalDispatchError {
             Self::Handler(error) => error.status_code(),
             Self::ConcurrentWrite => 503,
             Self::Internal(_) => 500,
+            Self::RateLimited { .. } => 429,
         }
     }
 
@@ -94,6 +106,7 @@ impl CausalDispatchError {
             Self::Handler(error) => error.client_facing_message(),
             Self::ConcurrentWrite => "command conflicted with concurrent writes; retry".into(),
             Self::Internal(_) => "internal error".into(),
+            Self::RateLimited { .. } => "rate limit exceeded".into(),
         }
     }
 }

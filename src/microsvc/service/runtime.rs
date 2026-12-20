@@ -111,6 +111,12 @@ pub struct Service {
     dead_letters: Option<crate::microsvc::dead_letters::DeadLetterRecords>,
     /// How long a redrive's dispatch may run ([`Service::redrive_timeout`]).
     redrive_timeout: std::time::Duration,
+    /// Optional per-principal admission control, checked before a typed
+    /// command loads its aggregate or runs its handler.
+    rate_limit: Option<Arc<dyn crate::rate_limit::RateLimiter>>,
+    /// Opt-in product analytics. Capture never fails a command.
+    #[cfg(feature = "analytics")]
+    analytics: Option<crate::analytics::AnalyticsClient>,
 }
 
 impl Service {
@@ -139,7 +145,22 @@ impl Service {
             ledger_compaction: None,
             dead_letters: None,
             redrive_timeout: crate::microsvc::dead_letters::REDRIVE_TIMEOUT,
+            rate_limit: None,
+            #[cfg(feature = "analytics")]
+            analytics: None,
         }
+    }
+
+    /// Record every typed command this service dispatches as a product
+    /// analytics event. Capture is non-blocking: a full queue or a down sink
+    /// drops the event and never fails the command.
+    ///
+    /// Requires the `analytics` feature. HTTP command routes, GraphQL, gRPC,
+    /// the bus and in-process [`Self::dispatch_causal`] share this path.
+    #[cfg(feature = "analytics")]
+    pub fn with_analytics(mut self, client: crate::analytics::AnalyticsClient) -> Self {
+        self.analytics = Some(client);
+        self
     }
 
     /// Refuse writes while `lifecycle` is closed: commands, typed commands
@@ -166,6 +187,25 @@ impl Service {
         } else {
             Err(HandlerError::ApplicationReloading)
         }
+    }
+
+    /// Refuse typed commands that exceed `limiter` before the aggregate is
+    /// loaded or the handler runs.
+    ///
+    /// Keys come from the request [`Session`] (user id, API key, IP, command
+    /// name) according to the limiter's policy. A refusal is
+    /// [`CausalDispatchError::RateLimited`] (`429`).
+    pub fn with_rate_limit(
+        mut self,
+        limiter: impl crate::rate_limit::RateLimiter + 'static,
+    ) -> Self {
+        self.rate_limit = Some(Arc::new(limiter));
+        self
+    }
+
+    /// The limiter set by [`Self::with_rate_limit`].
+    pub fn rate_limiter(&self) -> Option<&dyn crate::rate_limit::RateLimiter> {
+        self.rate_limit.as_deref()
     }
 
     /// Mount `POST /{command}` HTTP routes.
@@ -986,6 +1026,10 @@ impl Service {
     ) -> Result<CausalDispatchResult, CausalDispatchError> {
         #[cfg(feature = "metrics")]
         let started = Instant::now();
+        #[cfg(feature = "analytics")]
+        let analytics_capture = self.analytics.as_ref().and_then(|client| {
+            crate::analytics::CommandCapture::begin(client, command, command_id, &input, &session)
+        });
         #[cfg(feature = "otel")]
         let span_message = Message {
             id: Some(command_id.to_string()),
@@ -1039,6 +1083,10 @@ impl Service {
                 started.elapsed(),
             );
         }
+        #[cfg(feature = "analytics")]
+        if let Some(capture) = analytics_capture {
+            capture.finish(&result);
+        }
         result
     }
 
@@ -1053,6 +1101,7 @@ impl Service {
     ) -> Result<CausalDispatchResult, CausalDispatchError> {
         self.ensure_mutations_open()
             .map_err(CausalDispatchError::Handler)?;
+        self.enforce_rate_limit(command, &session).await?;
         let service_id = self.name().ok_or_else(|| {
             CausalDispatchError::Internal(
                 "typed causal dispatch requires Service::named identity".into(),
@@ -1070,6 +1119,30 @@ impl Service {
                 seal_modeled_projection,
             )
             .await
+    }
+
+    async fn enforce_rate_limit(
+        &self,
+        command: &str,
+        session: &Session,
+    ) -> Result<(), CausalDispatchError> {
+        let Some(limiter) = self.rate_limit.as_ref() else {
+            return Ok(());
+        };
+        match limiter
+            .check(crate::rate_limit::RateLimitRequest { session, command })
+            .await
+        {
+            Ok(decision) if decision.allowed => Ok(()),
+            Ok(decision) => Err(CausalDispatchError::RateLimited {
+                retry_after_secs: decision.retry_after_secs(),
+                remaining: decision.remaining,
+                limit: decision.limit,
+            }),
+            Err(error) => Err(CausalDispatchError::Internal(format!(
+                "rate limiter failed: {error}"
+            ))),
+        }
     }
 
     /// Resolve one client-created command ID without accepting a command name.

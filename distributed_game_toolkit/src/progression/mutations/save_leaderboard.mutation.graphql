@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the board's post-transition `LeaderboardState`.
+mutation SaveLeaderboard {
+  upsert_leaderboards(object: $input.leaderboard)
+}

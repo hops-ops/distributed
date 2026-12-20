@@ -854,6 +854,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_assets"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "distributed",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "distributed_game"
 version = "0.1.0"
 dependencies = [
@@ -888,6 +901,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_toolkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "distributed",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "distributed_leaderboard"
 version = "0.1.0"
 dependencies = [
@@ -910,6 +935,22 @@ dependencies = [
  "quote",
  "sha2 0.10.9",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "distributed_mcp"
+version = "0.1.0"
+dependencies = [
+ "async-graphql",
+ "async-trait",
+ "axum",
+ "distributed",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1149,10 +1190,13 @@ dependencies = [
 name = "game_demos"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "clap",
  "distributed",
+ "distributed_assets",
  "distributed_game",
+ "distributed_game_toolkit",
  "distributed_leaderboard",
  "futures-util",
  "game_sim",
@@ -1778,10 +1822,12 @@ name = "mobpit_service"
 version = "0.1.0"
 dependencies = [
  "async-graphql",
+ "async-trait",
  "axum",
  "distributed",
  "distributed_game",
  "distributed_leaderboard",
+ "distributed_mcp",
  "futures-util",
  "game_demos",
  "mobpit_crawler",

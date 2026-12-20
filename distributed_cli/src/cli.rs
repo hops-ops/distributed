@@ -19,6 +19,7 @@ use crate::client_compiler::{
     check_client_project, compile_client, write_client_project, ClientCompileInput, ClientDocument,
     ClientSurfaceIdentity,
 };
+use crate::generate::{component_document_glob, generate, parse_name, GenerateKind};
 use crate::js_framework::watch_local_javascript;
 use crate::lifecycle::program::{self, UiOutput};
 use crate::lifecycle::{
@@ -64,6 +65,9 @@ pub enum DistributedCommands {
     Schema(SchemaArgs),
     /// Extract the embedded Distributed agent skills into a project
     Skills(SkillsArgs),
+    /// Scaffold an aggregate, saga, projection, route, or SvelteKit component
+    #[command(visible_alias = "g")]
+    Generate(GenerateArgs),
     /// Inspect, redrive and discard a service's dead letters
     DeadLetters(crate::operations::DeadLettersArgs),
     /// List a service's stopped projections and their repair handles
@@ -149,6 +153,56 @@ pub struct DevArgs {
     /// Maximum wait for another lifecycle build process
     #[arg(long, default_value_t = 10_000)]
     pub lock_timeout_ms: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct GenerateArgs {
+    #[command(subcommand)]
+    pub command: GenerateCommands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GenerateCommands {
+    /// Scaffold a `#[sourced]` aggregate with snapshot, commands, events, and tests
+    Aggregate(GenerateTargetArgs),
+    /// Scaffold a `SagaDefinition` process manager with compensation and tests
+    Saga(GenerateTargetArgs),
+    /// Scaffold a snapshot read model, `projection!` descriptor, and tests
+    Projection(GenerateTargetArgs),
+    /// Scaffold a `Routes::for_aggregate` module
+    Route(GenerateTargetArgs),
+    /// Pilot: scaffold a SvelteKit query, bindings, island declaration, and view
+    Component(GenerateComponentArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GenerateComponentArgs {
+    #[command(flatten)]
+    pub target: GenerateTargetArgs,
+    /// Client manifest used to validate the selected surface. Does not write generated client output.
+    #[arg(long)]
+    pub manifest: PathBuf,
+    /// Role surface to validate.
+    #[arg(long)]
+    pub role: Option<String>,
+    /// Application surface to validate.
+    #[arg(long)]
+    pub surface: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct GenerateTargetArgs {
+    /// Type name (`Order`, `order`, or `order-item`)
+    pub name: String,
+    /// Project root that will receive `src/...` files
+    #[arg(long, default_value = ".")]
+    pub path: PathBuf,
+    /// Print the files that would be written; do not touch the filesystem
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Overwrite files whose on-disk content differs from the generator output
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -453,6 +507,7 @@ pub fn run(args: &DistributedArgs) -> Result<(), Box<dyn Error>> {
             SkillsCommands::Init(init) => run_skills_init(init),
             SkillsCommands::List => run_skills_list(),
         },
+        DistributedCommands::Generate(generate) => run_generate(generate),
         DistributedCommands::DeadLetters(args) => print(crate::operations::run_dead_letters(args)),
         DistributedCommands::Projections(args) => print(crate::operations::run_projections(args)),
         DistributedCommands::Outbox(args) => print(crate::operations::run_outbox(args)),
@@ -869,6 +924,163 @@ fn run_skills_list() -> Result<(), Box<dyn Error>> {
         println!("{:width$}  {}", skill.name, skill.description);
     }
     Ok(())
+}
+
+fn run_generate(args: &GenerateArgs) -> Result<(), Box<dyn Error>> {
+    let (kind, target) = match &args.command {
+        GenerateCommands::Aggregate(target) => (GenerateKind::Aggregate, target),
+        GenerateCommands::Saga(target) => (GenerateKind::Saga, target),
+        GenerateCommands::Projection(target) => (GenerateKind::Projection, target),
+        GenerateCommands::Route(target) => (GenerateKind::Route, target),
+        GenerateCommands::Component(component) => (GenerateKind::Component, &component.target),
+    };
+    let name = parse_name(&target.name)?;
+    let mut project = generate(kind, &name);
+    let root = absolute_path(&target.path)?;
+    if kind == GenerateKind::Component {
+        let GenerateCommands::Component(component) = &args.command else {
+            unreachable!("component generate args");
+        };
+        validate_component_surface(component, &project)?;
+        let inventory = component_clients_inventory(&root, component, &name)?;
+        project.files.push(crate::GeneratedFile {
+            path: "distributed.clients.json".into(),
+            contents: inventory,
+            mode: None,
+        });
+    }
+    if target.dry_run {
+        println!(
+            "dry-run: {} {} would write {} file(s) under {}",
+            kind.as_str(),
+            name.pascal,
+            project.files.len(),
+            display_path(&root)
+        );
+        for file in &project.files {
+            println!("  {}", file.path);
+            println!("{}", file.contents);
+        }
+        return Ok(());
+    }
+    if !root.exists() {
+        return Err(format!("project path {} does not exist", root.display()).into());
+    }
+    if !root.is_dir() {
+        return Err(format!("project path {} is not a directory", root.display()).into());
+    }
+    for file in &project.files {
+        let dest = root.join(&file.path);
+        if dest.exists() && !target.force {
+            let existing = fs::read_to_string(&dest).unwrap_or_default();
+            if existing == file.contents {
+                println!("unchanged {}", display_path(&dest));
+                continue;
+            }
+            return Err(format!(
+                "{} already exists; re-run with --force to overwrite or --dry-run to preview",
+                dest.display()
+            )
+            .into());
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, &file.contents)?;
+        println!("created {}", display_path(&dest));
+    }
+    Ok(())
+}
+
+fn validate_component_surface(
+    args: &GenerateComponentArgs,
+    project: &crate::GeneratedProject,
+) -> Result<(), Box<dyn Error>> {
+    let manifest_path = if args.manifest.is_absolute() {
+        args.manifest.clone()
+    } else {
+        absolute_path(&args.target.path)?.join(&args.manifest)
+    };
+    let manifest_source =
+        read_utf8_bounded(&manifest_path, MAX_CLIENT_MANIFEST_BYTES, "client manifest")?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_source)
+        .map_err(|error| format!("parse client manifest {}: {error}", manifest_path.display()))?;
+    let selector = match (&args.role, &args.surface) {
+        (Some(role), None) => ClientSurfaceIdentity::role(role.clone()),
+        (None, Some(surface)) => {
+            let (eligible_roles, schema_roles) =
+                application_roles_from_manifest(&manifest, surface)?;
+            ClientSurfaceIdentity::application(surface.clone(), eligible_roles, schema_roles)
+        }
+        _ => {
+            return Err(
+                "generate component requires exactly one of --role <name> or --surface <name>"
+                    .into(),
+            );
+        }
+    };
+    let documents = project
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(".query.graphql"))
+        .map(|file| ClientDocument::new(file.path.clone(), file.contents.clone()))
+        .collect::<Vec<_>>();
+    compile_client(ClientCompileInput::from_manifest_json(
+        manifest, selector, documents,
+    )?)?;
+    Ok(())
+}
+
+fn component_clients_inventory(
+    root: &Path,
+    args: &GenerateComponentArgs,
+    name: &crate::generate::GenerateName,
+) -> Result<String, Box<dyn Error>> {
+    let glob = component_document_glob(name);
+    let surface = args
+        .surface
+        .clone()
+        .or_else(|| args.role.clone())
+        .ok_or("generate component requires --role or --surface")?;
+    let path = root.join("distributed.clients.json");
+    let mut inventory = if path.exists() {
+        let source = fs::read_to_string(&path)?;
+        serde_json::from_str::<serde_json::Value>(&source)
+            .map_err(|error| format!("parse {}: {error}", path.display()))?
+    } else {
+        serde_json::json!({
+            "schema_version": 1,
+            "clients": []
+        })
+    };
+    let clients = inventory
+        .get_mut("clients")
+        .and_then(|value| value.as_array_mut())
+        .ok_or("distributed.clients.json must contain a clients array")?;
+    if let Some(client) = clients.iter_mut().find(|client| {
+        client.get("module").and_then(|value| value.as_str()) == Some("$distributed")
+    }) {
+        let documents = client
+            .get_mut("documents")
+            .and_then(|value| value.as_array_mut())
+            .ok_or("distributed.clients.json client documents must be an array")?;
+        if !documents
+            .iter()
+            .any(|value| value.as_str() == Some(glob.as_str()))
+        {
+            documents.push(serde_json::Value::String(glob));
+        }
+    } else {
+        clients.push(serde_json::json!({
+            "module": "$distributed",
+            "surface": surface,
+            "documents": [glob],
+            "output": "src/lib/generated/distributed"
+        }));
+    }
+    let mut rendered = serde_json::to_string_pretty(&inventory)?;
+    rendered.push('\n');
+    Ok(rendered)
 }
 
 fn run_skills_init(args: &SkillsInitArgs) -> Result<(), Box<dyn Error>> {

@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the pass's post-transition `SeasonPassState`.
+mutation SaveSeasonPass {
+  upsert_season_passes(object: $input.pass)
+}

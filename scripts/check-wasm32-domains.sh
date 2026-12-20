@@ -13,9 +13,10 @@
 #
 # A domain crate is any of:
 #   tests/e2e-ui/crates/*-domain, examples/game/server/crawler,
-#   game_services/crates/*-domain, game_services/crates/kernel
-# plus the framework crates domains depend on: distributed (no features) and
-# distributed_game (no features; the FactCommand derive), and distributed_game
+#   game_services/crates/*-domain, game_services/crates/kernel,
+#   domains/*/ (distributed_domain_<name> crates)
+# plus distributed, distributed_identity, distributed_toolkit, distributed_game_toolkit
+# and distributed_game without default features. Also check distributed_game
 # with `celld-zone` (the celld zone host: zones as Durable Objects), plus the
 # game zones hosted that way (examples/game/server/rooms).
 #
@@ -36,11 +37,15 @@ target_dir=${CARGO_TARGET_DIR:-$root/target/wasm32-domains}
 manifests() {
   echo Cargo.toml
   echo distributed_game/Cargo.toml
+  echo distributed_game_toolkit/Cargo.toml
+  echo distributed_identity/Cargo.toml
+  echo distributed_toolkit/Cargo.toml
   for manifest in tests/e2e-ui/crates/*-domain/Cargo.toml \
     examples/game/server/crawler/Cargo.toml \
     examples/game/server/rooms/Cargo.toml \
     game_services/crates/*-domain/Cargo.toml \
-    game_services/crates/kernel/Cargo.toml; do
+    game_services/crates/kernel/Cargo.toml \
+    domains/*/Cargo.toml; do
     case "$manifest" in
       tests/e2e-ui/crates/blob-domain/Cargo.toml) continue ;;
     esac
@@ -57,11 +62,11 @@ fi
 failed=0
 for manifest in $(manifests); do
   printf '==> wasm32 %s\n' "$manifest"
-  if [ "$manifest" = Cargo.toml ] || [ "$manifest" = distributed_game/Cargo.toml ]; then
-    features="--no-default-features"
-  else
-    features=""
-  fi
+  case "$manifest" in
+    Cargo.toml|distributed_game/Cargo.toml|distributed_game_toolkit/Cargo.toml|distributed_identity/Cargo.toml|distributed_toolkit/Cargo.toml)
+      features="--no-default-features" ;;
+    *) features="" ;;
+  esac
   # shellcheck disable=SC2086 # $features is intentionally word-split.
   if ! "$cargo" build --quiet --lib --target "$target" --manifest-path "$manifest" \
     --target-dir "$target_dir" $features; then

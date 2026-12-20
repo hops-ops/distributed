@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the lobby's post-transition `LobbyState`.
+mutation SaveLobby {
+  upsert_lobbies(object: $input.lobby)
+}

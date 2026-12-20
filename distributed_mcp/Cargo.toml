@@ -1,0 +1,42 @@
+[package]
+name = "distributed_mcp"
+description = "MCP server for `distributed`: curated command, query and read-model tools with permission-scoped discovery and execution."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = ["http"]
+# Streamable HTTP transport (`POST /mcp`) on the same axum stack `distributed`
+# uses for GraphQL and command routes.
+http = ["distributed/http", "dep:axum"]
+# `InputSchema::of::<T>()` from a `schemars::JsonSchema` type.
+schemars = ["dep:schemars"]
+# `GraphqlQuery`: run curated reads through `GraphqlEngine` so row policies match GraphQL.
+graphql = ["distributed/graphql", "distributed/sqlite", "dep:async-graphql"]
+
+[dependencies]
+async-trait = "0.1"
+distributed = { workspace = true }
+serde = { version = "1.0.210", features = ["derive"] }
+serde_json = "1.0.128"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt", "sync"] }
+uuid = { version = "1", features = ["v7"] }
+axum = { version = "0.8", optional = true }
+schemars = { version = "0.8", optional = true }
+async-graphql = { version = "7", optional = true }
+
+[dev-dependencies]
+distributed = { path = "..", default-features = false, features = ["graphql", "sqlite"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+axum = { version = "0.8" }
+http-body-util = "0.1"

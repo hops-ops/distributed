@@ -232,6 +232,13 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 	const ctx = canvas.getContext('2d')!;
 	const keys = new Set<string>();
 	const down = (e: KeyboardEvent) => {
+		const target = e.target as HTMLElement | null;
+		const typing =
+			target?.tagName === 'TEXTAREA' ||
+			target?.tagName === 'SELECT' ||
+			target?.tagName === 'BUTTON' ||
+			(target?.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox');
+		if (typing) return;
 		if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyE', 'KeyQ'].includes(e.code)) e.preventDefault();
 		keys.add(e.code);
 	};

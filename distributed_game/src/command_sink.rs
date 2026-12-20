@@ -384,6 +384,7 @@ fn classify(error: CausalDispatchError) -> FactError {
     match &error {
         CausalDispatchError::InProgress
         | CausalDispatchError::ConcurrentWrite
+        | CausalDispatchError::RateLimited { .. }
         | CausalDispatchError::Internal(_) => FactError::Retryable(detail),
         CausalDispatchError::Rejected { status, .. }
             if *status >= 500 || matches!(*status, 408 | 429) =>

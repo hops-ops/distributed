@@ -35,8 +35,11 @@ jobs:
             jq -e --arg version "${RELEASE_TAG#v}" '
               [.packages[] | select(.publish != [])] |
               (map(.name) | sort) == [
-                "distributed", "distributed_cli", "distributed_game",
-                "distributed_game_macros", "distributed_leaderboard", "distributed_macros"
+                "distributed", "distributed_assets", "distributed_cli",
+                "distributed_domain_commerce", "distributed_game",
+                "distributed_game_macros", "distributed_game_toolkit",
+                "distributed_identity", "distributed_leaderboard", "distributed_macros",
+                "distributed_mcp", "distributed_toolkit"
               ] and all(.version == $version)'
 
       - name: Verify npm package exists
@@ -76,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [distributed_game, distributed_leaderboard]
+        crate: [distributed_assets, domains/commerce, distributed_game, distributed_game_toolkit, distributed_identity, distributed_leaderboard, distributed_mcp]
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
@@ -84,8 +87,17 @@ jobs:
       manifest_path: ${{ matrix.crate }}/Cargo.toml
       cargo_publish_args: "--locked"
 
-  publish-cli:
+  publish-toolkit:
     needs: publish-extensions
+    uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
+    secrets:
+      crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
+    with:
+      manifest_path: distributed_toolkit/Cargo.toml
+      cargo_publish_args: "--locked"
+
+  publish-cli:
+    needs: publish-toolkit
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}

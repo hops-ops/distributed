@@ -12,7 +12,7 @@ jobs:
   quality:
     name: Distributed JS client quality (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -29,7 +29,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
-          cache-dependency-path: js/package-lock.json
+          cache-dependency-path: |
+            js/package-lock.json
+            js/ui/package-lock.json
+            js/domains/commerce/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -40,4 +43,22 @@ jobs:
 
       - name: Run package compatibility checks on current Node
         if: matrix.node-version == '24'
-        run: npm run check && npm run pack:smoke && npm run publint
+        run: npm run check && npm run build && npm run pack:smoke && npm run publint
+
+      - name: Install UI package dependencies
+        working-directory: js/ui
+        run: npm ci
+
+      - name: Run UI package quality checks on the minimum supported Node
+        if: matrix.node-version == '20'
+        working-directory: js/ui
+        run: npm run quality
+
+      - name: Run UI package compatibility checks on current Node
+        if: matrix.node-version == '24'
+        working-directory: js/ui
+        run: npm run check && npm run build && npm run pack:smoke && npm run publint
+
+      - name: Check commerce domain UI
+        working-directory: js/domains/commerce
+        run: npm ci && npm test

@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the preferences' post-transition `CommunicationPreferencesState`.
+mutation SaveCommunicationPreferences {
+  upsert_communication_preferences(object: $input.preferences)
+}

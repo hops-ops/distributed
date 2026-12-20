@@ -142,8 +142,7 @@ They hold the conformance instances above, backend-specific modules, and
 scenarios across components. `tests/services` holds the demo-style scenarios
 (`todos`, `bomberman`, `sagas`, `saga_transfer`, `microsvc`).
 
-`distributed_cli/tests`, `distributed_game/tests` and
-`distributed_leaderboard/tests` are the same layer for those crates.
+`distributed_cli/tests`, `distributed_game/tests`, `distributed_game_toolkit/tests`, `distributed_leaderboard/tests`, `distributed_mcp/tests`, `distributed_assets/tests`, `distributed_identity/tests`, `distributed_toolkit/tests` are the same layer for those crates.
 
 ### Full stack
 

@@ -4786,3 +4786,58 @@ async fn now_input_default_is_the_host_clock_never_the_callers_value() {
         Err(CausalDispatchError::CommandIdReuse)
     ));
 }
+
+static RATE_LIMIT_HANDLER_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+async fn counting_pong(
+    ctx: &CausalCommandContext<'_, ()>,
+    input: NoInput,
+) -> Result<PreparedCommand<Succeeded<Pong>>, HandlerError> {
+    RATE_LIMIT_HANDLER_RUNS.fetch_add(1, Ordering::SeqCst);
+    pong(ctx, input).await
+}
+
+#[tokio::test]
+async fn rate_limit_refuses_before_the_handler_runs() {
+    RATE_LIMIT_HANDLER_RUNS.store(0, Ordering::SeqCst);
+    let limiter = crate::rate_limit::InMemoryRateLimiter::new(
+        crate::rate_limit::RateLimitPolicy::per_principal(crate::rate_limit::Quota::per_window(
+            1,
+            std::time::Duration::from_secs(60),
+        )),
+    );
+    let service = command_service(
+        command_routes()
+            .typed_command(pong_command("test.ping"))
+            .handle(counting_pong),
+    )
+    .with_rate_limit(limiter);
+
+    let mut alice = Session::new();
+    alice.set(crate::microsvc::USER_ID_KEY, "alice");
+    let mut bob = Session::new();
+    bob.set(crate::microsvc::USER_ID_KEY, "bob");
+
+    dispatch_command(&service, "test.ping", json!({}), alice.clone())
+        .await
+        .expect("first alice command is inside quota");
+    assert_eq!(RATE_LIMIT_HANDLER_RUNS.load(Ordering::SeqCst), 1);
+
+    let denied = dispatch_command(&service, "test.ping", json!({}), alice)
+        .await
+        .expect_err("second alice command exceeds quota");
+    assert!(
+        matches!(denied, CausalDispatchError::RateLimited { .. }),
+        "{denied:?}"
+    );
+    assert_eq!(
+        RATE_LIMIT_HANDLER_RUNS.load(Ordering::SeqCst),
+        1,
+        "handler must not run after the quota is exhausted"
+    );
+
+    dispatch_command(&service, "test.ping", json!({}), bob)
+        .await
+        .expect("bob has a separate quota");
+    assert_eq!(RATE_LIMIT_HANDLER_RUNS.load(Ordering::SeqCst), 2);
+}

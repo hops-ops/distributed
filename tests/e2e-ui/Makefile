@@ -254,7 +254,7 @@ test-domain:
 	cargo test -p todo-domain -p chat-domain -p blob-domain $(CARGO_TEST_FLAGS)
 
 test-suite:
-	cargo test -p e2e-suite --test behavioral $(CARGO_TEST_FLAGS)
+	cargo test -p e2e-suite --test behavioral --test analytics --test toolkit_review $(CARGO_TEST_FLAGS)
 
 ## Browser e2e (Playwright). Requires make up + make run; the browser uses
 ## PUBLIC_ORIGIN (:8791), which serves the API and proxies the UI.
@@ -290,7 +290,7 @@ ui-test:
 check: application-build
 	cargo check --workspace
 	cargo test -p todo-domain -p chat-domain -p blob-domain --no-run
-	cargo test -p e2e-suite --test behavioral --no-run
+	cargo test -p e2e-suite --test behavioral --test analytics --no-run
 
 clean: stop
 	cargo clean

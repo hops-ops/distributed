@@ -58,8 +58,14 @@ Once published, `cargo install distributed_cli` installs a matching
 CLI built from that checkout. From a checkout, run the CLI with
 `cargo run -p distributed_cli --bin distributed -- <cmd>`; application
 checkouts such as [`tests/e2e-ui`](../../tests/e2e-ui/) wrap this as `make run`.
-The CLI does not generate a project. `distributed skills init` installs agent
-skills that describe the service layout; see `distributed-usage`.
+`distributed generate` (`distributed g`) scaffolds an aggregate, saga,
+projection, route, or SvelteKit component (`--dry-run` to preview). The
+component pilot validates the selected client surface and registers its query
+glob in `distributed.clients.json`. `distributed skills init`
+installs agent skills that describe the service layout; see `distributed-usage`,
+`distributed-aggregate`, `distributed-saga`, `distributed-read-model`, and
+`distributed-service`. First-party copies of the new skills also live in
+`.cursor/skills/`.
 
 ```bash
 cd orders

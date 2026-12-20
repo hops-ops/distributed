@@ -15,7 +15,7 @@ default = []
 # Tokio-driven fact worker (`spawn_fact_worker`). Core stays runtime-agnostic.
 runtime = ["dep:tokio"]
 # Adapter that commits facts into a `distributed` AggregateCell.
-cell = ["dep:distributed", "dep:sha2", "dep:base64"]
+cell = ["dep:distributed"]
 # `command_sink::CommandFactSink` over `CelldCommandHost` /
 # `Service` (a local service over any repository, or celld cells
 # over HTTP). The sink itself is portable (`cell`).
@@ -35,11 +35,21 @@ metrics = []
 bots = ["net", "dep:tokio-tungstenite", "dep:futures-util", "tokio/rt-multi-thread"]
 # axum WebSocket zone server with signed-ticket admission (+ /metrics).
 # HMAC-signed admission tickets (`ticket`) without the axum server (the
-# celld zone host admits players with it).
-ticket = ["dep:hmac", "dep:sha2", "dep:base64"]
-net = ["runtime", "metrics", "ticket", "dep:distributed", "dep:reqwest", "dep:axum", "dep:hmac", "dep:sha2", "dep:base64", "tokio/net", "tokio/macros", "tokio/io-util"]
+# celld zone host admits players with it). HMAC/SHA-256/base64 are crate
+# dependencies so `match_handoff` join tickets stay wasm32-clean.
+ticket = []
+net = ["runtime", "metrics", "ticket", "dep:distributed", "dep:reqwest", "dep:axum", "tokio/net", "tokio/macros", "tokio/io-util"]
+# Native HTTP clients for Agones / Fly match allocation (`match_handoff`).
+match-alloc = ["runtime", "dep:reqwest"]
 # `world::FencedLeaseOwnership`: zone ownership over `distributed::lease`.
 lease = ["dep:distributed"]
+# HS256 LiveKit access JWTs (`proximity_voice::LiveKitVoiceProvider`).
+# HMAC/SHA-256/base64 are already crate dependencies for match join tickets.
+# The router and in-memory provider compile without this feature.
+voice = []
+# Browser HRTF engine (`spatial_audio::web_audio`). Compiles only on
+# wasm32; native builds ignore the module even when the feature is on.
+web-audio = ["dep:web-sys", "dep:wasm-bindgen"]
 
 [dependencies]
 distributed_game_macros = { workspace = true }
@@ -49,9 +59,9 @@ tracing = "0.1"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
 distributed = { workspace = true, optional = true }
 axum = { version = "0.8", default-features = false, features = ["ws", "tokio", "http1"], optional = true }
-hmac = { version = "0.12", optional = true }
-sha2 = { version = "0.10", optional = true }
-base64 = { version = "0.23", optional = true }
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.23"
 tokio-tungstenite = { version = "0.30", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
@@ -60,6 +70,27 @@ worker = { version = "0.8", optional = true }
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", optional = true, features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioListener",
+    "AudioNode",
+    "AudioParam",
+    "AudioScheduledSourceNode",
+    "BaseAudioContext",
+    "BiquadFilterNode",
+    "BiquadFilterType",
+    "DistanceModelType",
+    "GainNode",
+    "MediaStream",
+    "MediaStreamAudioSourceNode",
+    "PannerNode",
+    "PanningModelType",
+] }
 
 [dev-dependencies]
 base64 = "0.23"
@@ -72,6 +103,7 @@ tokio = { version = "1", features = ["full", "test-util"] }
 tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 
 [[bin]]
 name = "game-bots"
@@ -101,6 +133,16 @@ required-features = ["cell"]
 [[test]]
 name = "content_rollout"
 path = "tests/content_rollout/main.rs"
+required-features = ["cell"]
+
+[[test]]
+name = "player_presence"
+path = "tests/player_presence/main.rs"
+required-features = ["cell"]
+
+[[test]]
+name = "match_instance"
+path = "tests/match_instance/main.rs"
 required-features = ["cell"]
 
 [[test]]

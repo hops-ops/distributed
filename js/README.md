@@ -3,6 +3,9 @@
 The generated, end-to-end typed client for
 [Distributed](https://github.com/hops-ops/distributed) services.
 
+Community and game HUD components live in the companion package
+[`@hops-ops/distributed-ui`](./ui/README.md) under `js/ui/`.
+
 Rust table, relationship, role, and command definitions produce one authorized
 client surface. `distributed client` combines that surface with application GraphQL
 documents and emits typed operations, live companions, island metadata, and

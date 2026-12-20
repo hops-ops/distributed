@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the review's post-transition `ContentReviewState`.
+mutation SaveContentReview {
+  upsert_content_reviews(object: $input.review)
+}

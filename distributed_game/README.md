@@ -16,8 +16,9 @@ the same event-sourced storage the rest of `distributed` uses.
 persistence of outcomes, and world layout across servers.
 
 **It is not:** a renderer, a physics engine or a content pipeline. Bring
-your own physics and step it inside `on_tick`. The demos use Babylon.js in
-the browser, but the client SDK has no rendering dependency.
+your own physics and step it inside `on_tick`. The client SDK has no rendering dependency.
+The demos draw with [Babylon.js](../distributed_game_babylon/README.md)
+or [Three/WebGPU](../distributed_game_three/README.md).
 
 ## Contents
 
@@ -796,8 +797,10 @@ ctx.emit_keyed(killer, RecordKillInput { mob, tier }, &[&format_args!("m{id}"), 
   new after a restart); they share the principal's commit lane (order kept
   with `max_concurrent_commits > 1`) and wait in a host backlog rather
   than being dropped when the queue is full. `lifecycle::Lifecycle::of(&fact)`
-  decodes them in a sink. Mob Pit routes them to per-player celld presence
-  cells (`CommandFactSink::lifecycle_route`), ordered by stamp.
+  decodes them in a sink. `world::player_presence` (`PlayerPresence`,
+  feature `cell`, mount with `mount_player_presence`) is the per-player
+  cell that records those facts as `online` / `away` / `offline`, ordered
+  by stamp. Mob Pit routes them there (`CommandFactSink::lifecycle_route`).
 - Every fact carries a `FactStamp`: zone, activation (boot epoch), tick,
   host wall time `emitted_at_ms` (`Clock::unix_ms`; `ManualClock` in
   tests), content version, config version (`HostConfig::config_version`,
@@ -1196,13 +1199,14 @@ trait and its ABI (`run_abi`, `call_bytes`).
 
 | Feature | Adds | Deps |
 |---|---|---|
-| *(default)* | Zone/host runtime, facts queue, protocol, schema, replication, authoring derives, game surface, predicted steps (compiles to `wasm32-unknown-unknown`, where `#[predict]` exports its steps) | `serde`, `serde_json`, `distributed_game_macros` |
+| *(default)* | Zone/host runtime, facts queue, protocol, schema, replication, authoring derives, game surface, predicted steps (compiles to `wasm32-unknown-unknown`, where `#[predict]` exports its steps), `match_handoff` (`MatchInstance`, HMAC `JoinTicket`s, in-memory / Agones / Fly request builders, Spot failover) | `serde`, `serde_json`, `distributed_game_macros`, `hmac`, `sha2`, `base64` |
 | `runtime` | `spawn_fact_worker` on Tokio | `tokio` (rt, time, sync) |
 | `cell` | `cell::command_id_for` / `trusted_session` / `run_fact_batch`; `cell::fact_session_from_headers` / `session_stamp` for cells (also wasm32); `stamp_event_record`; the `world::zone_lease` and `world::zone_state` cell aggregates | `distributed`, `sha2`, `base64` |
 | `cell` (also) | `command_sink::CommandFactSink<H: FactHost>`: facts → commands through any fact host, routed by command (`FactRoute`); `world::zone_activity` | |
 | `command-host` | `FactHost` for `CelldCommandHost` / `Service` (`CelldFactSink`) | `cell` + `distributed/http` |
 | `celld-zone` | `celld_zone`: any `Zone` as a celld Durable Object (`ZoneObject`, `celld_zone_object!`, `forward_to_zone`), facts object to object (`CelldObjectHost`), `serve_cell` / `ZoneActivityCell` for the worker's cells (wasm32) | `cell`, `ticket`, `cloudflare-workers` + `js-sys`, `wasm-bindgen(-futures)` |
-| `ticket` | `ticket`: HS256 admission and transfer tickets without the axum server | `hmac`, `sha2`, `base64` |
+| `ticket` | `ticket`: HS256 admission and transfer tickets without the axum server | – (HMAC deps are always linked) |
+| `match-alloc` | native `reqwest` client for `AgonesAllocator` / `FlyMachinesAllocator` HTTP | `reqwest`, `tokio` |
 | `celld` | `celld::CelldFactSink` (the command sink over a remote-only `CelldCommandHost`): facts → celld cells over the internal HTTP path; `celld::CellZoneOwnership`: zone leases in celld `ZoneLease` cells; `celld::CellZoneStateStore`: hibernation snapshots in celld `ZoneState` cells | `command-host` + `reqwest`, `uuid` |
 | `cloudflare-workers` | `world::zone_state::celld_worker`: the `zone-state/{zone}` route of a celld worker (cell + R2 bucket binding for large snapshots) | `cell` + `worker` |
 | `metrics` | `metrics::GameMetrics` per-zone Prometheus text | – |
@@ -1478,6 +1482,12 @@ ledger reservation and commit.
 | `ZoneStateStore` (`celld::CellZoneStateStore`; `MemoryZoneStateStore` for unit tests) | hibernation snapshots (async `load` / `save` / `delete`), written under the claim's fencing token (stale writers get `StateError::Stale`, counted in `distributed_game_hibernation_saves_total{outcome="stale"}` and logged to stderr, never silently dropped). On celld each zone's snapshot is its own `ZoneState:{zone}` cell (`world::zone_state`): inline up to 64 KiB, larger ones in the worker's R2 bucket with the digest in the cell; saves and deletes publish `zone_state.saved` / `zone_state.deleted` with a `ZoneSnapshotStatus { zone_id, token, stored, content_version, bytes }` (no bytes). `LocalOwnership` seeds its tokens from the Unix time (µs) at creation, so a restarted host still outranks the snapshots its previous run saved. |
 | `world::zone_status` (feature `cell`) | the read model of those events: `zone_leases` and `zone_snapshots` rows (`projection!` upserts of the state bodies), `projectors()` to mount on any consumer service and read-model store, and `ZoneStatus::of` → `Active { holder }` / `Hibernated { bytes }` / `Cold`. For views (world maps, minimaps): it answers "which zones are active or asleep?" without opening a cell per zone (on celld a read of a never-used cell creates it). Eventually consistent; ownership and restore always go to the cells. |
 | `world::watch` (`Watches`, `Watchers`, `TopicVersions`) | watched world views: a zone's typed list of the cells it watches; a cell's in-memory watcher leases; the zone's per-topic version guard (a late push or read never rolls back). On celld: `CelldZone::watch` + `celld_zone::CellWatchers`. |
+| `world::content_rollout` (feature `cell`) | a world's live content version as a cell: `content_rollout.start` freezes zones, then the cell applies and settles on its own schedule. Optional `manifest_url` + `manifest_sha256` on start (and on `ContentState`) are a CDN chunk-index pointer so celld cells and watchers push the pointer instead of streaming chunk meshes. Callers that omit the fields keep a version-only rollout. |
+| `world::player_presence` (feature `cell`) | per-player presence (`PlayerPresence:{principal}`) fed by lifecycle facts; late facts lose to a newer stamp. |
+| `world::chunk_grid` (`ChunkGrid`, `ChunkCoord`) | content-agnostic open-world chunks: configurable size and origin, 3×3 (or radius-N) neighbour observer sets, and seamless border handoffs between adjacent `celld_zone` chunks without doorways. |
+| `match_handoff` (`MatchInstance`, `JoinTicket`, `MatchAllocator`, `SpotFailover`) | instanced matches requested from an open-world zone: allocate a server (`SpotStandard` / `OnDemandRanked`), mint short-lived HMAC join tickets, checkpoint and fail a Spot server over inside 120 seconds by bumping `generation` so tickets for the evicted server stop verifying. Settlement is idempotent on `receipt_id` and returns players to their zone. |
+| `proximity_voice` (`ProximityVoiceRouter`, `VoiceRoomProvider`) | hearing-radius subscription plans over the chunk grid and `PlayerPresence` snapshots: proximity vs party/guild radio, block/mute/sanction filters, and `compute_subscription_delta` so an SFU only updates changed tracks. `InMemoryVoiceProvider` applies deltas locally. `LiveKitVoiceProvider` (`voice`) mints HS256 JWTs and returns `VoiceSubscriptionSync::Pending` with `UpdateSubscriptions` payloads the host must POST; it never reports those updates as applied. |
+| `spatial_audio` (`SpatialAudioScene`, distance/cone/pan/Doppler helpers) | renderer-agnostic 3D audio math. The `web-audio` feature adds `WebAudioSpatialEngine` (HRTF `PannerNode` graph) on wasm32; the panner owns distance/cone and the `GainNode` applies source gain only. |
 | `ZoneTopology` (`DottedTopology` default: `eldoria.port.docks` → `eldoria.port` → `eldoria`) | parent links for tier-up events. |
 
 **Per-zone host settings.** `GameServer::with_host_config(|zone_id, host|

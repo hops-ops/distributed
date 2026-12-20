@@ -58,7 +58,9 @@ traits — production swaps are one constructor line, never a handler change.
 
 ## Project layout
 
-There is no generator. Write a new service crate in this shape:
+Scaffold modules with `distributed generate` (`distributed g`):
+`aggregate`, `saga`, `projection`, `route`. `--dry-run` prints the files
+without writing. Then lay the crate out as:
 
 ```text
 orders/

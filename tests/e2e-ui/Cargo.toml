@@ -32,16 +32,19 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-distributed = { path = "../..", features = ["sqlite", "postgres", "http", "graphql", "metrics", "gateway-graphql-native"] }
+distributed = { path = "../..", features = ["sqlite", "postgres", "http", "graphql", "metrics", "gateway-graphql-native", "broadcast", "analytics"] }
+distributed_identity = { path = "../../distributed_identity", features = ["graphql"] }
+distributed_toolkit = { path = "../../distributed_toolkit", features = ["graphql"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 thiserror = "1"
 axum = "0.8"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres"] }
 jsonwebtoken = "9"
 rsa = "0.9"
 rand = "0.8"
 base64 = "0.22"
 uuid = { version = "1", features = ["v7"] }
+distributed_mcp = { path = "../../distributed_mcp", default-features = false, features = ["http", "graphql"] }

@@ -12,13 +12,22 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 |---|---|
 | `src/` | The `distributed` crate. `src/lib.rs` includes `README.md` as crate docs, so README Rust blocks are doctests. |
 | `distributed_macros/` | Proc macros, re-exported by `distributed`. Generated code names `distributed::…` paths, so it only works from another crate. |
-| `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `describe`, `schema`, …) and its library. |
+| `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `generate`, `describe`, `schema`, …) and its library. |
 | `distributed_game/`, `distributed_game_macros/` | The multiplayer zone runtime. |
+| `distributed_game_three/` | Reusable `three-rs-wasm` client renderer (scene, camera, mesh, WebGPU loop). |
+| `distributed_game_babylon/` | `@hops-ops/distributed-game-babylon`, the Babylon.js client renderer. |
+| `distributed_game_toolkit/` | Server-side game-service aggregates shared by multiple games. |
 | `distributed_leaderboard/` | Leaderboards as a projection target. |
+| `distributed_mcp/` | MCP server: curated command, query and read-model tools with permission-scoped discovery. |
+| `distributed_assets/` | Content-addressed asset and asset-pack registry. |
+| `distributed_identity/` | OIDC helpers, users, machine users, API keys, orgs, entitlements. |
+| `distributed_toolkit/` | Feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, and the agenda scheduler. |
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
 | `examples/quickstart/` | The no-Docker quickstart crate (workspace member). |
-| `js/` | `@hops-ops/distributed`, the JS/TS client. |
+| `js/ui/` | `@hops-ops/distributed-ui`, client-only Svelte 5 community and game HUD components. |
+| `domains/` | `distributed_domain_<name>` crates. Commerce lives in `domains/commerce/`. |
+| `js/` | `@hops-ops/distributed`, the JS/TS client. Domain UI lives in `js/domains/<name>/`. |
 | `tests/e2e-ui/` | The full-stack playground and template. Its own Cargo workspace and `Cargo.lock`. |
 | `tests/e2e-celld/` | The same application on celld cells. |
 | `examples/game/` | Game demos and the Mob Pit app. Its own workspace. |
@@ -75,6 +84,17 @@ default ports. The service URLs are the variables at the top of the
 cd js
 npm ci
 npm run quality   # typecheck, generated-file check, tests, pack smoke test, publint
+cd ui
+npm ci
+npm run quality   # typecheck, Svelte compile, SSR/client tests, pack smoke, publint
+```
+
+## Babylon.js game renderer
+
+```bash
+cd distributed_game_babylon
+npm ci
+npm run quality   # tsc --noEmit and unit tests
 ```
 
 ## The e2e-ui application
