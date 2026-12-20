@@ -297,11 +297,7 @@
 <main>
 	<canvas bind:this={canvas} tabindex="-1" aria-label="Mob Pit arena"></canvas>
 	<div class="vitals">
-		<svg viewBox="0 0 32 36" aria-hidden="true">
-			<path fill="#ffcb72" d="m16 0 15 6-2 18-13 12L3 24 1 6z"/>
-			<path fill="#171e26" d="m16 4 11 5-2 13-9 9-9-9L5 9z"/>
-			<path fill="#ffcb72" d="m16 7 3 5-1 7h4v2h-5v4h-2v-4h-5v-2h4l-1-7z"/>
-		</svg>
+		<img src="/crest.svg" alt="" />
 		<div class="identity">
 			<div><strong data-testid="user">{data.session?.user?.name ?? data.principal}</strong><small>{hp ?? '–'} HP</small></div>
 			<div class="meter"><div class:low={(hp ?? 100) < 30} style:width="{hp ?? 0}%"></div></div>
@@ -323,7 +319,7 @@
 	<PitMenu bind:open={menuOpen} bind:panel onresume={() => canvas?.focus()}>
 		<section hidden={!samples.includes(panel)} data-testid="community">
 			<small>Local demo · Sample data resets on reload. Other players won’t see changes.</small>
-			<CommunityHud principal={data.principal} displayName={data.session?.user?.name ?? data.principal} {panel} />
+			<CommunityHud principal={data.principal} displayName={data.session?.user?.name ?? data.principal} panel={menuOpen ? panel : ''} />
 		</section>
 		<section hidden={panel !== 'Controls'} data-testid="hud">
 			{#each controls as [key, action]}<div class="binding">{action}<kbd>{key}</kbd></div>{/each}
@@ -425,6 +421,7 @@
 	main {
 		--edge: clamp(0.8rem, 2vw, 1.6rem);
 		--gold: #ffcb72;
+		--dui-bg: #0e1922;
 		--dui-accent: var(--gold);
 		--dui-surface: #172630;
 		--dui-surface-2: #20333e;
@@ -435,7 +432,7 @@
 	canvas { display: block; width: 100%; height: 100%; outline: none; cursor: crosshair; }
 	.vitals, .location, .hints { position: absolute; display: flex; align-items: center; pointer-events: none; }
 	.vitals { left: var(--edge); top: var(--edge); gap: 0.7rem; background: #0b151eef; border: 1px solid #3a4a53; padding: 0.65rem 0.9rem; border-radius: 6px; }
-	.vitals svg { width: 30px; }
+	.vitals img { width: 30px; }
 	.identity { width: clamp(8rem, 12vw, 12rem); }
 	.identity > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
 	.identity strong { overflow: hidden; text-overflow: ellipsis; }
@@ -472,7 +469,7 @@
 		.hints { display: none; }
 		.location { top: auto; bottom: var(--edge); }
 		.vitals { padding: 0.5rem; }
-		.vitals svg { width: 23px; }
+		.vitals img { width: 23px; }
 		.toasts { width: 84vw; }
 	}
 </style>
