@@ -1019,9 +1019,21 @@ fn component_view(name: &GenerateName) -> String {
         "<script lang=\"ts\">\n\
          \t// Replaceable view. Client generation, routing, and credentials stay\n\
          \t// with the app. `$distributed` is the configured client alias.\n\
-         \timport {{ {model}, useCommands }} from '$distributed';\n\
+         \timport {{ page }} from '$app/state';\n\
+         \timport {{ useDistributedSvelteKitClient }} from '@hops-ops/distributed/sveltekit';\n\
+         \timport {{ DISTRIBUTED_BOUNDARY_OPERATIONS, {model}, useCommands }} from '$distributed';\n\
          \n\
-         \tconst rows = {model}.use();\n\
+         \t// Resolve ownerId with the same session binding used for the SSR seed.\n\
+         \ttype Boundary = (typeof DISTRIBUTED_BOUNDARY_OPERATIONS)[number];\n\
+         \ttype Selection = Extract<Boundary, {{ artifact: typeof {model}.artifact }}>;\n\
+         \tconst selection = DISTRIBUTED_BOUNDARY_OPERATIONS.find(\n\
+         \t\t(operation): operation is Selection => operation.artifact === {model}.artifact\n\
+         \t);\n\
+         \tif (!selection) throw new Error('Missing {model} query binding');\n\
+         \tconst rows = useDistributedSvelteKitClient().boundary(selection).use({{\n\
+         \t\tparams: page.params, search: page.url.searchParams,\n\
+         \t\tsession: page.data.session ?? null, props: page.data\n\
+         \t}});\n\
          \tconst commands = useCommands();\n\
          \tconst items = $derived($rows.complete ? $rows.data.{plural} : []);\n\
          \n\

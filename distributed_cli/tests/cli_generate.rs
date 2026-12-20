@@ -746,6 +746,10 @@ fn component_pilot_writes_local_bindings_and_validates_the_selected_surface() {
     let view = fs::read_to_string(dir.join("src/lib/orders/Orders.svelte")).unwrap();
     assert!(view.contains("from '$distributed'"));
     assert!(view.contains("commands.order.create"));
+    assert!(view.contains("operation.artifact === Orders.artifact"));
+    assert!(view.contains(".boundary(selection).use("));
+    assert!(view.contains("session: page.data.session"));
+    assert!(!view.contains("Orders.use()"));
     let clients = fs::read_to_string(dir.join("distributed.clients.json")).unwrap();
     assert!(clients.contains("src/lib/orders/*.query.graphql"));
 
