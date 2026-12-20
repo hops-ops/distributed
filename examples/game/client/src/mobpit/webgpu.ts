@@ -27,8 +27,8 @@ import {
 	mobFields,
 	playerFields,
 	type PitInput
-} from '../generated/mobpit/index.ts';
-import { DevApi } from '../shared/dev-api.ts';
+} from '#mobpit';
+import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
@@ -37,7 +37,6 @@ import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
-	MobPitApi,
 	parseRoom,
 	ROOM_SIZE,
 	roomZone,
@@ -182,14 +181,16 @@ function recover(error: unknown): void {
 	// Replace the failed renderer's history entry. Transfer only the demo's
 	// public selection parameters; the same-origin page reads the guest token
 	// from its existing browser storage, just as it does on a normal reload.
-	const fallback = new URL('/mobpit/', location.origin);
-	for (const key of ['name', 'player']) {
-		const value = params.get(key);
-		if (value !== null) fallback.searchParams.set(key, value);
+	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
+	if (!host) {
+		for (const key of ['name', 'player']) {
+			const value = params.get(key);
+			if (value !== null) fallback.searchParams.set(key, value);
+		}
+		if (pinContent) fallback.searchParams.set('old', '1');
+		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
+		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
 	}
-	if (pinContent) fallback.searchParams.set('old', '1');
-	if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
-	if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
 	showStatus('WebGPU failed. Switching to the WebGL renderer…');
 	console.warn('Mob Pit WebGPU renderer failed', error);
 	try {
@@ -358,8 +359,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 	};
 }
 
-const api = new DevApi({ name: () => name });
-const pitApi = new MobPitApi();
+const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 
 void loadRenderer()
 	.then(({ step, view, glue }) => {
@@ -393,10 +393,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}
 	};
 	const pit = createMobPitClient({
-		api,
+		...connection,
 		pinContent,
 		wake: wakeInitial,
-		liveVersion: async () => (await pitApi.content()).state?.version ?? '',
 		predict
 	});
 	predictionClient = pit;
@@ -405,12 +404,12 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: 'Mob Pit · WebGPU',
-		hint: 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
+		hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 		client,
-		devApi: api
+		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
-	let debug = params.get('debug') !== '0';
+	let debug = host ? params.has('debug') : params.get('debug') !== '0';
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
 	hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 	hud.toggle(
@@ -550,7 +549,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		crossing.delete(key);
 	});
 
-	const sampler = new InputSampler();
+	const sampler = new InputSampler(window, host?.paused);
 	activeSampler = sampler;
 	const signal = inputEvents.signal;
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -559,7 +558,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (event.code === 'KeyR' && !event.repeat) fireQueued = true;
+			if (!host?.paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
 		},
 		{ signal }
 	);
@@ -616,6 +615,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			delayMs: 0
 		};
 		const now = performance.now();
+		if (host?.paused()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, first);
 			if (shot !== undefined) {
@@ -991,14 +991,12 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		})
 	};
 	void (async () => {
-		const live = await pitApi.content().catch(() => undefined);
-		if (stopped) return;
-		client.setContentVersion(live?.state?.version ?? '');
-		const zone = forcedZone ?? (await pitApi.startRoom(api.guest).catch(() => DEFAULT_ZONE));
+		const zone = await join(pit, forcedZone);
 		if (stopped) return;
 		await pit.connectForArrival(zone);
 		if (!stopped) hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
+		if (!stopped) host?.fail(String(error));
 	});
 }

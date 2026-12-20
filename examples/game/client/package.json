@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "description": "Babylon.js clients for the distributed_game demos (dev only)",
   "type": "module",
+  "imports": {
+    "#mobpit": "./src/generated/mobpit/index.ts"
+  },
   "scripts": {
     "dev": "vite",
     "games": "node scripts/games.mjs",

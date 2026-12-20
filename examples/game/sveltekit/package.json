@@ -14,7 +14,9 @@
   "dependencies": {
     "@auth/core": "0.41.3",
     "@auth/sveltekit": "1.11.3",
+    "@babylonjs/core": "9.30.0",
     "@hops-ops/distributed": "file:../../../js",
+    "@hops-ops/distributed-game-babylon": "file:../../../distributed_game_babylon",
     "@hops-ops/distributed-ui": "file:../../../js/ui"
   },
   "devDependencies": {

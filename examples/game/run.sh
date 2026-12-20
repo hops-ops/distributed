@@ -117,6 +117,8 @@ ensure_client() {
 }
 
 ensure_sveltekit() {
+	# SvelteKit loads the same TypeScript renderer sources as the Vite client.
+	ensure_client
 	local stamp="$SVELTEKIT/node_modules/.package-lock.json"
 	if [[ ! -f "$stamp" ]] || [[ "$SVELTEKIT/package-lock.json" -nt "$stamp" ]]; then
 		log "installing SvelteKit demo dependencies (npm ci)"
@@ -493,6 +495,9 @@ run_sveltekit() {
 	local data="${MOBPIT_DATA_DIR%/}-sveltekit"
 	ensure_sdk
 	ensure_sveltekit
+	if [[ "${WEBGPU:-0}" == 1 ]]; then
+		(cd "$CLIENT" && npm run build:renderer)
+	fi
 	ensure_server
 	ensure_cli
 	mkdir -p "$data"

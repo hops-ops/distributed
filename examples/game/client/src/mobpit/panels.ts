@@ -13,7 +13,8 @@ import {
 	pitFields,
 	type Platform,
 	type Ramp
-} from '../generated/mobpit/index.ts';
+} from '#mobpit';
+import { host } from './host.ts';
 import type { DevApi } from '../shared/dev-api.ts';
 import type { Hud } from '../shared/hud.ts';
 import {
@@ -96,7 +97,7 @@ export function createMobPitPanels(options: {
 		const pack = CONTENT_PACKS.find((p) => p.version === message.version);
 		toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`);
 	});
-	const adminParam = params.get('admin');
+	const adminParam = host ? null : params.get('admin');
 	const adminSecret = (() => {
 		try {
 			if (adminParam !== null) localStorage.setItem('game-demos.mobpit.admin', adminParam);
@@ -105,7 +106,7 @@ export function createMobPitPanels(options: {
 			return adminParam ?? undefined;
 		}
 	})();
-	if (adminSecret !== undefined && adminSecret !== '') {
+	if (!host && adminSecret !== undefined && adminSecret !== '') {
 		const panel = div('pit-admin', document.body);
 		panel.innerHTML = `<h2>World admin <small>(dev, admin secret)</small></h2>
 			<input data-k="notes" placeholder="change notes (default: the pack's)" />
@@ -170,7 +171,7 @@ export function createMobPitPanels(options: {
 			await new Promise((r) => setTimeout(r, 500));
 		}
 	}
-	void pollRooms();
+	if (!host) void pollRooms();
 
 	async function pollRoomInfo(): Promise<void> {
 		for (;;) {
@@ -198,7 +199,7 @@ export function createMobPitPanels(options: {
 			await new Promise((r) => setTimeout(r, 2000));
 		}
 	}
-	void pollTiers();
+	if (!host) void pollTiers();
 
 	/** A dot on the minimap, in world metres (room (x, y) is centred on (x, y) × ROOM_SIZE). */
 	type MiniDot = { wx: number; wy: number; kind: 'me' | 'player' | 'mob'; tier: number; face: number; dead: boolean };
@@ -271,12 +272,12 @@ export function createMobPitPanels(options: {
 		const ry0 = Math.round(cy / ROOM_SIZE);
 		const door = PIT_WORLD.doorHalf;
 		// Node names only say something when the rooms run on more than one node.
-		const manyNodes = new Set([...rooms.values()].map((r) => r.node).filter((n) => n !== '')).size > 1;
+		const manyNodes = new Set([...(host?.rooms ?? rooms).values()].map((r) => r.node).filter((n) => n !== '')).size > 1;
 		ctx.font = '10px monospace';
 		for (let ry = ry0 - reach; ry <= ry0 + reach; ry++) {
 			for (let rx = rx0 - reach; rx <= rx0 + reach; rx++) {
 				const zone = roomZone(rx, ry);
-				const row = rooms.get(zone);
+				const row = host ? host.rooms.get(zone) : rooms.get(zone);
 				const layout = roomLayout(seed, rx, ry);
 				const [x0, y0] = toMap(rx * ROOM_SIZE - HALF, ry * ROOM_SIZE + HALF);
 				const size = HALF * 2 * s;
@@ -503,7 +504,7 @@ export function createMobPitPanels(options: {
 		if (hello.restored)
 			toast(`You entered ${roomZone(hello.roomX, hello.roomY)}: restored from hibernation (${hello.roomKills} kills here so far)`);
 	});
-	const boards = createBoardWatcher(pitApi, 1000);
+	const boards = createBoardWatcher(host ? undefined : pitApi, 1000);
 	boards.on((board) => renderBoard(board));
 
 	function renderBoard(board: BoardSnapshot): void {

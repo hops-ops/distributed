@@ -5,8 +5,9 @@
 		here,
 		debug = true,
 		near = [],
+		onrooms,
 		ontoast
-	}: { here: string | undefined; debug?: boolean; near?: readonly string[]; ontoast?: (text: string) => void } = $props();
+	}: { here: string | undefined; debug?: boolean; near?: readonly string[]; onrooms?: (rows: readonly Row[]) => void; ontoast?: (text: string) => void } = $props();
 
 	// Island: promoted to the page's `@load` (SSR), then live.
 	const rooms = Rooms.use();
@@ -32,6 +33,7 @@
 	// Toasts on live transitions: a room went to sleep; a room woke from its snapshot.
 	let seen = new Map<string, Row>();
 	$effect(() => {
+		onrooms?.(rows);
 		const next = new Map<string, Row>();
 		for (const row of rows) {
 			const before = seen.get(row.zone_id);

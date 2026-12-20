@@ -69,8 +69,8 @@ import {
 	type PitInput,
 	type Ramp,
 	type RoomTerrain
-} from '../generated/mobpit/index.ts';
-import { DevApi } from '../shared/dev-api.ts';
+} from '#mobpit';
+import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
@@ -80,7 +80,6 @@ import { BIOME_LIGHT, roomSkyAt, roomWallPieces, SKY, visibleTerrain } from './p
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
-	MobPitApi,
 	parseRoom,
 	ROOM_SIZE,
 	roomZone,
@@ -114,8 +113,7 @@ const storedName = (() => {
 })();
 const name = params.get('name') ?? storedName;
 
-const api = new DevApi({ name: () => name });
-const pitApi = new MobPitApi();
+const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 // `?old=1` simulates a client built before the next content update: it
 // keeps its pack when the rooms move on, and only the entrance reloads it.
 const pinContent = params.has('old');
@@ -129,10 +127,9 @@ const wakeInitial = (() => {
 	}
 })();
 const pit = createMobPitClient({
-	api,
+	...connection,
 	pinContent,
-	wake: wakeInitial,
-	liveVersion: async () => (await pitApi.content()).state?.version ?? ''
+	wake: wakeInitial
 });
 const { client } = pit;
 
@@ -186,11 +183,11 @@ function applySky(dtMs: number): void {
 
 const hud = new Hud({
 	title: 'Mob Pit',
-	hint: 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
+	hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 	client,
-	devApi: api
+	...hudOptions
 });
-let debug = params.get('debug') !== '0';
+let debug = host ? params.has('debug') : params.get('debug') !== '0';
 hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
 hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 hud.toggle('First-person view (click to look, R / click / RT fires)', false, (on) => stage.setView(on ? 'first' : 'third'), 'v', PAD.r3);
@@ -923,7 +920,7 @@ pit.on('kill', (kill, zoneId) => {
 });
 
 // ---- input ----
-const sampler = new InputSampler();
+const sampler = new InputSampler(window, host?.paused);
 const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 
 // Ranged: R, a click or RT fires along the view (first person: where you
@@ -934,7 +931,7 @@ let fireQueued = false;
 let lastFireAt = 0;
 let compensated = true;
 window.addEventListener('keydown', (e) => {
-	if (e.code === 'KeyR' && !e.repeat) fireQueued = true;
+	if (!host?.paused() && e.code === 'KeyR' && !e.repeat) fireQueued = true;
 });
 // Third person, a left drag orbits the camera: fire on release, and only
 // if the mouse stayed put. Pointer events, not mouse events: Babylon
@@ -973,6 +970,7 @@ function sendCommandFrame(): void {
 		delayMs: 0
 	};
 	const now = performance.now();
+	if (host?.paused()) fireQueued = false;
 	if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 		const shot = pit.aimShot(aim.yaw, aim.pitch, compensated, first);
 		if (shot !== undefined) {
@@ -1481,9 +1479,10 @@ window.mobpit = {
 // The same browser is the same player: back in the room you were last in.
 (async () => {
 	// Start on the world's live content (the packs are built in).
-	const live = await pitApi.content().catch(() => undefined);
-	client.setContentVersion(live?.state?.version ?? '');
-	const zone = forcedZone ?? (await pitApi.startRoom(api.guest).catch(() => DEFAULT_ZONE));
+	const zone = await join(pit, forcedZone);
 	origin = parseRoom(zone) ?? origin;
 	await pit.connectForArrival(zone);
-})().catch((error: unknown) => hud.row('Status', `failed: ${String(error)}`));
+})().catch((error: unknown) => {
+	hud.row('Status', String(error));
+	host?.fail(String(error));
+});

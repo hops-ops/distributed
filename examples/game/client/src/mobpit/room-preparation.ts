@@ -1,5 +1,5 @@
 import { PreparationPool, preparationWorker, type PureCacheStats } from '@hops-ops/distributed/game/preparation';
-import type { PitRoomContext, PitRoomLayout, RoomTerrain } from '../generated/mobpit/index.ts';
+import type { PitRoomContext, PitRoomLayout, RoomTerrain } from '#mobpit';
 
 export type RoomSamples = { layout: PitRoomLayout; terrain: RoomTerrain };
 export type RoomReply = { stats: PureCacheStats; samples?: RoomSamples };

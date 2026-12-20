@@ -24,6 +24,8 @@ export type HudOptions = Readonly<{
 	devApi?: DevApi;
 	/** Mount point (default document.body). */
 	parent?: HTMLElement;
+	/** A host can put connection stats in a separate network menu. */
+	stats?: HTMLElement;
 }>;
 
 const STAT_INTERVAL_MS = 250;
@@ -49,7 +51,8 @@ export class Hud {
 		if (options.hint !== undefined) this.root.append(el('p', 'hint', options.hint));
 		this.#controls = el('div', 'controls');
 		this.#table = el('dl', 'stats');
-		this.root.append(this.#controls, this.#table);
+		this.root.append(this.#controls);
+		(options.stats ?? this.root).append(this.#table);
 		for (const name of ['Status', 'Zone', 'RTT', 'Jitter', 'Server tick', 'Delta in', 'Entities']) {
 			this.row(name, '—');
 		}
@@ -94,7 +97,7 @@ export class Hud {
 		}
 		if (key !== undefined) {
 			window.addEventListener('keydown', (e) => {
-				if (e.key.toLowerCase() === key.toLowerCase() && !e.repeat) {
+				if (!this.root.closest('dialog[open]') && e.key.toLowerCase() === key.toLowerCase() && !e.repeat) {
 					input.checked = !input.checked;
 					onChange(input.checked);
 				}
