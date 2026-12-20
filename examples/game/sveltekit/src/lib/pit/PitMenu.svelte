@@ -41,7 +41,7 @@
 <dialog bind:this={dialog} aria-label="Game menu" onclose={() => { open = false; onresume(); }}>
 	<div class="shell">
 		<header>
-			<a href="/">Mob Pit</a>
+			<a data-sveltekit-reload href="/">Mob Pit</a>
 			<button aria-label="Return to game" onclick={() => dialog.close()}>
 				Resume
 				<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M16 4 4 16" /></svg>
