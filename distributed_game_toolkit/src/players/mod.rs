@@ -1,5 +1,8 @@
 //! Player identity, sessions, and channel settings.
 
-pub use crate::communication;
-pub use crate::play_session;
-pub use crate::player_profile;
+pub mod communication;
+pub mod profile;
+pub mod session;
+
+pub use profile as player_profile;
+pub use session as play_session;

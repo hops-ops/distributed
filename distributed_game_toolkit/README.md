@@ -13,13 +13,13 @@ async jobs use the core `Bus`, `Saga`, `Schedule`, and `.with_http_command`
 primitives. Cross-cell friendship, mail delivery, and season close are
 defined in [`sagas`](src/sagas.rs).
 
-Sources are grouped by feature under `src/players`, `src/groups`,
+Sources are grouped by feature under `src/players`, `src/groups`, `src/social`,
 `src/matches`, `src/economy`, `src/progression`, `src/content`, and
-`src/safety`. The previous module paths remain as aliases. Relationship
-block and mute lists are the social-policy owner; communication settings
-consult that policy for whispers, and hosts consult it for invitations and
-voice. Existing communication block lists can be reconciled with
-`social::reconcile_blocks`.
+`src/safety`. The previous module paths remain as aliases. For new integrations, use Relationship
+as the owner of block and mute decisions for whispers, invitations and
+voice. CommunicationPreferences still exposes legacy write commands.
+Avoid writing to both aggregates. `social::reconcile_blocks` identifies
+legacy blocks that still need a Relationship write.
 
 ## Aggregates
 

@@ -1,7 +1,6 @@
 //! XP, quests, season passes, achievements, and leaderboards.
 
 pub mod achievement;
-#[path = "leaderboard/mod.rs"]
 pub mod leaderboard;
 pub mod quest_tracker;
 pub mod season_pass;

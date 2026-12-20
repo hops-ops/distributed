@@ -31,50 +31,27 @@
 #![warn(missing_docs)]
 
 pub mod clock;
-#[path = "players/communication.rs"]
-pub mod communication;
 pub mod content;
-#[path = "content/release.rs"]
-pub mod content_release;
-#[path = "content/review.rs"]
-pub mod content_review;
 pub mod economy;
 pub mod error;
 pub mod groups;
-#[path = "groups/guild.rs"]
-pub mod guild;
-#[path = "economy/inventory.rs"]
-pub mod inventory;
-pub use progression::leaderboard;
-#[path = "matches/lobby.rs"]
-pub mod lobby;
 pub mod matches;
-#[path = "matches/matchmaking.rs"]
-pub mod matchmaking;
-#[path = "groups/party.rs"]
-pub mod party;
-#[path = "content/generation/mod.rs"]
-pub mod pipelines;
-#[path = "players/session.rs"]
-pub mod play_session;
-#[path = "players/profile.rs"]
-pub mod player_profile;
 pub mod players;
 pub mod progression;
 pub mod roles;
 pub mod safety;
 pub mod sagas;
-pub use safety as sanctions;
-#[path = "matches/skill_rating.rs"]
-pub mod skill_rating;
 pub mod social;
-#[path = "economy/store/mod.rs"]
-pub mod store;
-#[path = "economy/trade/mod.rs"]
-pub mod trade;
 pub mod views;
-#[path = "economy/wallet.rs"]
-pub mod wallet;
+
+// Keep existing import paths while each feature owns its submodules.
+pub use content::{generation as pipelines, release as content_release, review as content_review};
+pub use economy::{inventory, store, trade, wallet};
+pub use groups::{guild, party};
+pub use matches::{lobby, matchmaking, skill_rating};
+pub use players::{communication, profile as player_profile, session as play_session};
+pub use progression::leaderboard;
+pub use safety as sanctions;
 
 pub use clock::{now_ms, rejected};
 pub use communication::{

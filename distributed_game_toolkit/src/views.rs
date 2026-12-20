@@ -1213,13 +1213,13 @@ pub fn SaveLootRoll() -> Mutation<()> {
 /// Upsert a [`Relationships`] row.
 #[allow(non_snake_case)]
 pub fn SaveRelationship() -> Mutation<()> {
-    mutation_file!("src/groups/mutations/save_relationship.mutation.graphql")
+    mutation_file!("src/social/mutations/save_relationship.mutation.graphql")
 }
 
 /// Upsert a [`PlayerMail`] row.
 #[allow(non_snake_case)]
 pub fn SavePlayerMail() -> Mutation<()> {
-    mutation_file!("src/groups/mutations/save_player_mail.mutation.graphql")
+    mutation_file!("src/social/mutations/save_player_mail.mutation.graphql")
 }
 
 /// Upsert a [`Progressions`] row.

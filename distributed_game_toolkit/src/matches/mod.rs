@@ -1,5 +1,5 @@
 //! Matchmaking, lobbies, and skill ratings.
 
-pub use crate::lobby;
-pub use crate::matchmaking;
-pub use crate::skill_rating;
+pub mod lobby;
+pub mod matchmaking;
+pub mod skill_rating;

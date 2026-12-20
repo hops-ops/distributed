@@ -8,10 +8,8 @@
 //! [`crate::sagas::FriendRemove`] / [`crate::sagas::FriendBlock`].
 //! [`PlayerMail`] is one inbox per player.
 
-#[path = "../groups/mail.rs"]
 pub mod player_mail;
 pub mod policy;
-#[path = "../groups/relationship.rs"]
 pub mod relationship;
 
 pub use player_mail::{
