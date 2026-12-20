@@ -1,7 +1,9 @@
 # distributed_toolkit
 
+This crate keeps existing imports working. The [domain packages](../domains/README.md) own the implementations, operations and optional Svelte views. Applications can depend on a single crate such as `distributed_domain_notifications`.
+
 Web-app building blocks on [`distributed`](../README.md) and
-[`distributed_identity`](../distributed_identity/README.md): feature flags,
+[`distributed_identity`](../domains/identity/README.md): feature flags,
 outbound webhooks, moderation reviews, notifications, billing, search,
 community boards, courses, gamification, nurture, and an agenda.js-style command scheduler.
 

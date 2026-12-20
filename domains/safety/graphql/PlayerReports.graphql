@@ -1,0 +1,9 @@
+query PlayerReports @load @live {
+  player_reports(order_by: [{ report_id: asc }], limit: 100) {
+    report_id
+    subject_id
+    category
+    status
+    resolution
+  }
+}

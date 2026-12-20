@@ -6,6 +6,9 @@ on:
     paths:
       - 'js/**'
       - 'domains/*/js/**'
+      - 'domains/scripts/**'
+      - 'domains/package*.json'
+      - 'domains/tsconfig.json'
       - 'domains/*/graphql/**'
       - '.github/workflows/integration-js.yaml'
       - '.github/workflows/on-pr-js.yaml'

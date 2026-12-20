@@ -1,0 +1,9 @@
+query MyMail @load @live {
+  player_mail(limit: 1) {
+    player_id
+    message_count
+    unread_count
+    unclaimed_count
+    messages_json
+  }
+}

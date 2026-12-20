@@ -1,0 +1,10 @@
+query MyNotifications @load @live {
+  toolkit_notifications(order_by: [{ queued_at_ms: desc }], limit: 100) {
+    notification_id
+    category
+    rendered_subject
+    rendered_body
+    queued_at_ms
+    read_at_ms
+  }
+}

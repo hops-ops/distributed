@@ -72,7 +72,10 @@
     "pack:smoke": "node scripts/pack-smoke.mjs",
     "publint": "publint",
     "quality": "npm run check && npm test && npm run pack:smoke && npm run publint",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "prepare": "node scripts/domains.mjs",
+    "precheck": "node scripts/domains.mjs",
+    "prebuild": "node scripts/domains.mjs"
   },
   "peerDependencies": {
     "@hops-ops/distributed": "^0.1.0",

@@ -1,0 +1,8 @@
+query MyEntitlements @load @live {
+  identity_entitlements(order_by: [{ entitlement_id: asc }], limit: 100) {
+    entitlement_id
+    kind
+    expires_at_ms
+    revoked
+  }
+}

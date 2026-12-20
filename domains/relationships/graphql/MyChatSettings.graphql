@@ -1,0 +1,8 @@
+query MyChatSettings @load @live {
+  communication_preferences(limit: 1) {
+    player_id
+    allow_whispers
+    allow_party_chat
+    allow_guild_chat
+  }
+}

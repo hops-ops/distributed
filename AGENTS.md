@@ -19,14 +19,14 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `distributed_game_toolkit/` | Server-side game-service aggregates shared by multiple games. |
 | `distributed_leaderboard/` | Leaderboards as a projection target. |
 | `distributed_mcp/` | MCP server: curated command, query and read-model tools with permission-scoped discovery. |
-| `distributed_assets/` | Content-addressed asset and asset-pack registry. |
-| `distributed_identity/` | OIDC helpers, users, machine users, API keys, orgs, entitlements. |
+| `domains/assets/rust/` | Content-addressed asset and asset-pack registry. |
+| `domains/identity/rust/` | OIDC helpers, users, machine users, API keys, orgs, entitlements. |
 | `distributed_toolkit/` | Feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, and the agenda scheduler. |
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
 | `examples/quickstart/` | The no-Docker quickstart crate (workspace member). |
 | `js/ui/` | `@hops-ops/distributed-ui`, client-only Svelte 5 community and game HUD components. |
-| `domains/` | Shareable domains. `domains/commerce/` groups the Rust crate, JS package and GraphQL documents. Run `npm ci --prefix domains/commerce/js` and `make -C domains/commerce check`. |
+| `domains/` | Rust crates, GraphQL operations and optional Svelte views. Run `npm ci --prefix domains`, `npm ci --prefix domains/commerce/js` and `make -C domains check`. See [the domain guide](domains/README.md). |
 | `js/` | `@hops-ops/distributed`, the JS/TS client. Shared UI primitives live in `js/ui/`. |
 | `tests/e2e-ui/` | The full-stack playground and template. Its own Cargo workspace and `Cargo.lock`. |
 | `tests/e2e-celld/` | The same application on celld cells. |

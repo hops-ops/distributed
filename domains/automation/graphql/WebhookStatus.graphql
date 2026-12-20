@@ -1,0 +1,7 @@
+query WebhookStatus($endpointId: String!) @load @live {
+  toolkit_webhook_endpoints(where: { endpoint_id: { _eq: $endpointId } }, limit: 1) {
+    endpoint_id
+    enabled
+    events
+  }
+}

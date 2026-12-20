@@ -18,14 +18,23 @@ sqlite = ["distributed/sqlite", "graphql"]
 
 [dependencies]
 distributed = { workspace = true }
+distributed_domain_access = { workspace = true }
+distributed_domain_automation = { workspace = true }
+distributed_domain_billing = { workspace = true }
+distributed_domain_community = { workspace = true }
+distributed_domain_discovery = { workspace = true }
+distributed_domain_engagement = { workspace = true }
+distributed_domain_learning = { workspace = true }
+distributed_domain_moderation = { workspace = true }
+distributed_domain_notifications = { workspace = true }
+distributed_domain_nurture = { workspace = true }
+distributed_domain_support = { workspace = true }
 distributed_identity = { workspace = true, default-features = false }
-serde = { version = "1.0.210", features = ["derive"] }
-serde_json = "1.0.128"
-thiserror = "1"
 
 [dev-dependencies]
+serde_json = "1.0.128"
 distributed = { path = "..", features = ["graphql", "sqlite"] }
-distributed_identity = { path = "../distributed_identity", features = ["oidc"] }
+distributed_identity = { path = "../domains/identity/rust", features = ["oidc"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 
 [[test]]

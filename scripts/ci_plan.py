@@ -102,12 +102,11 @@ RULES = [
         ),
         CORE | GAME | {"celld"},
     ),
+    (("domains/scripts/", "domains/package", "domains/tsconfig.json"), {"js-client"}),
     (("domains/",), CORE | {"distributed-cli"}),
     (
         (
             "distributed_toolkit/",
-            "distributed_identity/",
-            "distributed_assets/",
             "distributed_mcp/",
         ),
         CORE,
@@ -182,6 +181,17 @@ def select(paths, base=None):
         # The domain contract compiles GraphQL against the Rust catalog and
         # ships the same documents in the npm package.
         parts = path.split("/")
+        if len(parts) >= 4 and parts[0] == "domains" and parts[1] != "commerce":
+            if parts[1] in {
+                "assets", "content", "economy", "groups", "matches", "players",
+                "progression", "relationships", "safety", "support",
+            }:
+                selected.update(GAME | {"celld"})
+            if parts[1] in {
+                "access", "automation", "billing", "community", "discovery", "engagement",
+                "identity", "learning", "moderation", "notifications", "nurture", "support",
+            }:
+                selected.update(UI)
         if len(parts) >= 4 and parts[0] == "domains" and parts[2] in {"js", "graphql"}:
             selected.add("js-client")
             if parts[2] == "js":

@@ -32,6 +32,7 @@ jobs:
           cache-dependency-path: |
             js/package-lock.json
             js/ui/package-lock.json
+            domains/package-lock.json
             domains/commerce/js/package-lock.json
 
       - name: Install dependencies
@@ -58,6 +59,10 @@ jobs:
         if: matrix.node-version == '24'
         working-directory: js/ui
         run: npm run check && npm run build && npm run pack:smoke && npm run publint
+
+      - name: Install and verify the domain tarballs
+        working-directory: domains
+        run: npm ci && npm test
 
       - name: Check commerce domain UI
         working-directory: domains/commerce/js

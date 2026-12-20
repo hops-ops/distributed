@@ -1,0 +1,34 @@
+{
+  "name": "@hops-ops/distributed-domain-notifications",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./graphql/*.graphql": "./dist/graphql/*.graphql",
+    "./components": {
+      "types": "./dist/domains/notifications/components.d.ts",
+      "svelte": "./dist/domains/notifications/components.js",
+      "default": "./dist/domains/notifications/components.js"
+    },
+    "./styles.css": "./dist/styles.css"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build.mjs",
+    "test": "npm run build && node ../../scripts/test.mjs --built",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "svelte": "^5.7.0"
+  },
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "description": "Inbox, read status, preferences and dispatch for Distributed"
+}

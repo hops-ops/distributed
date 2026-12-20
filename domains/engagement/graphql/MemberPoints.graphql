@@ -1,0 +1,9 @@
+query MemberPoints($ledgerId: String!) @load @live {
+  toolkit_points_ledgers(where: { ledger_id: { _eq: $ledgerId } }, limit: 1) {
+    ledger_id
+    org_id
+    subject_id
+    points
+    level
+  }
+}

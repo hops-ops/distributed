@@ -1,0 +1,10 @@
+query MatchQueue($poolId: String!) @load @live {
+  matchmaking_pools(where: { pool_id: { _eq: $poolId } }, limit: 1) {
+    pool_id
+    game_mode
+    region
+    status
+    queued_count
+    pending_match_id
+  }
+}

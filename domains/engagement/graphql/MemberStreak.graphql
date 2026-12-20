@@ -1,0 +1,8 @@
+query MemberStreak($streakId: String!) @load @live {
+  toolkit_streaks(where: { streak_id: { _eq: $streakId } }, limit: 1) {
+    streak_id
+    current
+    longest
+    cadence
+  }
+}

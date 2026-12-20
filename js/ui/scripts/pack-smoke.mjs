@@ -44,7 +44,7 @@ try {
 		assert.ok(paths.has(required), `tarball missing ${required}`);
 	}
 	assert.equal([...paths].some((path) => path.startsWith('tests/') || path.startsWith('scripts/')), false);
-	assert.ok(paths.has('src/game/PartyRoster.svelte'), 'Vite consumers compile the published Svelte sources');
+	assert.ok(paths.has('src/domains/groups/PartyRoster.svelte'), 'Vite consumers compile the published Svelte sources');
 
 	const consumer = join(temporaryRoot, 'consumer');
 	await mkdir(consumer);

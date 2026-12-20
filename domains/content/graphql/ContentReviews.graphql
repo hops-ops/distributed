@@ -1,0 +1,9 @@
+query ContentReviews @load @live {
+  content_reviews(order_by: [{ review_id: asc }], limit: 100) {
+    review_id
+    content_id
+    status
+    reason
+    trail_len
+  }
+}

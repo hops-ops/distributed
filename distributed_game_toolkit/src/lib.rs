@@ -30,18 +30,27 @@
 
 #![warn(missing_docs)]
 
-pub mod clock;
-pub mod content;
-pub mod economy;
-pub mod error;
-pub mod groups;
-pub mod matches;
-pub mod players;
-pub mod progression;
-pub mod roles;
-pub mod safety;
+pub use distributed_domain_content::content;
+pub use distributed_domain_economy::economy;
+pub use distributed_domain_support::clock;
+pub use distributed_domain_support::validation as error;
+/// Compatibility imports for groups.
+pub mod groups {
+    pub use crate::sagas::{FriendAccept, FriendBlock, FriendRemove, FriendRequest, MailDeliver};
+    pub use crate::social;
+    pub use distributed_domain_groups::groups::*;
+}
+pub use distributed_domain_matches::matches;
+/// Compatibility imports for players.
+pub mod players {
+    pub use distributed_domain_players::players::*;
+    pub use distributed_domain_relationships::communication;
+}
+pub use distributed_domain_progression::progression;
+pub use distributed_domain_safety::safety;
+pub use distributed_domain_support::roles;
 pub mod sagas;
-pub mod social;
+pub use distributed_domain_relationships::social;
 pub mod views;
 
 // Keep existing import paths while each feature owns its submodules.

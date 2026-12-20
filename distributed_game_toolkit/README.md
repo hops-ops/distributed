@@ -13,9 +13,9 @@ async jobs use the core `Bus`, `Saga`, `Schedule`, and `.with_http_command`
 primitives. Cross-cell friendship, mail delivery, and season close are
 defined in [`sagas`](src/sagas.rs).
 
-Sources are grouped by feature under `src/players`, `src/groups`, `src/social`,
-`src/matches`, `src/economy`, `src/progression`, `src/content`, and
-`src/safety`. The previous module paths remain as aliases. For new integrations, use Relationship
+The [domain packages](../domains/README.md) own aggregates, projections and UI. Existing imports still work through this crate. To use one feature independently, depend directly on its package, for example `distributed_domain_economy` or `distributed_domain_relationships`.
+
+For new integrations, use Relationship
 as the owner of block and mute decisions for whispers, invitations and
 voice. CommunicationPreferences still exposes legacy write commands.
 Avoid writing to both aggregates. `social::reconcile_blocks` identifies
@@ -60,7 +60,7 @@ a job with `ContentReview` (UGC and avatars) and `ContentRelease` (staging).
 Native hosts dispatch workers through `GenerationWorkerClient`; the aggregate
 itself stays `wasm32`-clean.
 
-Cross-cell trade settlement is [`TradeSettlement`](src/trade/mod.rs), a
+Cross-cell trade settlement is [`TradeSettlement`](../domains/economy/rust/src/economy/trade/mod.rs), a
 `SagaDefinition` that prepares both inventories and wallets, records a
 durable commit on the confirmed session, then finalizes the transfer.
 Compensation before commit aborts the reservation; after commit it re-runs

@@ -755,9 +755,9 @@ Scaffold a module with `distributed generate aggregate|saga|projection|route <Na
 | [Product analytics](docs/guides/analytics.md) | Opt-in command and domain-event analytics, redaction, PostHog and webhook sinks |
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
-| [Shareable domains](domains/README.md) | [Commerce](domains/commerce/README.md) pairs Rust aggregates and read models with GraphQL queries and optional Svelte components |
+| [Shareable domains](domains/README.md) | Rust aggregates and read models, GraphQL operations and optional Svelte views grouped by capability |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
-| [Assets](distributed_assets/README.md) | `distributed_assets`: content-addressed assets and packs on S3/R2 |
+| [Assets](domains/assets/README.md) | `distributed_assets`: content-addressed assets and packs on S3/R2 |
 | [Game client renderer](distributed_game_three/README.md) | `distributed_game_three`: three-rs-wasm scene, camera, WebGPU loop |
 | [Babylon.js game renderer](distributed_game_babylon/README.md) | `distributed_game_babylon`: Babylon.js stage, camera, LOD, culling |
 | [Game toolkit](distributed_game_toolkit/README.md) | `distributed_game_toolkit`: profiles, sessions, guilds, parties, matchmaking, skill ratings, lobbies, friends, mail, progression, leaderboards, sanctions, content review, generation pipelines, inventory, wallet, trade, store |
@@ -791,10 +791,10 @@ distributed_game_three/   # three-rs-wasm client renderer
 distributed_game_babylon/ # Babylon.js client renderer for game titles
 distributed_game_toolkit/ # server-side game-service aggregates
 distributed_leaderboard/  # sorted-set leaderboards as a projection target
-distributed_assets/       # content-addressed assets and packs on S3/R2
-distributed_identity/     # OIDC, users, machine users, API keys, orgs, entitlements
+domains/assets/rust/       # content-addressed assets and packs on S3/R2
+domains/identity/rust/     # OIDC, users, machine users, API keys, orgs, entitlements
 distributed_toolkit/      # feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, agenda
-domains/                  # full-stack domains (Commerce groups rust/, js/ and graphql/)
+domains/                  # shared domains with rust/, graphql/ and optional UI in js/
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
 examples/quickstart/      # the no-Docker quickstart
 examples/graphiql.rs      # GraphQL engine over a seeded table, no commands

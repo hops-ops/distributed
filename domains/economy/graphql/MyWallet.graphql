@@ -1,0 +1,7 @@
+query MyWallet @load @live {
+  wallets(limit: 1) {
+    player_id
+    balances_json
+    holds_json
+  }
+}

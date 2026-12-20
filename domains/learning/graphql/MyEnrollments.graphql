@@ -1,0 +1,9 @@
+query MyEnrollments @load @live {
+  toolkit_enrollments(order_by: [{ enrollment_id: asc }], limit: 100) {
+    enrollment_id
+    course_id
+    status
+    percent_complete
+    completed_lesson_ids
+  }
+}

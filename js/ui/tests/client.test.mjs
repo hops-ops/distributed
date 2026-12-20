@@ -39,7 +39,7 @@ test('every component mounts, reacts, and hydrates', async () => {
 });
 
 test('closing and reopening an inventory releases both client subscriptions', async () => {
-	const { default: InventoryGrid } = await import('../dist/game/InventoryGrid.svelte.js');
+	const { default: InventoryGrid } = await import('../dist/domains/economy/InventoryGrid.svelte.js');
 	let active = 0;
 	const subscribe = () => {
 		active++;

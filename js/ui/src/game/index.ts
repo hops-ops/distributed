@@ -1,11 +1,11 @@
-export { default as PartyRoster } from './PartyRoster.svelte';
-export { default as PartyInviteBanner } from './PartyInviteBanner.svelte';
-export { default as MatchQueueButton } from './MatchQueueButton.svelte';
-export { default as LobbyReadyCheck } from './LobbyReadyCheck.svelte';
-export { default as TradeWindow } from './TradeWindow.svelte';
-export { default as InventoryGrid } from './InventoryGrid.svelte';
-export { default as WalletBalance } from './WalletBalance.svelte';
-export { default as PlayerMailInbox } from './PlayerMailInbox.svelte';
+export { default as PartyRoster } from '../domains/groups/PartyRoster.svelte';
+export { default as PartyInviteBanner } from '../domains/groups/PartyInviteBanner.svelte';
+export { default as MatchQueueButton } from '../domains/matches/MatchQueueButton.svelte';
+export { default as LobbyReadyCheck } from '../domains/matches/LobbyReadyCheck.svelte';
+export { default as TradeWindow } from '../domains/economy/TradeWindow.svelte';
+export { default as InventoryGrid } from '../domains/economy/InventoryGrid.svelte';
+export { default as WalletBalance } from '../domains/economy/WalletBalance.svelte';
+export { default as PlayerMailInbox } from '../domains/relationships/PlayerMailInbox.svelte';
 export type {
 	InventoryItem,
 	InventoryState,

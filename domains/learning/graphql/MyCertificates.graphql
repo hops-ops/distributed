@@ -1,0 +1,9 @@
+query MyCertificates @load @live {
+  toolkit_certificates(order_by: [{ certificate_id: asc }], limit: 100) {
+    certificate_id
+    course_id
+    enrollment_id
+    issued_at_ms
+    revoked
+  }
+}

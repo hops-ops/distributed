@@ -1,0 +1,7 @@
+query PlayerDirectory @load @live {
+  player_profiles(order_by: [{ handle: asc }], limit: 100) {
+    player_id
+    display_name
+    handle
+  }
+}

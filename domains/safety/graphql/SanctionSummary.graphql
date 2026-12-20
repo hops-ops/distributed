@@ -1,0 +1,9 @@
+query SanctionSummary($playerId: String!) @load @live {
+  sanctions(where: { player_id: { _eq: $playerId } }, limit: 1) {
+    player_id
+    active_kinds
+    muted
+    queue_cooldown
+    banned
+  }
+}

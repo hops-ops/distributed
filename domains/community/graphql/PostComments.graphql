@@ -1,0 +1,10 @@
+query PostComments($postId: String!) @load @live {
+  toolkit_comments(where: { post_id: { _eq: $postId } }, order_by: [{ created_at_ms: desc }], limit: 100) {
+    comment_id
+    post_id
+    author_id
+    parent_comment_id
+    body
+    created_at_ms
+  }
+}

@@ -1,0 +1,10 @@
+query AssetMetadata($assetId: String!) @load @live {
+  assets(where: { asset_id: { _eq: $assetId } }, limit: 1) {
+    asset_id
+    sha256
+    mime_type
+    byte_size
+    license
+    verification_status
+  }
+}

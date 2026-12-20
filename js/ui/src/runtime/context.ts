@@ -2,7 +2,7 @@ import { getContext, setContext } from 'svelte';
 
 import type { UiClient } from './types.js';
 
-const UI_CLIENT_CONTEXT = Symbol('@hops-ops/distributed-ui/client');
+const UI_CLIENT_CONTEXT = Symbol.for('@hops-ops/distributed-ui/client');
 
 export function provideDistributedUi(client: UiClient): UiClient {
 	if (client === null || typeof client !== 'object' || typeof client.execute !== 'function') {

@@ -1,0 +1,10 @@
+query TradeStatus($tradeId: String!) @load @live {
+  trade_sessions(where: { trade_id: { _eq: $tradeId } }, limit: 1) {
+    trade_id
+    status
+    initiator_locked
+    counterparty_locked
+    initiator_confirmed
+    counterparty_confirmed
+  }
+}

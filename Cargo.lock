@@ -1549,6 +1549,7 @@ dependencies = [
  "base64 0.23.1",
  "common",
  "distributed",
+ "distributed_domain_support",
  "hmac 0.12.1",
  "reqwest",
  "serde",
@@ -1585,6 +1586,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_domain_access"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_automation"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_billing"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "distributed_domain_commerce"
 version = "0.1.0"
 dependencies = [
@@ -1595,6 +1629,176 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "distributed_domain_community"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_moderation",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_content"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "distributed",
+ "distributed_domain_support",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "distributed_domain_discovery"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_economy"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_engagement"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_groups"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_learning"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_matches"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "distributed_domain_moderation"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_notifications"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_nurture"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_notifications",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_players"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_progression"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_relationships"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_safety"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_support"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -1655,15 +1859,20 @@ dependencies = [
 name = "distributed_game_toolkit"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "base64 0.23.1",
  "distributed",
- "reqwest",
- "serde",
+ "distributed_domain_content",
+ "distributed_domain_economy",
+ "distributed_domain_groups",
+ "distributed_domain_matches",
+ "distributed_domain_players",
+ "distributed_domain_progression",
+ "distributed_domain_relationships",
+ "distributed_domain_safety",
+ "distributed_domain_support",
  "serde_json",
  "sqlx",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -1672,6 +1881,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "distributed",
+ "distributed_domain_support",
  "getrandom 0.2.17",
  "hmac 0.12.1",
  "jsonwebtoken",
@@ -1744,10 +1954,19 @@ name = "distributed_toolkit"
 version = "0.1.0"
 dependencies = [
  "distributed",
+ "distributed_domain_access",
+ "distributed_domain_automation",
+ "distributed_domain_billing",
+ "distributed_domain_community",
+ "distributed_domain_discovery",
+ "distributed_domain_engagement",
+ "distributed_domain_learning",
+ "distributed_domain_moderation",
+ "distributed_domain_notifications",
+ "distributed_domain_nurture",
+ "distributed_domain_support",
  "distributed_identity",
- "serde",
  "serde_json",
- "thiserror 1.0.69",
  "tokio",
 ]
 

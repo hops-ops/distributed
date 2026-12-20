@@ -9,6 +9,10 @@ binding: session, command execution, live events, and read-model refresh.
 Adapters for the causal replica live in the root export
 (`createReplicaUiClient`). Tests and demos can use `createMemoryUiClient`.
 
+## Source
+
+The [domain packages](../../domains/README.md) own the Svelte views and their state types. The compatibility build assembles them into `src/domains/` during install, check and build. Edit each domain’s `js/src/` directory. The shared runtime stays in `src/runtime/`.
+
 ## Install
 
 ```bash

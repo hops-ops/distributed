@@ -1,0 +1,7 @@
+query MyAchievements @load @live {
+  achievements(limit: 1) {
+    player_id
+    unlocked_ids
+    claimed_ids
+  }
+}

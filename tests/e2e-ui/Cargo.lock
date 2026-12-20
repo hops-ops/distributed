@@ -739,11 +739,131 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_domain_access"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_automation"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_billing"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_community"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_moderation",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_discovery"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_engagement"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_learning"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_moderation"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_notifications"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_nurture"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_notifications",
+ "distributed_domain_support",
+ "distributed_identity",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "distributed_domain_support"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "distributed_identity"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "distributed",
+ "distributed_domain_support",
  "getrandom 0.2.17",
  "hmac 0.12.1",
  "jsonwebtoken",
@@ -786,10 +906,18 @@ name = "distributed_toolkit"
 version = "0.1.0"
 dependencies = [
  "distributed",
+ "distributed_domain_access",
+ "distributed_domain_automation",
+ "distributed_domain_billing",
+ "distributed_domain_community",
+ "distributed_domain_discovery",
+ "distributed_domain_engagement",
+ "distributed_domain_learning",
+ "distributed_domain_moderation",
+ "distributed_domain_notifications",
+ "distributed_domain_nurture",
+ "distributed_domain_support",
  "distributed_identity",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
 ]
 
 [[package]]

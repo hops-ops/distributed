@@ -1,0 +1,9 @@
+query GuildSummary($guildId: String!) @load @live {
+  guilds(where: { guild_id: { _eq: $guildId } }, limit: 1) {
+    guild_id
+    name
+    status
+    leader_id
+    member_count
+  }
+}

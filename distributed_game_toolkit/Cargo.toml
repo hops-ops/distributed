@@ -12,18 +12,18 @@ path = "src/lib.rs"
 
 [dependencies]
 distributed = { workspace = true }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
-
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-uuid = { version = "1", features = ["v4", "js"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-async-trait = "0.1"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+distributed_domain_content = { workspace = true }
+distributed_domain_economy = { workspace = true }
+distributed_domain_groups = { workspace = true }
+distributed_domain_matches = { workspace = true }
+distributed_domain_players = { workspace = true }
+distributed_domain_progression = { workspace = true }
+distributed_domain_relationships = { workspace = true }
+distributed_domain_safety = { workspace = true }
+distributed_domain_support = { workspace = true }
 
 [dev-dependencies]
+serde_json = "1"
 distributed = { path = "..", default-features = false, features = ["sqlite", "graphql", "http"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1", features = ["full", "test-util"] }

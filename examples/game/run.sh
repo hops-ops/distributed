@@ -92,7 +92,7 @@ ensure_sdk() {
 		(cd "$REPO/js/ui" && npm ci --no-audit --no-fund)
 	fi
 	local ui_marker="$REPO/js/ui/dist/index.js"
-	if [[ ! -f "$ui_marker" ]] || [[ -n "$(find "$REPO/js/ui/src" -newer "$ui_marker" -print -quit)" ]]; then
+	if [[ ! -f "$ui_marker" ]] || [[ -n "$(find "$REPO/js/ui/src" "$REPO/js/ui/scripts" "$REPO/domains/scripts" "$REPO"/domains/*/js/src -newer "$ui_marker" -print -quit)" ]]; then
 		log "building js UI package"
 		(cd "$REPO/js/ui" && npm run build >/dev/null)
 	fi

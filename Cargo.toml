@@ -1,17 +1,15 @@
 [workspace]
 members = [
-    "distributed_assets",
     "distributed_cli",
     "distributed_game",
     "distributed_game_macros",
     "distributed_game_three",
     "distributed_game_toolkit",
-    "distributed_identity",
     "distributed_leaderboard",
     "distributed_macros",
     "distributed_mcp",
     "distributed_toolkit",
-    "domains/commerce/rust",
+    "domains/*/rust",
     "examples/quickstart",
     "examples/transactional-query",
     "tests/common",
@@ -33,6 +31,82 @@ version = "0.1.0"
 path = "."
 default-features = false
 
+[workspace.dependencies.distributed_domain_access]
+version = "0.1.0"
+path = "domains/access/rust"
+
+[workspace.dependencies.distributed_domain_automation]
+version = "0.1.0"
+path = "domains/automation/rust"
+
+[workspace.dependencies.distributed_domain_billing]
+version = "0.1.0"
+path = "domains/billing/rust"
+
+[workspace.dependencies.distributed_domain_community]
+version = "0.1.0"
+path = "domains/community/rust"
+
+[workspace.dependencies.distributed_domain_content]
+version = "0.1.0"
+path = "domains/content/rust"
+
+[workspace.dependencies.distributed_domain_discovery]
+version = "0.1.0"
+path = "domains/discovery/rust"
+
+[workspace.dependencies.distributed_domain_economy]
+version = "0.1.0"
+path = "domains/economy/rust"
+
+[workspace.dependencies.distributed_domain_engagement]
+version = "0.1.0"
+path = "domains/engagement/rust"
+
+[workspace.dependencies.distributed_domain_groups]
+version = "0.1.0"
+path = "domains/groups/rust"
+
+[workspace.dependencies.distributed_domain_learning]
+version = "0.1.0"
+path = "domains/learning/rust"
+
+[workspace.dependencies.distributed_domain_matches]
+version = "0.1.0"
+path = "domains/matches/rust"
+
+[workspace.dependencies.distributed_domain_moderation]
+version = "0.1.0"
+path = "domains/moderation/rust"
+
+[workspace.dependencies.distributed_domain_nurture]
+version = "0.1.0"
+path = "domains/nurture/rust"
+
+[workspace.dependencies.distributed_domain_notifications]
+version = "0.1.0"
+path = "domains/notifications/rust"
+
+[workspace.dependencies.distributed_domain_players]
+version = "0.1.0"
+path = "domains/players/rust"
+
+[workspace.dependencies.distributed_domain_progression]
+version = "0.1.0"
+path = "domains/progression/rust"
+
+[workspace.dependencies.distributed_domain_relationships]
+version = "0.1.0"
+path = "domains/relationships/rust"
+
+[workspace.dependencies.distributed_domain_safety]
+version = "0.1.0"
+path = "domains/safety/rust"
+
+[workspace.dependencies.distributed_domain_support]
+version = "0.1.0"
+path = "domains/support/rust"
+
 [workspace.dependencies.distributed_game]
 version = "0.1.0"
 path = "distributed_game"
@@ -45,18 +119,10 @@ path = "distributed_game_macros"
 version = "0.1.0"
 path = "distributed_leaderboard"
 
-[workspace.dependencies.distributed_assets]
-version = "0.1.0"
-path = "distributed_assets"
-
 [workspace.dependencies.distributed_identity]
 version = "0.1.0"
-path = "distributed_identity"
+path = "domains/identity/rust"
 default-features = false
-
-[workspace.dependencies.distributed_toolkit]
-version = "0.1.0"
-path = "distributed_toolkit"
 
 [workspace.dependencies.distributed_macros]
 version = "0.1.0"

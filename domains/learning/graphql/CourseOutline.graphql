@@ -1,0 +1,9 @@
+query CourseOutline($courseId: String!) @load @live {
+  toolkit_courses(where: { course_id: { _eq: $courseId } }, limit: 1) {
+    course_id
+    title
+    description
+    sequential
+    catalog
+  }
+}

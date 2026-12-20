@@ -1,0 +1,9 @@
+query MyProgress @load @live {
+  progressions(order_by: [{ progression_id: asc }], limit: 100) {
+    progression_id
+    track
+    xp
+    level
+    updated_at_ms
+  }
+}

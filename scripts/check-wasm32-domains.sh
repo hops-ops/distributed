@@ -14,7 +14,7 @@
 # A domain crate is any of:
 #   tests/e2e-ui/crates/*-domain, examples/game/server/crawler,
 #   game_services/crates/*-domain, game_services/crates/kernel,
-#   domains/*/ (distributed_domain_<name> crates)
+#   domains/*/rust
 # plus distributed, distributed_identity, distributed_toolkit, distributed_game_toolkit
 # and distributed_game without default features. Also check distributed_game
 # with `celld-zone` (the celld zone host: zones as Durable Objects), plus the
@@ -38,7 +38,6 @@ manifests() {
   echo Cargo.toml
   echo distributed_game/Cargo.toml
   echo distributed_game_toolkit/Cargo.toml
-  echo distributed_identity/Cargo.toml
   echo distributed_toolkit/Cargo.toml
   for manifest in tests/e2e-ui/crates/*-domain/Cargo.toml \
     examples/game/server/crawler/Cargo.toml \
@@ -63,7 +62,7 @@ failed=0
 for manifest in $(manifests); do
   printf '==> wasm32 %s\n' "$manifest"
   case "$manifest" in
-    Cargo.toml|distributed_game/Cargo.toml|distributed_game_toolkit/Cargo.toml|distributed_identity/Cargo.toml|distributed_toolkit/Cargo.toml)
+    Cargo.toml|distributed_game/Cargo.toml|distributed_game_toolkit/Cargo.toml|domains/identity/rust/Cargo.toml|distributed_toolkit/Cargo.toml)
       features="--no-default-features" ;;
     *) features="" ;;
   esac

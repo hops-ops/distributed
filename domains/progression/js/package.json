@@ -1,0 +1,22 @@
+{
+  "name": "@hops-ops/distributed-domain-progression",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./graphql/*.graphql": "./dist/graphql/*.graphql"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build.mjs",
+    "test": "npm run build && node ../../scripts/test.mjs --built",
+    "prepack": "npm run build"
+  },
+  "description": "Experience, quests, achievements, season passes and leaderboards for Distributed"
+}
