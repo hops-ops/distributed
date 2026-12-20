@@ -28,19 +28,13 @@ pub fn gateway_router(
         live: true,
     };
     let mut routes = vec![
+        Route::new("broadcast", RoutePath::prefix("/broadcast"), "broadcast"),
         Route::new("graphql", RoutePath::prefix("/graphql"), "graphql"),
         Route::new("auth", RoutePath::prefix("/auth"), "ui"),
         Route::new("auth-api", RoutePath::prefix("/api/auth"), "ui"),
         Route::new("ui", RoutePath::prefix("/"), "ui"),
     ];
-    for path in [
-        "/health",
-        "/healthz",
-        "/metrics",
-        "/graphiql",
-        "/mcp",
-        "/broadcast",
-    ] {
+    for path in ["/health", "/healthz", "/metrics", "/graphiql", "/mcp"] {
         routes.push(Route::new(
             format!("http-{}", routes.len()),
             RoutePath::prefix(path),
@@ -67,6 +61,7 @@ pub fn gateway_router(
                     origin: options.ui_origin.clone(),
                 },
             ),
+            Binding::new("broadcast", BindingKind::Handler),
             Binding::new("service", BindingKind::Handler),
         ],
         routes,
@@ -109,9 +104,8 @@ pub fn gateway_router(
 
     let mcp = crate::modules::mcp::build_mcp_server(Arc::clone(&service), &options.public_origin)
         .map_err(std::io::Error::other)?;
-    let service_routes = distributed::microsvc::router(service)
-        .merge(distributed_mcp::mcp_router(mcp))
-        .merge(crate::broadcast::router(hub));
+    let service_routes =
+        distributed::microsvc::router(service).merge(distributed_mcp::mcp_router(mcp));
 
     NativeGateway::new(
         gateway,
@@ -120,6 +114,10 @@ pub fn gateway_router(
             ("graphql".into(), graphql),
             ("ui".into(), NativeBinding::UiProxy { websocket: true }),
             ("service".into(), NativeBinding::Handler(service_routes)),
+            (
+                "broadcast".into(),
+                NativeBinding::WebSocketHandler(crate::broadcast::router(hub)),
+            ),
         ],
         auth,
     )

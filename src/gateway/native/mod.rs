@@ -115,6 +115,9 @@ impl NativeOptions {
 pub enum NativeBinding {
     /// Complete application router; URI is preserved, without prefix stripping.
     Handler(Router),
+    /// Embedded handler that accepts WebSocket handshakes. As with Handler,
+    /// the application owns authorization and the upgraded socket's lifetime.
+    WebSocketHandler(Router),
     /// Embedded or complete remote GraphQL executor.
     #[cfg(feature = "gateway-graphql-native")]
     Graphql(GraphqlBinding),
@@ -186,8 +189,10 @@ impl NativeGateway {
             #[allow(unused_mut)]
             let mut compatible = matches!(
                 (&declaration.kind, &binding),
-                (BindingKind::Handler, NativeBinding::Handler(_))
-                    | (BindingKind::UiProxy { .. }, NativeBinding::UiProxy { .. })
+                (
+                    BindingKind::Handler,
+                    NativeBinding::Handler(_) | NativeBinding::WebSocketHandler(_)
+                ) | (BindingKind::UiProxy { .. }, NativeBinding::UiProxy { .. })
                     | (BindingKind::Zones { .. }, NativeBinding::Zones)
                     | (BindingKind::Assets, NativeBinding::Assets(_))
                     | (BindingKind::Admission, NativeBinding::Admission(_))
@@ -381,13 +386,27 @@ impl GatewayAdapter for NativeGateway {
         };
         let forwarding = selected.binding().kind.forwarding();
         match binding {
-            NativeBinding::Handler(handler) => {
+            NativeBinding::Handler(handler) | NativeBinding::WebSocketHandler(handler) => {
+                // Only restore a requested WebSocket handshake on opt-in routes.
+                // The embedded router still validates the key, method and version.
+                let websocket = matches!(binding, NativeBinding::WebSocketHandler(_))
+                    && request
+                        .headers()
+                        .get(header::UPGRADE)
+                        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+                    && request
+                        .headers()
+                        .get_all(header::CONNECTION)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok())
+                        .flat_map(|v| v.split(','))
+                        .any(|v| v.trim().eq_ignore_ascii_case("upgrade"));
                 if proxy::prepare_headers(
                     request.headers_mut(),
                     &self.0,
                     &context,
                     forwarding,
-                    false,
+                    websocket,
                 )
                 .is_err()
                 {
