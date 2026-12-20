@@ -544,7 +544,6 @@ fn saga_source(name: &GenerateName) -> String {
 
 use std::time::{{Duration, SystemTime}};
 
-use distributed::saga::SagaDefinition as _;
 use serde::{{Deserialize, Serialize}};
 
 /// Inputs plus anything folded in from replies.

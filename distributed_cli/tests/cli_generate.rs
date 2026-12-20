@@ -5,12 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn shared_target_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("distributed-generate-shared-target");
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn project_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "distributed-generate-{name}-{}",
@@ -221,18 +215,7 @@ mod snapshot_order {
     )
     .unwrap();
 
-    let output = Command::new("cargo")
-        .args(["test", "--manifest-path"])
-        .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", shared_target_dir())
-        .output()
-        .expect("cargo test generated crate");
-    assert!(
-        output.status.success(),
-        "generated crate failed to compile/test:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    cargo_test_manifest(&dir.join("Cargo.toml"));
 }
 
 #[test]
@@ -287,18 +270,7 @@ pub mod routes {
     )
     .unwrap();
 
-    let output = Command::new("cargo")
-        .args(["test", "--manifest-path"])
-        .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", shared_target_dir())
-        .output()
-        .expect("cargo test generated Owner crate");
-    assert!(
-        output.status.success(),
-        "generated Owner crate failed to compile/test:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    cargo_test_manifest(&dir.join("Cargo.toml"));
 }
 
 #[test]
@@ -371,18 +343,7 @@ pub mod routes {
     )
     .unwrap();
 
-    let output = Command::new("cargo")
-        .args(["test", "--manifest-path"])
-        .arg(dir.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", shared_target_dir())
-        .output()
-        .expect("cargo test generated collision crate");
-    assert!(
-        output.status.success(),
-        "generated collision crate failed to compile/test:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    cargo_test_manifest(&dir.join("Cargo.toml"));
 }
 
 fn framework_root() -> String {
@@ -544,15 +505,23 @@ mod consumer {
 }
 
 fn cargo_test_manifest(manifest: &Path) {
+    // Cargo releases its build lock before rustdoc finishes. A second fixture
+    // can then replace the artifacts underneath the first one's doctests.
+    let target = std::env::temp_dir().join("distributed-generate-shared-target");
+    fs::create_dir_all(&target).unwrap();
+    let lock = fs::File::create(target.join(".fixture-lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+
     let output = Command::new("cargo")
         .args(["test", "--manifest-path"])
         .arg(manifest)
-        .env("CARGO_TARGET_DIR", shared_target_dir())
+        .env("CARGO_TARGET_DIR", target)
         .output()
         .expect("cargo test consumer fixture");
     assert!(
         output.status.success(),
-        "consumer fixture failed:\nstdout:\n{}\nstderr:\n{}",
+        "{} failed:\nstdout:\n{}\nstderr:\n{}",
+        manifest.display(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
