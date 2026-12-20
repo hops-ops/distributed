@@ -1,0 +1,33 @@
+.commerce-plan-selector,
+.commerce-subscription-card,
+.commerce-entitlement-gate,
+.commerce-portal-button {
+	font-family: var(--commerce-font, inherit);
+	color: var(--commerce-fg, #142033);
+	background: var(--commerce-bg, #ffffff);
+	border: 1px solid var(--commerce-border, #d5deea);
+	border-radius: var(--commerce-radius, 12px);
+	padding: var(--commerce-padding, 1rem);
+}
+
+.commerce-plan-selector button,
+.commerce-portal-button button {
+	background: var(--commerce-accent, #1f6feb);
+	color: var(--commerce-accent-fg, #ffffff);
+	border: 0;
+	border-radius: var(--commerce-radius, 12px);
+	padding: 0.5rem 0.9rem;
+	cursor: pointer;
+}
+
+.commerce-plan-selector button[aria-pressed='true'] {
+	outline: 2px solid var(--commerce-accent, #1f6feb);
+}
+
+.commerce-muted {
+	color: var(--commerce-muted, #5b6b80);
+}
+
+.commerce-error {
+	color: var(--commerce-danger, #b42318);
+}

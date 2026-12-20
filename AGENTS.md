@@ -15,10 +15,11 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `describe`, `schema`, …) and its library. |
 | `distributed_game/`, `distributed_game_macros/` | The multiplayer zone runtime. |
 | `distributed_leaderboard/` | Leaderboards as a projection target. |
+| `domains/` | `distributed_domain_<name>` crates. Commerce lives in `domains/commerce/`. |
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
 | `examples/quickstart/` | The no-Docker quickstart crate (workspace member). |
-| `js/` | `@hops-ops/distributed`, the JS/TS client. |
+| `js/` | `@hops-ops/distributed`, the JS/TS client. Domain UI lives in `js/domains/<name>/`. |
 | `tests/e2e-ui/` | The full-stack playground and template. Its own Cargo workspace and `Cargo.lock`. |
 | `tests/e2e-celld/` | The same application on celld cells. |
 | `examples/game/` | Game demos and the Mob Pit app. Its own workspace. |

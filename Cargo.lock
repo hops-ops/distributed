@@ -1430,6 +1430,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_domain_commerce"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "distributed_game"
 version = "0.1.0"
 dependencies = [

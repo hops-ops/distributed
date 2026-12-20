@@ -767,7 +767,9 @@ distributed_macros/       # its proc macros (re-exported by `distributed`)
 distributed_cli/          # the `distributed` CLI; also a library
 distributed_game/         # multiplayer zone runtime (+ distributed_game_macros/)
 distributed_leaderboard/  # sorted-set leaderboards as a projection target
+domains/                  # distributed_domain_<name> crates (commerce in domains/commerce/)
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
+js/domains/               # client-only Svelte 5 UI for each distributed_domain_<name>
 examples/quickstart/      # the no-Docker quickstart
 examples/graphiql.rs      # GraphQL engine over a seeded table, no commands
 examples/game/            # game demos and the Mob Pit SvelteKit app (own workspace)

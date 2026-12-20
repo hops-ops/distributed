@@ -13,7 +13,8 @@
 #
 # A domain crate is any of:
 #   tests/e2e-ui/crates/*-domain, examples/game/server/crawler,
-#   game_services/crates/*-domain, game_services/crates/kernel
+#   game_services/crates/*-domain, game_services/crates/kernel,
+#   domains/*/ (distributed_domain_<name> crates)
 # plus the framework crates domains depend on: distributed (no features) and
 # distributed_game (no features; the FactCommand derive), and distributed_game
 # with `celld-zone` (the celld zone host: zones as Durable Objects), plus the
@@ -40,7 +41,8 @@ manifests() {
     examples/game/server/crawler/Cargo.toml \
     examples/game/server/rooms/Cargo.toml \
     game_services/crates/*-domain/Cargo.toml \
-    game_services/crates/kernel/Cargo.toml; do
+    game_services/crates/kernel/Cargo.toml \
+    domains/*/Cargo.toml; do
     case "$manifest" in
       tests/e2e-ui/crates/blob-domain/Cargo.toml) continue ;;
     esac

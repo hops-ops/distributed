@@ -101,6 +101,7 @@ RULES = [
         ),
         CORE | GAME | {"celld"},
     ),
+    (("domains/",), CORE),
     (
         (
             "distributed_toolkit/",

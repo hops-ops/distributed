@@ -37,6 +37,7 @@ class Selection(unittest.TestCase):
             (["tests/gateway-postgres/run.py"], {"gateway-freshness"}),
             ([".github/workflows/on-pr-quality.yaml"], set()),
             (["unknown/file"], ci_plan.ALL),
+            (["domains/commerce/src/lib.rs"], ci_plan.CORE),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths):
