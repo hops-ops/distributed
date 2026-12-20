@@ -220,14 +220,14 @@ impl<Z: Zone> ZoneHost<Z> {
         self.process_kicks();
         self.evaluate_tier(now);
 
-        let (steps, dt) = match self.core.tier {
-            Tier::Hot => (self.hot.advance(elapsed), self.hot.step()),
-            Tier::Idle => match &mut self.idle {
-                Some(idle) => (idle.advance(elapsed), idle.step()),
-                None => Default::default(),
-            },
-            Tier::Dormant => Default::default(),
+        let timestep = match self.core.tier {
+            Tier::Hot => Some(&mut self.hot),
+            Tier::Idle => self.idle.as_mut(),
+            Tier::Dormant => None,
         };
+        let (steps, dt, pending) = timestep
+            .map(|ts| (ts.advance(elapsed), ts.step(), ts.pending()))
+            .unwrap_or_default();
         report.dropped = steps.dropped;
         if !dt.is_zero() {
             report.dropped_ticks = (steps.dropped.as_nanos() / dt.as_nanos()) as u32;
@@ -235,7 +235,9 @@ impl<Z: Zone> ZoneHost<Z> {
         self.core.dropped_ticks = self.core.dropped_ticks.saturating_add(report.dropped_ticks);
         if !self.frozen {
             for remaining in (0..steps.steps).rev() {
-                self.core.ticks_after = remaining;
+                self.core.tick_at = now
+                    .saturating_sub(pending)
+                    .saturating_sub(dt.saturating_mul(remaining));
                 self.tick_once(dt);
             }
             report.ticks = steps.steps;

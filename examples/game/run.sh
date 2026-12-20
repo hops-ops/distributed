@@ -29,6 +29,8 @@
 #   ./run.sh build          build what Mob Pit on Hops local loads from this
 #                           checkout (JS SDK, WebAssembly, cells worker);
 #                           the Environment's setup runs it (.gitops/local)
+#   ./run.sh test-streaming  build local SDK and run the headless Mob Pit
+#                            room preparation, arrival and GPU recovery tests
 #   ./run.sh smoke          every demo's smoke tests (Rust bots + headless JS,
 #                           generated clients checked, SvelteKit headless)
 #   ./run.sh list           demos this script knows
@@ -551,6 +553,11 @@ smoke() {
 	(cd "$CLIENT" && npm run --silent check && npx vite build --logLevel warn)
 	client_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm test --silent)
 	keep_output client-tests client_tests
+	# Both browser suites use the same Playwright version. Install before
+	# the first launch, including on a fresh local checkout.
+	(cd "$CLIENT" && npx playwright install chromium >/dev/null)
+	arrival_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm run --silent test:arrival)
+	keep_output arrival-tests arrival_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
 	ensure_sveltekit
 	ensure_cli
@@ -559,7 +566,6 @@ smoke() {
 	build_log="$(mktemp -t game-demos-build.XXXXXX)"
 	"$CLI" build "$SERVER" >"$build_log" 2>&1 || { cat "$build_log"; rm -f "$build_log"; exit 1; }
 	rm -f "$build_log"
-	(cd "$SVELTEKIT" && npx playwright install chromium >/dev/null)
 	sveltekit_tests() (cd "$SVELTEKIT" && REDIS_URL="$sveltekit_redis" GAME_DEMOS_BIN="$BIN" MOBPIT_SERVICE_BIN="$SERVICE_BIN" npm test --silent)
 	keep_output sveltekit-tests sveltekit_tests
 	log "smoke OK"
@@ -571,6 +577,18 @@ case "${1:-}" in
 		ensure_client
 		ensure_generated
 		ensure_cells
+		;;
+	test-streaming)
+		# Use the same checkout as the game client. Each browser test starts
+		# its own celld and gateway with temporary data and an in-memory board.
+		unset REDIS_URL
+		ensure_sdk
+		ensure_client
+		ensure_celld
+		ensure_cells
+		ensure_server
+		ensure_generated
+		(cd "$CLIENT" && npm run build:renderer && GAME_DEMOS_BIN="$BIN" npm run test:streaming)
 		;;
 	smoke) smoke ;;
 	gen) gen "${2:-}" ;;

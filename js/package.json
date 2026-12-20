@@ -66,6 +66,10 @@
     "./replica/lazy": {
       "types": "./dist/replica/lazy.d.ts",
       "import": "./dist/replica/lazy.js"
+    },
+    "./game/preparation": {
+      "types": "./dist/game/preparation.d.ts",
+      "import": "./dist/game/preparation.js"
     }
   },
   "scripts": {

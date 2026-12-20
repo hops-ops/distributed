@@ -69,9 +69,11 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
-The page needs a browser with WebGPU. `three-rs-wasm` has no WebGL2
-fallback: if `navigator.gpu` is missing, mount fails and the page says so.
-The Babylon page keeps working.
+This renderer requires WebGPU. On startup failure, a render exception,
+an uncaptured GPU error or device loss, Mob Pit closes its session and
+replaces the page with the same-origin Babylon WebGL client. The browser's
+stored guest and current room carry over. A normal exit stops the renderer
+without triggering recovery.
 
 A GPU process that cannot create a WebGPU swapchain shared image leaves
 the canvas blank even while the HUD frame counter advances. Headless
@@ -96,7 +98,7 @@ commit, not of this demo.
   `wgpu::Instance` with `Backends::BROWSER_WEBGPU`, matching the gallery
   (`gallery/src/browser.rs`). The instance is dropped after
   `create_surface`; the `Surface` is `'static`.
-- **No WebGL2 backend.** Adapter failure is terminal.
+- **WebGPU only.** Mob Pit handles recovery in the browser page.
 - **`Light::Sun` is not a roaming sun.** Its direction is
   `world_position().normalize()` (relative to the world origin) and it
   builds a fixed 2-cascade `SunCascade`. A pit that walks away from the
@@ -163,7 +165,14 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The browser suite checks all four biomes and weather levels, settled camera
+The suite first checks room preparation, persistent reuse and playable
+arrivals. It compares the moving server ghost with the authoritative
+replica over twelve doorway crossings, delaying one Welcome by 500 ms
+to catch accumulated input lag. It also forces renderer initialization
+and frame failures, destroys a real device after a room crossing, and
+verifies that normal navigation does not trigger recovery. `npm run test:streaming` runs just these checks.
+
+The full browser suite checks all four biomes and weather levels, settled camera
 motion, a multiplayer boss fight, live and pinned content clients, effect
 pool reuse, and six consecutive rendered room handoffs. The shooting soak
 reports average frame rate, Wasm linear memory, JS heap after collection and

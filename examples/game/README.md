@@ -89,11 +89,34 @@ The page keeps `client.ts` for watches, handoffs and the input pacer. The
 predicted step and the room meshes call `pit_step` / `pit_room` / `terrain`
 inside the renderer. Proximity wake and the bow path still use the generated
 pure module. The WebGPU renderer draws the biome grid, props, players, mobs,
-combat effects and health bars with the same camera and UI behavior. Needs a
-WebGPU browser; there is no WebGL2 fallback. See
+combat effects and health bars with the same camera and UI behavior. If
+initialization, rendering or the device fails, Mob Pit releases the WebGPU
+client and opens the Babylon page in the same room. See
 [the renderer guide](renderer/README.md) for build details and upstream caveats.
 `npm run check` and the default `vite build` do not require the wasm
 artifact. `WEBGPU=1 npx vite build` includes the page after `build.sh`.
+
+**Room streaming and recovery.** Run `examples/game/run.sh test-streaming`
+from the repository root with the [renderer prerequisites](renderer/README.md)
+and Playwright Chromium installed. The command builds this checkout's JS SDK,
+server, cells, generated game client and renderer. For an existing Chromium
+installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup,
+rerun just the browser tests with `cd examples/game/client && npm run test:streaming`.
+Rebuild the SDK after SDK edits. Both commands use temporary rooms and guests.
+The ordinary game smoke suite also runs the Babylon crossing, reload and
+worker-failure cases via `npm run test:arrival`. Those tests need Chromium
+and the normal game build. They can run without a WebGPU device.
+
+Babylon draws a 5×5 area. A dedicated worker prepares the four strips just
+outside it. The player can walk through a central doorway even on a side with
+a wall. The worker caches only terrain heights and grid dimensions. Changes
+to the generator, seed or coordinates invalidate reuse. The server owns all
+live entities. Missing or late preparations fall back to direct WASM calls.
+
+Inspect `window.mobpit.preparation()` in Babylon to see worker and disk hits.
+On both pages, `window.mobpit.pit.arrival.snapshot()` records authority,
+player, controls and scene readiness for the current attempt. A completed
+render with all four gates ready sets `firstPlayableMs`.
 
 **The celld dev state only grows.** `celld dev` keeps every write
 (`MOBPIT_DATA_DIR/celld/.celld/dev`; epoch GC, `CELLD_LTX_RETENTION_SECS`,
@@ -601,8 +624,13 @@ past it (hysteresis, so dithering at the line does not bounce you back) the
 room hands you over. The signed ticket carries velocity, position in the
 neighbour's coordinate frame and the player's remaining input balance.
 The SDK predicts through the doorway and replays unacknowledged inputs
-and commands sampled during the crossing. The new room credits time in
-transit and processes at most eight commands per player per advance.
+and commands sampled during the crossing. The rooms carry fractional
+ticks across boundaries, including time in transit. If Welcome is delayed
+after admission, the destination can use the elapsed server time to process
+the waiting commands. The extra allowance is bounded by one input queue.
+Packets from the same replay can arrive over several ticks. Unused time
+expires after the regular jitter window. Each host advance processes at
+most eight commands per player.
 An older ticket carrying only movement can still enter a new room.
 On failed admission the celld client requests a fresh source ticket.
 Positions on the wire stay

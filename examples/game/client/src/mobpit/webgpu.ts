@@ -56,6 +56,7 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = {
+	free(): void;
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
 	setLod(on: boolean): void;
@@ -114,10 +115,111 @@ function stageCanvas(): HTMLCanvasElement {
 const canvas = stageCanvas();
 
 const status = document.getElementById('webgpu-status');
-function fail(message: string): void {
+function showStatus(message: string): void {
 	if (status === null) return;
 	status.hidden = false;
 	status.textContent = message;
+}
+
+// WebGPU types aren't in the DOM library used by this client. The configured
+// canvas exposes the actual device that wgpu created, without requesting another.
+type RendererDevice = EventTarget & { lost: Promise<{ message: string }>; destroy(): void };
+type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
+const inputEvents = new AbortController();
+let activeContext: RendererContext | undefined;
+let activeDevice: RendererDevice | undefined;
+let activeView: PitView | undefined;
+let activePit: MobPitClient | undefined;
+let activeSampler: InputSampler | undefined;
+let stopBoards: (() => void) | undefined;
+let animationFrame = 0;
+let stopped = false;
+
+function releaseRenderer(): void {
+	// A lost device or a partially initialized renderer may reject disposal.
+	try {
+		activeView?.free();
+	} catch {
+		/* wasm already failed */
+	}
+	try {
+		activeContext?.unconfigure();
+	} catch {
+		/* context already lost */
+	}
+	try {
+		activeDevice?.destroy();
+	} catch {
+		/* device already lost */
+	}
+	activeView = undefined;
+	activeContext = undefined;
+	activeDevice = undefined;
+}
+
+function stop(): void {
+	if (stopped) return;
+	stopped = true;
+	cancelAnimationFrame(animationFrame);
+	inputEvents.abort();
+	activeSampler?.dispose();
+	stopBoards?.();
+	try {
+		activePit?.close();
+		if (document.pointerLockElement === canvas) document.exitPointerLock();
+	} finally {
+		releaseRenderer();
+	}
+}
+
+function recover(error: unknown): void {
+	if (stopped) return;
+	const zone = activePit?.room() ?? forcedZone;
+	// Replace the failed renderer's history entry. Transfer only the demo's
+	// public selection parameters; the same-origin page reads the guest token
+	// from its existing browser storage, just as it does on a normal reload.
+	const fallback = new URL('/mobpit/', location.origin);
+	for (const key of ['name', 'player']) {
+		const value = params.get(key);
+		if (value !== null) fallback.searchParams.set(key, value);
+	}
+	if (pinContent) fallback.searchParams.set('old', '1');
+	if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
+	if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
+	showStatus('WebGPU failed. Switching to the WebGL renderer…');
+	console.warn('Mob Pit WebGPU renderer failed', error);
+	try {
+		stop();
+	} finally {
+		location.replace(fallback.href);
+	}
+}
+
+function observeRenderer(): void {
+	activeContext = (canvas.getContext('webgpu') as RendererContext | null) ?? undefined;
+	activeDevice = activeContext?.getConfiguration?.()?.device;
+	if (activeDevice !== undefined) {
+		// The loss promise can settle even when render() continues returning.
+		void activeDevice.lost.then((loss) => recover(`Device lost: ${loss.message}`));
+		activeDevice.addEventListener('uncapturederror', () => recover('Uncaptured GPU error'), { signal: inputEvents.signal });
+	}
+}
+
+// A device destroyed during normal navigation can also settle its loss promise.
+// Mark the lifecycle stopped before releasing it, and reload a closed page if
+// the browser restores it from its back/forward cache.
+window.addEventListener('pagehide', stop, { once: true });
+window.addEventListener('pageshow', (event) => {
+	if (event.persisted) location.reload();
+});
+
+function rendererAction(action: () => void): void {
+	if (stopped) return;
+	try {
+		action();
+	} catch (error) {
+		recover(error);
+	}
 }
 
 const num = (value: FieldValue | undefined): number => (typeof value === 'number' ? value : 0);
@@ -133,15 +235,20 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 		glue = await importGlue(gluePath);
 		await glue.default();
 	} catch (error) {
-		throw new Error(
-			`WebGPU renderer is not built (${String(error)}). From examples/game/renderer run ./build.sh, then reload. The Babylon page at /mobpit/ does not need it.`
-		);
+		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
 		return { step: glue.pitStepFields, view };
 	} catch (error) {
-		throw new Error(`WebGPU mount failed (${String(error)}). three-rs-wasm has no WebGL2 fallback; use /mobpit/ on this browser.`);
+		// Mount may have configured a device before a later initialization failed.
+		try {
+			observeRenderer();
+			if (stopped) releaseRenderer();
+		} catch {
+			/* No usable canvas context */
+		}
+		throw new Error(`WebGPU mount failed: ${String(error)}`);
 	}
 }
 
@@ -248,8 +355,13 @@ const api = new DevApi({ name: () => name });
 const pitApi = new MobPitApi();
 
 void loadRenderer()
-	.then(({ step, view }) => start(step, view))
-	.catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+	.then(({ step, view }) => {
+		activeView = view;
+		observeRenderer();
+		if (stopped) releaseRenderer();
+		else start(step, view);
+	})
+	.catch(recover);
 
 function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	let predictionClient: MobPitClient | undefined;
@@ -258,11 +370,18 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		// the authority room exist, return nothing: the same as the scratch
 		// module before setContext. Read the room at call time so a doorway
 		// handoff (authority already moved) steps in the new room.
-		if (predictionClient === undefined) return {};
+		if (stopped || predictionClient === undefined) return {};
 		const hello = predictionClient.hello();
 		const room = parseRoom(predictionClient.room() ?? '');
 		if (hello === undefined || room === undefined) return {};
-		return unpackStep(step(packState(state), packInput(input), hello.seed, room[0], room[1]));
+		try {
+			return unpackStep(step(packState(state), packInput(input), hello.seed, room[0], room[1]));
+		} catch (error) {
+			// Prediction can also be called during socket event delivery. Let it
+			// unwind before closing the connection.
+			queueMicrotask(() => recover(error));
+			return {};
+		}
 	};
 	const pit = createMobPitClient({
 		api,
@@ -272,6 +391,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		predict
 	});
 	predictionClient = pit;
+	activePit = pit;
 	const client = pit.client;
 
 	const hud = new Hud({
@@ -287,10 +407,11 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	hud.toggle(
 		'First-person view (click to look, R / click / RT fires)',
 		false,
-		(on) => {
-			view.setView(on ? 'first' : 'third');
-			if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
-		},
+		(on) =>
+			rendererAction(() => {
+				view.setView(on ? 'first' : 'third');
+				if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
+			}),
 		'v',
 		PAD.r3
 	);
@@ -306,7 +427,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		true,
 		(on) => {
 			lodOn = on;
-			view.setLod(on);
+			rendererAction(() => view.setLod(on));
 		},
 		'l'
 	);
@@ -370,6 +491,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 			});
 		}
 	});
+	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
 	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
 	let effectSeq = 0;
@@ -420,34 +542,54 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	});
 
 	const sampler = new InputSampler();
+	activeSampler = sampler;
+	const signal = inputEvents.signal;
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let fireQueued = false;
 	let lastFireAt = 0;
-	window.addEventListener('keydown', (event) => {
-		if (event.code === 'KeyR' && !event.repeat) fireQueued = true;
-	});
+	window.addEventListener(
+		'keydown',
+		(event) => {
+			if (event.code === 'KeyR' && !event.repeat) fireQueued = true;
+		},
+		{ signal }
+	);
 	let clickFrom: { x: number; y: number } | undefined;
-	canvas.addEventListener('pointerdown', (event) => {
-		if (event.button !== 0) return;
-		if (view.view() === 'first') {
-			if (document.pointerLockElement !== canvas) {
-				Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
-				return;
-			}
-			fireQueued = true;
-			return;
-		}
-		clickFrom = { x: event.clientX, y: event.clientY };
-	});
-	window.addEventListener('pointerup', (event) => {
-		if (event.button !== 0 || clickFrom === undefined) return;
-		if (Math.hypot(event.clientX - clickFrom.x, event.clientY - clickFrom.y) <= CLICK_SLOP_PX) fireQueued = true;
-		clickFrom = undefined;
-	});
-	document.addEventListener('mousemove', (event) => {
-		if (view.view() !== 'first' || document.pointerLockElement !== canvas) return;
-		view.look(event.movementX, event.movementY);
-	});
+	canvas.addEventListener(
+		'pointerdown',
+		(event) =>
+			rendererAction(() => {
+				if (event.button !== 0) return;
+				if (view.view() === 'first') {
+					if (document.pointerLockElement !== canvas) {
+						Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
+						return;
+					}
+					fireQueued = true;
+					return;
+				}
+				clickFrom = { x: event.clientX, y: event.clientY };
+			}),
+		{ signal }
+	);
+	window.addEventListener(
+		'pointerup',
+		(event) => {
+			if (event.button !== 0 || clickFrom === undefined) return;
+			if (Math.hypot(event.clientX - clickFrom.x, event.clientY - clickFrom.y) <= CLICK_SLOP_PX) fireQueued = true;
+			clickFrom = undefined;
+		},
+		{ signal }
+	);
+	document.addEventListener(
+		'mousemove',
+		(event) =>
+			rendererAction(() => {
+				if (view.view() !== 'first' || document.pointerLockElement !== canvas) return;
+				view.look(event.movementX, event.movementY);
+			}),
+		{ signal }
+	);
 
 	const sendCommandFrame = (): void => {
 		const sample = sampler.sample();
@@ -474,7 +616,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 			}
 		}
 		fireQueued = false;
-		client.sendInput(input);
+		pit.noteArrivalInput(client.sendInput(input));
 	};
 
 	const crosshair = document.createElement('div');
@@ -484,7 +626,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 
 	let last = performance.now();
 	let lastTriangleSample = 0;
-	const frame = (now: number): void => {
+	const drawFrame = (now: number): void => {
 		const dt = Math.min(now - last, 50) / 1000;
 		last = now;
 		const stick = rightStick();
@@ -498,7 +640,9 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		commandFrames.update(now, sendCommandFrame);
 		const here = pit.room();
 		const hello = pit.hello();
-		const at = parseRoom(here ?? DEFAULT_ZONE);
+		// Establish the first camera origin at the actual destination. Rebasing
+		// from a speculative (0, 0) would start a distant spawn outside the view.
+		const at = here === undefined ? undefined : parseRoom(here);
 		const seed = hello?.seed ?? PIT_WORLD.defaultSeed;
 		if (at !== undefined) {
 			view.setFocus(seed, at[0], at[1]);
@@ -661,22 +805,28 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		view.shake(shake.x, shake.y, shake.roll);
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
-		try {
-			view.sync(JSON.stringify(drawn), dt * 1000);
-			for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
-			view.effects(
-				JSON.stringify(
-					[...effects].map(([id, value]) => ({
-						id,
-						...value,
-						opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
-					}))
-				)
-			);
-			view.render(dt * 1000);
-		} catch (error) {
-			fail(`WebGPU frame failed: ${String(error)}`);
-			return;
+		view.sync(JSON.stringify(drawn), dt * 1000);
+		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
+		view.effects(
+			JSON.stringify(
+				[...effects].map(([id, value]) => ({
+					id,
+					...value,
+					opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
+				}))
+			)
+		);
+		const arrival = pit.arrival.snapshot();
+		view.render(dt * 1000);
+		if (arrival?.status === 'pending') {
+			pit.reportArrivalFrame({
+				attempt: arrival.id,
+				sceneReady: lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0,
+				// First person uses this body as the camera. In orbit, require
+				// its chest to project through the camera that just rendered.
+				playerRendered: me !== undefined && me.k === `${here}:${hello?.entity}` &&
+					(first || view.project(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y).length === 2)
+			});
 		}
 		const renderTime = performance.now() - renderStart;
 		activeLabels.clear();
@@ -767,11 +917,15 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 			'Interest',
 			hello === undefined ? '—' : `${hello.viewRadius} m ring · ${rendered.filter((e) => isMob(e) && !e.stale).length} mobs replicated`
 		);
+		hud.row('First playable frame', pit.arrivalStatus());
 		hud.row('Renderer', view.info());
 		hud.row('View', view.view());
-		requestAnimationFrame(frame);
 	};
-	requestAnimationFrame(frame);
+	const frame = (now: number): void => {
+		rendererAction(() => drawFrame(now));
+		if (!stopped) animationFrame = requestAnimationFrame(frame);
+	};
+	animationFrame = requestAnimationFrame(frame);
 
 	window.mobpit = {
 		client,
@@ -800,9 +954,13 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	};
 	void (async () => {
 		const live = await pitApi.content().catch(() => undefined);
+		if (stopped) return;
 		client.setContentVersion(live?.state?.version ?? '');
 		const zone = forcedZone ?? (await pitApi.startRoom(api.guest).catch(() => DEFAULT_ZONE));
-		await client.connect(zone);
-		hud.row('Status', 'connected');
-	})().catch((error: unknown) => hud.row('Status', `failed: ${String(error)}`));
+		if (stopped) return;
+		await pit.connectForArrival(zone);
+		if (!stopped) hud.row('Status', 'connected');
+	})().catch((error: unknown) => {
+		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
+	});
 }
