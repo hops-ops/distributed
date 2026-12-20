@@ -182,6 +182,8 @@ export type PitLoopOptions = Readonly<{
 	hello: () => HelloEvent | undefined;
 	/** Steer to the nearest mob and swing (demo and headless test). */
 	autoHunt: () => boolean;
+	blockInput: () => boolean;
+	onHealth: (hp: number) => void;
 	/** Draw the server's authoritative copy of you (the ghost). */
 	ghost?: () => boolean;
 	/** The tiers above the room (borough weather darkens the view). */
@@ -238,7 +240,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 			target?.tagName === 'SELECT' ||
 			target?.tagName === 'BUTTON' ||
 			(target?.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox');
-		if (typing) return;
+		if (typing || options.blockInput()) return;
 		if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyE', 'KeyQ'].includes(e.code)) e.preventDefault();
 		keys.add(e.code);
 	};
@@ -279,6 +281,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 		if (v.hit === shot.predicted) stats.agreed += 1;
 	});
 	const onMove = (e: MouseEvent) => {
+		if (options.blockInput()) return;
 		if (first()) {
 			if (document.pointerLockElement === canvas) yaw -= e.movementX * 0.004;
 			return;
@@ -290,7 +293,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 		if (Math.hypot(cx, cy) > 4) yaw = Math.atan2(-cy, cx);
 	};
 	const onDown = (e: MouseEvent) => {
-		if (e.button !== 0) return;
+		if (options.blockInput() || e.button !== 0) return;
 		if (first() && document.pointerLockElement !== canvas) {
 			Promise.resolve(canvas.requestPointerLock?.()).catch(() => undefined);
 			return;
@@ -298,9 +301,13 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 		fireQueued = true;
 	};
 	const onKey = (e: KeyboardEvent) => {
-		if (e.code === 'KeyR' && !e.repeat) fireQueued = true;
+		if (!options.blockInput() && e.code === 'KeyR' && !e.repeat) fireQueued = true;
 	};
-	canvas.addEventListener('mousemove', onMove);
+	const release = () => {
+		keys.clear();
+		fireQueued = false;
+	};
+	window.addEventListener('blur', release);
 	document.addEventListener('mousemove', onMove);
 	canvas.addEventListener('mousedown', onDown);
 	window.addEventListener('keydown', onKey);
@@ -354,6 +361,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 	};
 
 	const steer = (): PitInput => {
+		if (options.blockInput()) release();
 		const base = steerMove();
 		const arrow = loose();
 		return {
@@ -416,6 +424,16 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 	let lastDrawn = 0;
 	let lastSpeed = 0;
 
+	// Draw in CSS pixels with a single metres-to-pixels scale on both axes.
+	// Cap backing resolution for large monitors, and handle display changes.
+	let width = canvas.clientWidth;
+	let height = canvas.clientHeight;
+	const observer = new ResizeObserver(([entry]) => {
+		if (!entry) return;
+		width = entry.contentRect.width;
+		height = entry.contentRect.height;
+	});
+	observer.observe(canvas);
 	let frame = requestAnimationFrame(function draw(now) {
 		pacer.update(now, () => client.sendInput(steer()));
 		const hello = options.hello();
@@ -463,8 +481,14 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 		}
 		lastFrame = now;
 		lastDrawn = drawnAt;
-		const { width, height } = canvas;
-		const scale = Math.min(width, height) / VIEW;
+		const ratio = Math.min(2, window.devicePixelRatio);
+		const pixelsX = Math.round(width * ratio);
+		const pixelsY = Math.round(height * ratio);
+		if (canvas.width !== pixelsX || canvas.height !== pixelsY) {
+			canvas.width = pixelsX;
+			canvas.height = pixelsY;
+		}
+		const scale = Math.max(Math.min(width, height) / VIEW, Math.hypot(width, height) / (2 * ROOM));
 		const at = (x: number, y: number): [number, number] => [width / 2 + (x - centre.x) * scale, height / 2 - (y - centre.y) * scale];
 		const circle = (x: number, y: number, r: number, fill: string, stroke?: string) => {
 			const [cx, cy] = at(x, y);
@@ -483,8 +507,8 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 			ctx.lineTo(...at(x1, y1));
 			ctx.stroke();
 		};
-		ctx.setTransform(1, 0, 0, 1, 0, 0);
-		ctx.fillStyle = '#0b090d';
+		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+		ctx.fillStyle = '#0d1720';
 		ctx.fillRect(0, 0, width, height);
 		// First person: the world turns so that your aim points up.
 		if (first()) {
@@ -498,12 +522,26 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 			for (let dx = -1; dx <= 1; dx += 1) {
 				const [rx, ry] = [cx + dx, cy + dy];
 				const [ox, oy] = [rx * ROOM, ry * ROOM];
-				const biome = pures.loaded() ? pures.pitRoom({ seed, x: rx, y: ry }).biome : undefined;
+				const layout = pures.loaded() ? pures.pitRoom({ seed, x: rx, y: ry }) : undefined;
+				const biome = layout?.biome;
 				ctx.fillStyle = biome === undefined ? '#120f14' : `${BIOME_COLOR[biome] ?? '#333333'}30`;
 				ctx.fillRect(...at(ox - HALF, oy + HALF), 2 * HALF * scale, 2 * HALF * scale);
 				// The room's seeded obstacles (what the step collides with).
-				const obstacles = pures.loaded() ? pures.pitRoom({ seed, x: rx, y: ry }).obstacles : pillars;
-				for (const p of obstacles) circle(ox + p.x, oy + p.y, p.r, OBSTACLE_COLOR[(p as { look?: number }).look ?? 0] ?? '#3a3443');
+				ctx.strokeStyle = 'rgba(160,209,232,0.065)';
+				ctx.lineWidth = 1;
+				ctx.beginPath();
+				for (let i = -HALF + 2; i < HALF; i += 2) {
+					ctx.moveTo(...at(ox + i, oy - HALF));
+					ctx.lineTo(...at(ox + i, oy + HALF));
+					ctx.moveTo(...at(ox - HALF, oy + i));
+					ctx.lineTo(...at(ox + HALF, oy + i));
+				}
+				ctx.stroke();
+				const obstacles = layout?.obstacles ?? pillars;
+				for (const p of obstacles) {
+					circle(ox + p.x, oy + p.y - 0.22, p.r, '#09121c90');
+					circle(ox + p.x, oy + p.y, p.r, OBSTACLE_COLOR[(p as { look?: number }).look ?? 0] ?? '#3a3443', '#b7c7e138');
+				}
 				// Walls with a doorway gap in the middle of each.
 				ctx.strokeStyle = '#4b5668';
 				ctx.lineWidth = 3;
@@ -513,7 +551,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 					line(ox + s * HALF, oy - HALF, ox + s * HALF, oy - DOOR_HALF);
 					line(ox + s * HALF, oy + DOOR_HALF, ox + s * HALF, oy + HALF);
 				}
-				ctx.strokeStyle = 'rgba(77,208,225,0.5)';
+				ctx.strokeStyle = '#7af5ea';
 				ctx.lineWidth = 2;
 				for (const s of [-1, 1]) {
 					line(ox - DOOR_HALF, oy + s * HALF, ox + DOOR_HALF, oy + s * HALF);
@@ -532,7 +570,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 			}
 		}
 		// Interest ring: the room replicates mobs and players inside it only.
-		if (me !== undefined && hello !== undefined) {
+		if (options.ghost?.() && me !== undefined && hello !== undefined) {
 			const [mx, my] = at(me.x, me.y);
 			ctx.beginPath();
 			ctx.arc(mx, my, hello.viewRadius * scale, 0, Math.PI * 2);
@@ -575,7 +613,13 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 				const m = mobFields(entity);
 				const look = TIER_RADIUS[m.tier];
 				if (m.tele > 0 && look !== undefined) circle(w.x, w.y, look.tele, 'rgba(255,80,80,0.12)', '#ff5050');
-				circle(w.x, w.y, look?.radius ?? 0.5, tinted(TIER_COLOR[m.tier] ?? '#9ad16b', options.tint?.() ?? 0));
+				const radius = look?.radius ?? 0.5;
+				circle(w.x, w.y - 0.15, radius, '#08131cbc');
+				circle(w.x, w.y, radius, tinted(TIER_COLOR[m.tier] ?? '#9ad16b', options.tint?.() ?? 0), '#f4fbff66');
+				for (const side of [-1, 1]) {
+					const eye = m.face + side * 0.55;
+					circle(w.x + radius * 0.51 * Math.cos(eye), w.y + radius * 0.51 * Math.sin(eye), radius * 0.14, '#10171b');
+				}
 			} else if (isPlayer(entity)) {
 				if (entity.stale) continue;
 				const p = playerFields(entity);
@@ -586,6 +630,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 					canvas.dataset.me = `${p.x.toFixed(2)},${p.y.toFixed(2)}`;
 					canvas.dataset.dead = String(p.dead);
 					canvas.dataset.hp = String(p.hp);
+					options.onHealth(p.hp);
 				}
 				if (p.swing > 0 && !p.dead) {
 					// The swing cone (blue), fading as `swing` counts down.
@@ -617,7 +662,8 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 				ctx.stroke();
 				ctx.fillStyle = '#ddd';
 				ctx.font = '11px system-ui';
-				ctx.fillText(p.name, px - 16, py - 0.7 * scale);
+				ctx.textAlign = 'center';
+				ctx.fillText(p.name, px, py - scale);
 			}
 		}
 		canvas.dataset.nextDoorMobs = String(nextDoor);
@@ -647,7 +693,7 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 		canvas.dataset.confirmed = String(stats.confirmed);
 		canvas.dataset.agreed = String(stats.agreed);
 		canvas.dataset.resolved = String(stats.resolved);
-		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 		if (first()) {
 			// Crosshair: ahead of you, straight up the screen.
 			ctx.strokeStyle = '#fff';
@@ -679,10 +725,11 @@ export function startPitLoop(canvas: HTMLCanvasElement, options: PitLoopOptions)
 
 	return () => {
 		cancelAnimationFrame(frame);
+		observer.disconnect();
 		window.removeEventListener('keydown', down);
 		window.removeEventListener('keyup', up);
 		window.removeEventListener('keydown', onKey);
-		canvas.removeEventListener('mousemove', onMove);
+		window.removeEventListener('blur', release);
 		document.removeEventListener('mousemove', onMove);
 		canvas.removeEventListener('mousedown', onDown);
 		offShots();

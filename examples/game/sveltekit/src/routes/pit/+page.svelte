@@ -7,6 +7,7 @@
 	import MyStats from '$lib/pit/MyStats.svelte';
 	import Rooms from '$lib/pit/Rooms.svelte';
 	import Events from '$lib/pit/Events.svelte';
+	import PitMenu from '$lib/pit/PitMenu.svelte';
 	import CommunityHud from '$lib/community/CommunityHud.svelte';
 	import { neighbourRooms, pitHandoffFrame, startPitLoop, startProximityWake } from '$lib/pit/loop';
 
@@ -144,7 +145,7 @@
 
 	// Debug overlay: the room object's own view (which celld node runs it —
 	// celld decides; this only shows it).
-	let debug = $state(true);
+	let debug = $state(false);
 	type RoomInfo = { zone: string; node: string; isolate: string; activation: string; wakes: number; restored: boolean; players: number; hz: number; lateMs: { p50: number; p99: number } };
 	let info = $state<RoomInfo | undefined>();
 	$effect(() => {
@@ -166,9 +167,14 @@
 		return () => (stop = true);
 	});
 
+	let menuOpen = $state(false);
+	let panel = $state('Controls');
+	let hp = $state<number>();
+	const samples = ['Party', 'Match', 'Trade', 'Inventory', 'Mail'];
+	const controls = [['WASD', 'Move'], ['Space', 'Strike'], ['E', 'Dash'], ['Q', 'Jump'], ['R', 'Shoot'], ['M', 'Menu']];
 	let canvas = $state<HTMLCanvasElement>();
 	let autoHunt = $state(false);
-	let ghost = $state(true);
+	let ghost = $state(false);
 	let predict = $state(true);
 	let firstPerson = $state(false);
 	let compensated = $state(true);
@@ -178,6 +184,8 @@
 		return startPitLoop(canvas, {
 			client,
 			hello: () => hello.current,
+			blockInput: () => menuOpen,
+			onHealth: (value) => (hp = value),
 			autoHunt: () => autoHunt,
 			ghost: () => ghost,
 			world: () => world,
@@ -256,7 +264,7 @@
 			// Not while typing (a focused checkbox still lets N through).
 			const target = e.target as HTMLInputElement | null;
 			const typing = target?.tagName === 'TEXTAREA' || (target?.tagName === 'INPUT' && target.type !== 'checkbox');
-			if (e.code !== 'KeyN' || e.repeat || typing) return;
+			if (menuOpen || e.code !== 'KeyN' || e.repeat || typing) return;
 			wakeRooms = !wakeRooms;
 		};
 		window.addEventListener('keydown', toggle);
@@ -287,47 +295,63 @@
 </script>
 
 <main>
-	<canvas bind:this={canvas} width="640" height="640"></canvas>
-	<aside>
-		<section data-testid="community">
-			<h2>Community</h2>
-			<CommunityHud
-				principal={data.principal}
-				displayName={data.session?.user?.name ?? data.principal}
-				zone={game.zone}
-			/>
+	<canvas bind:this={canvas} tabindex="-1" aria-label="Mob Pit arena"></canvas>
+	<div class="vitals">
+		<svg viewBox="0 0 32 36" aria-hidden="true">
+			<path fill="#ffcb72" d="m16 0 15 6-2 18-13 12L3 24 1 6z"/>
+			<path fill="#171e26" d="m16 4 11 5-2 13-9 9-9-9L5 9z"/>
+			<path fill="#ffcb72" d="m16 7 3 5-1 7h4v2h-5v4h-2v-4h-5v-2h4l-1-7z"/>
+		</svg>
+		<div class="identity">
+			<div><strong data-testid="user">{data.session?.user?.name ?? data.principal}</strong><small>{hp ?? '–'} HP</small></div>
+			<div class="meter"><div class:low={(hp ?? 100) < 30} style:width="{hp ?? 0}%"></div></div>
+		</div>
+	</div>
+	<div class="location">
+		<span class:connected={game.status === 'open'}></span>
+		<b data-testid="zone">{game.zone ?? 'Joining'}</b>
+		{#if autoHunt}<small>Auto-hunt</small>{/if}
+	</div>
+	{#if game.error || data.gqlError}
+		<div class="error" role="alert" data-testid={game.error ? 'error' : 'gql-error'}>{game.error || data.gqlError}</div>
+	{:else if game.status !== 'open'}
+		<div class="connecting">{game.status}…</div>
+	{/if}
+	<div class="hints" aria-hidden="true">
+		{#each controls as [key, action]}<span><kbd>{key}</kbd> {action}</span>{/each}
+	</div>
+	<PitMenu bind:open={menuOpen} bind:panel onresume={() => canvas?.focus()}>
+		<section hidden={!samples.includes(panel)} data-testid="community">
+			<small>Local demo · Sample data resets on reload. Other players won’t see changes.</small>
+			<CommunityHud principal={data.principal} displayName={data.session?.user?.name ?? data.principal} {panel} />
 		</section>
-		<section class="hud" data-testid="hud">
-			<div>status <b data-testid="status">{game.status}</b></div>
-			<div>room <b data-testid="zone">{game.zone ?? '–'}</b></div>
-			<div>rtt <b data-testid="rtt">{game.rttMs ?? '–'}</b> ms</div>
-			<div>prediction <b data-testid="prediction">{game.predictionReady ? 'wasm' : 'loading'}</b></div>
-			{#if game.error}<div class="error" data-testid="error">{game.error}</div>{/if}
-			<label><input type="checkbox" bind:checked={autoHunt} data-testid="autohunt" /> auto-hunt</label>
-			<small>WASD move · Space attack · E dash · Q jump · walk through a doorway (the gaps in the walls) to the next room</small>
+		<section hidden={panel !== 'Controls'} data-testid="hud">
+			{#each controls as [key, action]}<div class="binding">{action}<kbd>{key}</kbd></div>{/each}
+			<small>Aim with the mouse. Click to shoot. Walk through a glowing gap to enter the next room.</small>
+			<label><input type="checkbox" bind:checked={autoHunt} data-testid="autohunt" /> Auto-hunt</label>
 		</section>
-		<section data-testid="ranged">
+		<section hidden={panel !== 'Controls'} data-testid="ranged">
 			<h2>Bow</h2>
-			<label><input type="checkbox" bind:checked={firstPerson} data-testid="first-person" /> first person (click to look; the view turns with you)</label>
-			<label><input type="checkbox" bind:checked={compensated} data-testid="compensated" /> lag compensation</label>
-			<small>R / click shoots where you aim (the mouse). Yellow: where you saw it land; green / red: the room's verdict.</small>
+			<label><input type="checkbox" bind:checked={firstPerson} data-testid="first-person" /> Rotate view with aim</label>
+			<label><input type="checkbox" bind:checked={compensated} data-testid="compensated" /> Lag compensation</label>
+			<small>In rotating view, click to lock the pointer. Yellow marks your shot prediction. Green or red shows the server result.</small>
 		</section>
-		<section data-testid="content-panel">
-			<h2>Content</h2>
+		<section hidden={panel !== 'Content'} data-testid="content-panel">
+			<h2>World updates</h2>
 			<div>pack <b data-testid="content" data-version={contentVersion}>{pack.name}</b> · world <b data-testid="world-content">{packName(worldVersion)}</b></div>
 			{#if contentVersion !== worldVersion}
 				<div class="stale" data-testid="stale">Your client runs {pack.name}; only the entrance ({GATE_ROOM}) lets you through — it updates you.{staleNotice ? ' (that doorway is closed to you)' : ''}</div>
 			{/if}
 			{#if adminOk}
-				<input placeholder="change notes (default: the pack's)" bind:value={rolloutNotes} data-testid="rollout-notes" />
+				<input aria-label="Change notes" placeholder="change notes (default: the pack's)" bind:value={rolloutNotes} data-testid="rollout-notes" />
 				{#each CONTENT_PACKS as p (p.version)}
 					<button onclick={() => rollout(p.version)} data-testid="rollout-{p.version || 'classic'}">Roll out {p.name}</button>
 				{/each}
 				<small data-testid="rollout-status">{rolloutStatus}</small>
 			{/if}
 		</section>
-		<section data-testid="world">
-			<h2>World</h2>
+		<section hidden={panel !== 'World'} data-testid="world">
+			<h2>Current borough</h2>
 			{#if world}
 				<div>hood <b>{world.hoodX},{world.hoodY}</b> · tier <b data-testid="hood-tier">{world.hoodTier}</b> · boss <b data-testid="boss">{world.bossDown ? `down (${world.lastBy})` : 'standing'}</b></div>
 				<div>borough <b>{world.boroughX},{world.boroughY}</b> · <b data-testid="weather">{WEATHER[world.weather]}</b> · {world.boroughBossesDown}/9 bosses down</div>
@@ -339,13 +363,14 @@
 				<div>…</div>
 			{/if}
 		</section>
-		<section data-testid="world-events">
+		<section hidden={panel !== 'World'} data-testid="world-events">
 			<h2>World events</h2>
 			<!-- The boroughs read model (mobpit-service): SSR, then @live. -->
 			<Events />
 		</section>
-		<section data-testid="network">
-			<h2>Network</h2>
+		<section hidden={panel !== 'Network'} data-testid="network">
+			<div>Connection <b data-testid="status">{game.status}</b> · <b data-testid="rtt">{game.rttMs ?? '–'}</b> ms</div>
+			<div>Prediction <b data-testid="prediction">{game.predictionReady ? 'wasm' : 'loading'}</b></div>
 			<label><input type="checkbox" bind:checked={predict} data-testid="predict" /> client prediction</label>
 			<label><input type="checkbox" bind:checked={ghost} data-testid="ghost" /> server ghost</label>
 			<div>pending inputs <b data-testid="pending">{net.pending}</b> · ack <b>{net.ack}</b></div>
@@ -359,7 +384,7 @@
 			<label>loss <input type="range" min="0" max="0.2" step="0.01" bind:value={sim.loss} oninput={pushSim} /> {Math.round(sim.loss * 100)}%</label>
 			<small data-testid="netsim-status">{simStatus}</small>
 		</section>
-		<section data-testid="rooms">
+		<section hidden={panel !== 'World'} data-testid="rooms">
 			<h2>Rooms</h2>
 			<!-- The zone status read model (mobpit-service zone_activities): SSR, then @live. -->
 			<Rooms here={game.zone} {debug} near={nearRooms} ontoast={toast} />
@@ -373,18 +398,19 @@
 				</div>
 			{/if}
 		</section>
-		<section data-testid="settled">
-			<h2>Settled</h2>
+		<section hidden={panel !== 'Scores'} data-testid="settled">
+			<h2>Your progress</h2>
 			<!-- Settled progress: mobpit-service's player_stats read model
 			     (projected from the Crawler cells' domain events): SSR, then @live. -->
 			<MyStats />
 			<div>saving <b data-testid="unsaved">{unsaved}</b></div>
+			<h2>Top players</h2>
 			<Leaderboard me={data.principal} initial={data.board} />
 			{#each saved.items.slice(0, 3) as s (s.key)}
 				<div class="saved">+{s.xp} XP saved ✓ <small>{s.waitedMs} ms</small></div>
 			{/each}
 		</section>
-	</aside>
+	</PitMenu>
 </main>
 {#if frozen}
 	<div class="frozen" data-testid="frozen">
@@ -396,18 +422,57 @@
 </div>
 
 <style>
-	.toasts { position: fixed; top: 0.75rem; left: 50%; transform: translateX(-50%); display: grid; gap: 0.4rem; pointer-events: none; }
-	.toast { background: #1f3a4d; color: #e8f4ff; padding: 0.5rem 0.9rem; border-radius: 6px; }
-	.debug { font: 0.75rem/1.4 monospace; color: #9aa4b2; margin-top: 0.5rem; }
-	main { display: flex; gap: 1rem; padding: 1rem; flex-wrap: wrap; }
-	canvas { background: #120f14; border: 1px solid #2b2533; max-width: 100%; }
-	aside { min-width: 16rem; display: grid; gap: 1rem; align-content: start; }
-	section { border: 1px solid #2b2533; border-radius: 6px; padding: 0.75rem; }
-	section label { display: block; }
-	h2 { margin: 0 0 0.5rem; font-size: 1rem; }
-	.error { color: #ff6b6b; }
-	.saved { color: #9ad16b; }
-	.event { color: #e0a8ff; font-weight: 600; }
-	.stale { color: #f2b84b; font-weight: 600; }
-	.frozen { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%); max-width: 32rem; background: rgba(20, 60, 110, 0.92); color: #fff; padding: 1rem 1.4rem; border-radius: 8px; text-align: center; pointer-events: none; }
+	main {
+		--edge: clamp(0.8rem, 2vw, 1.6rem);
+		--gold: #ffcb72;
+		--dui-accent: var(--gold);
+		--dui-surface: #172630;
+		--dui-surface-2: #20333e;
+		--dui-border: #344651;
+		--dui-muted: #acbec7;
+		position: fixed; inset: 0; overflow: hidden; background: #0c141e; color: #f2f8fa;
+	}
+	canvas { display: block; width: 100%; height: 100%; outline: none; cursor: crosshair; }
+	.vitals, .location, .hints { position: absolute; display: flex; align-items: center; pointer-events: none; }
+	.vitals { left: var(--edge); top: var(--edge); gap: 0.7rem; background: #0b151eef; border: 1px solid #3a4a53; padding: 0.65rem 0.9rem; border-radius: 6px; }
+	.vitals svg { width: 30px; }
+	.identity { width: clamp(8rem, 12vw, 12rem); }
+	.identity > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+	.identity strong { overflow: hidden; text-overflow: ellipsis; }
+	.identity small { white-space: nowrap; color: #9df3cd; font: 600 0.72rem monospace; }
+	.meter { margin-top: 0.4rem; background: #394753; height: 5px; transform: skew(-20deg); }
+	.meter div { background: #6ce2b4; height: 100%; transition: width 150ms; }
+	.meter .low { background: #ff7674; }
+	.location, .hints, .error, .connecting, .toasts { left: 50%; transform: translateX(-50%); }
+	.location { top: var(--edge); padding: 0.55rem 0.9rem; gap: 0.6rem; font: 0.8rem monospace; letter-spacing: 0.07em; text-transform: uppercase; background: #08131ec9; border-radius: 4px; }
+	.location span { width: 6px; height: 6px; border-radius: 50%; background: var(--gold); }
+	.location .connected { background: #6ce2b4; box-shadow: 0 0 8px #6ce2b4; }
+	.hints { bottom: var(--edge); gap: 1.25rem; padding: 0.7rem 1.1rem; border-radius: 6px; background: #09121de0; color: #c1d1da; font-size: 0.78rem; }
+	.hints span { white-space: nowrap; }
+	kbd { display: inline-block; color: #f4f6fb; font: 600 0.72rem monospace; text-align: center; padding: 0.18rem 0.35rem; min-width: 0.7rem; background: #202d38; border: 1px solid #455561; border-bottom-width: 2px; border-radius: 4px; margin-right: 0.2rem; }
+	.binding { display: flex; justify-content: space-between; padding-bottom: 0.42rem; border-bottom: 1px solid #283a45; }
+	section:not([hidden]) { display: grid; gap: 0.65rem; overflow-wrap: anywhere; }
+	section:not([hidden]) ~ section:not([hidden]) { margin-top: 1.5rem; }
+	section label { display: flex; gap: 0.5rem; align-items: center; cursor: pointer; }
+	section input { accent-color: var(--gold); }
+	section input[type=range] { min-width: 0; flex: 1; }
+	section input[placeholder], section button { font: inherit; color: inherit; background: #1c2f3a; border: 1px solid #374f5b; padding: 0.65rem; border-radius: 4px; }
+	section button { cursor: pointer; }
+	section button:hover { border-color: var(--gold); }
+	section :global(h2), section :global(h3) { font-size: 1rem; margin: 0.2rem 0; }
+	section small, .debug { color: #a9bdc8; font-size: 0.82rem; }
+	.debug { font-family: monospace; }
+	.saved { color: #94e3bd; }
+	.event, .stale { color: var(--gold); }
+	.toasts, .error, .connecting { position: fixed; top: 5.5rem; display: grid; gap: 0.4rem; pointer-events: none; }
+	.toast, .error, .connecting, .frozen { text-align: center; padding: 0.6rem 1rem; border-radius: 5px; background: #132432ec; color: #dcf0fa; }
+	.error { color: #ff9894; z-index: 1; }
+	.frozen { position: fixed; top: 40%; left: 50%; transform: translateX(-50%); max-width: 32rem; pointer-events: none; }
+	@media (max-width: 680px), (max-height: 460px) {
+		.hints { display: none; }
+		.location { top: auto; bottom: var(--edge); }
+		.vitals { padding: 0.5rem; }
+		.vitals svg { width: 23px; }
+		.toasts { width: 84vw; }
+	}
 </style>

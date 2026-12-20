@@ -316,6 +316,19 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 			return p;
 		};
 		const page = await signIn('ana');
+		const openMenu = async (p, panel) => {
+			await p.getByTestId('menu').click();
+			await p.getByRole('button', { name: panel, exact: true }).click();
+		};
+		const resume = async (p) => {
+			await p.getByRole('button', { name: 'Return to game' }).click();
+			await p.waitForFunction(() => document.activeElement === document.querySelector('canvas'));
+		};
+		const controls = async (name, enabled) => {
+			await openMenu(page, 'Controls');
+			await page.getByTestId(name).setChecked(enabled);
+			await resume(page);
+		};
 
 		// With the session cookie: a ticket for the entrance (or a room the
 		// player rejoins); a smuggled principal, something that is not a room
@@ -333,10 +346,24 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
 		// HUD: connected to the entrance room, RTT measured, WASM prediction loaded.
-		await page.waitForSelector('[data-testid=status]:text-is("open")', { timeout: 30_000 });
+		await page.waitForSelector('[data-testid=status]:text-is("open")', { state: 'attached', timeout: 30_000 });
 		assert.equal(await page.textContent('[data-testid=zone]'), 'pit.0.0');
 		await page.waitForFunction(() => /^\d+$/.test(document.querySelector('[data-testid=rtt]')?.textContent ?? ''), null, { timeout: 10_000 });
-		await page.waitForSelector('[data-testid=prediction]:text-is("wasm")', { timeout: 10_000 });
+		await page.waitForSelector('[data-testid=prediction]:text-is("wasm")', { state: 'attached', timeout: 10_000 });
+
+		// The arena fills the viewport even when a menu is open. Demo UI
+		// is opt-in and the menu never fires a shot or changes game settings.
+		const viewport = page.viewportSize();
+		const arena = page.locator('canvas');
+		assert.deepEqual(await arena.boundingBox(), { x: 0, y: 0, ...viewport });
+		assert.equal(await page.getByTestId('community').isVisible(), false);
+		await openMenu(page, 'Inventory');
+		assert.equal(await page.getByRole('region', { name: 'Inventory' }).isVisible(), true);
+		assert.deepEqual(await arena.boundingBox(), { x: 0, y: 0, ...viewport });
+		await page.keyboard.press('KeyN');
+		assert.equal(await page.isChecked('[data-testid=wake]'), true);
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog', { state: 'hidden' });
 
 		// Movement (keyboard → predicted + authoritative position).
 		await page.waitForFunction(() => document.querySelector('canvas')?.dataset.me !== undefined, null, { timeout: 10_000 });
@@ -368,20 +395,24 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 			});
 		const baseRtt = await rtt();
 		assert.equal((await fetch(`${ORIGIN}/api/dev/netsim`)).status, 401, 'signed-out: no network control');
+		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('100');
-		await page.waitForSelector('[data-testid=netsim-status]:text-is("applied to every room")', { timeout: 5_000 });
+		await resume(page);
+		await page.waitForSelector('[data-testid=netsim-status]:text-is("applied to every room")', { state: 'attached', timeout: 5_000 });
 		await page.waitForFunction((b) => Number(document.querySelector("[data-testid=rtt]")?.textContent) > b + 120, baseRtt, { timeout: 20_000 }).catch(async (e) => { throw new Error(`rtt stayed ${await rtt()} (base ${baseRtt}): ${e}`); });
 		await page.keyboard.down('KeyA');
 		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.ghostGap ?? 0) > 0.3, null, { timeout: 5_000 });
 		await page.keyboard.up('KeyA');
 		console.error(`network panel: rtt ${baseRtt} → ${await rtt()} ms with 100 ms one way, ghost gap seen > 0.3 m`);
+		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('0');
+		await resume(page);
 		await page.waitForFunction((b) => Number(document.querySelector('[data-testid=rtt]')?.textContent) < b + 60, baseRtt, { timeout: 15_000 });
 		assert.ok(Number(await page.textContent('[data-testid=corrections]')) >= 0);
 
 		// The world above the room (its hood's cell, the borough's weather):
 		// nobody felled a boss yet, so the storm darkens the view.
-		await page.waitForSelector('[data-testid=weather]:text-is("storm")', { timeout: 15_000 });
+		await page.waitForSelector('[data-testid=weather]:text-is("storm")', { state: 'attached', timeout: 15_000 });
 		assert.equal(await page.textContent('[data-testid=hood-tier]'), '0');
 		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.dark ?? 0) > 0.3, null, { timeout: 5_000 });
 
@@ -401,11 +432,11 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		assert.equal(await page.textContent('[data-testid=xp]'), '0');
 		const navigations = [];
 		page.on('framenavigated', (frame) => frame === page.mainFrame() && navigations.push(frame.url()));
-		await page.check('[data-testid=autohunt]');
+		await controls('autohunt', true);
 		await page.waitForFunction(() => Number(document.querySelector('[data-testid=xp]')?.textContent) > 0, null, { timeout: 90_000 });
-		await page.waitForSelector('.saved', { timeout: 10_000 });
-		await page.waitForSelector('[data-testid=leaderboard] li.me', { timeout: 15_000 });
-		await page.uncheck('[data-testid=autohunt]');
+		await page.waitForSelector('.saved', { state: 'attached', timeout: 10_000 });
+		await page.waitForSelector('[data-testid=leaderboard] li.me', { state: 'attached', timeout: 15_000 });
+		await controls('autohunt', false);
 		await page.waitForFunction(() => document.querySelector('[data-testid=unsaved]')?.textContent === '0', null, { timeout: 15_000 });
 		// Every kill is saved; let the projection and the (debounced) live
 		// push catch up: the shown numbers stop changing.
@@ -434,8 +465,8 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		// Bow: auto-hunt turns ana to the nearest mob; R looses arrows; the
 		// room rewinds the mobs to what she saw (lag compensation) and its
 		// verdicts come back (green markers). First person turns the view.
-		await page.check('[data-testid=autohunt]');
-		await page.check('[data-testid=first-person]');
+		await controls('autohunt', true);
+		await controls('first-person', true);
 		for (let i = 0; i < 30; i += 1) {
 			if (Number(await page.evaluate(() => document.querySelector('canvas')?.dataset.confirmed ?? 0)) > 0) break;
 			await page.keyboard.press('KeyR');
@@ -444,15 +475,19 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.confirmed ?? 0) > 0, null, { timeout: 10_000 });
 		const bow = await page.evaluate(() => ({ ...document.querySelector('canvas').dataset }));
 		console.error(`bow: ${bow.shots} arrows, ${bow.resolved} verdicts, ${bow.confirmed} confirmed hits, ${bow.agreed} as seen`);
-		await page.uncheck('[data-testid=first-person]');
-		await page.uncheck('[data-testid=autohunt]');
+		await controls('first-person', false);
+		await controls('autohunt', false);
 
 		// Rooms. The overlay shows which celld node runs the entrance (celld
 		// chose it; the game only shows it).
-		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { timeout: 15_000 });
+		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { state: 'attached', timeout: 15_000 });
 		const nodeOf = async (p, zone) => {
+			await openMenu(p, 'World');
+			await p.check('[data-testid=debug]');
 			await p.waitForFunction((z) => document.querySelector('[data-testid=overlay]')?.textContent?.includes(z) && document.querySelector('[data-testid=node]')?.textContent !== 'unknown', zone, { timeout: 20_000 });
-			return p.textContent('[data-testid=node]');
+			const node = await p.textContent('[data-testid=node]');
+			await resume(p);
+			return node;
 		};
 		const entranceNode = await nodeOf(page, 'pit.0.0');
 		// Ana walks east, Bob north: the entrance empties.
@@ -471,7 +506,7 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		const here = (p) => p.evaluate(() => document.querySelector('canvas')?.dataset.me?.split(',').map(Number));
 		const sameSpot = async (p, what, at) => {
 			await p.waitForSelector('[data-testid=zone]:text-is("pit.0.1")', { timeout: 20_000 });
-			await p.waitForSelector('[data-testid=status]:text-is("open")', { timeout: 20_000 });
+			await p.waitForSelector('[data-testid=status]:text-is("open")', { state: 'attached', timeout: 20_000 });
 			await p.waitForFunction(() => document.querySelector('canvas')?.dataset.me !== undefined, null, { timeout: 10_000 });
 			await p.waitForTimeout(300);
 			const now = await here(p);
@@ -509,7 +544,7 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		// The left room goes dormant, then asleep, live on both minimaps —
 		// although Bob, next door, watches it (a passive watcher keeps no
 		// room awake).
-		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { timeout: 30_000 }).catch(async (error) => {
+		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { state: 'attached', timeout: 30_000 }).catch(async (error) => {
 			// Say who could be holding the room awake before failing.
 			for (const [who, p] of [['ana', page], ['bob', bob]]) {
 				const dead = await p.evaluate(() => document.querySelector('canvas')?.dataset.dead);
@@ -525,13 +560,13 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 			}
 			throw error;
 		});
-		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { timeout: 10_000 });
+		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { state: 'attached', timeout: 10_000 });
 		assert.equal(await roomStatus(page, 'pit.1.0'), 'active');
 		// Ana walks back: the entrance wakes from its snapshot.
 		assert.equal(await walkThrough(page, 'west'), 'pit.0.0');
 		await page.waitForSelector('[data-testid=toasts] .toast:has-text("restored from hibernation")', { timeout: 15_000 });
-		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { timeout: 15_000 });
-		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { timeout: 15_000 });
+		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { state: 'attached', timeout: 15_000 });
+		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { state: 'attached', timeout: 15_000 });
 		// Proximity wake (on by default): walking up to the west doorway wakes
 		// the room behind it, which never ran, before Ana gets there; N turns
 		// it off and the room is let go.
@@ -539,20 +574,20 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		await walkTo(page, [-3, 3]);
 		await walkTo(page, [-13, 1.7]);
 		await page.waitForFunction(() => (document.querySelector('[data-testid=near]')?.dataset.rooms ?? '').split(' ').includes('pit.-1.0'), null, { timeout: 10_000 });
-		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=active]', { timeout: 20_000 });
+		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=active]', { state: 'attached', timeout: 20_000 });
 		assert.equal(await page.textContent('[data-testid=zone]'), 'pit.0.0', 'woken before the doorway');
 		console.error(`proximity wake: pit.-1.0 woke with Ana 7 m from its doorway (kept awake: ${await nearRooms(page)})`);
 		await page.keyboard.press('KeyN');
 		assert.equal(await page.isChecked('[data-testid=wake]'), false);
 		assert.equal(await page.textContent('[data-testid=near]'), 'off');
-		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { timeout: 30_000 });
+		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { state: 'attached', timeout: 30_000 });
 		await page.keyboard.press('KeyN');
 		assert.equal(await page.isChecked('[data-testid=wake]'), true);
 		// A kill in the restored room settles and the read model follows live.
 		const before = Number(await page.textContent('[data-testid=kills]'));
-		await page.check('[data-testid=autohunt]');
+		await controls('autohunt', true);
 		await page.waitForFunction((k) => Number(document.querySelector('[data-testid=kills]')?.textContent) > k, before, { timeout: 90_000 });
-		await page.uncheck('[data-testid=autohunt]');
+		await controls('autohunt', false);
 		await page.waitForFunction(() => document.querySelector('[data-testid=unsaved]')?.textContent === '0', null, { timeout: 15_000 });
 		xp = -1;
 		kills = -1;
@@ -580,7 +615,7 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		);
 		assert.equal(await page.getAttribute('[data-testid=events]', 'data-live'), 'active');
 		console.error(`world event (read model, @live): ${await page.textContent('[data-testid=events] li[data-borough="0.0"]')}`);
-		await page.waitForSelector('[data-testid=world-event]', { timeout: 10_000 });
+		await page.waitForSelector('[data-testid=world-event]', { state: 'attached', timeout: 10_000 });
 
 		// Live content update (dev admin): every room freezes with the change
 		// notes, switches to the pack and resumes; the page patches live.
@@ -608,6 +643,7 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		assert.equal(Number(await page.textContent('[data-testid=xp]')), xp, 'hydrated from the SSR seed');
 
 		// Navigation away disposes the client (no errors, socket closed).
+		await page.getByTestId('menu').click();
 		await page.click('header a');
 		await page.waitForURL(`${ORIGIN}/`);
 		await page.waitForTimeout(300);

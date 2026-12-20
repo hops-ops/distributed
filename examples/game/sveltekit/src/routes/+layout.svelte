@@ -54,6 +54,7 @@
 	});
 </script>
 
+{#if page.route.id !== '/pit'}
 <header>
 	<a href="/">Mob Pit · SvelteKit</a>
 	{#if data.session?.user}
@@ -62,6 +63,7 @@
 	{/if}
 </header>
 {#if data.gqlError}<p class="gql-error" data-testid="gql-error">{data.gqlError}</p>{/if}
+{/if}
 {@render children()}
 
 <style>
