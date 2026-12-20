@@ -39,6 +39,8 @@ pub use entitlement_sync::{
     apply_entitlement_sync, entitlement_id_for, entitlement_sync, EntitlementSync,
 };
 pub use error::{require_nonempty, CommerceError, CommerceResult};
+#[cfg(feature = "graphql")]
+pub use graphql::distributed_client_surface;
 pub use graphql::{read_models, APPLICATION};
 pub use http::{ingest_http_webhook, signature_header_name};
 pub use plan::{Plan, PlanDefinedDomainEvent, PlanRetiredDomainEvent, PlanState};

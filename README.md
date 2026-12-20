@@ -755,6 +755,7 @@ Scaffold a module with `distributed generate aggregate|saga|projection|route <Na
 | [Product analytics](docs/guides/analytics.md) | Opt-in command and domain-event analytics, redaction, PostHog and webhook sinks |
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
+| [Shareable domains](domains/README.md) | [Commerce](domains/commerce/README.md) pairs Rust aggregates and read models with GraphQL queries and optional Svelte components |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
 | [Assets](distributed_assets/README.md) | `distributed_assets`: content-addressed assets and packs on S3/R2 |
 | [Game client renderer](distributed_game_three/README.md) | `distributed_game_three`: three-rs-wasm scene, camera, WebGPU loop |
@@ -793,9 +794,8 @@ distributed_leaderboard/  # sorted-set leaderboards as a projection target
 distributed_assets/       # content-addressed assets and packs on S3/R2
 distributed_identity/     # OIDC, users, machine users, API keys, orgs, entitlements
 distributed_toolkit/      # feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, agenda
-domains/                  # distributed_domain_<name> crates (commerce in domains/commerce/)
+domains/                  # full-stack domains (Commerce groups rust/, js/ and graphql/)
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
-js/domains/               # client-only Svelte 5 UI for each distributed_domain_<name>
 examples/quickstart/      # the no-Docker quickstart
 examples/graphiql.rs      # GraphQL engine over a seeded table, no commands
 examples/game/            # game demos and the Mob Pit SvelteKit app (own workspace)

@@ -32,7 +32,7 @@ jobs:
           cache-dependency-path: |
             js/package-lock.json
             js/ui/package-lock.json
-            js/domains/commerce/package-lock.json
+            domains/commerce/js/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -60,5 +60,5 @@ jobs:
         run: npm run check && npm run build && npm run pack:smoke && npm run publint
 
       - name: Check commerce domain UI
-        working-directory: js/domains/commerce
+        working-directory: domains/commerce/js
         run: npm ci && npm test

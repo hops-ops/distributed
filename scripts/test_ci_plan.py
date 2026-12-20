@@ -38,7 +38,9 @@ class Selection(unittest.TestCase):
             ([".github/workflows/on-pr-quality.yaml"], set()),
             (["unknown/file"], ci_plan.ALL),
             (["distributed_game_babylon/src/stage.ts"], ci_plan.GAME),
-            (["domains/commerce/src/lib.rs"], ci_plan.CORE),
+            (["domains/commerce/rust/src/lib.rs"], ci_plan.CORE | {"distributed-cli"}),
+            (["domains/commerce/js/src/index.ts"], {"js-client"}),
+            (["domains/commerce/graphql/CommercePlans.graphql"], ci_plan.CORE | {"js-client", "distributed-cli"}),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths):

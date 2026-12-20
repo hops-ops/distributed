@@ -447,6 +447,16 @@ async fn two_tenants_cannot_read_or_mutate_each_others_billing() {
         .ingest_webhook("acct-a", &header, &payload, 1_700_000_000)
         .await
         .unwrap();
+    // An authentic replay aimed at a different account must never link
+    // the first tenant's customer to that second account.
+    assert!(service
+        .ingest_webhook("acct-b", &header, &payload, 1_700_000_000)
+        .await
+        .is_err());
+    assert!(service
+        .portal(&org_b, "acct-b", "https://app.example/")
+        .await
+        .is_err());
     let subscription_id = event.subscription_id.unwrap();
     assert!(service
         .subscription(&org_b, &subscription_id)
@@ -503,4 +513,41 @@ fn graphql_catalog_lists_commerce_tables() {
     assert!(tables.iter().any(|name| name == "commerce_plans"));
     assert!(tables.iter().any(|name| name == "commerce_subscriptions"));
     assert!(tables.iter().any(|name| name == "commerce_entitlements"));
+}
+
+#[tokio::test]
+async fn status_only_events_preserve_the_existing_plan_and_expiry() {
+    let service = CommerceService::new(InMemoryBillingProvider::new(b"memory".to_vec()));
+    let actor = Actor::new("alice", "org-1", ["billing", "user"]).unwrap();
+    service
+        .open_account(&actor, "acct-1", "alice@example.com")
+        .await
+        .unwrap();
+    let mut event = checkout_event();
+    event.provider = BillingProviderKind::Memory;
+    event.plan = None;
+    assert!(service.apply_event("acct-1", &event, 1).await.is_err());
+    assert!(service
+        .portal(&actor, "acct-1", "https://app.example/")
+        .await
+        .is_err());
+    event.plan = Some("pro".into());
+    service.apply_event("acct-1", &event, 2).await.unwrap();
+
+    event.event_id = "evt_failed".into();
+    event.kind = WebhookKind::PaymentFailed;
+    event.status = None;
+    event.plan = None;
+    event.current_period_end_ms = None;
+    service.apply_event("acct-1", &event, 3).await.unwrap();
+    let sub = service
+        .subscription_for_actor(&actor)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sub.status, SubscriptionStatus::PastDue);
+    assert_eq!(sub.plan, "pro");
+    assert_eq!(sub.current_period_end_ms, Some(50));
+    assert!(service.has_entitlement(&actor, "pro", 3).await.unwrap());
+    assert!(!service.has_entitlement(&actor, "pro", 51).await.unwrap());
 }

@@ -45,7 +45,7 @@ manifests() {
     examples/game/server/rooms/Cargo.toml \
     game_services/crates/*-domain/Cargo.toml \
     game_services/crates/kernel/Cargo.toml \
-    domains/*/Cargo.toml; do
+    domains/*/rust/Cargo.toml; do
     case "$manifest" in
       tests/e2e-ui/crates/blob-domain/Cargo.toml) continue ;;
     esac

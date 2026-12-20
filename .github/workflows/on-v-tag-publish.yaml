@@ -79,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [distributed_assets, domains/commerce, distributed_game, distributed_game_toolkit, distributed_identity, distributed_leaderboard, distributed_mcp]
+        crate: [distributed_assets, domains/commerce/rust, distributed_game, distributed_game_toolkit, distributed_identity, distributed_leaderboard, distributed_mcp]
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}

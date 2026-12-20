@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "README.md"
+readme = "../README.md"
 
 [lib]
 path = "src/lib.rs"
@@ -26,10 +26,14 @@ sha2 = "0.10"
 thiserror = "2"
 
 [dev-dependencies]
-distributed = { path = "../..", features = ["graphql"] }
+distributed = { path = "../../..", features = ["graphql"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full", "test-util"] }
 
 [[test]]
 name = "behavioral"
 path = "tests/behavioral.rs"
+
+[[example]]
+name = "commerce_manifest"
+required-features = ["graphql"]

@@ -28,7 +28,7 @@ export class CommerceStore {
 	#transport: CommerceTransport;
 	#state: CommerceStoreState = EMPTY;
 	#listeners = new Set<Listener>();
-	#rollback: CommerceStoreState | null = null;
+	#revision = 0;
 
 	constructor(transport: CommerceTransport, initial?: CommerceReadModel) {
 		this.#transport = transport;
@@ -48,19 +48,22 @@ export class CommerceStore {
 	}
 
 	replace(model: CommerceReadModel): void {
+		this.#revision++;
 		this.#set({
 			...this.#state,
 			plans: model.plans,
 			subscription: model.subscription,
 			entitlements: model.entitlements,
-			selectedPlanId: model.subscription?.plan ?? this.#state.selectedPlanId,
+			selectedPlanId: model.subscription?.plan ?? null,
 			pending: false,
 			error: null
 		});
 	}
 
 	async selectPlan(planId: string): Promise<void> {
-		this.#rollback = this.#state;
+		if (this.#state.pending) throw new Error('Plan switch already pending');
+		const previous = this.#state;
+		const revision = ++this.#revision;
 		const optimistic: CommerceSubscription | null = this.#state.subscription
 			? { ...this.#state.subscription, plan: planId }
 			: {
@@ -74,23 +77,21 @@ export class CommerceStore {
 			...this.#state,
 			subscription: optimistic,
 			selectedPlanId: planId,
-			entitlements: [planId],
+			// A proposed plan never grants access. Keep the last confirmed entitlements.
 			pending: true,
 			error: null
 		});
 		try {
 			await this.#transport.selectPlan(planId);
 			const fresh = await this.#transport.refresh();
-			this.replace(fresh);
+			if (revision === this.#revision) this.replace(fresh);
 		} catch (error) {
-			const previous = this.#rollback ?? EMPTY;
+			if (revision !== this.#revision) return;
 			this.#set({
 				...previous,
 				pending: false,
 				error: error instanceof Error ? error.message : 'command rejected'
 			});
-		} finally {
-			this.#rollback = null;
 		}
 	}
 
@@ -100,8 +101,9 @@ export class CommerceStore {
 
 	async onReconnect(signal: CommerceReconnect = {}): Promise<void> {
 		if (signal.history_gap) {
+			const revision = this.#revision;
 			const fresh = await this.#transport.refresh();
-			this.replace(fresh);
+			if (revision === this.#revision) this.replace(fresh);
 		}
 	}
 

@@ -16,7 +16,7 @@ use crate::session::BillingHttpRequest;
 use crate::subscription::Subscription;
 use crate::tenant::{Actor, SubjectKind};
 use crate::webhook::BillingWebhookEvent;
-use crate::workflow::{apply_verified_webhook, BillingApplyOutcome};
+use crate::workflow::{apply_verified_webhook, effective_plan, BillingApplyOutcome};
 
 /// Commerce command and query facade over in-memory stores.
 pub struct CommerceService<P> {
@@ -176,10 +176,14 @@ impl<P: BillingProviderClient> CommerceService<P> {
         if !account.is_created() {
             return Err(CommerceError::rejected("billing account not found"));
         }
+        if account.provider != Some(event.provider) {
+            return Err(CommerceError::rejected(
+                "webhook provider does not match billing account",
+            ));
+        }
         if let Some(customer_id) = event.customer_id.as_deref() {
             if account.customer_id.is_none() {
                 account.link_customer(customer_id)?;
-                self.commit_account(&mut account).await?;
             } else if account.customer_id.as_deref() != Some(customer_id) {
                 return Err(CommerceError::rejected(
                     "webhook customer does not match billing account",
@@ -193,30 +197,24 @@ impl<P: BillingProviderClient> CommerceService<P> {
             .clone()
             .ok_or_else(|| CommerceError::rejected("webhook missing subscription id"))?;
         let mut subscription = self.load_subscription(&subscription_id).await?;
-        if subscription.is_created() && subscription.tenant_id != account.tenant_id {
+        if subscription.is_created()
+            && (subscription.tenant_id != account.tenant_id
+                || subscription.account_id != account.account_id)
+        {
             return Err(CommerceError::forbidden(
-                "subscription belongs to another tenant",
+                "subscription belongs to another billing account",
             ));
         }
         let previous_plan = subscription.is_created().then(|| subscription.plan.clone());
         let previous_id = previous_plan
             .as_deref()
             .map(|plan| entitlement_id_for(&subscription_id, plan));
-        let next_plan = event
-            .plan
-            .clone()
-            .or_else(|| previous_plan.clone())
-            .unwrap_or_else(|| "unknown".into());
-        let next_id = entitlement_id_for(&subscription_id, &next_plan);
+        let next_id = entitlement_id_for(&subscription_id, effective_plan(&subscription, event)?);
         let mut previous = match previous_id {
             Some(id) if id != next_id => self.load_entitlement(&id).await?,
             _ => Entitlement::default(),
         };
-        let mut entitlement = if previous.is_created() && previous.entitlement_id == next_id {
-            previous.clone()
-        } else {
-            self.load_entitlement(&next_id).await?
-        };
+        let mut entitlement = self.load_entitlement(&next_id).await?;
         let previous_ref = previous.is_created().then_some(&mut previous);
         let outcome = apply_verified_webhook(
             &mut receipt,
@@ -228,10 +226,14 @@ impl<P: BillingProviderClient> CommerceService<P> {
             now_ms,
         )?;
         if outcome == BillingApplyOutcome::Applied {
-            self.commit_subscription(&mut subscription).await?;
+            // Never link a customer before the entire transition validates.
+            self.commit_account(&mut account).await?;
+            // Persist the revocation while the subscription still identifies
+            // the old plan. A retry can then reconstruct any missing writes.
             if previous.is_created() {
                 self.commit_entitlement(&mut previous).await?;
             }
+            self.commit_subscription(&mut subscription).await?;
             if entitlement.is_created() {
                 self.commit_entitlement(&mut entitlement).await?;
             }

@@ -10,7 +10,7 @@ async function loadComponent(file, name) {
 
 test('PlanSelector renders plans during SSR', async () => {
 	const { default: PlanSelector } = await loadComponent(
-		'src/PlanSelector.svelte',
+		'dist/PlanSelector.svelte',
 		'PlanSelector.ssr.mjs'
 	);
 	const { body } = render(PlanSelector, {
@@ -26,7 +26,7 @@ test('PlanSelector renders plans during SSR', async () => {
 
 test('SubscriptionStatusCard renders the current plan during SSR', async () => {
 	const { default: SubscriptionStatusCard } = await loadComponent(
-		'src/SubscriptionStatusCard.svelte',
+		'dist/SubscriptionStatusCard.svelte',
 		'SubscriptionStatusCard.ssr.mjs'
 	);
 	const { body } = render(SubscriptionStatusCard, {
@@ -46,7 +46,7 @@ test('SubscriptionStatusCard renders the current plan during SSR', async () => {
 
 test('EntitlementGate hides children without the required grant during SSR', async () => {
 	const { default: EntitlementGate } = await loadComponent(
-		'src/EntitlementGate.svelte',
+		'dist/EntitlementGate.svelte',
 		'EntitlementGate.ssr.mjs'
 	);
 	const denied = render(EntitlementGate, {
@@ -58,7 +58,7 @@ test('EntitlementGate hides children without the required grant during SSR', asy
 
 test('BillingPortalButton renders during SSR', async () => {
 	const { default: BillingPortalButton } = await loadComponent(
-		'src/BillingPortalButton.svelte',
+		'dist/BillingPortalButton.svelte',
 		'BillingPortalButton.ssr.mjs'
 	);
 	const { body } = render(BillingPortalButton, {

@@ -97,11 +97,12 @@ RULES = [
             "distributed_game/",
             "distributed_game_macros/",
             "distributed_game_toolkit/",
+            "distributed_game_three/",
             "distributed_leaderboard/",
         ),
         CORE | GAME | {"celld"},
     ),
-    (("domains/",), CORE),
+    (("domains/",), CORE | {"distributed-cli"}),
     (
         (
             "distributed_toolkit/",
@@ -178,6 +179,13 @@ def select(paths, base=None):
             selected.remove("gateway")
             selected.update(GATEWAY)
     for path in paths:
+        # The domain contract compiles GraphQL against the Rust catalog and
+        # ships the same documents in the npm package.
+        parts = path.split("/")
+        if len(parts) >= 4 and parts[0] == "domains" and parts[2] in {"js", "graphql"}:
+            selected.add("js-client")
+            if parts[2] == "js":
+                continue
         for prefixes, suites in RULES:
             if path.startswith(prefixes):
                 selected.update(suites)

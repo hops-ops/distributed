@@ -10,29 +10,36 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "svelte": "./src/index.ts"
+      "default": "./dist/index.js"
     },
-    "./styles.css": "./src/commerce.css"
+    "./components": {
+      "types": "./dist/components.d.ts",
+      "svelte": "./dist/components.js",
+      "default": "./dist/components.js"
+    },
+    "./styles.css": "./dist/commerce.css",
+    "./graphql/*.graphql": "./dist/graphql/*.graphql"
   },
   "files": [
     "dist",
-    "src",
     "README.md"
   ],
   "scripts": {
-    "check": "tsc -p tsconfig.json --noEmit",
-    "build": "tsc -p tsconfig.json",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "build": "svelte-package -i src -o dist && node scripts/documents.mjs",
     "test": "npm run check && npm run build && node --test tests/*.test.mjs",
-    "quality": "npm test"
+    "quality": "npm test",
+    "prepack": "npm run build"
   },
   "peerDependencies": {
     "svelte": "^5.7.0"
   },
   "devDependencies": {
+    "@sveltejs/package": "2.5.7",
     "@types/node": "^24.0.0",
     "svelte": "5.57.1",
-    "typescript": "7.1.2"
+    "svelte-check": "4.1.7",
+    "typescript": "5.8.3"
   },
   "engines": {
     "node": ">=20.3.0"

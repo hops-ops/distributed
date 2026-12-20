@@ -1,89 +1,29 @@
-# distributed_domain_commerce
+# Commerce
 
-Pilot commerce domain for the `distributed_domain_<name>` convention.
-Plans, billing accounts, subscriptions, entitlements, Stripe-compatible
-webhook verification, and a deterministic in-memory billing provider live
-here as a standalone workspace crate. Hosts depend on this crate directly;
-there is no monolithic toolkit crate.
+Commerce groups one business domain in three directories. Applications can use the Rust crate alone, supply their own frontend or adopt the default Svelte views.
 
-The matching client-only Svelte 5 UI is [`js/domains/commerce/`](../../js/domains/commerce/).
+| Directory | What it owns | Consumer |
+| --- | --- | --- |
+| `rust/` | Aggregates, domain events, projections, authorized read models, provider interfaces and webhook verification | `distributed_domain_commerce` |
+| `graphql/` | Named plan and subscription queries with `@load` and `@live` | Distributed client compiler |
+| `js/` | Store, typed Svelte 5 components, styles and the packaged queries | `@hops-ops/distributed-domain-commerce` |
 
-## `distributed_domain_<name>` layout
+## Build and test
 
-Every domain crate follows this shape so `access`, `messaging`, `community`,
-`learning`, `engagement`, `automation`, and game domains can copy it 1:1.
+From the repository root, install the JavaScript dependencies once and check the complete domain.
 
-| Path | Role |
-|---|---|
-| `domains/<name>/` | Rust crate `distributed_domain_<name>` |
-| `domains/<name>/src/` | Aggregates, commands, events, provider traits, workflow |
-| `domains/<name>/src/read_models.rs` | Query rows and tenant-scoped GraphQL permissions |
-| `domains/<name>/src/projections.rs` | Snapshot projections onto those rows |
-| `domains/<name>/src/service.rs` | In-process command facade with actor/tenant checks |
-| `domains/<name>/src/http.rs` | Portable webhook ingress helpers |
-| `domains/<name>/src/graphql.rs` | Read-model catalog registration |
-| `domains/<name>/tests/` | Behavioral tests for the domain contract |
-| `js/domains/<name>/` | Client-only Svelte 5 components and optimistic store |
-
-Workspace members live under `domains/` so domain crates stay grouped
-instead of joining the top-level crate list (`distributed_game`,
-`distributed_leaderboard`, …). JavaScript UI stays under `js/domains/`
-beside `@hops-ops/distributed`.
-
-## Public API boundaries
-
-- Aggregates (`Plan`, `BillingAccount`, `Subscription`, `Entitlement`,
-  `BillingWebhookReceipt`) own invariants. Commands never trust a tenant id
-  from an unauthenticated payload.
-- [`BillingProviderClient`] is the Stripe-compatible seam: checkout and
-  portal helpers emit HTTP JSON and never open sockets.
-  [`StripeCompatibleProvider`] signs with HMAC-SHA256.
-  [`InMemoryBillingProvider`] is the deterministic test provider.
-- [`apply_verified_webhook`] applies subscription and entitlement changes
-  first, then marks the receipt. A crash before the receipt write leaves
-  the provider event retryable.
-- Plan switches revoke the previous grant, then grant the new plan. Replay
-  after a partial switch is safe.
-- [`Actor`] carries the verified principal, tenant, and roles.
-  `require_manage_billing` / `require_read_billing` reject cross-tenant
-  access.
-- Read models filter rows by `tenant_id` against `x-tenant-id`. Webhook
-  receipts are admin-only.
-
-The portable core compiles for `wasm32-unknown-unknown`
-(`scripts/check-wasm32-domains.sh`). GraphQL execution and HTTP servers
-remain host concerns.
-
-## Client UI bindings
-
-`js/domains/commerce` exports `PlanSelector`, `SubscriptionStatusCard`,
-`EntitlementGate`, and `BillingPortalButton`. The store applies optimistic
-updates, rolls back on command rejection, and refreshes read models after
-reconnect when the host reports `history_gap`. Components style themselves
-through CSS custom properties and accept Svelte 5 snippets for host chrome.
-The package ships no server or service code.
-
-## Test contract
-
-```bash
-cargo fmt --check
-cargo clippy -p distributed_domain_commerce --all-targets --no-deps -- -D warnings
-cargo test -p distributed_domain_commerce
-scripts/check-wasm32-domains.sh
-python3 scripts/check-doc-paths.py
-cd js/domains/commerce && npm ci && npm test
+```sh
+npm ci --prefix domains/commerce/js
+make -C domains/commerce check
 ```
 
-Behavioral tests cover plan-switch replay, idempotent webhook handling,
-entitlement grant/revoke, authorization, and multi-tenant isolation.
-JS tests cover optimistic updates, rollback on rejection, reconnect/gap
-refresh, and SSR `render()`.
+`make -C domains/commerce build` builds the npm package and compiles both queries against a user-only surface built from the Rust read models. The resulting client and island definitions under `target/commerce/client` are reference outputs. They exercise the contract without a service, database or payment credentials.
 
-## Adding another domain
+## Use in an application
 
-1. Create `domains/<name>/` as crate `distributed_domain_<name>`.
-2. Keep the portable core free of Tokio `net`, native SQLite, and sockets.
-3. Put the client UI in `js/domains/<name>/`.
-4. Add the crate to the workspace `members` list and to
-   `scripts/check-wasm32-domains.sh`.
-5. Mirror this README's sections: layout, public API, client bindings, tests.
+1. Mount the aggregates and projections in the host service. Use `read_models()` for the table catalog and grants. Supply the verified tenant claim and enforce billing permissions on commands. The example `CommerceService` uses an in-memory repository and a process-local subscription index. A production host needs durable storage and a replayable subscription lookup.
+2. Add the selected documents to the application's `distributed.clients.json` document list. For a standard npm installation the glob is `node_modules/@hops-ops/distributed-domain-commerce/dist/graphql/*.graphql`. The package also exports each document under `./graphql` for installations with a different layout. Bind `subscriptionId` in the host's verified billing context. A supplied identifier alone never authorizes a read.
+3. Run the host's usual Distributed build. It compiles the selected documents against the composed application surface, using that application's grants, routes and schema fingerprint. Keep the generated client and island bindings in the host. A host using only the catalog can select just `CommercePlans.graphql`.
+4. Pass the generated plan rows to `PlanSelector` and the selected subscription row to `SubscriptionStatusCard`. Supply command handlers, portal navigation and the current entitlement list from the host. Keep payments, secrets and authorization checks on the server.
+
+The optional store previews a selection immediately. Access continues to follow the last confirmed entitlement list. It rolls back rejected commands and refreshes after a history gap. The server must still authorize every protected action.

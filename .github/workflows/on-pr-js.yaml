@@ -5,6 +5,8 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - 'js/**'
+      - 'domains/*/js/**'
+      - 'domains/*/graphql/**'
       - '.github/workflows/integration-js.yaml'
       - '.github/workflows/on-pr-js.yaml'
 

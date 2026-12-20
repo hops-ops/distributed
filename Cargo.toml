@@ -11,7 +11,7 @@ members = [
     "distributed_macros",
     "distributed_mcp",
     "distributed_toolkit",
-    "domains/commerce",
+    "domains/commerce/rust",
     "examples/quickstart",
     "examples/transactional-query",
     "tests/common",

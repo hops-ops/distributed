@@ -35,6 +35,23 @@ fn event_kind_label(kind: WebhookKind) -> &'static str {
     }
 }
 
+// Status-only provider events keep the existing plan. A new subscription
+// needs a real plan before it can create any grants.
+pub(crate) fn effective_plan<'a>(
+    subscription: &'a Subscription,
+    event: &'a BillingWebhookEvent,
+) -> CommerceResult<&'a str> {
+    event
+        .plan
+        .as_deref()
+        .or_else(|| {
+            subscription
+                .is_created()
+                .then_some(subscription.plan.as_str())
+        })
+        .ok_or_else(|| CommerceError::rejected("webhook missing initial plan"))
+}
+
 fn apply_subscription_event(
     account: &BillingAccount,
     subscription: &mut Subscription,
@@ -44,7 +61,7 @@ fn apply_subscription_event(
         .subscription_id
         .as_deref()
         .ok_or_else(|| CommerceError::rejected("webhook missing subscription id"))?;
-    let plan = event.plan.clone().unwrap_or_else(|| "unknown".into());
+    let plan = effective_plan(subscription, event)?.to_owned();
     let status = event.status.unwrap_or(match event.kind {
         WebhookKind::CheckoutCompleted | WebhookKind::SubscriptionUpdated => {
             SubscriptionStatus::Active
@@ -76,7 +93,9 @@ fn apply_subscription_event(
         subscription.apply_update(
             plan,
             status,
-            event.current_period_end_ms,
+            event
+                .current_period_end_ms
+                .or(subscription.current_period_end_ms),
             event.cancel_at_period_end,
         )
     }

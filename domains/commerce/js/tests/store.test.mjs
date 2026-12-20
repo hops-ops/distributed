@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CommerceStore } from '../dist/store.js';
+import { CommerceStore } from '@hops-ops/distributed-domain-commerce';
 
 function model(plan = 'pro') {
 	return {
@@ -34,9 +34,13 @@ test('optimistic plan switch updates local state before the command resolves', a
 	assert.equal(store.state.selectedPlanId, 'team');
 	assert.equal(store.state.subscription.plan, 'team');
 	assert.equal(store.state.pending, true);
+	assert.equal(store.hasEntitlement('team'), false);
+	assert.equal(store.hasEntitlement('pro'), true);
+	await assert.rejects(store.selectPlan('pro'), /pending/);
 	resolveCommand();
 	await pending;
 	assert.equal(store.state.pending, false);
+	assert.equal(store.hasEntitlement('team'), true);
 	assert.equal(store.state.subscription.plan, 'team');
 });
 
@@ -76,4 +80,18 @@ test('reconnect with history_gap refreshes read models', async () => {
 	await store.onReconnect({ history_gap: true });
 	assert.equal(refreshes, 1);
 	assert.equal(store.state.subscription.plan, 'team');
+});
+
+test('a late rejection cannot roll back a newer server snapshot', async () => {
+	let reject;
+	const store = new CommerceStore({
+		selectPlan: () => new Promise((_, fail) => { reject = fail; })
+	}, model());
+	const pending = store.selectPlan('team');
+	store.replace({ ...model(), subscription: null, entitlements: [] });
+	reject(new Error('stale'));
+	await pending;
+	assert.equal(store.state.selectedPlanId, null);
+	assert.equal(store.state.error, null);
+	assert.deepEqual(store.state.entitlements, []);
 });
