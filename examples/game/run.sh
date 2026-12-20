@@ -553,8 +553,9 @@ smoke() {
 	(cd "$CLIENT" && npm run --silent check && npx vite build --logLevel warn)
 	client_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm test --silent)
 	keep_output client-tests client_tests
-	# The existing smoke environment installs Chromium for SvelteKit. Verify
-	# the Babylon arrival path here too, without requiring Rust WebGPU.
+	# Both browser suites use the same Playwright version. Install before
+	# the first launch, including on a fresh local checkout.
+	(cd "$CLIENT" && npx playwright install chromium >/dev/null)
 	arrival_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm run --silent test:arrival)
 	keep_output arrival-tests arrival_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
@@ -565,7 +566,6 @@ smoke() {
 	build_log="$(mktemp -t game-demos-build.XXXXXX)"
 	"$CLI" build "$SERVER" >"$build_log" 2>&1 || { cat "$build_log"; rm -f "$build_log"; exit 1; }
 	rm -f "$build_log"
-	(cd "$SVELTEKIT" && npx playwright install chromium >/dev/null)
 	sveltekit_tests() (cd "$SVELTEKIT" && REDIS_URL="$sveltekit_redis" GAME_DEMOS_BIN="$BIN" MOBPIT_SERVICE_BIN="$SERVICE_BIN" npm test --silent)
 	keep_output sveltekit-tests sveltekit_tests
 	log "smoke OK"

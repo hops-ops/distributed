@@ -1134,6 +1134,29 @@ fn handoff_credits_discard_unused_replay_budget_after_jitter_window_or_rejoin() 
 }
 
 #[test]
+fn handoff_credits_drop_unspent_replay_when_a_new_client_resets_the_queue() {
+    let transfer = cross(3);
+    let clock = ManualClock::new().with_unix_origin_ms(transfer.departed_at_ms);
+    let mut dest = paced("z1", &clock, 4);
+    let joined = dest.join_transfer(&transfer, 0, "").unwrap();
+    for _ in 0..10 {
+        clock.advance(MS(50));
+        dest.advance();
+    }
+    // The advance cap leaves six funded inputs on the original connection.
+    queue(&mut dest, joined.client, 1, 10);
+    clock.advance(MS(50));
+    dest.advance();
+    assert_eq!(dest.zone().consumed.last(), Some(&4));
+    let replacement = dest.join(&transfer.claims, 0, "").unwrap();
+    queue(&mut dest, replacement.client, 1, 10);
+    clock.advance(MS(50));
+    dest.advance();
+    // The new queue gets this tick, without the previous replay's allowance.
+    assert_eq!(dest.zone().consumed.last(), Some(&1));
+}
+
+#[test]
 fn handoff_credits_carry_remaining_replay_through_another_crossing() {
     let mut transfer = cross(3);
     transfer.claims = claims("ana", "z2");

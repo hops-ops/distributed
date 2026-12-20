@@ -202,6 +202,8 @@ struct ReplayCredits {
     client: crate::ClientId,
     started: Option<Duration>,
     overflow: u32,
+    /// Committed to this client's queued replay until spent or handed off.
+    funded: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +296,11 @@ impl InputCredits {
             .get(&player)
             .map(|b| {
                 let mut state = b.state;
+                // Only a signed handoff carries the unconsumed queue forward.
+                // Rebinding a client locally resets the queue and its funding.
+                if let Some(replay) = &b.replay {
+                    state.catch_up += replay.funded;
+                }
                 if let Some((tail, capacity)) = b.handoff_tail {
                     state.accrue(tail, capacity);
                 }
@@ -323,6 +330,7 @@ impl InputCredits {
             client,
             started: None,
             overflow: 0,
+            funded: 0,
         });
         self.bank.insert(player, bank);
         true
@@ -376,7 +384,8 @@ impl InputCredits {
                     let spare = capacity
                         .saturating_sub(bank.state.catch_up)
                         .saturating_sub(u32::from(bank.state.milli_ticks != 0));
-                    replay.overflow = replay.overflow.min(spare);
+                    replay.funded = replay.funded.min(spare);
+                    replay.overflow = replay.overflow.min(spare - replay.funded);
                 }
             } else {
                 bank.state.credits = bank.state.credits.saturating_add(1).min(self.max);
@@ -389,36 +398,42 @@ impl InputCredits {
         }
         if let Some(replay) = &mut bank.replay {
             // WebSocket messages in one replay can straddle a host wake.
-            // Allow the normal jitter window for the rest to arrive. Move
-            // only credit backed by *already queued* demand to the portable
-            // balance, so unused allowance cannot follow the player.
+            // Allow the normal jitter window for the rest to arrive. Once
+            // it closes, honor only demand already backed by queued inputs.
             let queued = ctx.queued_inputs(player);
             let expired = replay.started.is_some_and(|start| {
                 ctx.now().saturating_sub(start) > ctx.dt().saturating_mul(self.max)
             });
             if expired {
-                bank.replay = None;
+                replay.overflow = 0;
             } else if queued > 0 {
                 replay.started.get_or_insert(ctx.now());
-                let banked = bank.state.credits.saturating_add(bank.state.catch_up);
+                let banked = bank
+                    .state
+                    .credits
+                    .saturating_add(bank.state.catch_up)
+                    .saturating_add(replay.funded);
                 let extra = replay.overflow.min(queued.saturating_sub(banked));
-                bank.state.catch_up += extra;
+                replay.funded += extra;
                 replay.overflow -= extra;
-                if replay.overflow == 0 {
-                    bank.replay = None;
-                }
+            }
+            if replay.started.is_some() && replay.overflow == 0 && replay.funded == 0 {
+                bank.replay = None;
             }
         }
-        if bank.remaining == 0 || (bank.state.credits == 0 && bank.state.catch_up == 0) {
+        if bank.remaining == 0 {
             return None;
         }
+        let credit = if bank.state.credits > 0 {
+            &mut bank.state.credits
+        } else if bank.state.catch_up > 0 {
+            &mut bank.state.catch_up
+        } else {
+            &mut bank.replay.as_mut().filter(|r| r.funded > 0)?.funded
+        };
         let input = ctx.take_next_input(player)?;
         bank.remaining -= 1;
-        if bank.state.credits > 0 {
-            bank.state.credits -= 1;
-        } else {
-            bank.state.catch_up -= 1;
-        }
+        *credit -= 1;
         Some(input)
     }
 
