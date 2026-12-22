@@ -28,6 +28,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
+import { habitatHud } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
@@ -58,6 +59,7 @@ type PitView = {
 	free(): void;
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
+	setWeather(phase: number): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
 	project(x: number, up: number, y: number): Float64Array;
@@ -66,6 +68,7 @@ type PitView = {
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
+	landscapeStats(): Float32Array;
 	triangles(): number;
 	sync(json: string, dtMs: number): void;
 	render(dtMs: number): void;
@@ -411,8 +414,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
-	let debug = host ? params.has('debug') : params.get('debug') !== '0';
-	hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
+	const field = habitats && !host ? habitatHud(params) : undefined;
+	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
+	field?.debug(debug);
+	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
+		debug = on;
+		field?.debug(on);
+	}, 'o');
 	hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 	hud.toggle(
 		'First-person view (click to look, R / click / RT fires)',
@@ -487,6 +495,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		pinContent,
 		params,
 		debug: () => debug,
+		compact: () => field !== undefined && !debug,
 		popup(key, zone, x, y, text, cls, ttl) {
 			const now = performance.now();
 			const existing = popups.get(key);
@@ -660,6 +669,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			view.setFocus(seed, at[0], at[1]);
 			if (pit.pures.loaded() && (here !== lastRoom || seed !== lastSeed || roomLayout === undefined)) {
 				roomLayout = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
+				field?.room(PIT_WORLD.biomes[roomLayout.biome] ?? 'Wilds', at[0], at[1]);
 				lastRoom = here;
 				lastSeed = seed;
 				hud.row(
@@ -668,8 +678,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				);
 			}
 		}
-		const weather = pit.world()?.weather ?? 0;
-		const sky = roomSkyAt(weather, roomLayout?.bossDistance ?? 6);
+		const live = pit.world()?.weather ?? 0;
+		const weather = field?.weather(live) ?? live;
+		if (habitats) view.setWeather(weather);
+		const sky = roomSkyAt(weather === 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
 		const hex = Number.parseInt(sky.clear.slice(1), 16);
 		const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
 		const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);

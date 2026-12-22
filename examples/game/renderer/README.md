@@ -1,8 +1,9 @@
 # Mob Pit WebGPU renderer
 
 A Mob Pit page on [`distributed_game_three`](../../../distributed_game_three),
-the shared `three-rs-wasm` client renderer. It uses the same procedural
-world, presentation, and HUD as the Babylon.js page at `/mobpit/`. This crate is a separate workspace
+the shared `three-rs-wasm` client renderer. The default grid view matches
+the Babylon.js page at `/mobpit/`. [Habitats](#habitats-experiment) adds
+a procedural WebGPU presentation to the same multiplayer world. This crate is a separate workspace
 (`examples/game/renderer`), excluded from the framework workspace and from
 `examples/game/server`, because it is a wasm-pack cdylib and
 `three-rs-wasm` is edition 2024 and pins Rust 1.100
@@ -106,8 +107,9 @@ commit, not of this demo.
   builds a fixed 2-cascade `SunCascade`. A pit that walks away from the
   origin would aim that light at zero. This scene uses a hemisphere plus one
   directional light whose direction is `(position - target)`.
-- **Shadow maps stay off.** `cast_shadow` defaults to false. Turning them on
-  needs a configured shadow map; an unconfigured one fails the frame.
+- **Shadows.** The grid keeps shadows off. Habitats sets up one 2048²
+  directional shadow map. Stone and actors use a matching rigid depth
+  program. A custom WGSL caster without a shadow program fails the frame.
 - **No `CylinderGeometry`.** The renderer builds cylinders, cones and capsules
   from indexed `BufferGeometry`, with distance-based detail for props and
   round mobs. `BufferGeometry` also covers terrain, ramp wedges and draped
@@ -131,7 +133,7 @@ commit, not of this demo.
 
 ## Presentation
 
-Both pages show biome-tinted grid floors and walls, round props, tier-specific
+By default both pages show biome-tinted grid floors and walls, round props, tier-specific
 mobs and player capsules, health bars, names and doors, predicted and
 confirmed laser paths, impact marks, swings and terrain-draped slam warnings.
 Weather and boss proximity affect fog and lighting. The camera supports orbit
@@ -151,7 +153,11 @@ through the generated scratch-buffer pure module.
 
 ## Habitats experiment
 
-After following [Run](#run), open [the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-1.-2&debug=0).
+After following [Run](#run), open [the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-1.-2).
+The standalone page starts with a compact HUD. Press O for diagnostics.
+The weather button or T cycles local previews. The default follows the
+live borough. The `weather` query also accepts `live`, `clear`, `rain`,
+`storm`, `snow` or `clearing`. A preview never writes to the server.
 Move with WASD, press V for first person, and walk through a doorway. Use R
 to fire. A player on the ordinary grid can join the same room. Remove
 `world=habitats` to compare the two views. WebGL recovery uses the ordinary
@@ -181,29 +187,44 @@ most one double-sided vegetation mesh. Tips sink into the ground between
 Room eviction also disposes its batch. `window.mobpit.renderer.habitatRooms()`
 counts resident batches. Gameplay, collisions and replication are unchanged.
 
+### What the generator builds
+
+The shared Rust crate has no renderer or Mob Pit dependency. Recipes that
+need the game's collision or obstacle types stay in this adapter. The
+implementation uses original Rust geometry and WGSL with no downloaded
+models, animation clips, image inference, wave caches or JS effect engines.
+
+| System | Shared recipe and game-specific rendering |
+| --- | --- |
+| Plants | Six growth habits include ferns, flowering plants and shoreline reeds. [Folded leaves and stems](src/habitat.rs) share a root and flex independently in gusts. |
+| Materials | [Periodic relief](../../../distributed_game_world/src/surface.rs) generates a 256² pigment tile, tangent-space normals, and packed occlusion, roughness and metalness. The ground uses one shared PBR material with biome color, wear, contact shading, wetness and frost. |
+| Weather | [Atmosphere](../../../distributed_game_world/src/weather.rs) smooths precipitation and retains surface moisture. The [environment](src/render/environment.rs) updates a shared GPU buffer for sky, clouds, fog, gusts, water, masonry, fire and 2,400 camera-relative rain or snow particles. |
+| Water | [Drainage](../../../distributed_game_world/src/water.rs) combines continental elevation, channels and basins. [Shore clipping](src/hydrology.rs) keeps openings, spawn and trenches readable. [Water shading](src/water.wgsl) adds moving caustics, swells, storm ripples, shallow ice and receding foam sampled from earlier analytic waves. |
+| Fire | A [five-cell fuel bed](../../../distributed_game_world/src/combustion.rs) steps at 20 Hz. Wind, moisture and neighboring heat affect the flames, embers and smoke. Braziers share the simulation and vary their visual phase. |
+| Objects | [Architecture](src/architecture.rs) generates walls, columns, altars, trees, rocks, crystals and tiled decks. Ramps keep the collision plane and signal steep faces with warmer stone. [Actors](src/actors.rs) include the hooded adventurer, sword and four guardian silhouettes. |
+
+Detailed room groups load within 54 m of the player and release beyond
+63 m. The two thresholds limit churn during handoffs. Meshes share device
+materials and the actor geometry cache. `window.mobpit.renderer.landscapeStats()`
+reports the resident group count and current rain and snow intensities.
+
+Water is a visual layer up to 48 cm over the original floor. It has no
+buoyancy or deep-water movement. Ice, ground cover and combustion remain
+local effects. A reconnect regenerates them. The server owns the room,
+collision floor, borough weather, actors and combat. Any future drowning,
+fuel depletion across rooms or fire damage needs authoritative state
+and late-join tests. Ocean waves use an analytic approximation. A spectral
+FFT ocean and persistent shoreline simulation need separate GPU budgets.
+
 Run the [multiplayer check](../client/tests/mobpit-habitats-browser.mjs)
 with the browser setup below. It pairs a grid player with a Habitats player,
-crosses a live doorway, remounts WebGPU, and checks that firing still works.
+changes local weather, toggles diagnostics, crosses a live doorway,
+remounts WebGPU, and checks that firing still works.
 
-### Proposed Rust ports
-
-These are follow-ups. The current ground cover, mesh shapes and wind are
-original procedural code. No third-party models, animations or JS engines
-are bundled by this experiment.
-
-| Order | Work | Acceptance check |
-| --- | --- | --- |
-| 1 | Extend growth forms and distance levels using WeedsJS as a reference. Move reusable mesh recipes out of the game adapter. | Stable roots at every detail level, matching native and Wasm samples, with no movement or seam regressions across seeds. |
-| 2 | Use Caldera's material workflow to author tiled rock, soil and vegetation surfaces offline. | Verify physical scale, lighting, mip transitions, map orientation and compressed transfer cost. |
-| 3 | Add shared wind, temperature and rainfall fields, then port AllWeatherJS precipitation and cloud techniques. | Roofs intercept rain, weather transitions survive handoff, foliage and precipitation respond to the same wind. |
-| 4 | Generate drainage and water levels before adding WateryJS optics and AnyWater shoreline history. | Two clients agree on navigable water. Foam and wet banks track successive waves through tile changes. Benchmark FFT separately. |
-| 5 | Add FireyJS-inspired effects driven by authoritative fuel, moisture and ignition. | Rejoining restores the same burned area. Overlapping smoke, flames and sound remain bounded at 60 fps on target hardware. |
-| 6 | Tune confirmed impacts with Game Feel Toybox. Consider img2threejs only for reusable object recipes. | Compare combat under latency, reduced motion and reconnection. Require a second game consumer for shared object code. |
-
-At each step measure startup, frame intervals, memory and compressed Wasm
-size against the grid build. Use WasmShake for analysis first. Only consider
-`--gc-relocs` with verified metadata or `--on-cold=split` with preloaded
-dependencies and parity tests. Never discard cold gameplay paths with traps.
+Before making Habitats the default, measure cold arrival, frame intervals,
+memory and compressed Wasm size on multiple adapters. For WasmShake, use
+`bloat` first and consider only `--gc-relocs` with verified metadata or
+`--on-cold=split` with preloaded dependencies and parity tests.
 
 ## Native WebGPU browser verification
 

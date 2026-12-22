@@ -51,6 +51,7 @@ export function createMobPitPanels(options: {
 	pinContent: boolean;
 	params: URLSearchParams;
 	debug: () => boolean;
+	compact?: () => boolean;
 	popup: (key: string, zone: string, x: number, y: number, text: string, className: string, ttlMs: number) => void;
 }) {
 	const { pit, api, pitApi, hud, pinContent, params, debug, popup } = options;
@@ -95,7 +96,7 @@ export function createMobPitPanels(options: {
 	client.on('resume', (zone, message) => {
 		if (zone !== client.authority?.zoneId || (message.version === '' && message.notes === '')) return;
 		const pack = CONTENT_PACKS.find((p) => p.version === message.version);
-		toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`);
+		toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`, true);
 	});
 	const adminParam = host ? null : params.get('admin');
 	const adminSecret = (() => {
@@ -144,8 +145,8 @@ export function createMobPitPanels(options: {
 	const DROP_WINDOW_MS = 30_000;
 	const STATUS_COLOR: Record<string, string> = { active: '#4caf50', dormant: '#f2c94c', hibernated: '#6c7aa0' };
 
-	function toast(text: string): void {
-		const t = div('pit-toast', toasts);
+	function toast(text: string, important = false): void {
+		const t = div(important ? 'pit-toast important' : 'pit-toast', toasts);
 		t.textContent = text;
 		setTimeout(() => t.remove(), 5000);
 	}
@@ -484,7 +485,7 @@ export function createMobPitPanels(options: {
 		}
 	});
 	pit.on('bossDown', (b, zoneId) => {
-		if (zoneId === pit.room()) toast(`${b.by} felled the boss! The hood is now tier ${b.hoodTier} — its rooms get tougher`);
+		if (zoneId === pit.room()) toast(`${b.by} felled the boss! The hood is now tier ${b.hoodTier} — its rooms get tougher`, true);
 	});
 	let lastWeather: number | undefined;
 	let lastEvent = '';
@@ -584,7 +585,8 @@ export function createMobPitPanels(options: {
 				else miniDots.push(dot);
 			}
 		}
-		hpRow.style.display = first && me !== undefined ? '' : 'none';
+		const compact = options.compact?.() ?? false;
+		hpRow.style.display = (first || compact) && me !== undefined ? '' : 'none';
 		if (me !== undefined) {
 			const share = me.dead ? 0 : Math.max(0, Math.min(1, me.hp / PLAYER_HP));
 			hpLabel.textContent = me.dead ? 'HP — dead' : `HP ${me.hp} / ${PLAYER_HP}`;
@@ -624,7 +626,9 @@ export function createMobPitPanels(options: {
 		if (profile !== undefined) {
 			const span = Math.max(1, profile.nextLevelXp - profile.levelXp);
 			xpFill.style.width = `${Math.min(100, ((profile.xp - profile.levelXp) / span) * 100).toFixed(1)}%`;
-			xpLabel.textContent = `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`;
+			xpLabel.textContent = compact
+				? `Level ${profile.level}  ·  ${profile.xp} / ${profile.nextLevelXp} XP  ·  ${profile.kills} kills`
+				: `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`;
 		} else {
 			xpLabel.textContent = 'Loading your Crawler cell…';
 		}

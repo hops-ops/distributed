@@ -30,3 +30,10 @@ mod render;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod habitat;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod actors;
+#[cfg(any(target_arch = "wasm32", test))]
+mod architecture;
+#[cfg(any(target_arch = "wasm32", test))]
+mod hydrology;

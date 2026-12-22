@@ -22,6 +22,8 @@ pub enum Habit {
     SeedGrass,
     Rosette,
     Wildflower,
+    Fern,
+    Reed,
 }
 
 type Rgb = [f32; 3];
@@ -48,12 +50,13 @@ impl Site {
 
     /// Linear color. The same patch field controls foliage density and soil exposure.
     pub fn soil(self) -> Rgb {
-        let meadow = mix([0.24, 0.38, 0.125], [0.108, 0.266, 0.155], self.wooded());
-        let low = mix(meadow, [0.43, 0.26, 0.10], self.arid());
-        let base = mix(low, [0.29, 0.32, 0.39], self.alpine());
+        let meadow = mix([0.26, 0.39, 0.13], [0.12, 0.29, 0.16], self.wooded());
+        let low = mix(meadow, [0.45, 0.29, 0.12], self.arid());
+        let base = mix(low, [0.30, 0.35, 0.32], self.alpine());
         let soil = mix([0.42, 0.30, 0.18], [0.21, 0.15, 0.092], self.moisture);
-        let bare = (self.wear * 0.8 + (0.52 - self.patch).max(0.)).min(1.);
-        mix(base, soil, bare).map(|v| v * (1.22 - 0.42 * self.patch))
+        let bare = (self.wear * 0.9 + (0.48 - self.patch).max(0.) * 1.4).min(1.);
+        // A dark bed of organic matter under thick, sunlit foliage.
+        mix(base, soil, bare).map(|v| v * (1.12 - 0.30 * self.patch))
     }
 }
 
@@ -64,6 +67,7 @@ pub struct Plant {
     pub habit: Habit,
     pub height: f32,
     pub leaf: Rgb,
+    pub flower: Rgb,
     pub variant: u32,
 }
 
@@ -108,45 +112,88 @@ pub fn ground_cover(
             let Some((ground, site)) = sample(x, z) else {
                 continue;
             };
-            let density = smooth(0.18, 0.78, site.patch)
-                * (1. - site.wear)
-                * (0.92 - 0.32 * site.arid())
-                * (1. - 0.48 * site.alpine());
+            let growth = smooth(0.16, 0.72, site.patch);
+            let density = (0.12 + 0.86 * growth)
+                * (1. - site.wear).powi(2)
+                * (1. - 0.34 * site.arid())
+                * (1. - 0.30 * site.alpine());
             if fraction(id ^ 3) >= density {
                 continue;
             }
+            let species = fraction(id ^ 4);
+            let blossom = smooth(0.37, 0.74, site.patch);
             let habit = if site.alpine() > 0.5 {
-                Habit::Tussock
+                if species < 0.16 * blossom {
+                    Habit::Wildflower
+                } else {
+                    Habit::Tussock
+                }
             } else if site.arid() > 0.5 {
-                Habit::SeedGrass
+                if species < 0.13 * blossom {
+                    Habit::Wildflower
+                } else if species < 0.78 {
+                    Habit::SeedGrass
+                } else {
+                    Habit::Tussock
+                }
             } else if site.wooded() > 0.5 {
-                Habit::Rosette
-            } else if fraction(id ^ 4) < 0.32 {
+                if species < 0.48 * blossom {
+                    Habit::Fern
+                } else if species < 0.78 {
+                    Habit::Rosette
+                } else if species < 0.9 {
+                    Habit::Wildflower
+                } else {
+                    Habit::Tussock
+                }
+            } else if species < 0.39 * blossom {
                 Habit::Wildflower
+            } else if species > 0.87 {
+                Habit::SeedGrass
             } else {
                 Habit::Tussock
             };
             let (color, scale) = match habit {
-                Habit::Rosette => ([0.24, 0.61, 0.29], 0.52),
-                Habit::SeedGrass => ([0.82, 0.57, 0.18], 0.52),
-                Habit::Wildflower => ([0.37, 0.61, 0.11], 0.42),
-                Habit::Tussock => (
-                    mix([0.44, 0.65, 0.13], [0.40, 0.56, 0.53], site.alpine()),
-                    0.43,
+                Habit::Fern => ([0.24, 0.54, 0.13], 1.08),
+                Habit::Rosette => ([0.22, 0.49, 0.27], 0.85),
+                Habit::SeedGrass => (
+                    mix([0.46, 0.59, 0.17], [0.71, 0.49, 0.16], site.arid()),
+                    1.04,
                 ),
+                Habit::Wildflower => ([0.31, 0.53, 0.13], 0.88),
+                Habit::Tussock => (
+                    mix(
+                        mix([0.38, 0.60, 0.11], [0.65, 0.49, 0.19], site.arid()),
+                        [0.36, 0.56, 0.42],
+                        site.alpine(),
+                    ),
+                    0.90,
+                ),
+                Habit::Reed => ([0.32, 0.51, 0.18], 1.15),
             };
+            let flower = mix(
+                mix([0.98, 0.49, 0.05], [0.82, 0.24, 0.15], site.arid()),
+                [0.73, 0.49, 0.97],
+                site.alpine().max(site.wooded()),
+            );
             plants.push(Plant {
                 position: [x, ground, z],
                 habit,
                 variant: id,
-                height: scale * (0.52 + 0.48 * fraction(id ^ 5)),
-                leaf: mix(color, [0.85, 0.64, 0.16], 0.28 * fraction(id ^ 7))
-                    .map(|v| v * (0.74 + 0.38 * fraction(id ^ 6))),
+                height: scale * (0.55 + 0.40 * fraction(id ^ 5) + 0.15 * growth),
+                leaf: mix(color, [0.78, 0.68, 0.20], 0.30 * fraction(id ^ 7))
+                    .map(|v| v * (0.79 + 0.38 * fraction(id ^ 6))),
+                flower,
             });
         }
     }
     plants
 }
+
+pub mod combustion;
+pub mod surface;
+pub mod water;
+pub mod weather;
 
 #[cfg(test)]
 mod tests {
@@ -181,7 +228,7 @@ mod tests {
     fn climate_and_wear_control_what_grows() {
         for (moisture, elevation, habit) in [
             (0.1, 0.2, Habit::SeedGrass),
-            (0.9, 0.2, Habit::Rosette),
+            (0.9, 0.2, Habit::Fern),
             (0.9, 0.9, Habit::Tussock),
         ] {
             let grow = |wear| {
@@ -198,8 +245,32 @@ mod tests {
                 })
             };
             let plants = grow(0.);
-            assert!(!plants.is_empty() && plants.iter().all(|p| p.habit == habit));
+            assert!(plants.iter().filter(|p| p.habit == habit).count() >= plants.len() / 3);
+            assert!(plants.iter().all(|p| p.height >= 0.4 && p.height <= 1.3));
             assert!(grow(1.).is_empty());
         }
+    }
+    #[test]
+    fn stands_have_different_densities_and_biome_species() {
+        let grow = |moisture, patch| {
+            ground_cover(31, [4, -9], 40., 48, |_, _| {
+                Some((
+                    0.,
+                    Site {
+                        moisture,
+                        patch,
+                        ..fertile()
+                    },
+                ))
+            })
+        };
+        let sparse = grow(0.5, 0.15);
+        let meadow = grow(0.5, 0.9);
+        let woodland = grow(0.9, 0.9);
+        assert!(meadow.len() > sparse.len() * 5);
+        assert!(meadow.iter().any(|p| p.habit == Habit::Wildflower));
+        assert!(woodland.iter().any(|p| p.habit == Habit::Fern));
+        assert!(woodland.iter().any(|p| p.habit == Habit::Rosette));
+        assert!(meadow.iter().all(|p| p.habit != Habit::Fern));
     }
 }
