@@ -1876,6 +1876,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_world"
+version = "0.1.0"
+
+[[package]]
 name = "distributed_identity"
 version = "0.1.0"
 dependencies = [

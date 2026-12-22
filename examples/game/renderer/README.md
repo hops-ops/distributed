@@ -149,6 +149,62 @@ differ visibly. Beam segments, impact discs and shot markers reuse scene
 nodes and share their fade materials. Proximity wake and the laser query still go
 through the generated scratch-buffer pure module.
 
+## Habitats experiment
+
+After following [Run](#run), open [the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-1.-2&debug=0).
+Move with WASD, press V for first person, and walk through a doorway. Use R
+to fire. A player on the ordinary grid can join the same room. Remove
+`world=habitats` to compare the two views. WebGL recovery uses the ordinary
+Babylon presentation.
+
+The default seed has four useful starting rooms. Change the `zone` query
+parameter to visit them. Every room uses the same generation code.
+
+| Room | Look for |
+| --- | --- |
+| `pit.-1.-2` | Meadow flowers, tufts and worn ground |
+| `pit.0.0` | Broad forest rosettes and shaded soil |
+| `pit.3.4` | Pale highland grass and exposed stone |
+| `pit.-3.-1` | Golden seed heads and dry steppe grading into grassland |
+
+The [world crate](../../../distributed_game_world) samples a plant population
+from a seed, signed tile coordinates, climate and a site callback. It has no
+renderer or game dependencies. [Mob Pit](src/habitat.rs) maps each 40 m room
+to the simulation's climate cell, supplies its existing height and moisture
+fields, and excludes doors, hazards, structures and the spawn clearing.
+Roots follow the visible floor triangles. Changes to a mask leave all other
+roots in place. Weather drives the strength of a shared [wind shader](src/cover.wgsl).
+
+The 5×5 ring keeps compact plant records. Each nearby room contributes at
+most one double-sided vegetation mesh. Tips sink into the ground between
+23 and 36 m, whole batches hide beyond 37 m and are released beyond 44 m.
+Room eviction also disposes its batch. `window.mobpit.renderer.habitatRooms()`
+counts resident batches. Gameplay, collisions and replication are unchanged.
+
+Run the [multiplayer check](../client/tests/mobpit-habitats-browser.mjs)
+with the browser setup below. It pairs a grid player with a Habitats player,
+crosses a live doorway, remounts WebGPU, and checks that firing still works.
+
+### Proposed Rust ports
+
+These are follow-ups. The current ground cover, mesh shapes and wind are
+original procedural code. No third-party models, animations or JS engines
+are bundled by this experiment.
+
+| Order | Work | Acceptance check |
+| --- | --- | --- |
+| 1 | Extend growth forms and distance levels using WeedsJS as a reference. Move reusable mesh recipes out of the game adapter. | Stable roots at every detail level, matching native and Wasm samples, with no movement or seam regressions across seeds. |
+| 2 | Use Caldera's material workflow to author tiled rock, soil and vegetation surfaces offline. | Verify physical scale, lighting, mip transitions, map orientation and compressed transfer cost. |
+| 3 | Add shared wind, temperature and rainfall fields, then port AllWeatherJS precipitation and cloud techniques. | Roofs intercept rain, weather transitions survive handoff, foliage and precipitation respond to the same wind. |
+| 4 | Generate drainage and water levels before adding WateryJS optics and AnyWater shoreline history. | Two clients agree on navigable water. Foam and wet banks track successive waves through tile changes. Benchmark FFT separately. |
+| 5 | Add FireyJS-inspired effects driven by authoritative fuel, moisture and ignition. | Rejoining restores the same burned area. Overlapping smoke, flames and sound remain bounded at 60 fps on target hardware. |
+| 6 | Tune confirmed impacts with Game Feel Toybox. Consider img2threejs only for reusable object recipes. | Compare combat under latency, reduced motion and reconnection. Require a second game consumer for shared object code. |
+
+At each step measure startup, frame intervals, memory and compressed Wasm
+size against the grid build. Use WasmShake for analysis first. Only consider
+`--gc-relocs` with verified metadata or `--on-cold=split` with preloaded
+dependencies and parity tests. Never discard cold gameplay paths with traps.
+
 ## Native WebGPU browser verification
 
 From the repository root, prepare the demo and renderer, then use the opt-in

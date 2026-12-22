@@ -303,6 +303,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_world"
+version = "0.1.0"
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -868,6 +872,7 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "distributed_game_three",
+ "distributed_game_world",
  "game_sim",
  "serde",
  "serde_json",

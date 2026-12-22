@@ -65,6 +65,7 @@ type PitView = {
 	setFocus(seed: number, x: number, y: number): void;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
+	habitatRooms(): number;
 	triangles(): number;
 	sync(json: string, dtMs: number): void;
 	render(dtMs: number): void;
@@ -87,10 +88,11 @@ type PitView = {
 type RendererGlue = {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
-	PitRenderer: { mount(canvas: HTMLCanvasElement): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
+const habitats = params.get('world') === 'habitats';
 const forcedZone = params.get('zone') ?? undefined;
 const storedName = (() => {
 	try {
@@ -246,7 +248,7 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
 		return { step: glue.pitStepFields, view, glue };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -403,7 +405,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const client = pit.client;
 
 	const hud = new Hud({
-		title: 'Mob Pit · WebGPU',
+		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
 		hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 		client,
 		...hudOptions
@@ -953,7 +955,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			try {
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
 				activeView = view;
 				observeRenderer();
 				if (stopped) releaseRenderer();

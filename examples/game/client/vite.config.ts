@@ -13,7 +13,8 @@ const DEMOS = ['mobpit', 'leaderboard'];
 // The WebGPU page is a separate entry so the default build (and CI) does not
 // require the three-rs wasm artifact. Dev still serves mobpit/webgpu/index.html
 // from disk. Set WEBGPU=1 to include it in `vite build`.
-const PAGES = process.env.WEBGPU === '1' ? [...DEMOS, 'mobpit/webgpu', 'three-scene'] : DEMOS;
+const webgpu = process.env.WEBGPU === '1';
+const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'three-scene'] : DEMOS;
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({
@@ -40,6 +41,8 @@ export default defineConfig({
 		}
 	},
 	build: {
+		// The optional three-scene entry awaits its Wasm module at top level.
+		...(webgpu ? { target: 'es2022' } : {}),
 		chunkSizeWarningLimit: 2000,
 		rollupOptions: {
 			input: Object.fromEntries([

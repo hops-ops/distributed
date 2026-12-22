@@ -27,3 +27,6 @@ pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 
 #[cfg(target_arch = "wasm32")]
 mod render;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod habitat;

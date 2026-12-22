@@ -10,6 +10,7 @@ use std::sync::Arc;
 use distributed_game_three::gpu::{listen_canvas, CanvasListeners, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
 use distributed_game_three::three_rs_wasm::camera::Camera;
+use distributed_game_three::three_rs_wasm::compute::{BufferAccess, GpuBuffer};
 use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry, SphereGeometry};
 use distributed_game_three::three_rs_wasm::material::{
     Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture,
@@ -18,15 +19,17 @@ use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Quaternion, Ve
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
+use distributed_game_world::Plant;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
-    floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, Ramp, RoomTerrain, DOOR_HALF,
-    ROOM_SIZE, WALL_HEIGHT,
+    floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
+    DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
+use crate::habitat;
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
@@ -73,8 +76,8 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string naming the adapter, surface or shader failure.
-    pub async fn mount(canvas: HtmlCanvasElement) -> Result<PitRenderer, JsValue> {
-        let inner = Inner::mount(canvas.clone())
+    pub async fn mount(canvas: HtmlCanvasElement, habitats: bool) -> Result<PitRenderer, JsValue> {
+        let inner = Inner::mount(canvas.clone(), habitats)
             .await
             .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
@@ -280,6 +283,17 @@ impl PitRenderer {
         self.inner.borrow().lod_counts.to_vec()
     }
 
+    /// Room-owned vegetation batches, including those outside the current view.
+    #[wasm_bindgen(js_name = habitatRooms)]
+    pub fn habitat_rooms(&self) -> usize {
+        self.inner
+            .borrow()
+            .rooms
+            .values()
+            .filter(|room| room.cover.is_some())
+            .count()
+    }
+
     /// Number of triangles in the visible meshes intersecting the camera frustum.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
@@ -361,10 +375,87 @@ impl PitRenderer {
     }
 }
 
+struct Vegetation {
+    wind: GpuBuffer,
+    time: f32,
+    material: Arc<Material>,
+}
+
+impl Vegetation {
+    async fn new(gpu: &GpuApp) -> Result<Self, String> {
+        let wind = GpuBuffer::zeroed(gpu.renderer(), 16, BufferAccess::Uniform)
+            .map_err(|err| err.to_string())?;
+        let program = ShaderProgram::new(gpu.renderer(), include_str!("cover.wgsl"), &[&wind])
+            .await
+            .map_err(|err| err.to_string())?;
+        let mut leaves = MeshPhongMaterial::default();
+        leaves.properties.vertex_colors = true;
+        leaves.properties.side = Side::Double;
+        leaves.properties.vertex_program = Some(Arc::new(program));
+        leaves.specular = Color::BLACK;
+        Ok(Self {
+            wind,
+            time: 0.,
+            material: Arc::new(Material::Phong(leaves)),
+        })
+    }
+
+    fn advance(&mut self, gpu: &GpuApp, dt_ms: f64, visibility: f64) -> Result<(), String> {
+        self.time = (self.time + dt_ms.min(100.) as f32 * 0.002) % (std::f32::consts::TAU * 5.);
+        let strength = 0.09 + 0.16 * (1. - visibility as f32 / 70.).clamp(0., 1.);
+        let mut bytes = [0; 8];
+        bytes[..4].copy_from_slice(&self.time.to_le_bytes());
+        bytes[4..].copy_from_slice(&strength.to_le_bytes());
+        self.wind
+            .write(gpu.renderer(), 0, &bytes)
+            .map_err(|err| err.to_string())
+    }
+}
+
 struct RoomChunk {
+    plants: Vec<Plant>,
+    cover: Option<Object3D>,
     root: Object3D,
     terrain: RoomTerrain,
     lods: Vec<LodMesh>,
+}
+
+impl RoomChunk {
+    fn update_cover(
+        &mut self,
+        gpu: &mut GpuApp,
+        vegetation: &Vegetation,
+        eye: Vector3,
+    ) -> Result<(), String> {
+        // The shader fades the last tips at 36 m. Keep a small hysteresis
+        // band outside that radius so orbiting at a boundary won't churn meshes.
+        let dx = (eye.x.abs() - f64::from(HALF)).max(0.);
+        let dz = (eye.z.abs() - f64::from(HALF)).max(0.);
+        let distance_squared = dx * dx + dz * dz;
+        if let Some(node) = self.cover {
+            if distance_squared > 44. * 44. {
+                gpu.dispose(node).map_err(|err| err.to_string())?;
+                self.cover = None;
+            } else {
+                gpu.set_visible(node, distance_squared <= 37. * 37.)
+                    .map_err(|err| err.to_string())?;
+            }
+        } else if !self.plants.is_empty() && distance_squared <= 37. * 37. {
+            let batch = habitat::Cover::grow(&self.plants);
+            let mut geometry = mesh_from(batch.positions, batch.wind, batch.indices)?;
+            set_colors(&mut geometry, batch.colors)?;
+            self.cover = Some(
+                gpu.spawn_with_material(
+                    self.root,
+                    Arc::new(geometry),
+                    Arc::clone(&vegetation.material),
+                    Default::default(),
+                )
+                .map_err(|err| err.to_string())?,
+            );
+        }
+        Ok(())
+    }
 }
 
 struct LodMesh {
@@ -397,7 +488,8 @@ struct Inner {
     capsule_geom: Arc<BufferGeometry>,
     columns: [Arc<BufferGeometry>; 3],
     trees: [Arc<BufferGeometry>; 3],
-    grid: Arc<Texture>,
+    ground_map: Arc<Texture>,
+    vegetation: Option<Vegetation>,
     sky: Sky,
     fog_program: Arc<ShaderProgram>,
     tint: u32,
@@ -430,7 +522,7 @@ struct Inner {
 }
 
 impl Inner {
-    async fn mount(canvas: HtmlCanvasElement) -> Result<Self, String> {
+    async fn mount(canvas: HtmlCanvasElement, habitats: bool) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
         lighting.ground = 0x000000;
@@ -471,7 +563,14 @@ impl Inner {
         let capsule_geom = Arc::new(capsule()?);
         let columns = round_levels(0.5, 0.5, 2.4)?;
         let trees = round_levels(0.8, 0.0, 3.2)?;
-        let grid = Arc::new(grid_texture()?);
+        let (ground_map, vegetation) = if habitats {
+            (
+                Arc::new(soil_texture()?),
+                Some(Vegetation::new(&gpu).await?),
+            )
+        } else {
+            (Arc::new(grid_texture()?), None)
+        };
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let swing_geom = Arc::new(disc(
             2.2 + PLAYER_RADIUS as f64,
@@ -492,7 +591,8 @@ impl Inner {
             capsule_geom,
             columns,
             trees,
-            grid,
+            ground_map,
+            vegetation,
             sky: Sky::default(),
             fog_program,
             tint: 0,
@@ -605,14 +705,18 @@ impl Inner {
             node.name = format!("pit.{x}.{y}");
             node.scale.z = -1.0;
         }
-        let floor = mesh_from_terrain(&ground)?;
+        let floor = mesh_from_terrain(&ground, self.vegetation.as_ref().map(|_| (&ctx, &layout)))?;
         let biome = BIOMES
             .get(usize::from(layout.biome))
             .copied()
             .unwrap_or(0x8a8f99);
         let mut material = MeshPhongMaterial::default();
-        material.properties.color = scaled_color(biome, 0.42);
-        material.properties.map = Some(Arc::clone(&self.grid));
+        if self.vegetation.is_some() {
+            material.properties.vertex_colors = true;
+        } else {
+            material.properties.color = scaled_color(biome, 0.42);
+        }
+        material.properties.map = Some(Arc::clone(&self.ground_map));
         material.properties.vertex_program = Some(Arc::clone(&self.fog_program));
         material.specular = Color::BLACK;
         self.spawn_material(
@@ -621,6 +725,12 @@ impl Inner {
             Arc::new(Material::Phong(material)),
             Pose::default(),
         )?;
+
+        let plants = if self.vegetation.is_some() {
+            habitat::plants(&ctx, &layout, &ground)
+        } else {
+            Vec::new()
+        };
 
         let wall_h = WALL_HEIGHT as f64;
         let wall_color = scale_hex(biome, 0.55);
@@ -767,6 +877,8 @@ impl Inner {
             self.spawn(root, geometry, color, Pose::default())?;
         }
         Ok(RoomChunk {
+            plants,
+            cover: None,
             root,
             terrain: ground,
             lods,
@@ -1392,6 +1504,9 @@ impl Inner {
     }
 
     fn render_frame(&mut self, dt_ms: f64) -> Result<(), String> {
+        if let Some(vegetation) = &mut self.vegetation {
+            vegetation.advance(&self.gpu, dt_ms, self.sky.fade_m)?;
+        }
         self.advance_orbit(dt_ms);
         self.resize()?;
         self.place_camera()?;
@@ -1471,6 +1586,9 @@ impl Inner {
                 .get(room.root)
                 .map_err(|err| err.to_string())?
                 .position;
+            if let Some(vegetation) = &self.vegetation {
+                room.update_cover(&mut self.gpu, vegetation, eye - root)?;
+            }
             for prop in &mut room.lods {
                 let node = self
                     .gpu
@@ -1912,6 +2030,23 @@ fn scale_hex(hex: u32, factor: f64) -> u32 {
     })
 }
 
+// One shared, seamless microtexture. Regional variation comes from the
+// climate samples on the floor vertices, including across room boundaries.
+fn soil_texture() -> Result<Texture, String> {
+    const SIZE: u32 = 512;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for i in 0..SIZE * SIZE {
+        let n = distributed_game_world::variation(i);
+        let light = 224 + (n >> 27) as u8;
+        rgba.extend([light, light, light, 255]);
+    }
+    let mut texture = Texture::from_rgba(SIZE, SIZE, rgba, false).map_err(|err| err.to_string())?;
+    texture.anisotropy = 4;
+    texture.min_filter = Some(distributed_game_three::three_rs_wasm::material::Filter::Linear);
+    texture.mipmap_filter = Some(distributed_game_three::three_rs_wasm::material::Filter::Linear);
+    Ok(texture)
+}
+
 fn grid_texture() -> Result<Texture, String> {
     const SIZE: u32 = 1024;
     let lines = (HALF * 2.0) as u32;
@@ -2251,7 +2386,18 @@ fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
     (c0 * (1.0 - u) + c1 * u) * (1.0 - v) + (c2 * (1.0 - u) + c3 * u) * v
 }
 
-fn mesh_from_terrain(terrain: &RoomTerrain) -> Result<BufferGeometry, String> {
+fn set_colors(mesh: &mut BufferGeometry, colors: Vec<f32>) -> Result<(), String> {
+    mesh.set_attribute(
+        "color",
+        Attribute::F32(BufferAttribute::new(colors, 3, false).map_err(|err| err.to_string())?),
+    );
+    Ok(())
+}
+
+fn mesh_from_terrain(
+    terrain: &RoomTerrain,
+    habitat: Option<(&PitRoomContext, &PitRoomLayout)>,
+) -> Result<BufferGeometry, String> {
     let mesh = visible_terrain(terrain);
     if mesh.indices.is_empty() {
         return mesh_from(
@@ -2260,7 +2406,12 @@ fn mesh_from_terrain(terrain: &RoomTerrain) -> Result<BufferGeometry, String> {
             vec![0, 2, 1],
         );
     }
-    mesh_from(mesh.positions, mesh.uvs, mesh.indices)
+    let colors = habitat.map(|(ctx, layout)| habitat::ground_colors(ctx, layout, &mesh.positions));
+    let mut geometry = mesh_from(mesh.positions, mesh.uvs, mesh.indices)?;
+    if let Some(colors) = colors {
+        set_colors(&mut geometry, colors)?;
+    }
+    Ok(geometry)
 }
 
 fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
