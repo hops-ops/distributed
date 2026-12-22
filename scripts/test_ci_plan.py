@@ -19,6 +19,9 @@ class Selection(unittest.TestCase):
     def test_paths(self):
         cases = [
             (["docs/guide.md"], set()),
+            (["domains/sdk/build.mjs"], {"js-client"}),
+            (["domains/support/rust/src/time.rs"], ci_plan.CORE),
+            (["scripts/check-framework-release.sh"], {"all-features"}),
             (["tests/gateway-worker/Cargo.lock"], {"gateway-worker"}),
             (["tests/core/test.rs"], ci_plan.CORE),
             (["src/telemetry.rs"], ci_plan.CORE | {"observability"}),

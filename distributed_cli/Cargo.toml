@@ -28,14 +28,19 @@ distributed_game = { workspace = true }
 # The client manifest's `leaderboards` section (`leaderboards.ts`).
 distributed_leaderboard = { workspace = true }
 dotenvy = "0.15"
+flate2 = "1"
 fs2 = "0.4"
 glob = "0.3"
 libc = "0.2"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["rt"] }
+toml = "1"
+toml_edit = "0.25"
 
 [dev-dependencies]
 # A throwaway Postgres schema per test (`common::postgres`).

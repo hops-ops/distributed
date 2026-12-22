@@ -16,6 +16,109 @@ cargo run -p distributed_cli --bin distributed -- <command>
 Once a matching release is published, `cargo install distributed_cli
 --version <x.y.z>` installs the `distributed` binary.
 
+## `distributed package inspect [directory]`
+
+Read a domain's `distributed.toml` and print its native member names, version,
+exports and GraphQL operations as JSON. The directory defaults to the current
+directory. Inspection does not invoke a package manager, install dependencies,
+run hooks or change the host.
+
+```toml
+schema_version = 1
+name = "notifications"
+
+[rust]
+path = "backend"
+
+[client]
+path = "web"
+exports = [".", "./components", "./styles.css", "./graphql/*.graphql"]
+
+[operations]
+MyNotifications = "graphql/MyNotifications.graphql"
+```
+
+For a Rust-only domain omit `[client]` and `[operations]`. The crate's
+`package.version` can be explicit or inherited from a workspace inside the
+domain. The client must have the same version and declare each selected
+subpath in its npm export map. Inspection checks the map even before compiled
+outputs exist. Each operation names one file containing a single matching
+named operation. Paths are relative to the domain root, with no parent
+traversal or symlinks. Export targets are relative to the client directory.
+
+### Domain command documents
+
+The `[commands]` table in `distributed.toml` maps a named mutation in
+`[operations]` to the typed service command that generates it. A query must
+have no such binding. A mutation requires one. The host mounts and authorizes
+the service command explicitly. Selecting a command document asserts that the authorized host manifest already contains that exact operation. The compiler generates the binding from the host manifest.
+
+## Building trusted domains offline
+
+Use the native package commands on a trusted checkout with a prepared Cargo
+source, a locked workspace and the declared JS tools available to the staging
+directory. These commands run the package's build code. Use `package inspect`
+for read-only validation of untrusted metadata.
+
+```sh
+distributed package build ./notifications --out ./built
+distributed package check ./notifications
+distributed package pack ./notifications --out ./release
+distributed package verify ./release --expect "$INVENTORY_DIGEST"
+```
+
+For a package with operations add its reference manifest example to
+`distributed.toml`. The example must be runnable with the `graphql` feature.
+
+```toml
+[reference]
+example = "notifications_manifest"
+surface = "notifications"
+role = "user"
+```
+
+Build stages the native members and writes the client distribution and
+reference compiler output to a fresh directory. Check runs Rust tests and the
+reference compilation without promoting output. Pack writes only the native
+archives and `inventory.json` once all checks pass. The inventory records a
+content-based source revision, native requirements, archive digests and file
+digests. Capture its printed SHA-256 digest separately for later verification.
+Repeating a pack with identical inputs verifies the existing release. Use a
+new directory for changed inputs. No command publishes or installs packages.
+
+For a paired package, prepare the JS member's dependencies and the matching
+`@hops-ops/distributed-domain-sdk` before building. The CLI resolves native
+tools from the JS member, independently of the output directory. Rust-only
+packages skip this step.
+
+## `distributed add <directory>`
+
+Preview a local dependency from the host root. Use `--host` to point at a
+different host and `--ui` to choose its UI directory. The default selection
+adds only the Rust member. No client files are required for that selection.
+
+```sh
+distributed add ../notifications --dry-run
+distributed add ../notifications --ui web --operation MyNotifications --dry-run
+distributed add ../notifications --ui web --client-only --views --dry-run
+```
+
+Repeat the chosen command with `--apply` in place of `--dry-run`. Pass
+`--expect <digest>` with `--apply` to require the exact reviewed edit plan.
+Existing conflicting dependencies or operations stop the edit. Reapplying a
+matching dependency leaves its manifest untouched.
+
+- Repeat `--operation` to select documents. The client package must export
+  them under `./graphql/`. The command adds a local npm file dependency
+  and only the selected installed document paths to an existing
+  `distributed.clients.json` module. Choose the module with `--client`
+  (default `$distributed`).
+- Use `--views` for the client with its `./components` export. Combine with
+  `--client-only` to use an existing backend.
+- Native installation, building the domain, updating lockfiles and compiling
+  the host client are separate steps. The host still owns typed service
+  mounts, permissions, session variables, command bindings and menu placement.
+
 ## `distributed build` — one coherent application generation
 
 ```bash

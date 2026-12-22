@@ -1,0 +1,370 @@
+//! Offline native builds of explicitly selected, trusted source packages.
+use super::manifest::{inside, text};
+use super::{pack, resolve_domain, Domain};
+use crate::client_compiler::{
+    compile_client, write_client_project, ClientCompileInput, ClientDocument, ClientSurfaceIdentity,
+};
+use crate::contracts::read_bounded_file;
+use crate::lifecycle::digest_bytes;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[derive(Debug, clap::Args)]
+pub struct PackageArgs {
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// A new output directory. Defaults to target/domain-<action>
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Action {
+    Build,
+    Check,
+    Pack,
+}
+
+pub(super) fn native(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Result<Vec<u8>> {
+    let mut child = Command::new(tool)
+        .args(args)
+        .current_dir(cwd)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("npm_config_offline", "true")
+        .env("npm_config_audit", "false")
+        .env("npm_config_fund", "false")
+        .env_remove("CARGO_REGISTRY_TOKEN")
+        .env_remove("NODE_AUTH_TOKEN")
+        .env_remove("NPM_TOKEN")
+        .env(
+            "npm_config_userconfig",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{stage}: {tool}: {e}"))?;
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let mut buf = Vec::new();
+    let output = child
+        .stdout
+        .take()
+        .expect("piped native output")
+        .take(LIMIT + 1)
+        .read_to_end(&mut buf);
+    if output.is_err() || buf.len() as u64 > LIMIT {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{stage}: could not capture bounded {tool} output").into());
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        // Native output can contain source, credentials or user payloads.
+        return Err(format!(
+            "{stage}: {tool} failed ({}). Check the offline dependencies and native manifest.",
+            status
+        )
+        .into());
+    }
+    Ok(buf)
+}
+
+pub(super) fn sensitive(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with('.')
+        || name.contains("credential")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || matches!(
+            name.as_str(),
+            "id_rsa" | "id_ed25519" | "secrets" | "reference" | "node_modules"
+        )
+}
+
+fn stage_source(root: &Path, dest: &Path) -> Result<String> {
+    let mut inputs = BTreeMap::new();
+    let mut dirs = vec![PathBuf::new()];
+    let mut bytes = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(root.join(&dir))? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "non-UTF8 source path")?;
+            let path = dir.join(&name);
+            if entry.file_type()?.is_symlink() {
+                return Err(format!("symlink at {}", path.display()).into());
+            }
+            if entry.file_type()?.is_dir()
+                && matches!(
+                    name.as_str(),
+                    ".git" | "target" | "node_modules" | "dist" | ".svelte-kit" | ".package"
+                )
+            {
+                continue;
+            }
+            if name == ".gitignore" && entry.file_type()?.is_file() {
+                continue;
+            }
+            if sensitive(&name) || name.contains(['\\', ':']) || name.chars().any(char::is_control)
+            {
+                return Err(format!("unexpected source path {}", path.display()).into());
+            }
+            if path.components().count() > 24 || inputs.len() + dirs.len() > 8192 {
+                return Err("domain source tree too large".into());
+            }
+            if entry.file_type()?.is_dir() {
+                fs::create_dir(dest.join(&path))?;
+                dirs.push(path);
+                continue;
+            }
+            let data = read_bounded_file(&entry.path(), 8 * 1024 * 1024, "domain source")?;
+            bytes += data.len();
+            if bytes > 64 * 1024 * 1024 {
+                return Err("domain source exceeds staging limit".into());
+            }
+            let key = path.to_string_lossy().replace('\\', "/");
+            inputs.insert(key, digest_bytes(&data));
+            fs::write(dest.join(path), data)?;
+        }
+    }
+    Ok(digest_bytes(&serde_json::to_vec(&inputs)?))
+}
+
+fn compile_reference(source: &Path, domain: &Domain, out: &Path) -> Result<()> {
+    if domain.operations.is_empty() {
+        return Ok(());
+    }
+    let reference = domain
+        .reference
+        .as_ref()
+        .ok_or("operations require [reference] example, surface and role")?;
+    let data = native(
+        &source.join(&domain.rust.path),
+        "cargo",
+        &[
+            "run",
+            "--quiet",
+            "--locked",
+            "--offline",
+            "--features",
+            "graphql",
+            "--example",
+            &reference.example,
+        ],
+        "reference manifest",
+    )?;
+    let manifest: Value = serde_json::from_slice(&data)?;
+    let selector = ClientSurfaceIdentity::application(
+        reference.surface.clone(),
+        vec![reference.role.clone()],
+        vec![reference.role.clone()],
+    );
+    let mut checked = BTreeSet::new();
+    let mut queries = Vec::new();
+    for (name, path) in &domain.operations {
+        let body = text(&inside(source, path)?)?;
+        if let Some(command) = domain.commands.get(name) {
+            let declared = manifest["commands"]
+                .as_array()
+                .and_then(|list| list.iter().find(|c| c["name"] == *command))
+                .ok_or_else(|| format!("reference command {command} is missing for {name}"))?;
+            if declared["operation"] != body.trim() {
+                return Err(format!("command {command} differs from {path}").into());
+            }
+            checked.insert(name.clone());
+        } else {
+            queries.push(ClientDocument::new(path, body));
+        }
+    }
+    let project = compile_client(ClientCompileInput::from_manifest_json(
+        manifest, selector, queries,
+    )?)?;
+    checked.extend(project.operations.iter().map(|op| op.name.clone()));
+    if checked != domain.operations.keys().cloned().collect() {
+        return Err("compiled operation set differs from declarations".into());
+    }
+    write_client_project(out, &project)
+}
+
+fn dependencies(rust: &Path, domain: &Domain) -> Result<BTreeMap<String, String>> {
+    let metadata: Value = serde_json::from_slice(&native(
+        rust,
+        "cargo",
+        &[
+            "metadata",
+            "--format-version",
+            "1",
+            "--offline",
+            "--no-deps",
+        ],
+        "Cargo metadata",
+    )?)?;
+    let pkg = metadata["packages"]
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .find(|p| p["name"] == domain.rust.name && p["version"] == domain.version)
+        })
+        .ok_or("native Cargo identity changed")?;
+    let mut versions = BTreeMap::new();
+    for dep in pkg["dependencies"]
+        .as_array()
+        .ok_or("missing Cargo dependencies")?
+    {
+        let name = dep["name"].as_str().ok_or("missing dependency name")?;
+        if dep.get("path").is_some()
+            || !dep["source"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("registry+"))
+        {
+            return Err(format!("non-registry Rust dependency {name}").into());
+        }
+        versions.insert(
+            format!("cargo:{name}"),
+            dep["req"].as_str().ok_or("missing requirement")?.to_owned(),
+        );
+    }
+    Ok(versions)
+}
+
+impl PackageArgs {
+    pub(super) fn run(&self, action: Action) -> Result<()> {
+        let root = self.path.canonicalize()?;
+        let domain = resolve_domain(&root)?;
+        let label = format!("{action:?}").to_lowercase();
+        let output = self
+            .out
+            .clone()
+            .unwrap_or_else(|| root.join(format!("target/domain-{label}")));
+        self.execute(&root, &domain, action, &output)
+            .map_err(|e| format!("{} {label}: {e}", domain.name).into())
+    }
+
+    fn execute(&self, root: &Path, domain: &Domain, action: Action, output: &Path) -> Result<()> {
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let temp = tempfile::Builder::new()
+            .prefix(".domain-stage-")
+            .tempdir_in(parent.canonicalize()?)?;
+        // npm resolves the SDK, its peers and .bin from ancestors of the
+        // staged member. An arbitrary --out must never select those tools.
+        // Keep the final product beside --out for atomic promotion.
+        let workspace = if let Some(client) = &domain.client {
+            let target = inside(root, &format!("{}/target", client.path))?;
+            fs::create_dir_all(&target)?;
+            Some(
+                tempfile::Builder::new()
+                    .prefix("domain-build-")
+                    .tempdir_in(target)?,
+            )
+        } else {
+            None
+        };
+        let source = workspace.as_ref().unwrap_or(&temp).path().join("source");
+        fs::create_dir(&source)?;
+        let revision = stage_source(root, &source)?;
+        let copied = resolve_domain(&source)?;
+        if serde_json::to_value(&copied)? != serde_json::to_value(domain)? {
+            return Err("package changed during staging".into());
+        }
+        let rust = source.join(&domain.rust.path);
+        let mut requirements = dependencies(&rust, domain)?;
+        let product = temp.path().join("product");
+        fs::create_dir(&product)?;
+        let reference = temp.path().join("reference");
+        if let Some(client) = &domain.client {
+            let js = source.join(&client.path);
+            let pkg: Value = serde_json::from_str(&text(&js.join("package.json"))?)?;
+            for key in [
+                "dependencies",
+                "devDependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ] {
+                if let Some(deps) = pkg.get(key) {
+                    for (name, version) in deps.as_object().ok_or("invalid npm dependency map")? {
+                        let v = version.as_str().ok_or("invalid npm dependency")?;
+                        if v.contains([':', '/', '\\']) || v.starts_with('.') {
+                            return Err(format!("non-registry npm dependency {name}").into());
+                        }
+                        requirements.insert(format!("npm:{name}"), v.to_owned());
+                    }
+                }
+            }
+            native(
+                &js,
+                "npm",
+                &["--offline", "--ignore-scripts", "run", "build"],
+                "client build",
+            )?;
+        }
+        if requirements.is_empty()
+            && !rust.join("Cargo.lock").exists()
+            && !source.join("Cargo.lock").exists()
+        {
+            native(
+                &rust,
+                "cargo",
+                &["generate-lockfile", "--offline"],
+                "standalone lock",
+            )?;
+        }
+        let verb = if action == Action::Check {
+            "test"
+        } else {
+            "build"
+        };
+        native(
+            &rust,
+            "cargo",
+            &[verb, "--locked", "--offline", "--all-features"],
+            "Rust member",
+        )?;
+        compile_reference(&source, domain, &reference)?;
+        match action {
+            Action::Pack => pack::pack_domain(&source, &product, domain, &revision, &requirements)?,
+            Action::Build => {
+                if reference.exists() {
+                    fs::rename(reference, product.join("reference"))?;
+                }
+                if let Some(client) = &domain.client {
+                    let dist = inside(&source, &format!("{}/dist", client.path))?;
+                    let destination = product.join("dist");
+                    fs::create_dir(&destination)?;
+                    stage_source(&dist, &destination)?;
+                }
+            }
+            Action::Check => {
+                println!("Checked {} {}", domain.name, domain.version);
+                return Ok(());
+            }
+        }
+        if output.try_exists()? {
+            if action == Action::Pack
+                && text(&output.join("inventory.json"))? == text(&product.join("inventory.json"))?
+            {
+                return pack::verify(
+                    output,
+                    &digest_bytes(&fs::read(product.join("inventory.json"))?),
+                );
+            }
+            return Err(
+                format!("{} already exists, select a fresh --out", output.display()).into(),
+            );
+        }
+        fs::rename(product, output)?;
+        println!("{} {} at {}", domain.name, domain.version, output.display());
+        Ok(())
+    }
+}

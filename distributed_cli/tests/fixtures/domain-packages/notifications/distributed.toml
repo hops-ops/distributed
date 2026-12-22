@@ -1,0 +1,13 @@
+schema_version = 1
+name = "notifications"
+
+[rust]
+path = "backend"
+
+[client]
+path = "web"
+exports = [".", "./components", "./styles.css", "./graphql/*.graphql"]
+
+[operations]
+MyNotifications = "graphql/MyNotifications.graphql"
+MyNotificationPreferences = "graphql/MyNotificationPreferences.graphql"

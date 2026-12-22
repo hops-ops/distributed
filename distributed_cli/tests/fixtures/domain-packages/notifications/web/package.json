@@ -1,0 +1,11 @@
+{
+  "name": "@studio/inbox",
+  "version": "1.2.0",
+  "exports": {
+    ".": "./dist/index.js",
+    "./components": { "svelte": "./dist/components.js" },
+    "./styles.css": "./dist/styles.css",
+    "./graphql/*.graphql": "./dist/graphql/*.graphql"
+  },
+  "scripts": { "prepare": "exit 91" }
+}

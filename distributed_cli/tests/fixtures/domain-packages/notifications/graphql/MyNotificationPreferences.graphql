@@ -1,0 +1,1 @@
+query MyNotificationPreferences { preferences { email } }

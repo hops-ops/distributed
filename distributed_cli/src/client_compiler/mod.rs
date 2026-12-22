@@ -268,7 +268,28 @@ pub fn compile_client(
     }
 
     let mut operations = Vec::with_capacity(input.documents.len());
+    // A packaged command is an assertion about a generated binding. Only the
+    // exact operation on the validated surface can satisfy it. Never emit a
+    // second operation module or execute an authored mutation.
+    let mut names = BTreeMap::new();
     for document in &input.documents {
+        if let Some(command) = manifest
+            .commands
+            .iter()
+            .find(|c| c.operation == document.source.trim())
+        {
+            let name = format!("Client_{}", command.mutation_field);
+            if let Some(previous) = names.insert(name.clone(), document.path.as_str()) {
+                return Err(ClientCompileError::manifest(
+                    "client.operation.duplicate_name",
+                    format!(
+                        "duplicate GraphQL operation `{name}` in `{previous}` and `{}`",
+                        document.path
+                    ),
+                ));
+            }
+            continue;
+        }
         operations.push(compile_document(document, &manifest)?);
     }
 
@@ -277,11 +298,10 @@ pub fn compile_client(
             .cmp(&right.name)
             .then_with(|| left.source_path.cmp(&right.source_path))
     });
-    let mut names = BTreeMap::<&str, &str>::new();
     let mut modules = BTreeMap::<&str, &str>::new();
     for operation in &operations {
         if let Some(previous_path) =
-            names.insert(operation.name.as_str(), operation.source_path.as_str())
+            names.insert(operation.name.clone(), operation.source_path.as_str())
         {
             return Err(ClientCompileError::manifest(
                 "client.operation.duplicate_name",

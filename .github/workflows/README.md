@@ -101,7 +101,7 @@ checks, update the planner, gate and release requirements together. Test with `p
 | [`coverage.yaml`](./coverage.yaml) | yes | **This repo:** `make coverage-local` (the services suite under cargo-llvm-cov): production line coverage per crate and TOTAL in the job summary, `lcov.info` artifact. Includes doctests and gates tagging |
 | [`on-pr-quality.yaml`](./on-pr-quality.yaml) | entry | **This repo** PR gate (not the consumer quality contract) |
 | [`on-push-main-version-and-tag.yaml`](./on-push-main-version-and-tag.yaml) | entry | **This repo** main → **vnext** tag |
-| [`on-v-tag-publish.yaml`](./on-v-tag-publish.yaml) | entry | **This repo** crates.io, npm, GitHub Packages and `distributed` binary release |
+| [`on-v-tag-publish.yaml`](./on-v-tag-publish.yaml) | entry | **This repo** crates.io + npm + `distributed` binary release |
 | [`rebuild-cli.yaml`](./rebuild-cli.yaml) | manual | Rebuild the CLI archives and checksums from an existing tag. Run from `main` with `gh workflow run rebuild-cli.yaml --ref main -f tag=v5.0.0`. Verify the Actions artifacts before attaching them to the matching release. |
 
 **Version tagging (anywhere):** `unbounded-tech/workflow-vnext-tag`  
@@ -180,41 +180,52 @@ jobs:
 
 ## npm release setup
 
-Version tags publish `@hops-ops/distributed` from [`js/`](../../js/) to npm and
-GitHub Packages. The workflow uses `X.Y.Z` from the `vX.Y.Z` tag for both
-`js/package.json` and `js/package-lock.json`, runs the same package quality gate
-used on pull requests, and publishes the same tarball to both registries.
+The framework tag covers seven Rust crates, the CLI binary and two npm
+packages. The web client ships from [js](../../js/) as
+`@hops-ops/distributed`. The [domain SDK](../../domains/sdk/) ships as
+`@hops-ops/distributed-domain-sdk`. Each domain keeps its own release version.
 
-Configure an npm **Trusted Publisher** for `@hops-ops/distributed` with these
-exact GitHub Actions coordinates:
+### Before the first SDK release
 
-- Organization or user: `hops-ops`
-- Repository: `distributed`
-- Workflow filename: `on-v-tag-publish.yaml`
-- Environment: `npm`
-- Allowed action: `npm publish`
+The release maintainer must confirm the license for the shared UI sources
+and the registry owner of each new package. The SDK retains the source
+package's `UNLICENSED` metadata pending review. Verify the npm name and
+trusted publishing setup **before merging a release-triggering change**.
+The public package name check runs before any Rust or npm upload, so a
+missing SDK registration stops the whole release. The existing JS client
+already has a publisher. Its setup does not grant access to the SDK.
 
-Trusted Publisher configuration is available only after the npm package exists.
-One-time bootstrap (already completed for this repo):
+Configure the npm trusted publisher for both packages to allow `npm publish`
+from the `hops-ops/distributed` repository, workflow
+`on-v-tag-publish.yaml`, environment `npm`. Restrict the environment to
+reviewed release tags. Keep credentials out of the package build jobs.
+Each publishing job uses GitHub Actions OIDC with job-scoped
+`id-token: write` and npm 11.5.1. No long-lived npm token is required.
 
-1. Publish a throwaway non-release version such as `0.0.0` for
-   `@hops-ops/distributed` on the public npm registry.
-2. Configure the npm Trusted Publisher using the exact coordinates above
-   (`npm trust github @hops-ops/distributed --file on-v-tag-publish.yaml
-   --repo hops-ops/distributed --env npm --allow-publish`).
-3. Create the GitHub `npm` deployment environment (optional protection rules:
-   tag pattern `v*`, required reviewers).
+### Release checks and recovery
 
-Release preflight validates the tag form and that `@hops-ops/distributed`
-exists on the public registry before publication begins. The npm job publishes
-with provenance using GitHub Actions OIDC, job-scoped `id-token: write` and
-npm 11.5.1 or newer.
+The existing main-branch version workflow owns the framework tag.
+`bash scripts/check-framework-release.sh vX.Y.Z` checks the locked Rust
+workspace and npm identities locally. Pass the version in the checkout.
+The each-feature job repeats the check on a temporary version bump.
 
-The `publish-js-github` job runs after npm succeeds and uses the built-in
-`GITHUB_TOKEN` with `packages: write`. If this job fails, rerun failed jobs to
-reuse the uploaded tarball. GitHub Packages defaults to private on first
-publish. An administrator can change the package visibility in GitHub's package
-settings. [GitHub Packages npm registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#publishing-a-package)
+The tag job requires a new tag pointing at the triggering commit on main.
+It stamps the two npm manifests and lockfiles with the tag version, tests
+both packages and checks the tarball names and versions. The two publishing
+jobs verify the checksums and upload those same files without running
+package scripts. Rust publication proceeds from macros to the framework,
+extensions (including support) and CLI. The binary release waits for the
+CLI and both npm packages.
+
+After npm succeeds, `publish-js-github` verifies and publishes the same
+tarballs to GitHub Packages with the built-in `GITHUB_TOKEN` and job-scoped
+`packages: write`. The binary release waits for this job. GitHub Packages
+defaults to private on first publish. An administrator can change visibility
+in [package settings](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#publishing-a-package).
+
+After a partial upload, compare registry checksums with the reviewed
+artifacts before retrying a failed job. Leave existing versions and tags
+in place. Use a new reviewed version if any published bytes need to change.
 
 ## Speed rules for this repo's pipeline
 

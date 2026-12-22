@@ -1,0 +1,5 @@
+schema_version = 1
+name = "discovery"
+
+[rust]
+path = "rust"

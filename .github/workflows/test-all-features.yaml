@@ -41,6 +41,7 @@ jobs:
           sed -E 's|^version = "[^"]+"|version = "999.0.0"|' Cargo.toml > Cargo.toml.next
           mv Cargo.toml.next Cargo.toml
           cargo generate-lockfile
+          bash scripts/check-framework-release.sh v999.0.0
           cargo publish --workspace --locked --dry-run --no-verify
       - uses: taiki-e/install-action@cargo-hack
       # The kafka feature alone compiles rdkafka; see above.

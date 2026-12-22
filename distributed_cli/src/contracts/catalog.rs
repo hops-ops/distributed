@@ -494,7 +494,11 @@ pub(crate) fn validate_bounded_glob(value: &str) -> Result<(), ContractError> {
     Ok(())
 }
 
-fn read_bounded_file(path: &Path, limit: usize, label: &str) -> Result<Vec<u8>, ContractError> {
+pub(crate) fn read_bounded_file(
+    path: &Path,
+    limit: usize,
+    label: &str,
+) -> Result<Vec<u8>, ContractError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         ContractError::new(
             ContractDiagnosticCode::CatalogPath,

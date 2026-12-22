@@ -16,7 +16,7 @@ use std::time::Duration;
 use distributed::application::{ApplicationManifest, APPLICATION_MANIFEST_SCHEMA_VERSION};
 
 use crate::client_compiler::{
-    check_client_project, compile_client, write_client_project, ClientCompileInput, ClientDocument,
+    check_client_project, write_client_project, ClientCompileInput, ClientDocument,
     ClientSurfaceIdentity,
 };
 use crate::js_framework::watch_local_javascript;
@@ -42,6 +42,11 @@ pub struct DistributedArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum DistributedCommands {
+    /// Preview or apply a local domain selection to a host
+    Add(crate::domain_packages::add::AddArgs),
+    /// Inspect a reusable domain package
+    #[command(subcommand)]
+    Package(crate::domain_packages::PackageCommand),
     /// Build one coherent application generation
     Build(BuildArgs),
     /// Seal a finished UI for production hot code reload
@@ -439,6 +444,8 @@ pub enum SchemaFormat {
 /// Dispatch a parsed command.
 pub fn run(args: &DistributedArgs) -> Result<(), Box<dyn Error>> {
     match &args.command {
+        DistributedCommands::Add(add) => Ok(add.run()?),
+        DistributedCommands::Package(command) => command.run(),
         DistributedCommands::Build(build) => run_build(build),
         DistributedCommands::Seal(seal) => run_seal(seal),
         DistributedCommands::Dev(dev) => run_dev(dev),
@@ -1158,9 +1165,9 @@ fn run_client(args: &ClientArgs) -> Result<(), Box<dyn Error>> {
         }
     };
     let documents = collect_client_documents(&args.documents)?;
-    let project = compile_client(ClientCompileInput::from_manifest_json(
-        manifest, selector, documents,
-    )?)?;
+    let input = ClientCompileInput::from_manifest_json(manifest, selector, documents)?;
+    let project =
+        crate::domain_packages::host::resolve_selected_documents(&std::env::current_dir()?, input)?;
 
     if args.check {
         check_client_project(&args.out, &project)?;
@@ -1256,7 +1263,7 @@ fn collect_client_documents(patterns: &[String]) -> Result<Vec<ClientDocument>, 
         // path characters but glob metacharacters.
         let direct = PathBuf::from(pattern);
         if direct.is_file() {
-            insert_client_document_path(&project_root, &mut matched, &direct)?;
+            insert_client_document_path(&project_root, &mut matched, &direct, true)?;
             continue;
         }
 
@@ -1266,7 +1273,7 @@ fn collect_client_documents(patterns: &[String]) -> Result<Vec<ClientDocument>, 
         for entry in entries {
             let path =
                 entry.map_err(|error| format!("expand --documents glob `{pattern}`: {error}"))?;
-            insert_client_document_path(&project_root, &mut matched, &path)?;
+            insert_client_document_path(&project_root, &mut matched, &path, false)?;
             pattern_matches += 1;
         }
         if pattern_matches == 0 {
@@ -1277,10 +1284,15 @@ fn collect_client_documents(patterns: &[String]) -> Result<Vec<ClientDocument>, 
     matched
         .into_iter()
         .map(|(path, source_path)| {
-            Ok(ClientDocument::new(
-                source_path,
-                read_utf8_bounded(&path, MAX_CLIENT_DOCUMENT_BYTES, "GraphQL document")?,
-            ))
+            let bytes = crate::contracts::read_bounded_file(
+                &path,
+                MAX_CLIENT_DOCUMENT_BYTES,
+                "GraphQL document",
+            )
+            .map_err(|e| format!("{source_path}: {e}"))?;
+            let source = String::from_utf8(bytes)
+                .map_err(|_| format!("GraphQL document {source_path} is not UTF-8"))?;
+            Ok(ClientDocument::new(source_path, source))
         })
         .collect()
 }
@@ -1289,7 +1301,9 @@ fn insert_client_document_path(
     project_root: &Path,
     matched: &mut BTreeMap<PathBuf, String>,
     path: &Path,
+    explicit: bool,
 ) -> Result<(), Box<dyn Error>> {
+    crate::domain_packages::host::check_document_path(project_root, path)?;
     let canonical = fs::canonicalize(path)
         .map_err(|error| format!("resolve GraphQL document {}: {error}", path.display()))?;
     if !canonical.is_file() {
@@ -1302,6 +1316,13 @@ fn insert_client_document_path(
             project_root.display()
         )
     })?;
+    if !explicit && relative.starts_with("node_modules") {
+        return Err(format!(
+            "select the package document {} explicitly",
+            relative.display()
+        )
+        .into());
+    }
     let source_path = portable_relative_path(relative)?;
     matched.entry(canonical).or_insert(source_path);
     Ok(())

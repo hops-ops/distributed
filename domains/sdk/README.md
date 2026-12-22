@@ -1,0 +1,53 @@
+# Distributed domain SDK
+
+Build the Svelte client for one domain with the framework's UI runtime,
+type declarations and default stylesheet. The consuming application chooses
+the views, authenticated client and allowed operations.
+
+## Package layout
+
+Place the client in a directory such as `web/` with a `package.json`,
+a TypeScript configuration and a flat `src/` containing `index.ts` and your
+TypeScript and Svelte files. Place optional named operations in a sibling
+`graphql/` directory. Pin the SDK as a development dependency at the exact
+framework version. Declare Svelte as a peer dependency and supply
+`@sveltejs/package`, Svelte and TypeScript during the build.
+
+Use Node 24 or later. In the client directory run the following as the
+package's build script.
+
+```sh
+node --input-type=module -e "import { build } from '@hops-ops/distributed-domain-sdk'; await build()"
+```
+
+Import shared helpers with paths such as `#ui/auth.js` and `#ui/bind.js`.
+The builder rewrites these imports into the packaged runtime. Import other
+domains through declared package dependencies and their public exports.
+Build only trusted source packages.
+
+The output lives in `dist/`. Its entry point re-exports your client,
+`provideDistributedUi` and a sorted list of available document filenames
+without extensions. Expose the files your host can use in the npm export
+map and the domain's `distributed.toml`. A minimal npm example follows.
+
+```json
+{
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./styles.css": "./dist/styles.css",
+    "./graphql/*.graphql": "./dist/graphql/*.graphql"
+  }
+}
+```
+
+The host selects documents through `distributed add`. Its own authorized
+GraphQL manifest determines the generated client. The SDK supplies no
+session, command service, database, navigation or domain data.
+
+## Local verification
+
+Run `npm ci` and `npm run quality` here. The smoke test packs the SDK,
+builds a sample member from that tarball and checks its own packed exports,
+Svelte component, TypeScript declarations, query and stylesheet.

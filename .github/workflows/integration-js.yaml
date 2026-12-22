@@ -1,6 +1,6 @@
 name: Distributed JS client quality
 
-# Reusable workflow for the publishable package under js/.
+# Publishable JS client and domain SDK. The SDK requires Node 24 or later.
 # Local parity: cd js && npm ci && npm run quality
 on:
   workflow_call:
@@ -29,7 +29,9 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
-          cache-dependency-path: js/package-lock.json
+          cache-dependency-path: |
+            js/package-lock.json
+            domains/sdk/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -41,3 +43,8 @@ jobs:
       - name: Run package compatibility checks on current Node
         if: matrix.node-version == '24'
         run: npm run check && npm run pack:smoke && npm run publint
+
+      - name: Check the packed domain SDK and its Svelte consumer
+        if: matrix.node-version == '24'
+        working-directory: domains/sdk
+        run: npm ci && npm run quality
