@@ -101,7 +101,7 @@ test('a skiff enters deep water, its swimmer dives, surfaces and crosses into an
 	}
 });
 
-test('two players see the same thermal process through a remount, forging, welding and launch', { timeout: 90_000 }, async () => {
+test('two players see the same thermal process through a remount, forging, welding and launch', { timeout: 105_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const smith = await visit(h, 'Smith', 'pit.4.-17', { find: 'smithy' });
@@ -121,9 +121,17 @@ test('two players see the same thermal process through a remount, forging, weldi
 		assert.ok(await page.evaluate(() => window.mobpit.feel().world.metal >= 0.45));
 		for (const [step, cue] of [[2, 'Pour steel'], [3, 'Forge fins'], [4, 'Weld seams'], [5, 'Launch rocket']]) {
 			await action(page, cue);
-			if (step === 3) assert.ok(await page.evaluate(() => window.mobpit.feel().world.metal <= 0.2));
+			if (step === 3) assert.ok(await page.evaluate(() => window.mobpit.feel().world.metal <= 0.2 && window.mobpit.feel().world.elapsed >= 3.85));
+			if (step === 4) assert.ok(await page.evaluate(() => window.mobpit.feel().world.elapsed >= 9.68));
+			if (step === 5) assert.ok(await page.evaluate(() => window.mobpit.feel().world.elapsed >= 4.5));
 			await use(page);
 			await shared(step);
+			if (step === 3 || step === 4) {
+				await action(page, step === 3 ? 'Forging fins' : 'Welding seams');
+				await use(page);
+				await shared(step);
+				await page.waitForFunction(message => document.querySelector('.field-message')?.textContent?.includes(message), step === 3 ? 'hammer is still falling' : 'Finishing the weld');
+			}
 		}
 		assert.match(await page.locator('.field-message').innerText(), /Rocket launched/);
 		assert.deepEqual([...smith.errors, ...watcher.errors], []);

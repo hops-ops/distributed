@@ -40,6 +40,25 @@ field uploads. Rain and snow cool the crust. Reduced motion freezes flow
 while cooling continues. A browser test samples seven projected sections
 of the west trench in `pit.-6.0` and checks the player remains grounded.
 
+## Live woodland and workshops
+
+The room authority advances a seeded fuel grid with terrain, moisture, wind and
+rain. Lightning and player laser shots can ignite it, embers relay across room
+boundaries, and F douses reachable fires. Persisted fuel and scar state controls
+player damage, garden recovery, tree regrowth and the WebGPU wildfire volumes.
+Volcanic cuts follow a deterministic `AshFlow` route and render its moving basal
+head and trailing billows as bounded raymarched volumes.
+
+A surveyed smithy uses the authority's replicated thermal state. Use F to light
+the furnace and heat steel, pour it when molten, forge the cooled billet, weld
+the fins, and launch the rocket. A completed pour includes the crucible's return
+to its hearth. Forging follows a full 9.68-second source hammer cycle of eight
+strikes, and welding deposits the seam over 4.5 seconds. The prompt displays
+progress and the authority rejects premature actions. The render adapter animates
+the actual rigid tools and molten stream, controls metal radiance from heat,
+emits contact sparks and moves the rocket with a raymarched exhaust plume and
+historical smoke trail. All players observe the same work phase.
+
 ## Numerical reference fixtures
 
 Tests compare results captured from the upstream CPU functions at revision 93a4c301167d8f60d8373032b76059d18e4183ad.
@@ -53,7 +72,7 @@ Tests compare results captured from the upstream CPU functions at revision 93a4c
 
 ## Native adaptations
 
-The numerical solvers and hardware recipes are reusable by other hosts. The playable scene integrates local hearths and volcanic channels. Wildfire propagation, metalwork stations, propulsion and ash plumes remain independent authoring APIs. Native hardware uses representative source dimensions and materials, with simplified mechanical animation, particle variants and molten-bed detail. The upstream Three.js browser lab, authoring scenes and compositor remain separate.
+The numerical solvers and hardware recipes are reusable by other hosts. The playable scene integrates hearths, molten channels, wildfire, ash and the surveyed smithy. Native hardware uses representative source dimensions and materials, with simplified mechanical animation, particle variants and molten-bed detail. The upstream Three.js browser lab, authoring scenes and compositor remain separate.
 
 ```bash
 cargo test -p distributed_game_world --lib combustion::

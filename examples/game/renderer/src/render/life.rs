@@ -344,19 +344,27 @@ impl Clock {
         } else if Scar::can_douse(&r.trees, living::uv(p), living::DOUSE_REACH / ROOM_SIZE) {
             "F  Douse fire".to_owned()
         } else if sites.workshop(p) {
+            let progress =
+                |duration: f32| (r.forge.elapsed / duration * 100.).clamp(0., 99.) as u32;
             match r.forge.stage {
-                0 => "F  Light furnace",
-                1 if r.forge.liquid < 0.45 => "Melting steel",
-                1 => "F  Pour steel",
-                2 if r.forge.liquid > 0.2 => "Billet cooling",
-                2 => "F  Forge fins",
-                3 if r.forge.elapsed < 1.0 => "Forging fins",
-                3 => "F  Weld seams",
-                4 if r.forge.elapsed < 1.0 => "Welding seams",
-                4 => "F  Launch rocket",
-                _ => "Launch pad cooling",
+                0 => "F  Light furnace".to_owned(),
+                1 if r.forge.liquid < 0.45 => "Melting steel".to_owned(),
+                1 => "F  Pour steel".to_owned(),
+                2 if r.forge.elapsed < Workshop::POUR_SECONDS => {
+                    format!("Pouring steel · {}%", progress(Workshop::POUR_SECONDS))
+                }
+                2 if r.forge.liquid > 0.2 => "Billet cooling".to_owned(),
+                2 => "F  Forge fins".to_owned(),
+                3 if r.forge.elapsed < Workshop::FORGE_SECONDS => {
+                    format!("Forging fins · {}%", progress(Workshop::FORGE_SECONDS))
+                }
+                3 => "F  Weld seams".to_owned(),
+                4 if r.forge.elapsed < Workshop::WELD_SECONDS => {
+                    format!("Welding seams · {}%", progress(Workshop::WELD_SECONDS))
+                }
+                4 => "F  Launch rocket".to_owned(),
+                _ => "Launch pad cooling".to_owned(),
             }
-            .to_owned()
         } else if let Some(i) = if is_tree { Some(3) } else { plot } {
             let name = sites
                 .garden

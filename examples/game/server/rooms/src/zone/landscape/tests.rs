@@ -91,7 +91,7 @@ fn steel_cannot_skip_phase_boundaries_and_only_launches_once() {
     let mut land = reopen(&land, 1);
     assert_eq!(
         land.action(at, &mut hp),
-        Some("Steel poured · cooling the billet")
+        Some("Pouring steel · cooling the billet")
     );
     assert_eq!(land.smith(), "The billet is still liquid");
     for _ in 0..80 {
@@ -100,12 +100,26 @@ fn steel_cannot_skip_phase_boundaries_and_only_launches_once() {
             break;
         }
     }
-    assert_eq!(land.smith(), "Fins forged · align the joints");
+    while land.forge.elapsed < Workshop::POUR_SECONDS {
+        assert_eq!(land.smith(), "Finishing the pour");
+        land.heat(0.25);
+    }
+    assert_eq!(land.smith(), "Forging fins · hammering the billet");
+    land.heat(1.);
     assert_eq!(land.smith(), "The hammer is still falling");
+    while land.forge.elapsed < Workshop::FORGE_SECONDS {
+        assert_eq!(land.smith(), "The hammer is still falling");
+        land.heat(0.25);
+    }
+    assert!(land.forge.liquid < 0.2);
+    assert_eq!(land.smith(), "Welding seams · joining the fins");
     land.heat(1.);
-    assert_eq!(land.smith(), "Seams welded · rocket armed");
     assert_eq!(land.smith(), "Finishing the weld");
-    land.heat(1.);
+    while land.forge.elapsed < Workshop::WELD_SECONDS {
+        assert_eq!(land.smith(), "Finishing the weld");
+        land.heat(0.25);
+    }
+    assert!(land.forge.liquid < 0.2);
     assert_eq!(land.smith(), "Rocket launched");
     assert_eq!(land.smith(), "Launch pad cooling");
     assert_eq!(reopen(&land, 10).forge.stage, 0);

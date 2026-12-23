@@ -1435,17 +1435,6 @@ impl MetalworkPreset {
 pub fn metalwork_names() -> impl Iterator<Item = &'static str> {
     MetalworkPreset::ALL.into_iter().map(MetalworkPreset::id)
 }
-pub const STRIKES: [[f64; 3]; 8] = [
-    [0.557, 0.97, 0.019],
-    [1.742, 0.81, 0.053],
-    [2.539, 0.49, 0.078],
-    [3.926, 1., 0.038],
-    [5.493, 0.92, 0.013],
-    [6.563, 0.74, 0.056],
-    [7.23, 0.42, 0.072],
-    [8.574, 0.899, 0.058],
-];
-pub const STRIKE_PERIOD: f64 = 9.68;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HammerBeat {
     pub time: f64,

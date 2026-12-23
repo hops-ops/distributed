@@ -543,6 +543,13 @@ pub struct Workshop {
     pub elapsed: f32,
 }
 impl Workshop {
+    /// Finish the visible pour and return the crucible before forging.
+    pub const POUR_SECONDS: f32 = 3.85;
+    /// One complete source hammer cycle, including the final strike.
+    pub const FORGE_SECONDS: f32 = distributed_game_world::combustion::STRIKE_PERIOD as f32;
+    /// Time to deposit the full rocket seam.
+    pub const WELD_SECONDS: f32 = 4.5;
+
     pub fn encode(self) -> u32 {
         u32::from_le_bytes([
             self.stage,

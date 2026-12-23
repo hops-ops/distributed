@@ -292,12 +292,16 @@ impl Landscape {
                 cooling: 0.28,
                 ..Default::default()
             },
+            // Keep the bulk billet hot and solid during the working
+            // strokes. Welding heats the seam locally, not the whole part.
             3 => ThermalControls {
                 power: 0.45,
+                cooling: 0.10,
                 ..Default::default()
             },
             4 => ThermalControls {
-                power: 1.,
+                power: 0.65,
+                cooling: 0.14,
                 ..Default::default()
             },
             _ => ThermalControls {
@@ -322,12 +326,13 @@ impl Landscape {
         let message = match w.stage {
             0 => "Furnace lit · melting steel",
             1 if w.liquid < 0.45 => return "Wait for the steel to melt",
-            1 => "Steel poured · cooling the billet",
+            1 => "Pouring steel · cooling the billet",
             2 if w.liquid > 0.20 => return "The billet is still liquid",
-            2 => "Fins forged · align the joints",
-            3 if w.elapsed < 1. => return "The hammer is still falling",
-            3 => "Seams welded · rocket armed",
-            4 if w.elapsed < 1. => return "Finishing the weld",
+            2 if w.elapsed < Workshop::POUR_SECONDS => return "Finishing the pour",
+            2 => "Forging fins · hammering the billet",
+            3 if w.elapsed < Workshop::FORGE_SECONDS => return "The hammer is still falling",
+            3 => "Welding seams · joining the fins",
+            4 if w.elapsed < Workshop::WELD_SECONDS => return "Finishing the weld",
             4 => "Rocket launched",
             _ => return "Launch pad cooling",
         };

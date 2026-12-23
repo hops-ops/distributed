@@ -475,7 +475,7 @@ impl Foundry {
             0.
         };
         let carry = if stage == 2 {
-            smooth(0., 0.55, t) * (1. - smooth(3.15, 3.85, t))
+            smooth(0., 0.55, t) * (1. - smooth(3.15, f64::from(Workshop::POUR_SECONDS), t))
         } else {
             0.
         };
@@ -487,11 +487,12 @@ impl Foundry {
             self.liquid,
             Vector3::new(0., 0.09 + 0.08 * self.liquid_fraction, 0.),
             Vector3::new(1., 0.85 + 0.10 * (11. * t).sin(), 1.),
-            active && self.liquid_fraction > 0.03,
+            (stage == 1 || (stage == 2 && t < 2.85)) && self.liquid_fraction > 0.03,
         )?;
 
         let fill = if stage == 2 { smooth(0.8, 2.7, t) } else { 1. };
-        let beat = hammer_beat(t);
+        let forging = stage == 3 && t < f64::from(Workshop::FORGE_SECONDS);
+        let beat = hammer_beat(t.min(f64::from(Workshop::FORGE_SECONDS)));
         let flatten = if stage == 3 {
             0.32 * (1. - (-beat.hits.max(0) as f64 * 0.4).exp())
         } else {
@@ -520,12 +521,8 @@ impl Foundry {
         }
         let hammer = vector(ANVIL)
             + Vector3::new(
-                if stage == 3 { beat.x } else { 0.02 },
-                if stage == 3 {
-                    0.072 + beat.height
-                } else {
-                    0.035
-                },
+                if forging { beat.x } else { 0.02 },
+                if forging { 0.072 + beat.height } else { 0.035 },
                 0.,
             );
         pose(
@@ -533,12 +530,13 @@ impl Foundry {
             self.hammer,
             hammer,
             Vector3::ONE,
-            Quaternion::from_rotation_z(if stage == 3 { beat.lean * 0.46 } else { 0. }),
+            Quaternion::from_rotation_z(if forging { beat.lean * 0.46 } else { 0. }),
             stage <= 3,
         )?;
 
         let welding = stage == 4;
-        let weld_progress = (t / 4.5).clamp(0., 1.);
+        let weld_progress = (t / f64::from(Workshop::WELD_SECONDS)).clamp(0., 1.);
+        let welding_active = welding && weld_progress < 1.;
         let contact = vector(ROCKET) + Vector3::new(0., 0.48 + weld_progress * 0.47, 0.159);
         pose(
             gpu,
@@ -546,7 +544,7 @@ impl Foundry {
             contact,
             Vector3::ONE,
             Quaternion::from_rotation_arc(Vector3::Y, Vector3::new(0.28, 0.72, 0.64).normalize()),
-            welding,
+            welding_active,
         )?;
         simple(
             gpu,
@@ -634,7 +632,7 @@ impl Foundry {
         )?;
 
         let age = (t - beat.time).max(0.);
-        let forge = stage == 3;
+        let forge = forging;
         let spark_origin = if forge {
             vector(ANVIL) + Vector3::new(beat.contact, 0.065, 0.)
         } else {
@@ -673,7 +671,7 @@ impl Foundry {
             .map_err(|e| e.to_string())?;
         let (position, color, intensity) = if launching {
             (rocket, palette(0xffa74e), if t < 3.5 { 4. } else { 0. })
-        } else if welding {
+        } else if welding_active {
             (contact, palette(0xb9e9ff), 1.6 * flicker)
         } else {
             (
