@@ -2,9 +2,10 @@
 //! boarding prompt. Only the active room owns movement. Additional sites
 //! over an open edge are generated from the seed without waking a zone.
 use super::{
-    arena, living, pit_room, terrain, PitRoomContext, PitRoomLayout, DOORWAYS, DOOR_HALF, PASSAGE,
-    ROOM_SIZE, WALL_THICKNESS,
+    arena, living, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain, DOORWAYS,
+    DOOR_HALF, PASSAGE, ROOM_SIZE, WALL_THICKNESS,
 };
+use distributed_game::collide::Collider;
 use std::sync::OnceLock;
 
 type Circle = (f32, f32, f32);
@@ -30,6 +31,7 @@ pub struct SkiffClearance {
     open: u8,
     pub(super) local: Vec<Circle>,
     overlap: OnceLock<Vec<Circle>>,
+    supports: Vec<Collider>,
 }
 
 impl SkiffClearance {
@@ -39,7 +41,27 @@ impl SkiffClearance {
             open: layout.open,
             local: layout.movement_circles(sites).collect(),
             overlap: OnceLock::new(),
+            supports: layout
+                .ramps
+                .iter()
+                .map(|r| r.collider())
+                .chain(layout.platforms.iter().map(|p| p.collider()))
+                .collect(),
         }
+    }
+
+    /// Highest actual ground support under a rendered point, including
+    /// platforms and sloped ramps above the surveyed terrain. Missing bed
+    /// stays missing unless a physical support spans it.
+    pub fn support(&self, terrain: &RoomTerrain, x: f32, y: f32) -> Option<f32> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        self.supports
+            .iter()
+            .filter_map(|c| c.top_at([x, y]).map(|(h, _)| h))
+            .chain(terrain.surface(x, y).map(|(h, _)| h))
+            .reduce(|highest, height| if height > highest { height } else { highest })
     }
 
     /// Board only with room for the entire hull. Water depth, ice and
@@ -199,6 +221,64 @@ pub(super) fn boat_swept_blocked(
 mod tests {
     use super::*;
     use crate::mobpit::{RoomMovement, DEFAULT_SEED};
+
+    #[test]
+    fn rendered_support_matches_authority_on_raised_and_missing_ground() {
+        let mut ramps = 0;
+        let mut platforms = 0;
+        let mut bare = 0;
+        let mut missing = 0;
+        let mut bridged = 0;
+        for (x, y) in [(0, 0), (23, -6), (-6, 0), (6, 8), (-9, -16), (-3, -3)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let movement = RoomMovement::new(ctx);
+            let terrain = terrain(&ctx);
+            for y in -44..=44 {
+                for x in -44..=44 {
+                    let p = [x as f32 * 0.5, y as f32 * 0.5];
+                    let expected = movement
+                        .ground()
+                        .ground_at(p, super::super::GROUND_MASK)
+                        .map(|g| g.height);
+                    let found = movement.solids.support(&terrain, p[0], p[1]);
+                    assert_eq!(
+                        found.map(f32::to_bits),
+                        expected.map(f32::to_bits),
+                        "{ctx:?} at {p:?}"
+                    );
+                    let bed = terrain.surface(p[0], p[1]).map(|(h, _)| h);
+                    if let Some(h) = found {
+                        bridged += usize::from(bed.is_none());
+                        if bed == Some(h) {
+                            bare += 1;
+                        } else {
+                            ramps +=
+                                usize::from(layout.ramps.iter().any(|r| {
+                                    r.collider().top_at(p).is_some_and(|(top, _)| top == h)
+                                }));
+                            platforms +=
+                                usize::from(layout.platforms.iter().any(|r| {
+                                    r.collider().top_at(p).is_some_and(|(top, _)| top == h)
+                                }));
+                        }
+                    } else {
+                        missing += 1;
+                    }
+                }
+            }
+            assert_eq!(movement.solids.support(&terrain, 100., 100.), None);
+            assert_eq!(movement.solids.support(&terrain, f32::NAN, 0.), None);
+        }
+        assert!(
+            ramps > 0 && platforms > 0 && bare > 0 && missing > 0 && bridged > 0,
+            "ramps={ramps}, platforms={platforms}, bare={bare}, missing={missing}, bridged={bridged}"
+        );
+    }
 
     #[test]
     fn an_open_edge_sees_the_house_on_the_other_bank_before_handoff() {

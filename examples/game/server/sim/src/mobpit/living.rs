@@ -249,6 +249,45 @@ pub const SKIFF_HALF_LENGTH: f32 = 1.28;
 pub const SKIFF_HALF_WIDTH: f32 = 0.58;
 pub const SKIFF_HULL_DRAFT: f32 = 0.23;
 pub const SKIFF_CLEARANCE_RADIUS: f32 = 1.52;
+/// A skiff can pivot in place. Check the swept underside of its keel
+/// independently of the client's viewing direction. The last stations
+/// rise toward the stem and transom. The centre draft and higher boarding
+/// threshold remain separate, so shallow channels can still carry a boat.
+///
+/// The regular ring spacing is at most one terrain sample. A full tick of
+/// rowing past a transfer line still fits inside the shared terrain apron.
+pub fn keel_clear(
+    [x, y]: [f32; 2],
+    level: f32,
+    mut support: impl FnMut(f32, f32) -> Option<f32>,
+) -> bool {
+    const HALF: f32 = arena::HALF + super::PASSAGE;
+    const QUADRANT: [[f32; 2]; 4] = [
+        [1., 0.],
+        [0.923_879_5, 0.382_683_43],
+        [std::f32::consts::FRAC_1_SQRT_2; 2],
+        [0.382_683_43, 0.923_879_5],
+    ];
+    let mut clear = |a: f32, b: f32, radius: f32, draft: f32| {
+        // A local prediction can wait at the outermost edge of its
+        // overlap after authority has already crossed into the next room.
+        let u = (x + a * radius).clamp(-HALF, HALF);
+        let v = (y + b * radius).clamp(-HALF, HALF);
+        support(u, v)
+            .is_some_and(|bed| bed >= super::drainage::REEF_FLOOR - 0.01 && level - bed >= draft)
+    };
+    for (i, [a, b]) in QUADRANT.into_iter().enumerate() {
+        for [u, v] in [[a, b], [-b, a], [-a, -b], [b, -a]] {
+            if (i % 2 == 0 && !clear(u, v, SKIFF_HALF_WIDTH, SKIFF_HULL_DRAFT - 0.02))
+                || !clear(u, v, SKIFF_HALF_LENGTH, SKIFF_HULL_DRAFT - 0.13)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub const FOOT: u8 = 0;
 pub const SWIM: u8 = 1;
 pub const DIVE: u8 = 2;
@@ -535,17 +574,18 @@ impl WaterContact {
         input: PitInput,
         mut next: PitState,
         bed: f32,
-        can_embark: bool,
+        hull_clear: bool,
     ) -> PitState {
         let depth = self.draft(bed);
         let mode = old.travel & MODE;
         let action = input.buttons & PitInput::INTERACT != 0;
         let toggle = action && old.travel & USING == 0;
-        let boat = if mode == BOAT {
-            !toggle
-        } else {
-            toggle && can_embark && mode != DIVE && depth >= EMBARK_DEPTH
-        };
+        let boat = hull_clear
+            && if mode == BOAT {
+                !toggle
+            } else {
+                toggle && mode != DIVE && depth >= EMBARK_DEPTH
+            };
         next.travel = if action { USING } else { 0 };
         let settle = |next: &mut PitState, mode: u8, height: f32| {
             next.travel |= mode;

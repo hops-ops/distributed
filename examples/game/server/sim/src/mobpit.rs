@@ -274,8 +274,16 @@ impl RoomMovement {
             && input.buttons & PitInput::INTERACT != 0
             && !water.solid
             && water.level - floor >= living::EMBARK_DEPTH;
-        let can_embark = !boarding || self.solids.fits([next.x, next.y]);
-        water.float(state, input, next, floor, can_embark)
+        let point = [next.x, next.y];
+        let sailing = state.travel & living::MODE == living::BOAT;
+        // A shoal can catch the bow before the player's centre reaches
+        // it. Beach into the same wading or swimming state as an exit.
+        let hull_clear = (!boarding || self.solids.fits(point))
+            && (!(boarding || sailing)
+                || living::keel_clear(point, water.level, |x, y| {
+                    self.ground.ground_at([x, y], GROUND_MASK).map(|g| g.height)
+                }));
+        water.float(state, input, next, floor, hull_clear)
     }
 }
 

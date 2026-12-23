@@ -187,6 +187,98 @@ fn interact_has_a_rising_edge_and_ice_overrides_boating() {
 }
 
 #[test]
+fn a_skiff_needs_support_under_its_turning_keel() {
+    let center = [0.; 2];
+    let level = -0.37;
+    assert!(keel_clear(center, level, |_, _| Some(level - 0.28)));
+    for quarter in 0..4 {
+        let grounding = |x: f32, y: f32| [x, y, -x, -y][quarter];
+        // A shoal can lie beyond the beam, a raised step just below it,
+        // or a cut can remove the floor entirely.
+        for obstacle in [Some(level), Some(level - 0.08), None] {
+            assert!(!keel_clear(center, level, |x, y| {
+                if grounding(x, y) >= 1.2 {
+                    obstacle
+                } else {
+                    Some(level - 1.5)
+                }
+            }));
+        }
+        assert!(!keel_clear(center, level, |x, y| {
+            Some(if (grounding(x, y) - SKIFF_HALF_WIDTH).abs() < 0.05 {
+                level - 0.14
+            } else {
+                level - 1.5
+            })
+        }));
+    }
+    // Allow the bow's actual upward sweep at the shore.
+    assert!(keel_clear(center, level, |x, _| Some(if x > 1. {
+        level - 0.15
+    } else {
+        level - 0.4
+    })));
+}
+
+#[test]
+fn shoals_reject_launch_and_beach_a_vessel_before_the_middle_runs_dry() {
+    let ctx = room(6, 8);
+    let movement = RoomMovement::new(ctx);
+    let water = WaterContact {
+        level: BASIN.level(),
+        solid: false,
+        velocity: [0.; 2],
+    };
+    let bed = |u, v| {
+        movement
+            .ground()
+            .ground_at([u, v], crate::mobpit::GROUND_MASK)
+            .map(|g| g.height)
+    };
+    let mut samples = 0;
+    for ix in -34..=34 {
+        for iy in -34..=34 {
+            let p = [ix as f32 * 0.5, iy as f32 * 0.5];
+            let [x, y] = p;
+            let Some(z) = bed(x, y) else { continue };
+            let depth = water.draft(z);
+            if !(EMBARK_DEPTH..=SWIM_DEPTH).contains(&depth)
+                || !movement.solids.fits(p)
+                || keel_clear(p, water.level, bed)
+            {
+                continue;
+            }
+            let state = PitState {
+                x,
+                y,
+                z,
+                ambient: water.encode(),
+                ..Default::default()
+            };
+            let launch = movement.step(
+                state,
+                PitInput {
+                    buttons: PitInput::INTERACT,
+                    ..Default::default()
+                },
+            );
+            assert_ne!(launch.travel & MODE, BOAT);
+            let moored = movement.step(
+                PitState {
+                    travel: BOAT,
+                    z: water.level + 0.21,
+                    ..state
+                },
+                PitInput::default(),
+            );
+            assert_ne!(moored.travel & MODE, BOAT);
+            samples += 1;
+        }
+    }
+    assert!(samples > 0);
+}
+
+#[test]
 fn skiff_sweep_clears_real_jambs_open_edges_and_obstacles_without_snap() {
     use crate::mobpit::boat_swept_blocked;
     let check = |a, b, open, aboard| boat_swept_blocked(a, b, [], open, aboard);
