@@ -42,6 +42,7 @@ fn authored_hash(p:vec2<f32>)->f32{
     q+=dot(q,q.yzx+33.33);
     return fract((q.x+q.y)*q.z);
 }
+fn square(x:f32)->f32{return x*x;}
 fn ellipse(p:vec2<f32>,r:vec2<f32>)->f32{
     let q=p/r;
     return dot(q,q);
@@ -55,71 +56,78 @@ fn authored_density(p:vec3<f32>,h:f32,fine:bool)->f32{
     let local=vec2(dot(p.xz,axis),dot(p.xz,vec2(axis.y,-axis.x)))/sky.art.w+sky.art_pos.xy;
     let mode=i32(sky.art.x);
     let periodic=local-floor(local/64.)*64.;
-    let field_warp=(grain(vec3(periodic*.125,.31+sky.art_pos.z))-.5)*select(.32,.09,mode==3);
+    // Advected moisture and shear vary over several cells. Frequencies
+    // here and below have an integer number of cycles over the 64-cell wrap.
+    let region=grain(vec3(periodic*.078125,.31+sky.art_pos.z));
+    let field_warp=(region-.5)*select(.83,.30,mode==3);
     let warped=periodic+field_warp;
     let q=warped-floor(warped/64.)*64.;
-    let cell=floor(q);
-    let seed=authored_hash(cell);
-    let jitter=(vec2(authored_hash(cell+vec2(17.,41.)),authored_hash(cell+vec2(49.,11.)))-.5)*.17;
     let coarse=grain(vec3(q*.25,h*.72+sky.art_pos.z));
     let lobes=grain(vec3(q*1.25,h*1.57)+vec3(.17,.57,.31));
     let puffs=grain(vec3(q*2.5,h*3.12)+vec3(.56,.18,.73));
-    let turbulence=(coarse-.5)*.072+(lobes-.5)*.071;
-    var r=fract(q)-.5-jitter+turbulence*select(1.,.35,mode==2);
+    let cell=floor(q);
+    var seed=0.;
+    var r=vec2(0.);
+    if mode==2 || mode==4 {
+        seed=authored_hash(cell);
+        let jitter=(vec2(authored_hash(cell+vec2(17.,41.)),authored_hash(cell+vec2(49.,11.)))-.5)*.17;
+        let turbulence=(coarse-.5)*.072+(lobes-.5)*.071;
+        r=fract(q)-.5-jitter+turbulence*select(1.,.35,mode==2);
+    }
     let ragged=.62*(lobes.x-.5)+.34*(lobes.y-.5)+.31*(coarse.y-.5)+.32*(puffs.x-.5);
-    let base=.11+.044*(coarse.x-.5)+.085*ragged;
+    let base=.105+.082*(coarse.x-.5)+.083*ragged;
     var mass=0.;
     if mode==1 {
-        // Individual cumulus congestus turrets rise into wide, sheared
-        // anvils with a distinct flatter ice cap and a rounded feeder base.
-        let development=sky.strata.x;
-        let top=.57+.38*seed;
-        let u=clamp((h-base)/max(.15,top-base),0.,1.);
-        let tilt=vec2(.052*sin(6.2*seed),.09)*u*u;
-        let size=.70+.40*authored_hash(cell+vec2(12.,29.));
-        let bulge=.025*sin(h*17.+seed*11.)+.037*(lobes.y-.5)+.027*(puffs.x-.5);
-        let radius=vec2(.11+.115*u+bulge,.13+.11*u+bulge)*(0.77+.23*development)*size;
-        let rising=1.-smoothstep(.37,1.24,ellipse(r-tilt,radius)+ragged*.85);
-        let tower=rising*smoothstep(base-.035,base+.065,h)*(1.-smoothstep(top-.12,top+.018,h));
-        let tier=top-.055+.032*(coarse.y-.5);
-        let cap_h=(h-tier)/(.062+.038*seed);
-        let cap_r=ellipse(r-vec2(.03,.064),vec2(.24+.06*seed,.34-.025*(1.-seed))*size);
-        let cap=(1.-smoothstep(.38,1.29,cap_r+cap_h*cap_h+ragged*.66))*(.32+.74*sky.strata.z);
-        let feeder=(1.-smoothstep(.35,1.12,ellipse(r+vec2(.075,-.045),vec2(.15,.21))))*exp(-pow((h-.22)/.16,2.))*.46;
+        // A broken feeder bank supports several rooted turrets. Dry
+        // regions stop at low cumulus while mature cells shear into a
+        // diffuse upper canopy downwind. All three layers see the same
+        // rolling moisture field, with no per-cell boundary.
+        let head=grain(vec3(q*.15625-vec2(.0,.084)*h*h,sky.art_pos.z+.394));
+        let fuel=region.y*.56+head.x*.44;
+        let energy=smoothstep(.41,.72,fuel+.11*(region.x-.5))*sky.strata.x;
+        let u=clamp((h-base)/.78,0.,1.);
+        let height=.19+.65*energy+.16*(coarse.y-.5)+.16*(lobes.y-.5);
+        let low=smoothstep(base-.042,base+.056,h);
+        let top=1.-smoothstep(height-.082,height+.085,h);
+        let body=(fuel-.45)*1.6+(head.y-.5)*.65+(coarse.y-.5)*.5;
+        let column=body+(coarse.x-.46)*.47+ragged*.58-.16*u;
+        let tower=smoothstep(.015,.4,column)*low*top;
+        let shelf=(h-.71-.13*energy-.11*(coarse.y-.5))/.112;
+        let breadth=body+.13+.29*sky.strata.z+.31*ragged;
+        let cap=exp(-shelf*shelf)*smoothstep(.1,.49,breadth)*smoothstep(.31,.85,energy);
+        let feeder=.61*smoothstep(-.12,.32,body+.25*(coarse.x-.5)+ragged*.82)
+            *exp(-square((h-.167-.085*body)/.095))*low;
         mass=max(tower,max(cap,feeder));
-        mass*=smoothstep(.12,.28,seed+.06*coarse.y);
     } else if mode==2 {
         // Stacked stationary-wave lenses. Their soft, streamlined edges
         // remain smooth as the finer cloud grain drifts through the banks.
         let center=r+vec2(.044*sin(seed*12.56),.029*cos(seed*14.));
         let height=.20+.14*(seed-.5);
-        let breadth=.74+.32*authored_hash(cell+vec2(23.,37.));
+        let breadth=.58+.46*authored_hash(cell+vec2(23.,37.));
         for(var i=0;i<4;i++){
             let k=f32(i);
             if (i>=2 && seed<.42) || (i==3 && seed<.72) {continue;}
             let mid=height+k*(.167+.034*seed);
             let width=vec2(.22-.023*k,.37-.035*k)*(0.83+.17*sky.aloft.x)*breadth;
-            let shape=ellipse(center+vec2(.019*k,-.019*k),width)+pow((h-mid)/(.068+.020*seed-.007*k),2.);
+            let shape=ellipse(center+vec2(.019*k,-.019*k),width)+square((h-mid)/(.068+.020*seed-.007*k));
             mass=max(mass,(1.-smoothstep(.33,1.15,shape+ragged*.26))*(.92-.10*k)*(.83+.17*sky.aloft.y));
         }
-        mass*=smoothstep(.13,.29,seed);
+        mass*=smoothstep(.24,.51,seed*.68+region.x*.32);
     } else if mode==3 {
         // Condensed boundary-layer streets aligned with the prevailing
         // wind, broken into soft puffs so parallel gaps remain legible.
         let row=floor(q.x);
         let row_seed=authored_hash(vec2(row,5.));
         let along=q.y+row_seed;
-        let puff=floor(along);
-        let pick=authored_hash(vec2(row,puff));
-        let cross=fract(q.x)-.5+(.092-.055*sky.strata.y)*sin(q.y*1.5707963+row_seed*6.283);
-        r=vec2(cross+(coarse.x-.5)*.075,fract(along)-.5+(pick-.5)*.15);
-        let top=.22+.29*pick*sky.strata.x+.11*coarse.y;
-        let u=clamp((h-base)/max(.09,top-base),0.,1.);
-        let broad=.66+.42*authored_hash(vec2(row,puff+19.));
-        let shape=ellipse(r-vec2((lobes.y-.5)*.065*u,0.),vec2(mix(.28,.198,sky.strata.y)+.07*u,.32-.08*u)*broad);
-        let bounds=smoothstep(base-.035,base+.035,h)*(1.-smoothstep(top-.10,top+.035,h));
-        mass=(1.-smoothstep(.48,1.36,shape+ragged*.53))*bounds;
-        mass*=smoothstep(.08,.23,pick)*(.64+.36*smoothstep(.14,.74,pick));
+        let cross=fract(q.x)-.5+(.13-.055*sky.strata.y)*sin(q.y*1.5707963+row_seed*6.283);
+        let supply=grain(vec3(row*.25,along*.1875,sky.art_pos.z+.513));
+        let stream=supply.x*.6+region.y*.4;
+        let width=mix(.34,.245,sky.strata.y)+.16*(stream-.5)+.18*(coarse.x-.46);
+        let distance=abs(cross+.1*(lobes.y-.5))/max(.09,width);
+        let top=.28+.33*(stream-.46)+.27*(coarse.y-.5)+.09*ragged;
+        let bounds=smoothstep(base-.042,base+.045,h)*(1.-smoothstep(top-.11,top+.075,h));
+        let body=stream*1.57+.53*(coarse.x-.46)+.62*ragged-.53*distance*distance;
+        mass=smoothstep(.35,.89,body)*bounds*(1.-smoothstep(.40,.5,abs(fract(q.x)-.5)));
     } else {
         // Synoptic spiral: a clear eye, curved cloud bands and a higher
         // convective ring. The seeded cell rotates slowly in place while
@@ -133,16 +141,20 @@ fn authored_density(p:vec3<f32>,h:f32,fine:bool)->f32{
         let center=.28+.24*ribbon+.06*sin(arm+.9);
         let thickness=.19+.14*sky.strata.z*ribbon;
         let deck=(1.-smoothstep(.28,1.,abs(h-center)/thickness))*ring;
-        let eye_wall=exp(-pow((distance_to_eye-.18)/.068,2.))*exp(-pow((h-.57)/.24,2.));
+        let eye_wall=exp(-square((distance_to_eye-.18)/.068))*exp(-square((h-.57)/.24));
         mass=max(deck*(.10+.90*ribbon),eye_wall*.66);
         mass*=1.-smoothstep(.36,.49,distance_to_eye);
         mass*=smoothstep(.08,.25,seed)*(.61+.39*coarse.y);
     }
+    if mode==2 || mode==4 {
+        let edge=abs(fract(q)-.5);
+        mass*=1.-smoothstep(.41,.5,max(edge.x,edge.y));
+    }
     // Density decays across the painted macro volumes. Keep only modest
     // erosion on lenticular lenses; towers and streets have puffier edges.
-    let veil=exp(-pow((h-.87)/.055,2.))*smoothstep(.56,.86,coarse.y+.18*lobes.y)*sky.strata.w*.35;
+    let veil=exp(-square((h-.87)/.055))*smoothstep(.56,.86,coarse.y+.18*lobes.y)*sky.strata.w*.35;
     mass=max(mass,veil);
-    let erosion=select(.43,.16,mode==2);
+    let erosion=select(.58,.15,mode==2);
     mass+=ragged*erosion*smoothstep(.02,.21,mass);
     if fine && mass>.02 {
         let grit=grain(vec3(q*4.,h*5.1)+vec3(.31,.17,.58));
@@ -271,9 +283,9 @@ fn storm_density(p:vec3<f32>,fine:bool)->f32{
     let lift=grain(q/168.+vec3(.13,.37,.73));
     let billow=grain(q/62.+vec3(.04,.52,.31));
     let feeder=smoothstep(.27,.72,lift.y+.28*(lift.x-.45));
-    let roll=exp(-pow((h-.14-.08*(billow.y-.5))/.24,2.));
+    let roll=exp(-square((h-.14-.08*(billow.y-.5))/.24));
     let tower=smoothstep(-.06,.18,h)*(1.-smoothstep(.29+.42*feeder,.58+.45*feeder,h));
-    let cap=exp(-pow((h-.76)/.11,2.))*smoothstep(.24,.68,lift.y);
+    let cap=exp(-square((h-.76)/.11))*smoothstep(.24,.68,lift.y);
     let edge=.50*billow.x+.29*billow.y+.21*lift.x;
     var mass=max(roll*.72,tower*feeder*.98+cap*.42)*margin;
     mass+=(edge-.50)*.63;
