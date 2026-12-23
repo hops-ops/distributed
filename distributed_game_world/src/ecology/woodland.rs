@@ -386,7 +386,11 @@ impl Woodland {
                 front.heat[i] = 0.;
             }
             if front.heat[i] < 0.05 && front.char[i] > 0. {
-                let growth = (dt * (0.004 + 0.013 * rain) * (1. - 0.60 * snow)).min(front.char[i]);
+                // Recovery is a fraction of the surveyed stand. A small
+                // grassy fringe has the same climate-dependent recovery
+                // time as dense cover despite its smaller fuel mass.
+                let growth = (dt * base.fuel * (0.004 + 0.013 * rain) * (1. - 0.60 * snow))
+                    .min(front.char[i]);
                 front.fuel[i] = (front.fuel[i] + growth).min(base.fuel);
                 front.char[i] -= growth;
             }
@@ -433,11 +437,15 @@ impl Woodland {
         self.visible.clear();
         let mut changed = false;
         for (i, cell) in self.initial.iter().enumerate() {
-            let symbol = Scar {
-                heat: self.front.heat[i],
-                char: self.front.char[i] / cell.fuel.max(0.1),
-            }
-            .encode();
+            let scar = if cell.fuel > 0.005 {
+                Scar {
+                    heat: self.front.heat[i],
+                    char: self.front.char[i] / cell.fuel,
+                }
+            } else {
+                Scar::default()
+            };
+            let symbol = scar.encode();
             self.visible.push(char::from(symbol));
             changed |= symbol != ALPHABET[0];
         }
@@ -455,7 +463,7 @@ impl Woodland {
             .zip(&self.initial)
             .enumerate()
             .filter_map(|(i, (&moisture, base))| {
-                ((moisture - base.moisture).abs() > 0.02)
+                (base.fuel > 0.005 && (moisture - base.moisture).abs() > 0.02)
                     .then_some((i as u8, (moisture * 255.).round() as u8))
             })
             .collect()
@@ -496,6 +504,9 @@ impl Woodland {
             let Some(base) = self.initial.get(usize::from(i)) else {
                 continue;
             };
+            if base.fuel <= 0.005 {
+                continue;
+            }
             self.front.moisture[usize::from(i)] =
                 base.moisture + (f32::from(q) / 255. - base.moisture) * decay;
             self.awake = true;
@@ -509,8 +520,12 @@ impl Woodland {
             return;
         }
         for (i, symbol) in encoded.bytes().enumerate() {
-            let scar = Scar::decode(symbol).after_sleep(gap);
             let cell = self.initial[i];
+            let scar = if cell.fuel > 0.005 {
+                Scar::decode(symbol).after_sleep(gap)
+            } else {
+                Scar::default()
+            };
             self.front.char[i] = scar.char * cell.fuel;
             self.front.fuel[i] = (1. - scar.char) * cell.fuel;
             self.front.heat[i] = scar.heat;
@@ -531,6 +546,84 @@ mod tests {
             moisture: 0.08,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_fractional_fuel_scar_survives_lossless_normalized_restore() {
+        let make = |fuel| {
+            Woodland::new(42, 40., |_| FuelCell {
+                fuel,
+                moisture: 0.08,
+                ..Default::default()
+            })
+        };
+        let mut thin = make(0.05);
+        thin.front.char[0] = 0.05;
+        thin.front.fuel[0] = 0.;
+        thin.encode();
+        assert_eq!(Scar::decode(thin.visible.as_bytes()[0]).char, 1.);
+        let mut restored = make(0.05);
+        restored.restore(&thin.visible, 0.);
+        assert_eq!(restored.front.char[0], 0.05);
+        assert_eq!(restored.front.fuel[0], 0.);
+
+        // A prior terrain survey may have included stone as combustible
+        // ground. Old heat, char and a wet firebreak must not migrate into
+        // the new noncombustible cell.
+        let mut legacy = make(0.);
+        let saved = char::from(Scar { heat: 1., char: 1. }.encode())
+            .to_string()
+            .repeat(CELLS);
+        legacy.restore(&saved, 0.);
+        legacy.restore_wet_cells(&[(0, 255)], 0.);
+        assert!(legacy.visible.is_empty());
+        assert!(legacy.wet_cells().is_empty());
+        assert_eq!(legacy.front.heat[0], 0.);
+        assert_eq!(legacy.front.char[0], 0.);
+        assert_eq!(legacy.front.fuel[0], 0.);
+    }
+
+    #[test]
+    fn recovery_time_is_fractional_and_rain_accelerates_regrowth() {
+        let saved = char::from(Scar { heat: 0., char: 1. }.encode())
+            .to_string()
+            .repeat(CELLS);
+        for fuel in [0.05, 0.8, 1.] {
+            let make = || {
+                Woodland::new(42, 40., |_| FuelCell {
+                    fuel,
+                    moisture: 0.08,
+                    ..Default::default()
+                })
+            };
+            let mut sleeping = make();
+            sleeping.restore(&saved, 10.);
+            for rain in [0., 0.8] {
+                let mut active = make();
+                active.restore(&saved, 0.);
+                for _ in 0..40 {
+                    active.step_weather_spatial(
+                        0.25,
+                        [0.; 2],
+                        |_| FuelWeather {
+                            rain,
+                            ..Default::default()
+                        },
+                        |_| -1.,
+                    );
+                }
+                let expected = 1. - 10. * (0.004 + 0.013 * rain);
+                let fraction = active.front.char[0] / fuel;
+                assert!(
+                    (fraction - expected).abs() < 1e-5,
+                    "{fuel}, {rain}: {fraction}"
+                );
+                assert!((active.front.fuel[0] + active.front.char[0] - fuel).abs() < 1e-5);
+                if rain == 0. {
+                    assert!((active.front.char[0] - sleeping.front.char[0]).abs() < 1e-5);
+                }
+            }
+        }
     }
 
     fn storm() -> (u32, [f64; 2], f64) {
