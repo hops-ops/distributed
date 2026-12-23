@@ -17,6 +17,20 @@ pub struct ObjectSite {
     pub kind: ObjectKind,
 }
 
+/// A survey of the existing collision site. Elevation is measured in world
+/// metres, slope in rise/run, access distances in metres, and dry_fraction
+/// describes the portion of the foundation above the local water table.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SiteSurvey {
+    pub elevation: f32,
+    pub slope: f32,
+    pub water_distance: f32,
+    pub gate_distance: f32,
+    pub dry_fraction: f32,
+    /// Dry, usable ground just outside the site, where its approach lands.
+    pub access_fraction: f32,
+}
+
 /// Object recipes share one palette and compatible foundation dimensions.
 /// Architecture above the collision height is decorative skyline geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,12 +45,45 @@ pub enum Recipe {
     Sunspire,
     Pavilion,
     RuinedArch,
+    House,
+    Market,
+    Colonnade,
+    Guildhall,
 }
 
 impl Recipe {
     /// Emit a single asset in local coordinates. Hearths are returned as
     /// sockets in the mesh; flames and lighting belong to the renderer.
     pub fn emit(self, mesh: &mut Mesh, origin: Point, radius: f32, region: Region, seed: u32) {
+        self.emit_facing(mesh, origin, radius, region, seed, None);
+    }
+
+    pub fn building(self) -> bool {
+        matches!(
+            self,
+            Self::Pagoda
+                | Self::Watchtower
+                | Self::Sunspire
+                | Self::Pavilion
+                | Self::RuinedArch
+                | Self::House
+                | Self::Market
+                | Self::Colonnade
+                | Self::Guildhall
+        )
+    }
+
+    /// Face entrances toward an actual approach. The angle rotates the
+    /// local +Z facade about the vertical axis.
+    pub fn emit_facing(
+        self,
+        mesh: &mut Mesh,
+        origin: Point,
+        radius: f32,
+        region: Region,
+        seed: u32,
+        facing: Option<f32>,
+    ) {
         if !radius.is_finite() || radius <= 0.0 || !origin.iter().all(|v| v.is_finite()) {
             return;
         }
@@ -52,9 +99,12 @@ impl Recipe {
             Self::Crystal => objects::crystal(mesh, origin, radius, &palette, &mut rng),
             Self::Altar => objects::altar(mesh, origin, radius, &palette),
             Self::Pagoda | Self::Watchtower | Self::Sunspire | Self::Pavilion => {
-                structures::temple(mesh, origin, radius, region, self, &palette, &mut rng)
+                structures::temple(mesh, origin, radius, region, self, &mut rng, facing)
             }
             Self::RuinedArch => structures::ruin(mesh, origin, radius, &palette, &mut rng),
+            Self::House | Self::Market | Self::Guildhall | Self::Colonnade => {
+                structures::civil(mesh, origin, radius, region, self, &mut rng, facing)
+            }
         }
         mesh.placements.push(super::Placement {
             vertices: start..mesh.positions.len() / 3,
@@ -76,6 +126,15 @@ fn noise(seed: u32, index: usize) -> f32 {
 /// Every result still owns exactly one input footprint. Crystal sites are
 /// retained, and enough ordinary sites remain for fire altars and cover.
 pub fn plan(seed: u32, region: Region, sites: &[ObjectSite]) -> Vec<Recipe> {
+    plan_surveyed(seed, region, sites, &[])
+}
+
+fn plan_surveyed(
+    seed: u32,
+    region: Region,
+    sites: &[ObjectSite],
+    surveys: &[SiteSurvey],
+) -> Vec<Recipe> {
     let mut recipes: Vec<_> = sites
         .iter()
         .map(|site| match site.kind {
@@ -90,12 +149,25 @@ pub fn plan(seed: u32, region: Region, sites: &[ObjectSite]) -> Vec<Recipe> {
         .enumerate()
         .filter_map(|(i, site)| {
             let near = site.center[0].hypot(site.center[1]);
-            let eligible = site.kind != ObjectKind::Crystal
+            let survey = surveys.get(i);
+            let eligible = survey.is_none_or(|s| s.dry_fraction >= 0.40)
+                && site.kind != ObjectKind::Crystal
                 && site.kind != ObjectKind::Tree
                 && site.radius >= 0.78;
             let score =
                 site.radius.min(2.0) * 2.4 - (near - 10.).abs() * 0.20 + noise(seed, i) * 0.8;
-            eligible.then_some((i, score))
+            let terrain_score = survey.map_or(0., |s| {
+                let outlook = if region == Region::Highlands {
+                    s.elevation * 0.65
+                } else {
+                    0.
+                };
+                outlook + s.dry_fraction * 2.0
+                    - s.slope * 2.4
+                    - s.gate_distance * 0.025
+                    - (s.water_distance - 4.).abs().min(16.) * 0.07
+            });
+            eligible.then_some((i, score + terrain_score))
         })
         .collect();
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -105,7 +177,13 @@ pub fn plan(seed: u32, region: Region, sites: &[ObjectSite]) -> Vec<Recipe> {
         if let Some((i, _)) = sites
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.kind == ObjectKind::Tree && s.radius >= 0.65)
+            .filter(|(i, s)| {
+                s.kind == ObjectKind::Tree
+                    && s.radius >= 0.65
+                    && surveys
+                        .get(*i)
+                        .is_none_or(|survey| survey.dry_fraction > 0.65)
+            })
             .max_by(|(a, _), (b, _)| noise(seed, *a).total_cmp(&noise(seed, *b)))
         {
             candidates.push((i, 0.));
@@ -193,9 +271,145 @@ pub fn plan(seed: u32, region: Region, sites: &[ObjectSite]) -> Vec<Recipe> {
     recipes
 }
 
+/// Develop suitable sites into a group of houses, a market and occasionally
+/// a civic hall. Existing natural cover, altars and crystal outcrops remain.
+/// Wet terraces and exposed high slopes get sparse or ruined architecture.
+/// Each result occupies the corresponding site's original collision circle.
+pub fn plan_settlement(
+    seed: u32,
+    region: Region,
+    sites: &[ObjectSite],
+    surveys: &[SiteSurvey],
+) -> Vec<Recipe> {
+    if sites.len() != surveys.len() {
+        return plan(seed, region, sites);
+    }
+    let mut recipes = plan_surveyed(seed, region, sites, surveys);
+    let civil_sites = |i: usize| {
+        let survey = surveys[i];
+        let site = sites[i];
+        site.kind != ObjectKind::Crystal
+            && site.kind != ObjectKind::Tree
+            && site.radius >= 0.76
+            && survey.dry_fraction >= 0.78
+            && survey.access_fraction >= 0.5
+            && survey.slope <= 0.54
+            && matches!(
+                recipes[i],
+                Recipe::Column | Recipe::Boulder | Recipe::Pavilion
+            )
+    };
+    let focal = recipes.iter().position(|recipe| {
+        matches!(
+            recipe,
+            Recipe::Pagoda | Recipe::Watchtower | Recipe::Sunspire | Recipe::Pavilion
+        )
+    });
+    let mut suitable = (0..sites.len())
+        .filter(|&i| civil_sites(i))
+        .filter(|&i| Some(i) != focal)
+        .map(|i| {
+            let survey = surveys[i];
+            let cluster = focal.map_or(0., |j| distance(sites[i], sites[j]));
+            let score = sites[i].radius.min(2.2) * 1.2 + (1. - survey.slope) * 1.7
+                - (survey.water_distance - 4.).abs().min(16.) * 0.10
+                - survey.gate_distance * 0.08
+                + survey.access_fraction
+                - cluster * 0.10
+                + noise(seed ^ 73, i) * 0.8;
+            (i, score)
+        })
+        .collect::<Vec<_>>();
+    suitable.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    // Settlement density follows usable land as well as the reserved site's
+    // pattern. Alpine and forest villages leave broader gaps in their canopy.
+    let dry_ratio = surveys
+        .iter()
+        .filter(|s| s.dry_fraction >= 0.78 && s.access_fraction >= 0.5)
+        .count() as f32
+        / surveys.len().max(1) as f32;
+    let density = match region {
+        Region::Highlands => 0.36,
+        Region::Forest => 0.31,
+        Region::Meadow => 0.68,
+        Region::Steppe => 0.75,
+    };
+    let count = ((suitable.len() as f32 * density * dry_ratio).round() as usize)
+        .max(usize::from(suitable.len() >= 2 && dry_ratio >= 0.55))
+        .min(7);
+    for (j, (i, _)) in suitable.into_iter().take(count).enumerate() {
+        recipes[i] = if j == 0 && sites[i].radius >= 2.1 {
+            Recipe::Guildhall
+        } else if j == 1 && count >= 2 {
+            Recipe::Market
+        } else if j == 2 && count >= 5 && noise(seed, 112) > 0.48 {
+            Recipe::Colonnade
+        } else {
+            Recipe::House
+        };
+    }
+    for (i, recipe) in recipes.iter_mut().enumerate() {
+        if *recipe == Recipe::Pavilion && Some(i) != focal {
+            if surveys[i].dry_fraction < 0.78 || surveys[i].access_fraction < 0.4 {
+                *recipe = Recipe::RuinedArch;
+            } else if sites[i].radius >= 1.05
+                && surveys[i].slope < 0.45
+                && surveys[i].access_fraction >= 0.5
+            {
+                *recipe = Recipe::House;
+            }
+        }
+    }
+    recipes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settlement_growth_favors_dry_accessible_sites() {
+        let sites = (0..20)
+            .map(|i| ObjectSite {
+                center: [(i % 5) as f32 * 4. - 8., (i / 5) as f32 * 5. - 7.5],
+                radius: if i == 18 { 2.5 } else { 1.4 },
+                kind: if i == 19 {
+                    ObjectKind::Crystal
+                } else {
+                    ObjectKind::Column
+                },
+            })
+            .collect::<Vec<_>>();
+        let dry = SiteSurvey {
+            elevation: 0.8,
+            slope: 0.08,
+            water_distance: 4.,
+            gate_distance: 12.,
+            dry_fraction: 1.,
+            access_fraction: 1.,
+        };
+        let wet = SiteSurvey {
+            dry_fraction: 0.20,
+            access_fraction: 0.15,
+            ..dry
+        };
+        let mut surveys = vec![dry; sites.len()];
+        surveys[..8].fill(wet);
+        let recipes = plan_settlement(17, Region::Meadow, &sites, &surveys);
+        assert_eq!(
+            recipes,
+            plan_settlement(17, Region::Meadow, &sites, &surveys)
+        );
+        assert_eq!(recipes[19], Recipe::Crystal);
+        assert!(recipes[..8].iter().all(|r| !r.building()));
+        assert!(recipes[8..]
+            .iter()
+            .any(|r| matches!(r, Recipe::House | Recipe::Guildhall | Recipe::Market)));
+        assert!(recipes.iter().filter(|&&r| r == Recipe::Altar).count() >= 2);
+        let all_wet = plan_settlement(17, Region::Meadow, &sites, &vec![wet; sites.len()]);
+        assert!(all_wet.iter().all(|r| !r.building()));
+    }
 
     #[test]
     fn settlements_are_seeded_and_respect_existing_sites() {

@@ -4,12 +4,14 @@
 //! the original shader conventions. No image or GPU is required for sampling.
 mod bake;
 mod catalog;
+mod concept;
 mod core;
 mod forms;
 mod patch;
 
 pub use bake::{bake, bake_with_depth, GpuPack, Maps, GPU_PACK_REVISION};
 pub use catalog::{Material, MaterialInfo, CATALOG};
+pub use concept::{analyze_concept, bake_concept, ConceptAnalysis};
 use glam::{Vec2, Vec3};
 pub use patch::{ConceptPatch, Crop};
 use std::fmt;

@@ -9,15 +9,17 @@ mod catalog;
 mod contact;
 mod mesh;
 mod planting;
+mod succession;
 mod support;
 
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
-pub use mesh::{get_plant_data, get_plant_map, Mesh, Organ, PlantMap, PlantTexture};
+pub use mesh::{get_plant_data, get_plant_map, kelp_mesh, Mesh, Organ, PlantMap, PlantTexture};
 pub use planting::{
     bed_plan, cell_seed, habitat, habitats, lagoon_plan, scatter, Biome, FieldPattern,
     HabitatSample, Obstacle, ObstacleMask, Placement, SiteSample, Sowing, TrackProfile,
 };
+pub use succession::{forest_succession, Succession};
 pub use support::{
     climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, Colony,
     ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
@@ -250,6 +252,8 @@ pub struct PlantState {
     pub cut_height: f32,
     pub wetness: f32,
     pub drought: f32,
+    /// Residual soot and heat damage on a recovering crown.
+    pub char: f32,
     pub season: Season,
     pub underground: bool,
 }
@@ -262,6 +266,7 @@ impl Default for PlantState {
             cut_height: 0.022,
             wetness: 0.,
             drought: 0.,
+            char: 0.,
             season: Season::Peak,
             underground: false,
         }
@@ -287,6 +292,16 @@ impl PlantState {
     pub fn regrow(&mut self, progress: f32) {
         self.growth = progress.clamp(0., 1.);
         self.fruit = progress.clamp(0., 1.);
+    }
+    /// Apply a sampled recovery stage to a fresh crown. Leaves return first,
+    /// reproductive organs ripen later and soot remains until new tissue
+    /// replaces the damaged stems.
+    pub fn recover(&mut self, progress: f32, char: f32) {
+        let progress = progress.clamp(0., 1.);
+        self.char = char.clamp(0., 1.) * (1. - progress * 0.74);
+        self.growth *= progress;
+        self.maturity *= ramp(0.12, 0.96, progress);
+        self.fruit *= ramp(0.40, 0.99, progress);
     }
 }
 
@@ -738,6 +753,33 @@ mod tests {
         let mut spring = Root::new(Species::GrapeHyacinth, [0.; 3], 713);
         spring.state.season = Season::Summer;
         assert_eq!(get_plant_data(&spring, Detail::Mid).triangle_count(), 0);
+    }
+    #[test]
+    fn mature_fig_holds_real_produce_and_cold_water_kelp_stays_submerged() {
+        let mut root = Root::new(Species::Fig, [1., 2., 3.], 713);
+        root.height = 3.4;
+        let ripe = get_plant_data(&root, Detail::Near);
+        valid(&ripe);
+        assert!(ripe.organs.contains(&Organ::Fruit));
+        assert!(ripe.triangle_count() < 10_000);
+        root.pick(1.);
+        let picked = get_plant_data(&root, Detail::Near);
+        assert!(!picked.organs.contains(&Organ::Fruit));
+        assert!(picked.organs.contains(&Organ::Leaf));
+        let before = picked.positions.clone();
+        let seed = root.seed;
+        root.state.recover(0.25, 0.85);
+        assert_eq!(root.seed, seed);
+        assert_ne!(get_plant_data(&root, Detail::Near).positions, before);
+        let underwater = kelp_mesh([0., -2.4, 0.], 2., 1.9, 713, Detail::Near);
+        valid(&underwater);
+        assert!(underwater
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|p| p[1] < -0.5));
+        assert!(underwater.wind.as_chunks::<2>().0.iter().any(|w| w[1] < 0.));
     }
     #[test]
     fn all_surface_forms_produce_mesh_and_colony_grows_across_welded_seam() {

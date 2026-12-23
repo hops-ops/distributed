@@ -4,14 +4,15 @@
 use std::f32::consts::TAU;
 
 mod deck;
+pub mod foundry;
 mod objects;
 mod plan;
 mod rock;
 mod structures;
 pub use deck::PavedDeck;
-pub use plan::{plan, ObjectKind, ObjectSite, Recipe};
+pub use plan::{plan, plan_settlement, ObjectKind, ObjectSite, Recipe, SiteSurvey};
 pub use rock::rock_cut;
-pub use structures::gateway;
+pub use structures::{gateway, BuildingStyle, RoofForm};
 
 /// Regional visual grammar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -416,6 +417,10 @@ mod tests {
             Recipe::Sunspire,
             Recipe::Pavilion,
             Recipe::RuinedArch,
+            Recipe::House,
+            Recipe::Market,
+            Recipe::Colonnade,
+            Recipe::Guildhall,
         ];
         for region in [
             Region::Highlands,
@@ -441,6 +446,70 @@ mod tests {
                 for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
                     if y < 0.5 {
                         assert!(x.hypot(z) <= 1.47, "{recipe:?}: {x}, {y}, {z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn civil_facades_fit_collision_circles_even_with_authored_styles() {
+        for radius in [0.65, 0.78, 1.4, 3.5] {
+            for roof in [
+                RoofForm::Gabled,
+                RoofForm::Hipped,
+                RoofForm::Terraced,
+                RoofForm::Dome,
+                RoofForm::Spire,
+            ] {
+                let style = BuildingStyle {
+                    height: 9.,
+                    storeys: 4,
+                    frontage: 2.4,
+                    window_bays: 6,
+                    roof,
+                    roof_rise: 0.50,
+                    columns: 6,
+                    wall: [f32::NAN, 0.6, 0.4],
+                    roof_color: [0.1, 0.2, 0.5],
+                    trim: [0.18, 0.08, 0.05],
+                    window_color: [0.98, 0.60, 0.21],
+                };
+                let mut mesh = Mesh::default();
+                style.emit(&mut mesh, [0.; 3], radius, 1.2, 71);
+                validate(&mesh);
+                assert!(mesh.materials.contains(&Surface::Crystal));
+                assert_eq!(mesh.placements.len(), 1);
+                for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
+                    if y <= 2.4 {
+                        assert!(
+                            x.hypot(z) <= radius + 1e-5,
+                            "authored low geometry exceeds {radius}: {x}, {y}, {z}"
+                        );
+                    }
+                }
+            }
+            for recipe in [
+                Recipe::House,
+                Recipe::Market,
+                Recipe::Colonnade,
+                Recipe::Guildhall,
+            ] {
+                for region in [
+                    Region::Highlands,
+                    Region::Steppe,
+                    Region::Forest,
+                    Region::Meadow,
+                ] {
+                    let mut mesh = Mesh::default();
+                    recipe.emit(&mut mesh, [0.; 3], radius, region, 11);
+                    for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
+                        if y <= 2.4 {
+                            assert!(
+                                x.hypot(z) <= radius + 1e-5,
+                                "{recipe:?} exceeds {radius}: {x}, {y}, {z}"
+                            );
+                        }
                     }
                 }
             }

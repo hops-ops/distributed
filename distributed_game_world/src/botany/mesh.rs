@@ -6,6 +6,8 @@ use super::{
 };
 use std::f32::consts::TAU;
 
+mod organs;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Organ {
@@ -140,6 +142,10 @@ impl Mesh {
             let rank = unit(root.seed ^ 181);
             let fine = unit(root.seed ^ 927);
             let recipe = root.species.info().recipe;
+            if root.species == Species::Fig && root.height > 2. {
+                generate(&mut mesh, root, detail);
+                continue;
+            }
             let dense = matches!(recipe, Recipe::Grass | Recipe::StrapFern | Recipe::Rosette);
             let ornamental = matches!(
                 recipe,
@@ -250,6 +256,35 @@ impl Mesh {
 pub fn get_plant_data(root: &Root, detail: Detail) -> Mesh {
     let mut mesh = Mesh::default();
     generate(&mut mesh, root, detail);
+    mesh
+}
+
+/// Cold-water kelp is a long leathery blade field on flexible stipes. The
+/// holdfast sits at the supplied submerged terrain point and every frond
+/// stays within the sampled water column. The seeded stand is independent
+/// of the 180 terrestrial and marine catalog specimens.
+pub fn kelp_mesh(position: Vec3, height: f32, water_depth: f32, seed: u32, detail: Detail) -> Mesh {
+    let mut mesh = Mesh::default();
+    if !height.is_finite() || !water_depth.is_finite() || water_depth <= 0.1 || height <= 0. {
+        return mesh;
+    }
+    let mut root = Root::new(Species::SeaFeather, position, seed);
+    root.height = height.min(water_depth * 0.85);
+    root.water_depth = water_depth;
+    let color = pigment(0x6a7941).map(f32::sqrt);
+    let mut painter = Painter {
+        mesh: &mut mesh,
+        root: &root,
+        detail,
+        h: root.height,
+        stretch: 1.,
+        leaf: color,
+        tip: pigment(0xa4a64e).map(f32::sqrt),
+        accent: color,
+        phase: position[0] * 0.72 + position[2] * 0.61,
+        flexibility: 0.20,
+    };
+    painter.kelp();
     mesh
 }
 
@@ -364,7 +399,15 @@ impl Painter<'_> {
     }
     fn stem(&mut self, a: Vec3, b: Vec3, width: f32, color: Rgb, organ: Organ) {
         let direction = normalize(sub(b, a));
-        let sides = self.count([1, 1, 2, 2, 5]);
+        // Larger aquatic tissues are solid tapered branches at the ordinary
+        // viewing tiers. Thin peripheral filaments retain their lighter
+        // crossed-ribbon representation in crowded reef stands.
+        let solid_tissue = organ == Organ::Tissue && self.root.height > 0.38 && width > 0.022;
+        let sides = if solid_tissue {
+            self.count([2, 3, 4, 5, 7])
+        } else {
+            self.count([1, 1, 2, 2, 5])
+        };
         let u = normalize(cross(
             direction,
             if direction[1].abs() > 0.8 {
@@ -405,6 +448,10 @@ impl Painter<'_> {
                     [u0, 1.],
                 );
                 self.mesh.quad(i, j, k, l);
+                if solid_tissue && self.detail >= Detail::Mid {
+                    let cap = self.point(b, shade(color, 1.08), organ, [(u0 + u1) * 0.5, 1.]);
+                    self.mesh.tri(k, l, cap);
+                }
             }
         }
     }
@@ -458,6 +505,11 @@ impl Painter<'_> {
     // A small petiole tapers into a rounded elliptical blade with a pointed
     // tip. The folded centre leaf ridge catches light from both directions.
     fn leaf(&mut self, a: Vec3, angle: f32, span: f32, rise: f32, width: f32, color: Rgb) {
+        if !self.species_leaf(a, angle, span, rise, width, color) {
+            self.basic_leaf(a, angle, span, rise, width, color);
+        }
+    }
+    fn basic_leaf(&mut self, a: Vec3, angle: f32, span: f32, rise: f32, width: f32, color: Rgb) {
         let shoulder = radial(a, angle, span * 0.43, rise * 0.68 + width * 0.18);
         let tip = radial(a, angle + 0.055, span, rise - width * 0.09);
         let side = mul(ray(angle + TAU * 0.25), width);
@@ -1025,6 +1077,8 @@ impl Painter<'_> {
                             self.stem(top, p, 0.004, head, Organ::Awn);
                             self.sphere(p, [0.023, 0.045, 0.023], head, Organ::Kernel);
                         }
+                    } else if matches!(recipe, Recipe::Wheat | Recipe::Barley | Recipe::Millet) {
+                        self.cereal_head(top, a, recipe, head);
                     } else if recipe == Recipe::Reed
                         && self.root.species != Species::Reeds
                         && self.detail >= Detail::Near
@@ -1037,20 +1091,6 @@ impl Painter<'_> {
                             head,
                             Organ::Head,
                         );
-                        if recipe == Recipe::Barley || recipe == Recipe::Wheat {
-                            let n = self.count([1, 2, 3, 5, 7]);
-                            for k in 0..n {
-                                let t = k as f32 / n as f32;
-                                let p = add(top, [0., t * 0.22, 0.]);
-                                let end = radial(
-                                    p,
-                                    a + k as f32 * 2.399,
-                                    0.073,
-                                    if recipe == Recipe::Barley { 0.18 } else { 0.07 },
-                                );
-                                self.stem(p, end, 0.003, head, Organ::Awn);
-                            }
-                        }
                     }
                 }
             }
@@ -1067,14 +1107,17 @@ impl Painter<'_> {
                         self.leaf,
                     );
                 }
-                let p = [0.1, 0.58, 0.];
-                self.sphere(p, [0.048, 0.14, 0.048], self.tip, Organ::Cob);
+                self.maize_cob([0., 0.54, 0.]);
                 self.spike([0., 0.82, 0.], 0.21, 0.037, self.tip, false);
             }
             _ => unreachable!(),
         }
     }
     fn flowers(&mut self, recipe: Recipe) {
+        if recipe == Recipe::Pea {
+            self.pulse();
+            return;
+        }
         if recipe == Recipe::Rose && self.root.species != Species::Dahlia {
             self.fruit_or_shrub(recipe);
             return;
@@ -1389,62 +1432,11 @@ impl Painter<'_> {
                     self.spike([0., 0.72, 0.], 0.26, 0.04, self.tip, false);
                 }
             }
-            Recipe::Cabbage => {
-                self.tuft(0.29, 0.42, 0.95);
-                if self.root.state.fruit > 0. {
-                    let r = 0.37 * self.root.state.fruit;
-                    self.sphere(
-                        [0., r + 0.1, 0.],
-                        [r, r * 0.75, r],
-                        self.accent,
-                        Organ::Head,
-                    );
-                    if self.detail >= Detail::Near {
-                        for j in 0..self.count([2, 3, 5, 7, 9]) {
-                            self.leaf(
-                                [0., 0.18, 0.],
-                                j as f32 * 2.399,
-                                r * 0.88,
-                                r * 1.3,
-                                r * 0.52,
-                                self.leaf,
-                            );
-                        }
-                    }
-                }
-            }
+            Recipe::Cabbage => self.brassica(),
             Recipe::Root | Recipe::Allium => {
-                self.tuft(
-                    if recipe == Recipe::Allium {
-                        0.034
-                    } else {
-                        0.105
-                    },
-                    0.9,
-                    0.52,
-                );
+                self.root_foliage(recipe);
                 if self.root.state.underground && self.root.state.fruit > 0. {
-                    let tuber = self.root.species == Species::Potato
-                        || self.root.species == Species::Skirret;
-                    let n = if tuber {
-                        self.count([2, 3, 4, 6, 8])
-                    } else {
-                        1
-                    };
-                    for j in 0..n {
-                        let at = radial(
-                            [0., -0.25, 0.],
-                            j as f32 * 2.399,
-                            if tuber { 0.25 } else { 0. },
-                            -0.12 * self.rnd(j as u32 + 71),
-                        );
-                        self.sphere(
-                            at,
-                            [0.14, if tuber { 0.12 } else { 0.33 }, 0.14],
-                            self.accent,
-                            if tuber { Organ::Tuber } else { Organ::Root },
-                        );
-                    }
+                    self.storage_roots();
                 }
             }
             Recipe::Broadleaf => {
@@ -1467,6 +1459,10 @@ impl Painter<'_> {
     }
     fn fruit_or_shrub(&mut self, recipe: Recipe) {
         let species = self.root.species;
+        if species == Species::Fig && self.root.height > 2. {
+            self.fig_tree();
+            return;
+        }
         let ornamental = recipe == Recipe::Rose;
         let woody = self.root.species.info().has(SpeciesInfo::WOODY)
             || recipe == Recipe::Hedge
@@ -1497,11 +1493,20 @@ impl Painter<'_> {
         for j in 0..n {
             let a = j as f32 * 2.399;
             let start = radial([0., 0., 0.], a, 0.035, 0.);
+            let (reach, rise) = match species {
+                Species::Tomato | Species::BellPepper => (0.18, 0.78),
+                Species::Pumpkin | Species::Strawberry | Species::TrailingPelargonium => {
+                    (0.82, 0.30)
+                }
+                Species::Cucumber | Species::Vineyard | Species::Hops => (0.31, 0.82),
+                Species::Blueberry | Species::Gooseberry | Species::Fig => (0.44, 0.64),
+                _ => (0.40, 0.63),
+            };
             let end = radial(
                 [0., 0., 0.],
                 a,
-                0.34 + 0.30 * self.rnd(j as u32 + 62),
-                0.47 + 0.32 * self.rnd(j as u32 + 12),
+                reach * (0.68 + 0.64 * self.rnd(j as u32 + 62)),
+                rise * (0.72 + 0.38 * self.rnd(j as u32 + 12)),
             );
             let bow = radial([0., 0., 0.], a + 0.36, -0.12, 0.11);
             self.stem_curve(
@@ -1573,34 +1578,31 @@ impl Painter<'_> {
                         self.accent,
                         ramp(0.42, 0.82, self.root.state.maturity),
                     );
-                    let r = if matches!(
-                        species,
-                        Species::Pumpkin | Species::Fig | Species::BellPepper | Species::Tomato
-                    ) {
-                        0.11
-                    } else {
-                        0.045
+                    let bunch = match species {
+                        Species::Tomato
+                        | Species::Gooseberry
+                        | Species::Blueberry
+                        | Species::RedCurrant
+                        | Species::Vineyard => self.count([1, 1, 2, 3, 5]),
+                        Species::Pumpkin if j > 1 => 0,
+                        _ => 1,
                     };
-                    let elongate = if matches!(species, Species::Cucumber | Species::BellPepper) {
-                        1.55
-                    } else {
-                        1.
-                    };
-                    for cluster in
-                        0..if species == Species::RedCurrant && self.detail >= Detail::Near {
-                            3
-                        } else {
-                            1
-                        }
-                    {
-                        let at = radial(
+                    for cluster in 0..bunch {
+                        let mut at = radial(
                             fruit_pos,
                             a + cluster as f32 * 2.4,
-                            0.052,
-                            -0.062 - cluster as f32 * r * 1.3,
+                            0.072 + 0.024 * cluster as f32,
+                            -0.062 - cluster as f32 * 0.053,
                         );
+                        if species == Species::Pumpkin {
+                            at[1] = 0.23;
+                        } else if species == Species::Strawberry {
+                            at[1] = at[1].max(0.21);
+                        } else if species == Species::Cucumber {
+                            at[1] -= 0.13;
+                        }
                         self.stem(fruit_pos, at, 0.003, stem_color, Organ::Stem);
-                        self.sphere(at, [r, r * elongate, r], ripe, Organ::Fruit);
+                        self.edible_fruit(at, ripe);
                     }
                 }
             }
@@ -1764,15 +1766,14 @@ impl Painter<'_> {
                         0.2 + 0.32 * self.rnd(j as u32 + 64),
                     );
                     let size = 0.44 + 0.13 * self.rnd(j as u32 + 81);
-                    self.fan(center, a, [size, 1.24], 3, self.leaf, Organ::Tissue);
-                    if self.detail >= Detail::Near {
-                        self.fan(
+                    self.algal_fan(center, a, size, recipe == Recipe::ReefRose, self.leaf);
+                    if self.detail >= Detail::Mid {
+                        self.algal_fan(
                             add(center, [0., 0.025, 0.]),
-                            a,
-                            [size * 0.73, 1.18],
-                            3,
+                            a + 0.23,
+                            size * 0.73,
+                            recipe == Recipe::ReefRose,
                             self.tip,
-                            Organ::Tissue,
                         );
                     }
                 }
@@ -1799,7 +1800,12 @@ impl Painter<'_> {
                 if fixed {
                     self.stem([0., 0., 0.], [0., 0.65, 0.], 0.10, self.leaf, Organ::Tissue);
                 }
-                let n = self.count([3, 4, 6, 9, 12]);
+                let species = self.root.species;
+                let n = if fan {
+                    self.count([4, 5, 7, 10, 14])
+                } else {
+                    self.count([3, 4, 6, 9, 12])
+                };
                 for j in 0..n {
                     let a = if fan {
                         TAU * 0.5 * (j as f32 / (n - 1).max(1) as f32) - TAU * 0.25
@@ -1810,7 +1816,25 @@ impl Painter<'_> {
                     let mid = if fan {
                         [a.sin() * 0.48, 0.50 + a.cos() * 0.12, 0.]
                     } else {
-                        radial(start, a, 0.26, if fixed { 0.10 } else { 0.42 })
+                        let reach = if species == Species::BlueFork {
+                            0.32
+                        } else if species == Species::AntlerAlga {
+                            0.18
+                        } else {
+                            0.26
+                        };
+                        radial(
+                            start,
+                            a,
+                            reach,
+                            if fixed {
+                                0.10
+                            } else if species == Species::AntlerAlga {
+                                0.53
+                            } else {
+                                0.42
+                            },
+                        )
                     };
                     self.stem(
                         start,
@@ -1834,24 +1858,66 @@ impl Painter<'_> {
                                 if fixed { 0.08 } else { 0.36 },
                             )
                         };
-                        self.stem(
-                            mid,
-                            t,
-                            if fixed { 0.044 } else { 0.025 },
-                            self.tip,
-                            Organ::Tissue,
-                        );
-                        if fixed && self.detail >= Detail::Mid {
-                            self.fan(t, a, [0.16, 0.89], 3, self.tip, Organ::Tissue);
-                        }
-                        if fan && self.detail >= Detail::Near {
-                            self.stem(
-                                mid,
-                                [t[0] * 0.69, t[1] * 1.02, 0.],
-                                0.011,
+                        let width = if fixed {
+                            0.044
+                        } else if species == Species::AntlerAlga {
+                            0.045
+                        } else if species == Species::RedOgo {
+                            0.019
+                        } else {
+                            0.026
+                        };
+                        self.stem(mid, t, width, self.tip, Organ::Tissue);
+                        if fixed {
+                            // The contiguous plate is held by stout limbs;
+                            // scalloped lobes extend from the branches.
+                            self.fan(
+                                t,
+                                a,
+                                [
+                                    if self.detail >= Detail::Mid {
+                                        0.24
+                                    } else {
+                                        0.18
+                                    },
+                                    1.18,
+                                ],
+                                4,
                                 self.tip,
                                 Organ::Tissue,
                             );
+                        } else if (fan || matches!(species, Species::RedOgo | Species::CoralWeed))
+                            && self.detail >= Detail::Mid
+                        {
+                            for k in [-1., 1.] {
+                                let from = add(mul(mid, 0.47), mul(t, 0.53));
+                                let end = if fan {
+                                    [
+                                        t[0] + k * 0.073,
+                                        t[1] + 0.045 - branch * k * 0.03,
+                                        0.012 * k,
+                                    ]
+                                } else {
+                                    radial(t, a + branch * 0.66 + k * 0.58, 0.14, 0.10)
+                                };
+                                self.stem(
+                                    from,
+                                    end,
+                                    width * 0.55,
+                                    shade(self.tip, 1.11),
+                                    Organ::Tissue,
+                                );
+                            }
+                        }
+                    }
+                }
+                if fixed {
+                    self.fan([0., 0.78, 0.], 0., [0.54, 1.0], 5, self.leaf, Organ::Tissue);
+                    if self.detail >= Detail::Near {
+                        for j in 0..8 {
+                            let a = j as f32 * 2.399;
+                            let at = radial([0., 0.81, 0.], a, 0.4 * (j as f32 / 8.).sqrt(), 0.015);
+                            self.sphere(at, [0.025, 0.033, 0.025], self.tip, Organ::Tissue);
                         }
                     }
                 }
@@ -2104,8 +2170,14 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
     let green = lift(info.green);
     let gold = lift(info.gold);
     let wet = 1. - 0.18 * root.state.wetness.clamp(0., 1.);
-    let color = shade(mix(green, gold, age), wet * (0.85 + root.vigor * 0.28));
-    let accent = lift(info.accent);
+    let char = root.state.char.clamp(0., 1.);
+    let soot = pigment(0x2c2520);
+    let color = mix(
+        shade(mix(green, gold, age), wet * (0.85 + root.vigor * 0.28)),
+        soot,
+        char * 0.84,
+    );
+    let accent = mix(lift(info.accent), soot, char * 0.48);
     let phase =
         root.position[0] * 0.723 + root.position[2] * 0.613 + unit(root.seed ^ 0x92ab) * 0.2;
     let mut painter = Painter {
@@ -2115,7 +2187,11 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
         h: height,
         stretch: (0.43 + 0.57 * ramp(0., 0.8, stage)) * if root.undergrowth { 1.64 } else { 1. },
         leaf: color,
-        tip: shade(mix(green, gold, (age + 0.30).min(1.)), wet * 1.14),
+        tip: mix(
+            shade(mix(green, gold, (age + 0.30).min(1.)), wet * 1.14),
+            soot,
+            char * 0.70,
+        ),
         accent,
         phase,
         flexibility: info.flex * root.exposure,

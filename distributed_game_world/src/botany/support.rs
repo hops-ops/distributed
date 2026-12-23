@@ -514,81 +514,49 @@ impl Colony {
             if cell.cover < 0.07 {
                 continue;
             }
-            let profile = &SURFACES[usize::from(cell.species).min(SURFACES.len() - 1)];
+            let profile = usize::from(cell.species).min(SURFACES.len() - 1) as u8;
+            let normal = norm(p.normal);
             let u = norm(cross(
-                p.normal,
-                if p.normal[1].abs() > 0.8 {
+                normal,
+                if normal[1].abs() > 0.8 {
                     [1., 0., 0.]
                 } else {
                     [0., 1., 0.]
                 },
             ));
-            let v = norm(cross(p.normal, u));
-            let c = super::mix(
-                pigment(profile.low),
-                pigment(profile.high),
-                cell.cover * (1. - cell.wear),
-            );
+            let v = norm(cross(normal, u));
+            // Keep local tangent cells within the scale of their sampled
+            // surface graph. A mature mat joins its neighbors while a new
+            // spore settlement stays small.
             let distance = self.neighbors[i]
                 .iter()
                 .map(|&j| len(sub(self.points[j].position, p.position)))
-                .fold(0.05, f32::max)
-                * 0.35
-                * cell.cover.sqrt();
-            let center = mesh.point(
-                add(p.position, mul(p.normal, 0.003)),
-                c,
-                0.,
-                0.,
-                Organ::Tissue,
-                (PlantTexture::Surface, [0.5, 0.5]),
-            );
-            let first = (mesh.positions.len() / 3) as u32;
-            let n = if detail >= Detail::Mid { 7 } else { 4 };
-            for j in 0..n {
-                let a = j as f32 * TAU / n as f32;
-                let pos = add(
+                .filter(|&d| d > 0.001)
+                .fold(f32::INFINITY, f32::min);
+            let radius = if distance.is_finite() {
+                distance * 0.64
+            } else {
+                0.035
+            };
+            let key = cell_seed(seed, i as i32, 0);
+            let Some(mut root) = Root::surface_cover(profile, [0.; 3], radius, key) else {
+                continue;
+            };
+            root.vigor = cell.cover * (1. - cell.wear);
+            root.state.growth = cell.cover;
+            root.state.drought = 1. - cell.moisture;
+            let mut patch = Mesh::default();
+            surface_patch(&mut patch, &root, profile, radius, detail);
+            // `surface_patch` makes a local horizontal mat. Lift it into the
+            // actual tangent frame of this point rather than stretching it
+            // through the stone or using gravity-aligned shoots on a wall.
+            for q in patch.positions.as_chunks_mut::<3>().0 {
+                *q = add(
                     p.position,
-                    add(mul(u, a.cos() * distance), mul(v, a.sin() * distance)),
-                );
-                mesh.point(
-                    add(pos, mul(p.normal, 0.002)),
-                    shade(c, 0.72 + 0.17 * a.sin()),
-                    0.,
-                    0.,
-                    Organ::Tissue,
-                    (
-                        PlantTexture::Surface,
-                        [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()],
-                    ),
+                    add(add(mul(u, q[0]), mul(normal, q[1] - 0.011)), mul(v, q[2])),
                 );
             }
-            for j in 0..n {
-                mesh.tri(center, first + j as u32, first + ((j + 1) % n) as u32);
-            }
-            if detail >= Detail::Near && profile.height > 0.006 {
-                let key = cell_seed(seed, i as i32, 0);
-                for j in 0..7 {
-                    let a = j as f32 * TAU / 7.;
-                    let d = add(mul(u, a.cos()), mul(v, a.sin()));
-                    let root = add(p.position, mul(d, distance * 0.2));
-                    let tip = add(
-                        root,
-                        add(
-                            mul(p.normal, profile.height * (0.7 + unit(key ^ j) * 0.6)),
-                            mul(d, distance * 0.38),
-                        ),
-                    );
-                    stick(
-                        &mut mesh,
-                        root,
-                        tip,
-                        0.004,
-                        shade(c, 1.15),
-                        PlantTexture::Surface,
-                    );
-                }
-            }
+            mesh.append(patch);
         }
         mesh
     }

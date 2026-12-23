@@ -97,9 +97,15 @@ fn u16_signal(v: f32) -> u16 {
 // Small previews avoid thread creation entirely.
 fn fill<T: Send>(data: &mut [T], width: usize, worker: impl Fn(usize, &mut T) + Sync) {
     let n = data.len();
-    let workers = thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(n.div_ceil(width));
+    // Browser concept generation runs inside an ordinary dedicated worker.
+    // The wasm target has no native thread spawning without shared memory.
+    let workers = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(n.div_ceil(width))
+    };
     if n < 4096 || workers == 1 {
         for (i, pixel) in data.iter_mut().enumerate() {
             worker(i, pixel);

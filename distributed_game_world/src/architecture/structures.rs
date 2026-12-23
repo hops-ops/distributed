@@ -2,6 +2,9 @@
 use super::{plan::Recipe, *};
 use std::f32::consts::{FRAC_PI_2, PI};
 
+mod buildings;
+pub use buildings::{BuildingStyle, RoofForm};
+
 #[derive(Clone, Copy)]
 struct Frame {
     origin: Point,
@@ -554,10 +557,11 @@ pub(super) fn temple(
     radius: f32,
     region: Region,
     recipe: Recipe,
-    palette: &Palette,
     rng: &mut Random,
+    facing: Option<f32>,
 ) {
-    let angle = (rng.sample() * 4.).floor() * FRAC_PI_2 + PI / 16.;
+    let palette = Palette::for_region(region);
+    let angle = facing.unwrap_or_else(|| (rng.sample() * 4.).floor() * FRAC_PI_2 + PI / 16.);
     let frame = Frame { origin, angle };
     let stone = tint(palette.stone, rng.range(0.88, 1.08));
     podium(mesh, origin, radius, stone);
@@ -689,6 +693,26 @@ pub(super) fn temple(
                 rng,
             );
         }
+    }
+}
+
+pub(super) fn civil(
+    mesh: &mut Mesh,
+    origin: Point,
+    radius: f32,
+    region: Region,
+    recipe: Recipe,
+    rng: &mut Random,
+    facing: Option<f32>,
+) {
+    let frame = Frame {
+        origin,
+        angle: facing.unwrap_or_else(|| rng.range(0., TAU)),
+    };
+    if recipe == Recipe::Colonnade {
+        buildings::colonnade(mesh, frame, radius, region, rng);
+    } else {
+        buildings::civil_building(mesh, frame, radius, region, recipe, rng);
     }
 }
 
