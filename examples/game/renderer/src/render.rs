@@ -385,6 +385,19 @@ impl PitRenderer {
         inner.clock.chart(&inner.rooms)
     }
 
+    /// Project the local rainfall, snow and surface height on the shared
+    /// clock. Opening the controls or scrubbing this series never changes it.
+    #[wasm_bindgen(js_name=waterForecast)]
+    pub fn water_forecast(&self) -> Vec<f32> {
+        let inner = self.inner.borrow();
+        let [x, y, _] = inner.clock.feet;
+        inner
+            .focus
+            .and_then(|(_, rx, ry)| inner.rooms.get(&(rx, ry)))
+            .map(|r| crate::outlook::forecast(&r.context, [x, y], inner.clock.seconds))
+            .unwrap_or_default()
+    }
+
     #[wasm_bindgen(js_name=setConcept)]
     pub fn set_concept(&self, metadata: &str, side: u32, packed: &[u8]) -> Result<(), String> {
         let (style, tag) = if metadata.is_empty() {

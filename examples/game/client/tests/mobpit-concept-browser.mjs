@@ -2,7 +2,6 @@
  * dedicated PNG/JPEG worker, Wasm renderer and isolated Mob Pit gateway. */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
 import test from 'node:test';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
@@ -78,16 +77,6 @@ async function gabledFacadeFile(page) {
 		return canvas.toDataURL('image/png').split(',')[1];
 	});
 	return { name: 'gable.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') };
-}
-
-// Validate an isolated release build without altering an active preview.
-async function privateRendererPackage(page) {
-	const pkg = process.env.MOBPIT_CONCEPT_PKG;
-	if (!pkg) return;
-	await page.context().route(/\/mobpit-renderer\/mobpit_renderer(?:\.js|_bg\.wasm)(?:\?.*)?$/, route => {
-		const name = basename(new URL(route.request().url()).pathname);
-		return route.fulfill({ path: join(pkg, name), contentType: name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript' });
-	});
 }
 
 async function observeRenderer(page) {
@@ -200,9 +189,10 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'ConceptAuthor', 'pit.-18.10', {
 			world: 'habitats', controls: '1', weather: 'clear', hour: '12', flashes: '0'
-		}, privateRendererPackage);
+		});
 		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
 		await observeRenderer(page);
+		await panel(page).getByRole('tab', { name: 'Land' }).click();
 		const [png, jpeg] = await facadeFiles(page);
 
 		// Keep a selected catalog finish independently of the authored image.

@@ -100,6 +100,17 @@ test('world panel controls the real renderer and restores the last successful ma
 		await page.keyboard.press('KeyB');
 		assert.ok(await panel(page).isVisible());
 
+		const slider = panel(page).getByRole('slider', { name: /shared water forecast/ });
+		await page.waitForFunction(() => document.querySelector('.basin-line')?.getAttribute('d')?.length > 80);
+		const before = new URL(page.url()).search;
+		await slider.focus();
+		await page.keyboard.press('End');
+		assert.match(await slider.getAttribute('aria-valuetext'), /^\+3:00, /);
+		assert.equal(new URL(page.url()).search, before);
+		assert.equal((await calls(page)).setDaylight, undefined);
+		assert.equal((await calls(page)).setOcean, undefined);
+		await slider.press('Home');
+		assert.match(await slider.getAttribute('aria-valuetext'), /^Now, /);
 		await control(page, 'rate').selectOption('60');
 		await page.waitForFunction(() => window.mobpit.renderer.solarHour() > 12.01);
 		await setRange(page.locator('#habitat-hour'), 9.5);
@@ -122,6 +133,7 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.equal(ocean[0], 2);
 		for (const [actual, wanted] of ocean.slice(1).map((v, i) => [v, [1.65, 0.55, 2.2, 0.8][i]])) assert.ok(Math.abs(actual - wanted) < 0.001);
 
+		await panel(page).getByRole('tab', { name: 'Land' }).click();
 		await control(page, 'plants').selectOption('cottage');
 		assert.deepEqual((await calls(page)).setPlanting.args, ['cottage']);
 		assert.equal((await calls(page)).setPlanting.result, true);
@@ -230,6 +242,7 @@ test('environmental audio is opt-in, responds to volume and survives a renderer 
 		assert.equal(initial.some(url => /\/(mobpit_audio\.wasm|sound-worklet\.js)$/.test(url)), false, 'audio resources loaded without opt-in');
 		await audioProbe(page);
 		await rendererCalls(page);
+		await panel(page).getByRole('tab', { name: 'Play & sound' }).click();
 		await control(page, 'sound').check();
 		await audioRunning(page, 1);
 		const samples = await page.evaluate(() => {

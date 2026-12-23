@@ -68,7 +68,9 @@ test('habitat batches follow the live player across a room boundary and a render
 		await page.keyboard.press('KeyB');
 		assert.ok(await panel.isVisible());
 		assert.equal(await panel.locator('[name=plants] option').count(), 43);
+		await panel.getByRole('tab', { name: 'Land' }).click();
 		await panel.locator('[name=plants]').selectOption('cottage');
+		await panel.getByRole('tab', { name: 'Sky & sea' }).click();
 		await panel.locator('[name=sea]').selectOption('squall');
 		await panel.locator('[name=season]').selectOption('autumn');
 		await page.keyboard.press('KeyB');

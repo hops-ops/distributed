@@ -24,6 +24,9 @@ mod room_window;
 mod discharge;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod outlook;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod strike;
 
 #[cfg(any(target_arch = "wasm32", test))]

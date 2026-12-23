@@ -2,7 +2,7 @@ import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habi
 import { HabitatSound } from './habitat-sound.ts';
 import { exportConcept, generateConcept, type GeneratedConcept, type ConceptMetadata } from './concept.ts';
 import { finishes } from './finishes.ts';
-import { PIT_WORLD } from '#mobpit';
+import { outlook, type Station } from './outlook.ts';
 import type { ExpeditionInfo } from './expedition.ts';
 
 // The first four phases belong to the borough protocol. All overrides are local.
@@ -24,15 +24,13 @@ function conditions(f: ExpeditionInfo) {
 
 function forecast(f: ExpeditionInfo) {
 	const wind = Math.round(Math.hypot(...f.wind));
-	const level = Math.round((f.level - PIT_WORLD.waterLevel) * 100);
-	const tide = level ? (level > 0 ? '+' : '−') + Math.abs(level) + ' cm' : 'normal level';
 	const season = label(seasons[Math.floor(f.year * 4) % 4]);
-	const runoff = f.melt > 0.05 ? 'snowmelt' : f.overflow > 0.05 ? 'overflow' : '';
-	return [season + ' · ' + conditions(f), 'wind ' + wind + ' m/s', 'rain peak in ' + Math.ceil(f.next) + ' s', 'water ' + tide, runoff].filter(Boolean).join('  ·  ');
+	const peak = f.cold > 0.65 ? 'snow peak' : 'rain peak';
+	return season + ' · ' + conditions(f) + ' · ' + wind + ' m/s · ' + peak + ' in ' + Math.ceil(f.next) + ' s';
 }
 type Planting = [id: string, title: string, aquatic: boolean, species: number];
 
-export interface HabitatRenderer {
+export interface HabitatRenderer extends Station {
 	setClouds(formation: number): void;
 	setConcept(metadata: string, side: number, packed: Uint8Array): void;
 	worldMode(forecast: number, seasonal: boolean, roots: boolean): void;
@@ -62,61 +60,109 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	panel.setAttribute('aria-label', 'World controls');
 	panel.hidden = true;
 	panel.innerHTML = `
-		<div class="habitat-headline"><span>Local world</span><button type="button" aria-label="Close world controls">×</button></div>
-		<div class="habitat-forecast" hidden>
-			<strong>Live conditions</strong>
-			<span></span>
-			<small>Local previews leave the shared water, crops and fires running.</small>
+		<div class="habitat-headline"><span>World controls</span><button type="button" aria-label="Close world controls">×</button></div>
+		<div role="tablist" aria-label="World settings">
+			<button id="sky-tab" role="tab" aria-controls="sky-options" type="button">Sky &amp; sea</button>
+			<button id="land-tab" role="tab" aria-controls="land-options" type="button">Land</button>
+			<button id="play-tab" role="tab" aria-controls="play-options" type="button">Play &amp; sound</button>
 		</div>
-		<label>Sun <output></output><input id="habitat-hour" type="range" min="0" max="23.9833333333" step="0.0166666667"></label>
-		<div class="habitat-row">
-			<label>Clock<select name="rate"><option value="0">Still</option><option value="60">24 minutes</option><option value="360">4 minutes</option><option value="1440">1 minute</option></select></label>
-			<label>Season<select name="season"></select></label>
-		</div>
-		<div class="habitat-row">
-			<label>Weather<select name="weather"></select></label>
-			<label>Waves<select name="sea"></select></label>
-		</div>
-		<label>Cloud formation<select name="clouds"></select></label>
-		<label>Planting<select name="plants"><option value="auto">Local climate</option></select></label>
-		<label>Masonry<select name="finish"><option value="auto">Regional stone</option></select></label>
-		<span class="habitat-note" role="status" id="habitat-finish-status"></span>
-		<details class="habitat-concept concept">
-			<summary>From a reference image</summary>
-			<div class="concept-panel">
-				<span class="habitat-note">Use a facade photo or concept painting to shape roofs, windows and materials. Processed on this device.</span>
-				<input type="file" name="concept" aria-label="Choose a facade image" accept="image/jpeg,image/png">
-				<output class="concept-report" role="status"></output>
-				<button class="concept-export" type="button" hidden>Export building (.glb)</button>
-				<button class="concept-remove" type="button" hidden>Restore regional buildings</button>
+		<section role="tabpanel" id="sky-options" aria-labelledby="sky-tab">
+			<div class="habitat-forecast" hidden>
+				<strong>Live conditions</strong>
+				<span></span>
+				<small>This forecast stays live during local previews.</small>
 			</div>
-		</details>
-		<label class="habitat-flash"><input type="checkbox" name="roots"> Show a cutaway of garden roots</label>
-		<label class="habitat-flash"><input type="checkbox" name="explore"> Explore quietly until I attack</label>
-		<span class="habitat-note">Attacks draw monsters for five seconds. Fire and other hazards still hurt.</span>
-		<div class="habitat-row">
-			<label>Fire<select name="fire"></select></label>
-			<label>Flame<select name="palette"></select></label>
-		</div>
-		<details class="habitat-shore"><summary>Shoreline</summary>
-			<label>Foam<input name="foam" type="range" min="0.05" max="3" step="0.05"></label>
-			<label>Retention<input name="lifetime" type="range" min="0.05" max="3" step="0.05"></label>
-			<label>Wash-off<input name="wash" type="range" min="0.05" max="3" step="0.05"></label>
-			<label>Drainage<input name="drainage" type="range" min="0.05" max="3" step="0.05"></label>
-		</details>
-		<label class="habitat-flash"><input type="checkbox" name="flashes"> Lightning flashes</label>
-		<div class="habitat-row">
-			<label class="habitat-flash"><input type="checkbox" name="sound"> Sound</label>
-			<label class="habitat-volume">Volume<input type="range" name="volume" min="0" max="1" step=".01" value=".62"></label>
-		</div>
-		<span class="habitat-note" role="status" id="habitat-audio-status"></span>
-		<footer><span>H &nbsp; Hide interface</span><button type="button">Reset</button></footer>`;
+			<label>Sun <output></output><input id="habitat-hour" type="range" min="0" max="23.9833333333" step="0.0166666667"></label>
+			<div class="habitat-row">
+				<label>Clock<select name="rate"><option value="0">Still</option><option value="60">24 minutes</option><option value="360">4 minutes</option><option value="1440">1 minute</option></select></label>
+				<label>Season<select name="season"></select></label>
+			</div>
+			<div class="habitat-row">
+				<label>Weather<select name="weather"></select></label>
+				<label>Waves<select name="sea"></select></label>
+			</div>
+			<label>Cloud formation<select name="clouds"></select></label>
+			<details class="habitat-shore"><summary>Shoreline</summary>
+				<label>Foam<input name="foam" type="range" min="0.05" max="3" step="0.05"></label>
+				<label>Retention<input name="lifetime" type="range" min="0.05" max="3" step="0.05"></label>
+				<label>Wash-off<input name="wash" type="range" min="0.05" max="3" step="0.05"></label>
+				<label>Drainage<input name="drainage" type="range" min="0.05" max="3" step="0.05"></label>
+			</details>
+		</section>
+		<section role="tabpanel" id="land-options" aria-labelledby="land-tab">
+			<label>Planting<select name="plants"><option value="auto">Local climate</option></select></label>
+			<label>Masonry<select name="finish"><option value="auto">Regional stone</option></select></label>
+			<span class="habitat-note" role="status" id="habitat-finish-status"></span>
+			<details class="habitat-concept concept">
+				<summary>Build from a reference image</summary>
+				<div class="concept-panel">
+					<span class="habitat-note">Choose a front view to shape the roofs, windows and materials. Your image stays on this device.</span>
+					<input type="file" name="concept" aria-label="Choose a facade image" accept="image/jpeg,image/png">
+					<output class="concept-report" role="status"></output>
+					<button class="concept-export" type="button" hidden>Export building (.glb)</button>
+					<button class="concept-remove" type="button" hidden>Restore regional buildings</button>
+				</div>
+			</details>
+			<label class="habitat-flash"><input type="checkbox" name="roots"> Show a cutaway of garden roots</label>
+			<div class="habitat-row">
+				<label>Fire<select name="fire"></select></label>
+				<label>Flame<select name="palette"></select></label>
+			</div>
+			<span class="habitat-note">These settings change your view. Fire spread and harvests stay shared.</span>
+		</section>
+		<section role="tabpanel" id="play-options" aria-labelledby="play-tab">
+			<label class="habitat-flash"><input type="checkbox" name="explore"> Explore quietly until I attack</label>
+			<span class="habitat-note">Attacks draw monsters for five seconds. Fire and other hazards still hurt.</span>
+			<label class="habitat-flash"><input type="checkbox" name="flashes"> Lightning flashes</label>
+			<div class="habitat-row">
+				<label class="habitat-flash"><input type="checkbox" name="sound"> Sound</label>
+				<label class="habitat-volume">Volume<input type="range" name="volume" min="0" max="1" step=".01" value=".62"></label>
+			</div>
+			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
+			<dl class="field-keys">
+				<dt>F</dt><dd>Harvest, craft, douse fire or use a skiff</dd>
+				<dt>X</dt><dd>Hold to dive, release to surface</dd>
+				<dt>E</dt><dd>Dash or break thin ice</dd>
+				<dt>L</dt><dd>Point to the next local landmark</dd>
+				<dt>M</dt><dd>Chart water routes and ice</dd>
+				<dt>H</dt><dd>Hide the interface</dd>
+			</dl>
+		</section>
+		<footer><a href="/">← World atlas</a><button type="button">Reset</button></footer>`;
+	const tabs = [...panel.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+	const sections = tabs.map(tab => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!);
+	function selectSection(index: number) {
+		for (const [i, tab] of tabs.entries()) {
+			tab.setAttribute('aria-selected', String(index === i));
+			tab.tabIndex = index === i ? 0 : -1;
+			sections[i].hidden = i !== index;
+		}
+	}
+	for (const [i, tab] of tabs.entries()) {
+		tab.onclick = () => {
+			selectSection(i);
+			tab.blur();
+		};
+		tab.onkeydown = (e) => {
+			if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+			e.preventDefault();
+			const delta = e.key === 'ArrowRight' ? 1 : -1;
+			const index = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + delta + tabs.length) % tabs.length;
+			selectSection(index);
+			tabs[index].focus();
+		};
+	}
+	const requested = params.get('panel');
+	const defaultPanel = params.get('find') === 'home' || params.get('roots') === '1' ? 'land' : 'sky';
+	const start = tabs.findIndex(t => t.id === (requested ?? defaultPanel) + '-tab');
+	selectSection(Math.max(0, start));
 	const select = (name: string) => panel.querySelector<HTMLSelectElement>(`[name="${name}"]`)!;
 	const rate = select('rate');
 	const season = select('season');
 	const station = panel.querySelector<HTMLElement>('.habitat-forecast')!;
 	const observations = station.querySelector('span')!;
 	const previewNote = station.querySelector('small')!;
+	const chart = outlook(station, signal);
 	let lastInfo: ExpeditionInfo | undefined;
 	const weather = select('weather');
 	const formation = select('clouds');
@@ -154,7 +200,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	volume.addEventListener('input', () => sound.volume(volume.valueAsNumber));
 	const sun = panel.querySelector<HTMLInputElement>('#habitat-hour')!;
 	const flashes = panel.querySelector<HTMLInputElement>('[name="flashes"]')!;
-	const output = panel.querySelector('output')!;
+	const output = panel.querySelector('#sky-options output')!;
 	const shore = [...panel.querySelectorAll<HTMLInputElement>('.habitat-shore input[type=range]')];
 	const roots = panel.querySelector<HTMLInputElement>('[name=roots]')!;
 	roots.checked = params.get('roots') === '1';
@@ -338,6 +384,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	clock.onclick = nextHour;
 	panel.querySelector('button')!.onclick = () => show(false);
 	panel.querySelector<HTMLButtonElement>('footer button')!.onclick = () => {
+		chart.reset();
 		sun.valueAsNumber = 17.95;
 		rate.value = '0';
 		season.value = 'live';
@@ -362,13 +409,13 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 		remember();
 	};
 	panel.addEventListener('input', (event) => {
-		if (event.target === audio || event.target === volume || event.target === finish || event.target === source) return;
+		if (event.target === chart.input || event.target === audio || event.target === volume || event.target === finish || event.target === source) return;
 		if (event.target === sun) rate.value = '0';
 		apply();
 	});
 	panel.addEventListener('change', (event) => {
 		if (event.target instanceof HTMLSelectElement) event.target.blur();
-		if (event.target !== volume && event.target !== audio && event.target !== source) remember();
+		if (event.target !== chart.input && event.target !== volume && event.target !== audio && event.target !== source) remember();
 	});
 	panel.addEventListener('keydown', (e) => {
 		if (e.key === 'Tab') return;
@@ -437,8 +484,9 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 				display(now);
 			}
 			const phase = mode === 0 ? live : weather.value === 'front' ? 0 : phases.indexOf(modes[mode]);
-			if (info?.epoch && !panel.hidden && info !== lastInfo) {
+			if (info?.epoch && !panel.hidden && !sections[0].hidden && info !== lastInfo) {
 				const text = forecast(info);
+				chart.update(view, info.epoch);
 				if (text !== observations.textContent) observations.textContent = text;
 				station.hidden = false;
 				previewNote.hidden = mode === 0 && season.value === 'live';
