@@ -2,6 +2,7 @@
 //! contacts remain in absolute room space; only their GPU upload is rebased.
 //! Roofs are rasterized once from the actual streamed architecture batch.
 use super::*;
+use crate::exposure::SurfaceRain;
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_world::{
     architecture::{Mesh as Architecture, Surface},
@@ -333,6 +334,8 @@ struct SurfacePool {
     patches: Vec<Patch>,
     plant_revision: u32,
     leaf_center: Vector3,
+    wet_epoch: u64,
+    wetness: f64,
 }
 struct Tile {
     seed: u32,
@@ -366,6 +369,8 @@ impl Tile {
             patches,
             plant_revision: room.plant_revision,
             leaf_center: listener,
+            wet_epoch: u64::MAX,
+            wetness: 0.,
         });
         Ok(())
     }
@@ -385,6 +390,8 @@ struct PatchHost<'a> {
     time: f64,
     wind: f64,
     hits: &'a mut Vec<DripHit>,
+    rain: SurfaceRain,
+    rain_budget: f64,
 }
 impl RunoffHost for PatchHost<'_> {
     fn surface(&mut self, surface: usize, uv: Vector2) -> Vector3 {
@@ -402,7 +409,9 @@ impl RunoffHost for PatchHost<'_> {
         )
     }
     fn visibility(&self, surface: usize) -> f64 {
-        self.patches[surface].exposure
+        let patch = &self.patches[surface];
+        let mid = patch.midpoint();
+        patch.exposure * self.rain.fraction([mid.x, mid.z], self.rain_budget)
     }
     fn ground(&mut self, p: Vector2) -> Option<f64> {
         let abs = p + center(self.room);
@@ -554,6 +563,8 @@ impl PrecipitationHost for FieldHost<'_> {
                 time: self.time,
                 wind: self.wind,
                 hits: self.hits,
+                rain: SurfaceRain::Fixed(1.),
+                rain_budget: 1.,
             };
             let local_segment = RainSegment {
                 start: local(segment.start, k),
@@ -879,15 +890,22 @@ impl Rain {
                 continue;
             };
             let Some(room) = rooms.get(&k) else { continue };
-            let source_rain = self.storm.map_or(rain, |storm| {
+            let patch_rain = self.storm.map_or(SurfaceRain::Fixed(rain), |storm| {
                 let p = center(k);
-                let band = f64::from(storm.rain_at([p.x, -p.y]));
-                if storm.live_temperature {
-                    band * (1. - precipitation_cold(&temperature, p))
-                } else {
-                    band
+                SurfaceRain::Band {
+                    front: [storm.front[0] - p.x, storm.front[1] + p.y],
+                    heading: storm.heading,
+                    width: storm.width,
+                    peak: storm.rain,
+                    cold: storm.live_temperature.then(|| {
+                        temperature
+                            .iter()
+                            .find(|(key, _)| *key == k)
+                            .map_or(WaterField([0.; 4]), |(_, field)| *field)
+                    }),
                 }
             });
+            let source_rain = patch_rain.budget();
             runoff_controls.rain = source_rain * 0.72;
             if source_rain > 0.018 {
                 tile.ensure_pool(room, local(listener, k))?;
@@ -898,6 +916,20 @@ impl Rain {
             if source_rain <= 0.018 && pool.solver.drops().is_empty() {
                 continue;
             }
+            // Retained leaf/roof water follows the local climate clock. A
+            // short cache keeps the drying controls independent of the eye.
+            runoff_controls.water = if let Some(storm) = self.storm.filter(|f| f.live_temperature) {
+                let epoch = (storm.elapsed * 4.).floor() as u64;
+                if pool.wet_epoch != epoch {
+                    pool.wet_epoch = epoch;
+                    pool.wetness = f64::from(
+                        living::fuel_weather(&room.context, [0.; 2], epoch as f64 * 0.25).wetness,
+                    );
+                }
+                pool.wetness
+            } else {
+                sky.weather.deposits.leaf_water
+            };
             let mut host = PatchHost {
                 patches: &pool.patches,
                 rooms,
@@ -906,6 +938,8 @@ impl Rain {
                 time,
                 wind: wind_force,
                 hits: &mut self.hits,
+                rain: patch_rain,
+                rain_budget: source_rain,
             };
             pool.solver
                 .update(runoff_controls, dt, &mut host)
