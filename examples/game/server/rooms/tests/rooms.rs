@@ -221,6 +221,66 @@ fn tickets_from_previous_workers_still_carry_motion() {
 }
 
 #[test]
+fn a_delayed_skiff_arrives_with_the_receiving_rooms_current_before_any_input() {
+    use game_sim::mobpit::{living, PitRoomContext, PitState};
+
+    let clock = ManualClock::new().with_unix_origin_ms(27_500);
+    let mut room = host("pit.6.9", &clock);
+    let ctx = PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 6,
+        y: 9,
+    };
+    let carried = PitState {
+        y: -19.35,
+        z: -0.72,
+        vy: 4.5,
+        travel: living::BOAT,
+        // A pre-admission sample of the same channel, several seconds old.
+        ambient: living::WaterContact::at(
+            &ctx,
+            living::water_field(&ctx, 23.),
+            23.,
+            [0., -19.35],
+            false,
+        )
+        .encode(),
+        ..Default::default()
+    };
+    let transfer = Transfer {
+        claims: TicketClaims::new("mariner", "pit.6.9", u64::MAX, "skiff", Role::Player),
+        source_zone: "pit.6.8".into(),
+        issuer: "test".into(),
+        generation: 0,
+        carried: distributed_game::codec::to_bytes(&carried),
+        departed_at_ms: 23_000,
+    };
+    let joined = room
+        .join_transfer(&transfer, 0, "")
+        .expect("arrive by skiff");
+    let Viewer::Player(id) = joined.viewer else {
+        panic!("player")
+    };
+    let (at, _) = room.zone().player_state(id).unwrap();
+    let current = living::WaterContact::at(
+        &ctx,
+        living::water_field(&ctx, 27.5),
+        27.5,
+        [at.x, at.y],
+        false,
+    )
+    .encode();
+    assert_ne!(current, carried.ambient, "fixture has changing current");
+    assert_eq!(
+        at,
+        game_sim::mobpit::canonicalize(PitState {
+            ambient: current,
+            ..carried
+        })
+    );
+}
+
+#[test]
 fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
     use distributed_game::ZoneInbound;
     use mobpit_rooms::PitMessage;

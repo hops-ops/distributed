@@ -2278,7 +2278,6 @@ impl Zone for MobPit {
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
         let (state, credits, combat, approach, fractures) = transfer::decode(&carried);
-        let shared_fractures = !fractures.is_empty();
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
@@ -2303,9 +2302,10 @@ impl Zone for MobPit {
                 })
             })
             .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
-        if shared_fractures {
-            at.ambient = self.landscape.ambient(at);
-        }
+        // Admission can trail departure by several water updates. Keep
+        // the signed motion and travel mode but start prediction with
+        // this room's live stage, current and support under the hull.
+        at.ambient = self.landscape.ambient(at);
         // A reconnect-grace slot can still exist after a doorway bounce.
         // The new signed payload owns combat state, including when returning.
         let previous = self.players.remove(&player);
