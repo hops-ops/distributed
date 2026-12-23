@@ -1057,7 +1057,11 @@ impl RoomChunk {
                     if self.fields.contains([x, y], 0.45) {
                         return false;
                     }
-                    if surrounding.is_none() && r.pebble.is_none() && !r.species.info().aquatic() {
+                    if surrounding.is_none()
+                        && r.strand.is_none()
+                        && r.pebble.is_none()
+                        && !r.species.info().aquatic()
+                    {
                         if let Some(coast) = &self.coast {
                             let salt = coast.exposure([x, y]);
                             let h = -crate::hydrology::water_depth(r.position[1]);

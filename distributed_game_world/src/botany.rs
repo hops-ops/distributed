@@ -311,6 +311,13 @@ impl PlantState {
     }
 }
 
+/// Compact, salt-adapted cover and stranded timber sampled on flooded banks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Strand {
+    Fringe,
+    Driftwood,
+}
+
 /// A persistent placement. Geometry detail, masks and harvest state are separate
 /// from the identity so streaming or mowing cannot move a neighbouring plant.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -332,6 +339,7 @@ pub struct Root {
     pub undergrowth: bool,
     /// Small non-colliding shale fragments attached to the sampled soil.
     pub pebble: Option<f32>,
+    pub strand: Option<Strand>,
 }
 impl Root {
     pub fn new(species: Species, position: Vec3, seed: u32) -> Self {
@@ -361,6 +369,7 @@ impl Root {
             surface: None,
             undergrowth: false,
             pebble: None,
+            strand: None,
         }
     }
     pub fn surface_cover(profile: u8, position: Vec3, radius: f32, seed: u32) -> Option<Self> {
@@ -381,6 +390,15 @@ impl Root {
         root.height = radius * 0.36;
         root.pebble = Some(radius);
         root.undergrowth = true;
+        Some(root)
+    }
+    pub fn driftwood(position: Vec3, length: f32, seed: u32) -> Option<Self> {
+        if !length.is_finite() || length <= 0. {
+            return None;
+        }
+        let mut root = Self::new(Species::DryStems, position, seed);
+        root.height = length;
+        root.strand = Some(Strand::Driftwood);
         Some(root)
     }
     pub fn pick(&mut self, fraction: f32) {

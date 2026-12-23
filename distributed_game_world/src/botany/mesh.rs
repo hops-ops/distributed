@@ -2,7 +2,7 @@
 //! blossoms attach to shared stems; reef bodies use capped radial sections.
 use super::{
     mix, pigment, ramp, shade, unit, Detail, Harvest, Recipe, Rgb, Root, Season, Species,
-    SpeciesInfo, Vec3,
+    SpeciesInfo, Strand, Vec3,
 };
 use std::f32::consts::TAU;
 
@@ -156,6 +156,21 @@ impl Mesh {
                 let start = mesh.wind.len();
                 generate(&mut mesh, root, detail);
                 annotate(root, &mut mesh.wind[start..]);
+                continue;
+            }
+            if root.strand.is_some() {
+                // The narrow fringe has a fixed small placement budget. Keep
+                // larger clumps and driftwood readable across the water.
+                if detail >= Detail::Mid || rank > 0.48 {
+                    let start = mesh.wind.len();
+                    let level = match detail {
+                        Detail::Near | Detail::Macro => Detail::Mid,
+                        Detail::Mid => Detail::Far,
+                        Detail::Far | Detail::Stand => Detail::Stand,
+                    };
+                    generate(&mut mesh, root, level);
+                    annotate(root, &mut mesh.wind[start..]);
+                }
                 continue;
             }
             let dense = matches!(recipe, Recipe::Grass | Recipe::StrapFern | Recipe::Rosette);
@@ -2213,7 +2228,42 @@ fn pebble_mesh(mesh: &mut Mesh, root: &Root, radius: f32, detail: Detail) {
         mesh.tri(tip, a + 1, b + 1);
     }
 }
+fn driftwood_mesh(mesh: &mut Mesh, root: &Root, detail: Detail) {
+    let bark = mix(
+        pigment(0x6b503a),
+        pigment(0xa79b79),
+        unit(root.seed ^ 0xa433),
+    );
+    let pale = pigment(0xc7b391);
+    let mut painter = Painter {
+        mesh,
+        root,
+        detail,
+        h: root.height,
+        stretch: 1.,
+        leaf: bark,
+        tip: pale,
+        accent: pale,
+        phase: 0.,
+        flexibility: 0.,
+    };
+    // Half-buried tapered pieces, bleached cracks and a broken side fork.
+    for (a, b, width, color) in [
+        ([-0.48, 0.025, -0.05], [-0.12, 0.06, 0.02], 0.09, bark),
+        ([-0.12, 0.06, 0.02], [0.22, 0.07, -0.008], 0.067, bark),
+        ([0.22, 0.07, -0.008], [0.48, 0.09, 0.04], 0.046, pale),
+        ([-0.12, 0.06, 0.02], [0.08, 0.14, 0.27], 0.055, bark),
+        ([0.08, 0.14, 0.27], [0.19, 0.15, 0.37], 0.031, pale),
+    ] {
+        painter.stem(a, b, width, color, Organ::Tissue);
+    }
+}
+
 fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
+    if root.strand == Some(Strand::Driftwood) {
+        driftwood_mesh(mesh, root, detail);
+        return;
+    }
     if let Some(radius) = root.pebble {
         pebble_mesh(mesh, root, radius, detail);
         return;

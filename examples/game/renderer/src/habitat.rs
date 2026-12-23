@@ -1,6 +1,7 @@
 //! Mob Pit supplies climate and playable-space masks. Geometry stays in room
 //! coordinates and inherits the same floating origin as the collision floor.
 mod fields;
+mod fringe;
 mod garden;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use fields::{profile as field_profile, FieldPlan};
@@ -64,19 +65,45 @@ pub(crate) fn coastal_soil(
         .flat_map(|&[x, h, y]| {
             // Bake the contact shade into the same sample as the soil. Taper
             // it at the tile cut so both owners still agree on every seam.
+            let depth = water_depth(h);
+            let exposure = if (-0.85..=0.19).contains(&depth) {
+                coast.exposure([x, y])
+            } else {
+                0.
+            };
             let mut shade = 0_f32;
+            let mut apron = 0_f32;
             for o in &layout.obstacles {
                 let delta = (x - o.x).powi(2) + (y - o.y).powi(2);
-                let reach = o.r + 1.1;
+                let reach = o.r + if exposure > 0. { 3.8 } else { 1.1 };
                 if delta < reach * reach {
-                    shade = shade.max((reach - delta.sqrt()).min(1.));
+                    let distance = delta.sqrt();
+                    shade = shade.max((o.r + 1.1 - distance).clamp(0., 1.));
+                    apron = apron.max(((reach - distance) / 2.).clamp(0., 1.));
                 }
             }
             let edge = (HALF - x.abs().max(y.abs())).clamp(0., 1.);
-            let wet = (1. + (water_depth(h)) / 0.1).clamp(0., 1.);
-            coast
-                .pigment([x, y], -water_depth(h), site(ctx, x, y))
-                .map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet))
+            let wet = (1. + depth / 0.1).clamp(0., 1.);
+            let environment = site(ctx, x, y);
+            let mut color = coast.pigment([x, y], -depth, environment);
+            // Irregular deposits of mineral silt and wind-exposed turf on
+            // wet foundations. Bare sandy lanes still show through between
+            // bands of vegetation; the material fades at room boundaries.
+            if apron > 0. && exposure > 0. {
+                let band =
+                    ((depth + 0.85) / 0.32).clamp(0., 1.) * ((0.19 - depth) / 0.19).clamp(0., 1.);
+                let patch = ((environment.patch - 0.33) / 0.40).clamp(0., 1.);
+                let patch = patch * patch * (3. - 2. * patch);
+                let shade = (0.10 + 0.54 * patch) * apron * edge * exposure * band;
+                let mineral = match layout.biome {
+                    0 => [0.29, 0.30, 0.23],
+                    1 => [0.38, 0.28, 0.13],
+                    2 => [0.24, 0.29, 0.13],
+                    _ => [0.31, 0.36, 0.17],
+                };
+                color = std::array::from_fn(|i| color[i] + (mineral[i] - color[i]) * shade);
+            }
+            color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet))
         })
         .collect()
 }
@@ -343,6 +370,9 @@ pub(crate) fn plants_with_garden(
             stand.push(root);
         }
     }
+    if matches!(biome, Biome::Auto) {
+        fringe::append(&mut stand, ctx, layout, terrain, occupied);
+    }
     stand
 }
 
@@ -453,10 +483,11 @@ pub(crate) fn append_ash(
     const SIDE: usize = 80;
     const STEP: f32 = 0.5;
     let mut burn = [0_u8; SIDE * SIDE];
-    for root in placements
-        .iter()
-        .filter(|r| r.pebble.is_none() && !r.species.info().aquatic())
-    {
+    for root in placements.iter().filter(|r| {
+        r.pebble.is_none()
+            && r.strand != Some(botany::Strand::Driftwood)
+            && !r.species.info().aquatic()
+    }) {
         let [x, _, z] = root.position;
         let scar = scars.at([x, z]);
         if scar.char <= 0.01 {
@@ -554,7 +585,10 @@ pub(crate) fn apply_ecology(
     if forest && apply_succession(root, age, humidity, scar.char, scar.heat) {
         return;
     }
-    if root.pebble.is_some() || root.species.info().aquatic() {
+    if root.pebble.is_some()
+        || root.strand == Some(botany::Strand::Driftwood)
+        || root.species.info().aquatic()
+    {
         return;
     }
     let variation = grid::unit(root.seed);
@@ -571,6 +605,7 @@ pub(crate) fn apply_ecology(
     // fruit tree keeps its woody framework, while its crown sheds foliage.
     if scar.char >= 6. / 7.
         && !root.undergrowth
+        && root.strand.is_none()
         && root.surface.is_none()
         && !(root.species == Species::Fig && root.height > 2.)
         && grid::unit(root.seed ^ 0x861a) < 0.24
@@ -589,7 +624,10 @@ pub(crate) fn apply_ecology(
 
 /// Sample damage onto the original seeded stand before building cover.
 pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, char: f32) {
-    if root.pebble.is_some() || root.species.info().aquatic() {
+    if root.pebble.is_some()
+        || root.strand == Some(botany::Strand::Driftwood)
+        || root.species.info().aquatic()
+    {
         return;
     }
     // A cultivated plot that has passed the authority's scar threshold
@@ -811,10 +849,11 @@ mod tests {
             ]))
         };
         let mut counts = [0; CELLS];
-        for root in roots
-            .iter()
-            .filter(|r| r.pebble.is_none() && !r.species.info().aquatic())
-        {
+        for root in roots.iter().filter(|r| {
+            r.pebble.is_none()
+                && r.strand != Some(botany::Strand::Driftwood)
+                && !r.species.info().aquatic()
+        }) {
             counts[index(root)] += 1;
         }
         let cell = counts.iter().enumerate().max_by_key(|(_, n)| *n).unwrap().0;

@@ -93,6 +93,7 @@ fn species(guild: Guild, ground_cover: bool, moisture: f32, key: u32) -> Species
 /// Returns false for inert stones, aquatic plants and the cultivated tree.
 pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
     if root.pebble.is_some()
+        || root.strand.is_some()
         || root.species.info().aquatic()
         || root.state.cultivated
         || (root.species == Species::Fig && root.height > 2.)
