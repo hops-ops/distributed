@@ -35,6 +35,50 @@ pub fn survey(seed: u32, room: (i32, i32), x: f32, y: f32) -> WaterSample {
     water::sample(|salt, spacing| grid::noise(seed, salt, room, local, spacing))
 }
 
+/// Marine exposure for the native atlas and terrain materials. Use the
+/// owner's local coordinates, including for the dry side of a room cut.
+pub fn coast(seed: u32, room: (i32, i32)) -> water::coast::Coast {
+    water::coast::Coast::survey(ROOM_SIZE, |[x, y]| {
+        let delta = (owner(x), owner(y));
+        survey(
+            seed,
+            offset(room, delta),
+            x - delta.0 as f32 * ROOM_SIZE,
+            y - delta.1 as f32 * ROOM_SIZE,
+        )
+        .sea
+    })
+}
+
+/// A true continental edge has both an exposed marine shelf and a dry
+/// hinterland. Open stretches of it before computing foundation levels.
+/// Otherwise every tree or brazier reserves a circular island in the surf.
+/// Preserve rock headlands, purpose-built structures and offshore ruins.
+pub(super) fn open_beach(seed: u32, room: (i32, i32), props: &mut Vec<Obstacle>) {
+    let sea = |x, y| survey(seed, room, x, y).sea;
+    let mut inland = false;
+    let mut exposed = false;
+    for y in [-16., 0., 16.] {
+        for x in [-16., 0., 16.] {
+            let water = sea(x, y);
+            inland |= water <= 0.01;
+            exposed |= water >= 0.45;
+        }
+    }
+    if !inland || !exposed {
+        return;
+    }
+    props.retain(|o| {
+        if o.look >= 3 || (o.look == 1 && o.r >= 1.6) {
+            return true;
+        }
+        let r = o.r + 1.75;
+        [[0., 0.], [r, 0.], [-r, 0.], [0., r], [0., -r]]
+            .into_iter()
+            .all(|[dx, dy]| sea(o.x + dx, o.y + dy) < 0.08)
+    });
+}
+
 fn owner(p: f32) -> i32 {
     if p >= arena::HALF {
         1
@@ -177,8 +221,8 @@ impl SurveyGrid {
             CHANNELS.map(|(salt, spacing)| NoiseWindow::new(seed, salt, spacing, [&x, &y]));
         Self { channels }
     }
-    fn sample(&self, i: usize, j: usize) -> WaterSample {
-        water::sample(|salt, _| {
+    fn sample(&self, i: usize, j: usize) -> water::Survey {
+        water::survey(|salt, _| {
             let channel = match salt {
                 234 => 0,
                 235 => 1,
@@ -356,8 +400,8 @@ impl Catchment {
         Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated()
     }
 
-    fn bed(&self, x: f32, y: f32, sample: WaterSample) -> f32 {
-        let mut signal = sample.depth;
+    fn bed(&self, x: f32, y: f32, field: water::Survey) -> f32 {
+        let mut signal = field.foreshore_depth;
         let half = arena::HALF;
         let dx = x.abs() - half;
         let dy = y.abs() - half;
@@ -417,7 +461,7 @@ impl Catchment {
         // A river may have a strong depth signal but no access to the sea.
         // Only the sea channel opens the shelf. Use the same footing taper
         // for the entire cut, including the 2 m shared handoff apron.
-        let offshore = ease((sample.sea - 0.44) / 0.56);
+        let offshore = ease((field.water.sea - 0.61) / 0.39);
         let shelf = (BASIN.minimum() - REEF_FLOOR) * offshore;
         let incision = (BASIN.incision(signal) + shelf).min(0.42 * clearance.max(0.));
         (datum - incision).max(REEF_FLOOR)
@@ -457,7 +501,7 @@ mod tests {
                         x - a as f32 * ROOM_SIZE,
                         y - b as f32 * ROOM_SIZE,
                     );
-                    let actual = window.sample(i, j);
+                    let actual = window.sample(i, j).water;
                     assert_eq!(
                         [actual.depth, actual.sea, actual.flow].map(f32::to_bits),
                         [expected.depth, expected.sea, expected.flow].map(f32::to_bits),

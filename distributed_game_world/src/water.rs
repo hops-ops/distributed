@@ -11,6 +11,20 @@ pub struct WaterSample {
 /// (channel, wavelength in metres). Depth is signed, in metres. The other
 /// channels describe sea exposure and river current on a unit scale.
 pub fn sample(n: impl Fn(u32, i32) -> f32) -> WaterSample {
+    survey(n).water
+}
+
+/// Regional drainage and the signed cut used to shape a sandy coast.
+/// Keep channel membership independent of the tide and coastal sediment.
+#[derive(Clone, Copy)]
+pub struct Survey {
+    pub water: WaterSample,
+    pub foreshore_depth: f32,
+}
+
+/// Sample both signals in one evaluation of the noise fields. Use
+/// `water.depth` to connect rivers and coves before grading the foreshore.
+pub fn survey(n: impl Fn(u32, i32) -> f32) -> Survey {
     // A continental-scale water table, broken up by shoals and coastal inlets.
     let continental = 0.72 * n(234, 256) + 0.20 * n(235, 64) + 0.08 * n(236, 16);
     let sea = (0.34 - continental) * 3.0;
@@ -20,11 +34,13 @@ pub fn sample(n: impl Fn(u32, i32) -> f32) -> WaterSample {
     let river = (0.038 - (drainage - 0.5).abs()) * 4.8;
     // Water retained in smaller closed basins between the larger waterways.
     let basin = (0.31 - (0.72 * n(207, 16) + 0.28 * n(208, 8))) * 1.7;
-    let depth = sea.max(river).max(basin);
-    WaterSample {
-        depth,
-        sea: (sea * 4.0).clamp(0.0, 1.0),
-        flow: (river * 5.0).clamp(0.0, 1.0),
+    Survey {
+        water: WaterSample {
+            depth: sea.max(river).max(basin),
+            sea: (sea * 4.0).clamp(0.0, 1.0),
+            flow: (river * 5.0).clamp(0.0, 1.0),
+        },
+        foreshore_depth: coast::foreshore(sea).max(river).max(basin),
     }
 }
 
@@ -32,6 +48,7 @@ pub fn sample(n: impl Fn(u32, i32) -> f32) -> WaterSample {
 pub mod boats;
 #[cfg(feature = "presentation")]
 pub mod breaker;
+pub mod coast;
 pub mod hydraulics;
 #[cfg(feature = "presentation")]
 pub mod ice;

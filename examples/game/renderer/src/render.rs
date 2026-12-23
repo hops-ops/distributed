@@ -21,6 +21,7 @@ use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
 use distributed_game_world::architecture::FireBowl;
 use distributed_game_world::botany::{self, Detail, Root, Season};
+use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
     floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
@@ -836,6 +837,7 @@ struct RoomChunk {
     refresh: bool,
     context: PitRoomContext,
     layout: PitRoomLayout,
+    coast: Option<Coast>,
     settlement: Option<crate::architecture::SettlementPlan>,
     landscape: Option<Object3D>,
     surface: Option<crate::hydrology::Water>,
@@ -1015,6 +1017,19 @@ impl RoomChunk {
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
+                    if vegetation.preset.is_none()
+                        && r.pebble.is_none()
+                        && !r.species.info().aquatic()
+                    {
+                        if let Some(coast) = &self.coast {
+                            let salt = coast.exposure([x, y]);
+                            let h = -crate::hydrology::water_depth(r.position[1]);
+                            let bare = ((0.52 - h) / 0.31).clamp(0., 1.);
+                            if game_sim::grid::unit(r.seed) < 0.96 * salt * bare {
+                                return false;
+                            }
+                        }
+                    }
                     let radius = if r.undergrowth {
                         0.28
                     } else {
@@ -1060,6 +1075,23 @@ impl RoomChunk {
                 self.plant_revision = self.plant_revision.wrapping_add(1);
             }
             let mut batch = habitat::Cover::grow_detail(&self.plants, detail);
+            if let Some(coast) = &self.coast {
+                let ctx = &self.context;
+                let seed = game_sim::grid::mix(ctx.seed, 0x5ea11, ctx.x, ctx.y);
+                let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
+                coast.append_wrack(
+                    &mut batch,
+                    seed,
+                    game_sim::mobpit::drainage::BASIN.level(),
+                    detail,
+                    |[x, z]| {
+                        if habitat::reserved(&self.layout, x, z) || roads.covers([x, z]) {
+                            return None;
+                        }
+                        self.terrain.surface(x, z)
+                    },
+                );
+            }
             habitat::append_ash(
                 &mut batch,
                 &self.placements,
@@ -1448,8 +1480,11 @@ impl Inner {
             node.name = format!("pit.{x}.{y}");
             node.scale.z = -1.0;
         }
-        let mut floor =
-            mesh_from_terrain(&ground, self.environment.as_ref().map(|_| (&ctx, &layout)))?;
+        let coast = self
+            .environment
+            .as_ref()
+            .map(|_| game_sim::mobpit::drainage::coast(seed, (x, y)));
+        let mut floor = mesh_from_terrain(&ground, coast.as_ref().map(|c| (&ctx, &layout, c)))?;
         if self.environment.is_some() {
             water::set_ground_phase(&mut floor, &ctx)?;
         }
@@ -1661,6 +1696,7 @@ impl Inner {
             }
         }
         Ok(RoomChunk {
+            coast,
             living: life::RoomLife::new(&ctx, &layout, &ground),
             waterfall: None,
             foundry: None,
@@ -3679,7 +3715,7 @@ fn set_colors(mesh: &mut BufferGeometry, colors: Vec<f32>) -> Result<(), String>
 
 fn mesh_from_terrain(
     terrain: &RoomTerrain,
-    habitat: Option<(&PitRoomContext, &PitRoomLayout)>,
+    habitat: Option<(&PitRoomContext, &PitRoomLayout, &Coast)>,
 ) -> Result<BufferGeometry, String> {
     let mut mesh = visible_terrain(terrain);
     if habitat.is_some() {
@@ -3694,10 +3730,24 @@ fn mesh_from_terrain(
             vec![0, 2, 1],
         );
     }
-    let colors = habitat.map(|(ctx, layout)| habitat::ground_colors(ctx, layout, &mesh.positions));
+    let colors = habitat.map(|(ctx, layout, coast)| {
+        let soil = habitat::coastal_soil(ctx, layout, &mesh.positions, coast);
+        // This floor is opaque. As with the masonry roles, use the fourth
+        // color channel for a material attribute, here continuous salinity.
+        mesh.positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(soil.as_chunks::<3>().0)
+            .flat_map(|(&[x, _, y], &[r, g, b])| [r, g, b, 1. + coast.exposure([x, y])])
+            .collect::<Vec<_>>()
+    });
     let mut geometry = mesh_from(mesh.positions, mesh.uvs, mesh.indices)?;
     if let Some(colors) = colors {
-        set_colors(&mut geometry, colors)?;
+        geometry.set_attribute(
+            "color",
+            Attribute::F32(BufferAttribute::new(colors, 4, false).map_err(|e| e.to_string())?),
+        );
     }
     Ok(geometry)
 }

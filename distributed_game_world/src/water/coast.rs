@@ -1,0 +1,136 @@
+//! A saltwater shoreline follows the nearby marine shelf. River and pool
+//! depth alone cannot paint a beach. The two-interval halo lets sand reach
+//! dry land and gives neighbouring tiles the same answer at their boundary.
+use crate::{mix, smooth, Site};
+
+/// Leave a gently shelving beach between the continent and the reef.
+/// This profile is applied only to the marine signal. Rivers still cut
+/// through an exposed strand, and deep ocean and uplands are unchanged.
+pub(super) fn foreshore(marine: f32) -> f32 {
+    let beach = smooth(-0.14, 0.08, marine) * (1. - smooth(0.12, 0.245, marine));
+    marine - 0.107 * beach
+}
+
+#[cfg(feature = "presentation")]
+mod wrack;
+
+/// Exposure to the open sea near the intertidal zone. Positions are metres
+/// about the centre of a square tile. The host determines the sea datum.
+pub struct Coast {
+    extent: f32,
+    steps: usize,
+    exposure: Vec<f32>,
+}
+impl Coast {
+    /// The callback receives tile-local positions, including a two-sample
+    /// margin outside this tile. Return the marine fraction, e.g. the
+    /// `sea` field of [super::WaterSample]. Resolve adjacent samples before
+    /// rounding coordinates to preserve agreement in distant regions.
+    pub fn survey(extent: f32, mut sea: impl FnMut([f32; 2]) -> f32) -> Self {
+        let steps = (extent / 2.5).ceil().clamp(1., 64.) as usize;
+        let side = steps + 5;
+        let axis = |i: usize| ((i as f32 - 2.) / steps as f32 - 0.5) * extent;
+        let mut field = Vec::with_capacity(side * side);
+        let mut marine = false;
+        for y in 0..side {
+            for x in 0..side {
+                let s = sea([axis(x), axis(y)]).clamp(0., 1.);
+                field.push(s);
+                marine |= s > 0.;
+            }
+        }
+        let mut exposure = Vec::new();
+        if marine {
+            exposure.reserve((steps + 1).pow(2));
+            for y in 0..=steps {
+                for x in 0..=steps {
+                    let mut reach = 0_f32;
+                    for j in 0..5 {
+                        for i in 0..5 {
+                            let d2 = (i as f32 - 2.).powi(2) + (j as f32 - 2.).powi(2);
+                            let amount = field[(y + j) * side + x + i];
+                            reach = reach.max(amount * (1. - 0.12 * d2));
+                        }
+                    }
+                    exposure.push(smooth(0.025, 0.60, reach));
+                }
+            }
+        }
+        Self {
+            extent,
+            steps,
+            exposure,
+        }
+    }
+
+    /// Bilinear sampling keeps the upper line of deposition continuous.
+    pub fn exposure(&self, [x, z]: [f32; 2]) -> f32 {
+        if self.exposure.is_empty() {
+            return 0.;
+        }
+        let axis = |p: f32| {
+            let u = (p / self.extent + 0.5).clamp(0., 1.) * self.steps as f32;
+            let i = u as usize;
+            (i, (i + 1).min(self.steps), u - i as f32)
+        };
+        let (i, ii, u) = axis(x);
+        let (j, jj, v) = axis(z);
+        let row = |y| {
+            let start: usize = y * (self.steps + 1);
+            (1. - u) * self.exposure[start + i] + u * self.exposure[start + ii]
+        };
+        (1. - v) * row(j) + v * row(jj)
+    }
+
+    /// Dry linear pigment. The host can add moving wetness, foam and
+    /// glints independently without regenerating the exposed sand field.
+    pub fn pigment(&self, p: [f32; 2], height_above_datum: f32, site: Site) -> [f32; 3] {
+        let soil = site.soil();
+        if self.exposure.is_empty() || !(-1.3..=1.1).contains(&height_above_datum) {
+            return soil;
+        }
+        let reach = self.exposure(p);
+        let top = 0.74 + 0.44 * (site.patch - 0.5);
+        let band =
+            smooth(-1.30, -0.28, height_above_datum) * (1. - smooth(0.22, top, height_above_datum));
+        // Shell-rich sand on an exposed shelf, darker fine minerals on
+        // the low strand. A dry ridge survives above the strandline.
+        let silt = smooth(-0.14, 0.42, height_above_datum);
+        let mineral = mix([0.64, 0.48, 0.26], [0.97, 0.82, 0.53], silt);
+        let warm = 0.82 + 0.24 * site.patch - 0.08 * site.moisture;
+        mix(soil, mineral.map(|v| v * warm), reach * band)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_marine_sand_crosses_the_shoreline_and_halo() {
+        let site = Site {
+            wear: 0.,
+            elevation: 0.25,
+            moisture: 0.4,
+            patch: 0.8,
+        };
+        let inland = Coast::survey(40., |_| 0.);
+        assert_eq!(inland.pigment([0.; 2], 0., site), site.soil());
+        // The source starts beyond the tile cut on the other side.
+        let shelf = |x: f32, z: f32| if x >= 22.5 && z > -9. { 1. } else { 0. };
+        let west = Coast::survey(40., |[x, z]| shelf(x, z));
+        let east = Coast::survey(40., |[x, z]| shelf(x + 40., z));
+        assert!(west.exposure([20., 0.]) > 0.95);
+        assert_eq!(west.exposure([10., 0.]), 0.);
+        assert_ne!(west.pigment([20., 0.], 0.1, site), site.soil());
+        for h in [-2., 1.2] {
+            assert_eq!(west.pigment([20., 0.], h, site), site.soil());
+        }
+        for i in 0..=80 {
+            let z = i as f32 * 0.5 - 20.;
+            assert_eq!(
+                west.pigment([20., z], 0.14, site),
+                east.pigment([-20., z], 0.14, site)
+            );
+        }
+    }
+}

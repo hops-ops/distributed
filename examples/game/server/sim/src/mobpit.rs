@@ -879,6 +879,9 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
         keep.extend(mobs.iter().map(|m| (m.x, m.y, 0.8 + GAP)));
         grow_foundations(seed, room, &keep, &flat, &holes, &mut placed);
     }
+    if !placed.is_empty() && boss_room(seed, hood_of(room)) != room {
+        drainage::open_beach(seed, room, &mut placed);
+    }
     (pattern, placed)
 }
 

@@ -41,7 +41,30 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let occlusion=clamp(2.*stones.w,.48,1.);
     let relief=clamp(1.+detail*(grain-.857)*2.75,.56,1.29);
     let earth=mix(pigment*mix(1.,occlusion,.55*detail),quartz,flecks);
-    let sand=earth*(1.09+.13*mottling-.33*wet)*relief;
+    // The marine contribution to the vertex pigment follows the static
+    // saltwater survey. Draw the wet fringe at the routed water height.
+    // Small random variations break up the glossy meniscus on rough ground.
+    let saline=clamp(s.color.a-1.,0.,1.);
+    let ridge=.047*mottling+.09*(soil-.8)+.04*(warp-.75);
+    let shore_height=s.position.y-climate.ground.w;
+    let pale=smoothstep(.03,.66,saline)*smoothstep(-1.32,-.24,shore_height)
+        *(1.-smoothstep(.27,.62,shore_height+ridge))*smoothstep(.61,.88,s.local_normal.y);
+    let swash=height+.033*mottling+.12*(grain-.86);
+    let film=max(bank.x,1.-smoothstep(.01,.072,swash))*pale;
+    let face=normalize(s.normal);
+    let eye=normalize(-s.view_position);
+    let gleam=pow(clamp(1.-abs(dot(face,eye)),0.,1.),3.);
+    let wet_sky=climate.haze.rgb*film*(.08+.54*gleam)*smoothstep(-.04,.015,swash);
+    let inland=earth*(1.09+.13*mottling-.33*wet)*relief;
+    // Fine shell sand has lower contrast than the riparian gravel, and
+    // a narrow iron-rich tidemark slightly above the free surface.
+    let tide=exp(-abs(shore_height-.18+ridge)*31.);
+    let dunes=.91+.045*mottling+.18*(grain-.75);
+    let mica=smoothstep(.10,.52,stones.z)*detail*(.26+.52*(1.-wet));
+    let calcite=mix(vec3(.96,.797,.525),vec3(.48,.315,.145),.42*mica+.24*tide);
+    let damp=clamp(1.-.38*film-.16*wet,.49,1.);
+    let contact=mix(.56,1.,smoothstep(.10,.57,s.color.r));
+    let sand=mix(inland,calcite*dunes*damp*contact+wet_sky,pale);
     // The retreating bore pins foam on an exposed bank while the liquid
     // sheet takes its remaining bubbles downstream. Let the stored film
     // and foam fade independently, breaking the metre-scale samples into
@@ -52,5 +75,5 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let frozen=clamp(.67*bank.y+.39*bank.z,0.,1.);
     let foam=mix(stranded,frozen,bank.w);
     let ground=mix(sand,vec3(.82,.94,.92),foam);
-    return vec4(mix(ground,vec3(.78,.86,.93)*(.9+.1*relief),frost*.79),base.a);
+    return vec4(mix(ground,vec3(.78,.86,.93)*(.9+.1*relief),frost*.79),1.);
 }

@@ -44,6 +44,16 @@ pub(crate) fn ground_colors(
     layout: &PitRoomLayout,
     positions: &[f32],
 ) -> Vec<f32> {
+    let coast = game_sim::mobpit::drainage::coast(ctx.seed, (ctx.x, ctx.y));
+    coastal_soil(ctx, layout, positions, &coast)
+}
+
+pub(crate) fn coastal_soil(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    positions: &[f32],
+    coast: &distributed_game_world::water::coast::Coast,
+) -> Vec<f32> {
     positions
         .as_chunks::<3>()
         .0
@@ -61,8 +71,8 @@ pub(crate) fn ground_colors(
             }
             let edge = (HALF - x.abs().max(y.abs())).clamp(0., 1.);
             let wet = (1. + (water_depth(h)) / 0.1).clamp(0., 1.);
-            site(ctx, x, y)
-                .soil()
+            coast
+                .pigment([x, y], -water_depth(h), site(ctx, x, y))
                 .map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet))
         })
         .collect()
@@ -76,7 +86,7 @@ fn garden_reserved(garden: GardenSite, x: f32, z: f32) -> bool {
     along <= 2.6 + 0.60 && across <= 1.8 + 0.60
 }
 
-fn reserved(pit: &PitRoomLayout, x: f32, y: f32) -> bool {
+pub(crate) fn reserved(pit: &PitRoomLayout, x: f32, y: f32) -> bool {
     let edge = x.abs().max(y.abs());
     if edge > HALF - 0.9
         || (edge > HALF - 4. && x.abs().min(y.abs()) < DOOR_HALF + 0.45)
