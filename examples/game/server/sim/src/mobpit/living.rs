@@ -1,6 +1,33 @@
 //! Terrain adapters for the shared environment. Local coordinates use the
 //! horizontal x/y axes of the authority, with z up.
 use super::{grid, PitRoomContext, PitRoomLayout, RoomTerrain};
+pub use distributed_game_world::ecology::Planting;
+
+/// Plant once after a harvest. Ignore the offer to let the same crop return.
+pub const SOW_WINDOW: u8 = 15;
+pub const SEED_COUNT: u8 = 31;
+
+/// Three ten-bit records share one optional update. Maturity remains
+/// independent in the four-byte crop and orchard growth field.
+pub fn pack_plantings(plots: [Planting; 3]) -> u32 {
+    plots.iter().enumerate().fold(0, |word, (i, p)| {
+        let code = u32::from(p.seed & SEED_COUNT)
+            | (u32::from(p.remaining.min(SOW_WINDOW)) << 5)
+            | (u32::from(p.sown) << 9);
+        word | (code << (10 * i))
+    })
+}
+
+pub fn unpack_plantings(word: u32) -> [Planting; 3] {
+    std::array::from_fn(|i| {
+        let code = word >> (10 * i);
+        Planting {
+            seed: code as u8 & SEED_COUNT,
+            remaining: (code >> 5) as u8 & SOW_WINDOW,
+            sown: code & (1 << 9) != 0,
+        }
+    })
+}
 
 /// The three plots are arrayed along the long axis, with a path either side.
 /// The soil follows the original terrain. These beds add no collision wall.

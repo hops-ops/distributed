@@ -60,7 +60,26 @@ pub struct PitInput {
     /// person) | [`PitInput::INTERACT`] (use or embark) |
     /// [`PitInput::DIVE`] (hold to descend).
     /// The exploration flag defers monster aggression until an attack.
-    #[buttons(dash, attack, jump, fire, no_comp, aim, interact, dive, explore)]
+    /// A sow request uses the high seven bits for the one-based seed
+    /// and bed. Both codes must be present in the same command frame.
+    #[buttons(
+        dash,
+        attack,
+        jump,
+        fire,
+        no_comp,
+        aim,
+        interact,
+        dive,
+        explore,
+        seed_one,
+        seed_two,
+        seed_four,
+        seed_eight,
+        seed_sixteen,
+        bed_one,
+        bed_two
+    )]
     pub buttons: u16,
     /// Aim yaw (radians from +x in the room's plane).
     #[quant(centered = 3.2, bits = 16)]
@@ -75,6 +94,19 @@ pub struct PitInput {
 }
 
 impl PitInput {
+    /// Return the targeted bed and variety without reusing an interaction,
+    /// movement or weapon field. A mixed command can never sow by accident.
+    pub fn sowing(self) -> Option<(usize, u8)> {
+        let other =
+            Self::DASH | Self::ATTACK | Self::JUMP | Self::FIRE | Self::INTERACT | Self::DIVE;
+        let seed = (self.buttons / Self::SEED_ONE) as u8 & living::SEED_COUNT;
+        let bed = self.buttons / Self::BED_ONE;
+        if self.buttons & other != 0 || seed == 0 || bed == 0 {
+            return None;
+        }
+        Some((usize::from(bed - 1), seed))
+    }
+
     /// The movement part (the Arena's step).
     pub fn movement(self) -> MoveInput {
         MoveInput {

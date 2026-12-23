@@ -56,11 +56,25 @@ fn remember_wet(history: &mut Vec<WetInterval>, index: u8, from: u32, duration: 
     history.push(interval);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct PlotPlanting {
+    seed: u8,
+    until: u32,
+    sown: bool,
+}
+
+fn no_plantings(plantings: &[PlotPlanting; 3]) -> bool {
+    *plantings == [PlotPlanting::default(); 3]
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Saved {
     second: u32,
     harvest: [u32; 3],
+    #[serde(skip_serializing_if = "no_plantings")]
+    plantings: [PlotPlanting; 3],
     fruit: u32,
     cracks: Vec<(u8, u32)>,
     fire: String,
@@ -97,6 +111,7 @@ pub(super) struct Landscape {
     field: WaterField,
     weather: Front,
     harvest: [u32; 3],
+    plantings: [PlotPlanting; 3],
     fruit: u32,
     pub cracks: u64,
     loads: [f32; PLATES],
@@ -143,6 +158,7 @@ impl Landscape {
             field: living::water_field(&context, seconds),
             weather: Front::at(context.seed, living::world(&context, [0.; 2]), seconds),
             harvest: [0; 3],
+            plantings: [PlotPlanting::default(); 3],
             fruit: 0,
             cracks: 0,
             loads: [0.; PLATES],
@@ -167,6 +183,7 @@ impl Landscape {
         Saved {
             second: self.second,
             harvest: self.harvest,
+            plantings: self.plantings,
             fruit: self.fruit,
             cracks: self
                 .thaw
@@ -197,6 +214,15 @@ impl Landscape {
 
     pub(super) fn restore(&mut self, saved: Saved) {
         self.harvest = saved.harvest;
+        self.plantings = saved.plantings;
+        for plot in &mut self.plantings {
+            if plot.seed > living::SEED_COUNT {
+                plot.seed = 0;
+            }
+            plot.until = plot
+                .until
+                .min(saved.second.saturating_add(u32::from(living::SOW_WINDOW)));
+        }
         self.fruit = saved.fruit;
         self.strike = saved.strike;
         self.ember_until = saved.ember_until;
@@ -242,6 +268,7 @@ impl Landscape {
             self.hops = 0;
         }
         self.strikes_since(saved.second, false, &saved.wet);
+        self.refresh_plantings();
         if gap < 90. {
             self.forge = Workshop::decode(saved.forge);
             self.forge.elapsed = saved.furnace_seconds.clamp(0., 80.).max(self.forge.elapsed);
@@ -268,6 +295,74 @@ impl Landscape {
         u32::from_le_bytes(std::array::from_fn(|i| {
             (self.growth(i) * 255.).round() as u8
         }))
+    }
+
+    pub(super) fn plantings(&self) -> u32 {
+        living::pack_plantings(std::array::from_fn(|i| {
+            let plot = self.plantings[i];
+            living::Planting {
+                seed: plot.seed,
+                remaining: plot
+                    .until
+                    .saturating_sub(self.second)
+                    .min(u32::from(living::SOW_WINDOW)) as u8,
+                sown: plot.sown && self.harvest[i] > self.second,
+            }
+        }))
+    }
+
+    /// Fire destroys the fresh seedling and the opportunity to sow.
+    /// Keep the selected species for the crop after recovery.
+    fn refresh_plantings(&mut self) {
+        let Some(garden) = self.sites.garden else {
+            self.plantings = [PlotPlanting::default(); 3];
+            return;
+        };
+        for (i, plot) in self.plantings.iter_mut().enumerate() {
+            if plot.until <= self.second {
+                plot.until = 0;
+            }
+            if self.harvest[i] <= self.second || plot.seed == 0 {
+                plot.sown = false;
+            }
+            if (plot.until != 0 || plot.sown)
+                && Scar::at(&self.woods.visible, living::uv(garden.plot(i))).harvest_blocked()
+            {
+                plot.until = 0;
+                plot.sown = false;
+            }
+        }
+    }
+
+    pub(super) fn sow(&mut self, state: MoveState, index: usize, seed: u8) -> &'static str {
+        self.refresh_plantings();
+        if index >= self.plantings.len() || !(1..=living::SEED_COUNT).contains(&seed) {
+            return "Invalid seed or plot";
+        }
+        if state.travel & living::MODE != living::FOOT || !state.grounded() {
+            return "Stand on the selected plot";
+        }
+        let point = [state.x, state.y];
+        let Some(garden) = self.sites.garden else {
+            return "No garden here";
+        };
+        if !garden.contains(point[0], point[1]) || self.sites.plot(point) != Some(index) {
+            return "Stand on the selected plot";
+        }
+        if Scar::at(&self.woods.visible, living::uv(garden.plot(index))).harvest_blocked() {
+            return "Plot recovering from fire";
+        }
+        let plot = &mut self.plantings[index];
+        if plot.until <= self.second {
+            return "Harvest before sowing";
+        }
+        *plot = PlotPlanting {
+            seed,
+            until: 0,
+            sown: true,
+        };
+        self.harvest[index] = self.second.saturating_add(living::REGROW[index]);
+        "Seed planted"
     }
 
     /// One survey per quarter second. Tick rate, lag compensation and the
@@ -338,9 +433,12 @@ impl Landscape {
                 let burn = self.woods.front.sample(x.into(), y.into());
                 if burn.heat > 0.45 {
                     self.harvest[i] = self.second.saturating_add(living::REGROW[i]);
+                    self.plantings[i].until = 0;
+                    self.plantings[i].sown = false;
                 }
             }
         }
+        self.refresh_plantings();
         self.heat(dt);
         self.windborne()
     }
@@ -399,6 +497,7 @@ impl Landscape {
                 }
             }
         }
+        self.refresh_plantings();
     }
 
     fn heat(&mut self, dt: f32) {
@@ -484,6 +583,7 @@ impl Landscape {
         {
             return false;
         }
+        self.refresh_plantings();
         self.hops = self.hops.max(hops.min(EMBER_LIMIT));
         self.fire_until = self.fire_until.max(self.second.saturating_add(18));
         true
@@ -660,6 +760,7 @@ impl Landscape {
                         age as f32,
                         (when - ember.sent) as f32,
                     );
+                    self.refresh_plantings();
                     return;
                 }
                 let current = living::fuel_weather_at_altitude(
@@ -671,6 +772,7 @@ impl Landscape {
                 let warm = site.elevation >= f64::from(self.field.at(living::uv(point)))
                     && self.woods.can_kindle(point, current, site.moisture);
                 self.woods.age_ember_with_warmth(point, age as f32, warm);
+                self.refresh_plantings();
             }
         }
     }
@@ -908,6 +1010,7 @@ impl Landscape {
     }
 
     fn douse(&mut self, point: [f32; 2], radius: f32) {
+        self.refresh_plantings();
         let at = self.second;
         let history = &mut self.wet_history;
         self.woods
@@ -947,6 +1050,8 @@ impl Landscape {
             self.fruit = self.second.saturating_add(living::FRUIT_TIME);
         } else {
             self.harvest[i] = self.second.saturating_add(living::REGROW[i]);
+            self.plantings[i].until = self.second.saturating_add(u32::from(living::SOW_WINDOW));
+            self.plantings[i].sown = false;
         }
         let healing = PLAYER_HP.saturating_sub(*hp).min(18);
         *hp += healing;

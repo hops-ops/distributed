@@ -1,6 +1,52 @@
 use super::*;
 use crate::mobpit::{crossing, into_neighbour, pit_room, terrain, RoomMovement, DEFAULT_SEED};
 
+#[test]
+fn sow_requests_and_three_published_beds_never_alias_another_command_or_plot() {
+    use crate::mobpit::PitInput as Input;
+    let open = Planting {
+        seed: 0,
+        remaining: SOW_WINDOW,
+        sown: false,
+    };
+    assert_eq!(unpack_plantings(0), [Planting::default(); 3]);
+    for index in 0..3 {
+        for seed in 1..=SEED_COUNT {
+            let buttons =
+                (Input::SEED_ONE * u16::from(seed)) | (Input::BED_ONE * (index as u16 + 1));
+            let choice = |buttons| {
+                Input {
+                    buttons,
+                    ..Default::default()
+                }
+                .sowing()
+            };
+            assert_eq!(
+                choice(buttons | Input::EXPLORE | Input::AIM),
+                Some((index, seed))
+            );
+            assert_eq!(choice(buttons & (Input::BED_ONE - 1)), None);
+            for other in [
+                Input::ATTACK,
+                Input::DASH,
+                Input::JUMP,
+                Input::FIRE,
+                Input::INTERACT,
+                Input::DIVE,
+            ] {
+                assert_eq!(choice(buttons | other), None);
+            }
+            let mut beds = [open; 3];
+            beds[index] = Planting {
+                seed,
+                sown: true,
+                remaining: 0,
+            };
+            assert_eq!(unpack_plantings(pack_plantings(beds)), beds);
+        }
+    }
+}
+
 fn room(x: i32, y: i32) -> PitRoomContext {
     PitRoomContext {
         seed: DEFAULT_SEED,

@@ -141,6 +141,177 @@ fn shared_harvest_is_single_use_and_regrows_while_the_room_sleeps() {
 }
 
 #[test]
+fn planting_is_a_single_use_shared_harvest_window() {
+    let mut land = patch(-12, 18, START);
+    let garden = land.sites.garden.unwrap();
+    let actor = standing(garden.plot(1));
+    let mut hp = 64;
+    let read = |land: &Landscape| living::unpack_plantings(land.plantings())[1];
+    assert_eq!(read(&land), living::Planting::default());
+    assert_eq!(land.sow(actor, 1, 4), "Harvest before sowing");
+    assert!(land.action(actor, &mut hp).is_some());
+    assert_eq!(hp, 82);
+    assert_eq!(read(&land).remaining, living::SOW_WINDOW);
+    let harvest = land.harvest;
+    for (state, plot, seed) in [
+        (actor, 1, 0),
+        (actor, 1, living::SEED_COUNT + 1),
+        (actor, 3, 4),
+        (actor, 0, 4),
+        (standing([19., 19.]), 1, 4),
+        (
+            MoveState {
+                travel: living::BOAT,
+                ..actor
+            },
+            1,
+            4,
+        ),
+        (
+            MoveState {
+                travel: living::SWIM,
+                ..actor
+            },
+            1,
+            4,
+        ),
+        (MoveState { air: 2, ..actor }, 1, 4),
+    ] {
+        assert_ne!(land.sow(state, plot, seed), "Seed planted");
+        assert_eq!(land.harvest, harvest);
+        assert_eq!(read(&land).remaining, living::SOW_WINDOW);
+    }
+    // A guest can take the once-only opportunity. A second request in the
+    // same authority tick must neither change the variety nor restart growth.
+    let mut guest = reopen(&land, 14);
+    assert_eq!(read(&guest).remaining, 1);
+    assert_eq!(guest.sow(actor, 1, living::SEED_COUNT), "Seed planted");
+    assert_eq!(
+        read(&guest),
+        living::Planting {
+            seed: living::SEED_COUNT,
+            remaining: 0,
+            sown: true
+        }
+    );
+    let end = guest.harvest[1];
+    assert_eq!(end, guest.second + living::REGROW[1]);
+    assert_eq!(guest.crops().to_le_bytes()[1], 0);
+    assert_eq!(guest.sow(actor, 1, 2), "Harvest before sowing");
+    assert_eq!(guest.harvest[1], end);
+    assert_eq!(read(&guest).seed, living::SEED_COUNT);
+    assert!(living::unpack_plantings(guest.plantings())
+        .iter()
+        .enumerate()
+        .all(|(i, p)| i == 1 || *p == living::Planting::default()));
+
+    let mut ready = reopen(&guest, living::REGROW[1]);
+    assert_eq!(
+        read(&ready),
+        living::Planting {
+            seed: living::SEED_COUNT,
+            remaining: 0,
+            sown: false
+        }
+    );
+    assert!(ready.action(actor, &mut hp).is_some());
+    assert_eq!(ready.sow(actor, 1, living::SEED_COUNT), "Seed planted");
+    let mut again = reopen(&ready, living::REGROW[1]);
+    assert!(again.action(actor, &mut hp).is_some());
+    assert_eq!(again.sow(actor, 1, 2), "Seed planted");
+    assert_eq!(read(&again).seed, 2);
+}
+
+#[test]
+fn expired_or_ignored_sowing_keeps_species_and_original_growth_across_sleep() {
+    let mut land = patch(-12, 18, START);
+    let actor = standing(land.sites.garden.unwrap().plot(0));
+    let mut hp = 64;
+    assert!(serde_json::to_value(land.snapshot())
+        .unwrap()
+        .get("plantings")
+        .is_none());
+    assert!(land.action(actor, &mut hp).is_some());
+    let end = land.harvest[0];
+    let current = serde_json::to_value(land.snapshot()).unwrap();
+    let mut legacy = current.clone();
+    legacy.as_object_mut().unwrap().remove("plantings");
+    let mut cold = patch(-12, 18, START + 1);
+    cold.restore(serde_json::from_value(legacy).unwrap());
+    assert_eq!(cold.plantings(), 0);
+    assert_eq!(cold.harvest[0], end);
+    assert_eq!(cold.sow(actor, 0, 8), "Harvest before sowing");
+    let mut expired = reopen(&land, u32::from(living::SOW_WINDOW));
+    assert_eq!(expired.plantings(), 0);
+    assert_eq!(expired.sow(actor, 0, 8), "Harvest before sowing");
+    assert_eq!(expired.harvest[0], end);
+    assert!(expired.growth(0) < 1.);
+
+    assert_eq!(land.sow(actor, 0, 7), "Seed planted");
+    let mut ready = reopen(&land, living::REGROW[0]);
+    assert!(ready.action(actor, &mut hp).is_some());
+    let end = ready.harvest[0];
+    let mut expired = reopen(&ready, u32::from(living::SOW_WINDOW));
+    assert_eq!(
+        living::unpack_plantings(expired.plantings())[0],
+        living::Planting {
+            seed: 7,
+            remaining: 0,
+            sown: false
+        }
+    );
+    assert_eq!(expired.sow(actor, 0, 8), "Harvest before sowing");
+    assert_eq!(expired.harvest[0], end);
+
+    let mut orchard = patch(-16, 16, START);
+    let fruit = standing(orchard.sites.tree.unwrap());
+    assert!(orchard.action(fruit, &mut hp).is_some());
+    assert_eq!(orchard.plantings(), 0);
+}
+
+#[test]
+fn fire_revokes_sowing_without_creating_a_window_or_losing_the_species() {
+    let mut land = patch(-12, 18, START);
+    let garden = land.sites.garden.unwrap();
+    let point = garden.plot(2);
+    let actor = standing(point);
+    let index = Scar::index(living::uv(point));
+    let mut hp = 64;
+    let read = |land: &Landscape| living::unpack_plantings(land.plantings())[2];
+    assert!(land.action(actor, &mut hp).is_some());
+    assert_eq!(land.sow(actor, 2, 10), "Seed planted");
+    assert!(read(&land).sown);
+
+    // A burning bed is extinguished through normal dousing, then reopened.
+    // Previously sown species survive even when the young plant was lost.
+    land.woods.front.heat[index] = 0.8;
+    land.woods.encode();
+    assert!(Scar::at(&land.woods.visible, living::uv(point)).harvest_blocked());
+    land.douse(point, 5.8);
+    assert_eq!(
+        read(&land),
+        living::Planting {
+            seed: 10,
+            remaining: 0,
+            sown: false
+        }
+    );
+    let mut recovered = reopen(&land, living::REGROW[2] + 180);
+    assert_eq!(read(&recovered), read(&land));
+    assert_eq!(recovered.sow(actor, 2, 4), "Harvest before sowing");
+    assert!(recovered.action(actor, &mut hp).is_some());
+    assert_eq!(read(&recovered).remaining, living::SOW_WINDOW);
+
+    recovered.woods.front.heat[index] = 0.8;
+    recovered.woods.encode();
+    assert_eq!(recovered.sow(actor, 2, 4), "Plot recovering from fire");
+    assert_eq!(read(&recovered).remaining, 0);
+    recovered.douse(point, 5.8);
+    assert_eq!(read(&recovered).seed, 10);
+    assert_ne!(recovered.sow(actor, 2, 4), "Seed planted");
+}
+
+#[test]
 fn winter_harvest_and_the_published_scar_gate_match_player_prompts() {
     let winter = (START..START + 1536)
         .find(|&second| living::year(rooms::DEFAULT_SEED, f64::from(second)) >= 0.75)

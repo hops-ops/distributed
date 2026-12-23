@@ -19,8 +19,9 @@ pub use mesh::{
     PlantTexture,
 };
 pub use planting::{
-    bed_plan, cell_seed, field_rows, habitat, habitats, lagoon_plan, scatter, Biome, FieldPattern,
-    FieldRows, HabitatSample, Obstacle, ObstacleMask, Placement, SiteSample, Sowing, TrackProfile,
+    bed_plan, cell_seed, field_rows, garden_seed_species, habitat, habitats, lagoon_plan, scatter,
+    seeded_garden_species, Biome, FieldPattern, FieldRows, HabitatSample, Obstacle, ObstacleMask,
+    Placement, SiteSample, Sowing, TrackProfile,
 };
 pub use succession::{forest_succession, Succession};
 pub use support::{

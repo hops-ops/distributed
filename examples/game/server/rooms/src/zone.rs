@@ -290,6 +290,8 @@ pub struct PitView {
     pub kills: u32,
     /// Active firebrand paths, empty when no embers are in flight.
     pub airborne: String,
+    /// Persistent species, remaining sow windows and fresh seedlings.
+    pub plantings: u32,
 }
 
 /// A player's durable progress (from the cell on join, after each settlement).
@@ -1542,6 +1544,12 @@ impl MobPit {
                         self.landscape.send_seam(ctx, to, notice);
                     }
                     Some("Ice fractured")
+                } else if let Some((plot, seed)) = input.sowing() {
+                    Some(if p.hp > 0 {
+                        self.landscape.sow(p.state, plot, seed)
+                    } else {
+                        "Stand on the selected plot"
+                    })
                 } else if action && p.state.travel & rooms::living::MODE == rooms::living::FOOT {
                     self.landscape.action(p.state, &mut p.hp)
                 } else {
@@ -2881,6 +2889,7 @@ impl Project<PitView> for MobPit {
             PitViewRest {
                 epoch: self.landscape.second,
                 crops: self.landscape.crops(),
+                plantings: self.landscape.plantings(),
                 strike: self.landscape.strike,
                 cracks_lo: self.landscape.cracks as u32,
                 cracks_hi: (self.landscape.cracks >> 32) as u32,

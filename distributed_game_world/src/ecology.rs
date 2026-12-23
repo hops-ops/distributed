@@ -8,6 +8,34 @@ pub mod woodland;
 pub use catchment::Catchment;
 pub use runoff::{drainage, Runoff, WaterField, MAX_RISE};
 
+/// Visible cultivation state for one plot. The host defines its seed
+/// catalogue and the time to maturity independently of botanical meshes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Planting {
+    /// Persistent variety. Zero keeps the plot's original seeded crop.
+    pub seed: u8,
+    /// Seconds in which the freshly harvested bed accepts a new variety.
+    pub remaining: u8,
+    /// True for the first growth cycle from seed, as opposed to regrowth.
+    pub sown: bool,
+}
+
+impl Planting {
+    /// Age a cached view without re-opening the planting window. Only a
+    /// new harvest can make a bed available again.
+    pub fn after_sleep(self, elapsed: u32, mature: bool) -> Self {
+        Self {
+            seed: self.seed,
+            remaining: if mature {
+                0
+            } else {
+                self.remaining.saturating_sub(elapsed.min(255) as u8)
+            },
+            sown: !mature && self.sown,
+        }
+    }
+}
+
 /// Period of a succession of fronts, in accelerated game seconds.
 pub const PERIOD: f64 = 192.;
 pub const SPEED: f64 = 3.6;

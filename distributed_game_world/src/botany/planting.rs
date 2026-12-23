@@ -8,6 +8,66 @@ pub fn cell_seed(seed: u32, x: i32, z: i32) -> u32 {
     h = (h ^ (h >> 13)).wrapping_mul(0xc2b2ae35);
     h ^ (h >> 16)
 }
+mod garden {
+    use super::{cell_seed, Species};
+    use Species::*;
+
+    const ROOTS: [Species; 10] = [
+        Carrot,
+        Beetroot,
+        Potato,
+        Leek,
+        GardenRadish,
+        Onion,
+        Garlic,
+        Parsnip,
+        Turnip,
+        FodderBeet,
+    ];
+    const FRUIT: [Species; 10] = [
+        Tomato, BellPepper, Strawberry, Cucumber, Raspberry, Bean, Pumpkin, Blueberry, Gooseberry,
+        Fig,
+    ];
+    const GREENS: [Species; 12] = [
+        Cabbage,
+        RedCabbage,
+        Savoy,
+        Cauliflower,
+        Kohlrabi,
+        BrusselsSprouts,
+        Chard,
+        Lettuce,
+        Kale,
+        Asparagus,
+        Parsley,
+        Endive,
+    ];
+
+    /// A stable, one-based choice catalog for the shared three-plot garden.
+    /// The existing automatically seeded fruit group can still select Fig.
+    pub fn garden_seed_species(seed: u8) -> Option<Species> {
+        let index = usize::from(seed.checked_sub(1)?);
+        ROOTS
+            .into_iter()
+            .chain(FRUIT[..9].iter().copied())
+            .chain(GREENS)
+            .nth(index)
+    }
+
+    /// The original survey mixes storage crops, fruit and leafy greens.
+    pub fn seeded_garden_species(site_seed: u32, index: usize) -> Species {
+        let kind = (index + site_seed as usize % 3) % 3;
+        let key = cell_seed(site_seed, index as i32, 0x29b);
+        let options: &[Species] = match kind {
+            0 => &ROOTS,
+            1 => &FRUIT,
+            _ => &GREENS,
+        };
+        options[key as usize % options.len()]
+    }
+}
+pub use garden::{garden_seed_species, seeded_garden_species};
+
 fn noise(seed: u32, x: f32, z: f32) -> f32 {
     let i = x.floor() as i32;
     let j = z.floor() as i32;
