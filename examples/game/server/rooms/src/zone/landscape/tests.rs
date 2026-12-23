@@ -210,7 +210,7 @@ fn laser_respects_the_resolved_segment_and_quenching_persists_across_sleep() {
 }
 
 #[test]
-fn embers_move_one_lane_downwind_with_bounded_neighbour_wakeups() {
+fn embers_move_one_lane_downwind_with_bounded_relays() {
     let mut source = patch(4, -17, START);
     let mut target = patch(5, -17, START);
     source.weather.rain = 0.;
@@ -311,4 +311,109 @@ fn a_fracture_in_the_shared_apron_survives_handoff_without_breaking_the_next_pla
         assert_eq!(local.fractured([before.x, before.y]), gap < CRACK_SECONDS);
         assert_eq!(owner.fractured([after.x, after.y]), gap < CRACK_SECONDS);
     }
+}
+
+#[test]
+fn cold_destination_merges_carried_and_durable_fractures_once() {
+    let mut west = patch(-15, -18, START);
+    let mut east = patch(-14, -18, START + 1);
+    let owner = east.context;
+    let plate = Plate::at(owner, [-19.75, -19.]);
+    let slot = plate.slot((west.context.x, west.context.y)).unwrap();
+    west.open_plate(slot, START + CRACK_SECONDS);
+    let carry = west.carried_fractures((-14, -18));
+    assert_eq!(
+        carry,
+        vec![Fracture {
+            plate,
+            until: START + CRACK_SECONDS
+        }]
+    );
+    // The zone message was refused before the destination woke.
+    east.apply_carried_fractures("pit.-15.-18", carry.clone());
+    assert_eq!(east.cracks, 1);
+    east.apply_seams(carry.clone(), Vec::new());
+    assert_eq!(east.thaw[0], START + CRACK_SECONDS);
+    let mut other = patch(-14, -18, START + 2);
+    // Another player enters without the signed transfer.
+    other.apply_seams(carry.clone(), Vec::new());
+    assert_eq!(other.cracks, 1);
+    let mut expired = patch(-14, -18, START + CRACK_SECONDS);
+    expired.apply_seams(carry, Vec::new());
+    assert_eq!(expired.cracks, 0);
+}
+
+#[test]
+fn delivered_ember_remembers_its_identity_after_sleep_and_dousing() {
+    let mut target = patch(5, -17, START);
+    target.weather.rain = 0.;
+    let lane = (0..GRID)
+        .find(|lane| {
+            let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
+            let cell = target.woods.front.sample(-18., y.into());
+            cell.fuel > 0. && cell.elevation > f64::from(target.field.at(living::uv([-18., y])))
+        })
+        .unwrap() as u8;
+    let e = Ember {
+        x: 4,
+        y: -17,
+        lane,
+        hops: 1,
+        sent: START,
+    };
+    target.apply_seams(Vec::new(), vec![e]);
+    assert!(!target.woods.visible.is_empty());
+    let y = (f32::from(lane) + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
+    target.woods.douse([-18., y], 5.);
+    let mut restored = reopen(&target, 1);
+    let before = restored.woods.visible.clone();
+    restored.weather.rain = 0.;
+    restored.apply_seams(Vec::new(), vec![e]);
+    assert_eq!(restored.woods.visible, before);
+    assert_eq!(restored.seen_embers, vec![e]);
+}
+
+#[test]
+fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
+    let arrival = START + 30;
+    let mut target = patch(5, -17, arrival);
+    let (sent, lane) = (START..=START + 10)
+        .find_map(|sent| {
+            let t = f64::from(sent);
+            let c = target.context;
+            let weather = Front::at(c.seed, living::world(&c, [0.; 2]), t);
+            if weather.rain > 0.6 {
+                return None;
+            }
+            let field = living::water_field(&c, t);
+            (0..GRID)
+                .find(|lane| {
+                    let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
+                    let site = target.woods.front.sample(-18., y.into());
+                    site.fuel > 0.005
+                        && site.elevation >= f64::from(field.at(living::uv([-18., y])))
+                })
+                .map(|lane| (sent, lane as u8))
+        })
+        .expect("dry fuel at packet departure");
+    let e = Ember {
+        x: 4,
+        y: -17,
+        lane,
+        hops: 1,
+        sent,
+    };
+    target.apply_seams(Vec::new(), vec![e]);
+    let y = (f32::from(lane) + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
+    let site = target.woods.front.sample(-18., y.into());
+    assert!(site.char > 0.1);
+    assert_eq!(site.heat, 0.);
+    assert_eq!(target.hops, 0);
+    assert!(target.seam_work().is_none());
+    let previous = target.woods.visible.clone();
+    target.apply_seams(Vec::new(), vec![e]);
+    assert_eq!(target.woods.visible, previous);
+    let mut healed = patch(5, -17, sent + EMBER_MEMORY);
+    healed.apply_seams(Vec::new(), vec![e]);
+    assert!(healed.woods.visible.is_empty());
 }

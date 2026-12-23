@@ -500,6 +500,13 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// Durable ecology view from the destination cell, read on wake and
+    /// pushed after writes. Only the internal service path accepts this.
+    #[game_event(id = 16)]
+    SeamView {
+        fractures: Vec<crate::seams::Fracture>,
+        embers: Vec<crate::seams::Ember>,
+    },
     /// A load-bearing plate in the shared doorway apron broke. Its
     /// absolute expiry applies at the owner and every overlapping room.
     #[game_event(id = 15)]
@@ -1029,6 +1036,12 @@ struct PlayerHandoff {
     approach: Approach,
 }
 
+#[derive(GameRecord)]
+struct SeamHandoff {
+    player: PlayerHandoff,
+    fractures: Vec<crate::seams::Fracture>,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1470,8 +1483,13 @@ impl MobPit {
                 p.state.ambient = self.landscape.ambient(p.state);
                 p.state = self.movement.step(p.state, input);
                 let feedback = if self.landscape.tread(p.state, input) {
-                    for (to, notice) in self.landscape.fracture_notices(p.state) {
-                        ctx.send_zone(&to, &notice);
+                    let notices = self.landscape.fracture_notices(p.state);
+                    if let Some((_, notice)) = notices.first() {
+                        let own = ctx.zone_id().to_string();
+                        self.landscape.send_seam(ctx, own, notice.clone());
+                    }
+                    for (to, notice) in notices {
+                        self.landscape.send_seam(ctx, to, notice);
                     }
                     Some("Ice fractured")
                 } else if action && p.state.travel & rooms::living::MODE == rooms::living::FOOT {
@@ -1609,10 +1627,25 @@ impl MobPit {
                     },
                 );
             }
-            if !held
-                && parse_room(&target).is_some()
-                && ctx.handoff(player, &target, &carried).is_ok()
-            {
+            let arrived = if !held && parse_room(&target).is_some() {
+                let fractures = self.landscape.carried_fractures((rx + dx, ry + dy));
+                if fractures.is_empty() {
+                    ctx.handoff(player, &target, &carried).is_ok()
+                } else {
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &SeamHandoff {
+                            player: carried,
+                            fractures,
+                        },
+                    )
+                    .is_ok()
+                }
+            } else {
+                false
+            };
+            if arrived {
                 p.leaving = true;
                 // Mobs chasing it may follow it across.
                 self.departed.push(cross::Departed {
@@ -2237,17 +2270,20 @@ impl Zone for MobPit {
         &mut self,
         ctx: &mut Ctx<'_, Self>,
         player: PlayerId,
-        _from_zone: &str,
+        from_zone: &str,
         carried: Vec<u8>,
     ) {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let (state, credits, combat, approach) = transfer::decode(&carried);
+        let (state, credits, combat, approach, fractures) = transfer::decode(&carried);
+        let shared_fractures = !fractures.is_empty();
+        self.landscape.advance(ctx);
+        self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
             self.credits.resume(ctx, player, budget);
         }
-        let at = state
+        let mut at = state
             .filter(admissible)
             // Low positions are valid on a submerged bed. Never admit a
             // carried player below the receiving floor or inside a trench.
@@ -2266,6 +2302,9 @@ impl Zone for MobPit {
                 })
             })
             .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+        if shared_fractures {
+            at.ambient = self.landscape.ambient(at);
+        }
         // A reconnect-grace slot can still exist after a doorway bounce.
         // The new signed payload owns combat state, including when returning.
         let previous = self.players.remove(&player);
@@ -2360,6 +2399,7 @@ impl Zone for MobPit {
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
         match message {
+            PitMessage::SeamView { .. } => {}
             PitMessage::IceFracture { x, y, cell, until } => {
                 self.landscape.advance(ctx);
                 self.landscape.receive_fracture(from, x, y, cell, until);
@@ -2375,6 +2415,11 @@ impl Zone for MobPit {
     fn on_message(&mut self, ctx: &mut Ctx<'_, Self>, message: PitMessage) {
         // One tier pushed: the room's world with that tier replaced.
         let message = match message {
+            PitMessage::SeamView { fractures, embers } => {
+                self.landscape.advance(ctx);
+                self.landscape.apply_seams(fractures, embers);
+                return;
+            }
             PitMessage::Hood {
                 tier,
                 boss_down,
@@ -2465,7 +2510,8 @@ impl Zone for MobPit {
             }
             // Only from the rooms next door (`on_zone_message`), never a
             // service.
-            PitMessage::IceFracture { .. }
+            PitMessage::SeamView { .. }
+            | PitMessage::IceFracture { .. }
             | PitMessage::Ember { .. }
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
@@ -2479,7 +2525,10 @@ impl Zone for MobPit {
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
         // The host's own lifecycle facts (presence) are not kills.
-        if distributed_game::lifecycle::LIFECYCLE_COMMANDS.contains(&settlement.command.as_str()) {
+        if settlement.command == crate::seams::COMMAND
+            || distributed_game::lifecycle::LIFECYCLE_COMMANDS
+                .contains(&settlement.command.as_str())
+        {
             return;
         }
         let pending = self.pending.remove(&settlement.key);
@@ -2570,7 +2619,22 @@ impl Zone for MobPit {
     fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
         // A crossing in flight (a mob following, away or visiting) keeps the
         // room ticking: beats, leases and graces run on its clock.
+        use std::fmt::{Display, Formatter, Result};
+        enum Work<'a> {
+            Crossing(cross::Crossings<'a>),
+            Seam(&'static str),
+        }
+        impl Display for Work<'_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+                match self {
+                    Self::Crossing(c) => c.fmt(f),
+                    Self::Seam(s) => f.write_str(s),
+                }
+            }
+        }
         self.crossings()
+            .map(Work::Crossing)
+            .or_else(|| self.landscape.seam_work().map(Work::Seam))
     }
 
     fn hibernate(&self) -> Option<Vec<u8>> {

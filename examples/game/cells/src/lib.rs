@@ -74,6 +74,8 @@ use mobpit_tiers::{
 };
 use serde_json::{json, Value};
 use worker::*;
+mod room_ecology;
+pub use room_ecology::RoomEcologyCell;
 
 // ---------------------------------------------------------------- Hosting
 
@@ -559,6 +561,7 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         Some(ZONE_ACTIVITY_KIND) => "ZONE_ACTIVITY",
         Some(distributed_game::netsim::ZONE_DEV_KIND) => "ZONE_DEV",
         Some(HOOD_KIND) => "HOOD",
+        Some(mobpit_rooms::seams::KIND) => "ROOM_ECOLOGY",
         Some(BOROUGH_KIND) => "BOROUGH",
         Some(CITY_KIND) => "CITY",
         Some(CONTENT_ROLLOUT_KIND) => "CONTENT_ROLLOUT",

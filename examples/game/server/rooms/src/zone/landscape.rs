@@ -18,9 +18,10 @@ use game_sim::{
 };
 
 mod ice;
-use ice::{Plate, PLATES};
-const CRACK_SECONDS: u32 = 44;
-const EMBER_LIMIT: u8 = 2;
+use crate::seams::{
+    Disturbance, Ember, Fracture, Plate, SeamInput, CRACK_SECONDS, EMBER_FLIGHT, EMBER_LIMIT,
+    EMBER_MEMORY, PLATES,
+};
 const STRIKE_PERIOD: u32 = 100;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -38,6 +39,8 @@ pub(super) struct Saved {
     strike: u32,
     ember_until: u32,
     hops: u8,
+    seen_embers: Vec<Ember>,
+    pending_seams: Vec<SeamInput>,
 }
 
 pub(super) struct Landscape {
@@ -58,6 +61,9 @@ pub(super) struct Landscape {
     pub strike: u32,
     ember_until: u32,
     hops: u8,
+    seen_embers: Vec<Ember>,
+    pending_seams: Vec<SeamInput>,
+    fire_until: u32,
 }
 
 impl Landscape {
@@ -124,6 +130,9 @@ impl Landscape {
             strike: 0,
             ember_until: 0,
             hops: 0,
+            seen_embers: Vec::new(),
+            pending_seams: Vec::new(),
+            fire_until: 0,
         }
     }
 
@@ -152,6 +161,8 @@ impl Landscape {
             strike: self.strike,
             ember_until: self.ember_until,
             hops: self.hops,
+            seen_embers: self.seen_embers.clone(),
+            pending_seams: self.pending_seams.clone(),
         }
     }
 
@@ -161,6 +172,9 @@ impl Landscape {
         self.strike = saved.strike;
         self.ember_until = saved.ember_until;
         self.hops = saved.hops.min(EMBER_LIMIT);
+        self.seen_embers = saved.seen_embers;
+        self.pending_seams = saved.pending_seams;
+        self.prune_seams();
         let gap = self.second.saturating_sub(saved.second) as f32;
         for (i, t) in saved.cracks {
             if usize::from(i) < PLATES {
@@ -202,8 +216,9 @@ impl Landscape {
     /// number of viewers have no effect on the number of fire steps.
     pub(super) fn advance(&mut self, ctx: &mut Ctx<'_, MobPit>) {
         if let Some((to, msg)) = self.advance_to(ctx.unix_ms()) {
-            ctx.send_zone(&to, &msg);
+            self.send_seam(ctx, to, msg);
         }
+        self.flush_seams(ctx);
     }
 
     fn advance_to(&mut self, ms: u64) -> Option<(String, PitMessage)> {
@@ -331,11 +346,13 @@ impl Landscape {
             return false;
         }
         self.hops = self.hops.max(hops.min(EMBER_LIMIT));
+        self.fire_until = self.fire_until.max(self.second.saturating_add(18));
         true
     }
 
-    /// A bounded number of downwind neighbouring authorities may be
-    /// woken. Every relay spends a hop and is rate-limited per room.
+    /// Every relay spends a hop and is rate-limited per room. The live
+    /// notice can reach an awake neighbour; the durable seam carries it
+    /// across a cold one without starting its room authority.
     fn windborne(&mut self) -> Option<(String, PitMessage)> {
         if self.hops == 0
             || self.ember_until > self.second
@@ -385,23 +402,145 @@ impl Landscape {
     }
 
     pub(super) fn receive(&mut self, from: &ZoneSender, lane: u8, hops: u8, sent: u32) {
-        if usize::from(lane) >= GRID || hops >= EMBER_LIMIT || sent.abs_diff(self.second) > 12 {
-            return;
-        }
         let Some((x, y)) = parse_room(&from.zone) else {
             return;
         };
-        let (dx, dy) = (x - self.context.x, y - self.context.y);
-        if dx.abs() + dy.abs() != 1 {
+        if sent.abs_diff(self.second) > EMBER_FLIGHT {
             return;
         }
-        let lateral = (f32::from(lane) + 0.5) * ROOM_SIZE / GRID as f32 - ROOM_SIZE * 0.5;
-        let p = if dx != 0 {
+        self.receive_ember(Ember {
+            x,
+            y,
+            lane,
+            hops,
+            sent,
+        });
+    }
+
+    fn receive_ember(&mut self, ember: Ember) {
+        let room = (self.context.x, self.context.y);
+        if ember.ingress(room).is_none()
+            || ember.sent > self.second.saturating_add(2)
+            || ember.sent.saturating_add(EMBER_MEMORY) <= self.second
+        {
+            return;
+        }
+        if let Some(previous) = self
+            .seen_embers
+            .iter_mut()
+            .find(|e| (e.x, e.y, e.lane) == (ember.x, ember.y, ember.lane))
+        {
+            if previous.sent >= ember.sent {
+                return;
+            }
+            *previous = ember;
+        } else {
+            self.seen_embers.push(ember);
+        }
+        let (dx, dy) = (ember.x - room.0, ember.y - room.1);
+        let lateral = (f32::from(ember.lane) + 0.5) * ROOM_SIZE / GRID as f32 - ROOM_SIZE * 0.5;
+        let point = if dx != 0 {
             [18. * dx as f32, lateral]
         } else {
             [lateral, 18. * dy as f32]
         };
-        self.ignite(p, hops);
+        let age = self.second.saturating_sub(ember.sent);
+        if age <= EMBER_FLIGHT {
+            self.ignite(point, ember.hops);
+        } else {
+            // Historical arrival: determine inundation and the storm at the
+            // time of ignition. Reconstruct its local char but don't relay
+            // expired fire through additional, unobserved rooms.
+            let time = f64::from(ember.sent);
+            let weather = Front::at(
+                self.context.seed,
+                living::world(&self.context, [0.; 2]),
+                time,
+            );
+            let field = living::water_field(&self.context, time);
+            let site = self.woods.front.sample(point[0].into(), point[1].into());
+            if weather.rain <= 0.6
+                && site.moisture <= 0.74
+                && site.elevation >= f64::from(field.at(living::uv(point)))
+            {
+                self.woods.age_ember(point, age as f32);
+            }
+        }
+    }
+
+    pub(super) fn apply_seams(&mut self, fractures: Vec<Fracture>, embers: Vec<Ember>) {
+        for f in fractures {
+            if f.until.saturating_sub(self.second) <= CRACK_SECONDS {
+                if let Some(slot) = f.plate.slot((self.context.x, self.context.y)) {
+                    self.open_plate(slot, f.until);
+                }
+            }
+        }
+        for e in embers {
+            self.receive_ember(e);
+        }
+    }
+
+    fn prune_seams(&mut self) {
+        self.seen_embers
+            .retain(|e| e.sent.saturating_add(EMBER_MEMORY) > self.second);
+        self.pending_seams.retain(|input| match input.disturbance {
+            Disturbance::Ice { fracture } => fracture.until > self.second,
+            Disturbance::Fire { ember } => ember.sent.saturating_add(EMBER_MEMORY) > self.second,
+        });
+    }
+
+    pub(super) fn send_seam(&mut self, ctx: &mut Ctx<'_, MobPit>, to: String, msg: PitMessage) {
+        if to != ctx.zone_id() {
+            ctx.send_zone(&to, &msg);
+        }
+        // Native hosts and legacy fixtures retain the prompt path.
+        #[cfg(all(feature = "celld", target_arch = "wasm32"))]
+        {
+            let disturbance = match msg {
+                PitMessage::IceFracture { x, y, cell, until } => Disturbance::Ice {
+                    fracture: Fracture {
+                        plate: Plate { x, y, cell },
+                        until,
+                    },
+                },
+                PitMessage::Ember { lane, hops, sent } => Disturbance::Fire {
+                    ember: Ember {
+                        x: self.context.x,
+                        y: self.context.y,
+                        lane,
+                        hops,
+                        sent,
+                    },
+                },
+                _ => return,
+            };
+            self.prune_seams();
+            let input = SeamInput {
+                destination: to,
+                disturbance,
+            };
+            self.pending_seams.retain(|old| !old.same_key(&input));
+            self.pending_seams.push(input);
+            self.flush_seams(ctx);
+        }
+    }
+
+    fn flush_seams(&mut self, _ctx: &mut Ctx<'_, MobPit>) {
+        self.prune_seams();
+        #[cfg(all(feature = "celld", target_arch = "wasm32"))]
+        self.pending_seams
+            .retain(|input| _ctx.emit_zone(input.clone()).is_err());
+    }
+
+    pub(super) fn seam_work(&self) -> Option<&'static str> {
+        if !self.pending_seams.is_empty() {
+            Some("seam facts")
+        } else if self.fire_until > self.second && !self.woods.visible.is_empty() {
+            Some("seam fire")
+        } else {
+            None
+        }
     }
 
     /// A contact on land is usable tinder. Test the first resolved segment
@@ -471,7 +610,7 @@ impl Landscape {
         }
         let pos = [state.x, state.y];
         let (owner, local) = living::water_owner(&self.context, pos);
-        let Some(i) = Plate::at(owner, local).slot(self.context) else {
+        let Some(i) = Plate::at(owner, local).slot((self.context.x, self.context.y)) else {
             return false;
         };
         let mut column = IceColumn::new(1., 0.);
