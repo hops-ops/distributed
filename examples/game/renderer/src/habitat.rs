@@ -170,6 +170,9 @@ pub(crate) fn plants_with_garden(
             })
         },
     );
+    // Reserve enough water for a floating organ at the lowest live stage.
+    // A pad on an intermittently dry bank cannot remain afloat.
+    stand.retain(|root| !root.species.info().floating() || root.water_depth >= 0.06);
     for root in &mut stand {
         let info = root.species.info();
         if info.floating() {
@@ -196,9 +199,42 @@ pub(crate) fn plants_with_garden(
         }
     }
 
-    // A finer independent lattice puts ankle-high undergrowth between
-    // flowering plants and at damp banks. Site-coherent openings follow
-    // the same playable paths and obstacle margins as the main stand.
+    // The fine layer adds coherent gaps and local understory in natural
+    // fields. Cultivated row profiles already describe their planting and
+    // lane widths, and aquatic presets reserve the water for their members.
+    let fine_members = match biome {
+        Biome::Auto => None,
+        Biome::Preset(profile) => {
+            if profile.water || !profile.rows.is_empty() {
+                return stand;
+            }
+            let low: Vec<_> = profile
+                .members
+                .iter()
+                .copied()
+                .filter(|(species, _)| {
+                    let info = species.info();
+                    !info.aquatic()
+                        && matches!(
+                            info.recipe,
+                            Recipe::Grass
+                                | Recipe::Rosette
+                                | Recipe::StrapFern
+                                | Recipe::Fern
+                                | Recipe::Dandelion
+                                | Recipe::Clove
+                        )
+                })
+                .collect();
+            if low.is_empty() {
+                return stand;
+            }
+            Some(low)
+        }
+    };
+    let fine_weight = fine_members
+        .as_ref()
+        .map_or(0., |members| members.iter().map(|(_, w)| *w).sum());
     const UNDER: i32 = 84;
     let step = ROOM_SIZE / UNDER as f32;
     for j in 0..UNDER {
@@ -223,8 +259,17 @@ pub(crate) fn plants_with_garden(
             }
             let environment = site(ctx, x, z);
             let bank = ((depth + 0.3) / 0.3).clamp(0., 1.);
-            let density =
-                (0.28 + 0.38 * environment.patch + 0.29 * bank) * (1. - environment.wear).powi(2);
+            let density = if fine_members.is_some() {
+                0.28 + 0.38 * environment.patch + 0.29 * bank
+            } else {
+                let regional = match layout.biome {
+                    0 => 0.78,
+                    1 => 0.83,
+                    2 => 0.94,
+                    _ => 1.,
+                };
+                (0.24 + 0.35 * environment.patch + 0.25 * bank) * regional
+            } * (1. - environment.wear).powi(2);
             if chance(0x77) > density {
                 continue;
             }
@@ -241,16 +286,46 @@ pub(crate) fn plants_with_garden(
                 root.slope = slope;
                 root
             } else {
-                let species = if bank > 0.3 && role < 0.16 {
-                    Species::HartsTongue
-                } else if environment.moisture > 0.6 && role > 0.28 && role < 0.33 {
-                    Species::WoodFern
-                } else if role < 0.4 {
-                    Species::Lawn
-                } else if role < 0.7 {
-                    Species::Painterly
+                let species = if let Some(members) = &fine_members {
+                    let mut pick = role * fine_weight;
+                    members
+                        .iter()
+                        .find(|(_, weight)| {
+                            pick -= *weight;
+                            pick < 0.
+                        })
+                        .unwrap_or(&members[members.len() - 1])
+                        .0
                 } else {
-                    Species::Meadow
+                    use Species::*;
+                    let guild: &[Species] = if bank > 0.3 && environment.moisture > 0.5 {
+                        &[
+                            HartsTongue,
+                            WallFern,
+                            Fiddlehead,
+                            Plantain,
+                            Meadow,
+                            WhiteClover,
+                        ]
+                    } else {
+                        match layout.biome {
+                            0 => &[Painterly, Stonecrop, Plantain, Yarrow, WhiteClover, Lawn],
+                            1 => &[Painterly, Hay, Plantain, Stonecrop, WildCarrot, Yarrow],
+                            2 => &[
+                                WoodFern,
+                                WallFern,
+                                Fiddlehead,
+                                HartsTongue,
+                                WhiteClover,
+                                Painterly,
+                            ],
+                            _ => &[Meadow, Lawn, WhiteClover, RedClover, Plantain, Dandelion],
+                        }
+                    };
+                    // Most neighbors share a broad patch, with a little
+                    // independent botanical variation at its edges.
+                    let band = (environment.patch * 2.3 + role * 0.37).rem_euclid(1.);
+                    guild[(band * guild.len() as f32) as usize]
                 };
                 let mut root = Root::new(species, position, id);
                 root.height = 0.19 + 0.20 * chance(0x7c) + 0.08 * bank;
@@ -259,12 +334,29 @@ pub(crate) fn plants_with_garden(
                 root
             };
             root.undergrowth = true;
-            root.vigor = 0.42 + 0.5 * environment.patch;
+            root.vigor =
+                (0.32 + 0.52 * environment.moisture + 0.27 * environment.patch).clamp(0., 1.);
             root.water_depth = depth;
             stand.push(root);
         }
     }
     stand
+}
+
+/// Floating vertices share the ordinary cover batch. The integer portion
+/// of their wind phase identifies the signed room in the shore atlas, and
+/// its fractional portion retains each crown's original animation phase.
+pub(crate) fn grow_cover(roots: &[Root], detail: botany::Detail, ctx: &PitRoomContext) -> Cover {
+    let slot = ctx.x.rem_euclid(32) + ctx.y.rem_euclid(32) * 32;
+    Cover::grow_detail_with_wind(roots, detail, |root, wind| {
+        if !root.species.info().floating() {
+            return;
+        }
+        for pair in wind.as_chunks_mut::<2>().0 {
+            pair[0] = slot as f32 + (pair[0] / std::f32::consts::TAU).rem_euclid(1.).min(0.9998);
+            pair[1] = -8. - pair[1].abs();
+        }
+    })
 }
 
 /// Authority-owned orchard tree, with a tall clear bole and broad fruiting
@@ -622,7 +714,11 @@ mod tests {
     #[test]
     fn winter_orchard_keeps_harvestable_figs_without_summer_leaves() {
         use botany::{Detail, Organ, Season};
-        let ctx = PitRoomContext { seed: DEFAULT_SEED, x: 3, y: 4 };
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 3,
+            y: 4,
+        };
         let ground = terrain(&ctx);
         let mut ripe = bearing_tree(&ctx, &ground, [0., 0.]);
         ripe.state.season = Season::Winter;
@@ -790,6 +886,131 @@ mod tests {
                 ground_colors(&ctx, &origin, &[v, 0., HALF]),
                 ground_colors(&north, &above, &[v, 0., -HALF])
             );
+        }
+    }
+
+    #[test]
+    fn named_bed_lanes_and_water_presets_keep_their_planting_identity() {
+        use botany::Detail;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: -2,
+        };
+        let layout = pit_room(&ctx);
+        let ground = terrain(&ctx);
+        for preset in ["rootBed", "vegetables", "fruitGarden", "reef"] {
+            let stand = plants_in(&ctx, &layout, &ground, Some(preset));
+            assert!(stand.iter().all(|r| !r.undergrowth), "{preset}");
+            assert!(Cover::grow_detail(&stand, Detail::Mid).triangle_count() < 60_000);
+        }
+        let cottage = plants_in(&ctx, &layout, &ground, Some("cottage"));
+        let Biome::Preset(cottage_profile) = botany::habitat("cottage").unwrap() else {
+            unreachable!()
+        };
+        assert!(cottage
+            .iter()
+            .filter(|r| r.undergrowth && r.pebble.is_none() && r.surface.is_none())
+            .all(|r| cottage_profile
+                .members
+                .iter()
+                .any(|(species, _)| *species == r.species)));
+    }
+
+    #[test]
+    fn automatic_fine_guilds_follow_the_regional_climate() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 3,
+            y: 4,
+        };
+        let mut layout = pit_room(&ctx);
+        let ground = RoomTerrain {
+            min_x: -20.,
+            min_y: -20.,
+            cell: 0.5,
+            nx: 81,
+            ny: 81,
+            heights: vec![0.4; 81 * 81],
+        };
+        let guilds = [
+            Species::Stonecrop,
+            Species::Hay,
+            Species::WoodFern,
+            Species::RedClover,
+        ];
+        let mut populations = Vec::new();
+        for (region, representative) in guilds.into_iter().enumerate() {
+            layout.biome = region as u8;
+            let stand = plants_with_garden(&ctx, &layout, &ground, None, None);
+            let fine: Vec<_> = stand.iter().filter(|r| r.undergrowth).collect();
+            assert!(
+                fine.iter().any(|r| r.species == representative),
+                "region {region}"
+            );
+            assert!(fine.iter().all(|r| r.height <= 0.48));
+            assert!(fine
+                .iter()
+                .all(|r| !reserved(&layout, r.position[0], r.position[2])));
+            populations.push(
+                fine.iter()
+                    .map(|r| r.species)
+                    .collect::<std::collections::HashSet<_>>(),
+            );
+        }
+        assert!(populations.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+
+    #[test]
+    fn floating_chart_moves_only_pads_using_signed_room_coordinates() {
+        use botany::Detail;
+        let roots = [
+            Root::new(Species::WhiteWaterLily, [2., -0.449, -3.], 449),
+            Root::new(Species::Lawn, [1., 0., 2.], 78),
+            Root::new(Species::Pondweed, [4., -0.8, -2.], 31),
+        ];
+        // Use one explicitly floating and one terrestrial specimen; other
+        // aquatic catalog entries retain whichever mobility their profile owns.
+        for (x, y) in [(-1, 0), (0, -1), (999_999, -999_999)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let field = distributed_game_world::ecology::WaterField([-0.45, -0.26, -0.31, -0.20]);
+            for root in roots {
+                let baseline = Cover::grow_detail(&[root], Detail::Macro);
+                let charted = grow_cover(&[root], Detail::Macro, &ctx);
+                assert_eq!(baseline.positions, charted.positions);
+                assert_eq!(baseline.indices, charted.indices);
+                for (&[px, _, pz], uv) in charted
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(charted.wind.as_chunks::<2>().0)
+                {
+                    if root.species.info().floating() {
+                        assert!(uv[1] <= -8.);
+                        let slot = uv[0].floor() as i32;
+                        assert_eq!(slot, x.rem_euclid(32) + y.rem_euclid(32) * 32);
+                        let chart = [
+                            (slot % 32) as f32 + (px + HALF) / ROOM_SIZE,
+                            (slot / 32) as f32 + (pz + HALF) / ROOM_SIZE,
+                        ];
+                        let elevation = field.at(chart.map(f32::fract));
+                        assert!(
+                            (elevation - field.at(game_sim::mobpit::living::uv([px, pz]))).abs()
+                                < 0.000001
+                        );
+                    } else {
+                        assert!(uv[1] > -8.);
+                    }
+                }
+                if !root.species.info().floating() {
+                    assert_eq!(charted.wind, baseline.wind);
+                }
+            }
         }
     }
 

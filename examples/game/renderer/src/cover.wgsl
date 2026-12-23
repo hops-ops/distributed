@@ -5,17 +5,29 @@ struct VegetationMotion {
     motion: vec4<f32>,
 }
 @group(1) @binding(1) var<uniform> breeze: VegetationMotion;
-@group(1) @binding(2) var organ_maps:texture_2d_array<f32>;
-@group(1) @binding(3) var organ_sampler:sampler;
+@group(1) @binding(3) var organ_maps:texture_2d_array<f32>;
+@group(1) @binding(4) var organ_sampler:sampler;
 var<private> tissue:vec4<f32>;
 var<private> vein_relief:f32;
 fn organ_id(s:VertexOut)->i32 {return i32(round(s.color.a))-1;}
 
+fn floating_chart(position:vec3<f32>, phase:f32)->vec2<f32>{
+    let slot=u32(floor(phase));
+    return vec2(f32(slot%32u),f32(slot/32u))+(position.xz+20.)/40.;
+}
+fn plant_flex(uv:vec2<f32>)->f32{
+    return abs(uv.y)-select(0.,8.,uv.y<=-8.);
+}
 fn deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let t = breeze.gust.x;
     let wet = uv.y < 0.0;
-    let flex = abs(uv.y);
-    let phase = uv.x;
+    let floating=uv.y<=-8.;
+    let flex=plant_flex(uv);
+    let phase=select(uv.x,fract(uv.x)*6.2831853,floating);
+    var lift=0.;
+    if floating {
+        lift=water_stage(floating_chart(position,uv.x)).x;
+    }
     let gust = 0.62 + 0.38 * sin(t + phase);
     let ripple = 0.22 * sin(2.8 * t - 1.7 * phase);
     let current = 0.55 + 0.45 * sin(t * 0.68 + phase * 0.87);
@@ -36,7 +48,7 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         * min(1.0, radius * 10.0) * flex;
     let direction = delta / max(distance, 0.08);
     let shove = direction * push * 0.87;
-    return position + vec3(sway + shove.x, -0.12 * sway - push * 0.51, 0.42 * sway + flutter + shove.y);
+    return position + vec3(sway + shove.x, lift - 0.12 * sway - push * 0.51, 0.42 * sway + flutter + shove.y);
 }
 
 fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
@@ -44,7 +56,10 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let distance=length(s.view_position);
     let detail=1.-smoothstep(4.,18.,distance);
     tissue=textureSample(organ_maps,organ_sampler,clamp(s.uv1,vec2(0.),vec2(1.)),id);
-    let flex=abs(s.uv.y);
+    let flex=plant_flex(s.uv);
+    if s.uv.y<=-8. && shore_sample(floating_chart(s.local_position,s.uv.x)).w>.5 {
+        discard;
+    }
     let terrestrial=select(1.,0.,s.uv.y<0.);
     let blossom=id==1;
     let pad=id==2;

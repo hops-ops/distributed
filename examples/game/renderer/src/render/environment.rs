@@ -139,7 +139,6 @@ impl Environment {
             BufferAccess::Uniform,
         )
         .map_err(|e| e.to_string())?;
-        let cover = Vegetation::new(gpu, &field).await?;
         let cascades = cascade::CascadeRenderer::new(gpu, &field).await?;
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
@@ -157,6 +156,7 @@ impl Environment {
         )
         .map_err(|e| e.to_string())?;
         let water = water::WaterRenderer::new(gpu, &field, &clouds.atlas, &relief).await?;
+        let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
         let bank = format!(
             "{}\n{}\n{}",
             include_str!("climate.wgsl"),

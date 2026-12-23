@@ -749,7 +749,7 @@ struct Vegetation {
 }
 
 impl Vegetation {
-    async fn new(gpu: &GpuApp, field: &GpuBuffer) -> Result<Self, String> {
+    async fn new(gpu: &GpuApp, field: &GpuBuffer, shore: &GpuBuffer) -> Result<Self, String> {
         use distributed_game_three::{three_rs_wasm::material::MeshStandardMaterial, wgpu};
         let wind = GpuBuffer::zeroed(gpu.renderer(), 48, BufferAccess::Uniform)
             .map_err(|err| err.to_string())?;
@@ -761,8 +761,9 @@ impl Vegetation {
             )
             .map_err(|err| err.to_string())?;
         let shader = format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
+            water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("cover.wgsl")
         );
         let program = ShaderProgram::with_surface_texture_types(
@@ -770,7 +771,7 @@ impl Vegetation {
             &shader,
             include_str!("render/tissue.wgsl"),
             "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
-            &[field, &wind],
+            &[field, &wind, shore],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
             &[wgpu::TextureSampleType::Float { filterable: true }],
@@ -1094,7 +1095,7 @@ impl RoomChunk {
                 self.plants = roots;
                 self.plant_revision = self.plant_revision.wrapping_add(1);
             }
-            let mut batch = habitat::Cover::grow_detail(&self.plants, detail);
+            let mut batch = habitat::grow_cover(&self.plants, detail, &self.context);
             if let Some(coast) = &self.coast {
                 let ctx = &self.context;
                 let seed = game_sim::grid::mix(ctx.seed, 0x5ea11, ctx.x, ctx.y);

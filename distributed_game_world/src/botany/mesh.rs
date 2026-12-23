@@ -134,6 +134,16 @@ impl Mesh {
         Self::grow_detail(roots, Detail::Mid)
     }
     pub fn grow_detail(roots: &[Root], detail: Detail) -> Self {
+        Self::grow_detail_with_wind(roots, detail, |_, _| {})
+    }
+
+    /// Let a host annotate a root's emitted wind chart without changing its
+    /// visibility, topology or detail selection.
+    pub fn grow_detail_with_wind(
+        roots: &[Root],
+        detail: Detail,
+        mut annotate: impl FnMut(&Root, &mut [f32]),
+    ) -> Self {
         let mut mesh = Self::default();
         for root in roots {
             // Use detailed botanical silhouettes selectively across a field.
@@ -143,7 +153,9 @@ impl Mesh {
             let fine = unit(root.seed ^ 927);
             let recipe = root.species.info().recipe;
             if root.species == Species::Fig && root.height > 2. {
+                let start = mesh.wind.len();
                 generate(&mut mesh, root, detail);
+                annotate(root, &mut mesh.wind[start..]);
                 continue;
             }
             let dense = matches!(recipe, Recipe::Grass | Recipe::StrapFern | Recipe::Rosette);
@@ -223,7 +235,9 @@ impl Mesh {
                 }
             };
             if visible {
+                let start = mesh.wind.len();
                 generate(&mut mesh, root, level);
+                annotate(root, &mut mesh.wind[start..]);
             }
         }
         mesh
