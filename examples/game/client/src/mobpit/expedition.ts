@@ -4,6 +4,7 @@ import { isPit, pitFields, PIT_WORLD } from '#mobpit';
 import type { RenderedEntity } from '@hops-ops/distributed/game';
 import { parseRoom } from './client.ts';
 import { habitatShortcut } from './habitat-heading.ts';
+import { destinations, destinationName } from './survey-marks.ts';
 import './expedition.css';
 
 type XY = [number, number];
@@ -17,6 +18,7 @@ export type ExpeditionInfo = {
 	cascade?: [flow: number, frozen: number];
 	home?: XY;
 	vent?: XY;
+	deep?: XY;
 	storm?: XY;
 	year: number;
 	smithing: boolean;
@@ -50,8 +52,8 @@ type Scene = {
 	forwardY(): number;
 };
 
-const places = ['garden', 'smithy', 'tree', 'fall', 'home', 'vent', 'storm'] as const;
-const title = { garden: 'Kitchen garden', smithy: 'Foundry', tree: 'Fig tree', fall: 'Waterfall', home: 'Nearest house', vent: 'Volcanic rift', storm: 'Tornado' };
+const places = [...destinations, 'storm'] as const;
+const title = { ...destinationName, storm: 'Tornado' };
 type Place = typeof places[number];
 
 function landmark(place: Place, info: ExpeditionInfo): string {
@@ -92,6 +94,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 	let target: Place | undefined = places.find(p => p === request);
 	let turn = target !== undefined;
 	let info: ExpeditionInfo | undefined;
+	let divePoint: XY | undefined;
 	let previous = '';
 	let refreshed = 0;
 	let lastSample = 0;
@@ -143,6 +146,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 
 	return {
 		announce,
+		setDivePoint(point?: {x: number; y: number}) {
+			divePoint = point && [point.x, point.y];
+			if (info) info.deep = divePoint;
+		},
 		sample() {
 			if (paused?.()) reset();
 			const result = { interact: f || tap, dive: x || hold, dash };
@@ -176,6 +183,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					previous = packet;
 				}
 				info = JSON.parse(view.worldInfo()) as ExpeditionInfo;
+				info.deep = divePoint;
 				if (!info.epoch) return;
 				if (now >= until) message.hidden = true;
 				const action = info.action ?? '';
@@ -212,6 +220,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					if (target === 'storm') view.setCamera(azimuth, 1.45, 17.5);
 					else if (target === 'home') view.setCamera(azimuth, 1.21, distance < 10 ? 7.7 : 11.8);
 					else if (target === 'fall') view.setCamera(azimuth, 1.26, distance < 12 ? 6.8 : 10.2);
+					else if (target === 'deep') view.setCamera(azimuth, 0.96, 6.4);
 					else view.setCamera(azimuth, working ? 1.08 : 1.20, working ? 6 : Math.min(12, 6.4 + distance * 0.30));
 					turn = false;
 				}

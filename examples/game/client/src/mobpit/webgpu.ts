@@ -29,6 +29,7 @@ import {
 	type PitInput
 } from '#mobpit';
 import { expedition } from './expedition.ts';
+import { destination } from './survey-marks.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
@@ -711,6 +712,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			view.setFocus(seed, at[0], at[1]);
 			if (pit.pures.loaded() && (here !== lastRoom || seed !== lastSeed || roomLayout === undefined)) {
 				roomLayout = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
+				if (living && params.get('find') === 'deep') {
+					const guide = pit.pures.fieldGuide({ seed, x: at[0], y: at[1] });
+					living.setDivePoint(guide.places.find(p => destination(p.kind) === 'deep'));
+				}
 				field?.room(PIT_WORLD.biomes[roomLayout.biome] ?? 'Wilds', at[0], at[1]);
 				lastRoom = here;
 				lastSeed = seed;

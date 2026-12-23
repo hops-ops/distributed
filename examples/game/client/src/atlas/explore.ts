@@ -1,0 +1,175 @@
+import { PIT_WORLD as W } from '#mobpit';
+import { destinationName, destinations, type Destination } from '../mobpit/survey-marks.ts';
+import type { RoomGuide } from '../mobpit/map-topography.ts';
+import { matches, parseCoordinates, priority, symbols, worldChart, type Selection } from './chart.ts';
+import './explore.css';
+
+const hint: Record<Destination, string> = {
+	garden: 'Use F beside a ripe plant. The bed grows back after harvest.',
+	smithy: 'Use F at the furnace. Follow the heat and strike the billet on the beat.',
+	tree: 'Look for the fruit among the branches. Press F when it ripens.',
+	fall: 'Follow the pool to its spring. Meltwater feeds the cascade.',
+	home: 'Follow the lane to the nearest house and its garden walls.',
+	vent: 'Look down into the fissure from the rim. The drop is lethal.',
+	deep: 'Hold X to dive in open water. Release it to surface.'
+};
+const label = (site: Destination) => site === 'home' ? 'Houses' : destinationName[site];
+const pair = ({ x, y }: Selection) => x + ', ' + y;
+const symbol = (site: Destination) => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + symbols[site] + '"/></svg>';
+
+export function openAtlas() {
+	if (document.querySelector('.journey')) return;
+	const dialog = document.createElement('dialog');
+	dialog.className = 'journey';
+	dialog.setAttribute('aria-labelledby', 'journey-name');
+	dialog.innerHTML = `
+		<div class="journey-bar">
+			<strong id="journey-name">World atlas</strong>
+			<form>
+				<input type="text" name="coordinates" aria-label="Room coordinates, X and Y" placeholder="X, Y" required autocomplete="off" spellcheck="false" />
+				<button type="submit">Go</button>
+			</form>
+			<button type="button" class="journey-random" title="Explore a random room" aria-label="Random room">
+				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h2c6 0 8 14 14 14h2m-3-3 3 3-3 3M3 19h2c2 0 3-1 5-4m4-6c2-3 3-4 5-4h2m-3-3 3 3-3 3"/></svg>
+				<span>Random room</span>
+			</button>
+			<button type="button" aria-label="Close atlas" class="journey-close">×</button>
+		</div>
+		<div class="journey-body">
+			<div class="journey-chart">
+				<canvas tabindex="0" autofocus aria-label="Terrain map. Select with arrow keys. Zoom with plus and minus." aria-describedby="journey-tip"></canvas>
+				<div class="journey-compass" aria-hidden="true"><b>N</b><img src="/mobpit/compass.svg" alt="" width="32" height="32" /></div>
+				<select aria-label="Highlight landmarks"><option value="">All landmarks</option></select>
+				<div class="journey-zoom">
+					<button type="button" aria-label="Centre selected room" title="Centre selected room">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg>
+					</button>
+					<button type="button" aria-label="Zoom out">−</button>
+					<button type="button" aria-label="Zoom in">+</button>
+				</div>
+				<div id="journey-tip">Drag to explore · Choose a room or a landmark</div>
+			</div>
+			<section class="journey-notes">
+				<div class="journey-head" aria-live="polite">
+					<small></small><strong></strong>
+					<div class="journey-stats"></div>
+				</div>
+				<div class="journey-route">
+					<small>Set a bearing</small>
+					<div class="journey-sites"></div>
+					<p class="journey-hint"></p>
+				</div>
+				<div class="journey-launch">
+					<p>Mapped at low water. Rain, snowmelt and ice change the crossing in play.</p>
+					<a class="enter" href="/mobpit/webgpu/">Enter room <span aria-hidden="true">→</span></a>
+				</div>
+			</section>
+		</div>`;
+	document.body.append(dialog);
+	const node = <T extends HTMLElement = HTMLElement>(selector: string) => dialog.querySelector<T>(selector)!;
+	const canvas = node<HTMLCanvasElement>('canvas');
+	const input = node<HTMLInputElement>('input');
+	const filter = node<HTMLSelectElement>('select');
+	const name = node('.journey-head strong'), address = node('.journey-head small');
+	const stats = node('.journey-stats'), sites = node('.journey-sites'), guideNote = node('.journey-hint');
+	const launch = node<HTMLAnchorElement>('.enter');
+	const [centre, out, into] = dialog.querySelectorAll<HTMLButtonElement>('.journey-zoom button');
+	const [, hx, hy, target] = location.hash.split('/');
+	let selected: Selection = parseCoordinates(hx + ',' + hy) ?? { x: 22, y: -16 };
+	let current: RoomGuide | undefined;
+	let error = false;
+	const chart = worldChart(canvas, room => choose(room), drawGuide, () => {
+		if (!dialog.open || current || error) return;
+		error = true;
+		guideNote.textContent = 'The survey could not load. Enter the room or reopen the map to retry.';
+		name.textContent = 'Uncharted';
+	});
+	const requested = destinations.find(key => target === key);
+	function choose(room: Selection) {
+		selected = room;
+		current = undefined;
+		input.setCustomValidity('');
+		input.value = pair(room);
+		address.textContent = 'Room  /  ' + pair(room).replaceAll('-', '−');
+		name.textContent = error ? 'Uncharted' : 'Surveying…';
+		stats.replaceChildren();
+		sites.replaceChildren();
+		if (!error) guideNote.textContent = '';
+		chart.change(selected);
+		route(room.site);
+	}
+	function route(site?: Destination) {
+		selected = { x: selected.x, y: selected.y, site };
+		chart.change(selected, false);
+		const parameters = new URLSearchParams({ world: 'habitats', zone: 'pit.' + selected.x + '.' + selected.y, weather: 'live', hour: '15.5' });
+		if (site) parameters.set('find', site);
+		launch.href = '/mobpit/webgpu/?' + parameters;
+		history.replaceState(history.state, '', '#map/' + selected.x + '/' + selected.y + (site ? '/' + site : ''));
+		for (const button of sites.querySelectorAll('button')) {
+			button.setAttribute('aria-pressed', String(site === button.dataset.site));
+		}
+		if (!current) return;
+		guideNote.textContent = site ? hint[site] : 'Enter without a bearing. Press L in the room to cycle through landmarks.';
+	}
+	function drawGuide(guide?: RoomGuide) {
+		if (!guide || current === guide) return;
+		current = guide;
+		name.textContent = W.biomes[guide.biome] ?? 'Wilds';
+		const water = guide.coverage + '% water' + (guide.deepest ? ' · ' + guide.deepest.toFixed(1) + ' m deep' : '');
+		stats.textContent = water + (guide.boss ? ' · Boss' : ' · Danger ' + guide.danger);
+		const available = priority.filter(site => matches(guide, site).length > 0);
+		const buttons = available.map(site => {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.dataset.site = site;
+			button.innerHTML = symbol(site);
+			const count = matches(guide, site).length;
+			button.append(site === 'home' ? (count === 1 ? 'House' : count + ' houses') : label(site));
+			button.addEventListener('click', () => route(selected.site === site ? undefined : site));
+			return button;
+		});
+		sites.replaceChildren(...buttons);
+		if (!available.length) sites.textContent = 'Open country';
+		const preferred = selected.site ?? activeFilter();
+		route(preferred ? (available.includes(preferred) ? preferred : undefined) : available[0]);
+	}
+	function activeFilter() { return destinations.find(key => key === filter.value); }
+	for (const key of priority) filter.add(new Option(label(key), key));
+	filter.addEventListener('change', () => {
+		const key = activeFilter();
+		chart.show(key);
+		route(key && current && matches(current, key).length ? key : undefined);
+	});
+	node('form').addEventListener('submit', event => {
+		event.preventDefault();
+		const room = parseCoordinates(input.value);
+		if (!room) {
+			input.setCustomValidity('Enter X and Y between −' + W.maxRoom + ' and ' + W.maxRoom + ', separated by a comma.');
+			input.reportValidity();
+			return;
+		}
+		choose(room);
+		canvas.focus({ preventScroll: true });
+	});
+	input.addEventListener('input', () => input.setCustomValidity(''));
+	input.addEventListener('focus', () => input.select());
+	node('.journey-random').onclick = () => {
+		const randomAxis = () => Math.floor(Math.random() * (2 * W.maxRoom + 1)) - W.maxRoom;
+		choose({ x: randomAxis(), y: randomAxis() });
+	};
+	node('.journey-close').onclick = () => dialog.close();
+	centre.onclick = () => chart.change(selected);
+	out.onclick = () => chart.zoom(1 / 1.35);
+	into.onclick = () => chart.zoom(1.35);
+	dialog.addEventListener('click', event => {
+		if (event.target === dialog) dialog.close();
+	});
+	dialog.addEventListener('close', () => {
+		chart.dispose();
+		dialog.remove();
+		history.replaceState(history.state, '', location.pathname + location.search);
+		document.querySelector<HTMLElement>('.atlas-open')?.focus({ preventScroll: true });
+	}, { once: true });
+	dialog.showModal();
+	choose({ ...selected, site: requested });
+}

@@ -1,5 +1,5 @@
-import { PIT_WORLD, type MobpitPures, type PitRoomContext } from '#mobpit';
-import { MAP_TILE_SIZE, chartTile, rasterTopography, surveyPoint, surveyableRoom } from './map-topography.ts';
+import { PIT_WORLD, createMobpitPures, type MobpitPures, type PitRoomContext } from '#mobpit';
+import { MAP_TILE_SIZE, chartRoom, rasterTopography, surveyPoint, surveyableRoom, type RoomGuide } from './map-topography.ts';
 import { landmarks, owner, rasterKey, roomKey, waterReading, type Landmark, type RoomSurvey } from './map-survey.ts';
 
 const keyOf = ({ seed, x, y }: PitRoomContext) => `${seed}:${x}:${y}`;
@@ -9,14 +9,15 @@ const MAX_TILES = 196;
 const SIZE = PIT_WORLD.roomSize;
 const HALF = PIT_WORLD.half;
 
-type BaseTile = ReturnType<typeof chartTile>;
-type BaseWork = { kind: 'base'; job: PitRoomContext };
+type BaseTile = ReturnType<typeof chartRoom>;
+type BaseWork = { kind: 'base'; job: PitRoomContext; guide?: boolean };
 type LiveWork = { kind: 'live'; job: PitRoomContext; bed: BaseTile['bed']; biome: number; survey: RoomSurvey; signature: string };
 export type MapWork = BaseWork | LiveWork;
 export type MapReply = ({ kind: 'base'; job: PitRoomContext } & BaseTile) | {
 	kind: 'live'; job: PitRoomContext; signature: string; pixels: BaseTile['pixels'];
 };
-type Tile = { canvas: HTMLCanvasElement; bed: BaseTile['bed']; biome: number; live?: { canvas: HTMLCanvasElement; signature: string } };
+type Tile = { canvas: HTMLCanvasElement; bed: BaseTile['bed']; biome: number; guide?: RoomGuide; live?: { canvas: HTMLCanvasElement; signature: string } };
+type AtlasOptions = { changed(): void; failed(): void };
 
 /** Bounded, viewport-driven raster cache. Base terrain is immutable. A live
  * raster reuses the cached half-metre bed in the same worker and replaces only
@@ -37,18 +38,20 @@ export class TerrainMap {
 	private viewport?: string;
 	private timer?: ReturnType<typeof setTimeout>;
 	private disposed = false;
-	constructor(pures: MobpitPures) {
+	private readonly atlas?: AtlasOptions;
+	constructor(pures: MobpitPures | undefined, atlas?: AtlasOptions) {
+		this.atlas = atlas;
 		this.pures = pures;
 		try {
 			this.worker = new Worker(new URL('./map-worker.ts', import.meta.url), { type: 'module' });
 			this.worker.onmessage = ({ data }: MessageEvent<MapReply>) => this.complete(data);
 			this.worker.onerror = (event) => { event.preventDefault(); this.workerFailed(); };
 		} catch {
-			this.worker = undefined;
+			this.workerFailed();
 		}
 	}
-	private readonly pures: MobpitPures;
-	prepare(seed: number, cx: number, cy: number, span: number): void {
+	private pures?: MobpitPures;
+	prepare(seed: number, cx: number, cy: number, span: number, height = span): void {
 		if (this.disposed) return;
 		if (seed !== this.seed) {
 			this.seed = seed;
@@ -56,9 +59,9 @@ export class TerrainMap {
 			this.unavailable.clear();
 			this.setSurvey([]);
 		}
-		const lo = (v: number) => Math.floor((v - span / 2 - HALF) / SIZE) + 1;
-		const hi = (v: number) => Math.ceil((v + span / 2 + HALF) / SIZE) - 1;
-		const x0 = lo(cx), x1 = hi(cx), y0 = lo(cy), y1 = hi(cy);
+		const lo = (v: number, width: number) => Math.floor((v - width / 2 - HALF) / SIZE) + 1;
+		const hi = (v: number, width: number) => Math.ceil((v + width / 2 + HALF) / SIZE) - 1;
+		const x0 = lo(cx, span), x1 = hi(cx, span), y0 = lo(cy, height), y1 = hi(cy, height);
 		const viewport = `${seed}:${x0}:${x1}:${y0}:${y1}:${Math.round(cx / SIZE)}:${Math.round(cy / SIZE)}`;
 		if (viewport === this.viewport) {
 			this.pump();
@@ -99,6 +102,9 @@ export class TerrainMap {
 	get surveyVersion() { return this.revision; }
 	get liveSites(): readonly Landmark[] { return this.sites; }
 	get hasSurvey() { return this.live.size > 0; }
+	guideAt(seed: number, x: number, y: number): RoomGuide | undefined {
+		return this.tiles.get(keyOf({ seed, x, y }))?.guide;
+	}
 	waterAt(seed: number, wx: number, wy: number) {
 		const [x, y] = owner(wx, wy);
 		const live = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
@@ -158,8 +164,8 @@ export class TerrainMap {
 			const [key, job] = this.liveQueue.entries().next().value!;
 			this.liveQueue.delete(key);
 			work = job;
-		} else if (this.queue.length && (this.worker || this.pures.loaded())) {
-			work = { kind: 'base', job: this.queue.shift()! };
+		} else if (this.queue.length && (this.worker || this.pures?.loaded())) {
+			work = { kind: 'base', job: this.queue.shift()!, guide: !!this.atlas };
 		}
 		if (!work) return;
 		this.lastBase = work.kind === 'base';
@@ -174,7 +180,7 @@ export class TerrainMap {
 			try {
 				if (work.kind === 'base') {
 					const job = work.job;
-					this.complete({ kind: 'base', job, ...chartTile(this.pures.terrain(job), this.pures.pitRoom(job).biome) });
+					this.complete({ kind: 'base', job, ...chartRoom(this.pures!, job, work.guide) });
 				} else this.complete({ kind: 'live', job: work.job, signature: work.signature,
 					pixels: rasterTopography(work.bed, work.biome, MAP_TILE_SIZE, work.survey) });
 			} catch {
@@ -187,6 +193,15 @@ export class TerrainMap {
 	private workerFailed(): void {
 		this.worker?.terminate();
 		this.worker = undefined;
+		if (this.disposed) return;
+		if (!this.pures && this.atlas) {
+			// A standalone atlas needs no second Wasm instance unless its
+			// worker failed. In the game, reuse the running prediction guest.
+			this.pures = createMobpitPures();
+			void this.pures.ready.then(() => this.pump(), () => {
+				if (!this.disposed) this.atlas?.failed();
+			});
+		}
 		if (this.pending && this.pending.job.seed === this.seed) {
 			if (this.pending.kind === 'base') this.queue.unshift(this.pending.job);
 			else this.liveQueue.set(keyOf(this.pending.job), this.pending);
@@ -206,17 +221,19 @@ export class TerrainMap {
 			if (ctx) {
 				ctx.putImageData(new ImageData(reply.pixels, MAP_TILE_SIZE, MAP_TILE_SIZE), 0, 0);
 				if (reply.kind === 'base') {
-					this.tiles.set(key, { canvas, bed: reply.bed, biome: reply.biome });
+					this.tiles.set(key, { canvas, bed: reply.bed, biome: reply.biome, guide: reply.guide });
 					while (this.tiles.size > MAX_TILES) this.tiles.delete(this.tiles.keys().next().value!);
 				} else {
 					const tile = this.tiles.get(key), live = this.live.get(roomKey(job.x, job.y));
 					if (tile && live && rasterKey(live) === reply.signature) tile.live = { canvas, signature: reply.signature };
 				}
 			} else if (reply.kind === 'base') this.markUnavailable(key);
+			this.atlas?.changed();
 		}
 		this.pump();
 	}
 	private markUnavailable(key: string): void {
+		this.atlas?.failed();
 		this.unavailable.add(key);
 		while (this.unavailable.size > MAX_TILES) this.unavailable.delete(this.unavailable.values().next().value!);
 	}

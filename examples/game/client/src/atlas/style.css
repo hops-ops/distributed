@@ -85,6 +85,19 @@ h1 {
 }
 .enter span { font-size: 21px; line-height: 1.2; }
 .enter:hover { background: #ffe5af; }
+.atlas-actions, .atlas-open { display:flex; align-items:center; gap: 12px; flex-wrap: wrap; }
+.atlas-open {
+	border: 1px solid #e2d7b777;
+	border-radius: 3px;
+	padding: 14px 17px;
+	font: 650 15px/1.26 system-ui, sans-serif;
+	background: #0b2729d9;
+	color: var(--text);
+	cursor: pointer;
+	gap: 10px;
+}
+.atlas-open:hover { border-color: var(--gold); color: var(--gold); background: #103435; }
+.atlas-open:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
 .shortcuts {
 	margin-top: 18px;
 	flex-wrap: wrap;
@@ -135,6 +148,9 @@ footer > span { margin-right: auto; }
 	.shortcuts { gap: 10px 18px; }
 }
 @media (max-width: 640px) {
+	.atlas-actions { gap: 8px; }
+	.atlas-open, .enter { padding: 12px 13px; font-size: 14px; gap: 8px; }
+	.atlas-open { min-height: 49px; }
 	header { min-height: 64px; }
 	.brand { font-size: 10px; gap: 8px; letter-spacing: .10em; }
 	.brand img { width: 28px; height: 28px; }
@@ -156,4 +172,8 @@ footer > span { margin-right: auto; }
 }
 @media (max-width: 355px) {
 	nav { grid-template-columns: 1fr; }
+}
+@media (max-width: 439px) {
+	.atlas-actions { display: grid; }
+	.atlas-open, .enter { width: 100%; justify-content: center; }
 }

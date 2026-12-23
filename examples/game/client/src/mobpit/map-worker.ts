@@ -1,5 +1,5 @@
 import { createMobpitPures } from '#mobpit';
-import { MAP_TILE_SIZE, chartTile, rasterTopography } from './map-topography.ts';
+import { MAP_TILE_SIZE, chartRoom, rasterTopography } from './map-topography.ts';
 import type { MapWork, MapReply } from './map-tiles.ts';
 
 const pures = createMobpitPures();
@@ -13,8 +13,7 @@ self.onmessage = ({ data: work }: MessageEvent<MapWork>) => {
 			const reply: MapReply = { kind: 'live', job, signature: work.signature, pixels };
 			self.postMessage(reply, { transfer: [pixels.buffer] });
 		} else {
-			const terrain = pures.terrain(job);
-			const tile = chartTile(terrain, pures.pitRoom(job).biome);
+			const tile = chartRoom(pures, job, work.guide);
 			const reply: MapReply = { kind: 'base', job, ...tile };
 			self.postMessage(reply, { transfer: [tile.pixels.buffer, tile.bed.heights.buffer] });
 		}

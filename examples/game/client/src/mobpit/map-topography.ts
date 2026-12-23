@@ -1,4 +1,4 @@
-import { PIT_WORLD, type RoomTerrain } from '#mobpit';
+import { PIT_WORLD, type MobpitPures, type PitRoomContext, type RoomTerrain } from '#mobpit';
 import { iceAt, waterLevel, type RoomSurvey } from './map-survey.ts';
 
 export const MAP_TILE_SIZE = 128;
@@ -112,3 +112,28 @@ export function chartTile(terrain: RoomTerrain, biome: number) {
 		bed: { ...terrain, heights: new Float32Array(terrain.heights) }
 	};
 }
+
+/** The atlas and the in-game chart share the same terrain and worker. Only
+ * the atlas pays for landmark searches outside the resident rooms. */
+export function chartRoom(pures: MobpitPures, job: PitRoomContext, guide = false) {
+	const terrain = pures.terrain(job);
+	const { biome, open, obstacles, danger, boss } = pures.pitRoom(job);
+	const tile = chartTile(terrain, biome);
+	if (!guide) return { ...tile, guide: undefined };
+	const { places } = pures.fieldGuide(job);
+	// Area from cell centres, excluding neighbouring overlap samples and holes.
+	let wet = 0, surveyed = 0, deepest = 0;
+	for (let y = -HALF + terrain.cell / 2; y < HALF; y += terrain.cell) {
+		for (let x = -HALF + terrain.cell / 2; x < HALF; x += terrain.cell) {
+			const point = surveyPoint(terrain, x, y);
+			if (!point) continue;
+			surveyed++;
+			const depth = PIT_WORLD.waterLevel - point.height;
+			if (depth > 0) wet++;
+			deepest = Math.max(deepest, depth);
+		}
+	}
+	const coverage = surveyed ? Math.round(wet * 100 / surveyed) : 0;
+	return { ...tile, guide: { biome, open, obstacles, places, coverage, deepest, danger, boss } };
+}
+export type RoomGuide = NonNullable<ReturnType<typeof chartRoom>['guide']>;
