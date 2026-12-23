@@ -7,12 +7,12 @@ struct SkyFrame {
     output:vec4<f32>,
     front:vec4<f32>, // relative XZ, half width, strength
     heading:vec4<f32>, // heading XZ, peak rain, lowered cloud base
-    observer:vec4<f32>, // eye altitude, storm vertical displacement, rotating-deck angle
+    observer:vec4<f32>, // eye altitude, storm vertical displacement, rotating-deck angle, live lattice
     vortex:vec4<f32>, // rotating deck XZ, radius, weight
     art:vec4<f32>, // profile, across XZ, spacing
     art_pos:vec4<f32>, // periodic observer across/along, seed, clock
     strata:vec4<f32>, // development, alignment, shelf, cirrus
-    aloft:vec4<f32>, // ripples, stratus
+    aloft:vec4<f32>, // ripples, stratus, live storm along/across grain phase
     grain_phase:array<vec4<f32>,6>, // independent wrapped world-space texture cycles
 }
 @group(0) @binding(0) var<uniform> sky:SkyFrame;
@@ -219,7 +219,13 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
 // The surface field uses the same along/across rain footprint as ecology.
 fn storm_cell(p:vec2<f32>)->vec2<f32>{
     let rel=p-sky.front.xy;
-    return vec2(dot(rel,sky.heading.xy)/max(1.,sky.front.z),dot(rel,vec2(-sky.heading.y,sky.heading.x)));
+    var axes=vec2(dot(rel,sky.heading.xy),dot(rel,vec2(-sky.heading.y,sky.heading.x)));
+    if sky.observer.w>.5 {
+        // The same intervals as the shared native live weather lattice.
+        let spans=vec2(192.*3.6,4.*6.28318530718/.107);
+        axes-=spans*floor(axes/spans+vec2(.5));
+    }
+    return vec2(axes.x/max(1.,sky.front.z),axes.y);
 }
 fn storm_rain(cell:vec2<f32>)->f32{
     return sky.heading.z*(1.-smoothstep(.16,1.,abs(cell.x)))*(.62+.38*cos(abs(cell.y)*.107+cell.x*1.6));
@@ -235,14 +241,24 @@ fn storm_density(p:vec3<f32>,fine:bool)->f32{
     let width=1.05+.8*smoothstep(.22,.84,h);
     let margin=1.-smoothstep(width*.66,width*1.3,abs(across));
     if margin<=.001 || h>1.11 {return 0.;}
+    var adv=vec3(cell.y,height,across*sky.front.z)+vec3(0.,sky.observer.y,0.);
+    if sky.observer.w>.5 {
+        // Keep texture detail continuous when the selected lane changes.
+        let along=dot(p.xz,vec2(-sky.heading.y,sky.heading.x))+sky.aloft.z;
+        let forward=dot(p.xz,sky.heading.xy)+sky.aloft.w-.26*max(h,0.)*sky.front.z;
+        adv=vec3(along,height+sky.observer.y,forward);
+    }
     if h<-.025 {
         // Smooth, broken curtains: correlate the visible showers with the
         // resolved precipitation footprint and advect fine streaks aloft.
         let rain=storm_rain(cell);
-        let thread=grain(vec3(cell.y*.039,across*1.8,height*.008)).y;
+        var thread_coord=vec3(cell.y*.039,across*1.8,height*.008);
+        if sky.observer.w>.5 {
+            thread_coord=vec3(adv.x/15.,adv.z/62.,height*.008);
+        }
+        let thread=grain(thread_coord).y;
         return rain*(.04+.12*smoothstep(.22,.77,thread))*smoothstep(1.,18.,height)*(1.-smoothstep(-.15,-.015,h));
     }
-    let adv=vec3(cell.y, height, across*sky.front.z)+vec3(0.,sky.observer.y,0.);
     var q=adv;
     if sky.vortex.w>.001 {
         let rel=p.xz-sky.vortex.xy;

@@ -91,9 +91,14 @@ impl ShoreWeather {
         ]
     }
     fn grid(self, ctx: &PitRoomContext) -> [f32; 9] {
+        let sample = if self.live_temperature {
+            distributed_game_world::ecology::live_rain_at
+        } else {
+            distributed_game_world::ecology::rain_at
+        };
         std::array::from_fn(|i| {
             let local = [i % 3, i / 3].map(|v| v as f32 * HALF - HALF);
-            distributed_game_world::ecology::rain_at(
+            sample(
                 self.peak,
                 self.front,
                 self.heading,
@@ -298,8 +303,16 @@ impl ShoreAtlas {
                 let d = point[i] - front[i];
                 d - PHASE_PERIOD * (d / PHASE_PERIOD).round()
             });
-            let across = (delta[0] * heading[0] + delta[1] * heading[1]) / width.max(1.);
-            let along = (-delta[0] * heading[1] + delta[1] * heading[0]).abs();
+            let mut across = delta[0] * heading[0] + delta[1] * heading[1];
+            let mut along = -delta[0] * heading[1] + delta[1] * heading[0];
+            if float(WEATHER + 6) > 0.5 {
+                let spacing = distributed_game_world::ecology::SPACING as f32;
+                let lane = distributed_game_world::ecology::LANE as f32;
+                across -= spacing * (across / spacing + 0.5).floor();
+                along -= lane * (along / lane + 0.5).floor();
+            }
+            let across = across / width.max(1.);
+            let along = along.abs();
             let u = ((across.abs() - 0.16) / 0.84).clamp(0., 1.);
             let rain = peak
                 * (1. - u * u * (3. - 2. * u))
@@ -682,6 +695,61 @@ mod tests {
         assert_eq!(a.rain, 0.35);
         assert_eq!(a.flow, 0.);
         assert_eq!(atlas.visual_sample([100., 100.]).level, None);
+    }
+
+    #[test]
+    fn live_rain_in_the_packed_atlas_keeps_its_world_phase_when_the_observer_changes_lanes() {
+        use distributed_game_world::ecology::{rain_at, Front, LANE};
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -999_982,
+            y: 999_981,
+        };
+        let point = living::world(&ctx, [0.; 2]);
+        let epoch = 1_798_011_322.125;
+        let t = epoch + Front::at(ctx.seed, point, epoch).peak_in() + 12.;
+        let own = Front::at(ctx.seed, point, t);
+        let [u, v] = own.heading;
+        let phase = point.map(|p| (p + 20.).rem_euclid(f64::from(PHASE_PERIOD)) as f32);
+        assert!(own.rain > 0.1);
+        let mut atlas = ShoreAtlas::new();
+        for lane in [-1., 0., 1.] {
+            let camera = [point[0] - v * lane * LANE, point[1] + u * lane * LANE];
+            let front = Front::at(ctx.seed, camera, t);
+            let weather = ShoreWeather {
+                front: front.centre,
+                heading: front.heading,
+                width: front.width,
+                peak: 1.,
+                live_temperature: true,
+            };
+            assert!((weather.grid(&ctx)[4] - own.rain).abs() < 0.00001);
+            atlas.set_weather(Some(weather));
+            atlas.advance(
+                0.,
+                0.,
+                SeaState::HARBOR,
+                FoamControls::default(),
+                &Impacts::default(),
+            );
+            assert!((atlas.visual_sample(phase).rain - own.rain).abs() < 0.0006);
+
+            let preview = ShoreWeather {
+                live_temperature: false,
+                ..weather
+            };
+            let manual = rain_at(1., front.centre, front.heading, front.width, point);
+            assert!((preview.grid(&ctx)[4] - manual).abs() < 0.00001);
+            atlas.set_weather(Some(preview));
+            atlas.advance(
+                0.,
+                0.,
+                SeaState::HARBOR,
+                FoamControls::default(),
+                &Impacts::default(),
+            );
+            assert!((atlas.visual_sample(phase).rain - manual).abs() < 0.0006);
+        }
     }
 
     #[test]

@@ -186,7 +186,21 @@ impl Clouds {
                         storm.tornado.map_or(70., |t| t.cloud_base as f32),
                     ];
                     let [advection, angle] = crate::sky_model::storm(storm.elapsed);
-                    self.capture[6] = [observer.y as f32, advection, angle, 0.];
+                    self.capture[6] = [
+                        observer.y as f32,
+                        advection,
+                        angle,
+                        u8::from(storm.live_temperature) as f32,
+                    ];
+                    if storm.live_temperature {
+                        self.capture[11][2..].copy_from_slice(
+                            &crate::sky_model::storm_noise_origin(
+                                [observer.x, observer.z],
+                                storm.heading,
+                                storm.elapsed,
+                            ),
+                        );
+                    }
                     if let Some(vortex) = storm.tornado {
                         let deck = vortex.cloud_vortex();
                         self.capture[7] = [
@@ -226,7 +240,8 @@ impl Clouds {
                             c.shelf as f32,
                             c.cirrus as f32,
                         ];
-                        self.capture[11] = [c.ripples as f32, c.stratus as f32, 0., 0.];
+                        self.capture[11][..2]
+                            .copy_from_slice(&[c.ripples as f32, c.stratus as f32]);
                     }
                 }
             }

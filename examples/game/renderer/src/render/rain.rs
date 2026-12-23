@@ -777,8 +777,7 @@ impl Rain {
             // Only activate the peak budget when the camera's falling
             // volume intersects the approaching front.
             let near = [eye, listener].into_iter().any(|p| {
-                let across = (p.x - storm.front[0]) * storm.heading[0]
-                    + (-p.z - storm.front[1]) * storm.heading[1];
+                let across = storm.across([p.x, -p.z]);
                 across.abs() < f64::from(storm.width) + 28.
             });
             if near {

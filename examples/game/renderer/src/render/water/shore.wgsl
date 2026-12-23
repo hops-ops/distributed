@@ -71,10 +71,17 @@ fn shore_rain(uv:vec2<f32>)->f32{
     let heading=vec2(bitcast<f32>(shore_data[SHORE_WEATHER+2u]),bitcast<f32>(shore_data[SHORE_WEATHER+3u]));
     let delta=uv*40.-front;
     let d=delta-1280.*round(delta/1280.);
-    let across=dot(d,heading)/max(1.,width);
-    let along=abs(dot(d,vec2(-heading.y,heading.x)));
-    let rain=peak*(1.-smoothstep(.16,1.,abs(across)))*(.62+.38*cos(along*.107+across*1.6));
     let live=bitcast<f32>(shore_data[SHORE_WEATHER+6u]);
+    var across=dot(d,heading);
+    var along=dot(d,vec2(-heading.y,heading.x));
+    if live>.5 {
+        let spacing=192.*3.6;
+        let lane=4.*6.28318530718/.107;
+        across-=spacing*floor(across/spacing+.5);
+        along-=lane*floor(along/lane+.5);
+    }
+    across/=max(1.,width);
+    let rain=peak*(1.-smoothstep(.16,1.,abs(across)))*(.62+.38*cos(abs(along)*.107+across*1.6));
     if live>.5 {
         let slot=shore_slot(vec2<i32>(floor(uv)));
         if slot>=0 {

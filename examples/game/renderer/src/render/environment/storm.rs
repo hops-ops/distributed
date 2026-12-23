@@ -33,18 +33,25 @@ pub(crate) struct StormFrame {
 
 impl StormFrame {
     pub fn rain_at(&self, position: [f64; 2]) -> f32 {
-        distributed_game_world::ecology::rain_at(
-            self.rain,
-            self.front,
-            self.heading,
-            self.width,
-            position,
-        )
+        let sample = if self.live_temperature {
+            distributed_game_world::ecology::live_rain_at
+        } else {
+            distributed_game_world::ecology::rain_at
+        };
+        sample(self.rain, self.front, self.heading, self.width, position)
+    }
+
+    pub fn across(&self, position: [f64; 2]) -> f64 {
+        let cell = distributed_game_world::ecology::front_axes(self.front, self.heading, position);
+        if self.live_temperature {
+            distributed_game_world::ecology::wrap_front_axes(cell)[0]
+        } else {
+            cell[0]
+        }
     }
 
     pub fn proximity(&self, position: [f64; 2]) -> f64 {
-        let across = (position[0] - self.front[0]) * self.heading[0]
-            + (position[1] - self.front[1]) * self.heading[1];
+        let across = self.across(position);
         let t = (1. - across.abs() / (f64::from(self.width).max(1.) * 2.4)).clamp(0., 1.);
         t * t * (3. - 2. * t)
     }

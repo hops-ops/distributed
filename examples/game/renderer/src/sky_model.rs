@@ -68,6 +68,17 @@ pub(crate) fn storm(seconds: f64) -> [f32; 2] {
     ]
 }
 
+/// Grain offsets in the moving live band's horizontal basis. The front
+/// visible to the camera can change lane or period without changing the
+/// world-space texture phase. Only bounded offsets cross the GPU boundary.
+pub(crate) fn storm_noise_origin(observer: [f64; 2], heading: [f64; 2], seconds: f64) -> [f32; 2] {
+    let [across, along] = distributed_game_world::ecology::front_axes([0.; 2], heading, observer);
+    [
+        along.rem_euclid(STORM_PERIOD) as f32,
+        (across - distributed_game_world::ecology::SPEED * seconds).rem_euclid(STORM_PERIOD) as f32,
+    ]
+}
+
 /// Scene fog start, fade distance and the environmental light multiplier.
 /// Keep the grid's established clear, rain and storm endpoints, with a
 /// smooth blend driven by the actual local weather and boss proximity.
@@ -111,6 +122,23 @@ mod tests {
         assert!((difference(a[1].into(), b[1].into(), std::f64::consts::TAU) - 0.045).abs() < 1e-6);
         let wrapped = storm(epoch + STORM_PERIOD / 1.4);
         assert!(difference(a[0].into(), wrapped[0].into(), STORM_PERIOD) < 0.003);
+    }
+
+    #[test]
+    fn moving_storm_grain_retains_phase_through_lane_and_origin_changes() {
+        let heading = [0.8, -0.6];
+        let epoch = 1_798_011_322.125;
+        let observer = [39_999_840., -39_999_840.];
+        let displacement = [80., -120.];
+        let next = [observer[0] + displacement[0], observer[1] + displacement[1]];
+        let a = storm_noise_origin(observer, heading, epoch);
+        let b = storm_noise_origin(next, heading, epoch);
+        let [across, along] =
+            distributed_game_world::ecology::front_axes([0.; 2], heading, displacement);
+        assert!(difference(f64::from(a[0]) + along, f64::from(b[0]), STORM_PERIOD) < 0.003);
+        assert!(difference(f64::from(a[1]) + across, f64::from(b[1]), STORM_PERIOD) < 0.003);
+        let past = storm_noise_origin(next, heading, epoch - 0.25);
+        assert!(difference(f64::from(b[1]) + 0.9, f64::from(past[1]), STORM_PERIOD) < 0.003);
     }
 
     #[test]

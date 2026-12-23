@@ -40,8 +40,8 @@ impl Planting {
 pub const PERIOD: f64 = 192.;
 pub const SPEED: f64 = 3.6;
 pub const WIDTH: f32 = 98.;
-const SPACING: f64 = SPEED * PERIOD;
-const LANE: f64 = 4. * std::f64::consts::TAU / 0.107;
+pub const SPACING: f64 = SPEED * PERIOD;
+pub const LANE: f64 = 4. * std::f64::consts::TAU / 0.107;
 
 fn ease(x: f64) -> f64 {
     let t = x.clamp(0., 1.);
@@ -51,11 +51,52 @@ fn ease(x: f64) -> f64 {
 /// Rain sampled at the ground. Distinct cells within one moving band carry
 /// different amounts of moisture. The cross-axis is reflection symmetric.
 pub fn rain_at(peak: f32, front: [f64; 2], heading: [f64; 2], width: f32, point: [f64; 2]) -> f32 {
+    let cell = front_axes(front, heading, point);
+    rain_cell(peak, width, cell)
+}
+
+/// Distances parallel to the travel direction and across a front, in metres.
+pub fn front_axes(front: [f64; 2], heading: [f64; 2], point: [f64; 2]) -> [f64; 2] {
     let [x, y] = [point[0] - front[0], point[1] - front[1]];
-    let across = (x * heading[0] + y * heading[1]) / f64::from(width.max(1.));
-    let along = (y * heading[0] - x * heading[1]).abs();
+    [
+        x * heading[0] + y * heading[1],
+        y * heading[0] - x * heading[1],
+    ]
+}
+
+/// The nearest band and lane of the shared live weather lattice. A local
+/// storm preview deliberately keeps its unwrapped, single front instead.
+pub fn wrap_front_axes([across, along]: [f64; 2]) -> [f64; 2] {
+    let wrap = |v: f64, span: f64| {
+        let half = span * 0.5;
+        if (-half..half).contains(&v) {
+            v
+        } else {
+            (v + half).rem_euclid(span) - half
+        }
+    };
+    [wrap(across, SPACING), wrap(along, LANE)]
+}
+
+pub fn live_rain_at(
+    peak: f32,
+    front: [f64; 2],
+    heading: [f64; 2],
+    width: f32,
+    point: [f64; 2],
+) -> f32 {
+    rain_cell(
+        peak,
+        width,
+        wrap_front_axes(front_axes(front, heading, point)),
+    )
+}
+
+fn rain_cell(peak: f32, width: f32, [across, along]: [f64; 2]) -> f32 {
+    let across = across / f64::from(width.max(1.));
     let envelope = 1. - ease((across.abs() - 0.16) / 0.84);
-    peak.clamp(0., 1.) * (envelope * (0.62 + 0.38 * (along * 0.107 + across * 1.6).cos())) as f32
+    peak.clamp(0., 1.)
+        * (envelope * (0.62 + 0.38 * (along.abs() * 0.107 + across * 1.6).cos())) as f32
 }
 
 /// A section of a moving weather front in an inertial horizontal frame.
@@ -134,6 +175,46 @@ impl Front {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_rain_field_is_invariant_to_the_observers_band_and_lane() {
+        for seed in [43, 0, u32::MAX, 1092] {
+            let t = 1_798_011_322.125;
+            let origin = Front::at(seed, [39_999_123., -39_998_502.], t);
+            let [u, v] = origin.heading;
+            let at = |across: f64, along: f64| {
+                [
+                    origin.centre[0] + across * u - along * v,
+                    origin.centre[1] + across * v + along * u,
+                ]
+            };
+            for offset in [-10., 0., 10.] {
+                for lane in [-2., -1., 0., 1., 2.] {
+                    for band in [-1., 0., 1.] {
+                        let point = at(
+                            0.45 * f64::from(WIDTH) + band * SPACING,
+                            lane * LANE + LANE * 0.5 + offset,
+                        );
+                        let want = Front::at(seed, point, t).rain;
+                        let from_origin =
+                            live_rain_at(1., origin.centre, origin.heading, WIDTH, point);
+                        assert!((from_origin - want).abs() < 0.00001);
+                        let observer =
+                            Front::at(seed, at(-12., lane * LANE + LANE * 0.5 - offset), t);
+                        assert!(
+                            (live_rain_at(1., observer.centre, observer.heading, WIDTH, point)
+                                - want)
+                                .abs()
+                                < 0.00001
+                        );
+                    }
+                }
+            }
+            let other = at(SPACING + 0.45 * f64::from(WIDTH), 0.);
+            assert!(live_rain_at(1., origin.centre, origin.heading, WIDTH, other) > 0.1);
+            assert_eq!(rain_at(1., origin.centre, origin.heading, WIDTH, other), 0.);
+        }
+    }
 
     #[test]
     fn fronts_cross_owner_and_clock_boundaries_without_jumping() {
