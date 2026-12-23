@@ -107,16 +107,36 @@ test('two players see the same thermal process through a remount, forging, weldi
 		const smith = await visit(h, 'Smith', 'pit.4.-17', { find: 'smithy' });
 		const watcher = await visit(h, 'Apprentice', 'pit.4.-17');
 		const { page } = smith;
+		const workshopSoundId = async (tab, stage) => {
+			// This only reads the same compact packet as the opt-in worklet.
+			// The browser test never starts an audio device.
+			const handle = await tab.page.waitForFunction(stage => {
+				const frame = window.mobpit.renderer.soundFrame();
+				if (frame.length !== 75 || !frame.every(Number.isFinite)) return false;
+				for (const start of [57, 66]) {
+					if (frame[start + 2] === stage && (frame[start] || frame[start + 1])) {
+						return frame[start] + 65536 * frame[start + 1];
+					}
+				}
+				return false;
+			}, stage, { timeout: 6000 });
+			const id = await handle.jsonValue();
+			await handle.dispose();
+			return id;
+		};
 		const shared = async step => {
 			for (const tab of [smith, watcher]) {
 				await tab.page.waitForFunction(stage => window.mobpit.feel().world?.stage === stage, step, { timeout: 9000 });
 			}
+			const ids = await Promise.all([workshopSoundId(smith, step), workshopSoundId(watcher, step)]);
+			assert.equal(ids[0], ids[1], 'same spatial workshop on both clients');
+			return ids[0];
 		};
 		await action(page, 'Light furnace');
 		await use(page);
-		await shared(1);
+		const workshopId = await shared(1);
 		await watcher.page.evaluate(() => window.mobpit.remountRenderer());
-		await shared(1);
+		assert.equal(await shared(1), workshopId, 'renderer remount preserves workshop source identity');
 		await action(page, 'Pour steel');
 		assert.ok(await page.evaluate(() => window.mobpit.feel().world.metal >= 0.45));
 		for (const [step, cue] of [[2, 'Pour steel'], [3, 'Forge fins'], [4, 'Weld seams'], [5, 'Launch rocket']]) {

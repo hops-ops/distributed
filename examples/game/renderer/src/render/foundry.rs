@@ -442,6 +442,24 @@ impl Foundry {
         Ok(Some(foundry))
     }
 
+    /// The acoustic frame observes the same smoothed authority clock as
+    /// the visible hammer and rocket. No extra work in the render loop.
+    pub(super) fn sound_state(&self) -> (Workshop, f32) {
+        (
+            Workshop {
+                stage: self.stage,
+                elapsed: self.elapsed as f32,
+                heat: self.heat as f32,
+                liquid: self.liquid_fraction as f32,
+            },
+            if self.stage == 5 {
+                rocket_position(self.elapsed).y as f32
+            } else {
+                0.82
+            },
+        )
+    }
+
     /// Smooth the authority's quantized phase clock over ordinary snapshots.
     /// The visible phase never runs ahead of the server by more than one
     /// short interpolation interval.

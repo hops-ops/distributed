@@ -4,12 +4,14 @@
 mod ambience;
 mod cues;
 mod fire;
+mod forge;
 mod water;
 mod weather;
 
 pub use ambience::{WaterAudio, WaterfallAudio};
 pub use cues::{render_fire_sound, FireBurst, FireCue, FireSoundOptions};
 pub use fire::{FireProfile, FireSynth};
+pub use forge::ForgeAudio;
 pub use weather::{WeatherAudio, WeatherMixer};
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -228,6 +230,7 @@ pub struct Soundscape {
     next_cue: u32,
     water: water::WaterMixer,
     ambience: ambience::Ambience,
+    hammers: forge::Hammers,
 }
 impl Soundscape {
     pub fn new(sample_rate: u32, seed: u32) -> Self {
@@ -241,8 +244,18 @@ impl Soundscape {
             next_cue: 0,
             water: water::WaterMixer::new(rate, seed),
             ambience: ambience::Ambience::new(rate, seed),
+            hammers: forge::Hammers::new(rate, seed),
         }
     }
+    /// Prepare one bounded workshop impact sample before the hammering stage.
+    pub fn prepare_hammer(&mut self) {
+        self.hammers.prepare();
+    }
+    /// Play one of the shared thermal hammer schedule's eight impacts.
+    pub fn hammer(&mut self, strike: usize, distance: f32, pan: f32) {
+        self.hammers.play(strike, distance, pan);
+    }
+
     pub fn set_water(&mut self, state: WaterAudio) {
         self.ambience.update(state);
     }
@@ -342,6 +355,7 @@ impl Soundscape {
             }
         }
         self.water.mix_into(&mut sample);
+        self.hammers.mix_into(&mut sample);
         self.ambience.mix_into(&mut sample);
         [limit(sample[0]), limit(sample[1])]
     }

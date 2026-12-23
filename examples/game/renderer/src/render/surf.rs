@@ -447,10 +447,17 @@ impl Surf {
             let Some(state) = self.states.get(&site.key) else {
                 continue;
             };
-            if !survey
-                .at(site.point)
-                .is_some_and(|sample| sample.level - sample.bed > 0.1)
-            {
+            let Some(sample) = survey.at(site.point) else {
+                continue;
+            };
+            if sample.level - sample.bed <= 0.1 {
+                continue;
+            }
+            if rooms.get(&sample.room).is_some_and(|room| {
+                let local = [sample.x, sample.y];
+                !room.living.broken(local)
+                    && living::ice_thickness(&room.context, local, seconds) > 0.
+            }) {
                 continue;
             }
             let delta = Vector3::new(
@@ -466,10 +473,18 @@ impl Surf {
                 * (0.25 + 0.75 * state.curl.max(state.foam))
                 * site.exposure
                 / (1. + (distance / 13.).powi(2));
-            wash += energy;
-            stereo += energy * right.dot(delta.normalize_or_zero()).clamp(-1., 1.) as f32;
+            // Independent breakers sum as acoustic power. A smooth
+            // bounded response preserves the variation between quiet
+            // harbor swells and storm surf even with twelve strands.
+            let power = energy * energy;
+            wash += power;
+            stereo += power * right.dot(delta.normalize_or_zero()).clamp(-1., 1.) as f32;
         }
-        [wash.min(1.), if wash > 0. { stereo / wash } else { 0. }]
+        let amplitude = wash.sqrt();
+        [
+            amplitude / (0.8 + amplitude),
+            if wash > 0. { stereo / wash } else { 0. },
+        ]
     }
 
     #[expect(

@@ -2,6 +2,7 @@
 //! state. Called solely by the opt-in, rate-limited audio frame endpoint.
 use super::*;
 use crate::audio_layout;
+use distributed_game_world::sound::ForgeAudio;
 use game_sim::mobpit::living;
 
 fn location(origin: (u32, i32, i32), room: (i32, i32), local: [f32; 2], level: f32) -> Vector3 {
@@ -118,8 +119,63 @@ pub(super) fn append_water(
     } else {
         0.
     };
-    frame[audio_layout::SKIFF_END..].copy_from_slice(&[
+    frame[audio_layout::SKIFF_END..audio_layout::WATER_END].copy_from_slice(&[
         (camera_depth.max(body_depth) / 0.65).clamp(0., 1.),
         (inner.audio_velocity[0].hypot(inner.audio_velocity[1]) / 3.).clamp(0., 1.),
     ]);
+    // Select at most two audible workshops using the authority-smoothed
+    // animation state. The room hash is stable across a renderer remount.
+    // The rocket's rising altitude also increases its acoustic distance.
+    let mut workshops =
+        [(0_f32, (i32::MAX, i32::MAX), ForgeAudio::default()); audio_layout::FORGE_SLOTS];
+    for (&key, room) in &inner.rooms {
+        let (Some(foundry), Some(site)) = (&room.foundry, room.living.sites.smithy) else {
+            continue;
+        };
+        let (work, height) = foundry.sound_state();
+        let level = room.terrain.surface(site[0], site[1]).map_or(0., |g| g.0);
+        let delta = location(origin, key, site, level + height) - listener;
+        let distance = delta.length() as f32;
+        let source = ForgeAudio {
+            id: game_sim::grid::mix(room.context.seed, 0x3c815, key.0, key.1).max(1),
+            stage: work.stage,
+            elapsed: work.elapsed,
+            cycle: (inner.clock.seconds - f64::from(work.elapsed)).rem_euclid(65536.) as f32,
+            heat: work.heat,
+            liquid: work.liquid,
+            distance,
+            pan: pan(delta, right),
+        };
+        let Some(voice) = source.source(0.) else {
+            continue;
+        };
+        let score = voice.gain * voice.intensity;
+        for i in 0..workshops.len() {
+            if score > workshops[i].0 || (score == workshops[i].0 && key < workshops[i].1) {
+                if i == 0 {
+                    workshops[1] = workshops[0];
+                }
+                workshops[i] = (score, key, source);
+                break;
+            }
+        }
+    }
+    for (slot, (_, _, source)) in frame[audio_layout::WATER_END..]
+        .as_chunks_mut::<{ audio_layout::FORGE_WIDTH }>()
+        .0
+        .iter_mut()
+        .zip(workshops)
+    {
+        *slot = [
+            (source.id & 0xffff) as f32,
+            (source.id >> 16) as f32,
+            f32::from(source.stage),
+            source.elapsed,
+            source.cycle,
+            source.heat,
+            source.liquid,
+            source.distance,
+            source.pan,
+        ];
+    }
 }

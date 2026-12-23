@@ -1,7 +1,7 @@
 //! Import-free stereo guest for an AudioWorklet. No audio device, JavaScript
 //! callbacks, DOM access or host imports are needed by the synthesis code.
 //!
-//! The renderer sends a `Float32Array` of **57 values**, in this order:
+//! The renderer sends a `Float32Array` of **75 values**, in this order:
 //!
 //! - 0..10: rain, wind, storm, snow, shelter, drips, gutter, season, gust,
 //!   wind pan. Optional drips/gutter use a negative value for automatic levels.
@@ -18,6 +18,8 @@
 //! - 51..53: breaking surf energy and pan.
 //! - 53..55: skiff wash energy and pan.
 //! - 55..57: listener immersion and swim movement, normalized.
+//! - 57..75: two workshop sources: id low/high, stage, elapsed seconds,
+//!   stage-start clock modulo 65536 seconds, heat, liquid, distance and pan.
 //!
 //! `audio_init` resets an instance at the AudioContext sample rate. The host
 //! writes the frame to `audio_frame_ptr`, then calls `audio_update`. It asks
@@ -26,14 +28,16 @@
 //! are synchronous, on one worklet thread; the host accesses the exported
 //! memory only between calls and refreshes its views after memory grows.
 use distributed_game_world::sound::{
-    FireProfile, FireSource, Soundscape, WaterAudio, WaterfallAudio, WeatherAudio,
+    FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterfallAudio, WeatherAudio,
 };
 use std::cell::RefCell;
 
+mod forge;
 mod layout;
 pub use layout::FRAME_LEN;
 pub const MAX_FRAMES: usize = 2048;
 const FIRE_SLOTS: usize = 3;
+const SOURCE_SLOTS: usize = FIRE_SLOTS + layout::FORGE_SLOTS;
 
 fn bounded(v: f32, min: f32, max: f32) -> f32 {
     if v.is_finite() {
@@ -56,6 +60,7 @@ struct Guest {
     right: [f32; MAX_FRAMES],
     seen_strikes: Vec<u32>,
     last_splash: u32,
+    forge: forge::ForgeMixer,
 }
 
 impl Guest {
@@ -67,6 +72,7 @@ impl Guest {
             right: [0.; MAX_FRAMES],
             seen_strikes: Vec::new(),
             last_splash: 0,
+            forge: forge::ForgeMixer::new(),
         }
     }
     fn init(&mut self, rate: u32, seed: u32) {
@@ -76,6 +82,7 @@ impl Guest {
         self.right.fill(0.);
         self.seen_strikes.clear();
         self.last_splash = 0;
+        self.forge = forge::ForgeMixer::new();
     }
     fn apply(&mut self) {
         let Some(synth) = self.synth.as_mut() else {
@@ -121,7 +128,7 @@ impl Guest {
             pan: 0.,
             gain: 0.,
         };
-        let mut sources = [dummy; FIRE_SLOTS];
+        let mut sources = [dummy; SOURCE_SLOTS];
         let mut count = 0;
         for slot in values[16..layout::FIRE_END].as_chunks::<8>().0 {
             if !slot[7].is_finite() || slot[7] <= 0. {
@@ -143,6 +150,27 @@ impl Guest {
             };
             count += 1;
         }
+        let workshops = std::array::from_fn::<_, { layout::FORGE_SLOTS }, _>(|i| {
+            let slot =
+                &values[layout::WATER_END + i * layout::FORGE_WIDTH..][..layout::FORGE_WIDTH];
+            ForgeAudio {
+                id: id_half(slot[0]) | (id_half(slot[1]) << 16),
+                stage: bounded(slot[2], 0., 5.).round() as u8,
+                elapsed: bounded(slot[3], 0., 80.),
+                cycle: bounded(slot[4], 0., 65536.),
+                heat: bounded(slot[5], 0., 1.),
+                liquid: bounded(slot[6], 0., 1.),
+                distance: bounded(slot[7], 0., 1000.),
+                pan: bounded(slot[8], -1., 1.),
+            }
+        });
+        self.forge.update(
+            synth,
+            &workshops,
+            &mut sources,
+            &mut count,
+            bounded(values[1], 0., 1.),
+        );
         synth.set_fire_sources(&sources[..count]);
         // Frames arrive in order over one message port. A contact persists
         // across several control frames to tolerate missed animation frames.
@@ -329,13 +357,47 @@ mod tests {
             guest.render(2048);
         }
         assert!(guest.left.iter().all(|v| *v == 0.));
-        guest.frame[layout::SKIFF_END..].copy_from_slice(&[1., 1.]);
+        guest.frame[layout::SKIFF_END..layout::WATER_END].copy_from_slice(&[1., 1.]);
         guest.apply();
         guest.render(2048);
         assert!(power(&guest.left) > 0.0001);
         assert!(guest.left.iter().all(|v| v.is_finite() && v.abs() < 0.96));
     }
 
+    #[test]
+    fn workshop_packet_repeats_and_short_clock_rollbacks_do_not_repeat_hammer_pcm() {
+        let mut a = Guest::empty();
+        let mut b = Guest::empty();
+        for guest in [&mut a, &mut b] {
+            guest.init(48000, 41);
+            guest.frame[layout::WATER_END..layout::WATER_END + layout::FORGE_WIDTH]
+                .copy_from_slice(&[41., 0., 3., 0.5, 300., 0.75, 0., 2., -0.5]);
+            guest.apply();
+            guest.render(2048);
+            guest.frame[layout::WATER_END + 3] = 0.60;
+            guest.apply();
+        }
+        a.apply();
+        a.frame[layout::WATER_END + 3] = 0.45;
+        a.apply();
+        a.frame[layout::WATER_END + 3] = 0.62;
+        a.apply();
+        b.frame[layout::WATER_END + 3] = 0.62;
+        b.apply();
+        a.render(1024);
+        b.render(1024);
+        assert_eq!(a.left, b.left);
+        assert_eq!(a.right, b.right);
+        assert!(a.left.iter().any(|v| v.abs() > 0.01));
+        // A completed workshop sends no source, leaving the final finite
+        // impact and fire fade to retire naturally.
+        a.frame[layout::WATER_END..].fill(0.);
+        a.apply();
+        for _ in 0..40 {
+            a.render(2048);
+        }
+        assert!(a.left.iter().all(|v| v.abs() < 0.000001));
+    }
     #[test]
     fn raw_guest_survives_uninitialized_and_invalid_controls() {
         let mut guest = Guest::empty();
@@ -346,7 +408,7 @@ mod tests {
         guest.apply();
         guest.render(128);
         assert!(guest.left[..128].iter().all(|v| v.is_finite()));
-        assert_eq!(audio_frame_len(), 57);
+        assert_eq!(audio_frame_len(), 75);
         assert_eq!(audio_max_frames(), MAX_FRAMES as u32);
         assert!(!audio_frame_ptr().is_null());
         assert!(!audio_left_ptr().is_null());
