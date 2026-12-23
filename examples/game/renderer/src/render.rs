@@ -3092,6 +3092,14 @@ impl Inner {
             }
         }
         if let Some(env) = &mut self.environment {
+            // Give resident rooms priority over distant foundation surveys.
+            // Only the active room can request an authored preview.
+            if !budget.busy && !budget.cold {
+                if let Some((_, x, y)) = self.focus {
+                    budget.busy =
+                        life::advance_home_search(&mut self.rooms, (x, y), env.style.is_some());
+                }
+            }
             // Close inspection uses spare streaming frames after whole
             // rooms, reefs and authoritative cover have been admitted.
             env.cover.substitutions.fill([0; 4]);

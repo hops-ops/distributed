@@ -21,6 +21,7 @@ export type ExpeditionInfo = {
 	home?: XY;
 	homeRoom?: XY;
 	localHome?: boolean;
+	homeSearch?: boolean;
 	design?: boolean;
 	airborne: number;
 	vent?: XY;

@@ -19,9 +19,13 @@ use std::f32::consts::FRAC_PI_2;
 
 mod boundary;
 mod coastal;
+#[cfg(any(target_arch = "wasm32", test))]
+mod homes;
 mod roads;
 pub(crate) mod tree_cover;
 const AUTHORED_MASONRY: u8 = 13;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use homes::HomeSearch;
 pub(crate) use roads::RoadNetwork;
 
 pub(crate) fn natural_wall(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
@@ -599,21 +603,30 @@ impl SettlementPlan {
         &'a self,
         layout: &'a PitRoomLayout,
     ) -> impl Iterator<Item = [f32; 2]> + 'a {
-        self.recipes
-            .iter()
-            .zip(&layout.obstacles)
-            .filter(|(recipe, _)| **recipe == Recipe::House)
-            .map(|(_, obstacle)| [obstacle.x, obstacle.y])
+        recipe_homes(&self.recipes, layout)
     }
 }
 
-pub(crate) fn settlement_plan(
+fn recipe_homes<'a>(
+    recipes: &'a [Recipe],
+    layout: &'a PitRoomLayout,
+) -> impl Iterator<Item = [f32; 2]> + 'a {
+    recipes
+        .iter()
+        .zip(&layout.obstacles)
+        .filter(|(recipe, _)| **recipe == Recipe::House)
+        .map(|(_, obstacle)| [obstacle.x, obstacle.y])
+}
+
+/// Select the exact reserved sites and authored facade promotion before
+/// building the road network, vegetation masks or mesh. The world location
+/// hint can ask the same questions for an unstreamed tile.
+fn settlement_recipes(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
-    living: &game_sim::mobpit::living::Sites,
     authored_style: bool,
-) -> SettlementPlan {
+) -> Vec<Recipe> {
     let sites: Vec<_> = layout
         .obstacles
         .iter()
@@ -666,6 +679,17 @@ pub(crate) fn settlement_plan(
             recipes[i] = Recipe::House;
         }
     }
+    recipes
+}
+
+pub(crate) fn settlement_plan(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    living: &game_sim::mobpit::living::Sites,
+    authored_style: bool,
+) -> SettlementPlan {
+    let recipes = settlement_recipes(ctx, layout, terrain, authored_style);
     let garden = living.garden.map(|garden| {
         let [x, z] = garden.center;
         let [w, d] = if garden.east_west {

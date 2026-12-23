@@ -260,8 +260,9 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		if (site.hidden || !info) return;
 		const room = info.homeRoom;
 		const text = info.localHome ? 'Your design is built in this room.'
-			: room ? 'No suitable site here. Your design is in room ' + room.join(', ') + '.'
-				: 'No dry foundation in view. Explore nearby settlements to see your design.';
+			: room ? 'Follow the bearing to your design in room ' + room.join(', ') + '.'
+				: info.homeSearch ? 'Looking for dry ground…'
+					: 'No dry foundation nearby. Explore farther inland to see your design.';
 		if (text !== foundation.textContent) foundation.textContent = text;
 		mark.hidden = !info.home;
 	}

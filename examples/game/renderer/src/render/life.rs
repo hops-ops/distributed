@@ -37,6 +37,7 @@ pub(super) struct RoomLife {
     pub(super) fuel: std::cell::OnceCell<Box<living::FuelSurvey>>,
     skiff: game_sim::mobpit::SkiffClearance,
     dive: std::cell::OnceCell<Option<[f32; 2]>>,
+    home_search: crate::architecture::HomeSearch,
     pub cracks: u64,
     pub field: WaterField,
     pub forge: Workshop,
@@ -73,6 +74,7 @@ impl RoomLife {
             fuel: std::cell::OnceCell::new(),
             skiff: game_sim::mobpit::SkiffClearance::new(*ctx, layout, &sites),
             dive: std::cell::OnceCell::new(),
+            home_search: crate::architecture::HomeSearch::default(),
             cracks: 0,
             field: WaterField([game_sim::mobpit::drainage::BASIN.level(); 4]),
             forge: Workshop::default(),
@@ -512,6 +514,30 @@ fn nearest_home(
     nearest
 }
 
+/// Search only the occupied authored room, once per renderer tick. Actual
+/// resident settlements take priority, and their normal streaming work can
+/// satisfy a pending search before it needs to generate another tile.
+pub(super) fn advance_home_search(
+    rooms: &mut HashMap<(i32, i32), RoomChunk>,
+    focus: (i32, i32),
+    design: bool,
+) -> bool {
+    if !design {
+        return false;
+    }
+    let Some(room) = rooms.get(&focus) else {
+        return false;
+    };
+    if room.living.home_search.done(&room.context)
+        || nearest_home(room, rooms, [0.; 2], true).is_some()
+    {
+        return false;
+    }
+    rooms
+        .get_mut(&focus)
+        .is_some_and(|room| room.living.home_search.advance(&room.context))
+}
+
 /// Restrict the bearing to the same local range as visible fire. A
 /// neighbouring fire remains findable across a floating-origin change.
 fn nearest_fire(
@@ -572,6 +598,8 @@ struct ExpeditionInfo {
     cascade: Option<[f32; 2]>,
     home: Option<[f32; 2]>,
     home_room: Option<[i32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_search: Option<bool>,
     design: bool,
     local_home: bool,
     plots: [f32; 4],
@@ -744,7 +772,19 @@ impl Clock {
             .waterfall
             .as_ref()
             .and_then(cascade::RoomCascade::conditions);
-        let home = nearest_home(room, rooms, p, design);
+        let home = nearest_home(room, rooms, p, design).or_else(|| {
+            if !design {
+                return None;
+            }
+            let site = r.home_search.result(ctx)?;
+            let point = site.relative_to(ctx);
+            Some(House {
+                point,
+                owner: site.owner,
+                distance: (point[0] - x).powi(2) + (point[1] - y).powi(2),
+            })
+        });
+        let home_search = design && home.is_none() && !r.home_search.done(ctx);
         // Only survey when a player enters. The static low-water mark
         // uses the same bed and collision exclusions as the atlas.
         let dive = r
@@ -776,6 +816,7 @@ impl Clock {
             cascade: flow,
             home: home.as_ref().map(|h| h.point),
             home_room: home.as_ref().map(|h| h.owner),
+            home_search: home_search.then_some(true),
             design,
             local_home: home.is_some_and(|h| h.owner == [ctx.x, ctx.y]),
             plots: r.crops,
