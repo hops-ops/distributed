@@ -56,15 +56,30 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let gleam=pow(clamp(1.-abs(dot(face,eye)),0.,1.),3.);
     let wet_sky=climate.haze.rgb*film*(.08+.54*gleam)*smoothstep(-.04,.015,swash);
     let inland=earth*(1.09+.13*mottling-.33*wet)*relief;
-    // Fine shell sand has lower contrast than the riparian gravel, and
-    // a narrow iron-rich tidemark slightly above the free surface.
-    let tide=exp(-abs(shore_height-.18+ridge)*31.);
-    let dunes=.91+.045*mottling+.18*(grain-.75);
+    // Mineral traces from the current and earlier shoreline breaks leave
+    // intermittent ochre and grey bands rather than one uniform meniscus.
+    // Their elevation follows the measured bank while the debris beds
+    // and exposed stone vary horizontally in the physical world.
+    let tide=exp(-abs(height-.085+ridge*.57)*27.);
+    let high_tide=exp(-abs(shore_height-.28+ridge*1.25)*23.);
+    let stains=(.29*tide+.23*high_tide)*smoothstep(-.68,.62,mottling);
+    let dunes=.94+.075*mottling+.15*(grain-.75);
     let mica=smoothstep(.10,.52,stones.z)*detail*(.26+.52*(1.-wet));
-    let calcite=mix(vec3(.96,.797,.525),vec3(.48,.315,.145),.42*mica+.24*tide);
+    let calcite=mix(vec3(.91,.78,.55),vec3(.47,.36,.27),.40*mica+stains);
+    // The surveyed ground pigment distinguishes scoured mineral patches,
+    // weathered rock and sheltered turf on each foundation. Retain it in
+    // the shell sand instead of painting every island the same colour.
+    let substrate=clamp(s.color.rgb*1.17,vec3(.12),vec3(1.));
+    let deposited=mix(calcite,substrate,.35+.20*smoothstep(-.45,.55,mottling));
+    let incline=1.-smoothstep(.865,.985,s.local_normal.y);
+    let weathered=incline*smoothstep(-.48,.065,shore_height)*(.35+.65*smoothstep(-.48,.48,mottling));
+    let layering=sin(shore_height*38.+mottling*1.85+soil*3.1);
+    let laminations=.82+.18*smoothstep(-.75,.65,layering);
+    let stone=mix(substrate,vec3(.39,.34,.28),.42)*laminations;
+    let shore_material=mix(deposited,stone,weathered*.82);
     let damp=clamp(1.-.38*film-.16*wet,.49,1.);
     let contact=mix(.56,1.,smoothstep(.10,.57,s.color.r));
-    let sand=mix(inland,calcite*dunes*damp*contact+wet_sky,pale);
+    let sand=mix(inland,shore_material*dunes*damp*contact+wet_sky,pale);
     // The retreating bore pins foam on an exposed bank while the liquid
     // sheet takes its remaining bubbles downstream. Let the stored film
     // and foam fade independently, breaking the metre-scale samples into

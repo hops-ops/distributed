@@ -18,6 +18,7 @@ pub(super) fn foreshore(marine: f32) -> f32 {
 pub struct TidalApron {
     lee: [f32; 2],
     shear: f32,
+    island: bool,
 }
 
 impl TidalApron {
@@ -31,7 +32,22 @@ impl TidalApron {
         Self {
             lee: [x / length, y / length],
             shear: crate::fraction(key ^ 0x2f93_431b) * 2. - 1.,
+            island: false,
         }
+    }
+
+    /// Individual exposed footings bend the regional depositional tail
+    /// around a different bed shape. Keep the common lee direction but
+    /// vary the side where sediment builds up and the bank is scoured.
+    pub fn around_foundation(mut self, key: u32) -> Self {
+        let turn = (crate::fraction(key ^ 0x1395_cfeb) * 2. - 1.) * 0.72;
+        let [x, y] = self.lee;
+        let bent = [x - y * turn, y + x * turn];
+        let length = bent[0].hypot(bent[1]);
+        self.lee = bent.map(|n| n / length);
+        self.shear = crate::fraction(key ^ 0x8f19_2c6b) * 2. - 1.;
+        self.island = true;
+        self
     }
 
     /// Effective distance in metres from the protected footprint. Supply
@@ -52,12 +68,29 @@ impl TidalApron {
         let fingers = u * (u * u - 3. * v * v);
         let cross = 4. * u * v * broad;
         let spacing = (radius * 0.34).clamp(0.35, 1.);
-        let tail = (0.28 * u
-            + 0.24 * broad
-            + 0.21 * fingers
-            + cross * (0.16 * self.shear + 0.19 * spacing)
-            - 0.09)
-            .clamp(-0.46, 0.60);
+        let tail = if self.island {
+            // A sheltered point, unequal shoulders and two scoured coves.
+            // The broad lobes survive the final half-metre grade survey.
+            // The positive bound is the same as the ordinary apron, so
+            // an island can never grow further into a navigation lane.
+            let scallop = fingers * broad - 2. * u * v * v * broad;
+            let side = v * (1. - u * u) * self.shear;
+            (0.46 * u
+                + 0.22 * broad
+                + (0.24 + 0.11 * spacing) * fingers
+                + (0.16 + 0.16 * self.shear) * cross
+                + 0.15 * scallop
+                + 0.25 * side
+                - 0.14)
+                .clamp(-0.72, 0.60)
+        } else {
+            (0.28 * u
+                + 0.24 * broad
+                + 0.21 * fingers
+                + cross * (0.16 * self.shear + 0.19 * spacing)
+                - 0.09)
+                .clamp(-0.46, 0.60)
+        };
         let taper = rim.min(2.25) * (1. - smooth(2.25, 5.8, rim));
         rim - tail * taper * exposure.min(1.)
     }
@@ -186,6 +219,41 @@ mod tests {
             }
             assert!(min < 1.1 && max > 2.5);
         }
+    }
+
+    #[test]
+    fn individual_foundations_have_scoured_sides_and_distinct_shells() {
+        let common = TidalApron::new(382);
+        let mut contours = Vec::new();
+        for key in [0, 17, 45, 1221, u32::MAX] {
+            let apron = common.around_foundation(key);
+            let mut contour = Vec::new();
+            for angle in 0..72 {
+                let (x, y) = (angle as f32 * std::f32::consts::TAU / 72.).sin_cos();
+                let mut last = f32::NEG_INFINITY;
+                let mut waterline = None;
+                for step in 0..=168 {
+                    let r = step as f32 * 0.05;
+                    let rim = r - 2.;
+                    let d = apron.clearance([x * r, y * r], r, 2., 1.);
+                    assert!(d > last);
+                    assert!(d >= rim - 1.35 - 1e-5);
+                    if !(2. ..7.8).contains(&r) {
+                        assert_eq!(d, rim);
+                    }
+                    if d >= 0.48 / 0.42 && waterline.is_none() {
+                        waterline = Some(r);
+                    }
+                    last = d;
+                }
+                contour.push(waterline.unwrap());
+            }
+            let min = contour.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = contour.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert!(max - min > 0.75, "{key}: {min}..{max}");
+            contours.push(contour);
+        }
+        assert!(contours.windows(2).all(|pair| pair[0] != pair[1]));
     }
 
     #[test]

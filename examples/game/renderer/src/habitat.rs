@@ -60,6 +60,16 @@ pub(crate) fn coastal_soil(
     positions: &[f32],
     coast: &distributed_game_world::water::coast::Coast,
 ) -> Vec<f32> {
+    let footings: Vec<_> = layout
+        .obstacles
+        .iter()
+        .map(|o| {
+            (
+                o,
+                game_sim::mobpit::drainage::foundation_apron(ctx.seed, (ctx.x, ctx.y), [o.x, o.y]),
+            )
+        })
+        .collect();
     positions
         .as_chunks::<3>()
         .0
@@ -75,13 +85,21 @@ pub(crate) fn coastal_soil(
             };
             let mut shade = 0_f32;
             let mut apron = 0_f32;
-            for o in &layout.obstacles {
-                let delta = (x - o.x).powi(2) + (y - o.y).powi(2);
+            let mut scour = 0_f32;
+            for &(o, profile) in &footings {
+                let offset = [x - o.x, y - o.y];
+                let delta = offset[0].powi(2) + offset[1].powi(2);
                 let reach = o.r + if exposure > 0. { 3.8 } else { 1.1 };
                 if delta < reach * reach {
                     let distance = delta.sqrt();
                     shade = shade.max((o.r + 1.1 - distance).clamp(0., 1.));
-                    apron = apron.max(((reach - distance) / 2.).clamp(0., 1.));
+                    let fringe = ((reach - distance) / 2.).clamp(0., 1.);
+                    apron = apron.max(fringe);
+                    if exposure > 0. {
+                        let rim = distance - o.r - 1.;
+                        let bank = profile.clearance(offset, distance, o.r + 1., 1.);
+                        scour = scour.max(((bank - rim) / rim.max(0.35)).clamp(0., 1.) * fringe);
+                    }
                 }
             }
             let edge = (HALF - x.abs().max(y.abs())).clamp(0., 1.);
@@ -96,12 +114,13 @@ pub(crate) fn coastal_soil(
                     ((depth + 0.85) / 0.32).clamp(0., 1.) * ((0.19 - depth) / 0.19).clamp(0., 1.);
                 let patch = ((environment.patch - 0.33) / 0.40).clamp(0., 1.);
                 let patch = patch * patch * (3. - 2. * patch);
-                let shade = (0.10 + 0.54 * patch) * apron * edge * exposure * band;
+                let shade = (0.08 + 0.60 * patch + 0.45 * scour).min(0.85)
+                    * apron * edge * exposure * band;
                 let mineral = match layout.biome {
-                    0 => [0.29, 0.30, 0.23],
-                    1 => [0.38, 0.28, 0.13],
-                    2 => [0.24, 0.29, 0.13],
-                    _ => [0.31, 0.36, 0.17],
+                    0 => [0.31, 0.32, 0.29],
+                    1 => [0.43, 0.31, 0.19],
+                    2 => [0.20, 0.29, 0.15],
+                    _ => [0.25, 0.34, 0.18],
                 };
                 color = std::array::from_fn(|i| color[i] + (mineral[i] - color[i]) * shade);
             }

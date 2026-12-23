@@ -7,10 +7,13 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     let detail=1.-smoothstep(6.,24.,length(s.view_position));
     let n=textureSample(normal_map,normal_sampler,s.uv1.yx*27.+vec2(.35,.07)).yx*2.-1.;
     let facets=(rock.xy*2.-1.)*smoothstep(.03,.21,rock.z);
-    let slope=(n*.63+facets*(.33+.38*shore))*detail;
+    let saline=clamp(s.color.a-1.,0.,1.);
+    let steep=1.-smoothstep(.865,.985,s.local_normal.y);
+    let exposed=saline*steep*smoothstep(-.48,.06,s.position.y-climate.ground.w);
+    let slope=(n*(.63-.16*exposed)+facets*(.33+.38*shore+.36*exposed))*detail;
     let offset=(u.view*vec4(slope.x,0.,-slope.y,0.)).xyz;
     result.normal=normalize(input.normal+offset);
-    result.roughness=clamp(input.roughness*(1.-.43*wet)-rock.z*.08,.31,.96);
+    result.roughness=clamp(input.roughness*(1.-.43*wet)-rock.z*.08+.09*exposed,.31,.96);
     let up=max(dot(result.normal,normalize(-s.view_position)),.0);
     result.emissive+=pow(1.-up,3.)*wet*climate.haze.rgb*vec3(.065,.094,.13);
     return result;

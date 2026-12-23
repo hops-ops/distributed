@@ -283,30 +283,58 @@ pub(super) fn inlet(seed: u32, cell: Cell, step: Cell) -> Option<Inlet> {
     })
 }
 
+struct Footing {
+    center: [f32; 2],
+    radius: f32,
+    level: f32,
+    apron: water::coast::TidalApron,
+}
+
+fn tidal_apron(seed: u32, cell: Cell) -> water::coast::TidalApron {
+    water::coast::TidalApron::new(grid::mix(
+        seed,
+        7904,
+        cell.0.div_euclid(3),
+        cell.1.div_euclid(3),
+    ))
+}
+
+/// A foundation's erosion and deposition pattern is also used when
+/// painting its exposed geology. This profile never changes its footing.
+pub fn foundation_apron(seed: u32, cell: Cell, center: [f32; 2]) -> water::coast::TidalApron {
+    tidal_apron(seed, cell).around_foundation(grid::mix(
+        seed ^ center[0].to_bits() ^ center[1].to_bits().rotate_left(13),
+        7905,
+        cell.0,
+        cell.1,
+    ))
+}
+
 struct Relief {
     open: u8,
     apron: water::coast::TidalApron,
     hills: Vec<Hill>,
     holes: Vec<Hole>,
     flat: Vec<(f32, f32, f32)>,
-    levels: Vec<(f32, f32, f32, f32)>,
+    levels: Vec<Footing>,
 }
 impl Relief {
     fn new(seed: u32, cell: Cell) -> Self {
+        let apron = tidal_apron(seed, cell);
         let levels = room_obstacles(seed, cell)
             .1
             .iter()
             .zip(obstacle_levels(seed, cell))
-            .map(|(o, z)| (o.x, o.y, o.r + 1., z))
+            .map(|(o, level)| Footing {
+                center: [o.x, o.y],
+                radius: o.r + 1.,
+                level,
+                apron: foundation_apron(seed, cell, [o.x, o.y]),
+            })
             .collect();
         Self {
             open: open_sides(seed, cell),
-            apron: water::coast::TidalApron::new(grid::mix(
-                seed,
-                7904,
-                cell.0.div_euclid(3),
-                cell.1.div_euclid(3),
-            )),
+            apron,
             hills: room_hills(seed, cell),
             holes: room_holes(seed, cell),
             flat: ramp_and_platform_circles(seed, cell),
@@ -327,11 +355,11 @@ impl Relief {
         }
         let z = hill_height(&self.hills, &self.flat, x, y);
         let mut pull = (1., 0.);
-        for &(ox, oy, r, level) in &self.levels {
-            let (dx, dy) = (x - ox, y - oy);
-            let w = ease(((dx * dx + dy * dy).sqrt() - r) / 2.);
+        for footing in &self.levels {
+            let (dx, dy) = (x - footing.center[0], y - footing.center[1]);
+            let w = ease(((dx * dx + dy * dy).sqrt() - footing.radius) / 2.);
             if w < pull.0 {
-                pull = (w, level);
+                pull = (w, footing.level);
             }
         }
         let (w, level) = pull;
@@ -346,15 +374,19 @@ impl Relief {
         for h in &self.holes {
             d = d.min((x - h.x1).max(h.x0 - x).max(y - h.y1).max(h.y0 - y) - 0.55);
         }
-        for (ox, oy, r) in self
-            .levels
-            .iter()
-            .map(|&(a, b, r, _)| (a, b, r))
-            .chain(self.flat.iter().map(|&(a, b, r)| (a, b, r + 0.25)))
-        {
+        for footing in &self.levels {
+            let delta = [x - footing.center[0], y - footing.center[1]];
+            let distance = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
+            d = d.min(
+                footing
+                    .apron
+                    .clearance(delta, distance, footing.radius, exposure),
+            );
+        }
+        for &(ox, oy, r) in &self.flat {
             let (dx, dy) = (x - ox, y - oy);
             let distance = (dx * dx + dy * dy).sqrt();
-            d = d.min(self.apron.clearance([dx, dy], distance, r, exposure));
+            d = d.min(self.apron.clearance([dx, dy], distance, r + 0.25, exposure));
         }
         d
     }
@@ -403,8 +435,10 @@ impl Catchment {
             self.relief[(4 + a + b * 3) as usize]
                 .levels
                 .iter()
-                .any(|&(ox, oy, r, level)| {
-                    level > 0. && (x - ox).powi(2) + (y - oy).powi(2) <= r * r
+                .any(|footing| {
+                    footing.level > 0.
+                        && (x - footing.center[0]).powi(2) + (y - footing.center[1]).powi(2)
+                            <= footing.radius * footing.radius
                 })
         });
         for j in 0..n {
@@ -673,5 +707,46 @@ mod tests {
             z: REEF_FLOOR - 0.1,
             ..Default::default()
         }));
+    }
+    #[test]
+    fn ocean_foundations_keep_dry_footings_inside_irregular_shoals() {
+        let mut dry = 0;
+        let mut irregular = 0;
+        let water = BASIN.level() + distributed_game_world::ecology::MAX_RISE;
+        for cell in [(6, 8), (6, 9), (-7, -12), (-11, -12)] {
+            let ground = room_terrain(DEFAULT_SEED, cell);
+            for o in room_obstacles(DEFAULT_SEED, cell).1 {
+                let marine = survey(DEFAULT_SEED, cell, o.x, o.y).sea;
+                if marine < 0.66 || arena::HALF - o.x.abs().max(o.y.abs()) < o.r + 5. {
+                    continue;
+                }
+                let mut contour = Vec::new();
+                for (dx, dy) in RING8 {
+                    let p = [o.x + dx * (o.r + 0.4), o.y + dy * (o.r + 0.4)];
+                    let (height, normal) = ground.height_at(p).unwrap();
+                    assert!(height > water + 0.10 && collide::walkable(normal));
+                    dry += 1;
+                    let edge = (0..=16).find_map(|i| {
+                        let r = o.r + 0.5 + i as f32 * 0.25;
+                        ground
+                            .height_at([o.x + dx * r, o.y + dy * r])
+                            .and_then(|(h, n)| {
+                                assert!(collide::walkable(n));
+                                (h < water).then_some(r)
+                            })
+                    });
+                    if let Some(edge) = edge {
+                        contour.push(edge);
+                    }
+                }
+                if contour.len() == RING8.len() {
+                    let min = contour.iter().copied().fold(f32::INFINITY, f32::min);
+                    let max = contour.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    irregular += usize::from(max - min >= 0.5);
+                }
+            }
+        }
+        assert!(dry >= 32, "{dry} dry footing checks");
+        assert!(irregular >= 2, "{irregular} irregular islands");
     }
 }
