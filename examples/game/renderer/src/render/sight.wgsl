@@ -7,8 +7,13 @@ fn sight_mask(site:vec2<f32>,radius:f32,v:vec3<f32>)->f32{
     let end=u.fog_params.z;
     let fade=smoothstep(end-9.,end-1.,length(v));
     if climate.edge.z<.25 {return fade;}
+    // A wall immediately in front of the orbit camera fills both sides
+    // of the image even when the character has a clear sight line. Open
+    // the full near plane before blending into the smaller shoulder cut.
+    let near=clamp(climate.edge.z*.18,1.35,3.6);
+    let foreground=1.-smoothstep(near,near+.84,-v.z);
     let size=mix(.91,1.68,clamp(-v.z*.11,0.,1.));
-    let cutaway=max(fade,(1.-smoothstep(.68,1.,length(v.xy)/size))*smoothstep(.16,.88,climate.edge.z+v.z));
+    let cutaway=max(max(foreground,fade),(1.-smoothstep(.68,1.,length(v.xy)/size))*smoothstep(.16,.88,climate.edge.z+v.z));
     if radius<.001 {return cutaway;}
     let center=(u.model*vec4(site.x,0.,site.y,1.)).xz;
     let to_site=center-u.camera.xz;

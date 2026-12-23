@@ -371,15 +371,13 @@ impl Tornado {
             .get_mut(self.volume)
             .map_err(|e| e.to_string())?
             .visible = true;
-        self.debris(gpu, &state, seed, &contact, origin, eye, fade)
+        self.debris(gpu, (&state, seed, &contact), origin, eye, fade)
     }
 
     fn debris(
         &mut self,
         gpu: &mut GpuApp,
-        state: &VortexState,
-        seed: u32,
-        ground: &ContactGrid,
+        (state, seed, ground): (&VortexState, u32, &ContactGrid),
         origin: Vector3,
         eye: Vector3,
         fade: f64,
