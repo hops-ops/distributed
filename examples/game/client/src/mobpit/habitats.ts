@@ -4,6 +4,7 @@ import { conceptControls } from './concept-controls.ts';
 import { regionControls, type RegionRenderer } from './region-controls.ts';
 import { finishes } from './finishes.ts';
 import { outlook, type Station } from './outlook.ts';
+import { cloudControls, type CloudRenderer } from './cloud-controls.ts';
 import type { ExpeditionInfo } from './expedition.ts';
 
 // The first four phases belong to the borough protocol. All overrides are local.
@@ -31,8 +32,7 @@ function forecast(f: ExpeditionInfo) {
 }
 type Planting = [id: string, title: string, aquatic: boolean, species: number];
 
-export interface HabitatRenderer extends Station, RegionRenderer {
-	setClouds(formation: number): void;
+export interface HabitatRenderer extends Station, RegionRenderer, CloudRenderer {
 	setConcept(metadata: string, side: number, packed: Uint8Array): void;
 	worldMode(forecast: number, seasonal: boolean, roots: boolean): void;
 	setReducedMotion(reduced: boolean): void;
@@ -83,6 +83,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<label>Waves<select name="sea"></select></label>
 			</div>
 			<label>Cloud formation<select name="clouds"></select></label>
+			<details class="habitat-clouds"></details>
 			<details class="habitat-shore"><summary>Shoreline</summary>
 				<label>Foam<input name="foam" type="range" min="0.05" max="3" step="0.05"></label>
 				<label>Retention<input name="lifetime" type="range" min="0.05" max="3" step="0.05"></label>
@@ -285,6 +286,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { signal });
 	document.body.append(panel);
 	let renderer: HabitatRenderer | undefined;
+	const cloudShape = cloudControls(panel.querySelector<HTMLDetailsElement>('.habitat-clouds')!, formation, params, signal, remember);
+	formation.addEventListener('change', () => cloudShape.update(renderer), { signal });
 	const region = regionControls(panel.querySelector<HTMLElement>('.region-panel')!, signal);
 	let populated = false;
 	let mode = weather.selectedIndex;
@@ -312,7 +315,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		mode = weather.selectedIndex;
 		display(sun.valueAsNumber);
 		renderer?.setReducedMotion(motion.matches);
-		renderer?.setClouds(formation.selectedIndex);
+		cloudShape.update(renderer);
 		renderer?.worldMode(weather.value === 'live' ? 1 : weather.value === 'front' ? 2 : 0, season.value === 'live', roots.checked);
 		renderer?.setDaylight(sun.valueAsNumber, season.value === 'live' ? .25 : season.selectedIndex / 4, Number(rate.value), flashes.checked && !motion.matches);
 		renderer?.setOcean(sea.selectedIndex - 1, ...shore.map(control => control.valueAsNumber) as [number, number, number, number]);
@@ -324,6 +327,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		const values = { explore: explore.checked ? '1' : '0', roots: roots.checked ? '1' : '0', hour: String(+sun.valueAsNumber.toFixed(4)), flashes: flashes.checked ? '1' : '0' };
 		for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);
 		for (const control of [rate, season, weather, formation, sea, plants, finish, fuel, palette, ...shore]) url.searchParams.set(control.name, control.value);
+		cloudShape.write(url.searchParams);
 		history.replaceState(history.state, '', url);
 	}
 	function cycle() {
@@ -380,7 +384,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		remember();
 	};
 	panel.addEventListener('input', (event) => {
-		if (event.target === chart.input || event.target === audio || event.target === volume || event.target === finish || (event.target instanceof Element && event.target.closest('.concept-panel'))) return;
+		if (event.target === chart.input || event.target === audio || event.target === volume || event.target === finish || (event.target instanceof Element && event.target.closest('.concept-panel,.habitat-clouds'))) return;
 		if (event.target === sun) rate.value = '0';
 		apply();
 	});
@@ -416,6 +420,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			library.detach();
 			region.detach();
 			renderer = undefined;
+			cloudShape.update(undefined);
 		},
 		debug(on: boolean) {
 			if (on) { hide(false); show(false); }

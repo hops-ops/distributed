@@ -2,15 +2,17 @@
 //! reflections sample the same two complete panoramas while the GPU builds
 //! a third in strips. No frame reads a partially computed map.
 use super::*;
+use crate::sky_model::{cloudscape, CloudProfile};
 use distributed_game_three::three_rs_wasm::{compute::ComputeKernel, material::Wrapping};
-use distributed_game_world::weather::clouds::{Cloudscape, CloudscapeSpec};
+use distributed_game_world::weather::clouds::Cloudscape;
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 192;
 const STRIPS: u32 = 8;
 const PIXELS: u32 = WIDTH * HEIGHT;
 const SECONDS: f32 = 1. / 90.;
-const CAPTURE_VECTORS: usize = 12 + crate::sky_model::GRAIN_PHASES;
+const PROFILE: usize = 12 + crate::sky_model::GRAIN_PHASES;
+const CAPTURE_VECTORS: usize = PROFILE + 1;
 
 pub(super) const PANORAMA: &str = include_str!("panorama.wgsl");
 
@@ -26,34 +28,9 @@ pub(super) struct Clouds {
     ready: bool,
     capture: [[f32; 4]; CAPTURE_VECTORS],
     art: u8,
+    profile: Option<CloudProfile>,
     page_art: [f32; 3],
     seed: u32,
-}
-
-/// Art-directed families share the numerical cloudscape's development,
-/// spacing and alignment controls. They modify the painted volume only;
-/// the world front continues to determine surface weather and discharges.
-fn cloudscape(index: u8, seed: u32) -> Option<(CloudscapeSpec, f32)> {
-    let (spacing, development, streets, shelf, cirrus, ripples, stratus, cover) = match index {
-        1 => (640., 0.96, 0.15, 0.36, 0.20, 0.10, 0.04, 0.65),
-        2 => (762., 0.27, 0.70, 0.19, 0.15, 0.91, 0.68, 0.62),
-        3 => (360., 0.46, 0.96, 0.00, 0.16, 0.15, 0.00, 0.58),
-        4 => (1360., 0.72, 0.42, 0.86, 0.32, 0.29, 0.48, 0.76),
-        _ => return None,
-    };
-    let angle = game_sim::grid::unit(distributed_game_world::variation(seed ^ 0xc10d_51a9));
-    let spec = CloudscapeSpec {
-        bearing: 159. + f64::from(angle) * 72.,
-        spacing,
-        development,
-        streets,
-        shelf,
-        cirrus,
-        ripples,
-        stratus,
-        ..CloudscapeSpec::default()
-    };
-    Some((spec, cover))
 }
 
 // WebGPU adapter accepts 2D sampled textures. A one-texel wrap skirt on
@@ -129,13 +106,29 @@ impl Clouds {
             ready: false,
             capture: Default::default(),
             art: 0,
+            profile: None,
             page_art: [0.; 3],
             seed: game_sim::mobpit::DEFAULT_SEED,
         })
     }
 
     pub fn set_art(&mut self, index: u8) {
-        self.art = if index <= 4 { index } else { 0 };
+        let next = if index <= 4 { index } else { 0 };
+        if next != self.art {
+            self.art = next;
+            self.profile = None;
+        }
+    }
+
+    pub fn default_profile(&self, family: u8) -> Vec<f32> {
+        cloudscape(family, self.seed)
+            .map(|(spec, _)| CloudProfile::defaults(&spec).to_vec())
+            .unwrap_or_default()
+    }
+
+    pub fn set_profile(&mut self, input: &[f32]) -> Result<(), String> {
+        self.profile = CloudProfile::read(self.art, input)?;
+        Ok(())
     }
 
     pub fn set_seed(&mut self, seed: u32) {
@@ -166,7 +159,8 @@ impl Clouds {
                 let (cover, grain) =
                     crate::sky_model::background(observer.to_array(), w.flow.to_array(), self.seed);
                 self.capture[1] = cover;
-                self.capture[12..].copy_from_slice(&grain);
+                self.capture[12..PROFILE].copy_from_slice(&grain);
+                self.capture[PROFILE] = [1., 478., 1. / 478., 0.];
                 self.capture[6][0] = observer.y as f32;
                 if let Some(storm) = storm {
                     // Keep the background weather independent of the front.
@@ -211,7 +205,10 @@ impl Clouds {
                         ];
                     }
                 }
-                if let Some((spec, cover)) = cloudscape(self.art, self.seed) {
+                if let Some((mut spec, cover)) = cloudscape(self.art, self.seed) {
+                    if let Some(profile) = self.profile {
+                        self.capture[PROFILE] = profile.apply(&mut spec);
+                    }
                     if let Some(c) = Cloudscape::new(spec, w.flow) {
                         let horizontal = [observer.x + w.flow.x, observer.z + w.flow.z];
                         // Project in f64 before wrapping each lane. The macro

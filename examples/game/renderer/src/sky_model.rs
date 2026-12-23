@@ -1,11 +1,80 @@
 //! World-space cloud phases and local atmospheric visibility.
 //! Prepare periodic phase offsets in double precision before passing to WGSL.
 
+use distributed_game_world::weather::clouds::CloudscapeSpec;
+
 pub(crate) const GRAIN_PHASES: usize = 6;
 const COVER_PERIOD: f64 = 52_428.8;
 // The storm grain wavelengths are 168, 62 and 15 metres. This is their
 // least common multiple, allowing one continuous wrapped advection phase.
 const STORM_PERIOD: f64 = 26_040.;
+
+/// Art-directed families share the numerical cloudscape's development,
+/// spacing and alignment controls. They modify the painted volume only;
+/// the world front continues to determine surface weather and discharges.
+pub(crate) fn cloudscape(index: u8, seed: u32) -> Option<(CloudscapeSpec, f32)> {
+    let (spacing, development, streets, shelf, cirrus, ripples, stratus, cover) = match index {
+        1 => (640., 0.96, 0.15, 0.36, 0.20, 0.10, 0.04, 0.65),
+        2 => (762., 0.27, 0.70, 0.19, 0.15, 0.91, 0.68, 0.62),
+        3 => (360., 0.46, 0.96, 0.00, 0.16, 0.15, 0.00, 0.58),
+        4 => (1360., 0.72, 0.42, 0.86, 0.32, 0.29, 0.48, 0.76),
+        _ => return None,
+    };
+    let angle = game_sim::grid::unit(distributed_game_world::variation(seed ^ 0xc10d_51a9));
+    let spec = CloudscapeSpec {
+        bearing: 159. + f64::from(angle) * 72.,
+        spacing,
+        development,
+        streets,
+        shelf,
+        cirrus,
+        ripples,
+        stratus,
+        ..CloudscapeSpec::default()
+    };
+    Some((spec, cover))
+}
+
+/// The authoring controls edit an entire formation at a time. Upload the
+/// new parameters only at a panorama boundary, including the optical terms.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CloudProfile([f32; 5]);
+
+impl CloudProfile {
+    pub(crate) fn defaults(spec: &CloudscapeSpec) -> [f32; 5] {
+        [
+            spec.bearing as f32,
+            spec.spacing as f32,
+            1.,
+            1.,
+            spec.cirrus as f32,
+        ]
+    }
+
+    pub(crate) fn read(family: u8, input: &[f32]) -> Result<Option<Self>, String> {
+        if input.is_empty() {
+            return Ok(None);
+        }
+        let Ok(values) = <[f32; 5]>::try_from(input) else {
+            return Err("Expected five cloud settings".into());
+        };
+        let ranges = [0.0..=360., 180.0..=1800., 0.1..=1.6, 0.4..=1.6, 0.0..=1.0];
+        if !(1..=4).contains(&family) || !ranges.iter().zip(values).all(|(r, v)| r.contains(&v)) {
+            return Err("Invalid cloud family or settings outside the supported range".into());
+        }
+        Ok(Some(Self(values)))
+    }
+
+    pub(crate) fn apply(self, spec: &mut CloudscapeSpec) -> [f32; 4] {
+        let [bearing, spacing, density, height, wisps] = self.0;
+        spec.bearing = bearing.into();
+        spec.spacing = spacing.into();
+        spec.cirrus = wisps.into();
+        // Extinction and light probe distances use physical metres.
+        let depth = 478. * height;
+        [density, depth, 1. / depth, 0.]
+    }
+}
 
 fn seeded_offset(seed: u32, salt: u32) -> f64 {
     let fraction = |s| f64::from(distributed_game_world::variation(s ^ salt) >> 8) / 16_777_216.;
@@ -105,6 +174,49 @@ pub(crate) fn visibility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_clouds_preserve_seeded_families_and_validate_complete_profiles() {
+        assert!(cloudscape(0, 1).is_none());
+        assert!(CloudProfile::read(0, &[]).unwrap().is_none());
+        for family in 1..=4 {
+            let (mut spec, _) = cloudscape(family, 51).unwrap();
+            let initial = spec;
+            let raw = CloudProfile::defaults(&spec);
+            assert_ne!(spec.bearing, cloudscape(family, 52).unwrap().0.bearing);
+            let uniform = CloudProfile::read(family, &raw)
+                .unwrap()
+                .unwrap()
+                .apply(&mut spec);
+            assert_eq!(uniform, [1., 478., 1. / 478., 0.]);
+            assert_eq!(CloudProfile::defaults(&spec), raw);
+            let applied = CloudProfile::read(family, &[360., 180., 0.1, 1.6, 1.])
+                .unwrap()
+                .unwrap()
+                .apply(&mut spec);
+            assert_eq!(applied[0], 0.1);
+            assert_eq!(applied[1], 478. * 1.6);
+            assert_eq!(
+                spec,
+                CloudscapeSpec {
+                    bearing: 360.,
+                    spacing: 180.,
+                    cirrus: 1.,
+                    ..initial
+                }
+            );
+            assert!(CloudProfile::read(0, &raw).is_err());
+            assert!(CloudProfile::read(family, &raw[..4]).is_err());
+            for (i, bad) in [361., 179., f32::NAN, 0., f32::INFINITY]
+                .into_iter()
+                .enumerate()
+            {
+                let mut broken = raw;
+                broken[i] = bad;
+                assert!(CloudProfile::read(family, &broken).is_err());
+            }
+        }
+    }
 
     fn difference(a: f64, b: f64, period: f64) -> f64 {
         ((a - b + period * 0.5).rem_euclid(period) - period * 0.5).abs()

@@ -343,6 +343,14 @@ impl Environment {
         self.clouds.set_art(index);
     }
 
+    pub fn cloud_profile(&self, family: u8) -> Vec<f32> {
+        self.clouds.default_profile(family)
+    }
+
+    pub fn set_cloud_profile(&mut self, settings: &[f32]) -> Result<(), String> {
+        self.clouds.set_profile(settings)
+    }
+
     pub fn set_storm(
         &mut self,
         frame: Option<StormFrame>,

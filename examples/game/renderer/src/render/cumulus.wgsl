@@ -14,6 +14,7 @@ struct SkyFrame {
     strata:vec4<f32>, // development, alignment, shelf, cirrus
     aloft:vec4<f32>, // ripples, stratus, live storm along/across grain phase
     grain_phase:array<vec4<f32>,6>, // independent wrapped world-space texture cycles
+    volume:vec4<f32>, // optical density, depth (m), reciprocal depth, spare
 }
 @group(0) @binding(0) var<uniform> sky:SkyFrame;
 @group(0) @binding(1) var<storage,read_write> panorama:array<u32>;
@@ -284,7 +285,7 @@ fn storm_density(p:vec3<f32>,fine:bool)->f32{
     return smoothstep(.07,.58,mass)*lift_base*sky.front.w;
 }
 
-// Intersection with a 307–785 m layer. Stable form for shallow rays.
+// Intersection with the layer above 307 m (478 m deep by default). Stable form for shallow rays.
 fn range(c:f32,height:f32)->f32{
     let b=c*42000.;
     let k=height*(84000.+height);
@@ -292,7 +293,7 @@ fn range(c:f32,height:f32)->f32{
 }
 fn altitude(t:f32,c:f32)->f32{
     let h=t*(t+84000.*c);
-    return (h/(sqrt(1764000000.+h)+42000.)+sky.observer.x-307.)/478.;
+    return (h/(sqrt(1764000000.+h)+42000.)+sky.observer.x-307.)*sky.volume.z;
 }
 fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let cloud=sky.conditions.x;
@@ -301,11 +302,11 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let start=range(ray.y,max(1.,307.-observer_height));
     // Grazing rays travel much farther through the layer. Stratify in
     // distance and keep each ray's offset fixed across complete sweeps.
-    let span=range(ray.y,max(2.,785.-observer_height))-start;
+    let span=range(ray.y,max(2.,307.+sky.volume.y-observer_height))-start;
     let steps=i32(select(clamp(24.+.009*span,28.,52.),clamp(39.+.009*span,40.,68.),sky.art.x>.5));
     let delta=span/f32(steps);
     let sun=normalize(vec3(sky.sun.x,max(.16,sky.sun.y),sky.sun.z));
-    let sigma=select(.045,.034,sky.art.x>.5)*(1.+.21*smoothstep(.43,.93,cloud));
+    let sigma=select(.045,.034*sky.volume.x,sky.art.x>.5)*(1.+.21*smoothstep(.43,.93,cloud));
     var trans=1.;
     var brightness=.0;
     var height=.0;
@@ -344,9 +345,9 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
         if rho<=.002{continue;}
         let absorb=1.-exp(-rho*delta*sigma);
         // Low-frequency extinction toward the sun plus local silver lining.
-        let local=density(p+sun*39.,h+sun.y*.0816,false);
-        let far=density(p+sun*123.,h+sun.y*.257,false);
-        let light=exp(-1.68*local-1.31*far);
+        let local=density(p+sun*39.,h+sun.y*39.*sky.volume.z,false);
+        let far=density(p+sun*123.,h+sun.y*123.*sky.volume.z,false);
+        let light=exp(-(1.68*local+1.31*far)*sky.volume.x);
         let weight=trans*absorb;
         brightness+=weight*(.075+.79*light+.23*(1.-rho)+.28*h);
         height+=weight*h;

@@ -207,6 +207,28 @@ impl PitRenderer {
         }
     }
 
+    /// Seeded [bearing, spacing, density, height, cirrus] for an authored family.
+    #[wasm_bindgen(js_name = cloudProfile)]
+    pub fn cloud_profile(&self, family: u8) -> Vec<f32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map(|env| env.cloud_profile(family))
+            .unwrap_or_default()
+    }
+
+    /// Set the local volume parameters, or return to preset values with an empty slice.
+    #[wasm_bindgen(js_name = setCloudProfile)]
+    pub fn set_cloud_profile(&self, settings: &[f32]) -> Result<(), JsValue> {
+        self.with(|inner| {
+            if let Some(env) = &mut inner.environment {
+                env.set_cloud_profile(settings)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Local solar time in hours, season fraction, time multiplier and flashes.
     #[wasm_bindgen(js_name = setDaylight)]
     pub fn set_daylight(&self, hour: f64, season: f32, scale: f64, flashes: bool) {

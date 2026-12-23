@@ -22,12 +22,13 @@ async function rendererCalls(page) {
 	await page.evaluate(() => {
 		window.habitatCalls = {};
 		const proto = Object.getPrototypeOf(window.mobpit.renderer);
-		for (const name of ['setDaylight', 'setOcean', 'setPlanting', 'setFire', 'setFinish', 'setReducedMotion']) {
+		for (const name of ['setDaylight', 'setOcean', 'setPlanting', 'setFire', 'setFinish', 'setReducedMotion', 'setClouds', 'setCloudProfile']) {
 			const original = proto[name];
 			if (!original) throw new Error(`Missing renderer method ${name}`);
 			proto[name] = function (...args) {
 				const result = original.apply(this, args);
-				const recorded = name === 'setFinish' ? [args[0], args[1], args[2].byteLength] : args;
+				const recorded = name === 'setFinish' ? [args[0], args[1], args[2].byteLength]
+					: name === 'setCloudProfile' ? [Array.from(args[0])] : args;
 				window.habitatCalls[name] = { count: (window.habitatCalls[name]?.count ?? 0) + 1, args: recorded, result };
 				return result;
 			};
@@ -37,6 +38,21 @@ async function rendererCalls(page) {
 
 const calls = page => page.evaluate(() => window.habitatCalls);
 const params = page => new URL(page.url()).searchParams;
+const cloudFields = ['cloud-bearing', 'cloud-spacing', 'cloud-density', 'cloud-height', 'cloud-wisps'];
+const cloudValues = [105, 780, 0.72, 1.17, 0.44];
+
+async function cloudProfileApplied(page, values) {
+	const recorded = (await calls(page)).setCloudProfile.args[0];
+	assert.equal(recorded.length, values.length);
+	for (const [i, v] of values.entries()) assert.ok(Math.abs(recorded[i] - v) < 0.00001);
+}
+
+async function cloudSliders(page, values) {
+	for (const [i, name] of cloudFields.entries()) {
+		assert.ok(Math.abs(Number(await control(page, name).inputValue()) - values[i]) < 0.001);
+	}
+}
+
 
 async function finishApplied(page, id) {
 	await page.waitForFunction(next => document.querySelector('#habitat-controls [name=finish]')?.dataset.applied === next, id);
@@ -124,6 +140,24 @@ test('world panel controls the real renderer and restores the last successful ma
 		await page.waitForFunction(() => window.mobpit.renderer.landscapeStats()[2] > 0.7);
 		assert.match(await page.locator('.habitat-weather').textContent(), /snow · Local/);
 		await control(page, 'sea').selectOption('squall');
+		const cloudDetail = panel(page).locator('.habitat-clouds');
+		await cloudDetail.locator('summary').click();
+		assert.match(await cloudDetail.locator('.cloud-hint').textContent(), /Choose a cloud formation/);
+		await control(page, 'clouds').selectOption('anvil');
+		const cloudPreset = await page.evaluate(() => Array.from(window.mobpit.renderer.cloudProfile(1)));
+		assert.equal(cloudPreset.length, cloudFields.length);
+		for (const [i, name] of cloudFields.entries()) {
+			assert.ok(Math.abs(Number(await control(page, name).inputValue()) - cloudPreset[i]) <= (i < 2 ? 0.51 : 0.0051));
+			await setRange(control(page, name), cloudValues[i]);
+		}
+		await cloudProfileApplied(page, cloudValues);
+		assert.deepEqual((await calls(page)).setClouds.args, [1]);
+		assert.equal(params(page).get('cloudProfile'), cloudValues.join(','));
+		await cloudDetail.getByRole('button', { name: 'Reset shape' }).click();
+		await cloudProfileApplied(page, []);
+		assert.equal(params(page).has('cloudProfile'), false);
+		for (const [i, name] of cloudFields.entries()) await setRange(control(page, name), cloudValues[i]);
+		await cloudDetail.locator('summary').click();
 		await page.locator('.habitat-shore summary').click();
 		for (const [name, value] of [['foam', 1.65], ['lifetime', 0.55], ['wash', 2.2], ['drainage', 0.8]]) {
 			await setRange(control(page, name), value);
@@ -189,8 +223,14 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.equal((await calls(page)).setFinish.count, prior);
 		assert.equal(params(page).get('finish'), 'brass');
 
+		const beforeCloudRemount = (await calls(page)).setCloudProfile.count;
 		await page.evaluate(() => window.mobpit.remountRenderer());
 		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+		await page.waitForFunction(count => window.habitatCalls.setCloudProfile.count > count, beforeCloudRemount);
+		assert.ok((await calls(page)).setCloudProfile.count > beforeCloudRemount);
+		await cloudProfileApplied(page, cloudValues);
+		await cloudSliders(page, cloudValues);
+		assert.equal(params(page).get('cloudProfile'), cloudValues.join(','));
 		await finishApplied(page, 'brass');
 		await page.unroute(broken);
 		assert.ok((await calls(page)).setFinish.count > prior);
@@ -213,8 +253,18 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.equal(await control(page, 'fire').inputValue(), 'off');
 		assert.equal(await control(page, 'sea').inputValue(), 'squall');
 		assert.ok(Math.abs(await page.evaluate(() => window.mobpit.renderer.solarHour()) - 9.5) < 0.02);
-		await control(page, 'clouds').selectOption('anvil');
+		assert.equal(await control(page, 'clouds').inputValue(), 'anvil');
+		await cloudSliders(page, cloudValues);
+		assert.equal(params(page).get('cloudProfile'), cloudValues.join(','));
+		await rendererCalls(page);
+		await control(page, 'clouds').selectOption('lenticular');
+		await cloudProfileApplied(page, []);
+		assert.equal(params(page).has('cloudProfile'), false);
+		await setRange(control(page, 'cloud-spacing'), 980);
+		assert.ok(params(page).has('cloudProfile'));
 		await panel(page).getByRole('button', { name: 'Use live weather' }).click();
+		await cloudProfileApplied(page, []);
+		assert.equal(params(page).has('cloudProfile'), false);
 		const synced = new URL(page.url()).searchParams;
 		for (const [k, v] of Object.entries({ weather: 'live', season: 'live', sea: 'weather', clouds: 'auto', hour: '9.5', foam: '1.65' })) {
 			assert.equal(synced.get(k), v, k);
