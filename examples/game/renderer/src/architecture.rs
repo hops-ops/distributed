@@ -16,14 +16,15 @@ use game_sim::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+mod boundary;
 mod coastal;
 mod roads;
 pub(crate) mod tree_cover;
 const AUTHORED_MASONRY: u8 = 13;
 pub(crate) use roads::RoadNetwork;
 
-pub(crate) fn coastal_wall(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
-    coastal::is_coastal(ctx, piece)
+pub(crate) fn natural_wall(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
+    boundary::span(ctx, piece).is_some_and(|span| span.treatment == boundary::Treatment::Rock)
 }
 
 fn region(biome: u8) -> Region {
@@ -232,6 +233,97 @@ impl WallFrame {
         }
     }
 
+    // A low-cost coursed block. Most stones meet at a shallow joint, so
+    // four side quads and a cap are sufficient without repeated bevels.
+    fn rural_block(&self, mesh: &mut Architecture, center: Point, size: Point, color: Color) {
+        let ring = |y| {
+            let [x, _, z] = size.map(|v| v * 0.5);
+            [[x, y, z], [-x, y, z], [-x, y, -z], [x, y, -z]].map(|p| self.point(add(p, center)))
+        };
+        let lower = ring(0.);
+        let upper = ring(size[1]);
+        mesh.join(&lower, &upper, color);
+        mesh.top(&upper, tint(color, 1.06));
+    }
+
+    /// Dry-set courses and large coping stones weather together, while
+    /// their shallow joints stay close to the attachable wall face.
+    fn rural(&self, mesh: &mut Architecture, palette: &Palette, rng: &mut Random) {
+        let len = self.length;
+        let d = self.depth;
+        let stone = blend(palette.rock, palette.stone, 0.66);
+        self.block(
+            mesh,
+            [0., BASIN.level(), 0.],
+            [len, 0.17 - BASIN.level(), d],
+            tint(stone, 0.69),
+            0.012,
+        );
+        self.block(
+            mesh,
+            [0., 0.16, 0.],
+            [len, 1.26, d - 0.045],
+            tint(stone, 0.57),
+            0.01,
+        );
+        let mut y = 0.17;
+        let courses = [0.30, 0.23, 0.33, 0.25, 0.13];
+        for (row, course) in courses.into_iter().enumerate() {
+            let count = (len / rng.range(0.85, 1.45)).ceil() as usize + row % 2;
+            let step = len / count as f32;
+            let mut left = -len * 0.5;
+            for i in 0..count {
+                let right = if i + 1 == count {
+                    len * 0.5
+                } else {
+                    -len * 0.5 + step * (i + 1) as f32 + rng.range(-0.18, 0.18) * step
+                };
+                let color = blend(
+                    tint(stone, rng.range(0.76, 1.13)),
+                    palette.moss,
+                    rng.range(0., 0.09),
+                );
+                self.rural_block(
+                    mesh,
+                    [(left + right) * 0.5, y, 0.],
+                    [
+                        right - left - 0.012,
+                        course - 0.012,
+                        d - rng.range(0.005, 0.021),
+                    ],
+                    color,
+                );
+                left = right;
+            }
+            y += course;
+        }
+        // Use a continuous coping backed to the same physical top plane,
+        // with weathered individual stones and a thin darker bedding joint.
+        self.block(
+            mesh,
+            [0., 1.39, 0.],
+            [len, WALL_HEIGHT - 1.39, d - 0.018],
+            tint(stone, 0.70),
+            0.006,
+        );
+        let count = (len / 1.1).ceil() as usize;
+        let step = len / count as f32;
+        for i in 0..count {
+            let along = (i as f32 + 0.5) * step - len * 0.5;
+            self.block(
+                mesh,
+                [along, 1.40, 0.],
+                [step - 0.008, WALL_HEIGHT - 1.40, d],
+                blend(
+                    tint(stone, rng.range(0.86, 1.14)),
+                    palette.moss,
+                    rng.range(0.02, 0.16),
+                ),
+                0.012,
+            );
+        }
+    }
+
     fn post(&self, mesh: &mut Architecture, palette: &Palette) {
         let d = self.depth;
         let stone = palette.stone;
@@ -334,23 +426,8 @@ fn platform_deck(platform: &Platform) -> PavedDeck {
 
 /// The same edge is keyed by the lower coordinate from both room owners.
 /// Each owner's arch occupies only its half of the existing wall thickness.
-fn gateway_site(ctx: &PitRoomContext, edge: u8) -> Option<(Point, f32, u8)> {
-    let out = HALF + WALL_THICKNESS * 0.5;
-    let (cell, center, angle, salt) = match edge {
-        1 => ((ctx.x, ctx.y), [out, 0., 0.], FRAC_PI_2, 7220),
-        2 => (
-            (ctx.x.wrapping_sub(1), ctx.y),
-            [-out, 0., 0.],
-            FRAC_PI_2,
-            7220,
-        ),
-        4 => ((ctx.x, ctx.y), [0., 0., out], 0., 7221),
-        8 => ((ctx.x, ctx.y.wrapping_sub(1)), [0., 0., -out], 0., 7221),
-        _ => return None,
-    };
-    let key = grid::mix(ctx.seed, salt, cell.0, cell.1);
-    let biome = grid::biome(ctx.seed, cell, (grid::CELL * 0.5, grid::CELL * 0.5));
-    (!key.is_multiple_of(3)).then_some((center, angle, biome))
+fn gateway_site(ctx: &PitRoomContext, edge: u8) -> Option<(Point, f32, u8, boundary::GateKind)> {
+    boundary::gate(ctx, edge)
 }
 
 pub(crate) fn build(
@@ -639,15 +716,42 @@ fn assemble(
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
     let palette = Palette::for_region(region(layout.biome));
     let pieces = wall_pieces(layout.open);
-    for piece in &pieces {
-        let frame = WallFrame::new(piece);
-        if frame.length > 1. {
-            if !coastal::emit(ctx, piece, &mut mesh, &mut record_finish) {
-                frame.wall(&mut mesh, &palette, &mut rng);
-            }
+    let gates = [1u8, 2, 4, 8].map(|edge| {
+        if layout.open & edge == 0 {
+            gateway_site(ctx, edge)
         } else {
-            frame.post(&mut mesh, &palette);
+            None
         }
+    });
+    for piece in &pieces {
+        let Some(span) = boundary::span(ctx, piece) else {
+            boundary::post(ctx, piece, &mut mesh, &mut record_finish);
+            continue;
+        };
+        let frame = WallFrame::new(piece);
+        let stone = Palette::for_region(region(span.biome));
+        let first = mesh.materials.len();
+        let rng = &mut Random::new(span.seed);
+        match span.treatment {
+            boundary::Treatment::Rock => {
+                let edge = if frame.along_x {
+                    if piece.y > 0. {
+                        2
+                    } else {
+                        3
+                    }
+                } else if piece.x > 0. {
+                    0
+                } else {
+                    1
+                };
+                coastal::emit(piece, span, gates[edge], &mut mesh, &mut record_finish);
+                continue;
+            }
+            boundary::Treatment::Rural => frame.rural(&mut mesh, &stone, rng),
+            boundary::Treatment::Civic => frame.wall(&mut mesh, &stone, rng),
+        }
+        record_finish(first..mesh.materials.len(), span.biome);
     }
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
@@ -679,22 +783,20 @@ fn assemble(
             recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
         }
     }
-    for edge in [1, 2, 4, 8] {
-        if layout.open & edge != 0 {
-            continue;
-        }
-        if let Some((center, angle, biome)) = gateway_site(ctx, edge) {
-            let first = mesh.materials.len();
-            gateway(
+    for (center, angle, biome, kind) in gates.into_iter().flatten() {
+        let first = mesh.materials.len();
+        match kind {
+            boundary::GateKind::Arch => gateway(
                 &mut mesh,
                 center,
                 angle,
                 DOOR_HALF,
                 WALL_THICKNESS,
                 region(biome),
-            );
-            record_finish(first..mesh.materials.len(), biome);
+            ),
+            boundary::GateKind::Lintel => boundary::lintel(&mut mesh, center, angle, biome),
         }
+        record_finish(first..mesh.materials.len(), biome);
     }
     for platform in &layout.platforms {
         platform_deck(platform).pave(&mut mesh, palette.stone, &mut rng);
@@ -934,12 +1036,12 @@ mod tests {
                 ..ctx
             };
             assert_eq!(
-                gateway_site(&ctx, 1).map(|(_, angle, region)| (angle, region)),
-                gateway_site(&east, 2).map(|(_, angle, region)| (angle, region))
+                gateway_site(&ctx, 1).map(|(_, angle, region, kind)| (angle, region, kind)),
+                gateway_site(&east, 2).map(|(_, angle, region, kind)| (angle, region, kind))
             );
             assert_eq!(
-                gateway_site(&ctx, 4).map(|(_, angle, region)| (angle, region)),
-                gateway_site(&north, 8).map(|(_, angle, region)| (angle, region))
+                gateway_site(&ctx, 4).map(|(_, angle, region, kind)| (angle, region, kind)),
+                gateway_site(&north, 8).map(|(_, angle, region, kind)| (angle, region, kind))
             );
         }
     }
@@ -951,10 +1053,10 @@ mod tests {
             x: 0,
             y: 0,
         };
-        let (center, angle, owner) = (0..20)
+        let (center, angle, owner, _) = (0..50)
             .find_map(|x| {
                 ctx.x = x;
-                gateway_site(&ctx, 2)
+                gateway_site(&ctx, 2).filter(|(_, _, _, kind)| *kind == boundary::GateKind::Arch)
             })
             .expect("west gate");
         let mut layout = pit_room(&ctx);
@@ -976,7 +1078,7 @@ mod tests {
             .filter(|&&m| m == Surface::Masonry)
             .count();
         assert!(expected > 0);
-        assert_eq!(tags.iter().filter(|&&v| v == owner).count(), expected);
+        assert!(tags.iter().filter(|&&v| v == owner).count() >= expected);
         assert!(tags.contains(&layout.biome));
         for (&code, &surface) in tags.iter().zip(&mesh.materials) {
             assert_eq!(code == 7, surface == Surface::Metal);
@@ -1215,6 +1317,22 @@ mod tests {
             assert!(peak(&authored, new) > peak(&base, old) + 1.5);
         }
         assert_eq!(trees.positions, authored_trees.positions);
+        // Even while the reference changes building and street meshes,
+        // exterior boundaries and their surface roles retain their world key.
+        let perimeter = |mesh: &Architecture| {
+            mesh.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.colors.as_chunks::<3>().0)
+                .zip(&mesh.materials)
+                .filter_map(|((&p, &c), &m)| {
+                    (p[0].abs() > HALF + 0.003 || p[2].abs() > HALF + 0.003).then_some((p, c, m))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!perimeter(&base).is_empty());
+        assert_eq!(perimeter(&base), perimeter(&authored));
         let (reset, reset_tags, reset_trees) = build_living(&ctx, &layout, &ground, None);
         assert_eq!(base.positions, reset.positions);
         assert_eq!(base.colors, reset.colors);

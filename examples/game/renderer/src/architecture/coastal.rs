@@ -1,65 +1,16 @@
-//! The two narrow collision walls bordering a marine room cut read as one
+//! The two narrow collision walls bordering a natural room cut read as one
 //! sedimentary outcrop. Canonical edge coordinates give both owners the
 //! same strata, hue, fracture positions and profile along the shared face.
+use super::boundary::{self, Span};
 use super::*;
-use game_sim::mobpit::{drainage::survey, ROOM_SIZE};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CoastWall {
-    seed: u32,
-    biome: u8,
-    exposure: f32,
+#[cfg(test)]
+fn survey_wall(ctx: &PitRoomContext, piece: &WallPiece) -> Option<Span> {
+    boundary::span(ctx, piece).filter(|span| span.treatment == boundary::Treatment::Rock)
 }
 
-fn survey_wall(ctx: &PitRoomContext, piece: &WallPiece) -> Option<CoastWall> {
-    let frame = WallFrame::new(piece);
-    if frame.length <= 1. {
-        return None;
-    }
-    let along = if frame.along_x { piece.x } else { piece.y } as f32;
-    let edge = if frame.along_x { piece.y } else { piece.x };
-    let owner = if frame.along_x {
-        (ctx.x, ctx.y.wrapping_sub(i32::from(edge < 0.)))
-    } else {
-        (ctx.x.wrapping_sub(i32::from(edge < 0.)), ctx.y)
-    };
-    let salt = 7231 + u32::from(frame.along_x) * 2 + u32::from(along > 0.);
-    let seed = grid::mix(ctx.seed, salt, owner.0, owner.1);
-    let mut exposure = 0.;
-    let mut strong = 0;
-    // Sample both approaches, not the artificial support beneath the wall.
-    // A canonical owner also avoids floating-point drift across signed cuts.
-    for dt in [-0.42, -0.21, 0., 0.21, 0.42] {
-        let u = along + frame.length * dt;
-        for across in [-1.8, 1.8] {
-            let (cell, v) = if across > 0. {
-                let next = if frame.along_x {
-                    (owner.0, owner.1.wrapping_add(1))
-                } else {
-                    (owner.0.wrapping_add(1), owner.1)
-                };
-                (next, HALF + across - ROOM_SIZE)
-            } else {
-                (owner, HALF + across)
-            };
-            let [x, y] = if frame.along_x { [u, v] } else { [v, u] };
-            let sea = survey(ctx.seed, cell, x, y).sea;
-            exposure += sea * 0.1;
-            strong += usize::from(sea > 0.42);
-        }
-    }
-    // Keep occasional surviving harbor masonry amongst marine outcrops.
-    if exposure < 0.25 || strong < 3 || (seed.is_multiple_of(7) && exposure < 0.9) {
-        return None;
-    }
-    Some(CoastWall {
-        seed,
-        biome: grid::biome(ctx.seed, owner, (grid::CELL * 0.5, grid::CELL * 0.5)),
-        exposure,
-    })
-}
-
-pub(super) fn is_coastal(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
+#[cfg(test)]
+fn is_coastal(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
     survey_wall(ctx, piece).is_some()
 }
 
@@ -71,15 +22,26 @@ struct Section {
     seam: Point,
 }
 
-impl CoastWall {
+impl Span {
     fn rock(self, mesh: &mut Architecture, frame: &WallFrame, seam_sign: f32) {
         let mut rng = Random::new(self.seed ^ 21913);
         let palette = Palette::for_region(region(self.biome));
-        let sandstone = rng.sample() > if self.biome == 0 { 0.60 } else { 0.20 };
+        let marine = self.sea > 0.25;
+        let sandstone = self.biome == 1 || (marine && self.biome != 0 && rng.sample() > 0.23);
         let rock = if sandstone {
-            blend(palette.rock, [0.88, 0.69, 0.45], 0.75)
-        } else {
+            blend(
+                palette.rock,
+                [0.88, 0.69, 0.45],
+                if marine { 0.75 } else { 0.40 },
+            )
+        } else if marine {
             blend(palette.rock, [0.53, 0.62, 0.64], 0.71)
+        } else {
+            blend(
+                palette.rock,
+                palette.stone,
+                if self.biome == 0 { 0.23 } else { 0.35 },
+            )
         };
         let bed = BASIN.level() - 0.27;
         let phase = rng.range(0., std::f32::consts::TAU);
@@ -99,14 +61,24 @@ impl CoastWall {
                     rng.range(-0.31, 0.31) * step
                 };
             let fracture = (x * 0.46 + phase).sin();
-            let strata =
-                0.105 * (x * 0.36 + phase).sin() + 0.06 * x / half + rng.range(-0.035, 0.035);
+            let strata = if !marine && self.biome == 0 {
+                0.15
+            } else {
+                0.105
+            } * (x * 0.36 + phase).sin()
+                + 0.06 * x / half
+                + rng.range(-0.035, 0.035);
             let peak = if end {
                 WALL_HEIGHT
             } else {
                 // A broad ledge alternates with short fractured ridges.
                 // Some of the crests still reach the exact wall height.
-                WALL_HEIGHT - (0.05 + 0.17 * fracture.abs()) * rng.range(0.25, 1.)
+                WALL_HEIGHT
+                    - if marine {
+                        (0.05 + 0.17 * fracture.abs()) * rng.range(0.25, 1.)
+                    } else {
+                        0.
+                    }
             };
             let shoulder = if end {
                 peak
@@ -147,14 +119,26 @@ impl CoastWall {
             });
             sections.push(Section {
                 face,
-                ridge: frame.point([x, peak, 0.]),
+                ridge: frame.point([
+                    x,
+                    if end || marine {
+                        peak
+                    } else {
+                        peak - rng.range(0.025, 0.11)
+                    },
+                    0.,
+                ]),
                 seam: frame.point([x, peak, seam_sign * depth]),
             });
         }
         // A weathered rock surface has bands of different minerals, but the
         // shift in height, depth and color around a joint breaks repetition.
-        let salt = blend(rock, [0.94, 0.85, 0.67], 0.33);
-        let tidal = blend(tint(rock, 0.54), [0.24, 0.35, 0.29], 0.42);
+        let salt = blend(rock, [0.94, 0.85, 0.67], if marine { 0.33 } else { 0.12 });
+        let tidal = blend(
+            tint(rock, if marine { 0.54 } else { 0.73 - self.wet * 0.13 }),
+            [0.24, 0.35, 0.29],
+            if marine { 0.42 } else { 0.18 + self.wet * 0.22 },
+        );
         let clay = if sandstone {
             blend(rock, [0.44, 0.29, 0.16], 0.46)
         } else {
@@ -176,7 +160,15 @@ impl CoastWall {
             let (a, b) = (&pair[0], &pair[1]);
             let weather = rng.range(0.78, 1.14);
             for (j, &pigment) in band.iter().enumerate() {
-                let color = tint(pigment, weather * rng.range(0.87, 1.12));
+                let color = if !marine && self.biome == 2 && j >= 5 {
+                    blend(
+                        tint(pigment, weather * rng.range(0.87, 1.12)),
+                        palette.moss,
+                        rng.range(0., 0.16 + self.wet * 0.18),
+                    )
+                } else {
+                    tint(pigment, weather * rng.range(0.87, 1.12))
+                };
                 let mut face = [a.face[j], b.face[j], b.face[j + 1], a.face[j + 1]];
                 if outer < 0. {
                     face.reverse();
@@ -189,7 +181,11 @@ impl CoastWall {
                     surface,
                 );
             }
-            let lichen = blend(rock, palette.moss, rng.range(0.05, 0.35));
+            let lichen = blend(
+                rock,
+                palette.moss,
+                rng.range(0.05, if marine { 0.35 } else { 0.23 + self.wet * 0.24 }),
+            );
             for (mut cap, color) in [
                 ([a.seam, b.seam, b.ridge, a.ridge], tint(rock, weather)),
                 (
@@ -233,41 +229,39 @@ impl CoastWall {
 /// Preserve the innermost masonry jamb when it carries an arch. The edge
 /// owner's two pieces select the same treatment on opposite sides.
 pub(super) fn emit(
-    ctx: &PitRoomContext,
     piece: &WallPiece,
+    coast: Span,
+    gate: Option<(Point, f32, u8, boundary::GateKind)>,
     mesh: &mut Architecture,
     mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
-) -> bool {
-    let Some(coast) = survey_wall(ctx, piece) else {
-        return false;
-    };
+) {
     let frame = WallFrame::new(piece);
-    let (edge, seam_sign) = if frame.along_x {
-        (if piece.y > 0. { 4 } else { 8 }, -(piece.y.signum() as f32))
+    let seam_sign = if frame.along_x {
+        -(piece.y.signum() as f32)
     } else {
-        (if piece.x > 0. { 1 } else { 2 }, piece.x.signum() as f32)
+        piece.x.signum() as f32
     };
     let along_sign = if frame.along_x {
         piece.x.signum()
     } else {
         piece.y.signum()
     } as f32;
-    let jamb = if gateway_site(ctx, edge).is_some() {
-        0.92
-    } else {
-        0.
-    };
-    if jamb > 0. {
+    let jamb = if gate.is_some() { 0.92 } else { 0. };
+    if let Some((_, _, biome, kind)) = gate {
         let jamb_frame = WallFrame {
             origin: frame.point([-along_sign * (frame.length - jamb) * 0.5, 0., 0.]),
             length: jamb,
             ..frame
         };
-        let owner = Palette::for_region(region(coast.biome));
+        let owner = Palette::for_region(region(biome));
         // Keep the trim continuous to the paired gateway.
         let first = mesh.materials.len();
-        jamb_frame.wall(mesh, &owner, &mut Random::new(coast.seed ^ 741));
-        record_finish(first..mesh.materials.len(), coast.biome);
+        let rng = &mut Random::new(coast.seed ^ 741);
+        match kind {
+            boundary::GateKind::Arch => jamb_frame.wall(mesh, &owner, rng),
+            boundary::GateKind::Lintel => jamb_frame.rural(mesh, &owner, rng),
+        }
+        record_finish(first..mesh.materials.len(), biome);
     }
     let rock_frame = WallFrame {
         origin: frame.point([along_sign * jamb * 0.5, 0., 0.]),
@@ -275,7 +269,6 @@ pub(super) fn emit(
         ..frame
     };
     coast.rock(mesh, &rock_frame, seam_sign);
-    true
 }
 
 #[cfg(test)]
@@ -284,7 +277,7 @@ mod tests {
     use game_sim::mobpit::DEFAULT_SEED;
 
     #[test]
-    fn marine_variants_are_shared_across_signed_room_edges() {
+    fn rock_variants_are_shared_across_signed_room_edges() {
         let mut coast = 0;
         let mut inland = 0;
         for (x, y) in [
@@ -320,11 +313,11 @@ mod tests {
                             })
                             .unwrap()
                     };
-                    let left = survey_wall(&ctx, &piece(a));
-                    let right = survey_wall(&next, &piece(b));
+                    let left = boundary::span(&ctx, &piece(a)).unwrap();
+                    let right = boundary::span(&next, &piece(b)).unwrap();
                     assert_eq!(left, right, "{x},{y}");
-                    coast += usize::from(left.is_some());
-                    inland += usize::from(left.is_none());
+                    coast += usize::from(left.treatment == boundary::Treatment::Rock);
+                    inland += usize::from(left.treatment != boundary::Treatment::Rock);
                 }
             }
         }
