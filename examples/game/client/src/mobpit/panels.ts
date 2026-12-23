@@ -268,6 +268,7 @@ export function createMobPitPanels(options: {
 		ctx.fillRect(0, 0, width, height);
 		const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 		chart.tiles.prepare(seed, cx, cy, miniSpanM);
+		chart.refreshSurvey(seed);
 		let surveyed = 0;
 		let visible = 0;
 		const reach = Math.ceil(miniSpanM / ROOM_SIZE / 2) + 1;
@@ -422,6 +423,7 @@ export function createMobPitPanels(options: {
 			ctx.arc(width / 2, height / 2, viewRadius * s, 0, Math.PI * 2);
 			ctx.stroke();
 		}
+		chart.drawSites(ctx, toMap, width);
 		// Mobs, other players, then you on top.
 		for (const d of miniDots) {
 			const [x, y] = toMap(d.wx, d.wy);
@@ -700,5 +702,5 @@ export function createMobPitPanels(options: {
 		}
 	}
 
-	return { update, toast, boards, rooms };
+	return { update, toast, boards, rooms, setSurvey: chart.setSurvey };
 }

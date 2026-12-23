@@ -178,3 +178,76 @@ test('generated meadow and two northbound passages stay submerged on both owners
 		if (dx) assert.ok(across[0] >= PIT_WORLD.waterLevel && across[20] >= PIT_WORLD.waterLevel);
 	}
 });
+
+test('resident survey corners, ice cells and landmarks use north-up world metres', async () => {
+	const { parseRoomSurveys, waterLevel, iceAt, landmarks, owner } = await import('../src/mobpit/map-survey.ts');
+	const { roomSize: size, half } = PIT_WORLD;
+	const cellMask = '1' + '0'.repeat(62) + '1';
+	const raw = { x: -2, y: -3, levels: [-0.8, -0.4, 0, 0.4], ice: cellMask, garden: [1,-2], vent: [0,half+1] };
+	const [survey] = parseRoomSurveys(JSON.stringify([raw, { ...raw, x: 2.5 }, { ...raw, y: 8, ice: '' }]));
+	assert.deepEqual(survey.levels, raw.levels);
+	assert.equal(waterLevel(survey, -half, -half), -0.8);
+	assert.equal(waterLevel(survey, half, -half), -0.4);
+	assert.equal(waterLevel(survey, -half, half), 0);
+	assert.equal(waterLevel(survey, half, half), 0.4);
+	assert.ok(Math.abs(waterLevel(survey, 0, 0) + 0.2) < 1e-9);
+	assert.equal(iceAt(survey, -half + 1, -half + 1), true);
+	assert.equal(iceAt(survey, half - 1, half - 1), true);
+	assert.equal(iceAt(survey, -half + 1, half - 1), false);
+	assert.deepEqual(owner(-2 * size + half, -3 * size), [-1,-3]);
+	assert.deepEqual(landmarks([survey]), [{ kind:'garden', x: -2 * size + 1, y: -3 * size - 2 }]);
+	assert.equal(parseRoomSurveys('{'), undefined);
+});
+
+test('rising live water recolors the exact bed, and ice cells never cover dry land or holes', () => {
+	const half = PIT_WORLD.half;
+	const terrain = { minX:-half, minY:-half, cell:half, nx:3, ny:3,
+		heights: [-0.45,-0.45,0.8,-0.45,-0.45,0.8,-0.45,-0.45,-1000] };
+	const low = { x:0,y:0,levels:[-0.5,-0.5,-0.5,-0.5],ice:'1'.repeat(64) };
+	const high = { ...low, levels: [-0.3, 0.1, -0.3, 0.1], ice: '0'.repeat(32)+'1'.repeat(32) };
+	const a = rasterTopography(terrain,3,MAP_TILE_SIZE,low);
+	const b = rasterTopography(terrain,3,MAP_TILE_SIZE,high);
+	const top = (8 * MAP_TILE_SIZE + 8)*4;
+	const bottom = (112 * MAP_TILE_SIZE + 8)*4;
+	assert.equal(water(a,8,8),false);
+	assert.equal(water(b,8,8),true);
+	assert.equal(water(b,8,112),true);
+	assert.ok(b[top] > b[bottom] + 80, 'the northern ice cell has a pale surface');
+	assert.equal(water(b,112,112),false);
+	assert.equal(water(b,112,8),false);
+});
+
+test('passages report rising water and patchy ice along their measured bed', () => {
+	const gate = { x:20, y:0, axis:'x' };
+	const bed = () => -0.5;
+	const field = (x,y) => ({ level: -0.4 + (x-20)*0.02, ice:x>=20, live:true });
+	const profile = passageProfile(gate,bed,field);
+	assert.equal(profile.water,'mixed');
+	assert.equal(profile.ice,'mixed');
+	assert.equal(profile.along.surface[0].level,-0.5);
+	assert.ok(Math.abs(profile.along.surface[20].level + 0.3) < 1e-9);
+	const frozen = passageProfile(gate,bed,()=>({ level:-0.3, ice:true, live:true }));
+	assert.equal(frozen.water,'flooded');
+	assert.equal(frozen.ice,'frozen');
+});
+
+test('resident snapshots update water readings without terrain and reset across seeds', () => {
+	const map = new TerrainMap({ loaded: () => false });
+	const { defaultSeed: seed, roomSize: size } = PIT_WORLD;
+	try {
+		map.prepare(seed,-size,-size,size);
+		const frozen = { x:-1,y:-1,levels:[-0.2,-0.2,-0.2,-0.2],ice:'1'.repeat(64) };
+		map.setSurvey([frozen]);
+		assert.deepEqual(map.waterAt(seed,-size,-size), { level:-0.2,ice:true,live:true });
+		assert.deepEqual(map.waterAt(seed,-2*size,-size), { level:PIT_WORLD.waterLevel,ice:false,live:false });
+		const revision = map.surveyVersion;
+		map.setSurvey([frozen]);
+		assert.equal(map.surveyVersion,revision);
+		map.setSurvey([{ ...frozen, levels:[-0.3,-0.3,-0.3,-0.3] }]);
+		assert.equal(map.surveyVersion,revision+1);
+		assert.equal(map.waterAt(seed,-size,-size).level,-0.3);
+		map.prepare(seed+1,-size,-size,size);
+		assert.equal(map.hasSurvey,false);
+		assert.equal(map.waterAt(seed+1,-size,-size).live,false);
+	} finally { map.dispose(); }
+});

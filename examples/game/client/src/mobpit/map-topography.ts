@@ -1,4 +1,5 @@
 import { PIT_WORLD, type RoomTerrain } from '#mobpit';
+import { iceAt, waterLevel, type RoomSurvey } from './map-survey.ts';
 
 export const MAP_TILE_SIZE = 128;
 const HALF = PIT_WORLD.half;
@@ -7,7 +8,7 @@ export function surveyableRoom(x: number, y: number): boolean {
 	return Math.max(Math.abs(x), Math.abs(y)) <= PIT_WORLD.maxRoom;
 }
 
-type Survey = Omit<RoomTerrain, 'heights'> & { readonly heights: ArrayLike<number> };
+export type Survey = Omit<RoomTerrain, 'heights'> & { readonly heights: ArrayLike<number> };
 type RGB = readonly [number, number, number];
 const groundColors: readonly RGB[] = [
 	[102, 116, 109], // highlands
@@ -19,6 +20,8 @@ const deepWater: RGB = [19, 65, 91];
 const shallowWater: RGB = [43, 151, 154];
 const shore: RGB = [112, 198, 175];
 const hole: RGB = [12, 21, 25];
+const packedIce: RGB = [167, 207, 218];
+const iceLead: RGB = [91, 148, 174];
 
 /** The exact planar triangles used by visibleTerrain and the simulation's
  * bed survey. A cell bordering a missing sample has no visible floor. */
@@ -51,7 +54,7 @@ const blend = (a: RGB, b: RGB, f: number): RGB => [
 /** A north-up, uniformly spaced survey of the room's exact visible triangles.
  * The shoreline is the intersection with the same water table as both 3D
  * renderers. Relief and contour strokes come from the measured floor only. */
-export function rasterTopography(terrain: RoomTerrain, biome: number, size = MAP_TILE_SIZE): Uint8ClampedArray<ArrayBuffer> {
+export function rasterTopography(terrain: Survey, biome: number, size = MAP_TILE_SIZE, live?: RoomSurvey): Uint8ClampedArray<ArrayBuffer> {
 	const pixels = new Uint8ClampedArray(size * size * 4);
 	const land = groundColors[biome] ?? groundColors[0]!;
 	const metre = 2 * HALF / size;
@@ -63,7 +66,7 @@ export function rasterTopography(terrain: RoomTerrain, biome: number, size = MAP
 			let color = hole;
 			let light = 1;
 			if (sample) {
-				const depth = PIT_WORLD.waterLevel - sample.height;
+				const depth = (live ? waterLevel(live, x, y) : PIT_WORLD.waterLevel) - sample.height;
 				const slope = Math.hypot(sample.dx, sample.dy);
 				if (depth > 0) {
 					// Pale, thin shoreline and depth-dependent teal. Darker basin
@@ -72,6 +75,14 @@ export function rasterTopography(terrain: RoomTerrain, biome: number, size = MAP
 					color = blend(color, shore, 1 - clamp(depth / 0.10));
 					const line = Math.abs(depth - 0.25 * Math.round(depth / 0.25));
 					light = 1 - 0.16 * (1 - clamp(line / 0.045)) * clamp(slope * 3) * clamp(depth / 0.25);
+					if (live && iceAt(live, x, y)) {
+						// The ice survey is a load-bearing cell mask, clipped against
+						// the same wet bed as water. Thin fracture leads stay visible.
+						const u = (x + HALF) / (2 * HALF) * 8, v = (y + HALF) / (2 * HALF) * 8;
+						const edge = Math.min(u % 1, 1 - u % 1, v % 1, 1 - v % 1);
+						color = blend(iceLead, packedIce, clamp(edge / 0.055));
+						light = 0.92 + 0.08 * clamp(depth / 0.5);
+					}
 				} else {
 					// Northwest-lit relief and 0.5 m contour lines, suppressing
 					// outlines on level ground so paths remain clearly legible.
@@ -97,6 +108,7 @@ export function rasterTopography(terrain: RoomTerrain, biome: number, size = MAP
 export function chartTile(terrain: RoomTerrain, biome: number) {
 	return {
 		pixels: rasterTopography(terrain, biome),
+		biome,
 		bed: { ...terrain, heights: new Float32Array(terrain.heights) }
 	};
 }

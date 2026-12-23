@@ -1,5 +1,6 @@
 import { PIT_WORLD, type MobpitPures, type PitRoomContext } from '#mobpit';
-import { MAP_TILE_SIZE, chartTile, surveyPoint, surveyableRoom } from './map-topography.ts';
+import { MAP_TILE_SIZE, chartTile, rasterTopography, surveyPoint, surveyableRoom } from './map-topography.ts';
+import { landmarks, owner, rasterKey, roomKey, waterReading, type Landmark, type RoomSurvey } from './map-survey.ts';
 
 const keyOf = ({ seed, x, y }: PitRoomContext) => `${seed}:${x}:${y}`;
 // The maximum zoom shows at most 13 × 13 rooms. The excess entries permit
@@ -8,17 +9,30 @@ const MAX_TILES = 196;
 const SIZE = PIT_WORLD.roomSize;
 const HALF = PIT_WORLD.half;
 
-type Reply = { job: PitRoomContext } & ReturnType<typeof chartTile>;
-type Tile = { canvas: HTMLCanvasElement; bed: Reply['bed'] };
+type BaseTile = ReturnType<typeof chartTile>;
+type BaseWork = { kind: 'base'; job: PitRoomContext };
+type LiveWork = { kind: 'live'; job: PitRoomContext; bed: BaseTile['bed']; biome: number; survey: RoomSurvey; signature: string };
+export type MapWork = BaseWork | LiveWork;
+export type MapReply = ({ kind: 'base'; job: PitRoomContext } & BaseTile) | {
+	kind: 'live'; job: PitRoomContext; signature: string; pixels: BaseTile['pixels'];
+};
+type Tile = { canvas: HTMLCanvasElement; bed: BaseTile['bed']; biome: number; live?: { canvas: HTMLCanvasElement; signature: string } };
 
-/** Bounded, viewport-driven raster cache. Only one terrain generation is
- * outstanding, and currently visible rooms always outrank speculative ones. */
+/** Bounded, viewport-driven raster cache. Base terrain is immutable. A live
+ * raster reuses the cached half-metre bed in the same worker and replaces only
+ * its visible water/ice colors, at most one job at a time. */
 export class TerrainMap {
 	private readonly tiles = new Map<string, Tile>();
 	private readonly unavailable = new Set<string>();
+	private readonly liveQueue = new Map<string, LiveWork>();
+	private live = new Map<string, RoomSurvey>();
+	private sites: Landmark[] = [];
+	private fingerprint = '';
+	private revision = 0;
 	private worker?: Worker;
 	private queue: PitRoomContext[] = [];
-	private pending?: PitRoomContext;
+	private pending?: MapWork;
+	private lastBase = false;
 	private seed?: number;
 	private viewport?: string;
 	private timer?: ReturnType<typeof setTimeout>;
@@ -27,7 +41,7 @@ export class TerrainMap {
 		this.pures = pures;
 		try {
 			this.worker = new Worker(new URL('./map-worker.ts', import.meta.url), { type: 'module' });
-			this.worker.onmessage = ({ data }: MessageEvent<Reply>) => this.complete(data);
+			this.worker.onmessage = ({ data }: MessageEvent<MapReply>) => this.complete(data);
 			this.worker.onerror = (event) => { event.preventDefault(); this.workerFailed(); };
 		} catch {
 			this.worker = undefined;
@@ -40,6 +54,7 @@ export class TerrainMap {
 			this.seed = seed;
 			this.tiles.clear();
 			this.unavailable.clear();
+			this.setSurvey([]);
 		}
 		const lo = (v: number) => Math.floor((v - span / 2 - HALF) / SIZE) + 1;
 		const hi = (v: number) => Math.ceil((v + span / 2 + HALF) / SIZE) - 1;
@@ -56,8 +71,11 @@ export class TerrainMap {
 				if (!surveyableRoom(x, y)) continue;
 				const job = { seed, x, y };
 				const key = keyOf(job);
-				if (!this.tiles.has(key) && !this.unavailable.has(key) && (!this.pending || keyOf(this.pending) !== key)) jobs.push(job);
+				if (!this.tiles.has(key) && !this.unavailable.has(key) && (!this.pending || keyOf(this.pending.job) !== key)) jobs.push(job);
 			}
+		}
+		for (const [key, { job }] of this.liveQueue) {
+			if (job.seed !== seed || job.x < x0 || job.x > x1 || job.y < y0 || job.y > y1) this.liveQueue.delete(key);
 		}
 		// Centre/current room, then nearby doorways. The measured room centre
 		// is stable through a floating-origin transition.
@@ -66,22 +84,52 @@ export class TerrainMap {
 		this.queue = jobs.slice(0, MAX_TILES);
 		this.pump();
 	}
-	get(seed: number, x: number, y: number): HTMLCanvasElement | undefined {
-		const key = keyOf({ seed, x, y });
-		const tile = this.tiles.get(key);
-		if (tile) {
-			// Preserve visible tiles when old explored rooms are evicted.
-			this.tiles.delete(key);
-			this.tiles.set(key, tile);
+	setSurvey(surveys: readonly RoomSurvey[]): void {
+		const fingerprint = JSON.stringify(surveys);
+		if (fingerprint === this.fingerprint) return;
+		this.fingerprint = fingerprint;
+		this.live = new Map(surveys.map(survey => [roomKey(survey.x, survey.y), survey]));
+		this.sites = landmarks(surveys);
+		this.revision++;
+		for (const [key, work] of this.liveQueue) {
+			const current = this.live.get(roomKey(work.job.x, work.job.y));
+			if (!current || rasterKey(current) !== work.signature || work.job.seed !== this.seed) this.liveQueue.delete(key);
 		}
-		return tile?.canvas;
+	}
+	get surveyVersion() { return this.revision; }
+	get liveSites(): readonly Landmark[] { return this.sites; }
+	get hasSurvey() { return this.live.size > 0; }
+	waterAt(seed: number, wx: number, wy: number) {
+		const [x, y] = owner(wx, wy);
+		const live = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
+		return waterReading(live, wx - x*SIZE, wy - y*SIZE);
+	}
+	get(seed: number, x: number, y: number): HTMLCanvasElement | undefined {
+		const job = { seed, x, y };
+		const key = keyOf(job);
+		const tile = this.tiles.get(key);
+		if (!tile) return undefined;
+		// Preserve visible tiles when old explored rooms are evicted.
+		this.tiles.delete(key);
+		this.tiles.set(key, tile);
+		const survey = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
+		if (!survey) return tile.canvas;
+		const signature = rasterKey(survey);
+		if (tile.live?.signature !== signature && this.liveQueue.get(key)?.signature !== signature &&
+			!(this.pending?.kind === 'live' && keyOf(this.pending.job) === key && this.pending.signature === signature)) {
+			this.liveQueue.set(key, { kind: 'live', job, bed: tile.bed, biome: tile.biome, survey, signature });
+			this.pump();
+		}
+		// Keep the last live raster while its successor is queued. Once the
+		// room leaves the live survey, immediately return to the base chart.
+		return tile.live?.canvas ?? tile.canvas;
 	}
 	get surveying() {
-		return this.pending !== undefined || this.queue.length > 0;
+		return this.pending?.kind === 'base' || this.queue.length > 0;
 	}
 	/** Absolute bed elevation. Keep unknown tiles distinct from open pits. */
 	heightAt(seed: number, wx: number, wy: number): number | null | undefined {
-		const x = Math.floor((wx + HALF) / SIZE), y = Math.floor((wy + HALF) / SIZE);
+		const [x, y] = owner(wx, wy);
 		if (!surveyableRoom(x, y)) return undefined;
 		const job = { seed, x, y };
 		const key = keyOf(job);
@@ -90,7 +138,7 @@ export class TerrainMap {
 			// A cut exactly on the viewport edge needs its far bank too.
 			// Prioritize the requested tile over the rest of a wide survey.
 			if (!this.disposed && seed === this.seed && !this.unavailable.has(key) &&
-				(!this.pending || keyOf(this.pending) !== key)) {
+				(!this.pending || keyOf(this.pending.job) !== key)) {
 				const index = this.queue.findIndex(entry => entry.x === x && entry.y === y);
 				if (index > 0) this.queue.splice(index, 1);
 				if (index !== 0) this.queue.unshift(job);
@@ -102,22 +150,36 @@ export class TerrainMap {
 		return sample?.height ?? null;
 	}
 	private pump(): void {
-		if (this.disposed || this.pending || !this.queue.length) return;
-		if (!this.worker && !this.pures.loaded()) return;
-		const job = this.queue.shift()!;
-		this.pending = job;
+		if (this.disposed || this.pending) return;
+		let work: MapWork | undefined;
+		// Alternate base/live when both are queued. A wide chart still fills
+		// progressively while already surveyed resident rooms refresh.
+		if (this.liveQueue.size && (this.lastBase || !this.queue.length)) {
+			const [key, job] = this.liveQueue.entries().next().value!;
+			this.liveQueue.delete(key);
+			work = job;
+		} else if (this.queue.length && (this.worker || this.pures.loaded())) {
+			work = { kind: 'base', job: this.queue.shift()! };
+		}
+		if (!work) return;
+		this.lastBase = work.kind === 'base';
+		this.pending = work;
 		if (this.worker) {
-			this.worker.postMessage(job);
+			this.worker.postMessage(work);
 			return;
 		}
 		// Rare Worker-free fallback: one tile per task, after the frame gets
 		// a chance to paint. The standard route keeps all sampling off-thread.
 		this.timer = setTimeout(() => {
 			try {
-				this.complete({ job, ...chartTile(this.pures.terrain(job), this.pures.pitRoom(job).biome) });
+				if (work.kind === 'base') {
+					const job = work.job;
+					this.complete({ kind: 'base', job, ...chartTile(this.pures.terrain(job), this.pures.pitRoom(job).biome) });
+				} else this.complete({ kind: 'live', job: work.job, signature: work.signature,
+					pixels: rasterTopography(work.bed, work.biome, MAP_TILE_SIZE, work.survey) });
 			} catch {
 				this.pending = undefined;
-				if (job.seed === this.seed) this.markUnavailable(keyOf(job));
+				if (work.kind === 'base' && work.job.seed === this.seed) this.markUnavailable(keyOf(work.job));
 				this.pump();
 			}
 		}, 32);
@@ -125,22 +187,32 @@ export class TerrainMap {
 	private workerFailed(): void {
 		this.worker?.terminate();
 		this.worker = undefined;
-		if (this.pending && this.pending.seed === this.seed) this.queue.unshift(this.pending);
+		if (this.pending && this.pending.job.seed === this.seed) {
+			if (this.pending.kind === 'base') this.queue.unshift(this.pending.job);
+			else this.liveQueue.set(keyOf(this.pending.job), this.pending);
+		}
 		this.pending = undefined;
 		this.pump();
 	}
-	private complete({ job, pixels, bed }: Reply): void {
-		if (this.disposed || !this.pending || keyOf(this.pending) !== keyOf(job)) return;
+	private complete(reply: MapReply): void {
+		const { job } = reply;
+		if (this.disposed || !this.pending || this.pending.kind !== reply.kind || keyOf(this.pending.job) !== keyOf(job)) return;
 		this.pending = undefined;
 		if (job.seed === this.seed) {
+			const key = keyOf(job);
 			const canvas = document.createElement('canvas');
 			canvas.width = canvas.height = MAP_TILE_SIZE;
 			const ctx = canvas.getContext('2d');
 			if (ctx) {
-				ctx.putImageData(new ImageData(pixels, MAP_TILE_SIZE, MAP_TILE_SIZE), 0, 0);
-				this.tiles.set(keyOf(job), { canvas, bed });
-				while (this.tiles.size > MAX_TILES) this.tiles.delete(this.tiles.keys().next().value!);
-			} else this.markUnavailable(keyOf(job));
+				ctx.putImageData(new ImageData(reply.pixels, MAP_TILE_SIZE, MAP_TILE_SIZE), 0, 0);
+				if (reply.kind === 'base') {
+					this.tiles.set(key, { canvas, bed: reply.bed, biome: reply.biome });
+					while (this.tiles.size > MAX_TILES) this.tiles.delete(this.tiles.keys().next().value!);
+				} else {
+					const tile = this.tiles.get(key), live = this.live.get(roomKey(job.x, job.y));
+					if (tile && live && rasterKey(live) === reply.signature) tile.live = { canvas, signature: reply.signature };
+				}
+			} else if (reply.kind === 'base') this.markUnavailable(key);
 		}
 		this.pump();
 	}
@@ -154,6 +226,8 @@ export class TerrainMap {
 		if (this.timer !== undefined) clearTimeout(this.timer);
 		this.tiles.clear();
 		this.unavailable.clear();
+		this.liveQueue.clear();
+		this.live.clear();
 		this.queue = [];
 	}
 }

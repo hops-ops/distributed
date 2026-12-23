@@ -1,12 +1,23 @@
-import { createMobpitPures, type PitRoomContext } from '#mobpit';
-import { chartTile } from './map-topography.ts';
+import { createMobpitPures } from '#mobpit';
+import { MAP_TILE_SIZE, chartTile, rasterTopography } from './map-topography.ts';
+import type { MapWork, MapReply } from './map-tiles.ts';
 
 const pures = createMobpitPures();
-self.onmessage = ({ data: job }: MessageEvent<PitRoomContext>) => {
+self.onmessage = ({ data: work }: MessageEvent<MapWork>) => {
 	void pures.ready.then(() => {
-		const terrain = pures.terrain(job);
-		const { pixels, bed } = chartTile(terrain, pures.pitRoom(job).biome);
-		self.postMessage({ job, pixels, bed }, { transfer: [pixels.buffer, bed.heights.buffer] });
+		const { job } = work;
+		if (work.kind === 'live') {
+			// Only the cached half-metre bed crosses the worker boundary; live
+			// levels and broken ice need no new native terrain invocation.
+			const pixels = rasterTopography(work.bed, work.biome, MAP_TILE_SIZE, work.survey);
+			const reply: MapReply = { kind: 'live', job, signature: work.signature, pixels };
+			self.postMessage(reply, { transfer: [pixels.buffer] });
+		} else {
+			const terrain = pures.terrain(job);
+			const tile = chartTile(terrain, pures.pitRoom(job).biome);
+			const reply: MapReply = { kind: 'base', job, ...tile };
+			self.postMessage(reply, { transfer: [tile.pixels.buffer, tile.bed.heights.buffer] });
+		}
 	}).catch(error => {
 		// The optional map lane can be replaced by incremental main-thread
 		// generation when Worker or Wasm initialization is unavailable.

@@ -448,6 +448,45 @@ body:has(> .pit-rooms.chart-open) :is(.pit-event span, .pit-toast:not(.important
 	touch-action: manipulation;
 }
 .chart-key button:hover, .chart-key button[aria-expanded=true] { border-color: var(--gold); background: #304942; }
+.chart-features { display: none; }
+.pit-rooms.chart-open .chart-features:not([hidden]) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 5px 10px;
+	padding: 0 2px 10px;
+	color: #d1e0d7;
+	font-size: 10px;
+}
+.chart-features span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.chart-features i {
+	display: inline-flex;
+	width: 13px;
+	height: 13px;
+	border-radius: 50%;
+	border: 1px solid currentColor;
+	align-items: center;
+	justify-content: center;
+	font-style: normal;
+	font-size: 9px;
+	font-weight: 700;
+}
+.chart-features .chart-ice { border-radius: 2px; background: #a6d2e1; border-color: #d2f0f8; }
+body .pit-rooms.chart-open:has(.chart-features:not([hidden])) canvas {
+	width: min(100%, 100dvh - 164px);
+	margin: 0 auto;
+}
+body .pit-rooms.chart-open.chart-inspecting:has(.chart-features:not([hidden])) canvas {
+	width: min(100%, 100dvh - 306px);
+}
+@media (max-height: 420px) and (min-width: 480px) {
+	.chart-inspecting .chart-features { grid-column: 1 / -1; }
+	body .pit-rooms.chart-open.chart-inspecting:has(.chart-features:not([hidden])) canvas {
+		width: min(100%, 100dvh - 153px);
+	}
+}
+
 .chart-profile {
 	margin: 0 2px;
 	padding: 9px 1px 12px;
@@ -520,4 +559,21 @@ body .pit-rooms.chart-open.chart-inspecting canvas {
 	.chart-inspecting .chart-sections div { margin-top: 4px; }
 	.chart-inspecting .chart-sections svg { height: clamp(20px, 50dvh - 103px, 46px); }
 	.chart-inspecting .chart-heading { height: 44px; }
+}
+
+/* Keep the live sheet's larger key and the passage diagrams readable on
+   short landscape displays by placing the sections beside the map. */
+@media (max-height: 530px) and (min-width: 590px) {
+	body .pit-rooms.chart-open.chart-inspecting:has(.chart-features:not([hidden])) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 164px;
+		width: min(100vw - 20px, 100dvh + 110px);
+		column-gap: 12px;
+	}
+	.chart-inspecting:has(.chart-features:not([hidden])) :is(.chart-heading, .chart-key, .chart-features) { grid-column: 1 / -1; }
+	.chart-inspecting:has(.chart-features:not([hidden])) .chart-profile { grid-column: 2; grid-row: 2; padding-top: 7px; }
+	.chart-inspecting:has(.chart-features:not([hidden])) :is(.chart-summary, .chart-sections) { display: block; }
+	.chart-inspecting:has(.chart-features:not([hidden])) .chart-summary strong { display: block; }
+	.chart-inspecting:has(.chart-features:not([hidden])) .chart-sections div { margin-top: 7px; }
+	body .pit-rooms.chart-open.chart-inspecting:has(.chart-features:not([hidden])) canvas { width: min(100%, 100dvh - 153px); }
 }

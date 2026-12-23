@@ -1,11 +1,20 @@
 import { PIT_WORLD, type MobpitPures, type Platform } from '#mobpit';
 import { drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
 import { surveyableRoom } from './map-topography.ts';
+import { parseRoomSurveys, type Landmark, type SiteKind } from './map-survey.ts';
 import { TerrainMap } from './map-tiles.ts';
 
 const ROOM = PIT_WORLD.roomSize;
 const MIN = 1.5 * ROOM;
 const MAX = 12 * ROOM;
+const SITE_RADIUS = 6;
+const sites: Record<SiteKind, { mark: string; label: string; color: string }> = {
+	garden: { mark: 'G', label: 'Garden', color: '#c0dd91' },
+	tree: { mark: 'T', label: 'Fruit tree', color: '#eccb71' },
+	smithy: { mark: 'S', label: 'Smithy', color: '#e3ab8b' },
+	fall: { mark: 'F', label: 'Waterfall', color: '#a0e5ee' },
+	vent: { mark: 'V', label: 'Vent', color: '#f8a075' }
+};
 
 /** The same north-up map follows the player in both sizes. Looking ahead
  * never activates a room or asks the server for another subscription. */
@@ -26,8 +35,13 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 	const profile = document.createElement('section');
 	profile.className = 'chart-profile';
 	profile.setAttribute('aria-live', 'polite');
+	const features = document.createElement('div');
+	features.className = 'chart-features';
+	features.hidden = true;
+	features.innerHTML = '<span><i class="chart-ice"></i>Ice</span>' + Object.values(sites).map(site =>
+		`<span><i style="color:${site.color}">${site.mark}</i>${site.label}</span>`).join('');
 	panel.prepend(header);
-	panel.append(key, profile);
+	panel.append(key, features, profile);
 	const location = header.querySelector('small')!;
 	const reading = key.querySelector('b')!;
 	const [out, into, close] = header.querySelectorAll('button');
@@ -39,8 +53,56 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 	let pinned: { x: number; y: number; axis?: Passage['axis'] } | undefined;
 	let selectionSeed: number | undefined;
 	let retry = 0;
+	let provider: (() => string) | undefined;
+	let surveyAt = -Infinity;
+	let surveySeed: number | undefined;
+	let profileVersion = -1;
 	const centre = { x: 0, y: 0 };
 
+	function setSurvey(next?: () => string) {
+		provider = next;
+		surveySeed = undefined;
+		surveyAt = -Infinity;
+		if (!next) tiles.setSurvey([]);
+	}
+	function refreshSurvey(seed: number, now = performance.now()) {
+		if (!provider || surveySeed === seed && now - surveyAt < 1000) return;
+		surveySeed = seed;
+		surveyAt = now;
+		try {
+			const result = parseRoomSurveys(provider());
+			if (result) tiles.setSurvey(result);
+		} catch { /* Renderer may still be loading. Retry on the next survey. */ }
+	}
+	function nearSite(x: number, y: number, range: number): Landmark | undefined {
+		let best: Landmark | undefined;
+		for (const site of tiles.liveSites) {
+			const distance = Math.hypot(x - site.x, y - site.y);
+			if (distance < range) { range = distance; best = site; }
+		}
+		return best;
+	}
+	function drawSites(ctx: CanvasRenderingContext2D, toMap: (x: number, y: number) => [number, number], width: number) {
+		if (!expanded) return;
+		ctx.save();
+		ctx.font = 'bold 9px system-ui, sans-serif';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		for (const site of tiles.liveSites) {
+			const [x,y] = toMap(site.x, site.y);
+			if (x < 0 || y < 0 || x > width || y > width) continue;
+			const style = sites[site.kind];
+			ctx.beginPath();
+			ctx.arc(x, y, SITE_RADIUS, 0, Math.PI * 2);
+			ctx.fillStyle = '#102d2e';
+			ctx.fill();
+			ctx.strokeStyle = ctx.fillStyle = style.color;
+			ctx.lineWidth = 1;
+			ctx.stroke();
+			ctx.fillText(style.mark, x, y);
+		}
+		ctx.restore();
+	}
 	function select(point?: typeof pinned) {
 		pointer = undefined;
 		pinned = point;
@@ -90,7 +152,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 			const snap = Math.min(PIT_WORLD.doorHalf, Math.max(1.2, span * 0.018));
 			const near = gate && Math.hypot(hit.x - gate.x, hit.y - gate.y) <= snap;
 			if (pinned && Math.hypot(hit.x - pinned.x, hit.y - pinned.y) < span * 0.024) select();
-			else select(near ? gate : hit);
+			else select(nearSite(hit.x, hit.y, SITE_RADIUS / 320 * span) ?? (near ? gate : hit));
 		}
 	});
 	canvas.addEventListener('pointermove', e => {
@@ -133,6 +195,8 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		layout: (seed: number, x: number, y: number) => { platforms: readonly Platform[] } | undefined) {
 		centre.x = cx;
 		centre.y = cy;
+		const hideFeatures = !expanded || !tiles.hasSurvey;
+		if (features.hidden !== hideFeatures) features.hidden = hideFeatures;
 		if (!expanded) return;
 		if (selectionSeed !== undefined && selectionSeed !== seed) select();
 		selectionSeed = seed;
@@ -140,15 +204,21 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		const point = pointer ? at(pointer) : pinned;
 		const { x, y } = point ?? centre;
 		const rx = Math.round(x / ROOM), ry = Math.round(y / ROOM);
-		const room = pinned?.axis
+		const water = tiles.waterAt(seed, x, y);
+		const site = point && nearSite(x, y, SITE_RADIUS / width * span);
+		const room = (pinned?.axis
 			? `${rx - Number(pinned.axis === 'x')}, ${ry - Number(pinned.axis === 'y')} ↔ ${rx}, ${ry}`
-			: `Room ${rx}, ${ry}`;
+			: `Room ${rx}, ${ry}`) + (provider ? water.live ? " · live" : " · base chart" : "") + (site ? " · " + sites[site.kind].label : "");
 		if (location.textContent !== room) location.textContent = location.title = room;
 		const height = tiles.heightAt(seed, x, y);
-		const depth = height == null ? height : PIT_WORLD.waterLevel - height;
+		const depth = height == null ? height : water.level - height;
+		if (profileVersion !== tiles.surveyVersion) {
+			profileVersion = tiles.surveyVersion;
+			if (pinned?.axis) retry = 0;
+		}
 		if (pinned?.axis && retry !== Infinity && performance.now() >= retry) {
 			const gate = { x, y, axis: pinned.axis };
-			const result = passageProfile(gate, (wx, wy) => tiles.heightAt(seed, wx, wy));
+			const result = passageProfile(gate, (wx, wy) => tiles.heightAt(seed, wx, wy), (wx, wy) => tiles.waterAt(seed, wx, wy));
 			if (result) drawPassage(profile, gate, result);
 			else if (!tiles.surveying) profile.textContent = 'Survey unavailable';
 			retry = result || !tiles.surveying ? Infinity : performance.now() + 100;
@@ -161,7 +231,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		else if (platform) value = 'Platform';
 		else if (depth === undefined) value = tiles.surveying ? 'Surveying…' : 'Unavailable';
 		else if (depth === null) value = 'Gap';
-		else value = depth <= 0 ? 'Dry' : Math.max(1, Math.round(depth * 100)) + ' cm';
+		else value = depth <= 0 ? 'Dry' : Math.max(1, Math.round(depth * 100)) + ' cm' + (water.ice ? ' · ice' : '');
 		const label = (point ? 'Here' : 'You') + ' · ' + value;
 		if (reading.textContent !== label) reading.textContent = label;
 		if (!point) return;
@@ -191,5 +261,5 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		ctx.stroke();
 		ctx.restore();
 	}
-	return { tiles, read, get span() { return span; }, get width() { return expanded ? 320 : 256; } };
+	return { tiles, read, setSurvey, refreshSurvey, drawSites, get span() { return span; }, get width() { return expanded ? 320 : 256; } };
 }

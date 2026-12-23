@@ -1,0 +1,81 @@
+import { PIT_WORLD } from '#mobpit';
+
+export type SurveyPoint = readonly [number, number];
+export type WaterLevels = readonly [number, number, number, number];
+export const SITE_KINDS = ['garden', 'tree', 'smithy', 'fall', 'vent'] as const;
+export type SiteKind = typeof SITE_KINDS[number];
+export type RoomSurvey = {
+	readonly x: number;
+	readonly y: number;
+	/** Absolute water elevations at SW, SE, NW, NE room corners. */
+	readonly levels: WaterLevels;
+	/** 8×8 load-bearing ice cells, west to east and south to north. */
+	readonly ice: string;
+} & Partial<Record<SiteKind, SurveyPoint | null>>;
+export type WaterReading = { level: number; ice: boolean; live: boolean };
+export type Landmark = { kind: SiteKind; x: number; y: number };
+
+const ROOM = PIT_WORLD.roomSize;
+const HALF = PIT_WORLD.half;
+const clamp = (n: number) => Math.max(0, Math.min(1, n));
+export const roomKey = (x: number, y: number) => `${x}:${y}`;
+export const owner = (wx: number, wy: number): [number, number] => [Math.floor((wx + HALF) / ROOM), Math.floor((wy + HALF) / ROOM)];
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const point = (value: unknown): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(v => finite(v) && Math.abs(v) <= HALF);
+
+/** Accept only the bounded, resident-room snapshot supplied by the local
+ * renderer. Parsing happens at the chart's cadence, never during a draw. */
+export function parseRoomSurveys(json: string): RoomSurvey[] | undefined {
+	let raw: unknown;
+	try { raw = JSON.parse(json); } catch { return undefined; }
+	if (!Array.isArray(raw)) return undefined;
+	const rooms = new Map<string, RoomSurvey>();
+	for (const entry of raw) {
+		if (!entry || typeof entry !== 'object') continue;
+		const { x, y, levels, ice } = entry as Record<string, unknown>;
+		if (!finite(x) || !finite(y) || !Number.isInteger(x) || !Number.isInteger(y) ||
+			Math.max(Math.abs(x), Math.abs(y)) > PIT_WORLD.maxRoom ||
+			!Array.isArray(levels) || levels.length !== 4 || !levels.every(finite) ||
+			typeof ice !== 'string' || !/^[01]{64}$/.test(ice)) continue;
+		const survey: RoomSurvey = { x, y, levels: [levels[0]!, levels[1]!, levels[2]!, levels[3]!], ice };
+		for (const kind of SITE_KINDS) {
+			const value = (entry as Record<string, unknown>)[kind];
+			if (point(value)) survey[kind] = [value[0], value[1]];
+		}
+		rooms.set(roomKey(x, y), survey);
+	}
+	return [...rooms.values()].sort((a,b) => a.y - b.y || a.x - b.x);
+}
+
+/** The same bilinear water field as the authority, in room-local metres. */
+export function waterLevel(survey: RoomSurvey, x: number, y: number): number {
+	const u = clamp((x + HALF) / ROOM), v = clamp((y + HALF) / ROOM);
+	const [a, b, c, d] = survey.levels;
+	return (a * (1-u) + b*u) * (1-v) + (c * (1-u) + d*u) * v;
+}
+
+export function iceAt(survey: RoomSurvey, x: number, y: number): boolean {
+	const col = Math.min(7, Math.floor(clamp((x + HALF) / ROOM) * 8));
+	const row = Math.min(7, Math.floor(clamp((y + HALF) / ROOM) * 8));
+	return survey.ice[row * 8 + col] === '1';
+}
+
+/** A one-centimetre raster key avoids remaking textures for imperceptible
+ * changes; pointer and passage readings still use the exact live levels. */
+export function rasterKey(survey: RoomSurvey): string {
+	return survey.levels.map(v => Math.round(v * 100)).join(':') + ':' + survey.ice;
+}
+
+export function waterReading(survey: RoomSurvey | undefined, x: number, y: number): WaterReading {
+	return survey ? { level: waterLevel(survey, x, y), ice: iceAt(survey, x, y), live: true } :
+		{ level: PIT_WORLD.waterLevel, ice: false, live: false };
+}
+
+export function landmarks(surveys: Iterable<RoomSurvey>): Landmark[] {
+	const out: Landmark[] = [];
+	for (const room of surveys) for (const kind of SITE_KINDS) {
+		const p = room[kind];
+		if (p) out.push({ kind, x: room.x * ROOM + p[0], y: room.y * ROOM + p[1] });
+	}
+	return out;
+}
