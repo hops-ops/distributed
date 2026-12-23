@@ -874,6 +874,57 @@ fn floe_top(mesh: &mut Geometry, surface: &IceSurface<'_>, poly: &[[f32; 2]], st
     }
 }
 
+// A chipped rim uses two shallow bevel planes on each exposed contact
+// side. Each plate retains a different convex, irregular nose; the bevel
+// cannot extend a solid surface into an open cell.
+struct BrokenRim {
+    bounds: [f32; 4],
+    open: [bool; 4],
+    style: PlateStyle,
+}
+
+impl BrokenRim {
+    fn planes(&self, side: usize, p: [f32; 2]) -> [f32; 2] {
+        let axis = side / 2;
+        let edge = self.bounds[[0, 2, 1, 3][side]];
+        let inward = if side.is_multiple_of(2) {
+            p[axis] - edge
+        } else {
+            edge - p[axis]
+        };
+        let key = self.style.key ^ (side as u32).wrapping_mul(0xf4e81);
+        let depth = 0.040 + 0.12 * unit(key);
+        let shift = (unit(key ^ 0x91) - 0.5) * 0.65;
+        let slope = 0.035 + 0.095 * unit(key ^ 0xf3);
+        let along = p[1 - axis] - self.style.centre[1 - axis] - shift;
+        [
+            inward - depth - along * slope,
+            inward - depth + along * slope,
+        ]
+    }
+
+    fn clip(&self, mut polygon: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+        for side in 0..4 {
+            if self.open[side] {
+                polygon = half_plane(&polygon, |p| self.planes(side, p)[0]);
+                polygon = half_plane(&polygon, |p| self.planes(side, p)[1]);
+            }
+        }
+        polygon
+    }
+
+    fn contact(&self, a: [f32; 2], b: [f32; 2]) -> bool {
+        (0..4).any(|side| {
+            self.open[side]
+                && self
+                    .planes(side, a)
+                    .into_iter()
+                    .zip(self.planes(side, b))
+                    .any(|(x, y)| x.abs() < 0.001 && y.abs() < 0.001)
+        })
+    }
+}
+
 /// Only real fracture edges and the edge of a newly opened contact cell
 /// expose the blue vertical face. Internal survey and room cuts are invisible.
 fn fracture_lips(
@@ -881,11 +932,11 @@ fn fracture_lips(
     surface: &IceSurface<'_>,
     polygon: &[[f32; 2]],
     outline: &[[f32; 2]],
-    style: PlateStyle,
-    bounds: [f32; 4],
-    open: [bool; 4],
+    rim: &BrokenRim,
 ) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+    let style = rim.style;
+    let bounds = rim.bounds;
     for i in 0..polygon.len() {
         let a = polygon[i];
         let b = polygon[(i + 1) % polygon.len()];
@@ -901,10 +952,7 @@ fn fracture_lips(
             near(a[1], bounds[1]) && near(b[1], bounds[1]),
             near(a[1], bounds[3]) && near(b[1], bounds[3]),
         ];
-        let contact = boundary
-            .into_iter()
-            .zip(open)
-            .any(|(edge, broken)| edge && broken);
+        let contact = rim.contact(a, b);
         // Even a nearly collinear genuine edge should not create a lip
         // along an unbroken contact partition.
         if (!original || boundary.into_iter().any(|edge| edge)) && !contact {
@@ -930,6 +978,133 @@ fn fracture_lips(
                 mesh.vertex(p, uv, [style.tone(), 0.72, 1.]);
             }
             mesh.quad(start, start + 1, start + 2, start + 3);
+        }
+    }
+}
+
+// Small pieces released by the fracture float inside the opening, only
+// along a surviving sheet. Their UV tag carries an individual bob phase;
+// the existing ice draw animates them without an extra mesh or material.
+const BRASH_UV: f32 = 1024.;
+const BRASH_REACH: f32 = 0.94;
+
+fn brash_shard(
+    mesh: &mut Geometry,
+    surface: &IceSurface<'_>,
+    centre: [f32; 2],
+    radius: f32,
+    key: u32,
+) {
+    let phase = unit(key ^ 0x1738);
+    let angle = unit(key ^ 0x9217) * TAU;
+    let count = 4 + (unit(key ^ 0x5519) * 3.) as usize;
+    let stretch = 0.55 + 0.40 * unit(key ^ 0x9421);
+    let polygon: Vec<_> = (0..count)
+        .map(|i| {
+            let v = TAU * (i as f32 + 0.16 * unit(key ^ (i as u32 * 0x13a1))) / count as f32;
+            let r = radius * (0.75 + 0.25 * unit(key ^ (i as u32 * 0x2151)));
+            let [x, z] = [r * v.cos(), r * v.sin() * stretch];
+            [
+                centre[0] + x * angle.cos() - z * angle.sin(),
+                centre[1] + x * angle.sin() + z * angle.cos(),
+            ]
+        })
+        .collect();
+    if polygon.iter().any(|&p| !surface.floating(p)) {
+        return;
+    }
+    let tilt = (unit(key ^ 0x718f) - 0.5) * 0.88;
+    let axis = [angle.cos(), angle.sin()];
+    let colour = [0.42 + 0.54 * unit(key ^ 0xa17f), unit(key ^ 0x49a0), 0.25];
+    let depth = 0.025 + radius * 0.17;
+    let height = water(surface.field, centre) + 0.036;
+    let along = |p: [f32; 2]| (p[0] - centre[0]) * axis[0] + (p[1] - centre[1]) * axis[1];
+    let vertex = |mesh: &mut Geometry, p: [f32; 2], low: f32, colour| {
+        let slope = along(p);
+        mesh.vertex(
+            point(p, height + slope * tilt - low),
+            [BRASH_UV + phase, slope],
+            colour,
+        )
+    };
+    let start = mesh.positions.len() as u32 / 3;
+    for &p in &polygon {
+        vertex(mesh, p, 0., colour);
+    }
+    for i in 1..count as u32 - 1 {
+        mesh.indices.extend([start, start + i + 1, start + i]);
+    }
+    for i in 0..count {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % count];
+        let side = [colour[0], colour[1], 0.75];
+        let a0 = vertex(mesh, a, 0., side);
+        let b0 = vertex(mesh, b, 0., side);
+        let b1 = vertex(mesh, b, depth, side);
+        let a1 = vertex(mesh, a, depth, side);
+        mesh.quad(a0, b0, b1, a1);
+    }
+}
+
+fn brash(mesh: &mut Geometry, ctx: &PitRoomContext, surface: &IceSurface<'_>) {
+    let n = ICE_RES as i32;
+    let state = surface.state;
+    let mut broken = state.broken;
+    while broken != 0 {
+        let index = broken.trailing_zeros() as i32;
+        broken &= broken - 1;
+        let x = index % n;
+        let z = index / n;
+        let origin = [x as f32 * ICE_CELL - HALF, z as f32 * ICE_CELL - HALF];
+        let seed = grid::mix(
+            ctx.seed,
+            0xa993,
+            ctx.x.wrapping_mul(n).wrapping_add(x),
+            ctx.y.wrapping_mul(n).wrapping_add(z),
+        );
+        for (side, [dx, dz]) in [[-1, 0], [1, 0], [0, -1], [0, 1]].into_iter().enumerate() {
+            if state.open(x + dx, z + dz) {
+                continue;
+            }
+            let axis = side / 2;
+            let sign = if side.is_multiple_of(2) { 1. } else { -1. };
+            let edge = origin[axis] + if sign < 0. { ICE_CELL } else { 0. };
+            for row in 0..2u32 {
+                for slot in 0..11u32 {
+                    let key = seed
+                        ^ (side as u32).wrapping_mul(0x9187d)
+                        ^ row.wrapping_mul(0xa7819)
+                        ^ slot.wrapping_mul(0x7c121);
+                    if row == 1 && unit(key ^ 0x35cc) < 0.23 {
+                        continue;
+                    }
+                    let radius = if row == 0 {
+                        0.12 + 0.20 * unit(key ^ 0x055b)
+                    } else {
+                        0.05 + 0.13 * unit(key ^ 0x055b)
+                    };
+                    // Stagger the larger chips and the scattered finer
+                    // brash. The whole skirt stays within one metre of a
+                    // rim, leaving a continuous clear water lane through
+                    // the middle of the five-metre contact opening.
+                    let along = (slot as f32 + 0.12 + 0.76 * unit(key ^ 0x18ab)) * ICE_CELL / 11.;
+                    let along = along.clamp(radius + 0.04, ICE_CELL - radius - 0.04);
+                    let inward = if row == 0 {
+                        radius + 0.065 + 0.20 * unit(key ^ 0xa132)
+                    } else {
+                        0.57 + 0.18 * unit(key ^ 0xa132)
+                    }
+                    .min(BRASH_REACH - radius - 0.03);
+                    let mut p = origin;
+                    p[axis] = edge + sign * inward;
+                    p[1 - axis] += along;
+                    let mut rim = p;
+                    rim[axis] = edge;
+                    if surface.floating(rim) {
+                        brash_shard(mesh, surface, p, radius, key);
+                    }
+                }
+            }
         }
     }
 }
@@ -1046,20 +1221,11 @@ pub(super) fn ice_mesh_with_partition(
                     state.open(x, z + 1),
                 ];
                 let origin = [x as f32 * ICE_CELL - HALF, z as f32 * ICE_CELL - HALF];
-                let inset = |broken, side| {
-                    // A released plate can recede slightly from the actual
-                    // opening. The collision cell remains entirely open.
-                    if broken {
-                        0.025 + 0.075 * unit(plate.key ^ side)
-                    } else {
-                        0.
-                    }
-                };
                 let bounds = [
-                    origin[0] + inset(open[0], 0x3a91),
-                    origin[1] + inset(open[2], 0x49cb),
-                    origin[0] + ICE_CELL - inset(open[1], 0x612d),
-                    origin[1] + ICE_CELL - inset(open[3], 0x7b12),
+                    origin[0],
+                    origin[1],
+                    origin[0] + ICE_CELL,
+                    origin[1] + ICE_CELL,
                 ];
                 let square = [
                     [bounds[0], bounds[1]],
@@ -1067,7 +1233,12 @@ pub(super) fn ice_mesh_with_partition(
                     [bounds[2], bounds[3]],
                     [bounds[0], bounds[3]],
                 ];
-                let mut polygon = clip_polygon(&outline, &square);
+                let rim = BrokenRim {
+                    bounds,
+                    open,
+                    style,
+                };
+                let mut polygon = rim.clip(clip_polygon(&outline, &square));
                 if polygon.len() < 3 {
                     continue;
                 }
@@ -1080,9 +1251,12 @@ pub(super) fn ice_mesh_with_partition(
                     }
                 }
                 floe_top(&mut mesh, &surface, &polygon, style);
-                fracture_lips(&mut mesh, &surface, &polygon, &outline, style, bounds, open);
+                fracture_lips(&mut mesh, &surface, &polygon, &outline, &rim);
             }
         }
+    }
+    if state.broken != 0 {
+        brash(&mut mesh, ctx, &surface);
     }
     mesh
 }
@@ -1511,9 +1685,25 @@ mod tests {
         valid(&mesh);
         assert!(mesh.indices.len() > 600);
         assert!(mesh.indices.len() / 3 < 30_000);
-        for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
+        let mut brash_vertices = 0;
+        for (&[x, y, z], uv) in mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(mesh.uv.as_chunks::<2>().0)
+        {
             let p = [x, z];
-            assert_ne!(living::ice_cell(p), blocked, "{p:?}");
+            if uv[0] >= BRASH_UV {
+                assert_eq!(living::ice_cell(p), blocked, "{p:?}");
+                let [cx, cz] = living::ice_center(blocked);
+                let rim = ICE_CELL * 0.5 - (x - cx).abs().max((z - cz).abs());
+                assert!((0.025..=BRASH_REACH).contains(&rim), "{rim:?}");
+                brash_vertices += 1;
+            } else {
+                assert_ne!(living::ice_cell(p), blocked, "{p:?}");
+                assert!(y < water(field, p) + 0.05 && y > water(field, p) - 0.10);
+            }
             // A small numerical tolerance is allowed at the cut contour.
             assert!(
                 terrain
@@ -1521,8 +1711,42 @@ mod tests {
                     .is_some_and(|(h, _)| h < water(field, p) + 0.04),
                 "{p:?}"
             );
-            assert!(y < water(field, p) + 0.05 && y > water(field, p) - 0.10);
         }
+        assert!(brash_vertices > 500 && brash_vertices < 3000);
+        // Loose top faces occupy only a small fraction of the contact
+        // opening. Even when overlapping pieces are counted separately,
+        // the swimmer still has the majority of the surface available.
+        let mut visible_area = 0.;
+        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            let tri = [a, b, c].map(|v| v as usize);
+            if tri
+                .iter()
+                .all(|&i| mesh.uv[i * 2] >= BRASH_UV && mesh.colors[i * 3 + 2] < 0.5)
+            {
+                let [a, b, c] = tri.map(|i| [mesh.positions[i * 3], mesh.positions[i * 3 + 2]]);
+                visible_area += cross(a, b, c).abs() * 0.5;
+            }
+        }
+        assert!(
+            visible_area > 1. && visible_area < ICE_CELL * ICE_CELL * 0.25,
+            "{visible_area}"
+        );
+        let intact = ice_mesh(
+            &ctx,
+            &terrain,
+            field,
+            &IceState {
+                broken: 0,
+                ..state.clone()
+            },
+            19.,
+        );
+        assert!(intact
+            .uv
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|uv| uv[0] < BRASH_UV));
         let again = ice_mesh(&ctx, &terrain, field, &state, 17.);
         assert_eq!(mesh.positions, again.positions);
         let drift = ice_mesh(&ctx, &terrain, field, &state, 19.);

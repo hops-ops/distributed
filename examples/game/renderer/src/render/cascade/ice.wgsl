@@ -16,7 +16,15 @@ fn ice_field(p:vec2<f32>,period:vec2<f32>)->f32{
         h.y
     );
 }
-fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
+    if uv.x>=1024. {
+        let phase=fract(uv.x)*6.283185;
+        let t=climate.field.x*2.3+phase;
+        let bob=.016*sin(t)+.009*sin(t*.71+phase);
+        return p+vec3(.021*sin(t*.55),bob+uv.y*.19*sin(t*.88),.021*cos(t*.67));
+    }
+    return p;
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let n=normalize(s.normal);let v=normalize(-s.view_position);
     let glint=pow(clamp(1.-abs(dot(n,v)),0.,1.),2.3);
@@ -26,7 +34,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var fissure:f32;
     var tint:vec3<f32>;
     if is_floe{
-        if s.color.z>.5 {
+        if s.uv.x>=1024. {
+            // Loose chips show cloudy white cores and wet blue cleavage.
+            grain=.45;
+            fissure=0.;
+            let snow=mix(vec3(.24,.48,.63),vec3(.75,.85,.89),s.color.x);
+            let wet=mix(vec3(.095,.29,.39),vec3(.27,.55,.68),s.color.y);
+            tint=mix(snow,wet,select(0.,.72,s.color.z>.5));
+        }else if s.color.z>.5 {
             grain=0.50;
             fissure=0.;
             tint=mix(vec3(.055,.19,.29),vec3(.44,.70,.80),s.uv.y);
