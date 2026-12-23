@@ -167,7 +167,9 @@ in the combined build is 319.31 kB and its dynamic habitat module is
 28.23 kB. The WebGPU page loads a separate 26.14 kB compressed entry.
 These are Vite's per-chunk gzip figures. Each game page also needs shared code,
 styles and the appropriate Wasm above. The separate launcher uses WebP
-captures from the game, with no effect on a direct room load. The WebGL browser test verifies
+captures from the game. The field guide uses those same images. Its own
+HTML, CSS and JavaScript are 1.08, 2.03 and 4.12 kB compressed respectively.
+Neither launcher is part of a direct room load. The WebGL browser test verifies
 that meshes from the client and the linked renderer share one prototype.
 
 The WebGPU measurements below used headless Chromium on an Apple M5 Max
@@ -213,6 +215,14 @@ plant rooms and a healthy rider. The 44,172 intervals had a 9.8 ms p95
 and 17.3 ms maximum, including the frames around transfers. These are
 linear memory capacities. The test does not track GPU memory or establish
 a ceiling for other routes.
+
+With `MOBPIT_CHANNEL_TRIPS=12` a second run recorded full health and seven
+plant rooms at all 24 turns. It held 195.19 MiB from the fourth turn.
+The 44,281 intervals had a 9.7 ms p95 and 26.1 ms maximum. Five exceeded
+17.5 ms. The host was also running builds and browser checks during this run.
+A final isolated three-trip check on the build with the guide produced
+11,235 intervals, 9.1 ms p95, 9.3 ms p99 and 17.3 ms maximum. It ended at
+189.25 MiB with all 100 health points and seven resident plant rooms.
 
 An earlier run facing east in `pit.-1.-2` measured 9.2 ms p95 in Grid and
 9.3–9.4 ms in clear, snow and storm conditions in Habitats. A separate

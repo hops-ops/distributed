@@ -1,7 +1,8 @@
 # Playing and verifying the living world
 
 Start [WebGPU Habitats](../README.md#pin-and-setup), then use the links below on
-the default development server. The [atlas](http://localhost:5173/) also lets
+the default development server. The [interactive guide](http://localhost:5173/guide/)
+has instructions and direct launches. The [atlas](http://localhost:5173/) also lets
 you choose any signed room in the world. The location links set an entrance
 and a view. They do not install a scene or override its allocation rules.
 

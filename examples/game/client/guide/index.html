@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<link rel="icon" href="/mobpit/compass.svg" />
+		<title>Mob Pit · Field guide</title>
+		<link rel="stylesheet" href="/src/atlas/guide.css" />
+	</head>
+	<body>
+		<header>
+			<a class="mark" href="/">
+				<img alt="" width="34" height="34" src="/mobpit/compass.svg" />
+				<span class="brandText">Distributed Game</span>
+			</a>
+			<nav>
+				<a href="/">World atlas <span>↗</span></a>
+			</nav>
+		</header>
+		<main>
+			<aside aria-label="Destinations">
+				<h1>Field guide</h1>
+				<div id="chapters"></div>
+			</aside>
+			<article aria-labelledby="place">
+				<div class="bar">
+					<h1>Field guide</h1>
+					<select aria-label="Choose a destination" id="routes"></select>
+				</div>
+				<div class="hero">
+					<img id="art" alt="" />
+					<small id="address"></small>
+					<h2 id="place" aria-live="polite"></h2>
+					<a id="play" href="/"><span></span></a>
+				</div>
+				<div class="copy">
+					<section>
+						<div class="cap">How to play</div>
+						<p id="steps"></p>
+					</section>
+					<section>
+						<div class="cap">What to watch for</div>
+						<p id="observe"></p>
+					</section>
+				</div>
+				<div class="extras" id="more"></div>
+				<div class="pager" role="navigation" aria-label="More places">
+					<a id="previous" href="#ford"></a><span id="count"></span><a id="next" href="#reef"></a>
+				</div>
+			</article>
+		</main>
+		<footer>
+			<span><kbd>WASD</kbd> Move &nbsp; <kbd>Drag</kbd> Look &nbsp; <kbd>L</kbd> Landmarks &nbsp; <kbd>M</kbd> Map</span>
+			<span>For audio, open <kbd>B</kbd> → Play &amp; sound → Sound.</span>
+		</footer>
+		<script type="module" src="/src/atlas/guide.ts"></script>
+	</body>
+</html>

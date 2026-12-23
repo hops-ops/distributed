@@ -93,8 +93,9 @@ the shared geometry, handoff and headless checks.
 
 The WebGPU view adds live storm tracking, seasonal ice, swimming and diving,
 fire spread, harvesting and metalwork. **L** cycles local landmarks. **I**
-opens the seed collection. For controls and playable routes, see the
-[world guide](renderer/README.md#habitats).
+opens the seed collection. Choose **Field guide** in the atlas for
+[interactive routes](http://localhost:5173/guide/) or see the
+[world guide](renderer/README.md#habitats) for controls and verification.
 
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/

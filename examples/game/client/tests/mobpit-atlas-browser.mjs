@@ -240,3 +240,45 @@ test('dry fuel forecast selects a live orchard and preserves ordinary map naviga
 		await h.stop();
 	}
 });
+
+test('field guide routes work without loading the renderer or joining a room', { timeout: 40_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const page = await h.browser.newPage({ viewport: { width: 1280, height: 800 } });
+		const errors = [], requests = [];
+		page.on('pageerror', e => errors.push(e.message));
+		page.on('request', r => { if (r.url().includes('.wasm')) requests.push(r.url()); });
+		page.on('websocket', s => { if (s.url().includes('/zones/')) requests.push(s.url()); });
+		await page.goto(h.url);
+		await page.getByRole('link', { name: /Field guide/ }).click();
+		const chapters = page.locator('#chapters a');
+		await chapters.first().waitFor();
+		assert.equal(await chapters.count(), 13);
+		for (const link of await chapters.all()) {
+			await link.click();
+			const hash = await link.getAttribute('href');
+			await page.locator('#chapters a[aria-current][href="' + hash + '"]').waitFor();
+			await page.locator('#art').evaluate(image => image.decode());
+			const action = new URL(await page.locator('#play').getAttribute('href'), h.url);
+			if (action.hash.startsWith('#map/')) {
+				assert.equal(action.hash, '#map/-88/-94/tree');
+			} else {
+				assert.equal(action.pathname, '/mobpit/webgpu/');
+				assert.equal(action.searchParams.get('world'), 'habitats');
+				assert.match(action.searchParams.get('zone'), /^pit\.-?\d+\.-?\d+$/);
+			}
+		}
+		await page.setViewportSize({ width: 320, height: 650 });
+		const select = page.getByRole('combobox', { name: 'Choose a destination' });
+		await select.selectOption('reef');
+		await page.waitForURL('**/guide/#reef');
+		await page.getByRole('heading', { name: 'Reef Garden' }).waitFor();
+		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+		await page.goBack();
+		await page.getByRole('heading', { name: 'Reference house' }).waitFor();
+		assert.deepEqual(requests, []);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

@@ -54,12 +54,13 @@ Start the game services and client from `examples/game`.
 ```
 
 - [World atlas](http://localhost:5173/)
+- [Interactive field guide](http://localhost:5173/guide/)
 - [Babylon grid](http://localhost:5173/mobpit/)
 - [WebGPU grid](http://localhost:5173/mobpit/webgpu/)
 - [Habitats](http://localhost:5173/mobpit/webgpu/?world=habitats&weather=live)
 
 With services already running, use `npm run dev` in `examples/game/client`.
-The production Vite build includes the WebGPU page and atlas when `WEBGPU=1`.
+Set `WEBGPU=1` to include WebGPU, the atlas and the field guide in a production build.
 Build the renderer first, then run `WEBGPU=1 npm run build` in the client.
 The ordinary client build remains available on machines without WebGPU tools.
 
@@ -106,6 +107,12 @@ group of rooms. It checks orchards against a short weather forecast, snow,
 water and access, then offers a bearing to a candidate. Other players can
 burn, harvest or douse a tree before you arrive. The live game shows the
 actual condition. Opening the atlas does not start a room.
+
+Use the **Field guide** link at the top of the atlas for thirteen activities.
+Select a destination from the list or the narrow-screen menu. Each selection
+has a shareable link such as [rowing](http://localhost:5173/guide/#skiff) or
+[building from a photo](http://localhost:5173/guide/#image). The guide loads
+the chosen photograph. Opening the room starts the game session.
 
 Try these starts for different parts of the living world.
 

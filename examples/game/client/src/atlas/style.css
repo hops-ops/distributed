@@ -32,6 +32,7 @@ header {
 	text-transform: uppercase;
 }
 .brand { gap: 12px; }
+header .links { display: flex; gap: clamp(14px, 3vw, 32px); }
 header a, footer a { font-size: 13px; font-weight: 530; color: var(--muted); }
 header a:hover, footer a:hover, header a span { color: var(--gold); }
 header a span { margin-left: .45em; }
@@ -192,6 +193,7 @@ footer > span { margin-right: auto; }
 	nav { grid-template-columns: 1fr; }
 }
 @media (max-width: 439px) {
+	header:has(.gpu) .brand span { display: none; }
 	.atlas-actions { display: grid; }
 	.atlas-open, .enter { width: 100%; justify-content: center; }
 }
