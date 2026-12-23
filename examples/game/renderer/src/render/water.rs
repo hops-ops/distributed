@@ -7,6 +7,7 @@ pub(super) use grid::Grid;
 mod splash;
 use crate::hydrology::{self, Sheet, Water};
 use distributed_game_world::water::{
+    boats::HullDisplacement,
     interaction::{
         self, HullPose, Impact, Impacts, Priority, Splashes, Walker, WalkerSample, MAX_IMPACTS,
     },
@@ -18,6 +19,10 @@ use splash::Spray;
 
 use crate::hydrology::shore::{ShoreAtlas, PHASE_PERIOD};
 pub(super) const SHORE_SHADER: &str = include_str!("water/shore.wgsl");
+// One time header and two vectors per impact. Follow these with a count
+// and three vectors per resolved vessel in the same storage binding.
+const HULL_START: usize = 1 + MAX_IMPACTS * 2;
+const CONTACT_BYTES: usize = (HULL_START + 1 + 3 * surf::VESSELS) * 16;
 
 fn encode(bytes: &mut [u8], index: usize, values: [f32; 4]) {
     for (v, b) in values
@@ -89,20 +94,18 @@ impl WaterRenderer {
         let wave_buffer =
             GpuBuffer::zeroed(gpu.renderer(), (CELLS * 32) as u64, BufferAccess::ReadWrite)
                 .map_err(|e| e.to_string())?;
-        let impact_buffer = GpuBuffer::zeroed(
-            gpu.renderer(),
-            ((1 + MAX_IMPACTS * 2) * 16) as u64,
-            BufferAccess::Read,
-        )
-        .map_err(|e| e.to_string())?;
+        let impact_buffer =
+            GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
+                .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\nconst HULL_START: u32 = {HULL_START}u;\n{}",
             include_str!("climate.wgsl"),
             clouds::PANORAMA,
             environment::ranges(5),
             SHORE_SHADER,
             include_str!("water/optics.wgsl"),
             include_str!("water/spectrum.wgsl"),
+            include_str!("water/hull.wgsl"),
             include_str!("water/surface.wgsl")
         );
         let program = ShaderProgram::with_projection(
@@ -230,7 +233,13 @@ impl WaterRenderer {
                 .write(gpu.renderer(), 0, self.shore.occupied_bytes())
                 .map_err(|e| e.to_string())?;
         }
-        let mut bytes = [0; (1 + MAX_IMPACTS * 2) * 16];
+        Ok(())
+    }
+
+    /// The hulls, stern impacts and rider all refer to the pose from this
+    /// frame. Upload them after buoyancy has sampled the updated spectrum.
+    pub fn sync_contacts(&self, gpu: &GpuApp, hulls: &[HullDisplacement]) -> Result<(), String> {
+        let mut bytes = [0; CONTACT_BYTES];
         encode(
             &mut bytes,
             0,
@@ -248,8 +257,16 @@ impl WaterRenderer {
                 [e.velocity[0], e.velocity[1], e.radius, e.silt],
             );
         }
+        let count = hulls.len().min(surf::VESSELS);
+        encode(&mut bytes, HULL_START, [count as f32, 0., 0., 0.]);
+        for (i, hull) in hulls.iter().take(count).enumerate() {
+            for (j, entry) in hull.packed().into_iter().enumerate() {
+                encode(&mut bytes, HULL_START + 1 + i * 3 + j, entry);
+            }
+        }
+        let used = (HULL_START + 1 + count * 3) * 16;
         self.impact_buffer
-            .write(gpu.renderer(), 0, &bytes)
+            .write(gpu.renderer(), 0, &bytes[..used])
             .map_err(|e| e.to_string())?;
         Ok(())
     }

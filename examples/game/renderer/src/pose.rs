@@ -4,6 +4,51 @@ use game_sim::mobpit::{drainage::BASIN, ROOM_SIZE};
 
 pub(crate) type Uniforms = [[f32; 4]; 6];
 
+/// Shared mechanical stroke in the skiff's local frame (+X bow, +Y up).
+/// Its phase and effort also drive the rider's two-bone arm pose in gait.wgsl.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Rowing {
+    pub phase: f32,
+    pub effort: f32,
+}
+
+impl Rowing {
+    /// Furthest tip from the swivel, in metres. Even the fully extended
+    /// blades fit the same swept radius as the rudder and stem.
+    pub const TIP: f32 = 0.805;
+
+    pub fn advance(&mut self, dt: f32, speed: f32, reduced: bool) {
+        let target = if reduced || !speed.is_finite() {
+            0.
+        } else {
+            ((speed - 0.18) / 2.8).clamp(0., 1.)
+        };
+        self.effort += (target - self.effort) * (1. - (-dt * 7.5).exp());
+        if !reduced {
+            let tempo = (2.65 + 2.0 * self.effort) * (self.effort / 0.22).clamp(0., 1.);
+            self.phase = (self.phase + dt * tempo).rem_euclid(std::f32::consts::TAU);
+        }
+    }
+
+    pub fn lock(side: f32) -> [f32; 3] {
+        [0.32, 0.42, 0.56 * side]
+    }
+
+    /// Unit direction from the fixed oarlock towards the immersed blade.
+    pub fn direction(self, side: f32) -> [f32; 3] {
+        let (sin, cos) = self.phase.sin_cos();
+        let x = 0.5 * self.effort * cos;
+        let y = -0.22 - 0.15 * self.effort - 0.34 * self.effort * sin;
+        [x, y, side * (1. - x * x - y * y).max(0.).sqrt()]
+    }
+
+    pub fn grip(self, side: f32) -> [f32; 3] {
+        let lock = Self::lock(side);
+        let dir = self.direction(side);
+        std::array::from_fn(|i| lock[i] - 0.39 * dir[i])
+    }
+}
+
 pub(crate) struct Motion {
     last: Option<[f64; 2]>,
     stride: f32,
@@ -19,6 +64,7 @@ pub(crate) struct Motion {
     flash: f32,
     modes: [f32; 4],
     stroke: f32,
+    rowing: Rowing,
 }
 
 pub(crate) struct Sample {
@@ -36,6 +82,8 @@ pub(crate) struct Sample {
     pub hp: f32,
     pub travel: u8,
     pub water: f32,
+    pub rowing_speed: f32,
+    pub reduced_motion: bool,
 }
 
 impl Motion {
@@ -60,6 +108,7 @@ impl Motion {
             flash: 0.,
             modes: [0.; 4],
             stroke: phase,
+            rowing: Rowing { phase, effort: 0. },
         }
     }
 
@@ -109,6 +158,11 @@ impl Motion {
                 + (0.55 + 2.6 * active) * self.modes[2]
                 + (0.32 + 3.15 * active) * self.modes[3];
             self.stroke = (self.stroke + dt * tempo).rem_euclid(std::f32::consts::TAU);
+            self.rowing.advance(
+                dt,
+                if mode == 3 { s.rowing_speed } else { 0. },
+                s.reduced_motion,
+            );
             self.dead = if s.dead {
                 (self.dead + dt * 3.35).min(1.)
             } else {
@@ -142,7 +196,7 @@ impl Motion {
             ],
             [self.flash, s.feet, water, 0.],
             self.modes,
-            [self.stroke, 0., 0., 0.],
+            [self.stroke, 0., self.rowing.phase, self.rowing.effort],
         ]
     }
 }
@@ -166,6 +220,8 @@ mod tests {
             hp: 100.,
             travel: 0,
             water: BASIN.level(),
+            rowing_speed: 0.,
+            reduced_motion: false,
         }
     }
 
@@ -217,6 +273,95 @@ mod tests {
         }
         assert!(last[4][2] > 0.99 && last[4][0] < 0.01 && last[4][1] < 0.01);
     }
+    #[test]
+    fn both_oar_grips_remain_on_the_locks_and_inside_the_seated_arm_reach() {
+        let norm = |v: [f32; 3]| (v.iter().map(|x| x * x).sum::<f32>()).sqrt();
+        let difference = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] - b[i]);
+        for effort in [0., 0.25, 0.50, 0.75, 1.] {
+            for step in 0..360 {
+                let phase = step as f32 * std::f32::consts::TAU / 360.;
+                let rowing = Rowing { phase, effort };
+                for side in [-1., 1.] {
+                    let lock = Rowing::lock(side);
+                    let grip = rowing.grip(side);
+                    assert!((norm(rowing.direction(side)) - 1.).abs() < 1e-6);
+                    // Bound every blade vertex for any feather angle, pitch
+                    // and roll, including the widest section of the spoon.
+                    let direction = rowing.direction(side);
+                    let projection = (0..3).map(|i| direction[i] * lock[i]).sum::<f32>();
+                    let offset = (norm(lock).powi(2) - projection.powi(2)).max(0.).sqrt();
+                    let reach = (projection + Rowing::TIP).hypot(offset + 0.084);
+                    assert!(reach <= game_sim::mobpit::living::SKIFF_CLEARANCE_RADIUS);
+                    assert!((norm(difference(grip, lock)) - 0.39).abs() < 1e-6);
+                    // Actual mesh joints and the seated torso transformation.
+                    let pitch = -0.09 - 0.045 * phase.sin() * effort;
+                    let shoulder = [
+                        0.12 - 0.54 * pitch.sin(),
+                        0.23 + 0.54 * pitch.cos(),
+                        0.287 * side,
+                    ];
+                    let arm = [0., 1.30, 0.287 * side];
+                    let elbow = [0.075, 1.075, 0.35 * side];
+                    let fist = [if side > 0. { 0.24 } else { 0.161 }, 0.893, 0.332 * side];
+                    let reach = norm(difference(shoulder, grip));
+                    let upper = norm(difference(arm, elbow));
+                    let lower = norm(difference(elbow, fist));
+                    assert!(reach > (upper - lower).abs() + 0.001);
+                    assert!(reach < upper + lower - 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rowing_phase_uses_relative_speed_and_reduced_motion_settles_the_oars() {
+        let mut actor = Motion::new("rower", 100.);
+        let mut input = Sample {
+            travel: 3,
+            ..step(0.)
+        };
+        let idle = actor.sample(input, 16.);
+        input = Sample {
+            travel: 3,
+            rowing_speed: 4.,
+            ..step(0.)
+        };
+        for _ in 0..60 {
+            actor.sample(
+                Sample {
+                    travel: input.travel,
+                    rowing_speed: input.rowing_speed,
+                    ..step(0.)
+                },
+                16.,
+            );
+        }
+        let pulling = actor.sample(
+            Sample {
+                travel: 3,
+                rowing_speed: 4.,
+                ..step(0.)
+            },
+            16.,
+        );
+        assert!(pulling[5][3] > 0.99);
+        assert_ne!(pulling[5][2], idle[5][2]);
+        let mut stopped = pulling;
+        for _ in 0..60 {
+            stopped = actor.sample(
+                Sample {
+                    travel: 3,
+                    rowing_speed: 4.,
+                    reduced_motion: true,
+                    ..step(0.)
+                },
+                16.,
+            );
+        }
+        assert_eq!(stopped[5][2], pulling[5][2]);
+        assert!(stopped[5][3] < 0.001);
+    }
+
     #[test]
     fn a_hit_holds_the_wrist_and_footfall_while_the_flash_decays() {
         let mut actor = Motion::new("local", 100.);

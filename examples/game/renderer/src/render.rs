@@ -261,7 +261,9 @@ impl PitRenderer {
     }
 
     /// Local hull height, pitch, roll, time afloat, live wakes, and
-    /// measured deck attachment errors (metres and quaternion distance).
+    /// measured deck attachment errors (metres and quaternion distance),
+    /// grip error, tip radius and height, catches, effort, bow rise,
+    /// interior coverage and third-person weapon visibility.
     #[wasm_bindgen(js_name = skiffStats)]
     pub fn skiff_stats(&self) -> Vec<f64> {
         let inner = self.inner.borrow();
@@ -2031,6 +2033,8 @@ impl Inner {
             .bodies
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
+        let hide = entity.mine && self.first_person;
+        let mut vessel = None;
         if detailed {
             if let (Some(env), Some(room)) = (
                 &mut self.environment,
@@ -2039,13 +2043,18 @@ impl Inner {
                 if entity.travel & game_sim::mobpit::living::MODE == game_sim::mobpit::living::BOAT
                     && !entity.dead
                 {
-                    self.vessels.push(surf::VesselFrame {
+                    // Use the same current as prediction. A drifting boat
+                    // moving with the river makes almost no breaking wake.
+                    let water = game_sim::mobpit::living::WaterContact::decode(entity.ambient);
+                    vessel = Some(surf::VesselFrame {
                         rider: body.root,
                         mesh: body.mesh,
+                        blade: body.blade.filter(|_| !hide),
+                        rowing: crate::pose::Rowing::default(),
                         controlled: entity.mine,
                         position,
                         heading: -entity.face,
-                        velocity: [entity.vx, -entity.vy],
+                        velocity: [entity.vx - water.velocity[0], water.velocity[1] - entity.vy],
                     });
                 } else {
                     env.water
@@ -2069,7 +2078,6 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         root.position = position;
         root.visible = true;
-        let hide = entity.mine && self.first_person;
         let mesh = self
             .gpu
             .scene_mut()
@@ -2083,6 +2091,8 @@ impl Inner {
             let mut pose = body.motion.sample(
                 crate::pose::Sample {
                     travel: entity.travel & game_sim::mobpit::living::MODE,
+                    rowing_speed: vessel.map_or(0., |v| v.velocity[0].hypot(v.velocity[1])),
+                    reduced_motion: self.clock.reduced,
                     water: self.rooms.get(&(entity.rx, entity.ry)).map_or(-0.48, |r| {
                         r.living
                             .field
@@ -2123,6 +2133,13 @@ impl Inner {
         } else {
             None
         };
+        if let (Some(mut boat), Some(pose)) = (vessel, animation) {
+            boat.rowing = crate::pose::Rowing {
+                phase: pose[5][2],
+                effort: pose[5][3],
+            };
+            self.vessels.push(boat);
+        }
         if mob {
             let tele = if entity.state == 2 {
                 1.0 + 0.15 * entity.tele / 255.0
@@ -2186,6 +2203,8 @@ impl Inner {
                 .map_err(|err| err.to_string())?;
             node.visible = !entity.dead;
             if let Some(mut pose) = animation {
+                // Both hands hold the oars until the attack actually starts.
+                node.visible &= vessel.is_none() || pose[1][2] >= 0.;
                 if hide {
                     let diving = entity.travel & game_sim::mobpit::living::MODE
                         == game_sim::mobpit::living::DIVE;
@@ -2757,6 +2776,7 @@ impl Inner {
                     }
                 }
             }
+            env.water.sync_contacts(&self.gpu, &env.surf.hulls)?;
             env.rain.advance(
                 &mut self.gpu,
                 &env.cycle,
@@ -3310,6 +3330,8 @@ struct Drawn {
     z: f32,
     #[serde(default)]
     travel: u8,
+    #[serde(default)]
+    ambient: u32,
     #[serde(default)]
     vx: f32,
     #[serde(default)]

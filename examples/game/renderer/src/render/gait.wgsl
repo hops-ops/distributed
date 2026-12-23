@@ -271,7 +271,7 @@ fn travel_leg(p:vec3<f32>,g:GaitPose,side:f32,lower:bool,mode:i32)->vec3<f32>{
     } else if mode==3 {
         // Hips sit on the bench; bent knees and shins place both soles down
         // into the well of the skiff, ahead of the pelvis.
-        hip=1.89+.045*sin(phase)*g.moving;
+        hip=1.89+.045*sin(u.custom[5].z)*u.custom[5].w;
         knee=-1.24;
         spread=-side*.08;
     } else {
@@ -287,6 +287,59 @@ fn travel_leg(p:vec3<f32>,g:GaitPose,side:f32,lower:bool,mode:i32)->vec3<f32>{
     var q=p;
     if lower {q=gait_joint(q,gait_knee(g,side),knee,0.,0.);}
     return gait_joint(q,gait_hip(g,side),hip,swing,spread);
+}
+// Mechanical oar handle position, identical to pose::Rowing in Rust.
+fn row_grip(side:f32)->vec3<f32>{
+    let phase=u.custom[5].z;
+    let m=clamp(u.custom[5].w,0.,1.);
+    let x=.50*m*cos(phase);
+    let y=-.22-.15*m-.34*m*sin(phase);
+    let d=vec3(x,y,side*sqrt(max(0.,1.-x*x-y*y)));
+    return vec3(.32,.42,side*.56)-.39*d;
+}
+fn row_pitch()->f32{
+    return -.09-.045*sin(u.custom[5].z)*clamp(u.custom[5].w,0.,1.);
+}
+fn row_offset(scale:f32)->vec3<f32>{
+    return vec3(.12,-.74,0.)*scale;
+}
+// Minimal rotation between the authored and solved bone directions.
+fn row_rotate(p:vec3<f32>,source_dir:vec3<f32>,target_dir:vec3<f32>)->vec3<f32>{
+    let a=normalize(source_dir);
+    let b=normalize(target_dir);
+    let v=cross(a,b);
+    let c=clamp(dot(a,b),-1.,1.);
+    if c<-.999 {
+        let axis=normalize(cross(a,select(vec3(1.,0.,0.),vec3(0.,1.,0.),abs(a.x)>.8)));
+        return 2.*axis*dot(axis,p)-p;
+    }
+    return p+cross(v,p)+cross(v,cross(v,p))/(1.+c);
+}
+fn row_arm(p:vec3<f32>,g:GaitPose,side:f32,lower:bool)->vec3<f32>{
+    let scale=g.height/1.8;
+    let shoulder=gait_shoulder(g,side);
+    let elbow=gait_elbow(g,side);
+    let fist=vec3(select(.161,.24,side>0.),.893,side*.332)*scale;
+    // Undo the shared seat/torso transform before solving. Both hands
+    // land precisely on the handles after travel_body applies it again.
+    let pelvis=vec3(0.,.76*scale,0.);
+    let grip_at=row_grip(side)-vec3(0.,.21,0.);
+    let wrist=pelvis+gait_rot_z(grip_at-row_offset(scale)-pelvis,-row_pitch());
+    let upper=elbow-shoulder;
+    let fore=fist-elbow;
+    let l1=length(upper);
+    let l2=length(fore);
+    let reach=wrist-shoulder;
+    let axis=normalize(reach);
+    let d=clamp(length(reach),abs(l1-l2)+.001,l1+l2-.001);
+    let a=(l1*l1-l2*l2+d*d)/(2.*d);
+    let normal=vec3(-.08,-1.,side*.72);
+    let bend=normalize(normal-axis*dot(normal,axis));
+    let solved=shoulder+axis*a+bend*sqrt(max(0.,l1*l1-a*a));
+    if lower {
+        return solved+row_rotate(p-elbow,fore,wrist-solved);
+    }
+    return shoulder+row_rotate(p-shoulder,upper,solved-shoulder);
 }
 fn travel_arm(p:vec3<f32>,g:GaitPose,side:f32,lower:bool,mode:i32)->vec3<f32>{
     let phase=u.custom[5].x;
@@ -308,11 +361,11 @@ fn travel_arm(p:vec3<f32>,g:GaitPose,side:f32,lower:bool,mode:i32)->vec3<f32>{
         elbow=.17+.20*scull;
         sweep=side*.12*scull;
     } else if mode==3 {
-        let row=.5+.5*sin(phase);
-        shoulder=.88+.52*row*moving;
-        roll=-side*(.23+.10*row);
-        elbow=.56+.61*(1.-row)*moving;
-        sweep=side*.16*sin(phase)*moving;
+        let rowing=row_arm(p,g,side,lower);
+        // The striking hand leaves its oar during a deliberate swing.
+        // Its blade uses exactly the same transform as the glove.
+        let attack=gait_attack(g);
+        return mix(rowing,gait_arm(p,g,side,lower),smoothstep(.03,.45,attack)*select(0.,1.,side>0.));
     } else {
         shoulder=.16+.31*sin(alternating)*moving;
         roll=-side*(.46+.23*moving);
@@ -341,8 +394,8 @@ fn travel_body(p:vec3<f32>,g:GaitPose,mode:i32)->vec3<f32>{
         q=gait_joint(q,vec3(0.,.56*scale,0.),-1.40+.035*cos(phase),0.,.05*sin(phase));
         q.y-=.08*scale;
     } else if mode==3 {
-        q=gait_joint(q,vec3(0.,.76*scale,0.),-.09-.08*sin(phase)*g.moving,0.,0.);
-        q.y-=.74*scale;
+        q=gait_joint(q,vec3(0.,.76*scale,0.),row_pitch(),0.,0.);
+        q+=row_offset(scale);
     } else {
         q=gait_joint(q,vec3(0.,.76*scale,0.),-.15-.04*g.moving,0.,.14*sin(phase)*g.moving);
         q.y-=.12*scale;

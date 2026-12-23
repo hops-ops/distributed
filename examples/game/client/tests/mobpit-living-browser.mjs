@@ -112,8 +112,15 @@ test('the rider stays attached to a pitching skiff through delayed admission and
 			return voyage;
 		});
 		assert.ok(rows.some(r => r.room === next && r.waiting), 'saw the transfer bridge');
-		assert.ok(rows.every(r => r.mode === 3 && r.pose.length === 7 && r.pose.every(Number.isFinite)), 'continuously aboard');
+		assert.ok(rows.every(r => r.mode === 3 && r.pose.length === 15 && r.pose.every(Number.isFinite)), 'continuously aboard');
 		assert.ok(rows.every(r => r.pose[5] < 1e-5 && r.pose[6] < 1e-7), 'deck height and tilt match the actual hull');
+		assert.ok(rows.every(r => r.pose[7] < 1e-5 && r.pose[8] < 1.52), 'both rendered oars pivot within the hull clearance and meet the gloves');
+		assert.ok(rows.every(r => r.pose[14] === 0), 'sword stowed while rowing');
+		const pulls = rows.filter(r => r.pose[11] > 0.85);
+		assert.ok(pulls.some(r => r.pose[9] < -0.08) && pulls.some(r => r.pose[9] > 0.25), 'blades dip on the pull and feather on return');
+		assert.ok(rows.at(-1).pose[10] >= 2, 'both blades disturb the surface');
+		assert.ok(pulls.some(r => r.pose[12] > 0.02), 'water rises ahead of the moving bow');
+		assert.ok(rows.every(r => r.pose[13] > 0.99), 'the water surface excludes the open hull');
 		assert.ok(rows.some(r => Math.abs(r.pose[1]) + Math.abs(r.pose[2]) > 0.001), 'the hull tilts');
 		assert.ok(rows.every((r, i) => i === 0 || r.pose[3] >= rows[i - 1].pose[3]), 'hull history survived the handoff');
 		for (const dest of [false, true]) {

@@ -1,8 +1,9 @@
 //! Streamed surveyed shore breakers, short run-up sheets and small craft.
 use super::*;
+use crate::pose::Rowing;
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
 use distributed_game_world::water::{
-    boats::{vessel_pose, VesselPose, Wake},
+    boats::{vessel_pose, HullDisplacement, VesselPose, Wake},
     breaker::{Breaker, BreakerState},
     hydraulics::SwashGrid,
     spectral::{SeaState, Spectrum},
@@ -25,7 +26,7 @@ const PATCHES: usize = 4;
 const PATCH_X: usize = 10;
 const PATCH_Y: usize = 14;
 const CELL: f32 = 0.42;
-const VESSELS: usize = 10;
+pub(super) const VESSELS: usize = 10;
 const DECK: f64 = 0.21;
 
 #[derive(Clone, Copy, Debug)]
@@ -34,9 +35,12 @@ pub(crate) struct VesselFrame {
     // distinguishes a recycled node from its previous occupant.
     pub rider: Object3D,
     pub mesh: Object3D,
+    pub blade: Option<Object3D>,
+    pub rowing: Rowing,
     pub controlled: bool,
     pub position: Vector3,
     pub heading: f32,
+    /// Horizontal velocity relative to the water in render X/Z axes.
     pub velocity: [f32; 2],
 }
 #[derive(Clone, Copy, Debug)]
@@ -223,6 +227,9 @@ impl Patch {
 }
 struct Boat {
     node: Object3D,
+    oars: [Object3D; 2],
+    wet: [bool; 2],
+    catches: u32,
     pose: VesselPose,
     last_emit: f64,
     boarded: f64,
@@ -235,7 +242,9 @@ pub(super) struct Surf {
     patches: Vec<Patch>,
     wakes: Vec<Wake>,
     boats: HashMap<Object3D, Boat>,
+    pub(super) hulls: Vec<HullDisplacement>,
     boat_geometry: Arc<BufferGeometry>,
+    oar_geometry: Arc<BufferGeometry>,
     boat_material: Arc<Material>,
     boat_root: Object3D,
     crest: Batch,
@@ -412,7 +421,9 @@ impl Surf {
             patches: Vec::new(),
             wakes: Vec::with_capacity(TRAIL),
             boats: HashMap::new(),
+            hulls: Vec::with_capacity(VESSELS),
             boat_geometry: boat::geometry()?,
+            oar_geometry: boat::oar_geometry()?,
             boat_material: Arc::new(Material::Standard(material)),
             boat_root: gpu.insert_group(),
             crest,
@@ -433,6 +444,27 @@ impl Surf {
         let rider = scene.get(v.rider).ok()?;
         let mesh = scene.get(v.mesh).ok()?;
         let seat = hull.position + hull.quaternion * Vector3::Y * DECK;
+        let mut grip_error = 0.0_f64;
+        let mut reach = 0.0_f64;
+        let mut tip_y = 0.;
+        for (side, id) in [-1., 1.].into_iter().zip(boat.oars) {
+            let oar = scene.get(id).ok()?;
+            let shaft = oar.quaternion * Vector3::X;
+            let grip = oar.position - shaft * 0.39;
+            let target = Vector3::from(v.rowing.grip(side).map(f64::from));
+            grip_error = grip_error.max(grip.distance(target));
+            let tip = oar.position + shaft * f64::from(Rowing::TIP);
+            reach = reach.max(tip.length());
+            tip_y += tip.y * 0.5;
+        }
+        // Controlled boats sort first, even when the fleet is full.
+        let contact = self.hulls.first()?;
+        let center = [hull.position.x as f32, hull.position.z as f32];
+        let (s, c) = v.heading.sin_cos();
+        let nose = [
+            center[0] + c * boat::HALF_LENGTH * 1.13,
+            center[1] + s * boat::HALF_LENGTH * 1.13,
+        ];
         Some(vec![
             hull.position.y,
             f64::from(boat.pose.pitch),
@@ -441,6 +473,18 @@ impl Surf {
             self.wakes.len() as f64,
             seat.distance(rider.position),
             1. - hull.quaternion.dot(mesh.quaternion).abs().min(1.),
+            grip_error,
+            reach,
+            tip_y,
+            f64::from(boat.catches),
+            f64::from(v.rowing.effort),
+            f64::from(contact.sample(nose).height),
+            f64::from(contact.sample(center).exclusion),
+            f64::from(
+                v.blade
+                    .and_then(|id| scene.get(id).ok())
+                    .is_some_and(|blade| blade.visible),
+            ),
         ])
     }
     pub fn impacts(&self) -> &[SurfImpact] {
@@ -528,6 +572,7 @@ impl Surf {
         let dt = dt.clamp(0., 0.1);
         self.clock += f64::from(dt);
         self.impacts.clear();
+        self.hulls.clear();
         let shift = world_origin(origin);
         if self.seed != origin.0 {
             self.seed = origin.0;
@@ -703,6 +748,26 @@ impl Surf {
                 gpu.dispose(boat.node).map_err(|e| e.to_string())?;
             }
         }
+        // Resolve the keel and each oar against the same moving surface,
+        // including crests that straddle a room boundary.
+        let surface = |s: Sample, p: [f32; 2]| {
+            let ctx = PitRoomContext {
+                seed: origin.0,
+                x: s.room.0,
+                y: s.room.1,
+            };
+            let phase = crate::hydrology::phase(&ctx, s.x, s.y).map(|q| q * ROOM_SIZE);
+            let wave = self
+                .spectrum
+                .probe(phase[0], phase[1], wave_time, sea)
+                .height
+                * ((s.level - s.bed) / 0.24).clamp(0., 1.);
+            let breaker = support
+                .iter()
+                .flatten()
+                .fold(0_f32, |h, crest| h.max(crest.height_at(p)));
+            s.level + wave + breaker
+        };
         for vessel in nearest {
             let at = [vessel.position.x as f32, vessel.position.z as f32];
             let pose = vessel_pose(
@@ -718,25 +783,7 @@ impl Surf {
                             vessel.position.y as f32 - 0.1,
                             vessel.position.y as f32 - 0.8,
                         ),
-                        |s| {
-                            let ctx = PitRoomContext {
-                                seed: origin.0,
-                                x: s.room.0,
-                                y: s.room.1,
-                            };
-                            let phase =
-                                crate::hydrology::phase(&ctx, s.x, s.y).map(|q| q * ROOM_SIZE);
-                            let wave = self
-                                .spectrum
-                                .probe(phase[0], phase[1], wave_time, sea)
-                                .height
-                                * ((s.level - s.bed) / 0.24).clamp(0., 1.);
-                            let breaker = support
-                                .iter()
-                                .flatten()
-                                .fold(0_f32, |h, crest| h.max(crest.height_at(p)));
-                            (s.level + wave + breaker, s.bed)
-                        },
+                        |s| (surface(s, p), s.bed),
                     )
                 },
             );
@@ -752,10 +799,29 @@ impl Surf {
                 let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
                 item.cast_shadow = true;
                 item.receive_shadow = true;
+                let mut spawn_oar = |side| -> Result<Object3D, String> {
+                    let child = gpu
+                        .spawn_with_material(
+                            node,
+                            Arc::clone(&self.oar_geometry),
+                            Arc::clone(&self.boat_material),
+                            Default::default(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let oar = gpu.scene_mut().get_mut(child).map_err(|e| e.to_string())?;
+                    oar.position = Vector3::from(Rowing::lock(side).map(f64::from));
+                    oar.cast_shadow = true;
+                    oar.receive_shadow = true;
+                    Ok(child)
+                };
+                let oars = [spawn_oar(-1.)?, spawn_oar(1.)?];
                 self.boats.insert(
                     vessel.rider,
                     Boat {
                         node,
+                        oars,
+                        wet: [false; 2],
+                        catches: 0,
                         pose,
                         last_emit: -10.,
                         boarded: self.clock,
@@ -770,6 +836,19 @@ impl Surf {
             boat.pose.pitch += (pose.pitch - boat.pose.pitch) * k;
             boat.pose.roll += (pose.roll - boat.pose.roll) * k;
             boat.pose.submerged = pose.submerged;
+            self.hulls.push(HullDisplacement::new(
+                at,
+                vessel.heading,
+                boat::HALF_LENGTH,
+                boat::HALF_WIDTH,
+                boat::DRAFT,
+                pose.submerged,
+                if reduced_motion {
+                    [0.; 2]
+                } else {
+                    vessel.velocity
+                },
+            ));
             let node = gpu
                 .scene_mut()
                 .get_mut(boat.node)
@@ -787,7 +866,8 @@ impl Surf {
             // before shadow and colour passes. Using the previous pose
             // separated the rider from the boat in steep surf and on entry.
             let attitude = node.quaternion;
-            let seat = node.position + attitude * Vector3::Y * DECK;
+            let keel = node.position;
+            let seat = keel + attitude * Vector3::Y * DECK;
             let scene = gpu.scene_mut();
             scene
                 .get_mut(vessel.rider)
@@ -797,6 +877,39 @@ impl Surf {
                 .get_mut(vessel.mesh)
                 .map_err(|e| e.to_string())?
                 .quaternion = attitude;
+            if let Some(blade) = vessel.blade {
+                scene.get_mut(blade).map_err(|e| e.to_string())?.quaternion = attitude;
+            }
+            for (i, (side, id)) in [-1., 1.].into_iter().zip(boat.oars).enumerate() {
+                let oar = scene.get_mut(id).map_err(|e| e.to_string())?;
+                oar.quaternion = boat::rotation(vessel.rowing, side);
+                if reduced_motion || vessel.rowing.effort < 0.3 {
+                    boat.wet[i] = false;
+                    continue;
+                }
+                let local = oar.position + oar.quaternion * Vector3::X * f64::from(Rowing::TIP);
+                let tip = keel + attitude * local;
+                let world = [tip.x + shift.x, tip.z + shift.z];
+                let Some(sample) = survey.at(world).filter(|s| s.level - s.bed > 0.035) else {
+                    boat.wet[i] = false;
+                    continue;
+                };
+                let depth = surface(sample, [tip.x as f32, tip.z as f32]) - tip.y as f32;
+                // Hysteresis prevents chop at the tip from firing a string
+                // of duplicate catches at the start of a stroke.
+                let wet = depth > if boat.wet[i] { -0.035 } else { 0.012 };
+                if wet && !boat.wet[i] && self.impacts.len() < 12 {
+                    self.impacts.push(SurfImpact {
+                        room: sample.room,
+                        x: sample.x,
+                        y: sample.y,
+                        bed: sample.bed,
+                        strength: 0.12 + 0.32 * vessel.rowing.effort,
+                    });
+                    boat.catches = boat.catches.saturating_add(1);
+                }
+                boat.wet[i] = wet;
+            }
             let speed = vessel.velocity[0].hypot(vessel.velocity[1]);
             if speed > 0.45
                 && boat.pose.submerged > 0.2

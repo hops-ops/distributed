@@ -2,6 +2,7 @@
 //! individually laid strakes and gunwale, an open working interior, ribs,
 //! floorboards, benches and the small seat/oar hardware.
 use super::*;
+use crate::pose::Rowing;
 
 pub use game_sim::mobpit::living::{
     SKIFF_HALF_LENGTH as HALF_LENGTH, SKIFF_HALF_WIDTH as HALF_WIDTH, SKIFF_HULL_DRAFT as DRAFT,
@@ -210,38 +211,34 @@ pub fn geometry() -> Result<Arc<BufferGeometry>, String> {
             );
         }
     }
-    // Stowed oars, oarlocks, rudder board and small bronze fittings.
+    // Reinforcing pads on the gunwales and pivoting bronze rowlocks.
     for side in [-1., 1.] {
-        let z = side * 0.33;
+        let [x, y, z] = Rowing::lock(side);
+        let [_, rail, gun] = section(x / HALF_LENGTH, 1., side, 0.);
         mesh.beam(
-            [-0.83, 0.20, z],
-            [0.86, 0.24, z + side * 0.06],
-            0.035,
-            0.035,
-            0xb98b56,
+            [x - 0.095, rail, gun],
+            [x + 0.095, rail, gun],
+            0.11,
+            0.036,
+            0x62412b,
         );
+        mesh.beam([x, rail, gun], [x, y - 0.029, z], 0.041, 0.041, 0xb69153);
         mesh.beam(
-            [0.56, 0.225, z + side * 0.04],
-            [1.02, 0.24, z + side * 0.065],
-            0.127,
-            0.025,
-            0x97683b,
+            [x - 0.049, y - 0.034, z],
+            [x + 0.049, y - 0.034, z],
+            0.034,
+            0.021,
+            0xb58648,
         );
-        let gun = section(-0.16, 1., side, 0.);
-        mesh.beam(
-            [gun[0], gun[1] - 0.02, gun[2]],
-            [gun[0], gun[1] + 0.099, gun[2]],
-            0.032,
-            0.032,
-            0x9b8967,
-        );
-        mesh.beam(
-            [gun[0] - 0.06, gun[1] + 0.09, gun[2]],
-            [gun[0] + 0.06, gun[1] + 0.09, gun[2]],
-            0.03,
-            0.03,
-            0x948267,
-        );
+        for sign in [-1., 1.] {
+            mesh.beam(
+                [x + sign * 0.041, y - 0.035, z],
+                [x + sign * 0.048, y + 0.035, z],
+                0.025,
+                0.019,
+                0xd8b87a,
+            );
+        }
     }
     mesh.beam([-1.30, 0.10, 0.], [-1.42, -0.22, 0.], 0.045, 0.10, 0x613d26);
     mesh.beam(
@@ -268,4 +265,66 @@ pub fn geometry() -> Result<Arc<BufferGeometry>, String> {
         0x58412a,
     );
     mesh.geometry()
+}
+
+// Shared port/starboard mesh in rowlock space. An octagonal ash loom
+// tapers into a broad spoon. Wrapped grips and a painted tip are separate
+// bands of the same surface so the finish survives grazing angles.
+pub fn oar_geometry() -> Result<Arc<BufferGeometry>, String> {
+    let mut mesh = Hull::default();
+    let stops = [
+        (-0.448, 0.017, 0.017, 0xb7925c),
+        (-0.436, 0.023, 0.023, 0xe3b36b),
+        (-0.426, 0.023, 0.023, 0x95673e),
+        (-0.326, 0.022, 0.022, 0x583822),
+        (-0.311, 0.025, 0.025, 0xdcb060),
+        (-0.090, 0.022, 0.022, 0xbf8444),
+        (-0.068, 0.027, 0.027, 0xdab06e),
+        (0.058, 0.027, 0.027, 0x644228),
+        (0.074, 0.024, 0.024, 0xe5c780),
+        (0.406, 0.021, 0.021, 0xc5985e),
+        (0.441, 0.021, 0.025, 0x89592f),
+        (0.518, 0.018, 0.061, 0xd6a861),
+        (0.685, 0.013, 0.082, 0xe6bf7d),
+        (0.701, 0.013, 0.082, 0x4d3422),
+        (0.726, 0.012, 0.081, 0xe5cd90),
+        (0.785, 0.010, 0.077, 0x266263),
+        (Rowing::TIP, 0.007, 0.060, 0xb78243),
+    ];
+    let ring = |(x, h, w, _): (f32, f32, f32, u32)| -> [[f32; 3]; 8] {
+        std::array::from_fn(|k| {
+            let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            [x, h * c, w * s]
+        })
+    };
+    for section in stops.windows(2) {
+        let a = ring(section[0]);
+        let b = ring(section[1]);
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            mesh.quad([a[i], a[j], b[j], b[i]], section[1].3);
+        }
+    }
+    for (end, start) in [(stops[0], true), (stops[stops.len() - 1], false)] {
+        let r = ring(end);
+        for i in [1, 3, 5] {
+            let mut quad = [r[0], r[i], r[i + 1], r[i + 2]];
+            if start {
+                quad.reverse();
+            }
+            mesh.quad(quad, end.3);
+        }
+    }
+    mesh.geometry()
+}
+
+pub fn rotation(stroke: Rowing, side: f32) -> Quaternion {
+    let [x, y, z] = stroke.direction(side).map(f64::from);
+    // Broadside in the drive, feathered flat on the return. Twist about
+    // the shaft last in local coordinates to keep the handle on its target.
+    let drive = (0.56 + 0.78 * stroke.phase.sin()).clamp(0., 1.);
+    let feather = 1.38 * side * stroke.effort * drive;
+    Quaternion::from_rotation_y(-z.atan2(x))
+        * Quaternion::from_rotation_z(y.asin())
+        * Quaternion::from_rotation_x(f64::from(feather))
 }

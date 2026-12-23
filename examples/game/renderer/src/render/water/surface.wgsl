@@ -1,6 +1,28 @@
 // Four independently phased spectral cascades and the room shore history.
 @group(1) @binding(3) var<storage,read> contact_grid: array<vec4<f32>>;
 @group(1) @binding(4) var<storage,read> cloud_pages:array<u32>;
+// Hull coordinates use the frame's floating origin. Spectral coordinates
+// wrap every 32 rooms and would put the boat in the wrong place at a cut.
+fn sea_hulls(point: vec2<f32>) -> HullContactSample {
+    var hit = HullContactSample(0., vec2(0.), 0., 0.);
+    let count = u32(contact_grid[HULL_START].x);
+    for (var i = 0u; i < count; i++) {
+        let base = HULL_START + 1u + 3u*i;
+        let frame = contact_grid[base];
+        let delta = point - frame.xy;
+        // Largest supported skiff has a pressure footprint under 4 m.
+        if dot(delta, delta) >= 16. { continue; }
+        let h = hull_contact_sample(point, frame, contact_grid[base+1u], contact_grid[base+2u]);
+        hit.height += h.height;
+        hit.slope += h.slope;
+        hit.foam = max(hit.foam, h.foam);
+        hit.exclusion = max(hit.exclusion, h.exclusion);
+    }
+    // Adjacent hulls can pass through each other. Limit interference.
+    hit.height = clamp(hit.height, -.12, .27);
+    hit.slope = hit.slope / max(1., length(hit.slope) * .46);
+    return hit;
+}
 fn sea_delta(p:vec2<f32>,q:vec2<f32>)->vec2<f32> {
     let d=p-q;return d-1280.0*round(d/1280.0);
 }
@@ -53,7 +75,9 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, weather: vec2<f32>) -> vec3<f3
     let ice=history.w;
     let shoal=smoothstep(0.0,0.24,depth)*(1.0-ice*0.95);
     let horizontal=shoal*0.58*(a.yz+b.yz+c.yz*0.4);
-    let crest=(a.x+b.x+0.4*c.x)*shoal+sea_contacts(p).x*(1.0-ice);
+    let world=(u.model*vec4(position.x+horizontal.x,0.,position.z+horizontal.y,1.)).xz;
+    let hull=sea_hulls(world);
+    let crest=(a.x+b.x+0.4*c.x+hull.height)*shoal+sea_contacts(p).x*(1.0-ice);
     let swash=sea_runup(p,weather.y,shore_rain(uv))*(1.0-smoothstep(0.04,0.23,depth))*(1.0-ice);
     let wave=(crest+swash)*(1.0-ice*0.8);
     let raised_depth=select(depth+wave,history.z,history.z>0.001 && depth+wave<history.z);
@@ -195,9 +219,10 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let detail=1.0-smoothstep(9.0,34.0,distance);
     let a=sea_band(p,0u);let b=sea_band(p,1u);let c=sea_band(p,2u);let d=sea_band(p,3u);
     let contact=sea_contacts(p);
+    let hull=sea_hulls(surface.position.xz);
     let liquid=1.0-ice;
     let swash=sea_runup(p,flow,rain)*(1.0-smoothstep(0.04,0.23,signed_depth));
-    let wave_height=(a.displacement.x+b.displacement.x+0.40*c.displacement.x)*smoothstep(0.,0.24,signed_depth);
+    let wave_height=(a.displacement.x+b.displacement.x+0.40*c.displacement.x+hull.height)*smoothstep(0.,0.24,signed_depth);
     let wave=(wave_height*(1.-ice*.95)+(swash+contact.x)*liquid)*(1.-ice*.8);
     let depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
     let wade=max(0.0,depth);
@@ -216,7 +241,8 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let drift=current/max(1.,length(current));
     let flowphase=(p-drift*t*1.18)*SEA_TAU/40.;
     let stream=vec2(cos(dot(flowphase,vec2(11.,7.))-t*2.9),sin(dot(flowphase,vec2(-5.,17.))+t*2.3));
-    let slope=(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*0.75)*liquid;
+    let hull_gradient=hull.slope*vec2(1.,-1.)*smoothstep(0.,.24,signed_depth);
+    let slope=(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*0.75+hull_gradient)*liquid;
     let fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;
     var ripples=vec3(0.);
     if rain>0.025 && detail>.05 {ripples=sea_rain(p*3.2,t,rain)*detail*liquid;}
@@ -255,7 +281,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let glow=vec3(.015,.095,.13)*(.30+.70*caustic)*daylight;
         let underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
         let lit_ice=mix(underwater,vec3(.23,.42,.47)*(.32+.68*daylight),ice);
-        return vec4(max(lit_ice,vec3(0.)),smoothstep(0.,.035,wade)*clipped_edge*base.a);
+        return vec4(max(lit_ice,vec3(0.)),smoothstep(0.,.035,wade)*clipped_edge*base.a*(1.-hull.exclusion));
     }
     let f=sea_fresnel(dot(eye,n));
     let reflected=reflect(-eye,n);
@@ -322,7 +348,8 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let filament=(wade-0.055+(whorl-0.5)*0.028)/0.011;
     let strand=exp(-filament*filament)*0.25;
     let crest=smoothstep(0.68,0.98,1.0-jacobian)*sea;
-    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y+crest*0.22+abs(contact.x)*2.,0.,1.);
+    let bow=hull.foam*(.86+.75*pore)*smoothstep(.025,.18,wade);
+    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y+crest*0.22+abs(contact.x)*2.+bow,0.,1.);
     let foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
     color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
     color+=vec3(.076,.139,.15)*ripples.z*lit;
@@ -335,5 +362,5 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         color=mix(color,frozen*mix(0.34,1.0,daylight),ice);
     }
     let film=smoothstep(0.,0.035,wade)*receiver_fade*clipped_edge;
-    return vec4(max(color,vec3(0.)),film*base.a);
+    return vec4(max(color,vec3(0.)),film*base.a*(1.-hull.exclusion));
 }

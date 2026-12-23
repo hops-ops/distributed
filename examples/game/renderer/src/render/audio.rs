@@ -76,8 +76,8 @@ pub(super) fn append_water(
         inner.clock.seconds,
     ));
 
-    // Each moving hull pushes water in proportion to its actual velocity.
-    // A stationary boat or far vessel adds no audible wash.
+    // Use the same water-relative velocity as the pressure wave. A boat
+    // adrift on a moving river adds very little wash of its own.
     let mut skiff = 0.;
     let mut skiff_pan = 0.;
     for boat in &inner.vessels {

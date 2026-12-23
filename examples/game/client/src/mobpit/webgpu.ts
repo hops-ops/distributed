@@ -332,6 +332,7 @@ type Drawn = {
 	swing?: number;
 	airborne?: boolean;
 	travel?: number;
+	ambient?: number;
 	vx?: number;
 	vy?: number;
 	held?: boolean;
@@ -381,6 +382,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		dead: player.dead,
 		hp: player.hp,
 		travel: player.travel,
+		ambient: player.travel ? player.ambient : undefined,
 		vx: player.vx,
 		vy: player.vy,
 		airborne: player.air > 0,

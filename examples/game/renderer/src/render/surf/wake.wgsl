@@ -18,6 +18,27 @@ fn wake_offset(w:Wake,uv:vec2<f32>)->vec2<f32> {
     let r=max(.07,w.point.w+(uv.y-.5)*w.wave.y);
     return vec2(cos(a),sin(a))*r;
 }
+// The stern-quarter arcs of successive expanding packets form the two
+// arms of the wake. A broader, much weaker tail marks the aerated centre.
+fn wake_wing(forward:f32)->f32 {
+    return 1.-smoothstep(.12,.68,abs(forward+.38));
+}
+// Sample stationary metre-scale eddies in the same 1280 m phase lattice
+// as the water. Overlapping packets share the texture at a room rebase.
+fn wake_hash(p:vec2<i32>)->f32 {
+    let v=vec2<u32>(((p%4096)+4096)%4096);
+    var h=v.x*1664525u+v.y*1013904223u+0x9e3779b9u;
+    h=(h^(h>>16u))*0x7feb352du;
+    h=(h^(h>>15u))*0x846ca68bu;
+    return f32(h>>8u)/16777216.;
+}
+fn wake_noise(p:vec2<f32>)->f32 {
+    let i=vec2<i32>(floor(p));
+    let f=fract(p);
+    let t=f*f*(3.-2.*f);
+    return mix(mix(wake_hash(i),wake_hash(i+vec2(1,0)),t.x),
+               mix(wake_hash(i+vec2(0,1)),wake_hash(i+vec2(1,1)),t.x),t.y);
+}
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let w=wakes[vertex_instance_index];
     let xz=wake_offset(w,uv);
@@ -30,24 +51,46 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let c=sea_band(phase,2u).displacement;
     let tide=water_stage(phase/40.).x;
     let horizontal=(a.yz+b.yz+c.yz*.4)*shoal*.58;
-    let wave=(a.x+b.x+c.x*.4)*shoal;
-    let wiggle=w.wave.z*cos((uv.y-.5)*SEA_TAU)*pow(abs(sin(uv.x*SEA_TAU)),1.5);
-    let level=climate.ground.w+tide+wave+.025+wiggle;
+    let wave=(a.x+b.x+c.x*.4)*shoal*(1.-ice*.8);
+    // The foam rides near the water surface. Avoid a deep annular trough
+    // or a raised strip boundary when the water and wake samples differ.
+    let cross=1.-abs(uv.y*2.-1.);
+    let ridge=w.wave.z*.28*cross*cross*wake_wing(cos(uv.x*SEA_TAU))*shoal;
+    let level=climate.ground.w+tide+wave+.025+ridge;
     return vec3(w.point.x+xz.x+horizontal.x,level,w.point.z+xz.y-horizontal.y);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let w=wakes[s.instance_index];
-    let a=s.uv.x*SEA_TAU;
-    let side=pow(abs(sin(a)),1.5);
-    let lobes=.76+.24*sin(a*13.+w.point.w*4.2);
-    let cross=abs(s.uv.y-.5);
-    let ripple=exp(-pow((cross-.08)/.065,2.))*.52+exp(-pow(cross/.23,2.))*.16;
-    let holes=.6+.4*sin(a*47.+sin(a*19.)*3.+s.uv.y*30.);
-    let depth=wake_depth(s.instance_index,s.uv);
+    let forward=cos(s.uv.x*SEA_TAU);
+    let wing=wake_wing(forward);
+    let tail=smoothstep(.65,1.,-forward);
+    let cross=s.uv.y-.5;
+    // Feather both swept edges. Torn ribs join at the wake envelope, and
+    // the thinner secondary streaks break up into pores as the wake ages.
+    let edge=1.-smoothstep(.21,.49,abs(cross));
     let xz=wake_offset(w,s.uv);
-    let ice=shore_sample((w.phase.xy+vec2(xz.x,-xz.y))/40.).w;
+    let phase=w.phase.xy+vec2(xz.x,-xz.y);
+    let eddy=wake_noise(phase*3.2);
+    let grain=wake_noise(phase*12.8+vec2(eddy*1.7,-eddy*2.3));
+    let detail=1.-smoothstep(.035,.15,max(length(dpdx(phase)),length(dpdy(phase))));
+    let fine=mix(.5,grain,detail);
+    let fold=cross+(eddy-.5)*.50+(fine-.5)*.10;
+    let ribbon=1.-smoothstep(.025,.20,abs(fold+.04));
+    let stream=(1.-smoothstep(.016,.105,abs(fold-.24)))*.45;
+    let lace=smoothstep(.31,.72,eddy*.74+fine*.26);
+    let flecks=smoothstep(.58,.87,fine)*smoothstep(.26,.60,eddy);
+    let foam=(ribbon+stream)*lace+flecks*.34;
+    let bubbles=smoothstep(.33,.66,eddy+fine*.22);
+    let depth=wake_depth(s.instance_index,s.uv);
+    let ice=shore_sample(phase/40.).w;
     let open=smoothstep(.015,.14,depth)*(1.-smoothstep(.22,.49,ice));
-    let alpha=min(.66,side*lobes*ripple*w.wave.w*(.58+.47*holes)*.94)*open;
-    let color=mix(vec3(.47,.81,.79),vec3(.92,.98,.94),climate.sun.w);
+    // Preserve the native age and velocity attenuation, including the
+    // quiet remnants of a wake when the boat slows or changes direction.
+    let energy=w.wave.w*smoothstep(.035,.18,w.wave.w);
+    let disturbed=wing*(.07*bubbles+.78*foam)+tail*.17*bubbles;
+    let alpha=min(.52,disturbed*energy)*edge*open;
+    let light=.23+.77*climate.sun.w;
+    let sparkle=flecks*climate.solar.w*.075;
+    let color=mix(vec3(.35,.55,.59),vec3(.85,.93,.91),smoothstep(.12,.82,foam))*light+climate.solar.rgb*sparkle;
     return vec4(color,alpha*smoothstep(s.position.y-.05,s.position.y+.04,u.camera.y));
 }
