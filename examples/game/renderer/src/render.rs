@@ -2918,6 +2918,16 @@ impl Inner {
             .map_err(|err| err.to_string())?
             .position;
         self.lod_counts = [0; 3];
+        let swimmer = if matches!(
+            self.clock.travel,
+            game_sim::mobpit::living::SWIM | game_sim::mobpit::living::DIVE
+        ) {
+            self.bodies
+                .get("controlled")
+                .and_then(|b| self.gpu.scene().get(b.root).ok().map(|n| n.position))
+        } else {
+            None
+        };
         let mut budget = StreamBudget {
             cold: self.environment.is_some()
                 && self.rooms.values().all(|room| room.landscape.is_none()),
@@ -2953,6 +2963,11 @@ impl Inner {
                         room.living.field,
                         distance,
                         (&room.layout, &room.terrain),
+                        reef::Presence {
+                            room_origin: root,
+                            swimmer,
+                            vessels: &self.vessels,
+                        },
                         &mut budget,
                     )?;
                 }

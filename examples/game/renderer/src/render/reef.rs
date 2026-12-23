@@ -93,7 +93,8 @@ impl ReefRenderer {
                 .properties_mut()
                 .vertex_uniforms;
             params[0] = [0., school.radius, phase, school.count as f32];
-            params[1] = [school.fish.code(), 0., 0., 0.];
+            params[1] = school.motion();
+            params[4][0] = school.below;
             let id = gpu
                 .spawn_with_material(root, Arc::new(geometry), material, Default::default())
                 .map_err(|e| e.to_string())?;
@@ -101,7 +102,7 @@ impl ReefRenderer {
             node.name = "Schooling reef fish".into();
             node.position = Vector3::new(
                 f64::from(school.center[0]),
-                f64::from(-0.48 - school.below),
+                f64::from(game_sim::mobpit::drainage::BASIN.level() - school.below),
                 f64::from(school.center[1]),
             );
             node.frustum_culled = false;
@@ -206,11 +207,51 @@ impl ReefCover {
     }
 }
 
+/// Real render-space interaction sites, converted into the signed room's
+/// surveyed local coordinates. A material receives at most two influences.
+pub(super) struct Presence<'a> {
+    pub room_origin: Vector3,
+    pub swimmer: Option<Vector3>,
+    pub vessels: &'a [surf::VesselFrame],
+}
+
+impl Presence<'_> {
+    fn local(&self, position: Vector3, school: School, elevation: f32, rise: f32) -> [f32; 3] {
+        let p = position - self.room_origin;
+        [
+            p.x as f32 - school.center[0],
+            p.y as f32 - elevation + rise,
+            -p.z as f32 - school.center[1],
+        ]
+    }
+    fn contacts(&self, school: School, elevation: f32) -> [[f32; 4]; 2] {
+        let swimmer = self
+            .swimmer
+            .map(|point| self.local(point, school, elevation, 0.65));
+        let vessel = self
+            .vessels
+            .iter()
+            .map(|v| self.local(v.position, school, elevation, -0.12))
+            .filter(|p| p[0].hypot(p[2]) <= school.radius + 3.)
+            .min_by(|a, b| a[0].hypot(a[2]).total_cmp(&b[0].hypot(b[2])));
+        let influence = |contact: Option<[f32; 3]>, reach: f32| {
+            contact
+                .filter(|p| p[0].hypot(p[2]) <= school.radius + reach)
+                .map_or([0.; 4], |p| [p[0], p[1], p[2], reach])
+        };
+        [influence(swimmer, 1.45), influence(vessel, 2.10)]
+    }
+}
+
 pub(super) struct RoomReef {
     schools: Vec<(School, Object3D)>,
     cover: Option<ReefCover>,
 }
 impl RoomReef {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "room survey, live water and actual actor/hull contacts"
+    )]
     pub fn advance(
         &mut self,
         gpu: &mut GpuApp,
@@ -218,6 +259,7 @@ impl RoomReef {
         field: WaterField,
         distance: f32,
         ground: (&PitRoomLayout, &RoomTerrain),
+        presence: Presence<'_>,
         budget: &mut StreamBudget,
     ) -> Result<(), String> {
         if !seconds.is_finite() {
@@ -229,12 +271,14 @@ impl RoomReef {
         }
         for &(school, id) in &self.schools {
             let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
-            node.position.y =
-                f64::from(field.at(school.center.map(|v| v / ROOM_SIZE + 0.5)) - school.below);
+            let elevation = field.at(school.center.map(|v| v / ROOM_SIZE + 0.5)) - school.below;
+            node.position.y = f64::from(elevation);
             if let NodeKind::Mesh(mesh) = &mut node.kind {
-                Arc::make_mut(&mut mesh.materials[0])
+                let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
                     .properties_mut()
-                    .vertex_uniforms[0][0] = clock;
+                    .vertex_uniforms;
+                uniforms[0][0] = clock;
+                [uniforms[2], uniforms[3]] = presence.contacts(school, elevation);
             }
         }
         Ok(())

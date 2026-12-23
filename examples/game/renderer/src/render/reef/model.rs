@@ -38,6 +38,52 @@ fn clear(layout: &PitRoomLayout, p: [f32; 2], radius: f32) -> bool {
             .all(|o| distance(p, [o.x, o.y]) > radius + o.r + 0.12)
 }
 
+/// The whole school and its bodies remain within a surveyed disc. Every
+/// actual terrain triangle intersecting that disc has all four cell corners
+/// checked, so a narrow bank finger cannot hide between perimeter samples.
+fn sheltered_depth(terrain: &RoomTerrain, center: [f32; 2], radius: f32) -> Option<f32> {
+    if terrain.cell <= 0. || terrain.nx < 2 || terrain.ny < 2 {
+        return None;
+    }
+    let start = [terrain.min_x, terrain.min_y];
+    let min = [0, 1].map(|i| ((center[i] - radius - start[i]) / terrain.cell).floor() as i32);
+    let max = [0, 1].map(|i| ((center[i] + radius - start[i]) / terrain.cell).floor() as i32);
+    if min[0] < 0
+        || min[1] < 0
+        || max[0] >= i32::from(terrain.nx) - 1
+        || max[1] >= i32::from(terrain.ny) - 1
+    {
+        return None;
+    }
+    let width = usize::from(terrain.nx);
+    let mut depth = f32::INFINITY;
+    for j in min[1]..=max[1] {
+        for i in min[0]..=max[0] {
+            let corner = [
+                start[0] + i as f32 * terrain.cell,
+                start[1] + j as f32 * terrain.cell,
+            ];
+            let axis = |k: usize| {
+                (corner[k] - center[k])
+                    .max(center[k] - (corner[k] + terrain.cell))
+                    .max(0.)
+            };
+            if axis(0).hypot(axis(1)) > radius {
+                continue;
+            }
+            let k = j as usize * width + i as usize;
+            for at in [k, k + 1, k + width, k + width + 1] {
+                let h = *terrain.heights.get(at)?;
+                if !h.is_finite() || h < -100. {
+                    return None;
+                }
+                depth = depth.min(DATUM - h);
+            }
+        }
+    }
+    depth.is_finite().then_some(depth)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fish {
     Tang,
@@ -50,6 +96,40 @@ pub(super) enum Fish {
 impl Fish {
     pub fn code(self) -> f32 {
         self as u8 as f32
+    }
+    // The dorsal/ventral silhouette and cross-section vary along the body,
+    // including a pointed butterflyfish snout and broad, blunt cod head.
+    fn ring(self, x: f32, r: f32) -> [f32; 4] {
+        let head = ((x - 0.23) / 0.26).clamp(0., 1.);
+        let rear = ((-x - 0.18) / 0.29).clamp(0., 1.);
+        match self {
+            Self::Tang => [x, r * (1. + 0.10 * (1. - head)), r * 0.87, 0.],
+            Self::Butterfly => [
+                x + 0.065 * head * head,
+                r * (1. - 0.25 * head),
+                r * 0.82,
+                -0.047 * head,
+            ],
+            Self::Wrasse => [
+                x,
+                r * (1. + 0.09 * rear),
+                r * (1. + 0.10 * head),
+                -0.018 * head,
+            ],
+            Self::Anthias => [x, r * (1. + 0.09 * rear), r * 0.93, 0.015 * (1. - head)],
+            Self::Cod => [
+                x,
+                r * (1. + 0.38 * head),
+                r * (1. + 0.43 * head),
+                -0.026 * head,
+            ],
+            Self::Trout => [
+                x,
+                r * (1. + 0.09 * rear),
+                r * (1. - 0.10 * rear),
+                -0.016 * head,
+            ],
+        }
     }
     fn profile(self) -> Profile {
         match self {
@@ -126,11 +206,39 @@ pub(super) struct School {
     pub center: [f32; 2],
     pub radius: f32,
     pub below: f32,
+    minimum_depth: f32,
     pub seed: u32,
     pub count: usize,
     pub fish: Fish,
     pub marine: bool,
     pub warm: bool,
+}
+
+impl School {
+    pub fn motion(self) -> [f32; 4] {
+        let (turn, beat) = match self.fish {
+            Fish::Tang => (0.27, 8.9),
+            Fish::Butterfly => (0.25, 8.0),
+            Fish::Wrasse => (0.35, 10.2),
+            Fish::Anthias => (0.30, 11.4),
+            Fish::Cod => (0.19, 6.0),
+            Fish::Trout => (0.31, 7.6),
+        };
+        [self.fish.code(), self.fish.profile().length, turn, beat]
+    }
+    fn depth_band(&self) -> f32 {
+        let fraction = match self.fish {
+            Fish::Tang => 0.50,
+            Fish::Butterfly => 0.54,
+            Fish::Wrasse => 0.59,
+            Fish::Anthias => 0.43,
+            Fish::Cod => 0.61,
+            Fish::Trout => 0.52,
+        };
+        // Leave a minimum draft margin for every body and fin, even in
+        // the shallower extreme of its formation. No school straddles air.
+        (self.minimum_depth * fraction).clamp(0.42, (self.minimum_depth - 0.42).min(1.85))
+    }
 }
 
 pub(super) fn schools(
@@ -152,27 +260,24 @@ pub(super) fn schools(
                 continue;
             };
             let deep = DATUM - h;
-            if deep < 0.78 {
+            if deep < 0.95 {
                 continue;
             }
             let sample = survey(ctx.seed, (ctx.x, ctx.y), p[0], p[1]);
             let marine = sample.sea > 0.16;
-            let radius =
+            let maximum =
                 (1.28 + 0.36 * unit(key ^ 57) + 0.38 * (deep - 1.).clamp(0., 1.)).min(2.15);
-            if !clear(layout, p, radius) {
+            let Some((radius, minimum)) = [maximum, maximum * 0.82]
+                .into_iter()
+                .filter(|&r| clear(layout, p, r))
+                .find_map(|r| {
+                    sheltered_depth(terrain, p, r)
+                        .filter(|d| *d >= 0.95)
+                        .map(|d| (r, d))
+                })
+            else {
                 continue;
-            }
-            // All eight perimeter directions and the inner ring have sufficient
-            // water for the complete school trajectory, with space above bed.
-            let mut minimum = deep;
-            for k in 0..16 {
-                let a = k as f32 * TAU / 8.;
-                let q = offset(p, a, if k < 8 { radius } else { radius * 0.52 });
-                minimum = minimum.min(terrain.surface(q[0], q[1]).map_or(-1., |(h, _)| DATUM - h));
-            }
-            if minimum < 0.68 {
-                continue;
-            }
+            };
             let altitude = grid::height(ctx.seed, (ctx.x, ctx.y), (axis(p[0]), axis(p[1])));
             let warm = marine && altitude < 0.56;
             let fish = if warm {
@@ -182,7 +287,7 @@ pub(super) fn schools(
             } else {
                 Fish::Trout
             };
-            let below = (minimum * 0.46).clamp(0.36, 1.22);
+            let below = 0.45;
             let count = if warm {
                 9 + (key % 5) as usize
             } else {
@@ -195,6 +300,7 @@ pub(super) fn schools(
                     center: p,
                     radius,
                     below,
+                    minimum_depth: minimum,
                     seed: key,
                     count,
                     fish,
@@ -223,6 +329,7 @@ pub(super) fn schools(
                 }
             }
         }
+        site.below = site.depth_band();
         chosen.push(site);
         if chosen.len() == 4 {
             break;
@@ -588,10 +695,18 @@ impl FishMesh {
     fn quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
         self.indices.extend([a, b, c, a, c, d]);
     }
-    fn fin(&mut self, id: usize, scale: f32, root: [f32; 3], contour: &[[f32; 3]], tone: [f32; 3]) {
+    fn fin(
+        &mut self,
+        id: usize,
+        scale: f32,
+        root: [f32; 3],
+        contour: &[[f32; 3]],
+        tone: [f32; 3],
+        part: f32,
+    ) {
         let base = self.vert(
             root.map(|v| v * scale),
-            uv(id, root[0], 1.05),
+            uv(id, root[0], part + 0.01),
             tone.map(|v| v * 0.78),
         );
         let start = self.positions.len() as u32 / 3;
@@ -603,12 +718,12 @@ impl FishMesh {
             let ridge = if i % 2 == 0 { 0.93 } else { 1.08 };
             self.vert(
                 mid.map(|v| v * scale),
-                uv(id, mid[0], 1.48),
+                uv(id, mid[0], part + 0.52),
                 tone.map(|v| v * ridge),
             );
             self.vert(
                 p.map(|v| v * scale),
-                uv(id, p[0], 1.90),
+                uv(id, p[0], part + 0.96),
                 tone.map(|v| v * 0.93),
             );
         }
@@ -655,13 +770,14 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
         let key = school.seed ^ (id as u32).wrapping_mul(0x7c49);
         let scale = profile.length * (0.80 + 0.35 * unit(key ^ 17));
         let body = profile.body * (0.91 + 0.18 * unit(key ^ 71));
-        let sides = 12;
+        let sides = 10;
         let start = mesh.positions.len() as u32 / 3;
         for (x, r) in rings {
+            let [x, vertical, width, offset] = school.fish.ring(x, r);
             for j in 0..=sides {
                 let a = j as f32 * TAU / sides as f32;
-                let y = a.cos() * body * r * scale;
-                let z = a.sin() * profile.width * r * scale;
+                let y = (offset + a.cos() * body * vertical) * scale;
+                let z = a.sin() * profile.width * width * scale;
                 let t = (a.cos() + 1.) * 0.5;
                 let color = mix(profile.belly, profile.back, t.powf(1.8))
                     .map(|v| v * (0.91 + 0.15 * unit(key ^ 21)));
@@ -679,12 +795,47 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
                 mesh.quad(a, a + 1, a + 1 + stride, a + stride);
             }
         }
-        // The swept caudal membrane has rounded lobes and a raised fan of
-        // rays around the peduncle. Reef butterflyfish and wrasse retain a
-        // rounded tail; the anthias and cold pelagic fish have deeper forks.
-        let forked = matches!(school.fish, Fish::Anthias | Fish::Trout | Fish::Tang);
+        // Join both ends of the loft. The tiny jaw is a dark terminal
+        // mouth instead of a hole into the triangulated body.
+        for (i, [x, _, _, offset]) in [
+            school.fish.ring(rings[0].0, rings[0].1),
+            school
+                .fish
+                .ring(rings[rings.len() - 1].0, rings[rings.len() - 1].1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pole = mesh.vert(
+                [x * scale, offset * scale, 0.],
+                uv(id, x, 0.),
+                if i == 0 {
+                    profile.back
+                } else {
+                    mix(profile.back, [0.055, 0.045, 0.045], 0.68)
+                },
+            );
+            let ring = start
+                + if i == 0 {
+                    0
+                } else {
+                    (rings.len() as u32 - 1) * stride
+                };
+            for j in 0..sides as u32 {
+                mesh.indices.extend([pole, ring + j, ring + j + 1]);
+            }
+        }
+        // Species-specific fork, paddle or crescent. The caudal membrane
+        // rides behind the peduncle and shares its articulated stroke.
+        let (rear, notch, upper) = match school.fish {
+            Fish::Tang => (-0.76, -0.62, 1.),
+            Fish::Butterfly => (-0.70, -0.70, 1.),
+            Fish::Wrasse => (-0.72, -0.71, 1.),
+            Fish::Anthias => (-0.80, -0.55, 1.14),
+            Fish::Cod => (-0.68, -0.675, 1.),
+            Fish::Trout => (-0.78, -0.59, 1.),
+        };
         let tail = profile.tail;
-        let notch = if forked { -0.61 } else { -0.72 };
         mesh.fin(
             id,
             scale,
@@ -692,19 +843,20 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
             &[
                 [-0.47, tail * 0.09, 0.],
                 [-0.55, tail * 0.59, 0.],
-                [-0.65, tail * 0.94, 0.],
-                [-0.72, tail, 0.],
-                [-0.75, tail * 0.79, 0.],
-                [-0.71, tail * 0.47, 0.],
+                [-0.64, tail * 0.94 * upper, 0.],
+                [rear + 0.025, tail * upper, 0.],
+                [rear, tail * 0.79 * upper, 0.],
+                [rear + 0.015, tail * 0.44, 0.],
                 [notch, 0., 0.],
-                [-0.71, -tail * 0.47, 0.],
-                [-0.75, -tail * 0.79, 0.],
-                [-0.72, -tail, 0.],
-                [-0.65, -tail * 0.94, 0.],
+                [rear + 0.015, -tail * 0.44, 0.],
+                [rear, -tail * 0.79, 0.],
+                [rear + 0.025, -tail, 0.],
+                [-0.64, -tail * 0.94, 0.],
                 [-0.55, -tail * 0.59, 0.],
                 [-0.47, -tail * 0.09, 0.],
             ],
             profile.fin,
+            1.,
         );
         // Curving dorsal rays follow the high back, and a shorter anal fin
         // trails behind the lower abdomen. A visible ridge separates the
@@ -714,21 +866,55 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
         } else {
             1.44
         };
-        mesh.fin(
-            id,
-            scale,
-            [-0.035, body * 0.80, 0.],
-            &[
-                [0.20, body * 0.88, 0.],
-                [0.13, body * 1.10, 0.],
-                [0.03, body * high, 0.],
-                [-0.07, body * high * 0.99, 0.],
-                [-0.18, body * 1.16, 0.],
-                [-0.28, body * 0.86, 0.],
-                [-0.36, body * 0.45, 0.],
-            ],
-            profile.fin,
-        );
+        if school.fish == Fish::Cod {
+            for [x, peak, width] in [[0.13, 1.40, 0.15], [-0.08, 1.18, 0.16], [-0.29, 0.81, 0.11]] {
+                mesh.fin(
+                    id,
+                    scale,
+                    [x, body * (peak - 0.56), 0.],
+                    &[
+                        [x + width * 0.5, body * (peak - 0.48), 0.],
+                        [x + width * 0.14, body * peak, 0.],
+                        [x - width * 0.36, body * (peak - 0.12), 0.],
+                        [x - width * 0.72, body * (peak - 0.52), 0.],
+                    ],
+                    profile.fin,
+                    3.,
+                );
+            }
+        } else {
+            mesh.fin(
+                id,
+                scale,
+                [-0.035, body * 0.80, 0.],
+                &[
+                    [0.20, body * 0.88, 0.],
+                    [0.13, body * 1.10, 0.],
+                    [0.03, body * high, 0.],
+                    [-0.07, body * high * 0.99, 0.],
+                    [-0.18, body * 1.16, 0.],
+                    [-0.28, body * 0.86, 0.],
+                    [-0.36, body * 0.45, 0.],
+                ],
+                profile.fin,
+                3.,
+            );
+            if school.fish == Fish::Trout {
+                mesh.fin(
+                    id,
+                    scale,
+                    [-0.32, body * 0.43, 0.],
+                    &[
+                        [-0.28, body * 0.52, 0.],
+                        [-0.33, body * 0.80, 0.],
+                        [-0.37, body * 0.65, 0.],
+                        [-0.40, body * 0.32, 0.],
+                    ],
+                    profile.fin,
+                    3.,
+                );
+            }
+        }
         mesh.fin(
             id,
             scale,
@@ -742,6 +928,7 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
                 [-0.40, -body * 0.22, 0.],
             ],
             mix(profile.fin, profile.back, 0.13),
+            3.,
         );
         for sign in [-1., 1.] {
             let w = profile.width * sign;
@@ -759,34 +946,50 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
                     [0.08, -0.055, w * 0.98],
                 ],
                 mix(profile.fin, profile.belly, 0.15),
+                2.,
             );
             // A contrasting eye ring and small pupil sit on each side of
             // the head, just forward of the gill cover.
+            let [x, vertical, width, offset] = school.fish.ring(0.34, 0.64);
             let center = [
-                0.343 * scale,
-                0.07 * scale,
-                sign * profile.width * scale * 0.71,
+                x * scale,
+                (offset + body * vertical * 0.32) * scale,
+                sign * profile.width * width * scale * 0.97,
             ];
+            let eye_size = if school.fish == Fish::Anthias {
+                0.042
+            } else {
+                0.036
+            };
             let pupil = mesh.vert(
-                [center[0], center[1], center[2] + 0.015 * scale * sign],
-                uv(id, 0.34, 2.5),
-                [0.025, 0.033, 0.034],
+                [center[0], center[1], center[2] + 0.012 * scale * sign],
+                uv(id, x, 4.5),
+                [0.018, 0.024, 0.025],
             );
             let first = mesh.positions.len() as u32 / 3;
-            for k in 0..7 {
-                let a = k as f32 * TAU / 7.;
-                mesh.vert(
-                    [
-                        center[0] + a.cos() * scale * 0.042,
-                        center[1] + a.sin() * scale * 0.042,
-                        center[2] + 0.009 * scale * sign,
-                    ],
-                    uv(id, 0.34, 2.5),
-                    [0.72, 0.76, 0.49],
-                );
+            for ring in [0.50, 1.] {
+                for k in 0..7 {
+                    let a = k as f32 * TAU / 7.;
+                    let c = if ring < 0.6 {
+                        [0.045, 0.052, 0.048]
+                    } else {
+                        [0.64, 0.70, 0.41]
+                    };
+                    mesh.vert(
+                        [
+                            center[0] + a.cos() * scale * eye_size * ring,
+                            center[1] + a.sin() * scale * eye_size * ring,
+                            center[2] + scale * (0.006 + 0.004 * (1. - ring)) * sign,
+                        ],
+                        uv(id, x, 4.5),
+                        c,
+                    );
+                }
             }
             for k in 0..7u32 {
-                mesh.indices.extend([pupil, first + k, first + (k + 1) % 7]);
+                let next = (k + 1) % 7;
+                mesh.indices.extend([pupil, first + k, first + next]);
+                mesh.quad(first + k, first + k + 7, first + next + 7, first + next);
             }
             let gill0 = mesh.vert(
                 [
@@ -794,7 +997,7 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
                     body * 0.61 * scale,
                     sign * profile.width * 0.74 * scale,
                 ],
-                uv(id, 0.2, 2.8),
+                uv(id, 0.2, 4.8),
                 mix(profile.back, [0.08, 0.13, 0.13], 0.55),
             );
             let gill1 = mesh.vert(
@@ -803,7 +1006,7 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
                     -body * 0.62 * scale,
                     sign * profile.width * 0.83 * scale,
                 ],
-                uv(id, 0.15, 2.8),
+                uv(id, 0.15, 4.8),
                 profile.back,
             );
             let gill2 = mesh.vert(
@@ -812,7 +1015,7 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
                     -body * 0.57 * scale,
                     sign * profile.width * 0.87 * scale,
                 ],
-                uv(id, 0.18, 2.8),
+                uv(id, 0.18, 4.8),
                 profile.belly,
             );
             mesh.indices.extend([gill0, gill1, gill2]);
@@ -825,6 +1028,93 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn swept_school_disc_checks_hidden_banks_and_missing_cells() {
+        let mut terrain = RoomTerrain {
+            min_x: -4.,
+            min_y: -4.,
+            cell: 0.5,
+            nx: 17,
+            ny: 17,
+            heights: vec![-2.9; 17 * 17],
+        };
+        assert_eq!(sheltered_depth(&terrain, [0., 0.], 1.8), Some(DATUM + 2.9));
+        let bump = 9 * 17 + 10;
+        terrain.heights[bump] = -0.22;
+        assert!(sheltered_depth(&terrain, [0., 0.], 1.8).unwrap() < 0.);
+        terrain.heights[bump] = game_sim::mobpit::TERRAIN_HOLE;
+        assert!(sheltered_depth(&terrain, [0., 0.], 1.8).is_none());
+        assert!(sheltered_depth(&terrain, [-3.5, -3.5], 1.8).is_none());
+    }
+
+    #[test]
+    fn each_fish_has_distinct_anatomy_articulated_fin_charts_and_bounded_body() {
+        for species in [
+            Fish::Tang,
+            Fish::Butterfly,
+            Fish::Wrasse,
+            Fish::Anthias,
+            Fish::Cod,
+            Fish::Trout,
+        ] {
+            let mut school = School {
+                center: [-2., 7.],
+                radius: 1.5,
+                minimum_depth: 0.95,
+                below: 0.43,
+                seed: 711,
+                count: 13,
+                fish: species,
+                marine: true,
+                warm: true,
+            };
+            school.below = school.depth_band();
+            let motion = school.motion();
+            assert!(school.below >= 0.42 && school.minimum_depth - school.below >= 0.4199);
+            assert!(motion[1] > 0.25 && motion[2] > 0.1 && motion[3] > 5.);
+            let mesh = fish_mesh(school);
+            assert!(
+                mesh.indices.len() / 3 < 5400,
+                "{species:?} {}",
+                mesh.indices.len() / 3
+            );
+            assert_eq!(mesh.positions, fish_mesh(school).positions);
+            let mut parts = [0; 5];
+            let mut pectoral_sides = [false; 2];
+            let mut root = false;
+            let mut tip = false;
+            for (&p, uv) in mesh
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.uv.as_chunks::<2>().0)
+            {
+                let part = uv[1].floor() as usize;
+                parts[part] += 1;
+                if part == 2 {
+                    pectoral_sides[usize::from(p[2] > 0.)] = true;
+                    root |= uv[1].fract() < 0.02;
+                    tip |= uv[1].fract() > 0.95;
+                }
+                // The unposed body fits inside the conservative swept school
+                // margin, with extra room for the scaled tail stroke and bank.
+                assert!(p[0].hypot(p[2]) < motion[1] * 0.94, "{species:?} {p:?}");
+                assert!(p[1].abs() + 0.08 * p[0].abs() + 0.14 * p[2].abs() + 0.165 < 0.42);
+            }
+            assert!(parts.iter().all(|&n| n > 0) && pectoral_sides == [true, true] && root && tip);
+            eprintln!(
+                "{species:?}: {} fish, {} faces, motion {motion:?}",
+                school.count,
+                mesh.indices.len() / 3
+            );
+        }
+        let side = Fish::Butterfly.ring(0.47, 0.15);
+        let blunt = Fish::Cod.ring(0.47, 0.15);
+        assert!(side[0] > blunt[0] && side[2] < blunt[2]);
+        assert_ne!(Fish::Cod.ring(-0.4, 0.18), Fish::Trout.ring(-0.4, 0.18));
+    }
 
     #[test]
     fn progressive_reef_matches_the_complete_dense_mesh() {
@@ -902,6 +1192,29 @@ mod tests {
         let far = garden(&ctx, &layout, &flooded, &schools, REEF_FAR_TRIANGLES);
         assert!(far.triangle_count() > 2_000 && far.triangle_count() <= REEF_FAR_TRIANGLES);
         assert!(far.triangle_count() < dense.triangle_count());
+    }
+
+    #[test]
+    fn playable_dive_shelves_have_occupied_schools() {
+        let mut visible = 0;
+        for (x, y) in [(-11, -12), (6, 8), (6, 9), (-9, -16), (-10, -17)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let terrain = terrain(&ctx);
+            let start = std::time::Instant::now();
+            let sites = schools(&ctx, &layout, &terrain);
+            eprintln!("pit.{x}.{y}: {:?} survey, {sites:?}", start.elapsed());
+            for s in sites {
+                assert!(sheltered_depth(&terrain, s.center, s.radius).unwrap() >= 0.95);
+                assert!(s.minimum_depth - s.below >= 0.4199);
+                visible += usize::from(s.marine);
+            }
+        }
+        assert!(visible >= 3);
     }
 
     #[test]
