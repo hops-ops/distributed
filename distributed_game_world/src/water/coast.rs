@@ -105,6 +105,24 @@ impl Coast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_intertidal_shelf_recedes_without_reversing_the_seaward_grade() {
+        // A fold would cut an isolated strip of dry land across the swash
+        // zone. Deep water and the upper bank retain the surveyed profile.
+        let mut previous = foreshore(-0.5);
+        for i in -499..=500 {
+            let signal = i as f32 * 0.001;
+            let graded = foreshore(signal);
+            assert!(graded > previous && graded <= signal, "{signal} -> {graded}");
+            if !(-0.14..0.245).contains(&signal) {
+                assert_eq!(graded, signal);
+            }
+            previous = graded;
+        }
+        assert!(foreshore(0.08) < 0. && foreshore(0.12) > 0.);
+    }
+
     #[test]
     fn only_marine_sand_crosses_the_shoreline_and_halo() {
         let site = Site {
