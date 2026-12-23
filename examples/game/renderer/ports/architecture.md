@@ -39,9 +39,23 @@ walkable lip. In selected highland and steppe cuts the inner walls pick
 up the light of the [molten surface](fire.md).
 
 
+### Marine barriers
+
+The wall adapter surveys five positions along each solid span, on both sides of
+the common room cut. Strong marine exposure selects a coastal rock span using
+the same owner coordinates, seed and regional geology on both sides. The narrow
+wall footprint becomes a fractured seaworn outcrop, with varying sedimentary
+beds, salt-weathered crests, darker tidal erosion and chiseled facets. Rock
+profiles meet precisely on the common seam. Their crest stays within the
+original 1.6 m wall height and all vertices stay inside the original footprint.
+Selected intact masonry and the jambs of actual arches remain as harbor ruins.
+Wall-rooted ivy and moss use the intact masonry spans; the rock has its own
+lichen pigments. The existing structure batch uses the rock material with its
+bedding aligned to the geological ledges, and the simulation retains the same walls, barriers, gateways and collision.
+
 ### Workshop
 
-The surveyed smithy uses one 1.28 m collision site for its masonry furnace, mold table, steel anvil and rocket gantry. Native geometry provides a separate crucible, heated billet, hammer, electrode, rocket and fins. The room's workshop state controls molten metal, pouring, timed hammer blows, the moving weld seam and launch. The WebGPU adapter reuses the uploaded rigid meshes, moves the tools, and renders incandescent sparks, raymarched furnace flame and exhaust density, and a historical smoke trail. The settlement road reaches the workshop without covering its footprint or the adjacent garden and tree sites.
+The surveyed smithy reserves a 1.28 m site with a 0.92 m collision cylinder for its masonry furnace, mold table, steel anvil and rocket gantry. Native geometry provides a separate crucible, heated billet, hammer, electrode, rocket and fins. The room's workshop state controls molten metal, pouring, timed hammer blows, the moving weld seam and launch. The WebGPU adapter reuses the uploaded rigid meshes, moves the tools, and renders incandescent sparks, raymarched furnace flame and exhaust density, and a historical smoke trail. The settlement road reaches the workshop without covering its footprint or the adjacent garden and tree sites.
 
 
 ### Export a reference building

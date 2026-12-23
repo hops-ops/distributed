@@ -102,6 +102,9 @@ fn colonies(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain)
     }
     let seed = grid::mix(ctx.seed, 0x29d4, ctx.x, ctx.y);
     for piece in wall_pieces(layout.open) {
+        if crate::architecture::coastal_wall(ctx, &piece) {
+            continue;
+        }
         let Some(wall) = Wall::from_piece(&piece) else {
             continue;
         };
@@ -282,6 +285,9 @@ pub(crate) fn append_surface_colonies(
     let seed = grid::mix(ctx.seed, 0x2420, ctx.x, ctx.y);
     let mut candidates = Vec::new();
     for piece in wall_pieces(layout.open) {
+        if crate::architecture::coastal_wall(ctx, &piece) {
+            continue;
+        }
         let Some(wall) = Wall::from_piece(&piece) else {
             continue;
         };
@@ -524,6 +530,7 @@ mod tests {
             assert!(mature.maps.iter().all(|&m| m == PlantTexture::Surface));
             let walls: Vec<_> = wall_pieces(layout.open)
                 .iter()
+                .filter(|p| !crate::architecture::coastal_wall(&ctx, p))
                 .filter_map(Wall::from_piece)
                 .collect();
             for &[x, y, z] in mature.positions.as_chunks::<3>().0 {
@@ -539,6 +546,57 @@ mod tests {
             }
         }
         assert!(found);
+    }
+
+    #[test]
+    fn exposed_rock_spans_have_no_floating_masonry_colonies() {
+        let mut seen = 0;
+        for (x, y) in [(-22, -7), (10, -7), (-6, -6), (-14, -4), (9, -6)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let mut layout = pit_room(&ctx);
+            layout.open = 0;
+            layout.biome = 2;
+            let ground = terrain(&ctx);
+            let pieces = wall_pieces(layout.open);
+            let rock: Vec<_> = pieces
+                .iter()
+                .filter(|p| crate::architecture::coastal_wall(&ctx, p))
+                .filter_map(Wall::from_piece)
+                .collect();
+            seen += rock.len();
+            let on_rock = |[x, _, z]: [f32; 3]| {
+                rock.iter().any(|w| {
+                    let (along, across) = if w.along_x { (x, z) } else { (z, x) };
+                    (across - w.face).abs() < 0.5 && (along - w.center).abs() < w.half_length - 0.65
+                })
+            };
+            for c in colonies(&ctx, &layout, &ground) {
+                assert!(c.guide().points.iter().all(|p| !on_rock(*p)));
+            }
+            let mut cover = Cover::default();
+            append_surface_colonies(
+                &mut cover,
+                &ctx,
+                &layout,
+                &ground,
+                Detail::Near,
+                Season::Summer,
+                0.9,
+                1.0,
+                &CoverScars::default(),
+            );
+            assert!(cover
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| !on_rock(*p)));
+        }
+        assert!(seen >= 3);
     }
 
     #[test]

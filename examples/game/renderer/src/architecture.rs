@@ -16,10 +16,15 @@ use game_sim::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+mod coastal;
 mod roads;
 pub(crate) mod tree_cover;
 const AUTHORED_MASONRY: u8 = 13;
 pub(crate) use roads::RoadNetwork;
+
+pub(crate) fn coastal_wall(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
+    coastal::is_coastal(ctx, piece)
+}
 
 fn region(biome: u8) -> Region {
     match biome {
@@ -621,7 +626,9 @@ fn assemble(
     for piece in &pieces {
         let frame = WallFrame::new(piece);
         if frame.length > 1. {
-            frame.wall(&mut mesh, &palette, &mut rng);
+            if !coastal::emit(ctx, piece, &mut mesh, &mut record_finish) {
+                frame.wall(&mut mesh, &palette, &mut rng);
+            }
         } else {
             frame.post(&mut mesh, &palette);
         }
@@ -773,8 +780,14 @@ pub(crate) fn facade_uv(mesh: &Architecture) -> Vec<f32> {
                 [x, y]
             };
             let index = i as usize * 2;
+            // Caldera's basalt recipe shears the strata by -U. In the narrow
+            // coastal wall strips, counter that shear to lay the bedding
+            // along the exposed sedimentary ledges.
+            let coastal_face = mesh.materials[i as usize] == Surface::Rock
+                && x.abs().max(z.abs()) >= HALF - 0.001
+                && ny < nx.max(nz);
             uv[index] = u / 1.5;
-            uv[index + 1] = v / 1.5;
+            uv[index + 1] = (v + if coastal_face { u } else { 0. }) / 1.5;
         }
     }
     uv
