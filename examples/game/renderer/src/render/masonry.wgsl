@@ -7,7 +7,6 @@
 var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 
-fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 fn raw_craft(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
 fn craft(s:VertexOut)->i32{
     let id=raw_craft(s);
@@ -20,7 +19,9 @@ fn use_finish(s:VertexOut,id:i32)->bool{
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let id=craft(s);
     let layer=select(id,4,id>=11); // the cuts share basalt
-    let uv=s.uv*select(vec2(1.),vec2(1.35,.75),id==5);
+    let projected=vec2(s.uv.x,select(s.uv.y,s.uv1.x,tree_batch()));
+    let lamina=s.local_position.xz+vec2(.46,-.78)*s.local_position.y;
+    let uv=select(projected,lamina*1.87,tree_batch() && id==8)*select(vec2(1.),vec2(1.35,.75),id==5);
     var albedo=textureSample(pigment_layers,pigment_sampler,uv,layer);
     craft_detail=textureSample(relief_layers,relief_sampler,uv,layer);
     // Damp corners and the foot of a forest wall hold moss. Warm dry
@@ -58,6 +59,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
     var masonry=s.color.rgb*patina*wear;
+    if tree_batch() && id==8 {
+        // Dapple the small folded sprays in local space. This pattern
+        // stays attached to their model when a room changes render origin.
+        let texture_light=magma_noise(lamina*6.7);
+        masonry*=.86+.29*texture_light;
+    }
     if use_finish(s,id) {
         let pigment=base.rgb/max(s.color.rgb,vec3(.015));
         let relief=base.a/s.color.a;

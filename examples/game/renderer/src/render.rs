@@ -979,8 +979,15 @@ impl RoomChunk {
             self.landscape = Some(group);
         }
         if let Some(trees) = &mut self.tree_cover {
-            if trees.needs_update(&self.living.scars) && budget.admit(distance < 7.) {
-                trees.update(gpu, &self.context, &self.living.scars, &mut env.rain)?;
+            let season = env.cycle.plant_season();
+            if trees.needs_update(&self.living.scars, season) && budget.admit(distance < 7.) {
+                trees.update(
+                    gpu,
+                    &self.context,
+                    &self.living.scars,
+                    season,
+                    &mut env.rain,
+                )?;
             }
         }
         Ok(())
@@ -2919,12 +2926,16 @@ impl Inner {
                         life.cracks,
                     )?;
                 }
-                let season = match env.cycle.weather.clock.season {
-                    0 => Season::Spring,
-                    1 => Season::Summer,
-                    2 => Season::Autumn,
-                    _ => Season::Winter,
-                };
+                if let Some(trees) = &room.tree_cover {
+                    let mut wind = [0_f32; 2];
+                    if !self.clock.reduced {
+                        let breeze = env.cycle.weather.wind();
+                        let scale = 0.038 / (1. + 0.05 * breeze.length());
+                        wind = [(scale * breeze.x) as f32, (scale * breeze.y) as f32];
+                    }
+                    trees.bend(&mut self.gpu, wind, env.time * 1.76)?;
+                }
+                let season = env.cycle.plant_season();
                 room.update_cover(&mut self.gpu, &env.cover, eye - root, season, &mut budget)?;
             }
             for prop in &mut room.lods {

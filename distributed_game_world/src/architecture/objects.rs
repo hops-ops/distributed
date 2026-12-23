@@ -370,86 +370,221 @@ fn roots(mesh: &mut Mesh, origin: Point, r: f32, trunk: Color, angle: f32, rng: 
     }
 }
 
-// Two folded faces form a rounded leaf. The central ridge catches the light
-// while the two shoulders stay in different shade. Vary yaw and pitch to
-// silhouette foliage in both overhead and ground-level views.
-fn canopy_leaf(mesh: &mut Mesh, center: Point, angle: f32, dimensions: [f32; 3], color: Color) {
-    let [length, width, pitch] = dimensions;
-    let (s, c) = angle.sin_cos();
-    let d = [c * length, length * pitch, s * length];
-    let side = [-s * width, width * 0.09, c * width];
-    let base = add(center, scaled(d, -0.52));
-    let tip = add(center, scaled(d, 0.61));
-    let shoulder = add(center, scaled(d, -0.16));
-    let left = add(shoulder, side);
-    let right = add(shoulder, scaled(side, -1.));
-    let ridge = add(center, [0., width * 0.35, 0.]);
-    let index = (mesh.positions.len() / 3) as u32;
-    for (p, tone) in [
-        (base, 0.78),
-        (left, 0.88),
-        (right, 1.02),
-        (tip, 1.13),
-        (ridge, 1.06),
-    ] {
-        mesh.positions.extend(p);
-        mesh.colors.extend(tint(color, tone));
-        mesh.materials.push(Surface::Foliage);
+// A curved woody axis shares its complete joint rings. This keeps the
+// branch continuous where its direction changes and avoids duplicating
+// four vertices for every side of every fork.
+fn curved_limb(mesh: &mut Mesh, points: &[Point], radii: &[f32], sides: usize, color: Color) {
+    let first = (mesh.positions.len() / 3) as u32;
+    for (i, (&center, &radius)) in points.iter().zip(radii).enumerate() {
+        let direction = unit(add(
+            points[(i + 1).min(points.len() - 1)],
+            scaled(points[i.saturating_sub(1)], -1.),
+        ));
+        let reference = if direction[1].abs() > 0.9 {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
+        let u = unit(cross(direction, reference));
+        let v = cross(u, direction);
+        for j in 0..sides {
+            let (s, c) = (TAU * j as f32 / sides as f32).sin_cos();
+            mesh.positions
+                .extend(add(center, scaled(add(scaled(u, c), scaled(v, s)), radius)));
+            mesh.colors.extend(tint(
+                color,
+                0.80 + 0.25 * (j % 3) as f32 / 2. + 0.06 * i as f32,
+            ));
+            mesh.materials.push(Surface::Timber);
+        }
     }
-    mesh.indices.extend([
-        index,
-        index + 1,
-        index + 4,
-        index,
-        index + 4,
-        index + 2,
-        index + 1,
-        index + 3,
-        index + 4,
-        index + 4,
-        index + 3,
-        index + 2,
-    ]);
+    let sides = sides as u32;
+    for i in 0..points.len() as u32 - 1 {
+        for j in 0..sides {
+            let a = first + i * sides + j;
+            let b = first + i * sides + (j + 1) % sides;
+            mesh.indices
+                .extend([a, a + sides, b + sides, a, b + sides, b]);
+        }
+    }
+    let cap = first + (points.len() as u32 - 1) * sides;
+    for j in 1..sides - 1 {
+        mesh.indices.extend([cap, cap + j, cap + j + 1]);
+    }
 }
 
-// Each leafy tuft grows along a twig, with large overlapping leaves in the
-// interior and smaller sunlit tips beyond the crown edge. The volume stays
-// permeable to light at the gaps between the connected sprays.
-fn broad_spray(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CrownForm {
+    Acacia,
+    Oak,
+    Birch,
+    Elm,
+}
+
+// Rounded perimeter, raised midrib and curled shoulders give each blade
+// a layered silhouette from both below and above. Oak has broader lobes;
+// birch tapers to a fine point, and acacia keeps the narrow leaflet shape.
+fn canopy_leaf(
     mesh: &mut Mesh,
     center: Point,
     angle: f32,
-    shape: [f32; 3],
-    colors: [Color; 2],
-    rng: &mut Random,
+    dimensions: [f32; 3],
+    color: Color,
+    form: CrownForm,
 ) {
-    let [radius, rise, size] = shape;
-    let [shade, sun] = colors;
-    let count = 8;
-    for j in 0..count {
-        let rank = (j as f32 + 0.5) / count as f32;
-        let a = angle + j as f32 * 2.399 + rng.range(-0.36, 0.36);
-        let (s, c) = a.sin_cos();
-        let reach = radius * rank.sqrt() * rng.range(0.72, 1.10);
-        let vertical = rise * (1. - 0.68 * rank) * rng.range(-0.56, 0.86);
-        let leaf_center = add(center, [c * reach, vertical, s * reach]);
-        let length = size * 1.36 * rng.range(0.64, 1.17) * (1. - rank * 0.26);
-        let color = blend(
-            shade,
-            sun,
-            (0.32 + 0.47 * rank + vertical / rise.max(0.1) * 0.28).clamp(0., 1.),
-        );
-        canopy_leaf(
-            mesh,
-            leaf_center,
-            a + rng.range(-0.63, 0.63),
+    let [length, width, pitch] = dimensions;
+    let (s, c) = angle.sin_cos();
+    let (base_width, tip_width) = match form {
+        CrownForm::Acacia => (0.72, 0.61),
+        CrownForm::Oak => (0.90, 0.82),
+        CrownForm::Birch => (0.99, 0.43),
+        CrownForm::Elm => (0.82, 0.71),
+    };
+    let boundary = [
+        [-0.50, 0., 0.01, 0.72],
+        [-0.25, base_width, -0.13, 0.91],
+        [0.10, tip_width, -0.19, 0.88],
+        [0.54, 0., 0.14, 1.16],
+        [0.13, -tip_width * 0.92, -0.11, 0.99],
+        [-0.27, -base_width * 0.86, -0.05, 0.83],
+    ];
+    let index = (mesh.positions.len() / 3) as u32;
+    let mut emit = |[along, across, curl, tone]: [f32; 4]| {
+        mesh.positions.extend(add(
+            center,
             [
-                length,
-                length * rng.range(0.30, 0.51),
-                rng.range(-0.44, 0.32),
+                c * along * length - s * across * width,
+                along * length * pitch + curl * width,
+                s * along * length + c * across * width,
             ],
-            tint(color, rng.range(0.83, 1.13)),
-        );
+        ));
+        mesh.colors.extend(tint(color, tone));
+        mesh.materials.push(Surface::Foliage);
+    };
+    for (i, p) in boundary.into_iter().enumerate() {
+        emit(p);
+        if form == CrownForm::Oak && i == 1 {
+            emit([-0.055, 0.59, -0.09, 0.91]);
+        } else if form == CrownForm::Oak && i == 4 {
+            emit([-0.053, -0.56, -0.10, 0.90]);
+        }
+    }
+    emit([-0.035, 0., 0.43, 1.08]);
+    let sides = if form == CrownForm::Oak { 8 } else { 6 };
+    for i in 0..sides {
+        mesh.indices
+            .extend([index + i, index + (i + 1) % sides, index + sides]);
+    }
+}
+
+struct BroadCanopy {
+    form: CrownForm,
+    colors: [Color; 2],
+}
+
+// Small folded leaflets share a real petiole. Their edges fold away from
+// the centre line, so the broad outline survives without a large flat face.
+fn leaflet(mesh: &mut Mesh, root: Point, angle: f32, dimensions: [f32; 3], color: Color) {
+    let [length, width, pitch] = dimensions;
+    let (s, c) = angle.sin_cos();
+    let direction = [c * length, pitch * length, s * length];
+    let shoulder = add(root, scaled(direction, 0.46));
+    let side = [-s * width, -width * 0.38, c * width];
+    let index = mesh.positions.len() as u32 / 3;
+    for (point, tone) in [
+        (root, 0.77),
+        (add(shoulder, side), 0.88),
+        (add(root, direction), 1.14),
+        (add(shoulder, [-side[0], side[1] * 0.61, -side[2]]), 1.02),
+    ] {
+        mesh.positions.extend(point);
+        mesh.colors.extend(tint(color, tone));
+        mesh.materials.push(Surface::Foliage);
+    }
+    mesh.indices
+        .extend([index, index + 1, index + 2, index, index + 2, index + 3]);
+}
+
+impl BroadCanopy {
+    // Two overlapping branched sprays start at the actual twig tip. Paired
+    // leaflets fill the shaded interior, with smaller scalloped/curling
+    // blades at their growing points. The central petioles are emitted as
+    // part of the leaf group, so they shed along with it in winter or fire.
+    fn spray(&self, mesh: &mut Mesh, center: Point, angle: f32, shape: [f32; 3], rng: &mut Random) {
+        let [radius, rise, size] = shape;
+        let [shade, sun] = self.colors;
+        for layer in 0..2 {
+            let a = angle + (layer as f32 - 0.5) * 2.55 + rng.range(-0.22, 0.22);
+            let (s, c) = a.sin_cos();
+            let length = radius * rng.range(0.94, 1.23);
+            let lift = if layer == 0 {
+                -0.34 * rise
+            } else {
+                0.68 * rise
+            };
+            let axis = |t: f32| add(center, [c * length * t, lift * t, s * length * t]);
+            let stem = [-s * 0.013, 0., c * 0.013];
+            mesh.face_as(
+                &[
+                    add(axis(0.), stem),
+                    add(axis(1.), stem),
+                    add(axis(1.), scaled(stem, -1.)),
+                    add(axis(0.), scaled(stem, -1.)),
+                ],
+                tint(shade, 0.74),
+                Surface::Foliage,
+            );
+            let width = match self.form {
+                CrownForm::Acacia => 0.30,
+                CrownForm::Birch => 0.40,
+                CrownForm::Oak | CrownForm::Elm => 0.48,
+            };
+            for (j, t) in [0.13, 0.38, 0.65].into_iter().enumerate() {
+                for side in [-1., 1.] {
+                    let root = axis(t + side * 0.025);
+                    let blade_angle = a + side * rng.range(0.74, 1.37);
+                    let blade_length = size * (1.02 - 0.15 * t) * rng.range(0.87, 1.10);
+                    let color = blend(shade, sun, 0.20 + 0.40 * t + 0.18 * layer as f32);
+                    leaflet(
+                        mesh,
+                        root,
+                        blade_angle,
+                        [
+                            blade_length,
+                            blade_length * width * rng.range(0.84, 1.07),
+                            lift * 0.27 + rng.range(-0.46, 0.48),
+                        ],
+                        tint(color, rng.range(0.88, 1.10)),
+                    );
+                }
+                // Turn the two upper growing points out into the light.
+                if j == 1 {
+                    let tip_angle = a + (layer as f32 - 0.5) * 1.4;
+                    let blade = size * rng.range(0.69, 0.85);
+                    let pitch = rng.range(0.26, 0.66);
+                    leaflet(
+                        mesh,
+                        axis(t),
+                        tip_angle,
+                        [blade, blade * width, pitch],
+                        tint(sun, 0.91),
+                    );
+                }
+            }
+            let blade = size * rng.range(0.66, 0.87);
+            let pitch = rng.range(-0.13, 0.52);
+            canopy_leaf(
+                mesh,
+                add(
+                    axis(0.87),
+                    [c * blade * 0.50, pitch * blade * 0.50, s * blade * 0.50],
+                ),
+                a,
+                [blade, blade * width, pitch],
+                sun,
+                self.form,
+            );
+        }
     }
 }
 
@@ -600,146 +735,173 @@ pub(super) fn tree_for_region(
     region: Region,
     palette: &Palette,
     rng: &mut Random,
-) {
+) -> super::Crown {
     if region == Region::Highlands || (region == Region::Forest && rng.sample() < 0.19) {
         conifer(mesh, origin, r, palette, rng);
-        return;
+        return super::Crown::Evergreen;
     }
     let variety = rng.sample();
-    let (height, spread, crown_depth) = match region {
-        Region::Steppe => (rng.range(4.5, 5.8), rng.range(2.25, 3.00), 0.23),
-        Region::Forest => (rng.range(6.1, 7.9), rng.range(1.85, 2.50), 0.54),
-        _ => (rng.range(5.1, 6.8), rng.range(1.95, 2.55), 0.43),
+    let form = match region {
+        Region::Steppe => CrownForm::Acacia,
+        Region::Forest if variety < 0.72 => CrownForm::Oak,
+        Region::Forest => CrownForm::Birch,
+        Region::Meadow if variety > 0.78 => CrownForm::Birch,
+        _ => CrownForm::Elm,
+    };
+    let (height, spread, crown_depth, leaf_scale) = match form {
+        CrownForm::Acacia => (rng.range(4.5, 5.8), rng.range(2.25, 3.00), 0.34, 0.22),
+        CrownForm::Oak => (rng.range(6.1, 7.7), rng.range(2.05, 2.65), 0.59, 0.24),
+        CrownForm::Birch => (rng.range(6.4, 7.9), rng.range(1.60, 2.10), 0.67, 0.23),
+        CrownForm::Elm => (rng.range(5.1, 6.8), rng.range(1.95, 2.55), 0.49, 0.24),
     };
     let lean = rng.range(0., TAU);
     let (s, c) = lean.sin_cos();
-    let crook = rng.range(0.28, 0.71);
+    let crook = if form == CrownForm::Birch {
+        rng.range(0.16, 0.39)
+    } else {
+        rng.range(0.28, 0.71)
+    };
     let lower = add(origin, [c * crook * 0.38, height * 0.37, s * crook * 0.38]);
     let fork = add(origin, [c * crook, height * 0.59, s * crook]);
-    let trunk = if region == Region::Meadow && variety > 0.78 {
-        tint([0.66, 0.53, 0.37], rng.range(0.90, 1.11))
+    let top = add(origin, [c * crook * 1.12, height, s * crook * 1.12]);
+    let trunk = if form == CrownForm::Birch {
+        tint([0.79, 0.76, 0.65], rng.range(0.93, 1.08))
     } else {
         tint(BARK, rng.range(0.86, 1.17))
     };
-    mesh.limb_as(
-        origin,
-        lower,
-        [r * 0.69, r * 0.42],
-        trunk,
-        9,
-        Surface::Timber,
-    );
-    mesh.limb_as(
-        lower,
-        fork,
-        [r * 0.42, r * 0.22],
-        tint(trunk, 1.05),
+    let slender = if form == CrownForm::Birch { 0.84 } else { 1. };
+    curved_limb(
+        mesh,
+        &[origin, lower, fork, top],
+        &[
+            r * 0.69 * slender,
+            r * 0.42 * slender,
+            r * 0.22 * slender,
+            r * 0.04,
+        ],
         8,
-        Surface::Timber,
+        trunk,
     );
     roots(mesh, origin, r, trunk, lean, rng);
 
-    let (inner, outer) = match region {
-        Region::Steppe => ([0.30, 0.42, 0.14], [0.67, 0.74, 0.27]),
-        Region::Forest => ([0.13, 0.40, 0.25], [0.39, 0.76, 0.37]),
-        Region::Meadow if variety < 0.18 => ([0.47, 0.29, 0.10], [0.95, 0.67, 0.20]),
-        Region::Meadow if variety < 0.27 => ([0.51, 0.25, 0.23], [0.95, 0.65, 0.57]),
-        Region::Meadow if variety > 0.78 => ([0.20, 0.43, 0.20], [0.72, 0.86, 0.36]),
-        _ => (
+    let colors = match form {
+        CrownForm::Acacia => [[0.24, 0.38, 0.13], [0.62, 0.72, 0.26]],
+        CrownForm::Oak => [[0.12, 0.32, 0.18], [0.39, 0.66, 0.24]],
+        CrownForm::Birch => [[0.19, 0.40, 0.17], [0.72, 0.85, 0.35]],
+        CrownForm::Elm if variety < 0.18 => [[0.47, 0.29, 0.10], [0.95, 0.67, 0.20]],
+        CrownForm::Elm if variety < 0.27 => [[0.51, 0.25, 0.23], [0.95, 0.65, 0.57]],
+        _ => [
             blend(palette.leaves, [0.14, 0.32, 0.10], 0.53),
             blend(palette.leaves, [0.68, 0.86, 0.29], 0.34),
-        ),
+        ],
     };
-    let branches = 4 + (rng.sample() * 2.) as usize;
+    let crown = BroadCanopy { form, colors };
+    let branches = if form == CrownForm::Oak || form == CrownForm::Birch {
+        4
+    } else {
+        4 + (rng.sample() * 2.) as usize
+    };
     for i in 0..branches {
-        let a = lean + TAU * i as f32 / branches as f32 + rng.range(-0.32, 0.32);
+        let tier = i as f32 / (branches - 1) as f32;
+        let a = lean + TAU * i as f32 / branches as f32 + rng.range(-0.29, 0.29);
         let (s, c) = a.sin_cos();
-        let reach = spread * rng.range(0.63, 1.0);
-        let y = height * rng.range(0.74, 0.94);
+        let (start, taper, y) = match form {
+            CrownForm::Birch => (
+                add(fork, scaled(add(top, scaled(fork, -1.)), 0.48 * tier)),
+                1. - tier * 0.36,
+                height * (0.72 + 0.23 * tier + rng.range(-0.04, 0.02)),
+            ),
+            CrownForm::Acacia => (
+                if i % 2 == 0 { lower } else { fork },
+                1.,
+                height * rng.range(0.79, 0.93),
+            ),
+            _ => (
+                if i % 2 == 0 { lower } else { fork },
+                1.,
+                height * rng.range(0.72, 0.93),
+            ),
+        };
+        let reach = spread * taper * rng.range(0.75, 1.05);
         let elbow = add(
-            fork,
+            start,
             [
-                c * reach * 0.36,
-                height * rng.range(0.04, 0.13),
-                s * reach * 0.36,
+                c * reach * 0.38,
+                (origin[1] + y - start[1]) * 0.63,
+                s * reach * 0.38,
             ],
         );
         let tip = add(origin, [c * reach, y, s * reach]);
-        mesh.limb_as(
-            if i % 2 == 0 { lower } else { fork },
-            elbow,
-            [r * 0.24, r * 0.14],
+        curved_limb(
+            mesh,
+            &[start, elbow, tip],
+            &[r * 0.24 * slender, r * 0.14 * slender, r * 0.045],
+            4,
             trunk,
-            6,
-            Surface::Timber,
         );
-        mesh.limb_as(
-            elbow,
-            tip,
-            [r * 0.14, r * 0.043],
-            tint(trunk, 1.04),
-            5,
-            Surface::Timber,
-        );
-        let depth = spread * crown_depth * rng.range(0.72, 1.12);
-        let tone = rng.range(0.88, 1.10);
+        let depth = spread * crown_depth * rng.range(0.82, 1.12);
+        let blade = (spread * leaf_scale).min(0.61);
+        // Opposed secondary boughs fork along the primary branch, rather
+        // than all bursting out of one point at its extremity.
         for j in 0..2 {
-            let offset_angle = a + (j as f32 - 0.5) * 1.75 + rng.range(-0.23, 0.23);
+            let offset_angle = a + (j as f32 - 0.5) * 2.05 + rng.range(-0.19, 0.19);
             let (ts, tc) = offset_angle.sin_cos();
-            let length = spread * rng.range(0.26, 0.49);
-            let twig = add(
-                tip,
-                [tc * length, depth * rng.range(-0.09, 0.43), ts * length],
+            let anchor = add(
+                elbow,
+                scaled(add(tip, scaled(elbow, -1.)), 0.30 + 0.37 * j as f32),
             );
-            let joint = add(tip, [tc * length * 0.39, depth * 0.04, ts * length * 0.39]);
-            mesh.limb_as(
-                tip,
-                joint,
-                [r * 0.041, r * 0.027],
+            let length = spread * taper * rng.range(0.28, 0.45);
+            let lift = depth * rng.range(0.04, 0.45);
+            let joint = add(
+                anchor,
+                [tc * length * 0.48, lift * 0.38, ts * length * 0.48],
+            );
+            let twig = add(anchor, [tc * length, lift, ts * length]);
+            curved_limb(
+                mesh,
+                &[anchor, joint, twig],
+                &[r * 0.065, r * 0.032, 0.012],
+                3,
                 trunk,
-                4,
-                Surface::Timber,
             );
-            mesh.limb_as(joint, twig, [r * 0.027, 0.015], trunk, 4, Surface::Timber);
-            let radius = spread * rng.range(0.35, 0.53);
-            broad_spray(
+            crown.spray(
                 mesh,
                 twig,
                 offset_angle,
-                [radius, depth * 0.75, spread * 0.36],
-                [tint(inner, tone), tint(outer, tone)],
+                [spread * rng.range(0.27, 0.34) * taper, depth * 0.66, blade],
                 rng,
             );
         }
-        // Leaf cluster at the inner tip keeps the layered sprays visually
-        // connected while exposing the elegant supporting branches below.
-        broad_spray(
+        crown.spray(
             mesh,
             tip,
             a,
-            [spread * 0.41, depth * 0.84, spread * 0.40],
-            [inner, outer],
+            [spread * 0.32 * taper, depth * 0.84, blade * 0.90],
             rng,
         );
     }
-    let top = add(origin, [c * crook * 1.12, height, s * crook * 1.12]);
-    mesh.limb_as(fork, top, [r * 0.22, r * 0.04], trunk, 6, Surface::Timber);
-    if region != Region::Steppe {
-        for j in 0..2 {
-            let a = lean + j as f32 * TAU / 3.;
-            let (s, c) = a.sin_cos();
-            let tip = add(top, [c * spread * 0.44, -0.20, s * spread * 0.44]);
-            mesh.limb_as(top, tip, [r * 0.04, 0.014], trunk, 4, Surface::Timber);
-            broad_spray(
-                mesh,
-                tip,
-                a,
-                [spread * 0.54, spread * crown_depth * 0.61, spread * 0.36],
-                [inner, outer],
-                rng,
-            );
-        }
+    // The leader disappears into a compact central spray. Acacia has a
+    // low umbrella; the taller forms retain an offset, lifted crown top.
+    let summit = if form == CrownForm::Acacia { 1 } else { 2 };
+    for j in 0..summit {
+        let a = lean + j as f32 * TAU / 2.4;
+        let (s, c) = a.sin_cos();
+        let distance = if form == CrownForm::Birch { 0.20 } else { 0.29 };
+        let tip = add(top, [c * spread * distance, -0.21, s * spread * distance]);
+        curved_limb(mesh, &[top, tip], &[r * 0.04, 0.014], 3, trunk);
+        crown.spray(
+            mesh,
+            tip,
+            a,
+            [
+                spread * 0.30,
+                spread * crown_depth * 0.60,
+                (spread * leaf_scale).min(0.59),
+            ],
+            rng,
+        );
     }
+    super::Crown::Deciduous
 }
 
 pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
@@ -779,5 +941,74 @@ pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette,
         );
         let tip = add(upper, [c * r * 0.10, width * 0.62, s * r * 0.10]);
         mesh.limb_as(upper, tip, [width, 0.018], glint, 6, Surface::Crystal);
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    #[test]
+    fn broadleaf_crowns_have_fine_silhouettes_and_bounded_layered_volume() {
+        for region in [Region::Steppe, Region::Forest, Region::Meadow] {
+            let mut broadleaf = 0;
+            for seed in 0..24 {
+                let mut mesh = Mesh::default();
+                let crown = tree_for_region(
+                    &mut mesh,
+                    [0.; 3],
+                    0.86,
+                    region,
+                    &Palette::for_region(region),
+                    &mut Random::new(seed),
+                );
+                if crown == super::super::Crown::Evergreen {
+                    continue;
+                }
+                broadleaf += 1;
+                let positions = mesh.positions.as_chunks::<3>().0;
+                let foliage: Vec<_> = mesh
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|face| mesh.materials[face[0] as usize] == Surface::Foliage)
+                    .collect();
+                assert!(
+                    (500..=1200).contains(&foliage.len()),
+                    "{region:?}:{seed}: {} foliage faces",
+                    foliage.len()
+                );
+                assert!(mesh.indices.len() / 3 < 2600, "{region:?}:{seed}");
+                let mut bottom = f32::INFINITY;
+                let mut top = f32::NEG_INFINITY;
+                for face in foliage {
+                    let points = face.map(|i| positions[i as usize]);
+                    let area_normal = cross(
+                        add(points[1], scaled(points[0], -1.)),
+                        add(points[2], scaled(points[0], -1.)),
+                    );
+                    let area = 0.5 * area_normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    assert!(area < 0.14, "large foliage face {region:?}:{seed}: {area}");
+                    for i in 0..3 {
+                        let a = points[i];
+                        let b = points[(i + 1) % 3];
+                        let delta = add(a, scaled(b, -1.));
+                        let length = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        assert!(
+                            length < 0.79 || area < 0.024,
+                            "large leaf face {region:?}:{seed}: {length}"
+                        );
+                        bottom = bottom.min(a[1]);
+                        top = top.max(a[1]);
+                    }
+                }
+                assert!(
+                    bottom > 2.1 && top - bottom > 0.55,
+                    "{region:?}:{seed}: [{bottom}, {top}]"
+                );
+            }
+            assert!(broadleaf > 12);
+        }
     }
 }

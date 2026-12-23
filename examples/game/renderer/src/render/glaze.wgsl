@@ -38,7 +38,14 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         let spill=exp(-2.10*h)*(.70+.23*undulation)*(.42+.80*molten.state.y)*source;
         result.emissive+=vec3(1.36,.202,.017)*spill*(.56+.64*craft_detail.w);
     }
-    if s.uv1.x>.001 {
+    if id==8 && tree_batch() {
+        // Transmitted light on the shady side of a leaf. Needles and
+        // broadleaf sprays retain their pigments through backlighting.
+        let toward=clamp(dot(-view,climate.sun.xyz),0.,1.);
+        let leaf_light=max(0.,-dot(world_n,climate.sun.xyz))*(.14+.38*toward*toward);
+        result.emissive+=s.color.rgb*climate.solar.rgb*leaf_light*climate.solar.w*(1.-.77*climate.ground.x);
+    }
+    if !tree_batch() && s.uv1.x>.001 {
         for(var i=0u;i<light_count();i++){
             if light_type(i)==1. {
                 let delta=s.position-u.light_position[i].xyz;

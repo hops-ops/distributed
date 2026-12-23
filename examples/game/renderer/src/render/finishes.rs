@@ -5,7 +5,6 @@ use crate::textures;
 use distributed_game_three::three_rs_wasm::{
     material::{Filter, MeshStandardMaterial, Wrapping},
     math::Vector2,
-    shader::DEFAULT_HOOKS,
     shadow::ShadowProgram,
 };
 use distributed_game_three::{layers::Encoding, wgpu};
@@ -55,11 +54,12 @@ impl Finishes {
         let pigment = layer(Encoding::Srgb, &textures::ALBEDO)?;
         let relief = layer(Encoding::Linear, &textures::RELIEF)?;
         let shader = format!(
-            "{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}",
+            "{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("magma-state.wgsl"),
             include_str!("sight.wgsl"),
             crate::fissure::LAVA_LEVEL,
+            include_str!("canopy.wgsl"),
             include_str!("masonry.wgsl")
         );
         let program = ShaderProgram::with_surface_texture_types(
@@ -83,9 +83,15 @@ impl Finishes {
         p.side = Side::Double;
         p.vertex_program = Some(Arc::new(program));
         p.shadow_program = Some(Arc::new(
-            ShadowProgram::new(gpu.renderer(), DEFAULT_HOOKS)
-                .await
-                .map_err(|e| e.to_string())?,
+            ShadowProgram::new(
+                gpu.renderer(),
+                concat!(
+                    include_str!("canopy.wgsl"),
+                    "\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}"
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?,
         ));
         mat.energy_conservation = true;
         mat.metalness = 1.;

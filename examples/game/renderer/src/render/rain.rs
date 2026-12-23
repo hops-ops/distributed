@@ -258,7 +258,10 @@ fn roofs(structures: &Architecture) -> (RoofGrid, Vec<Patch>) {
         let foliage = structures.materials[ids[0] as usize] == Surface::Foliage;
         grid.triangle(p, if foliage { 0.55 } else { 1. });
         let vertical = normal.y.abs() / (area * 2.);
-        if (0.035..=9.).contains(&area)
+        // A folded leaf has a smaller catchment than a slope of slate.
+        // Both compete for the same fixed number of visible drip sites.
+        let minimum = if foliage { 0.010 } else { 0.035 };
+        if (minimum..=9.).contains(&area)
             && vertical > 0.25
             && vertical < 0.985
             && p.iter().all(|p| p.y > 1.35)

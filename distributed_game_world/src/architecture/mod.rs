@@ -128,6 +128,14 @@ pub struct FireBowl {
     pub radius: f32,
 }
 
+/// Leaf retention through a winter. This is determined when the tree is
+/// generated, including mixed stands in a single forest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crown {
+    Deciduous,
+    Evergreen,
+}
+
 /// A complete asset can be faded or highlighted inside a batched mesh.
 /// Vertex indices refer to triples, not individual components.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +143,9 @@ pub struct Placement {
     pub vertices: std::ops::Range<usize>,
     pub center: [f32; 2],
     pub radius: f32,
+    /// Local height of the footing, independent of the room waterline.
+    pub elevation: f32,
+    pub crown: Option<Crown>,
 }
 
 /// Authored surface role, independent of the region's vertex pigments.

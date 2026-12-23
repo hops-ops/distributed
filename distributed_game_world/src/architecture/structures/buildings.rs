@@ -130,6 +130,8 @@ impl BuildingStyle {
             vertices: start..mesh.materials.len(),
             center: [origin[0], origin[2]],
             radius,
+            elevation: origin[1],
+            crown: None,
         });
     }
 }

@@ -92,11 +92,14 @@ impl Recipe {
         let start = mesh.positions.len() / 3;
         let palette = Palette::for_region(region);
         let mut rng = Random::new(seed);
+        let mut crown = None;
         match self {
             Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
             Self::Boulder => objects::rock(mesh, origin, radius, &palette, &mut rng),
             Self::Tree => {
-                objects::tree_for_region(mesh, origin, radius, region, &palette, &mut rng)
+                crown = Some(objects::tree_for_region(
+                    mesh, origin, radius, region, &palette, &mut rng,
+                ));
             }
             Self::Crystal => objects::crystal(mesh, origin, radius, &palette, &mut rng),
             Self::Altar => objects::altar(mesh, origin, radius, &palette),
@@ -112,6 +115,8 @@ impl Recipe {
             vertices: start..mesh.positions.len() / 3,
             center: [origin[0], origin[2]],
             radius,
+            elevation: origin[1],
+            crown,
         });
     }
 }

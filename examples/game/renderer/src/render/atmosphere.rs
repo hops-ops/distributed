@@ -171,6 +171,15 @@ impl SkyCycle {
             .lerp(Vector3::new(0.089, 0.14, 0.265), s.night);
         Color(mist + Vector3::splat(self.flash() * 0.18))
     }
+    pub(super) fn plant_season(&self) -> Season {
+        match self.weather.clock.season {
+            0 => Season::Spring,
+            1 => Season::Summer,
+            2 => Season::Autumn,
+            _ => Season::Winter,
+        }
+    }
+
     pub(super) fn scene_sky(&self, sky: &mut Sky, boss_distance: u8, dt: f32) {
         let c = self.weather.conditions;
         let [clear, fade, light] =

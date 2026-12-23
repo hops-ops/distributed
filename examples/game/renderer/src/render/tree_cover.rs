@@ -3,7 +3,10 @@
 //! their true triangles, including their shadows and rain interception.
 use super::*;
 use crate::{
-    architecture::{self, tree_cover::TreeCoverModel},
+    architecture::{
+        self,
+        tree_cover::{crown_chart, TreeCoverModel},
+    },
     habitat::CoverScars,
 };
 use distributed_game_world::architecture::Mesh as Architecture;
@@ -13,23 +16,24 @@ pub(super) struct TreeCover {
     model: TreeCoverModel,
     base: Arc<BufferGeometry>,
     revision: Vec<u8>,
+    season: Season,
+    gust_phase: f32,
 }
 
 fn geometry(mesh: Architecture) -> Result<Arc<BufferGeometry>, String> {
-    let uv = architecture::facade_uv(&mesh);
+    let mut uv = architecture::facade_uv(&mesh);
     let tags = architecture::finish_codes(&mesh, 0, &[]);
     let mut centers = vec![0.; mesh.positions.len() / 3 * 2];
-    let mut radiance = vec![0.; centers.len()];
+    let chart = crown_chart(&mesh, &mut uv);
     for tree in &mesh.placements {
         for i in tree.vertices.clone() {
             centers[i * 2..i * 2 + 2].copy_from_slice(&tree.center);
-            radiance[i * 2 + 1] = tree.radius;
         }
     }
     let mut geom = mesh_from(mesh.positions, uv, mesh.indices)?;
     geom.set_attribute(
         "uv1",
-        Attribute::F32(BufferAttribute::new(radiance, 2, false).map_err(|e| e.to_string())?),
+        Attribute::F32(BufferAttribute::new(chart, 2, false).map_err(|e| e.to_string())?),
     );
     geom.set_attribute(
         "uv2",
@@ -58,7 +62,7 @@ impl TreeCover {
         group: Object3D,
         ctx: &PitRoomContext,
         source: Architecture,
-        scars: &CoverScars,
+        (scars, season): (&CoverScars, Season),
         material: Arc<Material>,
         rain: &mut rain::Rain,
     ) -> Result<Option<Self>, String> {
@@ -67,14 +71,14 @@ impl TreeCover {
             return Ok(None);
         }
         let revision = model.revision(scars);
-        let damaged = revision.iter().any(|&grade| grade != 0);
-        let healthy = model.mesh(&vec![0; revision.len()]);
+        let damaged = revision.iter().any(|&grade| grade != 0) || season != Season::Summer;
+        let healthy = model.mesh(&vec![0; revision.len()], Season::Summer);
         if !damaged {
             rain.tree_roofs(ctx, &healthy);
         }
         let base = geometry(healthy)?;
         let draw_geometry = if damaged {
-            let mesh = model.mesh(&revision);
+            let mesh = model.mesh(&revision, season);
             rain.tree_roofs(ctx, &mesh);
             staged_geometry(&base, mesh)?
         } else {
@@ -91,11 +95,31 @@ impl TreeCover {
             model,
             base,
             revision,
+            season,
+            // Advance the same wind phase over a signed lattice. The high
+            // part of a distant room's position must never enter the shader.
+            gust_phase: ((f64::from(ctx.x) * 0.31 - f64::from(ctx.y) * 0.19) * f64::from(ROOM_SIZE))
+                .rem_euclid(std::f64::consts::TAU) as f32,
         }))
     }
 
-    pub fn needs_update(&self, scars: &CoverScars) -> bool {
-        !self.model.matches_revision(scars, &self.revision)
+    pub fn needs_update(&self, scars: &CoverScars, season: Season) -> bool {
+        self.season != season || !self.model.matches_revision(scars, &self.revision)
+    }
+
+    /// The shadow and colour passes share the same per-room uniforms.
+    /// No change of material or geometry is required on a windy frame.
+    pub fn bend(&self, gpu: &mut GpuApp, wind: [f32; 2], time: f32) -> Result<(), String> {
+        let draw = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        if let NodeKind::Mesh(mesh) = &mut draw.kind {
+            Arc::make_mut(&mut mesh.materials[0])
+                .properties_mut()
+                .vertex_uniforms[1] = [time + self.gust_phase, wind[0], -wind[1], 1.];
+        }
+        Ok(())
     }
 
     pub fn update(
@@ -103,12 +127,13 @@ impl TreeCover {
         gpu: &mut GpuApp,
         ctx: &PitRoomContext,
         scars: &CoverScars,
+        season: Season,
         rain: &mut rain::Rain,
     ) -> Result<(), String> {
         let revision = self.model.revision(scars);
-        let mesh = self.model.mesh(&revision);
+        let mesh = self.model.mesh(&revision, season);
         rain.tree_roofs(ctx, &mesh);
-        let geometry = if revision.iter().any(|&grade| grade != 0) {
+        let geometry = if revision.iter().any(|&grade| grade != 0) || season != Season::Summer {
             staged_geometry(&self.base, mesh)?
         } else {
             Arc::clone(&self.base)
@@ -120,6 +145,7 @@ impl TreeCover {
         if let NodeKind::Mesh(mesh) = &mut draw.kind {
             mesh.geometry = geometry;
             self.revision = revision;
+            self.season = season;
         }
         Ok(())
     }

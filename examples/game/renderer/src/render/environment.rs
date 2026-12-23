@@ -566,7 +566,7 @@ impl Environment {
             root,
             ctx,
             trees,
-            scars,
+            (scars, self.cycle.plant_season()),
             self.finishes.rock(),
             &mut self.rain,
         )?;
