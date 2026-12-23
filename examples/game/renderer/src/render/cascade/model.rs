@@ -1,7 +1,7 @@
 //! Seeded falls and fracture-driven floating ice in the surveyed room frame.
 use distributed_game_world::{
     ecology::WaterField,
-    water::ice::{fracture_window, CalvingPiece, FracturePlate, FrozenCascade, Icicle},
+    water::ice::{fracture_window, CascadeHistory, FracturePlate, FrozenCascade, Icicle},
 };
 use game_sim::{
     arena::HALF,
@@ -427,97 +427,23 @@ pub(super) fn frozen(site: FallSite, state: FrozenCascade, time: f32) -> Geometr
     mesh
 }
 
-pub(super) fn calving(
-    site: FallSite,
-    solid: f32,
-    time: f32,
-    level: f32,
-    terrain: &RoomTerrain,
-) -> (Geometry, f32) {
-    let mut mesh = Geometry::default();
-    if solid < 0.36 {
-        return (mesh, 0.);
-    }
-    let interval = 7.7;
-    let cycle = (time / interval).floor();
-    let mut impact: f32 = 0.;
-    for i in 0..3 {
-        let key = site.seed ^ (cycle as u32).wrapping_sub(i).wrapping_mul(0x9431);
-        if unit(key) > solid * 0.80 {
-            continue;
-        }
-        let release = (cycle - i as f32) * interval + 0.7 + unit(key ^ 14) * 2.4;
-        let age = time - release;
-        if age < 0. || age > 15.0 {
-            continue;
-        }
-        let origin = site.lip_point(
-            (unit(key ^ 23) - 0.5) * site.width * 0.85,
-            0.25,
-            site.height - site.drop() * (0.21 + 0.32 * unit(key ^ 48)),
-        );
-        let size = 0.13 + 0.23 * unit(key ^ 53);
-        let piece = CalvingPiece::new(
-            origin,
-            [site.forward[0] * 1.15, -0.15, site.forward[1] * 1.15],
-            size,
-            release,
-            level,
-            2.0 * (unit(key ^ 91) - 0.5),
-        );
-        let pose = piece.pose(time, 0.018 * (time * 2. + key as f32).sin());
-        let fade = (1. - ((age - 11.) / 4.).clamp(0., 1.)) * size;
-        if pose.submerged
-            && !terrain
-                .surface(pose.centre[0], pose.centre[2])
-                .is_some_and(|(h, _)| h < level - 0.05)
-        {
-            continue;
-        }
-        if pose.submerged {
-            impact = impact.max(piece.impact().strength * (-(time - piece.entry) * 4.3).exp());
-        }
-        let mut points = [[0., 0., 0.]; 8];
-        for (j, p) in points.iter_mut().enumerate() {
-            let q = [
-                if j & 1 == 0 { -1. } else { 1. },
-                if j & 2 == 0 { -1. } else { 1. },
-                if j & 4 == 0 { -1. } else { 1. },
-            ];
-            let (s, c) = pose.pitch.sin_cos();
-            let x = q[0] * c - q[1] * s;
-            let y = q[0] * s + q[1] * c;
-            let (s, c) = pose.roll.sin_cos();
-            let z = q[2] * c - y * s;
-            let y = q[2] * s + y * c;
-            let r = fade * (0.43 + 0.10 * unit(key ^ j as u32));
-            *p = [
-                pose.centre[0] + x * r,
-                pose.centre[1] + y * r,
-                pose.centre[2] + z * r,
-            ];
-        }
-        for face in [
-            [0, 4, 6, 2],
-            [1, 3, 7, 5],
-            [0, 1, 5, 4],
-            [2, 6, 7, 3],
-            [0, 2, 3, 1],
-            [4, 5, 7, 6],
-        ] {
-            mesh.face(&face.map(|j| points[j]), [0.71, 0.90, 0.97]);
-        }
-    }
-    (mesh, impact.clamp(0., 4.))
-}
+#[path = "debris.rs"]
+mod debris;
+pub(super) use debris::Calving;
 
-pub(super) fn freeze_state(ctx: &PitRoomContext, site: FallSite, seconds: f64) -> FrozenCascade {
-    let chill = cold(ctx, site.pool, seconds);
-    FrozenCascade {
-        solid: ((chill - 0.28) / 0.60).clamp(0., 1.),
-        frost: chill,
-        film: (1. - chill) * 0.25,
-    }
+pub(super) fn freeze_state(
+    history: &mut CascadeHistory,
+    ctx: &PitRoomContext,
+    site: FallSite,
+    seconds: f64,
+) -> FrozenCascade {
+    // Offset by one sample to exclude future runoff. Reopening a room
+    // reconstructs the last minute from the same signed catchment.
+    history.sample(seconds - 4., |t| {
+        let q = supply(site, ctx, t, BASE_WATER)[0];
+        let chill = cold(ctx, site.pool, t);
+        [10. - 20. * chill + 2. * q, q]
+    })
 }
 
 fn cross(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
@@ -1489,11 +1415,29 @@ mod tests {
                     assert!(m.indices.len() / 3 < 3000);
                 }
                 assert!(!spray_anchors(site).is_empty());
-                let weather = freeze_state(&ctx, site, 13.);
+                let weather = freeze_state(&mut CascadeHistory::default(), &ctx, site, 13.);
                 assert!((0. ..=1.).contains(&weather.solid));
+                let mut pieces = Calving::default();
                 let mut calved = false;
-                for i in 0..31 {
-                    let (m, _) = calving(site, 0.99, i as f32, BASE_WATER, &ground);
+                for i in 0..85 {
+                    let (m, _) = pieces.geometry(
+                        site,
+                        4080. + i as f64,
+                        |_| FrozenCascade {
+                            solid: 0.99,
+                            film: 0.2,
+                            frost: 1.,
+                        },
+                        |p| {
+                            let (bed, _) = ground.surface(p[0], p[1])?;
+                            Some(distributed_game_world::water::ice::DriftContact {
+                                bed,
+                                level: BASE_WATER,
+                                velocity: [0.1, -0.1],
+                                solid: false,
+                            })
+                        },
+                    );
                     valid(&m);
                     calved |= !m.indices.is_empty();
                 }

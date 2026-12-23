@@ -414,6 +414,111 @@ impl CalvingPiece {
     }
 }
 
+/// Local contact for a drifting glacier fragment. Hosts are responsible
+/// for resolving the point to its physical room, even across a doorway.
+#[derive(Clone, Copy, Debug)]
+pub struct DriftContact {
+    pub level: f32,
+    pub bed: f32,
+    pub velocity: [f32; 2],
+    pub solid: bool,
+}
+
+/// A short-lived detached piece. The ballistic launch uses seconds from
+/// release. After splashdown only the horizontal impulse decays. A current
+/// can keep carrying the fragment until it strands or meets a frozen sheet.
+#[derive(Clone, Copy, Debug)]
+pub struct IceDrift {
+    piece: CalvingPiece,
+    position: [f32; 2],
+    steps: u8,
+}
+
+impl IceDrift {
+    const STEP: f32 = 0.125;
+
+    pub fn new(piece: CalvingPiece) -> Self {
+        Self {
+            piece,
+            position: piece.impact().position,
+            steps: 0,
+        }
+    }
+
+    fn travel(&self, elapsed: f32, water: DriftContact) -> [f32; 2] {
+        if water.solid || water.level - water.bed < self.piece.size * 0.38 {
+            return self.position;
+        }
+        let t = self.steps as f32 * Self::STEP;
+        // Approach the horizontal current as launch momentum decays.
+        let impulse = (-t * 0.8).exp() * (1. - (-elapsed * 0.8).exp()) / 0.8;
+        std::array::from_fn(|i| {
+            self.position[i]
+                + water.velocity[i] * (elapsed - impulse)
+                + self.piece.velocity[i * 2] * impulse
+        })
+    }
+
+    /// The owner retains at most 24 seconds of motion. Refuse positions
+    /// beyond the resident survey or a dry bank, even for a large frame.
+    pub fn advance(
+        &mut self,
+        seconds: f32,
+        wave: f32,
+        mut at: impl FnMut([f32; 2]) -> Option<DriftContact>,
+    ) -> Option<PiecePose> {
+        let elapsed = seconds - self.piece.entry;
+        if !(0.0..=24.).contains(&(seconds - self.piece.release)) {
+            return None;
+        }
+        let mut pose = self.piece.pose(seconds, wave);
+        if elapsed < 0. {
+            return Some(pose);
+        }
+        let steps = (elapsed / Self::STEP).floor() as u8;
+        if self.steps > steps {
+            *self = Self::new(self.piece);
+        }
+        let mut water = at(self.position)?;
+        while self.steps < steps {
+            let next = self.travel(Self::STEP, water);
+            let contact = at(next)?;
+            if contact.bed < contact.level - 0.025 && !contact.solid {
+                self.position = next;
+                water = contact;
+            }
+            self.steps += 1;
+        }
+        let p = self.travel(elapsed - f32::from(steps) * Self::STEP, water);
+        // Interpolate only toward a reachable next sample. Otherwise
+        // every partial frame pushes the chip up the bank and the next
+        // full step snaps it back to the previous wet point.
+        let new_water = at(self.travel(Self::STEP, water))?;
+        if new_water.bed < new_water.level - 0.025 && !new_water.solid {
+            pose.centre[0] = p[0];
+            pose.centre[2] = p[1];
+            water = at(p)?;
+        } else {
+            pose.centre[0] = self.position[0];
+            pose.centre[2] = self.position[1];
+        }
+        let on_ground = water.bed + self.piece.size * 0.44;
+        let support = if water.solid {
+            water.level + self.piece.size * 0.44
+        } else {
+            pose.centre[1] + water.level - self.piece.waterline
+        };
+        pose.centre[1] = support.max(on_ground);
+        if !water.solid && support > on_ground {
+            let roll = (elapsed * 2.1 + self.piece.spin).sin();
+            let bob = 0.10 * (1. - (-elapsed * 0.9).exp());
+            pose.roll += roll * bob;
+            pose.pitch += (elapsed * 1.6 - self.piece.spin).sin() * bob;
+        }
+        Some(pose)
+    }
+}
+
 /// Frozen curtains progress from coherent falling water to translucent ice
 /// columns. The flowing fraction supplies the plunge pool beneath them.
 #[derive(Clone, Copy, Debug, Default)]
@@ -439,9 +544,146 @@ impl FrozenCascade {
     }
 }
 
+/// Reconstruct a frozen waterfall from one minute of local air and water
+/// supply. Physical samples are indexed by absolute time, so switching
+/// cameras, sleeping or loading a room halfway through a freeze cannot
+/// alter its history. The extra slots also cover recent calving events.
+#[derive(Default)]
+pub struct CascadeHistory {
+    samples: [Option<(i64, [f32; 2])>; 24],
+    frames: [Option<(i64, FrozenCascade)>; 8],
+}
+
+impl CascadeHistory {
+    const STEP: f64 = 4.;
+
+    /// The host supplies air temperature in Celsius and normalized discharge.
+    /// Use a separate history per physical site.
+    pub fn sample(
+        &mut self,
+        seconds: f64,
+        mut inlet: impl FnMut(f64) -> [f32; 2],
+    ) -> FrozenCascade {
+        if !seconds.is_finite() {
+            return FrozenCascade::default();
+        }
+        let t = seconds / Self::STEP;
+        let step = t.floor() as i64;
+        let mut state = |last: i64| {
+            let slot = last.rem_euclid(self.frames.len() as i64) as usize;
+            if let Some((id, result)) = self.frames[slot] {
+                if id == last {
+                    return result;
+                }
+            }
+            let mut result = FrozenCascade::default();
+            for j in (1..=16).rev() {
+                let index = last.saturating_sub(j);
+                let entry = &mut self.samples[index.rem_euclid(24) as usize];
+                let [air, flow] = match *entry {
+                    Some((id, sample)) if id == index => sample,
+                    _ => {
+                        let sample = inlet((index as f64 + 0.5) * Self::STEP);
+                        *entry = Some((index, sample));
+                        sample
+                    }
+                };
+                let flow = flow.clamp(0., 1.);
+                if j == 16 {
+                    result.solid = smooth(0., 7., -air) * (1. - 0.42 * flow);
+                }
+                // Water scours the core, allowing a torrent and hanging
+                // icicles to coexist, even with consistently subzero air.
+                let wash = (-0.034 * flow * flow).exp();
+                for _ in 0..4 {
+                    result.advance(air, flow, 1.);
+                    result.solid *= wash;
+                }
+            }
+            self.frames[slot] = Some((last, result));
+            result
+        };
+        let a = state(step);
+        let b = state(step.saturating_add(1));
+        let blend = |x, y| x + (y - x) * (t - t.floor()) as f32;
+        FrozenCascade {
+            solid: blend(a.solid, b.solid),
+            film: blend(a.film, b.film),
+            frost: blend(a.frost, b.frost),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_ice_crosses_a_room_edge_and_grounds_without_phasing_through_a_bank() {
+        let piece = CalvingPiece::new([19.5, 0.8, 0.], [0.45, 0., 0.], 0.55, 0., -0.3, 0.5);
+        let river = |[x, _]: [f32; 2]| {
+            Some(DriftContact {
+                velocity: [1.4, 0.],
+                level: if x < 20. { -0.3 } else { -0.28 },
+                bed: if x < 24. { -1.4 } else { 0.5 },
+                solid: false,
+            })
+        };
+        let mut drifting = IceDrift::new(piece);
+        let mut fast = drifting;
+        let start = drifting.advance(0.1, 0., |_| None).unwrap();
+        assert!(!start.submerged);
+        for i in 1..480 {
+            drifting.advance(i as f32 / 60., 0., river).unwrap();
+        }
+        let end = drifting.advance(8., 0., river).unwrap();
+        let instant = fast.advance(8., 0., river).unwrap();
+        assert!((23.8..24.).contains(&end.centre[0]));
+        assert_eq!(end.centre, instant.centre);
+        assert!(end.centre[1] > -0.55 && end.centre[1] < -0.4);
+        let stranded = fast
+            .advance(9., 0., |p| {
+                let mut sheet = river(p)?;
+                sheet.solid = true;
+                Some(sheet)
+            })
+            .unwrap();
+        assert!(stranded.centre[1] > -0.1);
+        assert_eq!(end.centre[0], stranded.centre[0]);
+        assert!(fast.advance(12., 0., |_| None).is_none());
+        assert!(fast.advance(100., 0., river).is_none());
+    }
+
+    #[test]
+    fn a_thawing_cascade_remembers_cold_supply_after_reload_and_responds_to_discharge() {
+        let mut history = CascadeHistory::default();
+        let seasonal = |t| [if t < 4096. { -9. } else { 9. }, 0.15];
+        let frozen = history.sample(4095.9, seasonal);
+        let warm = history.sample(4100.3, seasonal);
+        let thawed = history.sample(4159., seasonal);
+        assert!(frozen.solid > 0.95);
+        assert!(warm.solid < 0.75 && warm.solid > 0.45);
+        assert!(thawed.solid < 0.01 && warm.film > frozen.film);
+        let reopened = CascadeHistory::default().sample(4100.3, seasonal);
+        assert_eq!(reopened.solid, warm.solid);
+        assert_eq!(reopened.film, warm.film);
+        assert_eq!(history.sample(4100.3, seasonal).solid, warm.solid);
+        let fast = CascadeHistory::default().sample(4095.9, |_| [-9., 1.]);
+        assert!(fast.solid < 0.55 && fast.flowing(1.) > 0.45);
+    }
+
+    #[test]
+    fn cascade_history_only_queries_new_weather_at_a_bucket_boundary() {
+        let mut count = 0;
+        let mut hist = CascadeHistory::default();
+        for i in 0..600 {
+            hist.sample(2_000_000_000. + f64::from(i) / 60., |_| {
+                count += 1;
+                [-2., 0.45]
+            });
+        }
+        assert_eq!(count, 19);
+    }
 
     #[test]
     fn infinite_fractures_join_far_signed_windows_without_a_rectangular_partition() {

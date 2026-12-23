@@ -3,10 +3,47 @@
 //! water, mist and seasonal ice state is updated while resident.
 use super::*;
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
-use distributed_game_world::{ecology::WaterField, water::ice::FrozenCascade};
+use distributed_game_world::{
+    ecology::WaterField,
+    water::ice::{CascadeHistory, DriftContact, FrozenCascade},
+};
 mod model;
 
 use model::{FallSite, Geometry, IceState, BASE_WATER};
+
+/// All room fields are refreshed before this pass. Resolve a calved
+/// fragment against the actual bed and current on either side of a seam
+/// while preserving its launch coordinate system and parent mesh.
+pub(super) fn advect_fragments(
+    gpu: &mut GpuApp,
+    rooms: &mut HashMap<(i32, i32), RoomChunk>,
+    seconds: f64,
+    reduced: bool,
+) -> Result<(), String> {
+    if !seconds.is_finite() {
+        return Ok(());
+    }
+    let pending: Vec<_> = rooms
+        .iter()
+        .filter_map(|(key, room)| {
+            let fall = room.waterfall.as_ref()?.fall.as_ref()?;
+            let cold = fall.state.solid > 0.23 || fall.state.film > 0.03;
+            let interval = if cold && !reduced { 0.08 } else { 1. };
+            ((cold || fall.calved.is_some()) && seconds - fall.last_piece >= interval)
+                .then_some(*key)
+        })
+        .collect();
+    for key in pending {
+        // Only the owner mutates its release cache and mesh handle.
+        let Some(mut sheet) = rooms.get_mut(&key).and_then(|room| room.waterfall.take()) else {
+            continue;
+        };
+        let result = sheet.fragments(gpu, seconds, reduced, rooms);
+        rooms.get_mut(&key).expect("resident cascade").waterfall = Some(sheet);
+        result?;
+    }
+    Ok(())
+}
 
 /// Reuse the solid part of the spring in the GPU-independent room export.
 pub(crate) fn static_cliff(
@@ -250,6 +287,8 @@ impl CascadeRenderer {
                 icicles: None,
                 calved: None,
                 state: FrozenCascade::default(),
+                history: CascadeHistory::default(),
+                debris: model::Calving::default(),
                 last_solid: -1.,
                 last_piece: f64::NEG_INFINITY,
                 supply: [0.; 2],
@@ -285,6 +324,8 @@ struct Fall {
     icicles: Option<Object3D>,
     calved: Option<Object3D>,
     state: FrozenCascade,
+    history: CascadeHistory,
+    debris: model::Calving,
     last_solid: f32,
     last_piece: f64,
     supply: [f32; 2],
@@ -307,6 +348,68 @@ pub(super) struct RoomCascade {
     fall: Option<Fall>,
 }
 impl RoomCascade {
+    fn fragments(
+        &mut self,
+        gpu: &mut GpuApp,
+        seconds: f64,
+        reduced: bool,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+    ) -> Result<(), String> {
+        use game_sim::mobpit::living;
+        let Some(fall) = &mut self.fall else {
+            return Ok(());
+        };
+        let now = (seconds * 4.).floor() * 0.25;
+        let (data, strength) = if reduced {
+            (Geometry::default(), 0.)
+        } else {
+            fall.debris.geometry(
+                fall.site,
+                seconds,
+                |t| model::freeze_state(&mut fall.history, &self.ctx, fall.site, t),
+                |p| {
+                    let (owner, local) = living::water_owner(&self.ctx, p);
+                    let room = rooms.get(&(owner.x, owner.y))?;
+                    let (bed, _) = room.terrain.surface(local[0], local[1])?;
+                    let field = room.living.field;
+                    let contact = living::WaterContact::at(
+                        &owner,
+                        field,
+                        now,
+                        local,
+                        room.living.broken(local),
+                    );
+                    Some(DriftContact {
+                        bed,
+                        level: contact.level,
+                        velocity: contact.velocity,
+                        solid: contact.solid,
+                    })
+                },
+            )
+        };
+        fall.impact = strength;
+        fall.last_piece = seconds;
+        if data.indices.is_empty() && fall.calved.is_none() {
+            return Ok(());
+        }
+        let mut mat = Arc::clone(&self.ice_material);
+        uniforms(
+            &mut mat,
+            [fall.state.solid, 0., seconds.rem_euclid(4096.) as f32, 0.],
+            [0., 0., 0., 2.],
+        );
+        dynamic(
+            gpu,
+            self.root,
+            &mut fall.calved,
+            data,
+            mat,
+            "Calving ice fragments",
+            0,
+        )
+    }
+
     pub fn site(&self) -> Option<[f32; 2]> {
         self.fall.as_ref().map(|fall| fall.site.pool)
     }
@@ -337,14 +440,10 @@ impl RoomCascade {
             !self.previous.is_finite() || seconds < self.previous || seconds - self.previous > 4.;
         self.previous = seconds;
         if let Some(fall) = &mut self.fall {
-            let target = model::freeze_state(&self.ctx, fall.site, seconds);
+            fall.state = model::freeze_state(&mut fall.history, &self.ctx, fall.site, seconds);
             if reset {
-                fall.state = target;
-            } else {
-                let t = 1. - (-dt * 0.85).exp();
-                fall.state.solid += (target.solid - fall.state.solid) * t;
-                fall.state.frost += (target.frost - fall.state.frost) * t;
-                fall.state.film += (target.film - fall.state.film) * t;
+                fall.last_piece = f64::NEG_INFINITY;
+                fall.debris = model::Calving::default();
             }
             let level = field.at(fall.site.pool.map(|v| v / ROOM_SIZE + 0.5));
             let sample_time = (seconds * 4.).floor() * 0.25;
@@ -360,29 +459,6 @@ impl RoomCascade {
                 for (value, target) in fall.supply.iter_mut().zip(fall.target_supply) {
                     *value += (target - *value) * (1. - (-dt * 4.).exp());
                 }
-            }
-            if (fall.state.solid >= 0.36 || fall.calved.is_some())
-                && (reset || seconds - fall.last_piece >= 0.09)
-            {
-                let (data, strength) =
-                    model::calving(fall.site, fall.state.solid, clock, level, terrain);
-                fall.impact = strength;
-                let mut mat = Arc::clone(&self.ice_material);
-                uniforms(
-                    &mut mat,
-                    [fall.state.solid, 0., clock, 0.],
-                    [0., 0., 0., 2.],
-                );
-                dynamic(
-                    gpu,
-                    self.root,
-                    &mut fall.calved,
-                    data,
-                    mat,
-                    "Calving ice fragments",
-                    0,
-                )?;
-                fall.last_piece = seconds;
             }
             let params = [fall.state.solid, level - BASE_WATER, clock, fall.impact];
             let shape = [

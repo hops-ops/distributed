@@ -2979,6 +2979,14 @@ impl Inner {
                 }
             }
         }
+        if self.environment.is_some() {
+            cascade::advect_fragments(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.clock.seconds,
+                self.clock.reduced,
+            )?;
+        }
         for body in self.bodies.values() {
             if let Some(level) = body.lod_level {
                 self.lod_counts[level] += 1;
