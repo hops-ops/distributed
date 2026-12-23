@@ -703,7 +703,7 @@ pub struct Obstacle {
     pub y: f32,
     /// Radius.
     pub r: f32,
-    /// What it looks like: 0 column · 1 boulder · 2 tree · 3 crystal.
+    /// What it looks like: 0 column · 1 boulder · 2 tree · 3 crystal · 4 dwelling foundation.
     pub look: u8,
 }
 
@@ -711,6 +711,8 @@ pub struct Obstacle {
 pub const PATTERNS: [&str; 6] = ["pillars", "colonnade", "ring", "rubble", "hall", "grove"];
 /// Most obstacles a room has.
 pub const MAX_OBSTACLES: usize = 24;
+/// A reserved, world-authoritative dwelling footprint.
+pub const DWELLING_FOUNDATION_LOOK: u8 = 4;
 /// Hash salt of the room obstacles.
 const SALT_OBSTACLE: u32 = 902;
 /// Half width of the clear corridor along each door axis near the walls.
@@ -802,19 +804,8 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     for m in mob_slots(seed, room) {
         keep.push((m.x, m.y, 0.8 + GAP));
     }
-    let footprints = room_ramps(seed, room)
-        .iter()
-        .map(|r| (r.x0, r.y0, r.x1, r.y1))
-        .chain(
-            room_platforms(seed, room)
-                .iter()
-                .map(|p| (p.x0, p.y0, p.x1, p.y1)),
-        )
-        .collect::<Vec<_>>();
-    for (x0, y0, x1, y1) in footprints {
-        let (hx, hy) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
-        keep.push((x0 + hx, y0 + hy, (hx * hx + hy * hy).sqrt() + GAP));
-    }
+    let flat = ramp_and_platform_circles(seed, room);
+    keep.extend(flat.iter().map(|&(x, y, r)| (x, y, r + GAP)));
     let holes = room_holes(seed, room);
     let mut placed: Vec<Obstacle> = Vec::new();
     let place = |x: f32, y: f32, r: f32, look: u8, placed: &mut Vec<Obstacle>| {
@@ -874,7 +865,105 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
             }
         }
     }
+    // Foundation growth happens after the original pattern has claimed all
+    // its sites; it never displaces another obstacle. The actual mob homes
+    // can move away from trenches, so reserve both sets of positions.
+    if placed.len() >= 5 && boss_room(seed, hood_of(room)) != room {
+        let mut mobs = mob_slots(seed, room);
+        move_mobs_from_holes(&mut mobs, &holes);
+        keep.extend(mobs.iter().map(|m| (m.x, m.y, 0.8 + GAP)));
+        grow_foundations(seed, room, &keep, &flat, &holes, &mut placed);
+    }
     (pattern, placed)
+}
+
+/// A real dwelling uses one larger, authoritative cylindrical footprint.
+/// Prefer sheltered, gently rolling ground on the independent drainage
+/// survey: sampling the excavated terrain here would recurse through
+/// `room_obstacles` and incorrectly consider wet ground beneath a pad dry.
+fn grow_foundations(
+    seed: u32,
+    room: (i32, i32),
+    keep: &[(f32, f32, f32)],
+    flat: &[(f32, f32, f32)],
+    holes: &[Hole],
+    placed: &mut [Obstacle],
+) {
+    let biome = grid::biome(seed, room, (grid::CELL / 2., grid::CELL / 2.));
+    let limit = match biome {
+        0 => 1,
+        1 => 3,
+        _ => 4,
+    }
+    .min(placed.len().saturating_sub(3));
+    let hills = room_hills(seed, room);
+    let clear = |o: Obstacle, radius: f32, others: &[Obstacle]| {
+        clear_of_cross(o.x, o.y, radius + 0.3)
+            && fits(o.x, o.y, radius, keep, others)
+            && clear_of_holes(o.x, o.y, radius, holes)
+    };
+    let dry = |o: Obstacle, r: f32| {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        // Include the one-metre level foundation lip and its dry approach.
+        // Two rings test the interior as well as the bank surrounding it.
+        let probes = std::iter::once((o.x, o.y)).chain(
+            [r * 0.5, r + 1.4]
+                .into_iter()
+                .flat_map(|radius| RING8.map(|(u, v)| (o.x + u * radius, o.y + v * radius))),
+        );
+        for (x, y) in probes {
+            if x.abs().max(y.abs()) >= arena::HALF
+                || drainage::survey(seed, room, x, y).depth > -0.075
+            {
+                return false;
+            }
+            let z = hill_height(&hills, flat, x, y) * wall_fade(x, y);
+            lo = lo.min(z);
+            hi = hi.max(z);
+        }
+        hi - lo <= 0.65
+    };
+    let other_sites = |index: usize, sites: &[Obstacle]| {
+        sites
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &o)| (i != index).then_some(o))
+            .collect::<Vec<_>>()
+    };
+    let mut candidates = Vec::new();
+    for (i, &o) in placed.iter().enumerate() {
+        if o.look == 3 || o.r >= 2.25 || drainage::survey(seed, room, o.x, o.y).depth > -0.075 {
+            continue;
+        }
+        let others = other_sites(i, placed);
+        let target = [3.20_f32, 2.85, 2.55, 2.25]
+            .into_iter()
+            .map(|r| r.max(o.r))
+            .find(|&r| clear(o, r, &others) && dry(o, r));
+        if let Some(radius) = target {
+            // Room-wide alleys, neighbouring gardens and preserved tree
+            // canopies benefit from modest numbers of larger foundations.
+            let access = o.x.abs().min(o.y.abs());
+            let key = grid::mix(seed, 15372, room.0, room.1);
+            let chance = grid::unit(grid::hash32(key ^ i as u32));
+            let score = radius * 1.7 - access * 0.085 + chance * 0.45;
+            candidates.push((i, radius, score));
+        }
+    }
+    candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut count = 0;
+    for (i, radius, _) in candidates {
+        if count == limit {
+            break;
+        }
+        let o = placed[i];
+        if clear(o, radius, &other_sites(i, placed)) {
+            placed[i].r = radius;
+            placed[i].look = DWELLING_FOUNDATION_LOOK;
+            count += 1;
+        }
+    }
 }
 
 /// A sloped ramp of a room (room-local): a wedge over an axis-aligned
@@ -2005,9 +2094,28 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     }
     let (pattern, obstacles) = room_obstacles(room.seed, at);
     let holes = room_holes(room.seed, at);
+    move_mobs_from_holes(&mut mobs, &holes);
+    PitRoomLayout {
+        biome,
+        danger,
+        mobs,
+        boss,
+        hood_x: hood.0,
+        hood_y: hood.1,
+        boss_distance: boss_distance(room.seed, at),
+        pattern,
+        obstacles,
+        ramps: room_ramps(room.seed, at),
+        holes,
+        platforms: room_platforms(room.seed, at),
+        open: open_sides(room.seed, at),
+    }
+}
+
+fn move_mobs_from_holes(mobs: &mut [RoomMob], holes: &[Hole]) {
     // Mob homes in a trench move to its nearer edge.
-    for m in &mut mobs {
-        for hole in &holes {
+    for m in mobs {
+        for hole in holes {
             let margin = 1.4;
             let grown = Hole {
                 x0: hole.x0 - margin,
@@ -2038,21 +2146,6 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
                 lo.max(-lim)
             };
         }
-    }
-    PitRoomLayout {
-        biome,
-        danger,
-        mobs,
-        boss,
-        hood_x: hood.0,
-        hood_y: hood.1,
-        boss_distance: boss_distance(room.seed, at),
-        pattern,
-        obstacles,
-        ramps: room_ramps(room.seed, at),
-        holes,
-        platforms: room_platforms(room.seed, at),
-        open: open_sides(room.seed, at),
     }
 }
 
@@ -2526,6 +2619,113 @@ mod tests {
             }
         }
         seen
+    }
+
+    #[test]
+    fn dwellings_keep_clear_on_dry_sites() {
+        let mut towns = 0;
+        let mut homes = 0;
+        let mut groves = 0;
+        for y in -18..=18 {
+            for x in -18..=18 {
+                let at = (x, y);
+                let ctx = PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                };
+                let layout = pit_room(&ctx);
+                let mut count = 0;
+                let mut keep = KEEP.to_vec();
+                for m in &layout.mobs {
+                    keep.push((m.x, m.y, 0.8 + GAP));
+                }
+                for (x, y, r) in ramp_and_platform_circles(DEFAULT_SEED, at) {
+                    keep.push((x, y, r + GAP));
+                }
+                for (i, o) in layout
+                    .obstacles
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.look == DWELLING_FOUNDATION_LOOK)
+                {
+                    count += 1;
+                    assert!(!layout.boss && layout.pattern != 0);
+                    assert!(o.r >= 2.25);
+                    assert!(clear_of_cross(o.x, o.y, o.r + 0.3));
+                    assert!(clear_of_holes(o.x, o.y, o.r, &layout.holes));
+                    let others = layout
+                        .obstacles
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, &o)| (i != j).then_some(o))
+                        .collect::<Vec<_>>();
+                    assert!(fits(o.x, o.y, o.r, &keep, &others));
+                    for (u, v) in RING8 {
+                        let r = o.r + 1.4;
+                        assert!(
+                            drainage::survey(DEFAULT_SEED, at, o.x + u * r, o.y + v * r).depth
+                                <= -0.075
+                        );
+                    }
+                }
+                homes += count;
+                if count >= 2 {
+                    towns += 1;
+                    if layout.pattern == 5 {
+                        groves += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            homes > 20 && towns >= 5 && groves >= 1,
+            "{homes} homes, {towns} towns, {groves} groves"
+        );
+    }
+
+    #[test]
+    fn dwelling_pads_remain_dry_and_clear_of_final_living_sites() {
+        for (x, y) in [(-18, 10), (-17, 10), (7, 3), (13, 0)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let bed = terrain(&ctx);
+            assert_eq!(layout, pit_room(&ctx));
+            let sites = living::Sites::new(&ctx, &layout, &bed);
+            let mut count = 0;
+            for o in layout
+                .obstacles
+                .iter()
+                .filter(|o| o.look == DWELLING_FOUNDATION_LOOK)
+            {
+                count += 1;
+                for (u, v) in RING8 {
+                    let r = o.r + 0.6;
+                    let (h, _) = bed.surface(o.x + u * r, o.y + v * r).unwrap();
+                    assert!(h > drainage::BASIN.level() + 0.09, "{x},{y} {o:?}: {h}");
+                }
+                if let Some(garden) = sites.garden {
+                    let [u, v] = if garden.east_west {
+                        [2.6, 1.8]
+                    } else {
+                        [1.8, 2.6]
+                    };
+                    let dx = (o.x - garden.center[0]).abs() - u;
+                    let dy = (o.y - garden.center[1]).abs() - v;
+                    assert!(dx.max(0.).hypot(dy.max(0.)) >= o.r);
+                }
+                for (center, radius) in [(sites.smithy, 1.28), (sites.tree, 0.49)] {
+                    if let Some([u, v]) = center {
+                        assert!((o.x - u).hypot(o.y - v) >= o.r + radius);
+                    }
+                }
+            }
+            assert!(count >= 2, "{x},{y}");
+        }
     }
 
     #[test]
