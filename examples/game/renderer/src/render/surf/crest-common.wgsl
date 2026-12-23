@@ -3,8 +3,8 @@ struct Crest {
     shore:vec4<f32>, // uphill direction, half-length, instantaneous height
     stage:vec4<f32>, // cross-shore travel, curl, foam, phase
     life:vec4<f32>, // opacity, seed, period, maximum height
-    water:vec4<f32>, // periodic sea coordinate, shore grade, exposure
-    bed:array<vec4<f32>,9>, // nine bathymetric transects at -5, -2, 0 and 2.2 m
+    water:vec4<f32>, // periodic sea coordinate, phase slope, total travel
+    bed:array<vec4<f32>,13>, // thirteen bathymetric transects at -5, -2, 0 and 2.2 m
 };
 @group(1) @binding(3) var<storage,read> crests:array<Crest>;
 
@@ -28,21 +28,21 @@ fn profile(u:f32,c:f32)->vec2<f32>{
     return .5*(2.*b+(-a+d)*t+(2.*a-5.*b+4.*d-e)*t*t+(-a+3.*b-3.*d+e)*t*t*t);
 }
 fn shore_bed(w:Crest,x:f32,z:f32)->f32{
-    let f=clamp(x,0.,1.)*8.;
-    let i=min(7u,u32(f));
+    let f=clamp(x,0.,1.)*12.;
+    let i=min(11u,u32(f));
     let h=mix(w.bed[i],w.bed[i+1u],f-f32(i));
     if z< -2. {return mix(h.x,h.y,max(0.,(z+5.)/3.));}
     if z<0. {return mix(h.y,h.z,(z+2.)*.5);}
     return mix(h.z,h.w,min(1.,z/2.2));
 }
 fn peel(w:Crest,along:f32)->f32{
-    // A section at a time begins to spill. Reverse direction by group.
-    return w.stage.w+.095*along*select(-1.,1.,w.life.y>.5)
-        +.035*sin(5.4*along+SEA_TAU*w.life.y);
+    // The arriving swell reaches successive points along a slanted
+    // shoreline at different times. Fine turbulence roughens the lip.
+    return w.stage.w+w.water.z*along+.022*sin(5.4*along+SEA_TAU*w.life.y);
 }
 fn crest_pos(w:Crest,uv:vec2<f32>)->vec3<f32>{
     let along=uv.x*2.-1.;
-    let fade=1.-smoothstep(.46,1.,abs(along));
+    let fade=1.-smoothstep(.68,1.,abs(along));
     let cycle=peel(w,along);
     let seed=SEA_TAU*w.life.y;
     let lip=smoothstep(.31,.56,uv.y)*(1.-smoothstep(.58,.8,uv.y));
@@ -50,7 +50,7 @@ fn crest_pos(w:Crest,uv:vec2<f32>)->vec3<f32>{
     let curl=w.stage.y*fade*mix(.56,1.,smoothstep(.18,.58,cycle));
     let p=profile(uv.y,curl);
     let bend=.14*sin(along*3.7+seed)+.046*sin(along*10.5+seed+cycle*3.8);
-    let cross=w.stage.x+(p.x+bend+.086*flow*lip)*w.center.w;
+    let cross=w.stage.x+w.water.z*along*w.water.w+(p.x+bend+.086*flow*lip)*w.center.w;
     let offset=w.shore.xy*cross+vec2(-w.shore.y,w.shore.x)*along*w.shore.z;
     let phase=w.water.xy+vec2(offset.x,-offset.y);
     let level=climate.ground.w+water_stage(phase/40.).x;

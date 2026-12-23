@@ -24,6 +24,8 @@ const G: f32 = 9.81;
 const CAPILLARY: f32 = 7.3e-5;
 /// Period in seconds of the repeating spectral phases.
 pub const LOOP: f32 = 300.;
+/// Principal swell heading in horizontal spectrum coordinates.
+pub const SWELL_HEADING: [f32; 2] = [0.48, 0.8773];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Complex {
@@ -216,7 +218,7 @@ impl Spectrum {
     pub fn new(seed: u32) -> Self {
         let swell = Train {
             period: 2.65,
-            direction: [0.48, 0.8773],
+            direction: SWELL_HEADING,
             spread: 12.,
             gamma: 4.9,
         };

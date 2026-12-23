@@ -11,7 +11,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let across=s.uv.x*2.-1.;
     let v=s.uv.y;
     let cycle=peel(w,across);
-    let edge=(1.-smoothstep(.44,.98,abs(across)))*smoothstep(.01,.24,v)*(1.-smoothstep(.74,.98,v));
+    let edge=(1.-smoothstep(.66,.99,abs(across)))*smoothstep(.01,.24,v)*(1.-smoothstep(.74,.98,v));
     let eye=normalize(u.camera.xyz-s.position);
     let seed=w.life.y*29.;
     // Advected ribbons of air break into finer and less coherent bubbles

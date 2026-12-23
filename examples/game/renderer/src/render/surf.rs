@@ -4,9 +4,9 @@ use crate::pose::Rowing;
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
 use distributed_game_world::water::{
     boats::{vessel_pose, HullDisplacement, VesselPose, Wake},
-    breaker::{Breaker, BreakerState},
+    breaker::{Breaker, BreakerState, SwellFront},
     hydraulics::SwashGrid,
-    spectral::{SeaState, Spectrum},
+    spectral::{SeaState, Spectrum, SWELL_HEADING},
 };
 use game_sim::mobpit::{drainage, living};
 mod boat;
@@ -18,9 +18,9 @@ const TRAIL: usize = 112;
 const WAKE_SECTORS: usize = 16;
 const WAKE_BYTES: usize = (12 + WAKE_SECTORS * 2) * 4;
 const SPRAY: usize = 84;
-// Five header vectors followed by nine cross-shore bed transects. The GPU
+// Five header vectors followed by thirteen cross-shore bed transects. The GPU
 // projects the folded mesh back onto this footprint, including at a seam.
-const TRANSECTS: usize = 9;
+const TRANSECTS: usize = 13;
 const CREST_BYTES: usize = (5 + TRANSECTS) * 16;
 const PATCHES: usize = 4;
 const PATCH_X: usize = 10;
@@ -101,7 +101,8 @@ struct Site {
     grade: f32,
     exposure: f32,
     length: f32,
-    phase: f32,
+    lag: f32,
+    peel: f32,
     seed: f32,
 }
 struct Strand {
@@ -138,6 +139,7 @@ struct CrestSupport {
     width: f32,
     length: f32,
     height: f32,
+    lean: f32,
     seed: f32,
 }
 impl CrestSupport {
@@ -151,8 +153,9 @@ impl CrestSupport {
             let x = x.clamp(0., 1.);
             x * x * (3. - 2. * x)
         };
-        let end = 1. - smooth((along.abs() - 0.58) / 0.42);
-        let bend = (along * 3.7 + self.seed * std::f32::consts::TAU).sin() * 0.14;
+        let end = 1. - smooth((along.abs() - 0.68) / 0.32);
+        let bend = (along * 3.7 + self.seed * std::f32::consts::TAU).sin() * 0.14
+            + along * self.lean / self.width;
         let cross = (d[0] * self.direction[0] + d[1] * self.direction[1]) / self.width - bend;
         let face = smooth((cross + 1.) / 1.) * (1. - smooth(cross / 0.85));
         self.height * end * face * 0.78
@@ -237,6 +240,7 @@ struct Boat {
 pub(super) struct Surf {
     seed: u32,
     spectrum: Spectrum,
+    front: SwellFront,
     sites: Vec<Strand>,
     states: HashMap<(i32, i32, u8, u8), BreakerState>,
     patches: Vec<Patch>,
@@ -416,6 +420,7 @@ impl Surf {
         Ok(Self {
             seed: 0,
             spectrum: Spectrum::new(0),
+            front: SwellFront::new(0),
             sites: Vec::new(),
             states: HashMap::new(),
             patches: Vec::new(),
@@ -577,12 +582,14 @@ impl Surf {
         if self.seed != origin.0 {
             self.seed = origin.0;
             self.spectrum = Spectrum::new(origin.0);
+            self.front = SwellFront::new(origin.0);
             self.sites.clear();
             self.states.clear();
             self.patches.clear();
             self.wakes.clear();
             self.last_origin = None;
         }
+        self.front.advance(sea, dt);
         if self.last_origin != Some(origin) || self.clock >= self.refresh {
             let mut survey = Survey { rooms, seconds };
             self.sites = sites(&mut survey, origin, eye + shift, listener + shift, sea);
@@ -608,14 +615,13 @@ impl Surf {
                 site.grade,
                 site.exposure,
                 sea,
-                site.phase,
+                0.,
             ) else {
                 continue;
             };
-            let state = self.states.get(&site.key).map_or_else(
-                || model.sample(wave_time),
-                |previous| model.advance(*previous, dt * sea.rate),
-            );
+            // Every shoal samples the same incoming group, including one
+            // just streamed back in. Retain history only to detect impact.
+            let state = self.front.sample(model, site.lag);
             let before = self.states.insert(site.key, state);
             if before.is_some_and(|old| state.has_collapsed(old)) && !reduced_motion {
                 let patch =
@@ -674,8 +680,8 @@ impl Surf {
                 model.height,
                 phase[0],
                 phase[1],
-                site.grade,
-                site.exposure,
+                site.peel,
+                model.travel,
             ];
             for batch in [&mut self.crest, &mut self.spray] {
                 batch.push(&values);
@@ -690,6 +696,7 @@ impl Surf {
                     width: model.half_width,
                     length: site.length,
                     height: state.height,
+                    lean: site.peel * model.travel,
                     seed: site.seed,
                 });
             }
@@ -1046,7 +1053,8 @@ fn sites(
                 // Follow the downslope ray. A footprint with no open
                 // approach cannot support an incoming wave. On the far
                 // side of a room cut this samples the neighbouring bed.
-                let direction = [gx / grade, gz / grade];
+                let [dx, dy] = SwellFront::refract([gx / grade, -gz / grade], depth);
+                let direction = [dx, -dy];
                 let [near, mid, far] = [1.75, 4., 7.].map(|metres| {
                     let p = [
                         point[0] - f64::from(direction[0] * metres),
@@ -1072,6 +1080,11 @@ fn sites(
                         ^ (i as u32).wrapping_mul(7919)
                         ^ j as u32,
                 ));
+                let length = 1.8 + exposure * 4.15 + seed * 0.45;
+                // Along the mesh tangent (-dz, dx), the rising crest
+                // reaches the end facing the incident swell first.
+                let peel = (length * (dx * SWELL_HEADING[1] - dy * SWELL_HEADING[0]) / 24.)
+                    .clamp(-0.115, 0.115);
                 let site = Site {
                     key: (key.0, key.1, i as u8, j as u8),
                     point,
@@ -1079,11 +1092,12 @@ fn sites(
                     depth,
                     grade,
                     exposure,
-                    length: 1.6 + exposure * 2.6 + seed * 0.65,
-                    phase: seed,
+                    length,
+                    lag: SwellFront::lag([point[0], -point[1]]),
+                    peel,
                     seed,
                 };
-                if Breaker::new(site.depth, site.grade, site.exposure, sea, site.phase).is_none() {
+                if Breaker::new(site.depth, site.grade, site.exposure, sea, 0.).is_none() {
                     continue;
                 }
                 // Prefer a true shoaling face to isolated bumps in the lake bottom.
@@ -1109,7 +1123,8 @@ fn sites(
             let aligned =
                 site.direction[0] * other.direction[0] + site.direction[1] * other.direction[1];
             let gap = if aligned > 0.7 { 4.3 } else { 6.3 };
-            across.hypot(along * gap / f64::from(length * 0.91)) > gap
+            across.hypot(along * gap / f64::from(length * if aligned > 0.9 { 0.78 } else { 0.93 }))
+                > gap
         }) {
             selected.push(site);
         }
