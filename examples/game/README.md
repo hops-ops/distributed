@@ -81,11 +81,28 @@ camera, mesh, lighting and frame loop live in
 crate (Rust 1.100, excluded from this repo's workspace). The Babylon and
 WebGPU pages share their HUD panels and weather palette.
 
+[Habitats](renderer/README.md#habitats-experiment) uses the same live world
+with procedural vegetation, architecture, materials, atmosphere, fire and
+water. Both the grid and habitat views use the surveyed bed for movement
+and collision. A flooded doorway connects the two lowered approaches.
+Press **M** or tap the minimap to see the waterways in either view.
+Point for a depth reading. Tap an opening or use **Passage** to inspect
+the route and its banks for five metres either side of the room boundary.
+The [water guide](renderer/README.md#how-a-water-crossing-works) covers
+the shared geometry, handoff and headless checks.
+
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
 examples/game/run.sh mobpit
-# → http://localhost:5173/mobpit/webgpu/
+# → http://localhost:5173/ to choose a starting room
+# → http://localhost:5173/mobpit/webgpu/ for the grid
 ```
+
+In the [world atlas](http://localhost:5173/), choose Meadow Ford and hold
+**W** to wade from bank to bank across the northern boundary. **B** opens
+weather, vegetation, masonry, fire, water and sound controls. The
+[port evaluation](renderer/ports/evaluation.md) records the game features,
+the remaining host APIs and release measurements.
 
 The page keeps `client.ts` for watches, handoffs and the input pacer. The
 predicted step and the room meshes call `pit_step` / `pit_room` / `terrain`
@@ -98,6 +115,13 @@ client and opens the Babylon page in the same room. See
 `npm run check` and the default `vite build` do not require the wasm
 artifact. `WEBGPU=1 npx vite build` includes the page after `build.sh`.
 
+A Mob Pit room keeps its movement surface for its full activation. All active
+players in that room share the terrain survey. Alternating rooms in a single
+worker therefore costs one movement step per command. After a cold alarm,
+an aggregate whose runtime name is unavailable may reopen its single stored
+event stream only if the type and the namespace-derived object ID match.
+An activation error stays local to that object.
+
 **Room streaming and recovery.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)
 and Playwright Chromium installed. The command builds this checkout's JS SDK,
@@ -105,8 +129,10 @@ server, cells, generated game client and renderer. For an existing Chromium
 installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup,
 rerun just the browser tests with `cd examples/game/client && npm run test:streaming`.
 Rebuild the SDK after SDK edits. Both commands use temporary rooms and guests.
-The ordinary game smoke suite also runs the Babylon crossing, reload and
-worker-failure cases via `npm run test:arrival`. Those tests need Chromium
+The ordinary game smoke suite runs the quick water survey against the
+freshly generated game Wasm. Use `npm run test:water -- --sweep` in the
+client directory for the wider survey across 256 additional seeds. Smoke
+also runs the Babylon crossing, reload and worker-failure cases via `npm run test:arrival`. Those tests need Chromium
 and the normal game build. They can run without a WebGPU device.
 
 Babylon draws a 5×5 area. A dedicated worker prepares the four strips just
@@ -649,8 +675,8 @@ celld an observer is a **passive watcher**: it never counts as occupancy
 (a room with only watchers stops ticking, goes dormant and hibernates, and
 lets its watchers go) and never wakes a sleeping room (its Hello is
 refused with `ASLEEP`; the page retries every 3 s and shows nothing
-meanwhile — the HUD counts rooms watched and asleep, the minimap outlines
-the watched ones). **Wake rooms in reach** (HUD toggle, key N, on by
+meanwhile — the HUD counts rooms watched and asleep, the minimap marks
+the watched rooms). **Wake rooms in reach** (HUD toggle, key N, on by
 default and remembered per browser; the same on the SvelteKit page): rooms
 connect only through the four mid-wall doorways, so only those four
 neighbours can be woken — corner rooms never are. Within 11 m of a doorway
@@ -663,8 +689,9 @@ before you step through. Both thresholds stay below the 20 m from the
 middle of the room to any doorway: at most **two** rooms are kept awake
 (the two doorways of a corner) and none from the middle. The rule is shared
 Rust (`game_sim::mobpit::rooms_in_reach`, a `#[game_pure]` the pages run as
-WASM). The minimap draws a room kept awake with a solid cyan border (dashed:
-watched only). Off: every neighbour is a passive watcher, as before.
+WASM). The minimap marks a room kept awake with solid cyan corners.
+Dashed corners indicate a passive watch. With the toggle off, every
+neighbour is a passive watcher.
 *Abuse bound:* a watcher wakes a room only when its ticket carries the
 `wake` grant, and the ticket routes (`/dev/ticket`, the SvelteKit
 `/api/game/ticket`) grant it only for rooms within two doorways of the room
@@ -683,15 +710,15 @@ respawn timer, and the room's kill count) and goes **dormant**; after
 `ZONE_HIBERNATE_AFTER_MS` (10 s) it is **hibernated**: dropped from memory,
 the snapshot in celld's object storage. Coming back wakes it and restores
 the mobs as you left them (the dead stay dead until their respawn), with
-a toast. The minimap (bottom right) shows every known room live from the
+a toast. The minimap shows every known room live from the
 `zone_status` read model — active, dormant, asleep, never ran — fed by
 each room's lifecycle facts into its `zone-activity/{room}` cell, whose
 events reach the services through the outbox Queue relay.
 
 **Hoods, boroughs, the city.** Rooms group into hoods (3 × 3 rooms) and
 hoods into boroughs (3 × 3 hoods, 9 × 9 rooms) under one city
-(`game_sim::mobpit::{hood_of, borough_of}`; minimap: purple hood borders,
-yellow borough borders). Every hood has one seeded **boss room**
+(`game_sim::mobpit::{hood_of, borough_of}`). In debug view the map uses
+purple hood borders and yellow borough borders. Every hood has one seeded **boss room**
 (`boss_room`, shared Rust: rooms, cells and the page agree) whose boss
 (tier 4, a red tower) hits hard. Each tier is an **aggregate cell** on
 celld (`server/tiers`, `mobpit_tiers`), with its own schedule:
