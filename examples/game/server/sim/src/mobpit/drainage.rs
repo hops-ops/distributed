@@ -279,6 +279,7 @@ pub(super) fn inlet(seed: u32, cell: Cell, step: Cell) -> Option<Inlet> {
 
 struct Relief {
     open: u8,
+    apron: water::coast::TidalApron,
     hills: Vec<Hill>,
     holes: Vec<Hole>,
     flat: Vec<(f32, f32, f32)>,
@@ -294,6 +295,12 @@ impl Relief {
             .collect();
         Self {
             open: open_sides(seed, cell),
+            apron: water::coast::TidalApron::new(grid::mix(
+                seed,
+                7904,
+                cell.0.div_euclid(3),
+                cell.1.div_euclid(3),
+            )),
             hills: room_hills(seed, cell),
             holes: room_holes(seed, cell),
             flat: ramp_and_platform_circles(seed, cell),
@@ -329,17 +336,19 @@ impl Relief {
 
     // Keep the ground level under foundations and ramps. Force the rim of
     // a trench above the water table, including under a stepping stone.
-    fn clearance(&self, x: f32, y: f32, mut d: f32) -> f32 {
+    fn clearance(&self, x: f32, y: f32, mut d: f32, exposure: f32) -> f32 {
         for h in &self.holes {
             d = d.min((x - h.x1).max(h.x0 - x).max(y - h.y1).max(h.y0 - y) - 0.55);
         }
-        for &(ox, oy, r, _) in &self.levels {
+        for (ox, oy, r) in self
+            .levels
+            .iter()
+            .map(|&(a, b, r, _)| (a, b, r))
+            .chain(self.flat.iter().map(|&(a, b, r)| (a, b, r + 0.25)))
+        {
             let (dx, dy) = (x - ox, y - oy);
-            d = d.min((dx * dx + dy * dy).sqrt() - r);
-        }
-        for &(fx, fy, fr) in &self.flat {
-            let (dx, dy) = (x - fx, y - fy);
-            d = d.min((dx * dx + dy * dy).sqrt() - fr - 0.25);
+            let distance = (dx * dx + dy * dy).sqrt();
+            d = d.min(self.apron.clearance([dx, dy], distance, r, exposure));
         }
         d
     }
@@ -449,12 +458,17 @@ impl Catchment {
             }
         };
         let (sx, sy) = (nearby(x), nearby(y));
+        // Leave the channel through the doorway and its upstream approach
+        // open. Only exposed ocean foundations build a leeward sand spit.
+        let exposure =
+            ease((field.water.sea - 0.18) / 0.72) * ease((px.abs().min(py.abs()) - 2.3) / 3.2);
         for b in sy.min(0)..=sy.max(0) {
             for a in sx.min(0)..=sx.max(0) {
                 clearance = at(a, b).clearance(
                     x - a as f32 * ROOM_SIZE,
                     y - b as f32 * ROOM_SIZE,
                     clearance,
+                    exposure,
                 );
             }
         }

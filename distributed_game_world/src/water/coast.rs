@@ -11,6 +11,58 @@ pub(super) fn foreshore(marine: f32) -> f32 {
     marine - 0.107 * beach
 }
 
+/// A tidal apron around a headland, rock or dry foundation. A long
+/// depositional tail forms in its lee, with shorter scallops on the
+/// shoulders. Adjacent sites can share the same prevailing swell.
+#[derive(Clone, Copy, Debug)]
+pub struct TidalApron {
+    lee: [f32; 2],
+    shear: f32,
+}
+
+impl TidalApron {
+    pub fn new(key: u32) -> Self {
+        let bits = crate::variation(key);
+        // Half-integer components keep the normal well defined even for
+        // keys whose variation is zero. No platform-dependent angle math.
+        let x = (bits & 65535) as f32 - 32767.5;
+        let y = (bits >> 16) as f32 - 32767.5;
+        let length = (x * x + y * y).sqrt();
+        Self {
+            lee: [x / length, y / length],
+            shear: crate::fraction(key ^ 0x2f93_431b) * 2. - 1.,
+        }
+    }
+
+    /// Effective distance in metres from the protected footprint. Supply
+    /// the displacement from its centre, measured centre distance, radius
+    /// and a 0..1 marine exposure. Apply before the final bank grade pass.
+    /// Both the dry interior and the offshore bed are invariant.
+    pub fn clearance(self, [x, y]: [f32; 2], distance: f32, radius: f32, exposure: f32) -> f32 {
+        let rim = distance - radius;
+        if rim <= 0. || rim >= 5.8 || exposure <= 0. || distance <= 0. {
+            return rim;
+        }
+        let [dx, dy] = self.lee;
+        let u = (dx * x + dy * y) / distance;
+        let v = (dx * y - dy * x) / distance;
+        // Directional harmonics stay continuous across the back of the
+        // bank. Different sized rocks shelter different lengths of sand.
+        let broad = u * u - v * v;
+        let fingers = u * (u * u - 3. * v * v);
+        let cross = 4. * u * v * broad;
+        let spacing = (radius * 0.34).clamp(0.35, 1.);
+        let tail = (0.28 * u
+            + 0.24 * broad
+            + 0.21 * fingers
+            + cross * (0.16 * self.shear + 0.19 * spacing)
+            - 0.09)
+            .clamp(-0.46, 0.60);
+        let taper = rim.min(2.25) * (1. - smooth(2.25, 5.8, rim));
+        rim - tail * taper * exposure.min(1.)
+    }
+}
+
 #[cfg(feature = "presentation")]
 mod wrack;
 
@@ -105,6 +157,36 @@ impl Coast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidal_tails_grade_outward_and_preserve_both_ends_of_the_shelf() {
+        for seed in [0, 5, 422, u32::MAX] {
+            let apron = TidalApron::new(seed);
+            let mut min = 3_f32;
+            let mut max = 0_f32;
+            for angle in 0..72 {
+                let (x, y) = (angle as f32 * std::f32::consts::TAU / 72.).sin_cos();
+                let mut last = f32::NEG_INFINITY;
+                for step in 0..=168 {
+                    let r = step as f32 * 0.05;
+                    let sample = |wet| apron.clearance([x * r, y * r], r, 2., wet);
+                    let d = sample(1.);
+                    assert_eq!(sample(0.), r - 2.);
+                    assert!(d > last, "reversed at {r} along {x},{y}");
+                    assert!((sample(0.5) - (d + r - 2.) * 0.5).abs() < 1e-5);
+                    if !(2. ..7.8).contains(&r) {
+                        assert_eq!(d, r - 2.);
+                    }
+                    if step == 80 {
+                        min = min.min(d);
+                        max = max.max(d);
+                    }
+                    last = d;
+                }
+            }
+            assert!(min < 1.1 && max > 2.5);
+        }
+    }
 
     #[test]
     fn the_intertidal_shelf_recedes_without_reversing_the_seaward_grade() {

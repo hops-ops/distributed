@@ -49,25 +49,47 @@ pub(super) fn append(
 ) {
     let initial = stand.len();
     let room_seed = grid::mix(ctx.seed, 0x462a, ctx.x, ctx.y);
-    for o in &layout.obstacles {
+    // Raised boxes and wedges reserve the same circumscribed clearance
+    // as the terrain survey. Zero-height platforms cross holes and have no
+    // shoreline community of their own. Distinct salts retain stable keys
+    // if an unrelated kind of foundation is added to this room.
+    let rectangle = |x0: f32, y0: f32, x1: f32, y1: f32, salt| {
+        let hx = (x1 - x0) * 0.5;
+        let hy = (y1 - y0) * 0.5;
+        ([x0 + hx, y0 + hy], hx.hypot(hy) + 0.25, salt)
+    };
+    let aprons = layout
+        .platforms
+        .iter()
+        .filter(|p| p.height > 0.)
+        .map(|p| rectangle(p.x0, p.y0, p.x1, p.y1, 0x84a3))
+        .chain(
+            layout
+                .ramps
+                .iter()
+                .filter(|r| r.height > 0.)
+                .map(|r| rectangle(r.x0, r.y0, r.x1, r.y1, 0x9472)),
+        )
+        .chain(layout.obstacles.iter().map(|o| ([o.x, o.y], o.r, 0)));
+    for ([cx, cz], radius, salt) in aprons {
         let key = botany::cell_seed(
-            room_seed,
-            (o.x * 100.).round() as i32,
-            (o.y * 100.).round() as i32,
+            room_seed ^ salt,
+            (cx * 100.).round() as i32,
+            (cz * 100.).round() as i32,
         );
         let r = |salt| grid::unit(variation(key ^ salt));
         let start = TAU * r(0xa5);
         let wet = (0..8)
             .filter(|&i| {
                 let angle = start + TAU * i as f32 / 8.;
-                let reach = o.r + 3.5;
-                let point = [o.x + reach * angle.cos(), o.y + reach * angle.sin()];
+                let reach = radius + 3.5;
+                let point = [cx + reach * angle.cos(), cz + reach * angle.sin()];
                 terrain
                     .surface(point[0], point[1])
                     .is_some_and(|(h, _)| water_depth(h) > 0.16)
             })
             .count();
-        if wet < 3 || drainage::survey(ctx.seed, (ctx.x, ctx.y), o.x, o.y).sea < 0.25 {
+        if wet < 3 || drainage::survey(ctx.seed, (ctx.x, ctx.y), cx, cz).sea < 0.25 {
             continue;
         }
         // Two or three asymmetric clusters rather than a planted ring.
@@ -82,9 +104,9 @@ pub(super) fn append(
             // sand rim. The outer apron may extend farther on one aspect.
             let center = (0..7)
                 .filter_map(|i| {
-                    let d = o.r + 0.80 + i as f32 * 0.32;
-                    let x = o.x + d * cos;
-                    let z = o.y + d * sin;
+                    let d = radius + 0.80 + i as f32 * 0.32;
+                    let x = cx + d * cos;
+                    let z = cz + d * sin;
                     let (h, _) = sample(terrain, x, z)?;
                     let score = (-water_depth(h) - target).abs();
                     (!occupied(x, z)).then_some(([x, z], score))
@@ -181,6 +203,46 @@ mod tests {
     use crate::habitat::reserved;
     use distributed_game_world::botany::{Detail, Mesh};
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn flooded_raised_platforms_have_fringe_outside_the_collision_plane() {
+        let mut total = 0;
+        for (x, y) in [(6, 8), (6, 9)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let ground = terrain(&ctx);
+            let mut platforms = layout.clone();
+            platforms.obstacles.clear();
+            platforms.ramps.clear();
+            let mut roots = Vec::new();
+            append(&mut roots, &ctx, &platforms, &ground, |x, y| {
+                reserved(&layout, x, y)
+            });
+            assert!(roots.iter().all(|root| {
+                let [x, h, y] = root.position;
+                ground.surface(x, y).unwrap().0 == h
+                    && platforms.platforms.iter().all(|p| {
+                        x < p.x0 - 0.5 || x > p.x1 + 0.5 || y < p.y0 - 0.5 || y > p.y1 + 0.5
+                    })
+            }));
+            assert!(roots.len() <= MAX_ROOTS);
+            total += roots.len();
+            eprintln!("pit.{x}.{y}: {} raised-platform fringe roots", roots.len());
+            for p in &mut platforms.platforms {
+                p.height = 0.;
+            }
+            let mut stepping_stones = Vec::new();
+            append(&mut stepping_stones, &ctx, &platforms, &ground, |x, y| {
+                reserved(&layout, x, y)
+            });
+            assert!(stepping_stones.is_empty());
+        }
+        assert!(total >= 12, "{total} raised-platform roots");
+    }
 
     #[test]
     fn islands_have_bounded_seeded_fringe_on_the_real_bank() {
