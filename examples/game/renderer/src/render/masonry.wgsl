@@ -6,6 +6,7 @@
 @group(1) @binding(5) var relief_sampler:sampler;
 var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
+var<private> window_pixel:f32;
 
 fn raw_craft(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
 fn craft(s:VertexOut)->i32{
@@ -30,7 +31,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var substrate=textureSample(relief_layers,relief_sampler,uv,3);
     if climate.region_stone.w>0. {
         // Terrain cuts and lava crust retain their hazard markings.
-        let amount=select(climate.region_stone.w,0.,id>=11);
+        let amount=select(climate.region_stone.w,0.,raw_craft(s)>=11);
         albedo=mix(albedo,textureSample(pigment_layers,pigment_sampler,uv,11+layer),amount);
         craft_detail=mix(craft_detail,textureSample(relief_layers,relief_sampler,uv,11+layer),amount);
         base_stone=mix(base_stone,textureSample(pigment_layers,pigment_sampler,uv,14),amount);
@@ -49,6 +50,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let dy=dpdy(s.view_position);
     let stx=dpdx(uv);
     let sty=dpdy(uv);
+    window_pixel=clamp(max(length(stx),length(sty)),.004,.10);
     let n=normalize(s.normal);
     let perp_y=cross(dy,n);
     let perp_x=cross(n,dx);
@@ -68,7 +70,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
     var masonry=s.color.rgb*patina*wear;
-    if climate.region_stone.w>0. && id<11 {
+    if climate.region_stone.w>0. && raw_craft(s)<11 {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
         if id>=6 { dye=climate.region_accent.rgb; }
@@ -87,6 +89,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let scale=select((.83+.38*s.color.rgb)*1.28,.86+.17*s.color.rgb,u.custom[0].z>.5);
         masonry=pigment*scale*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
     }
+    // A pane reflects the outside and transmits the light behind it.
+    // Leave only a trace of tinted diffuse pigment on its surface.
+    if id==10 && s.uv1.x<0. { masonry=s.color.rgb*.055; }
     let up=smoothstep(.21,.94,s.local_normal.y);
     var frost=deposits.x*up*select(1.,0.,id==12);
     if id==8 && frost>.0 {

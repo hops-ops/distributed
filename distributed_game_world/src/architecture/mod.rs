@@ -176,6 +176,9 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     pub hearths: Vec<FireBowl>,
     pub placements: Vec<Placement>,
+    /// Glass vertices of each glazed window, excluding its timberwork.
+    /// A renderer can project the whole opening as one view into a room.
+    pub windows: Vec<std::ops::Range<usize>>,
 }
 
 impl Mesh {

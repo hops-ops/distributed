@@ -683,7 +683,8 @@ impl Environment {
                 radiance[i * 2 + 1] = placement.radius;
             }
         }
-        let uv = architecture::facade_uv(&structures);
+        let mut uv = architecture::facade_uv(&structures);
+        architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
         let mut stone = mesh_from(structures.positions, uv, structures.indices)?;
         stone.set_attribute(
             "uv1",

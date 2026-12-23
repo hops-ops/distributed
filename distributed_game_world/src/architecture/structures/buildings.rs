@@ -147,6 +147,49 @@ impl BuildingStyle {
     }
 }
 
+/// One wall's evenly spaced openings. The street door uses the same bay
+/// centers as the landing, framing and engaged columns.
+#[derive(Clone, Copy)]
+struct Bays {
+    count: u8,
+    spacing: f32,
+    panel_width: f32,
+    door: bool,
+}
+
+impl Bays {
+    fn new(half_width: f32, desired: u8, door: bool, vernacular: bool, columns: bool) -> Self {
+        let slots = desired + u8::from(!vernacular && door);
+        let count = slots.min((half_width * 2. / 0.32).floor().max(1.) as u8);
+        let spacing = 1.65 * half_width / count as f32;
+        // Make room for columns in the intervening wall piers.
+        let panel_width = spacing * if columns { 0.70 } else { 0.78 };
+        Self {
+            count,
+            spacing,
+            panel_width,
+            door,
+        }
+    }
+
+    fn center(self, bay: u8) -> f32 {
+        self.spacing * (bay as f32 + 0.5 - self.count as f32 * 0.5)
+    }
+
+    fn is_door(self, bay: u8) -> bool {
+        self.door && bay == self.count / 2
+    }
+
+    fn door_center(self) -> Option<f32> {
+        self.door.then(|| self.center(self.count / 2))
+    }
+
+    fn outer_half(self) -> f32 {
+        // Includes projecting lintel and sill.
+        self.panel_width * 0.55
+    }
+}
+
 fn panel(
     mesh: &mut Mesh,
     frame: Frame,
@@ -156,119 +199,161 @@ fn panel(
     door: bool,
 ) {
     let half = width * 0.5;
+    let top = sill + height;
+    let jamb = (width * 0.11).min(height * 0.10);
+    let projection = (width * 0.095).min(0.055);
     let at = |x: f32, y: f32, relief: f32| frame.point([x, y, z + relief]);
-    // Recessed impression: carved lintel, sill and dark reveal surround
-    // the bright inset glass. None of these exceed the reserved site.
-    let rect = |mesh: &mut Mesh, [l, b, r, t]: [f32; 4], depth, color, surface| {
-        mesh.face_as(
-            &[
-                at(l, b, depth),
-                at(r, b, depth),
-                at(r, t, depth),
-                at(l, t, depth),
-            ],
-            color,
-            surface,
-        );
-    };
-    rect(
-        mesh,
-        [x - half, sill, x + half, sill + height],
-        0.006,
-        style.trim,
-        Surface::Timber,
-    );
-    rect(
-        mesh,
+    let ring = |[l, b, r, t]: [f32; 4], depth| {
         [
-            x - half * 0.86,
-            sill + 0.025,
-            x + half * 0.86,
-            sill + height - 0.025,
-        ],
-        0.009,
-        tint(style.trim, 0.32),
+            at(l, b, depth),
+            at(r, b, depth),
+            at(r, t, depth),
+            at(l, t, depth),
+        ]
+    };
+    let rect = |mesh: &mut Mesh, bounds, depth, color, surface| {
+        mesh.face_as(&ring(bounds, depth), color, surface);
+    };
+    let outer = [x - half, sill, x + half, top];
+    let inner = [x - half + jamb, sill + jamb, x + half - jamb, top - jamb];
+    let base = ring(outer, projection * 0.07);
+    let raised = ring(outer, projection);
+    let reveal = ring(inner, projection * 0.35);
+    // A dark recessed lining and deep, chamfered timber surround catch
+    // light on both the jamb and the edge of the frame.
+    rect(
+        mesh,
+        inner,
+        projection * 0.20,
+        tint(style.trim, 0.28),
         Surface::Timber,
     );
-    let pane = if door {
-        tint(style.trim, 0.62)
-    } else {
-        style.window_color
-    };
-    let top = sill + height - 0.065;
-    if door {
-        rect(
-            mesh,
-            [x - half * 0.70, sill + 0.06, x + half * 0.70, top],
-            0.012,
-            pane,
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        mesh.face_as(
+            &[base[i], base[j], raised[j], raised[i]],
+            tint(style.trim, 0.74),
             Surface::Timber,
         );
+        mesh.face_as(
+            &[raised[i], raised[j], reveal[j], reveal[i]],
+            tint(style.trim, [0.91, 0.98, 1.12, 1.04][i]),
+            Surface::Timber,
+        );
+    }
+
+    let [l, b, r, t] = inner;
+    let depth = projection * 0.39;
+    if door {
+        // Separate boards reveal the shadow lines between planks; hinges
+        // and a projecting bronze latch read clearly from the street.
+        let plank = (r - l) / 5.;
+        let joint = (plank * 0.035).min(0.004);
+        for (i, shade) in [0.73, 0.87, 0.79, 0.94, 0.83].into_iter().enumerate() {
+            let a = l + plank * i as f32;
+            rect(
+                mesh,
+                [a + joint, b, a + plank - joint, t],
+                depth,
+                tint(style.trim, shade),
+                Surface::Timber,
+            );
+        }
+        let hardware_depth = projection * 0.31;
+        for f in [0.23, 0.76] {
+            let y = b + (t - b) * f;
+            frame.block_as(
+                mesh,
+                [l + (r - l) * 0.10, y, z + depth],
+                [(r - l) * 0.20, jamb * 0.48, hardware_depth],
+                tint(style.trim, 0.47),
+                Surface::Metal,
+            );
+        }
+        let latch_x = l + (r - l) * 0.82;
+        let latch_y = b + (t - b) * 0.52;
+        frame.block_as(
+            mesh,
+            [latch_x, latch_y - jamb * 0.8, z + depth],
+            [jamb * 0.72, jamb * 1.60, hardware_depth],
+            tint(GOLD, 0.64),
+            Surface::Metal,
+        );
+        frame.block_as(
+            mesh,
+            [
+                latch_x - jamb * 0.32,
+                latch_y,
+                z + depth + hardware_depth * 0.6,
+            ],
+            [jamb * 1.26, jamb * 0.34, hardware_depth],
+            GOLD,
+            Surface::Metal,
+        );
     } else {
-        let middle = sill + height * 0.58;
-        for (i, [l, b, r, t]) in [
-            [x - half * 0.70, sill + 0.06, x, middle],
-            [x, sill + 0.06, x + half * 0.70, middle],
-            [x - half * 0.70, middle, x, top],
-            [x, middle, x + half * 0.70, top],
+        let middle = b + (t - b) * 0.58;
+        let bar = (width * 0.038).min((t - b) * 0.10);
+        let first = mesh.materials.len();
+        for (i, bounds) in [
+            [l, b, x - bar, middle - bar],
+            [x + bar, b, r, middle - bar],
+            [l, middle + bar, x - bar, t],
+            [x + bar, middle + bar, r, t],
         ]
         .into_iter()
         .enumerate()
         {
             rect(
                 mesh,
-                [l, b, r, t],
-                0.012,
-                tint(pane, [0.78, 0.96, 1.03, 0.88][i]),
+                bounds,
+                depth,
+                tint(style.window_color, [0.78, 0.96, 1.03, 0.88][i]),
                 Surface::Crystal,
             );
         }
+        mesh.windows.push(first..mesh.materials.len());
+        rect(
+            mesh,
+            [x - bar, b, x + bar, t],
+            projection * 0.68,
+            style.trim,
+            Surface::Timber,
+        );
+        rect(
+            mesh,
+            [l, middle - bar, x - bar, middle + bar],
+            projection * 0.68,
+            style.trim,
+            Surface::Timber,
+        );
+        rect(
+            mesh,
+            [x + bar, middle - bar, r, middle + bar],
+            projection * 0.68,
+            style.trim,
+            Surface::Timber,
+        );
     }
+
+    let threshold = if door {
+        height * 0.04 / 0.78
+    } else {
+        jamb * 0.55
+    };
     frame.block_as(
         mesh,
-        [x, sill - 0.024, z + 0.006],
-        [width * 1.13, 0.045, 0.045],
+        [x, sill - threshold, z + projection * 0.38],
+        [width * 1.10, threshold + jamb * 0.21, projection * 1.9],
         tint(style.wall, 1.13),
         Surface::Masonry,
     );
     frame.block_as(
         mesh,
-        [x, sill + height - 0.012, z + 0.006],
-        [width * 1.18, 0.06, 0.044],
+        [x, top - jamb * 0.32, z + projection * 0.39],
+        [width * 1.10, jamb * 0.68, projection * 1.75],
         style.trim,
         Surface::Timber,
     );
-    if door {
-        rect(
-            mesh,
-            [
-                x + half * 0.34,
-                sill + height * 0.53,
-                x + half * 0.53,
-                sill + height * 0.58,
-            ],
-            0.017,
-            GOLD,
-            Surface::Metal,
-        );
-    } else {
-        let bar = (width * 0.043).clamp(0.009, 0.027);
-        rect(
-            mesh,
-            [x - bar, sill + 0.06, x + bar, top],
-            0.017,
-            style.trim,
-            Surface::Timber,
-        );
-        let middle = sill + height * 0.58;
-        rect(
-            mesh,
-            [x - half * 0.70, middle - bar, x + half * 0.70, middle + bar],
-            0.017,
-            style.trim,
-            Surface::Timber,
-        );
-    }
 }
 
 fn rectangular_roof(
@@ -279,7 +364,9 @@ fn rectangular_roof(
     rise: f32,
     style: BuildingStyle,
 ) {
-    let [x, z] = half.map(|v| v * 1.17);
+    // The wall is inscribed in at most 88% of the reserved radius.
+    // Preserve a small overhang even when the eaves reach collision height.
+    let [x, z] = half.map(|v| v * 1.13);
     let corners = |x: f32, z: f32, y: f32| {
         [[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]].map(|[u, v]| frame.point([u * x, y, v * z]))
     };
@@ -668,20 +755,41 @@ fn facade_columns(
     half: [f32; 2],
     floor_height: f32,
     style: BuildingStyle,
+    bays: Bays,
 ) {
     if style.columns == 0 {
         return;
     }
     let [x, z] = half;
-    let count = style.columns.min((2. * x / 0.23).round().max(1.) as u8);
-    let radius = (x / (count as f32 * 5. + 2.)).clamp(0.023, 0.095);
+    let edge = (x * 0.12).clamp(0.035, 0.13);
     let height = (floor_height * 0.91).max(0.4);
-    for i in 0..count {
-        let u = if count == 1 {
-            0.
+    // Use the solid intervals between the openings, including the two
+    // end piers. Keep the widest capital clear of window and door trim.
+    let mut piers = Vec::new();
+    let mut lo = -x + edge;
+    for bay in 0..=bays.count {
+        let hi = if bay == bays.count {
+            x - edge
         } else {
-            ((i as f32 / (count - 1) as f32) * 2. - 1.) * x * 0.88
+            bays.center(bay) - bays.outer_half()
         };
+        let radius = ((hi - lo) / 3.0).min(0.095);
+        if radius >= 0.012 {
+            piers.push(((lo + hi) * 0.5, radius));
+        }
+        lo = bays.center(bay) + bays.outer_half();
+    }
+    let count = usize::from(style.columns).min(piers.len());
+    if count == 0 {
+        return;
+    }
+    for i in 0..count {
+        let index = if count == 1 {
+            piers.len() / 2
+        } else {
+            i * (piers.len() - 1) / (count - 1)
+        };
+        let (u, radius) = piers[index];
         let p = frame.point([u, 0.25, z + radius * 0.28]);
         mesh.lathe_tagged(
             p,
@@ -715,13 +823,84 @@ fn facade_columns(
             0.08,
         );
     }
+    let relief = piers.iter().map(|p| p.1).fold(0., f32::max);
     frame.block_as(
         mesh,
-        [0., 0.25 + height, z + radius * 0.28],
-        [2.03 * x, 0.07, radius * 2.30],
+        [0., 0.25 + height, z + relief * 0.28],
+        [2.03 * x, 0.07, relief * 2.30],
         tint(style.wall, 1.17),
         Surface::Masonry,
     );
+}
+
+/// Timber stays in the apron under the glazing. On the street wall its
+/// two rail fields terminate at the door jambs, even for an off-center bay.
+fn under_window_rails(
+    mesh: &mut Mesh,
+    frame: Frame,
+    [width, depth]: [f32; 2],
+    [base, height]: [f32; 2],
+    edge: f32,
+    bays: Bays,
+    style: BuildingStyle,
+) {
+    let y = base + height * 0.23;
+    let thickness = (edge * 0.58).min(height * 0.07);
+    let intervals = if let Some(x) = bays.door_center() {
+        let clear = bays.outer_half() + thickness * 0.25;
+        [[-width, x - clear], [x + clear, width]]
+    } else {
+        [[-width, width], [0., 0.]]
+    };
+    for [lo, hi] in intervals {
+        let span = hi - lo;
+        if span <= thickness * 2. {
+            continue;
+        }
+        frame.block_as(
+            mesh,
+            [(lo + hi) * 0.5, y, depth],
+            [span, thickness, edge * 0.48],
+            style.trim,
+            Surface::Timber,
+        );
+        // The diagonal feet bear on the sole plate. A short door post
+        // closes each rail against the jamb instead of hanging in plaster.
+        frame.block_as(
+            mesh,
+            [(lo + hi) * 0.5, base, depth],
+            [span, thickness, edge * 0.52],
+            tint(style.trim, 0.85),
+            Surface::Timber,
+        );
+        if let Some(door) = bays.door_center() {
+            let jamb = if hi < door {
+                hi - thickness * 0.5
+            } else {
+                lo + thickness * 0.5
+            };
+            frame.block_as(
+                mesh,
+                [jamb, base, depth],
+                [thickness, y - base + thickness, edge * 0.56],
+                style.trim,
+                Surface::Timber,
+            );
+        }
+        let r = (thickness * 0.36).min(span * 0.06);
+        // The short knees support the rail from below, with enough margin
+        // for the brace's thickness at either end of a narrow rail field.
+        for sign in [-1., 1.] {
+            let mid = (lo + hi) * 0.5;
+            let lower = frame.point([
+                mid + sign * (span * 0.5 - r * 1.5),
+                base + thickness * 0.65,
+                depth + r * 0.4,
+            ]);
+            let upper = frame.point([mid + sign * span * 0.27, y + r * 0.5, depth + r * 0.4]);
+            mesh.limb_as(lower, upper, [r, r], style.trim, 4, Surface::Timber);
+        }
+    }
 }
 
 fn residential(
@@ -828,52 +1007,30 @@ fn residential(
                 style.window_bays.saturating_sub(1).max(1)
             };
             // The observed frontage counts window bays. Imported designs
-            // get a separate entrance bay on the ground floor rather than
-            // losing one of those observed glazed openings.
-            let slots = desired + u8::from(!vernacular && floor == 0 && side == 0);
-            let n = slots.min((width * 2. / 0.32).floor().max(1.) as u8);
-            let spacing = 1.65 * width / n as f32;
+            // get a separate entrance bay on the ground floor.
+            let door = floor == 0 && side == 0;
+            let columns = door && style.columns > 0;
+            let bays = Bays::new(width, desired, door, vernacular, columns);
             if vernacular && recipe == Recipe::House && style.frontage > 1.40 {
-                // Timber rails and short diagonal braces are visible even
-                // when a compact cottage only accommodates one window bay.
-                f.block_as(
+                under_window_rails(
                     mesh,
-                    [0., base + floor_height * 0.27, depth],
-                    [2. * width, edge * 0.58, edge * 0.48],
-                    style.trim,
-                    Surface::Timber,
+                    f,
+                    [width, depth],
+                    [base, floor_height],
+                    edge,
+                    bays,
+                    style,
                 );
-                for sign in [-1., 1.] {
-                    let lower = f.point([
-                        sign * width * 0.90,
-                        base + floor_height * 0.27,
-                        depth + 0.012,
-                    ]);
-                    let upper = f.point([
-                        sign * width * 0.64,
-                        base + floor_height * 0.40,
-                        depth + 0.012,
-                    ]);
-                    mesh.limb_as(
-                        lower,
-                        upper,
-                        [edge * 0.28, edge * 0.28],
-                        style.trim,
-                        4,
-                        Surface::Timber,
-                    );
-                }
             }
-            for j in 0..n {
-                let u = spacing * (j as f32 + 0.5 - n as f32 * 0.5);
-                let door = floor == 0 && side == 0 && j == n / 2;
+            for bay in 0..bays.count {
+                let door = bays.is_door(bay);
                 let sill = base + floor_height * if door { 0.04 } else { 0.34 };
                 let window_height = floor_height * if door { 0.78 } else { 0.49 };
                 panel(
                     mesh,
                     f,
-                    [u, sill, depth],
-                    [spacing * 0.78, window_height],
+                    [bays.center(bay), sill, depth],
+                    [bays.panel_width, window_height],
                     style,
                     door,
                 );
@@ -881,14 +1038,9 @@ fn residential(
         }
     }
     if vernacular && matches!(recipe, Recipe::House | Recipe::Guildhall) {
-        let bays = style.window_bays.min((2. * x / 0.32).floor().max(1.) as u8);
-        let spacing = 1.65 * x / bays as f32;
-        let door_x = if bays.is_multiple_of(2) {
-            0.5 * spacing
-        } else {
-            0.
-        };
-        let width = spacing * 1.05;
+        let bays = Bays::new(x, style.window_bays, true, vernacular, style.columns > 0);
+        let door_x = bays.door_center().expect("street wall has a door");
+        let width = bays.spacing * 1.05;
         let end = ((radius * 0.94).powi(2) - (door_x.abs() + width * 0.5).powi(2))
             .max(z * z)
             .sqrt();
@@ -910,7 +1062,8 @@ fn residential(
         );
     }
     let eave = y + height;
-    facade_columns(mesh, frame, half, floor_height, style);
+    let street_bays = Bays::new(x, style.window_bays, true, vernacular, style.columns > 0);
+    facade_columns(mesh, frame, half, floor_height, style, street_bays);
     // A photographed triangular roofline belongs to the street facade.
     // Rotate the authored gable's ridge so its end faces the entrance;
     // ordinary regional cottages still use their long, street-side eaves.
@@ -1089,4 +1242,154 @@ pub(super) fn colonnade(
     }
     frame.block(mesh, [0., 2.08, 0.], [2.15 * x, 0.18, 2.15 * z], style.wall);
     roof_for_style(mesh, frame, [x, z], 2.26, style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: Frame = Frame {
+        origin: [0.; 3],
+        angle: 0.,
+    };
+
+    #[test]
+    fn decoration_keeps_every_door_and_window_bay_clear() {
+        let style = BuildingStyle {
+            columns: 6,
+            ..BuildingStyle::regional(Region::Meadow, 2.5, &mut Random::new(51))
+        };
+        let base = 0.25;
+        let floor_height = 2.15;
+        for width in [0.20, 0.42, 0.8, 1.15, 2.55] {
+            let depth = width * 0.60;
+            let edge = (width * 0.12f32).clamp(0.035, 0.13);
+            for desired in 1..=6 {
+                for vernacular in [true, false] {
+                    let bays = Bays::new(width, desired, true, vernacular, true);
+                    let door = bays.door_center().unwrap();
+                    let mut braces = Mesh::default();
+                    under_window_rails(
+                        &mut braces,
+                        FRAME,
+                        [width, depth],
+                        [base, floor_height],
+                        edge,
+                        bays,
+                        style,
+                    );
+                    // No triangle may span the door, or reach the lowest
+                    // point of the projecting window sills.
+                    for tri in braces.indices.as_chunks::<3>().0 {
+                        let points = tri.map(|i| braces.positions.as_chunks::<3>().0[i as usize]);
+                        let lo = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+                        let hi = points
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        assert!(hi <= door - bays.outer_half() || lo >= door + bays.outer_half());
+                        assert!(points.iter().all(|p| p[1] < base + floor_height * 0.31));
+                    }
+                    let mut columns = Mesh::default();
+                    facade_columns(
+                        &mut columns,
+                        FRAME,
+                        [width, depth],
+                        floor_height,
+                        style,
+                        bays,
+                    );
+                    for tri in columns.indices.as_chunks::<3>().0 {
+                        let points = tri.map(|i| columns.positions.as_chunks::<3>().0[i as usize]);
+                        if points.iter().all(|p| p[1] >= base + floor_height * 0.90) {
+                            continue; // The frieze spans above the lintels.
+                        }
+                        let lo = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+                        let hi = points
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        for bay in 0..bays.count {
+                            let x = bays.center(bay);
+                            assert!(hi <= x - bays.outer_half() || lo >= x + bays.outer_half());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_panes_have_recessed_glazing_and_a_contiguous_order() {
+        let style = BuildingStyle::regional(Region::Forest, 2., &mut Random::new(12));
+        let mut mesh = Mesh::default();
+        panel(&mut mesh, FRAME, [0., 0.75, 0.8], [0.60, 1.0], style, false);
+        assert_eq!(mesh.windows.len(), 1);
+        let window = mesh.windows[0].clone();
+        assert_eq!(window.len(), 16);
+        assert!(mesh.materials[window.clone()]
+            .iter()
+            .all(|s| *s == Surface::Crystal));
+        let panes = &mesh.positions.as_chunks::<3>().0[window];
+        let z = panes[0][2];
+        for (i, pane) in panes.as_chunks::<4>().0.iter().enumerate() {
+            assert!(pane[0][0] < pane[1][0] && pane[0][1] < pane[3][1]);
+            assert!(pane.iter().all(|p| p[2] == z));
+            assert_eq!(pane[0][0] > 0., i % 2 == 1);
+            assert_eq!(pane[0][1] > 1.25, i / 2 == 1);
+        }
+        assert!(mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|p| p[2] > z + 0.025));
+
+        let mut door = Mesh::default();
+        panel(&mut door, FRAME, [0., 0.75, 0.8], [0.60, 1.0], style, true);
+        assert!(door.windows.is_empty());
+        assert!(
+            door.materials
+                .iter()
+                .filter(|&&s| s == Surface::Metal)
+                .count()
+                >= 60
+        );
+        assert!(!door.materials.contains(&Surface::Crystal));
+    }
+
+    #[test]
+    fn authored_frontage_keeps_its_requested_windows_with_a_separate_door() {
+        let radius = 3.5;
+        let style = BuildingStyle {
+            frontage: 1.4,
+            storeys: 1,
+            height: 2.15,
+            window_bays: 6,
+            columns: 5,
+            roof: RoofForm::Hipped,
+            ..BuildingStyle::regional(Region::Meadow, radius, &mut Random::new(12))
+        };
+        let mut mesh = Mesh::default();
+        style.emit(&mut mesh, [0.; 3], radius, 0., 1);
+        let wall_z = (radius - 0.08) * 0.88 / (1. + style.frontage.powi(2)).sqrt();
+        let front = mesh
+            .windows
+            .iter()
+            .filter(|w| {
+                mesh.positions.as_chunks::<3>().0[(*w).clone()]
+                    .iter()
+                    .all(|p| p[2] > wall_z)
+            })
+            .count();
+        assert_eq!(front, 6);
+        assert_eq!(mesh.windows.len(), 22);
+        assert!(mesh.indices.len() < 21_000);
+        assert!(mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|p| p[1] > 2.4 || p[0].hypot(p[2]) <= radius + 1e-5));
+    }
 }

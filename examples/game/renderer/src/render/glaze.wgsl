@@ -13,6 +13,18 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     }
     let world_n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     let view=normalize(u.camera.xyz-s.position);
+    if id==10 && s.uv1.x<0. {
+        // A smooth glass normal keeps the lamp from shimmering with the
+        // neighbouring crystal material's high-frequency mineral relief.
+        let axis=normalize((transpose(u.view)*vec4(s.normal,0.)).xyz);
+        let facing=select(-1.,1.,dot(axis,view)>=0.);
+        result.normal=normalize(s.normal)*facing;
+        result.metalness=0.;
+        let wet=deposition(s.position).y;
+        result.roughness=.20-.08*wet;
+        result.emissive=window_light(s,view,axis*facing,wet);
+        return result;
+    }
     let R=reflect(-view,world_n);
     let sky=mix(vec3(.037,.048,.033),climate.haze.rgb,smoothstep(-.46,.63,R.y));
     let fresnel=pow(1.-clamp(dot(view,world_n),.0,1.),4.);
@@ -23,8 +35,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         let sheen=select(.13,.24,id==10);
         result.emissive+=s.color.rgb*(sheen*(.58+.72*fresnel)+.48*sun*climate.sun.w);
     }
-    // Amber panes keep the building readable as the solar disc sets.
-    // Mineral crystals have a cooler spectrum and receive only sky sheen.
+    // Warm lanterns and stained glass also glow after sunset.
     if id==10 && s.color.r>s.color.b*1.85 && s.color.r>s.color.g*1.24 {
         let dusk=1.-smoothstep(.09,.64,climate.sun.w);
         let pane=.8+.2*smoothstep(-.9,.8,sin(dot(s.local_position.xz,vec2(5.1,-3.2))));

@@ -23,6 +23,10 @@ mod coastal;
 mod homes;
 mod roads;
 pub(crate) mod tree_cover;
+pub(crate) mod windows;
+// Mirror the thirteen environment surface IDs for a reference building.
+// Only its stone pulls from the chosen PBR pack. Other materials keep the
+// measured roof, window and trim pigments during a regional recolour.
 const AUTHORED_MASONRY: u8 = 13;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use homes::HomeSearch;
@@ -513,12 +517,10 @@ fn finish_parts(
     let mut tags = finish_codes(&mesh, layout.biome, &[]);
     for (range, stone) in overrides {
         for code in &mut tags[range] {
-            if *code < 4 {
-                *code = if stone >= AUTHORED_MASONRY {
-                    stone
-                } else {
-                    stone.min(3)
-                };
+            if stone >= AUTHORED_MASONRY {
+                *code += AUTHORED_MASONRY;
+            } else if *code < 4 {
+                *code = stone.min(3);
             }
         }
     }
@@ -1196,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn concept_material_marks_only_the_authored_building_masonry() {
+    fn concept_material_preserves_the_authored_roles_and_only_replaces_masonry() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
             x: -3,
@@ -1209,10 +1211,13 @@ mod tests {
         let tag = AUTHORED_MASONRY + layout.biome;
         assert!(tags.contains(&tag));
         assert!(tags.contains(&layout.biome));
+        let original = finish_codes(&mesh, layout.biome, &[]);
+        assert!(tags.contains(&(AUTHORED_MASONRY + 10)), "window glass");
+        assert!(tags.contains(&(AUTHORED_MASONRY + 5)), "timber");
         for (i, &code) in tags.iter().enumerate() {
             if code >= AUTHORED_MASONRY {
-                assert_eq!(code, tag);
-                assert_eq!(mesh.materials[i], Surface::Masonry);
+                assert_eq!(code - AUTHORED_MASONRY, original[i]);
+                assert_eq!(code == tag, mesh.materials[i] == Surface::Masonry);
                 assert!(mesh
                     .placements
                     .iter()

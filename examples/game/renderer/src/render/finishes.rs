@@ -70,7 +70,11 @@ impl Finishes {
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
-            include_str!("glaze.wgsl"),
+            concat!(
+                include_str!("windows.wgsl"),
+                "\n",
+                include_str!("glaze.wgsl")
+            ),
             "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
             &[field, molten],
             &[
