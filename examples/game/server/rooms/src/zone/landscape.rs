@@ -1,0 +1,548 @@
+//! Room-local consequences of world weather. The room snapshot preserves
+//! a history of fires, ice fractures, harvests and foundry work.
+use super::*;
+use distributed_game_world::{
+    combustion::{FuelCell, ThermalBody, ThermalControls, ThermalMaterial},
+    ecology::{
+        woodland::{Scar, Woodland, GRID},
+        Front, WaterField,
+    },
+    water::shore::IceColumn,
+};
+use game_sim::{
+    grid,
+    mobpit::{
+        living::{self, Sites, WaterContact, Workshop},
+        PitRoomLayout, DOORWAYS, ROOM_SIZE,
+    },
+};
+
+const CRACK_SECONDS: u32 = 44;
+const EMBER_LIMIT: u8 = 2;
+const STRIKE_PERIOD: u32 = 100;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Saved {
+    second: u32,
+    harvest: [u32; 3],
+    fruit: u32,
+    cracks: Vec<(u8, u32)>,
+    fire: String,
+    wet: Vec<(u8, u8)>,
+    pressure: Vec<(u8, f32)>,
+    furnace_seconds: f32,
+    forge: u32,
+    strike: u32,
+    ember_until: u32,
+    hops: u8,
+}
+
+pub(super) struct Landscape {
+    context: PitRoomContext,
+    sites: Sites,
+    pub second: u32,
+    last_ms: u64,
+    field: WaterField,
+    weather: Front,
+    harvest: [u32; 3],
+    fruit: u32,
+    pub cracks: u64,
+    loads: [f32; 64],
+    thaw: [u32; 64],
+    pub woods: Woodland,
+    pub forge: Workshop,
+    metal: ThermalBody,
+    pub strike: u32,
+    ember_until: u32,
+    hops: u8,
+}
+
+impl Landscape {
+    pub(super) fn new(
+        context: PitRoomContext,
+        layout: &PitRoomLayout,
+        movement: &RoomMovement,
+        ms: u64,
+    ) -> Self {
+        let height = |x, y| movement.ground().terrain()?.height_at([x, y]).map(|p| p.0);
+        let sites = movement.sites();
+        let seed = grid::mix(context.seed, 14006, context.x, context.y);
+        let woods = Woodland::new(seed, ROOM_SIZE, |[x, y]| {
+            let id = Scar::index(living::uv([x, y]));
+            let anchor = sites
+                .tree
+                .into_iter()
+                .chain(
+                    sites
+                        .garden
+                        .into_iter()
+                        .flat_map(|g| (0..3).map(move |i| g.plot(i))),
+                )
+                .find(|&p| Scar::index(living::uv(p)) == id);
+            let [u, v] = anchor.unwrap_or([x, y]);
+            let h = height(u, v).unwrap_or(-100.);
+            let s = grid::noise(
+                context.seed,
+                151,
+                (context.x, context.y),
+                ((x + 20.) * 0.8, (y + 20.) * 0.8),
+                4,
+            );
+            let fertile = layout.biome == 2 || layout.biome == 3;
+            FuelCell {
+                elevation: h.into(),
+                fuel: if h < -0.5 { 0. } else { 0.70 + 0.30 * s },
+                fuel_rate: if fertile {
+                    0.62 + s * 0.21
+                } else {
+                    0.46 + s * 0.14
+                },
+                moisture: if fertile { 0.17 } else { 0.09 },
+                char_threshold: 0.37,
+            }
+        });
+        let ms = ms / 250 * 250;
+        let seconds = ms as f64 * 0.001;
+        Self {
+            context,
+            sites,
+            second: (ms / 1000) as u32,
+            last_ms: ms,
+            field: living::water_field(&context, seconds),
+            weather: Front::at(context.seed, living::world(&context, [0.; 2]), seconds),
+            harvest: [0; 3],
+            fruit: 0,
+            cracks: 0,
+            loads: [0.; 64],
+            thaw: [0; 64],
+            woods,
+            forge: Workshop::default(),
+            metal: ThermalBody::new(ThermalMaterial::Steel, seed),
+            strike: 0,
+            ember_until: 0,
+            hops: 0,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Saved {
+        Saved {
+            second: self.second,
+            harvest: self.harvest,
+            fruit: self.fruit,
+            cracks: self
+                .thaw
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| **t > self.second)
+                .map(|(i, &t)| (i as u8, t))
+                .collect(),
+            fire: self.woods.visible.clone(),
+            wet: self.woods.wet_cells(),
+            pressure: self
+                .loads
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &v)| (v > 0.).then_some((i as u8, v)))
+                .collect(),
+            forge: self.forge.encode(),
+            furnace_seconds: self.forge.elapsed,
+            strike: self.strike,
+            ember_until: self.ember_until,
+            hops: self.hops,
+        }
+    }
+
+    pub(super) fn restore(&mut self, saved: Saved) {
+        self.harvest = saved.harvest;
+        self.fruit = saved.fruit;
+        self.strike = saved.strike;
+        self.ember_until = saved.ember_until;
+        self.hops = saved.hops.min(EMBER_LIMIT);
+        let gap = self.second.saturating_sub(saved.second) as f32;
+        for (i, t) in saved.cracks {
+            if i < 64 && t > self.second {
+                self.thaw[i as usize] = t.min(self.second.saturating_add(CRACK_SECONDS));
+                self.cracks |= 1u64 << i;
+            }
+        }
+        for (index, value) in saved.pressure {
+            if let Some(load) = self.loads.get_mut(usize::from(index)) {
+                *load = (value - gap * 0.035).clamp(0., 2.);
+            }
+        }
+        self.woods.restore(&saved.fire, gap);
+        self.woods.restore_wet_cells(&saved.wet, gap);
+        if gap < 90. {
+            self.forge = Workshop::decode(saved.forge);
+            self.forge.elapsed = saved.furnace_seconds.clamp(0., 80.).max(self.forge.elapsed);
+            self.metal.state.heat = self.forge.heat.into();
+            self.metal.state.liquid = self.forge.liquid.into();
+            self.heat(gap);
+        }
+    }
+
+    fn growth(&self, i: usize) -> f32 {
+        let (end, span) = if i == 3 {
+            (self.fruit, living::FRUIT_TIME)
+        } else {
+            (self.harvest[i], living::REGROW[i])
+        };
+        1. - (end.saturating_sub(self.second) as f32 / span as f32).min(1.)
+    }
+
+    pub(super) fn crops(&self) -> u32 {
+        u32::from_le_bytes(std::array::from_fn(|i| {
+            (self.growth(i) * 255.).round() as u8
+        }))
+    }
+
+    /// One survey per quarter second. Tick rate, lag compensation and the
+    /// number of viewers have no effect on the number of fire steps.
+    pub(super) fn advance(&mut self, ctx: &mut Ctx<'_, MobPit>) {
+        if let Some((to, msg)) = self.advance_to(ctx.unix_ms()) {
+            ctx.send_zone(&to, &msg);
+        }
+    }
+
+    fn advance_to(&mut self, ms: u64) -> Option<(String, PitMessage)> {
+        let ms = ms / 250 * 250;
+        if ms.saturating_sub(self.last_ms) < 250 {
+            return None;
+        }
+        let dt = (ms.saturating_sub(self.last_ms) as f32 * 0.001).min(1.);
+        self.last_ms = ms;
+        self.second = (ms / 1000) as u32;
+        let time = ms as f64 * 0.001;
+        let c = &self.context;
+        self.field = living::water_field(c, time);
+        self.weather = Front::at(c.seed, living::world(c, [0.; 2]), time);
+        for i in 0..64 {
+            self.loads[i] = (self.loads[i] - dt * 0.035).max(0.);
+            if self.thaw[i] <= self.second {
+                self.cracks &= !(1u64 << i);
+            }
+        }
+        if let Some(tree) = self.sites.tree {
+            // The dry leading edge strikes first. The same cell later
+            // receives the downpour that stops the fire.
+            let front = Front::at(c.seed, living::world(c, tree), time);
+            let peak = front.peak_in();
+            // A band has discrete strike sites. A single storm should
+            // leave unburnt stands between fronts for natural recovery.
+            let chosen = grid::mix(c.seed ^ front.id, 14017, c.x, c.y) % 5 < 2;
+            if chosen
+                && (18.0..=20.0).contains(&peak)
+                && (self.strike == 0 || self.second.saturating_sub(self.strike) > STRIKE_PERIOD)
+            {
+                self.strike = self.second;
+                self.ignite(tree, EMBER_LIMIT);
+            }
+        }
+        let field = self.field;
+        self.woods
+            .step(dt, self.weather.wind, self.weather.rain, |uv| field.at(uv));
+        if let Some([x, y]) = self.sites.tree {
+            if self.woods.front.sample(x.into(), y.into()).heat > 0.45 {
+                self.fruit = self.second.saturating_add(living::FRUIT_TIME);
+            }
+        }
+        if let Some(garden) = self.sites.garden {
+            for i in 0..3 {
+                let [x, y] = garden.plot(i);
+                let burn = self.woods.front.sample(x.into(), y.into());
+                if burn.heat > 0.45 {
+                    self.harvest[i] = self.second.saturating_add(living::REGROW[i]);
+                }
+            }
+        }
+        self.heat(dt);
+        self.windborne()
+    }
+
+    fn heat(&mut self, dt: f32) {
+        let w = &mut self.forge;
+        if w.stage == 0 {
+            return;
+        }
+        w.elapsed += dt;
+        let controls = match w.stage {
+            1 => ThermalControls {
+                power: 1.,
+                ..Default::default()
+            },
+            2 => ThermalControls {
+                power: 0.14,
+                cooling: 0.28,
+                ..Default::default()
+            },
+            3 => ThermalControls {
+                power: 0.45,
+                ..Default::default()
+            },
+            4 => ThermalControls {
+                power: 1.,
+                ..Default::default()
+            },
+            _ => ThermalControls {
+                cooling: 1.,
+                ..Default::default()
+            },
+        };
+        let metal = self
+            .metal
+            .step(f64::from(dt), controls)
+            .expect("fixed heat controls");
+        w.heat = metal.heat as f32;
+        w.liquid = metal.liquid as f32;
+        if (w.stage == 5 && w.elapsed >= 9.) || w.elapsed >= 80. {
+            *w = Workshop::default();
+            self.metal.reset();
+        }
+    }
+
+    fn smith(&mut self) -> &'static str {
+        let w = &mut self.forge;
+        let message = match w.stage {
+            0 => "Furnace lit · melting steel",
+            1 if w.liquid < 0.45 => return "Wait for the steel to melt",
+            1 => "Steel poured · cooling the billet",
+            2 if w.liquid > 0.20 => return "The billet is still liquid",
+            2 => "Fins forged · align the joints",
+            3 if w.elapsed < 1. => return "The hammer is still falling",
+            3 => "Seams welded · rocket armed",
+            4 if w.elapsed < 1. => return "Finishing the weld",
+            4 => "Rocket launched",
+            _ => return "Launch pad cooling",
+        };
+        w.stage += 1;
+        w.elapsed = 0.;
+        message
+    }
+
+    fn ignite(&mut self, point: [f32; 2], hops: u8) -> bool {
+        let site = self.woods.front.sample(point[0].into(), point[1].into());
+        if self.weather.rain > 0.60
+            || site.moisture > 0.74
+            || site.elevation < self.field.at(living::uv(point)) as f64
+            || !self.woods.kindle(point, 1.)
+        {
+            return false;
+        }
+        self.hops = self.hops.max(hops.min(EMBER_LIMIT));
+        true
+    }
+
+    /// A bounded number of downwind neighbouring authorities may be
+    /// woken. Every relay spends a hop and is rate-limited per room.
+    fn windborne(&mut self) -> Option<(String, PitMessage)> {
+        if self.hops == 0
+            || self.ember_until > self.second
+            || self.weather.rain > 0.36
+            || self.woods.front.stats.burning == 0
+        {
+            return None;
+        }
+        let front = &self.woods.front;
+        let mut best = None;
+        let mut score = 0.;
+        for (_, (dx, dy)) in DOORWAYS {
+            let speed = dx as f32 * self.weather.wind[0] + dy as f32 * self.weather.wind[1];
+            if speed < 1.5 {
+                continue;
+            }
+            for lane in 0..GRID {
+                let a = if dx + dy > 0 { GRID - 1 } else { 0 };
+                let index = if dx != 0 {
+                    a + lane * GRID
+                } else {
+                    lane + a * GRID
+                };
+                let heat = front.heat[index];
+                if heat > 0.36 && front.fuel[index] > 0.005 && speed * heat > score {
+                    let to = (self.context.x + dx, self.context.y + dy);
+                    if to.0.abs() > rooms::MAX_ROOM || to.1.abs() > rooms::MAX_ROOM {
+                        continue;
+                    }
+                    score = speed * heat;
+                    best = Some((
+                        room_zone(to),
+                        PitMessage::Ember {
+                            lane: lane as u8,
+                            hops: self.hops - 1,
+                            sent: self.second,
+                        },
+                    ));
+                }
+            }
+        }
+        if best.is_some() {
+            self.ember_until = self.second.saturating_add(12);
+            self.hops = 0;
+        }
+        best
+    }
+
+    pub(super) fn receive(&mut self, from: &ZoneSender, lane: u8, hops: u8, sent: u32) {
+        if usize::from(lane) >= GRID || hops >= EMBER_LIMIT || sent.abs_diff(self.second) > 12 {
+            return;
+        }
+        let Some((x, y)) = parse_room(&from.zone) else {
+            return;
+        };
+        let (dx, dy) = (x - self.context.x, y - self.context.y);
+        if dx.abs() + dy.abs() != 1 {
+            return;
+        }
+        let lateral = (f32::from(lane) + 0.5) * ROOM_SIZE / GRID as f32 - ROOM_SIZE * 0.5;
+        let p = if dx != 0 {
+            [18. * dx as f32, lateral]
+        } else {
+            [lateral, 18. * dy as f32]
+        };
+        self.ignite(p, hops);
+    }
+
+    /// A contact on land is usable tinder. Test the first resolved segment
+    /// against the landmark tree, so firing through a wall cannot light it.
+    pub(super) fn laser(&mut self, from: [f32; 3], end: [f32; 3], movement: &RoomMovement) {
+        if let Some(p) = self.sites.tree {
+            let [dx, dy] = [end[0] - from[0], end[1] - from[1]];
+            let u = (((p[0] - from[0]) * dx + (p[1] - from[1]) * dy)
+                / (dx * dx + dy * dy).max(1e-6))
+            .clamp(0., 1.);
+            let h = from[2] + u * (end[2] - from[2]);
+            if (from[0] + u * dx - p[0]).hypot(from[1] + u * dy - p[1]) < 0.96
+                && movement
+                    .ground()
+                    .ground_at(p, GROUND_MASK)
+                    .is_some_and(|g| h >= g.height && h <= g.height + 4.8)
+            {
+                self.ignite(p, EMBER_LIMIT);
+                return;
+            }
+        }
+        let p = [end[0], end[1]];
+        if movement
+            .ground()
+            .ground_at(p, GROUND_MASK)
+            .is_some_and(|g| {
+                (g.height - end[2]).abs() < 0.065 && g.height > self.field.at(living::uv(p))
+            })
+        {
+            self.ignite(p, EMBER_LIMIT);
+        }
+    }
+
+    /// Standing on dry ground needs no moving-water update on the wire.
+    /// Start publishing support in the bank shallows, well before the
+    /// player can start swimming, mount a skiff or step onto ice.
+    pub(super) fn ambient(&self, state: MoveState) -> u32 {
+        if state.z >= -0.08 && state.travel & living::MODE == living::FOOT {
+            return 0;
+        }
+        WaterContact::at(
+            &self.context,
+            self.field,
+            self.last_ms as f64 * 0.001,
+            [state.x, state.y],
+            self.cracks,
+        )
+        .encode()
+    }
+
+    /// Ground-bound creatures keep clear of a working hearth or garden.
+    /// Starting a fight suppresses that shelter for several seconds.
+    pub(super) fn exposed(&self, state: MoveState, fighting: bool) -> bool {
+        if matches!(
+            state.travel & living::MODE,
+            living::SWIM | living::DIVE | living::BOAT
+        ) {
+            return false;
+        }
+        let p = [state.x, state.y];
+        fighting || (!self.sites.workshop(p) && self.sites.plot(p).is_none())
+    }
+
+    pub(super) fn tread(&mut self, state: MoveState, input: PitInput) -> bool {
+        if state.travel & living::MODE != living::ICE {
+            return false;
+        }
+        let pos = [state.x, state.y];
+        let i = living::ice_cell(pos);
+        let mut column = IceColumn::new(1., 0.);
+        column.thickness = living::ice_thickness(&self.context, pos, self.last_ms as f64 * 0.001);
+        if column.thickness <= 0. || self.cracks & (1u64 << i) != 0 {
+            return false;
+        }
+        column.covered = true;
+        let impact = if input.buttons & PitInput::DASH != 0 || state.dash > 0 {
+            8.
+        } else {
+            0.68
+        };
+        self.loads[i] += 0.009 + state.vx.hypot(state.vy) * 0.0015;
+        if column.impact(impact + self.loads[i] * 4.) {
+            self.thaw[i] = self.second.saturating_add(CRACK_SECONDS);
+            self.loads[i] = 0.;
+            self.cracks |= 1u64 << i;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn action(&mut self, state: MoveState, hp: &mut i32) -> Option<&'static str> {
+        let p = [state.x, state.y];
+        if Scar::can_douse(
+            &self.woods.visible,
+            living::uv(p),
+            living::DOUSE_REACH / ROOM_SIZE,
+        ) {
+            self.woods.douse(p, 5.8);
+            return Some("Fire doused · wet ground");
+        }
+        if self.sites.workshop(p) {
+            return Some(self.smith());
+        }
+        let fruit = self
+            .sites
+            .tree
+            .is_some_and(|q| (p[0] - q[0]).hypot(p[1] - q[1]) < 2.);
+        let i = if fruit { 3 } else { self.sites.plot(p)? };
+        let site = if fruit {
+            self.sites.tree?
+        } else {
+            self.sites.garden?.plot(i)
+        };
+        let cell = self.woods.front.sample(site[0].into(), site[1].into());
+        if self.growth(i) < 1. || cell.char > 0.30 || cell.heat > 0.1 {
+            return Some("Still growing");
+        }
+        if fruit {
+            self.fruit = self.second.saturating_add(living::FRUIT_TIME);
+        } else {
+            self.harvest[i] = self.second.saturating_add(living::REGROW[i]);
+        }
+        let healing = PLAYER_HP.saturating_sub(*hp).min(18);
+        *hp += healing;
+        Some(match (fruit, healing > 0) {
+            (true, true) => "Figs picked · health restored",
+            (true, false) => "Figs picked",
+            (_, true) => "Harvest gathered · health restored",
+            _ => "Harvest gathered",
+        })
+    }
+
+    pub(super) fn harm(&self, state: MoveState) -> i32 {
+        let p = [state.x, state.y];
+        let scar = Scar::at(&self.woods.visible, living::uv(p));
+        let burn = scar.heat > 0.42 && state.z > self.field.at(living::uv(p)) - 0.1;
+        let point = living::world(&self.context, p);
+        let swirl =
+            (point[0] - self.weather.vortex[0]).hypot(point[1] - self.weather.vortex[1]) < 7.;
+        i32::from(burn) * 4 + i32::from(swirl) * 5
+    }
+}
+
+#[cfg(test)]
+mod tests;

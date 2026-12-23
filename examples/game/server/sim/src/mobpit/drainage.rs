@@ -3,11 +3,16 @@
 use super::*;
 use distributed_game_world::water::{self, Basin, Inlet, WaterSample};
 
-/// A single free surface in world metres. Deep channels remain wadeable.
+/// Low water datum and the maximum fluvial incision. The continental
+/// shelf continues below the streams and pools feeding it.
 pub const BASIN: Basin = Basin {
     bank: 0.48,
     depth: 0.72,
 };
+
+/// Bottom of the outer reef. Leave headroom in the quantised elevation
+/// channel and keep a distinct floor below that for unsupported falls.
+pub const REEF_FLOOR: f32 = -3.6;
 
 /// A grade below 1/sqrt(2) also bounds travel across the steepest
 /// diagonal of a triangle. Leave room for the quantized player position.
@@ -319,7 +324,7 @@ impl Catchment {
     /// it to prediction, raycasts or either renderer.
     pub(super) fn terrain(&self, edge: f32, cell: f32) -> Heightfield {
         let grade = water::BankGrade { rise: cell * GRADE };
-        let halo = grade.halo(TERRAIN_TOP - BASIN.minimum());
+        let halo = grade.halo(TERRAIN_TOP - REEF_FLOOR);
         let n = (2. * edge / cell) as usize + 1;
         let width = n + halo * 2;
         let at = |i: usize| (i as isize - halo as isize) as f32 * cell - edge;
@@ -328,7 +333,7 @@ impl Catchment {
         let mut heights = Vec::with_capacity(width * width);
         for (j, &y) in positions.iter().enumerate() {
             for (i, &x) in positions.iter().enumerate() {
-                heights.push(self.bed(x, y, survey.sample(i, j).depth));
+                heights.push(self.bed(x, y, survey.sample(i, j)));
             }
         }
         grade.smooth(&mut heights, width, |i| {
@@ -351,7 +356,8 @@ impl Catchment {
         Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated()
     }
 
-    fn bed(&self, x: f32, y: f32, mut signal: f32) -> f32 {
+    fn bed(&self, x: f32, y: f32, sample: WaterSample) -> f32 {
+        let mut signal = sample.depth;
         let half = arena::HALF;
         let dx = x.abs() - half;
         let dy = y.abs() - half;
@@ -392,7 +398,7 @@ impl Catchment {
         // wider than the longest excavation taper. Canonical sample positions
         // make the entire handoff overlap bit-identical even across zero.
         let nearby = |p: f32| {
-            if p.abs() > half - 5. {
+            if p.abs() > half - 10. {
                 p.signum() as i32
             } else {
                 0
@@ -408,7 +414,13 @@ impl Catchment {
                 );
             }
         }
-        BASIN.carve(datum, signal, clearance)
+        // A river may have a strong depth signal but no access to the sea.
+        // Only the sea channel opens the shelf. Use the same footing taper
+        // for the entire cut, including the 2 m shared handoff apron.
+        let offshore = ease((sample.sea - 0.44) / 0.56);
+        let shelf = (BASIN.minimum() - REEF_FLOOR) * offshore;
+        let incision = (BASIN.incision(signal) + shelf).min(0.42 * clearance.max(0.));
+        (datum - incision).max(REEF_FLOOR)
     }
 }
 
@@ -421,7 +433,7 @@ mod tests {
         let grade = water::BankGrade {
             rise: TERRAIN_CELL * GRADE,
         };
-        let halo = grade.halo(TERRAIN_TOP - BASIN.minimum());
+        let halo = grade.halo(TERRAIN_TOP - REEF_FLOOR);
         let edge = arena::HALF + PASSAGE;
         let width = (2. * edge / TERRAIN_CELL) as usize + 1 + halo * 2;
         let positions: Vec<_> = (0..width)
@@ -594,7 +606,7 @@ mod tests {
             assert_eq!(transfers, 1);
         }
         assert!(!admissible(&PitState {
-            z: BASIN.minimum() - 0.1,
+            z: REEF_FLOOR - 0.1,
             ..Default::default()
         }));
     }

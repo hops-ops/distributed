@@ -1913,6 +1913,7 @@ name = "mobpit_rooms"
 version = "0.1.0"
 dependencies = [
  "distributed_game",
+ "distributed_game_world",
  "game_sim",
  "mobpit_crawler",
  "mobpit_tiers",

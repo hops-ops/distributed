@@ -24,6 +24,8 @@ const size = WORLD.roomSize;
 const edge = half + WORLD.passage;
 const waterline = WORLD.waterLevel;
 const radius = WORLD.playerRadius;
+const swimDepth = WORLD.swimDepthMm / 1000;
+const draft = WORLD.swimDraftMm / 1000;
 const tolerance = 0.02; // Above the position and height wire quantization.
 const directions = [[1, 0], [0, 1]];
 const rims = [[0, 0], [radius, 0], [-radius, 0], [0, radius], [0, -radius]];
@@ -52,7 +54,7 @@ const report = {
 	rooms: 0, edges: 0, overlapSamples: 0, wetSeams: 0, channels: 0,
 	wetCells: 0, steepestWetGrade: 0, surfaceProbes: 0, maxSurfaceError: 0,
 	pads: 0, maxPadVariation: 0, colliderProbes: 0,
-	passages: 0, longerApproaches: 0, bankWalks: 0, wetFrames: 0, maxGroundError: 0
+	passages: 0, longerApproaches: 0, bankWalks: 0, wetFrames: 0, swimFrames: 0, floatingHandoffs: 0, maxGroundError: 0, maxFloatError: 0
 };
 const roomName = ({ seed, x, y }) => `seed ${seed}, pit.${x}.${y}`;
 const point = ([dx, dy], along, across) => dx ? [dx * along, across] : [across, dy * along];
@@ -171,16 +173,17 @@ function clearBoth(a, b, direction, lateral, start) {
 /** Walk continuously through the physical door into the other room, using
  * the real Rust prediction function. Changing its context on crossing also
  * makes the first target step rebuild the Rust room-local ground cache. */
-function traverse(a, b, direction, { x, y, input, finish, label, ticks = 96 }) {
+function traverse(a, b, direction, { x, y, input, finish, label, ticks = 144 }) {
 	const floor = at(a, x, y);
 	assert.ok(floor, label);
-	let state = { x, y, z: floor.height, vx: 0, vy: 0, vz: 0, dash: 0, cd: 0, air: 0, buf: 0, held: false };
+	let state = { x, y, z: floor.height, vx: 0, vy: 0, vz: 0, dash: 0, cd: 0, air: 0, buf: 0, held: false, travel: 0, ambient: 0 };
 	let current = a;
 	let transferred = false;
 	const wet = [state.z < waterline];
 	let handoffDepth;
 	prediction.setContext({ seed: a.seed, x: a.x, y: a.y });
 	for (let tick = 0; tick < ticks; tick++) {
+		const before = state;
 		state = prediction.predict(state, input, 1000 / 30);
 		if (!transferred && along(direction, state) > half + WORLD.hysteresis) {
 			// Exactly the coordinate change in into_neighbour. The next Wasm
@@ -188,6 +191,7 @@ function traverse(a, b, direction, { x, y, input, finish, label, ticks = 96 }) {
 			state.x -= direction[0] * size;
 			state.y -= direction[1] * size;
 			handoffDepth = waterline - state.z;
+			if (state.travel === 1) report.floatingHandoffs++;
 			current = b;
 			transferred = true;
 			prediction.setContext({ seed: b.seed, x: b.x, y: b.y });
@@ -195,9 +199,24 @@ function traverse(a, b, direction, { x, y, input, finish, label, ticks = 96 }) {
 		const ground = at(current, state.x, state.y);
 		assert.ok(ground, `${label}, tick ${tick}: no floor at (${state.x}, ${state.y})`);
 		assert.equal(state.air, 0, `${label}, tick ${tick}: airborne at ${JSON.stringify(state)}`);
-		const error = Math.abs(state.z - ground.height);
-		assert.ok(error < tolerance, `${label}, tick ${tick}: feet ${state.z}, floor ${ground.height}`);
-		report.maxGroundError = Math.max(report.maxGroundError, error);
+		// Deep water has a different support model. An unforced swimmer
+		// rises to the surface at 3.6 m/s even when a handoff occurs mid-rise.
+		const depth = waterline - ground.height;
+		if (state.travel === 1) {
+			assert.ok(depth >= swimDepth - tolerance, label + ': swimming above a bank');
+			const target = waterline - draft;
+			const support = Math.max(ground.height, Math.min(target, before.z + 3.6 / 30));
+			const error = Math.abs(state.z - support);
+			assert.ok(error < tolerance, `${label}, tick ${tick}: swimming at ${state.z}, expected ${support}`);
+			report.swimFrames++;
+			report.maxFloatError = Math.max(report.maxFloatError, error);
+		} else {
+			assert.equal(state.travel, 0, label + ': unexpected movement mode');
+			assert.ok(depth <= swimDepth + tolerance, label + ': sinking below swimming depth');
+			const error = Math.abs(state.z - ground.height);
+			assert.ok(error < tolerance, `${label}, tick ${tick}: feet ${state.z}, floor ${ground.height}`);
+			report.maxGroundError = Math.max(report.maxGroundError, error);
+		}
 		// Quantization can put the state a fraction of a millimetre on the
 		// opposite side of the waterline. Away from it, depth must agree.
 		if (Math.abs(ground.height - waterline) > 0.002) {
@@ -344,7 +363,9 @@ for (const [from, to] of [[[-1, -2], [0, -2]], [[-3, -5], [-2, -5]]]) {
 }
 assert.ok(report.channels > 0 && report.wetSeams > 0 && report.passages > 0 && report.longerApproaches > 0 && report.wetFrames > 0);
 console.log(`Water passages (${sweep ? 'full + sweep' : full ? 'full' : 'quick'}): ${report.rooms} rooms, ${report.edges} shared edges, ${report.overlapSamples.toLocaleString('en-US')} identical overlap samples.`);
-console.log(`${report.channels} continuous 10m channels, ${report.wetSeams} flooded doorway centres, ${report.passages} grounded handoffs, ${report.longerApproaches} longer entry/exit walks, ${report.bankWalks} bank-to-bank spawn walks, ${report.wetFrames.toLocaleString('en-US')} submerged movement frames.`);
+console.log(`${report.channels} continuous 10m channels, ${report.wetSeams} flooded doorway centres, ${report.passages} handoffs, ${report.longerApproaches} longer entry/exit walks, ${report.bankWalks} bank-to-bank spawn walks, ${report.wetFrames.toLocaleString('en-US')} submerged movement frames.`);
 console.log(`${report.wetCells.toLocaleString('en-US')} walkable wet cells (maximum grade ${report.steepestWetGrade.toFixed(3)}), ${report.surfaceProbes} matching floor queries (maximum error ${report.maxSurfaceError.toFixed(6)}m).`);
+assert.ok(report.swimFrames > 0 && report.floatingHandoffs > 0, 'survey must cover swimming between rooms');
+console.log(`${report.swimFrames.toLocaleString('en-US')} swimming frames, ${report.floatingHandoffs} swimming handoffs, maximum flotation error ${report.maxFloatError.toFixed(6)}m.`);
 console.log(`${report.pads.toLocaleString('en-US')} dry obstacle pads (maximum variation ${report.maxPadVariation.toFixed(4)}m), ${report.colliderProbes} matching obstacle raycasts. Maximum moving floor error ${report.maxGroundError.toFixed(6)}m.`);
 console.log(`PASS in ${((performance.now() - began) / 1000).toFixed(2)}s.`);

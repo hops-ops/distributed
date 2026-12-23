@@ -22,6 +22,7 @@
 use std::cell::RefCell;
 
 pub mod drainage;
+pub mod living;
 use drainage::BASIN;
 
 use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, Uphill, HOLE};
@@ -47,8 +48,9 @@ pub struct PitInput {
     /// [`PitInput::DASH`] | [`PitInput::ATTACK`] | [`PitInput::JUMP`] |
     /// [`PitInput::FIRE`] (a ranged shot) | [`PitInput::NO_COMP`] (resolve it
     /// without lag compensation) | [`PitInput::AIM`] (face the aim: first
-    /// person).
-    #[buttons(dash, attack, jump, fire, no_comp, aim)]
+    /// person) | [`PitInput::INTERACT`] (use or embark) |
+    /// [`PitInput::DIVE`] (hold to descend).
+    #[buttons(dash, attack, jump, fire, no_comp, aim, interact, dive)]
     pub buttons: u8,
     /// Aim yaw (radians from +x in the room's plane).
     #[quant(centered = 3.2, bits = 16)]
@@ -160,6 +162,11 @@ pub struct PitState {
     pub buf: u8,
     /// The jump button was held last tick (a press is its first tick).
     pub held: bool,
+    /// Published local stage, current and ice support. Prediction keeps
+    /// the last sample until the next authoritative correction.
+    pub ambient: u32,
+    /// Travel mode and interaction edge latch.
+    pub travel: u8,
 }
 
 impl PitState {
@@ -201,6 +208,7 @@ impl PitState {
 /// regenerate the entire terrain every time their input ticks interleave.
 pub struct RoomMovement {
     context: PitRoomContext,
+    sites: living::Sites,
     circles: Vec<(f32, f32, f32)>,
     ground: Colliders,
     open: u8,
@@ -209,17 +217,28 @@ pub struct RoomMovement {
 impl RoomMovement {
     pub fn new(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
-        let circles = room_obstacles(context.seed, at)
-            .1
+        let ground = room_ground(context.seed, at);
+        let layout = pit_room(&context);
+        let sites = living::Sites::survey(&context, &layout, |x, y| {
+            ground.terrain()?.height_at([x, y]).map(|p| p.0)
+        });
+        let circles = layout
+            .obstacles
             .iter()
             .map(|o| (o.x, o.y, o.r))
+            .chain(sites.cylinders().map(|([x, y], r, _)| (x, y, r)))
             .collect();
         Self {
             context,
+            sites,
             circles,
-            ground: room_ground(context.seed, at),
+            ground,
             open: open_sides(context.seed, at),
         }
+    }
+
+    pub fn sites(&self) -> living::Sites {
+        self.sites
     }
 
     pub fn ground(&self) -> &Colliders {
@@ -234,11 +253,16 @@ impl RoomMovement {
     /// Reuse the same bed the player stands on, including the overlap.
     pub fn colliders(&self) -> Colliders {
         let PitRoomContext { seed, x, y } = self.context;
-        add_room_solids(seed, (x, y), self.ground.clone())
+        add_room_solids(seed, (x, y), self.ground.clone(), self.sites)
     }
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
-        step_among(state, input, &self.circles, &self.ground, self.open)
+        let water = living::WaterContact::decode(state.ambient);
+        let bed = ground(&self.ground, state.x, state.y).0;
+        let controls = water.controls(state, input, bed);
+        let next = step_among(state, controls, &self.circles, &self.ground, self.open);
+        let floor = ground(&self.ground, next.x, next.y).0;
+        water.float(state, input, next, floor)
     }
 }
 
@@ -1670,10 +1694,25 @@ pub fn ramp_colliders(ramps: &[Ramp]) -> Colliders {
 /// [`LASER_MASK`]), and above each wall its laser barrier on
 /// [`LAYER_BARRIER`] (standing uses [`GROUND_MASK`]).
 pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
-    add_room_solids(seed, room, room_ground(seed, room))
+    let movement = RoomMovement::new(PitRoomContext {
+        seed,
+        x: room.0,
+        y: room.1,
+    });
+    add_room_solids(seed, room, movement.ground, movement.sites)
 }
 
-fn add_room_solids(seed: u32, room: (i32, i32), ground: Colliders) -> Colliders {
+fn add_room_solids(
+    seed: u32,
+    room: (i32, i32),
+    mut ground: Colliders,
+    sites: living::Sites,
+) -> Colliders {
+    for (p, r, rise) in sites.cylinders() {
+        if let Some((h, _)) = ground.terrain().and_then(|t| t.height_at(p)) {
+            ground.push(Collider::cylinder(p, r, h + rise).on_layers(LAYER_SOLID));
+        }
+    }
     let mut colliders = room_obstacles(seed, room)
         .1
         .iter()
@@ -2061,10 +2100,18 @@ pub struct PitWorld {
     pub door_half: f32,
     /// Room edge length (m): room `(x, y)` is centred at world `(x, y) × room_size`.
     pub room_size: f32,
-    /// Free surface in metres above the world datum. Terrain below it is submerged.
+    /// Low-water reference in metres. The local stage also responds to runoff.
     pub water_level: f32,
-    /// Deepest wadeable water above the solid bed.
+    /// Maximum fluvial incision below the reference surface.
     pub water_depth: f32,
+    /// Deepest possible continental shelf at low water, in millimetres.
+    pub reef_depth_mm: u16,
+    /// Depth where floating support takes over from wading, in millimetres.
+    pub swim_depth_mm: u16,
+    /// Submerged height of an upright swimmer, in millimetres.
+    pub swim_draft_mm: u16,
+    /// Minimum water column for a head-first dive, in millimetres.
+    pub dive_depth_mm: u16,
     /// Doorway passage depth past the wall line (m).
     pub passage: f32,
     /// Handoff hysteresis past the wall line (m).
@@ -2098,6 +2145,10 @@ pub fn pit_world() -> PitWorld {
         room_size: ROOM_SIZE,
         water_level: BASIN.level(),
         water_depth: BASIN.depth,
+        reef_depth_mm: ((BASIN.level() - drainage::REEF_FLOOR) * 1000.).round() as u16,
+        swim_depth_mm: ((living::SWIM_DEPTH) * 1000.).round() as u16,
+        swim_draft_mm: ((living::SWIM_DRAFT) * 1000.).round() as u16,
+        dive_depth_mm: ((living::DIVE_DEPTH) * 1000.).round() as u16,
         passage: PASSAGE,
         hysteresis: HYSTERESIS,
         max_room: MAX_ROOM,
@@ -2160,7 +2211,7 @@ pub fn admissible(s: &PitState) -> bool {
         && s.vy.is_finite()
         && s.z.is_finite()
         && s.vz.is_finite()
-        && (BASIN.minimum() - SLACK..=4.0).contains(&s.z)
+        && (drainage::REEF_FLOOR - SLACK..=4.0).contains(&s.z)
         && ((ax <= lim && ay <= lim) || (ay <= gap && ax <= far) || (ax <= gap && ay <= far))
 }
 
@@ -2286,7 +2337,7 @@ mod tests {
         // The two ends along the watercourse are outside the other room's
         // collision overlap, yet both are fully submerged, traversable bed.
         for i in [1 + 5 * 64, 1 + 5 * 64 + 32] {
-            assert!((BASIN.minimum()..BASIN.level()).contains(&patch[i]));
+            assert!((drainage::REEF_FLOOR..BASIN.level()).contains(&patch[i]));
         }
     }
 
@@ -3012,7 +3063,7 @@ mod tests {
                         let px = if dx == 0 { t } else { dx as f32 * arena::HALF };
                         let py = if dy == 0 { t } else { dy as f32 * arena::HALF };
                         let (h, _) = field.height_at([px, py]).expect("edge sample");
-                        assert!(h >= BASIN.minimum() && h <= 0.);
+                        assert!((drainage::REEF_FLOOR..=0.).contains(&h));
                         if open & bit == 0 && t.abs() >= DOOR_HALF {
                             assert_eq!(h, 0., "pit.{x}.{y} at {px}, {py}");
                         }

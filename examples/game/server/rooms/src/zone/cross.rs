@@ -632,6 +632,8 @@ impl MobPit {
             })
         };
         trace.stop_at(ctx.colliders(), LAYER_BARRIER);
+        let target = trace.hits.first().map_or(trace.end, |h| h.point);
+        self.landscape.laser(at, target, &self.movement);
         let hit = trace.entity();
         let leaves = if hit.is_none() {
             leaving_leg(start, &trace, dist, usize::from(bounces))
