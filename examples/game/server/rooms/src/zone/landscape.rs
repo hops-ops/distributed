@@ -4,7 +4,7 @@ use super::*;
 use distributed_game_world::{
     combustion::{FuelCell, ThermalBody, ThermalControls, ThermalMaterial},
     ecology::{
-        woodland::{Scar, Woodland, GRID},
+        woodland::{Scar, Woodland, GRID, SATURATION},
         Front, WaterField,
     },
     water::shore::IceColumn,
@@ -339,7 +339,7 @@ impl Landscape {
                 .moisture_since(tree, wet, event.saturating_sub(from) as f32);
             let field = living::water_field(&c, when);
             if weather.rain > 0.60
-                || moisture > 0.74
+                || moisture > SATURATION
                 || site.elevation < f64::from(field.at(living::uv(tree)))
                 || site.fuel <= 0.005
             {
@@ -435,7 +435,6 @@ impl Landscape {
             self.last_ms as f64 * 0.001,
         );
         if weather.rain > 0.60
-            || site.moisture > 0.74
             || site.elevation < self.field.at(living::uv(point)) as f64
             || !self.woods.kindle(point, 1.)
         {
@@ -572,7 +571,7 @@ impl Landscape {
             let field = living::water_field(&self.context, time);
             let site = self.woods.front.sample(point[0].into(), point[1].into());
             if weather.rain <= 0.6
-                && site.moisture <= 0.74
+                && site.moisture <= SATURATION
                 && site.elevation >= f64::from(field.at(living::uv(point)))
             {
                 self.woods.age_ember(point, age as f32);

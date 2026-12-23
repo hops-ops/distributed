@@ -4,6 +4,11 @@ use crate::combustion::{FireFront, FrontConfig, FrontWeather, FuelCell};
 
 pub const GRID: usize = 10;
 pub const CELLS: usize = GRID * GRID;
+/// Above this moisture fraction a fuel cell cannot accept radiant heat,
+/// a burning ember or a direct ignition. A soaked patch stays protected
+/// for about 11–13 seconds in a dry forest.
+pub const SATURATION: f32 = 0.74;
+const DRYING_RATE: f32 = 0.03;
 
 /// Six bits of visible state per cell. Preserve exact bytes through string
 /// transports, with no quotes or escape characters. Empty means pristine.
@@ -126,6 +131,9 @@ impl Woodland {
     }
 
     pub fn kindle(&mut self, [x, y]: [f32; 2], strength: f32) -> bool {
+        if self.front.sample(x.into(), y.into()).moisture > SATURATION {
+            return false;
+        }
         let changed = self
             .front
             .ignite(x.into(), y.into(), 0., strength.into())
@@ -208,6 +216,7 @@ impl Woodland {
         let rains: [f32; CELLS] = std::array::from_fn(|i| rain_at(Scar::centre(i)).clamp(0., 1.));
         let front = &mut self.front;
         let dt = dt.clamp(0., 1.);
+        let decay = (-dt * DRYING_RATE).exp();
         for (i, base) in self.initial.iter().enumerate() {
             let rain = rains[i];
             let standing = stage(Scar::centre(i)) > base.elevation as f32 + 0.01;
@@ -215,15 +224,20 @@ impl Woodland {
                 front.heat[i] = 0.;
                 front.moisture[i] = 1.;
             }
-            // The canopy sheds moisture into the soil in dry weather.
-            front.moisture[i] += (base.moisture - front.moisture[i]) * (dt * 0.06);
+            // Use the same drying curve during play and sleep. A wet strip
+            // must stop new embers and heat from its neighbours as well as
+            // quench its current flame.
+            front.moisture[i] = base.moisture + (front.moisture[i] - base.moisture) * decay;
+            let soaked = standing || front.moisture[i] > SATURATION;
+            if soaked {
+                front.heat[i] = 0.;
+            }
             if front.heat[i] < 0.05 && front.char[i] > 0. {
                 let growth = (dt * (0.004 + 0.013 * rain)).min(front.char[i]);
                 front.fuel[i] = (front.fuel[i] + growth).min(base.fuel);
                 front.char[i] -= growth;
             }
-            // Water-covered plants cannot serve as stepping stones for a front.
-            front.fuel_rate[i] = if standing { 0. } else { base.fuel_rate };
+            front.fuel_rate[i] = if soaked { 0. } else { base.fuel_rate };
         }
         // One grid step spans several metres. Scale exposure time so a
         // player can still outrun the head of a fire on foot. Rain and
@@ -298,7 +312,7 @@ impl Woodland {
             .iter()
             .find(|&&(index, _)| usize::from(index) == i)
             .map_or(base, |&(_, q)| f32::from(q) / 255.);
-        base + (saved - base) * (-0.06 * gap.max(0.)).exp()
+        base + (saved - base) * (-DRYING_RATE * gap.max(0.)).exp()
     }
 
     /// Apply the same sleep ageing when a paused authority resumes ticking.
@@ -315,7 +329,7 @@ impl Woodland {
     }
 
     pub fn restore_wet_cells(&mut self, cells: &[(u8, u8)], gap: f32) {
-        let decay = (-0.06 * gap.max(0.)).exp();
+        let decay = (-DRYING_RATE * gap.max(0.)).exp();
         if decay < 0.01 {
             return;
         }
@@ -412,6 +426,27 @@ mod tests {
         assert_eq!(site.heat, 0.);
         assert!(site.moisture > 0.75);
         assert_eq!(woods.front.stats.burning, 0);
+    }
+
+    #[test]
+    fn a_doused_cell_stays_cold_beside_a_live_downwind_fire_until_it_drains() {
+        let mut woods = forest();
+        assert!(woods.kindle([2., -2.], 1.));
+        // The firefighter reaches from the west. An eastern neighbour
+        // remains alight and sends radiation and embers back downwind.
+        assert!(woods.kindle([6., -2.], 1.));
+        woods.douse([-1.6, -2.], 5.8);
+        for n in 1..=32 {
+            woods.step(0.25, [-6., 0.], 0., |_| -1.);
+            let site = woods.front.sample(2., -2.);
+            assert_eq!(site.heat, 0., "reheated after {n} quarter seconds");
+            assert!(site.moisture > 0.74);
+        }
+        assert!(woods.front.stats.fuel_consumed > 0.);
+        for _ in 0..48 {
+            woods.step(0.25, [-6., 0.], 0., |_| -1.);
+        }
+        assert!(woods.front.sample(2., -2.).moisture < 0.74);
     }
 
     #[test]
