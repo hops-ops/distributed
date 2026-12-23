@@ -1,6 +1,8 @@
 /** Browser-only renderer checks share the real Mob Pit test services and a Vite proxy. */
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freePort } from './celld.mjs';
 import { startPit } from './mobpit.mjs';
@@ -11,15 +13,42 @@ export async function startBrowserPit() {
 	const server = await startPit('mobpit');
 	let vite;
 	let browser;
+	let cacheDir;
+	async function stop() {
+		try {
+			await browser?.close();
+		} finally {
+			try {
+				// Closing Vite awaits its dependency optimizer and pending requests.
+				await vite?.close();
+			} finally {
+				try {
+					if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
+				} finally {
+					await server.stop();
+				}
+			}
+		}
+	}
 	try {
 		const port = await freePort();
+		// Each gateway has its own optimizer. Reusing its generated chunks
+		// across harnesses can strand Babylon's lazy shader imports after a
+		// WebGPU-to-WebGL navigation, especially following other renderer tests.
+		cacheDir = await mkdtemp(join(CLIENT, 'node_modules', '.vite-webgpu-browser-'));
 		// The test uses the already-generated client, exactly like the local
 		// demo. Its own gateway and temp celld store isolate rollouts and kills.
 		const saved = { GAME_CODEGEN: process.env.GAME_CODEGEN, GAME_DEMOS_SERVER: process.env.GAME_DEMOS_SERVER };
 		try {
 			process.env.GAME_CODEGEN = 'external';
 			process.env.GAME_DEMOS_SERVER = server.httpUrl;
-			vite = await createServer({ root: CLIENT, cacheDir: 'node_modules/.vite-webgpu-browser', server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
+			vite = await createServer({
+				root: CLIENT,
+				cacheDir,
+				optimizeDeps: { entries: ['index.html', 'mobpit/index.html', 'mobpit/webgpu/index.html', 'leaderboard/index.html'] },
+				server: { host: '127.0.0.1', port, strictPort: true },
+				logLevel: 'warn'
+			});
 		} finally {
 			for (const [key, value] of Object.entries(saved)) {
 				if (value === undefined) delete process.env[key];
@@ -40,22 +69,14 @@ export async function startBrowserPit() {
 			server,
 			browser,
 			url,
-			async stop() {
-				try {
-					await browser.close();
-				} finally {
-					try {
-						await vite.close();
-					} finally {
-						await server.stop();
-					}
-				}
-			}
+			stop
 		};
 	} catch (error) {
-		await browser?.close();
-		await vite?.close();
-		await server.stop();
+		try {
+			await stop();
+		} catch (cleanup) {
+			throw new AggregateError([error, cleanup], 'Browser harness setup and teardown failed');
+		}
 		throw error;
 	}
 }
