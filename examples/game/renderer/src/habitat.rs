@@ -105,6 +105,7 @@ pub(crate) fn plants(
     plants_in(ctx, layout, terrain, None)
 }
 
+#[cfg(test)]
 pub(crate) fn plants_in(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,

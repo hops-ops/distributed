@@ -33,6 +33,7 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 mod atmosphere;
 mod audio;
 mod cascade;
+pub(crate) use cascade::static_cliff;
 mod clouds;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;

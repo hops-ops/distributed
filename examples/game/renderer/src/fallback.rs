@@ -2,8 +2,15 @@
 //! They use the same room survey, architecture and botany as WebGPU and
 //! never mount or request a WebGPU device.
 use crate::{actors, architecture, habitat, terrain_mesh};
-use distributed_game_world::{botany::Detail, surface, water::spectral};
-use game_sim::mobpit::{pit_room, terrain, PitRoomContext};
+use distributed_game_world::{
+    architecture::{foundry, Mesh as Architecture, Region},
+    botany::Detail,
+    surface,
+    water::spectral,
+};
+use game_sim::mobpit::{
+    living::Sites, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain,
+};
 use wasm_bindgen::prelude::*;
 
 /// A batch is handed across the Wasm boundary once. The take methods transfer
@@ -27,6 +34,58 @@ impl HabitatMesh {
     pub fn indices(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.indices)
     }
+}
+
+impl HabitatMesh {
+    fn append(&mut self, positions: Vec<f32>, colors: Vec<f32>, indices: Vec<u32>) {
+        let start = (self.positions.len() / 3) as u32;
+        self.positions.extend(positions);
+        self.colors.extend(colors);
+        self.indices.extend(indices.into_iter().map(|i| start + i));
+    }
+
+    fn append_architecture(&mut self, mut mesh: Architecture, origin: [f32; 3], angle: f32) {
+        let (sin, cos) = angle.sin_cos();
+        for p in mesh.positions.as_chunks_mut::<3>().0 {
+            let x = p[0];
+            let z = p[2];
+            p[0] = origin[0] + cos * x + sin * z;
+            p[1] += origin[1];
+            p[2] = origin[2] - sin * x + cos * z;
+        }
+        self.append(mesh.positions, mesh.colors, mesh.indices);
+    }
+}
+
+fn append_smithy(
+    stone: &mut HabitatMesh,
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    bed: &RoomTerrain,
+    [x, z]: [f32; 2],
+) {
+    let region = match layout.biome {
+        0 => Region::Highlands,
+        1 => Region::Steppe,
+        2 => Region::Forest,
+        _ => Region::Meadow,
+    };
+    let height = bed.surface(x, z).map_or(0., |p| p.0);
+    let seed = game_sim::grid::mix(ctx.seed, 14004, ctx.x, ctx.y);
+    let angle = (-x).atan2(-z) + (game_sim::grid::unit(seed) - 0.5) * 0.35;
+    let assets = foundry::foundry_assets(region, seed);
+    stone.append_architecture(assets.foundation, [x, height, z], angle);
+    let (sin, cos) = angle.sin_cos();
+    let [cx, cy, cz] = foundry::CRUCIBLE;
+    stone.append_architecture(
+        assets.crucible,
+        [
+            x + cos * cx + sin * cz,
+            height + cy,
+            z - sin * cx + cos * cz,
+        ],
+        angle,
+    );
 }
 
 #[wasm_bindgen]
@@ -77,15 +136,35 @@ pub fn fallback_room(
         .iter()
         .flat_map(|b| [b.origin[0], b.origin[1], b.origin[2], b.radius])
         .collect();
-    let roots = habitat::plants_in(&ctx, &layout, &bed, planting.as_deref());
+    let sites = Sites::new(&ctx, &layout, &bed);
+    let mut stone = HabitatMesh {
+        positions: built.positions,
+        colors: built.colors,
+        indices: built.indices,
+    };
+    if let Some(p) = sites.smithy {
+        append_smithy(&mut stone, &ctx, &layout, &bed, p);
+    }
+    if let Some(fall) = sites.fall {
+        let (positions, colors, indices) = crate::render::static_cliff(fall, &bed);
+        stone.append(positions, colors, indices);
+    }
+    let mut roots =
+        habitat::plants_with_garden(&ctx, &layout, &bed, planting.as_deref(), sites.garden);
+    let footprints: Vec<_> = sites.cylinders().chain(sites.ledge()).collect();
+    roots.retain(|root| {
+        let [x, _, z] = root.position;
+        footprints
+            .iter()
+            .all(|(p, radius, _)| (x - p[0]).hypot(z - p[1]) >= radius + 0.28)
+    });
+    if let Some(p) = sites.tree {
+        roots.push(habitat::bearing_tree(&ctx, &bed, p));
+    }
     let grown = habitat::Cover::grow_detail(&roots, if near { Detail::Mid } else { Detail::Far });
     HabitatRoom {
         soil,
-        stone: HabitatMesh {
-            positions: built.positions,
-            colors: built.colors,
-            indices: built.indices,
-        },
+        stone,
         plants: HabitatMesh {
             positions: grown.positions,
             colors: grown.colors,

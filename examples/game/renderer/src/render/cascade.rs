@@ -8,6 +8,16 @@ mod model;
 
 use model::{FallSite, Geometry, IceState, BASE_WATER};
 
+/// Reuse the solid part of the spring in the GPU-independent room export.
+pub(crate) fn static_cliff(
+    site: FallSite,
+    terrain: &RoomTerrain,
+) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
+    let rock = model::cliff(site, terrain);
+    (rock.positions, rock.colors, rock.indices)
+}
+
+
 pub(super) struct CascadeRenderer {
     curtain: Arc<Material>,
     pool: Arc<Material>,
