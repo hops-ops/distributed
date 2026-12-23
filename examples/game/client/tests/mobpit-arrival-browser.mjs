@@ -57,7 +57,6 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		await page.evaluate(() => {
 			window.mobpit.pit.client.on('handoffMetrics', m => { window.lastWelcome = m.welcomeMs; });
 		});
-		await alignWithDoorway(page);
 		const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 		const idleQueue = async () => median(await page.evaluate(async () => {
 			const pending = [];
@@ -74,6 +73,10 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const returns = [];
 		const samples = [];
 		for (let i = 0; i < 12; i++) {
+			// These rooms share a flooded lane. Lateral drift accumulates
+			// on return trips, including while the keyboard is idle.
+			// Steer back to the centre before each measured crossing.
+			await alignWithDoorway(page);
 			if (i === 6) delayNext = true;
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
 			const key = i % 2 ? 'KeyA' : 'KeyD';
