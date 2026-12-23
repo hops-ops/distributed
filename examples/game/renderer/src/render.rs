@@ -830,6 +830,8 @@ struct RoomChunk {
     reef: Option<reef::RoomReef>,
     refresh: bool,
     context: PitRoomContext,
+    layout: PitRoomLayout,
+    settlement: Option<crate::architecture::SettlementPlan>,
     landscape: Option<Object3D>,
     surface: Option<crate::hydrology::Water>,
     hearths: Vec<FireBowl>,
@@ -851,6 +853,23 @@ struct RoomChunk {
 }
 
 impl RoomChunk {
+    fn ensure_settlement(&mut self) {
+        let authored = self.living.authored;
+        if self
+            .settlement
+            .as_ref()
+            .is_none_or(|plan| plan.authored != authored)
+        {
+            self.settlement = Some(crate::architecture::settlement_plan(
+                &self.context,
+                &self.layout,
+                &self.terrain,
+                &self.living.sites,
+                authored,
+            ));
+        }
+    }
+
     // A second ring keeps the high-detail environment resident a little
     // beyond the fog. Chunk roots, terrain and gameplay remain on the 5×5.
     fn update_landscape(
@@ -860,6 +879,7 @@ impl RoomChunk {
         player: Vector3,
         budget: &mut StreamBudget,
     ) -> Result<(), String> {
+        self.living.authored = env.style.is_some();
         let distance = (player.x.abs() - f64::from(HALF))
             .max(0.)
             .hypot((player.z.abs() - f64::from(HALF)).max(0.));
@@ -896,30 +916,22 @@ impl RoomChunk {
             gpu.scene_mut()
                 .add(self.root, group)
                 .map_err(|e| e.to_string())?;
-            let layout = pit_room(&self.context);
-            let (hearths, masonry, tree_cover) = env.room(
-                gpu,
-                group,
-                &self.context,
-                &layout,
-                &self.terrain,
-                &self.living.scars,
-            )?;
+            self.ensure_settlement();
+            let plan = self.settlement.as_ref().expect("surveyed settlement");
+            let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
             self.tree_cover = tree_cover;
             self.reef = Some(env.reef.room(
                 gpu,
                 group,
                 &self.context,
-                &layout,
+                &self.layout,
                 &self.terrain,
                 &env.cover,
             )?);
             self.foundry = foundry::Foundry::new(
                 gpu,
                 group,
-                &self.context,
-                &layout,
-                &self.terrain,
+                self,
                 Arc::clone(&env.finishes.current),
                 &env.foundry_fx,
             )?;
@@ -930,7 +942,6 @@ impl RoomChunk {
                 self.living.sites.fall,
                 &self.terrain,
             )?);
-            self.living.authored = env.style.is_some();
             self.hearths = hearths;
             self.structure = Some(masonry);
             self.landscape = Some(group);
@@ -985,19 +996,18 @@ impl RoomChunk {
             // A turn or a season/preset change invalidates an unshown mesh.
             self.pending_cover = None;
             self.living.rebuild = false;
-            let layout = pit_room(&self.context);
             if replant {
-                self.placements = match vegetation.preset {
-                    None => habitat::plants(&self.context, &layout, &self.terrain),
-                    preset => habitat::plants_in(&self.context, &layout, &self.terrain, preset),
-                };
-                let roads = crate::architecture::road_network(
-                    &self.context,
-                    &layout,
-                    &self.terrain,
-                    self.living.authored,
-                );
+                self.ensure_settlement();
                 let sites = self.living.sites;
+                let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
+                let ledges = sites.ledge().collect::<Vec<_>>();
+                self.placements = habitat::plants_with_garden(
+                    &self.context,
+                    &self.layout,
+                    &self.terrain,
+                    vegetation.preset,
+                    sites.garden,
+                );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
                     let radius = if r.undergrowth {
@@ -1013,6 +1023,9 @@ impl RoomChunk {
                         [x, y + radius],
                     ];
                     !crown.into_iter().any(|p| roads.covers(p))
+                        && !ledges.iter().any(|(center, solid, _)| {
+                            (x - center[0]).hypot(y - center[1]) < solid + radius
+                        })
                         && !sites
                             .smithy
                             .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 1.6)
@@ -1034,7 +1047,7 @@ impl RoomChunk {
                 self.living.apply(
                     root,
                     season,
-                    layout.biome == 2 && vegetation.preset.is_none(),
+                    self.layout.biome == 2 && vegetation.preset.is_none(),
                 );
             }
             if self.plants != roots {
@@ -1064,7 +1077,7 @@ impl RoomChunk {
                 crate::climbers::append_surface_colonies(
                     &mut batch,
                     &self.context,
-                    &layout,
+                    &self.layout,
                     &self.terrain,
                     detail,
                     season,
@@ -1075,7 +1088,7 @@ impl RoomChunk {
                 crate::climbers::append(
                     &mut batch,
                     &self.context,
-                    &layout,
+                    &self.layout,
                     &self.terrain,
                     detail,
                     season,
@@ -1653,6 +1666,8 @@ impl Inner {
             structure: None,
             tree_cover: None,
             avalanche: crate::fissure::Avalanche::new(&ctx, &layout),
+            layout,
+            settlement: None,
             placements: Vec::new(),
             plants: Vec::new(),
             plant_revision: 0,
@@ -2772,6 +2787,8 @@ impl Inner {
                         self.clock.seconds,
                         room.living.field,
                         distance,
+                        (&room.layout, &room.terrain),
+                        &mut budget,
                     )?;
                 }
                 if let Some(foundry) = &mut room.foundry {

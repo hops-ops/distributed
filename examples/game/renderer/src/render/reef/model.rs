@@ -418,6 +418,148 @@ fn specimen(
     mesh
 }
 
+/// A shared spatial survey. Both LODs use identical patch centres and
+/// their original individual triangle budgets.
+pub(super) struct GardenPlan {
+    patches: Vec<ReefPatch>,
+}
+
+impl GardenPlan {
+    pub fn new(
+        ctx: &PitRoomContext,
+        layout: &PitRoomLayout,
+        terrain: &RoomTerrain,
+        schools: &[School],
+    ) -> Self {
+        Self {
+            patches: patches(ctx, layout, terrain, schools),
+        }
+    }
+
+    pub fn empty(&self) -> bool {
+        self.patches.is_empty()
+    }
+
+    pub fn chunk(&self) -> usize {
+        self.patches.len().div_ceil(8).clamp(1, 24)
+    }
+
+    pub fn build(&self, layout: &PitRoomLayout, terrain: &RoomTerrain, budget: usize) -> Mesh {
+        let mut build = GardenBuild::new(budget);
+        build.advance(self, layout, terrain, usize::MAX);
+        build.mesh
+    }
+}
+
+/// In-progress, CPU-only near geometry. No partial mesh is shown, so a
+/// room keeps its complete far garden until the dense version is ready.
+pub(super) struct GardenBuild {
+    pub mesh: Mesh,
+    next: usize,
+    budget: usize,
+}
+
+impl GardenBuild {
+    pub fn new(budget: usize) -> Self {
+        Self {
+            mesh: Mesh::default(),
+            next: 0,
+            budget,
+        }
+    }
+
+    pub fn complete(&self, plan: &GardenPlan) -> bool {
+        self.next == plan.patches.len()
+    }
+
+    pub fn advance(
+        &mut self,
+        plan: &GardenPlan,
+        layout: &PitRoomLayout,
+        terrain: &RoomTerrain,
+        count: usize,
+    ) {
+        if self.complete(plan) {
+            return;
+        }
+        let share = (self.budget / plan.patches.len()).max(32);
+        let end = self.next.saturating_add(count).min(plan.patches.len());
+        for &patch in &plan.patches[self.next..end] {
+            append_patch(&mut self.mesh, patch, share, self.budget, layout, terrain);
+        }
+        self.next = end;
+    }
+}
+
+fn append_patch(
+    mesh: &mut Mesh,
+    patch: ReefPatch,
+    share: usize,
+    budget: usize,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+) {
+    let start = mesh.triangle_count();
+    let count = if share < 320 {
+        7
+    } else if share < 600 {
+        11
+    } else {
+        16
+    };
+    for i in 0..count {
+        let remaining = share.saturating_sub(mesh.triangle_count() - start);
+        if remaining < 8 {
+            break;
+        }
+        let seed = patch.key ^ ((i + 1) as u32).wrapping_mul(0x9e3779b9);
+        let r = if i == 0 {
+            0.
+        } else {
+            (0.30 + 1.20 * (i as f32 / (count - 1) as f32).sqrt())
+                * (0.85 + 0.22 * unit(seed ^ 47))
+                * (0.8 + 0.33 * patch.density)
+        };
+        let p = offset(patch.center, i as f32 * 2.399, r);
+        if !clear(layout, p, 0.13) {
+            continue;
+        }
+        let Some((bed, _)) = terrain.surface(p[0], p[1]) else {
+            continue;
+        };
+        let depth = DATUM - bed;
+        if depth < 0.29 {
+            continue;
+        }
+        let position = [p[0], bed, p[1]];
+        let mut detail = if i == 0 && share >= 700 {
+            Detail::Near
+        } else if i == 0 || i % 4 == 0 || share > 720 {
+            Detail::Mid
+        } else {
+            Detail::Far
+        };
+        let mut plant = specimen(patch, i, depth, position, seed, detail);
+        if i == 0 && plant.triangle_count() > remaining {
+            detail = Detail::Far;
+            plant = specimen(patch, i, depth, position, seed, detail);
+        }
+        if plant.triangle_count() > remaining && detail > Detail::Stand {
+            plant = specimen(patch, i, depth, position, seed, Detail::Stand);
+        }
+        let cost = plant.triangle_count();
+        let allowance = if i == 0 {
+            remaining + share / 3
+        } else {
+            remaining
+        };
+        if cost <= allowance && mesh.triangle_count() + cost <= budget {
+            mesh.append(plant);
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn garden(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -425,73 +567,7 @@ pub(super) fn garden(
     schools: &[School],
     budget: usize,
 ) -> Mesh {
-    let mut mesh = Mesh::default();
-    let patches = patches(ctx, layout, terrain, schools);
-    if patches.is_empty() {
-        return mesh;
-    }
-    let share = (budget / patches.len()).max(32);
-    for patch in patches {
-        let start = mesh.triangle_count();
-        let count = if share < 320 {
-            7
-        } else if share < 600 {
-            11
-        } else {
-            16
-        };
-        for i in 0..count {
-            let remaining = share.saturating_sub(mesh.triangle_count() - start);
-            if remaining < 8 {
-                break;
-            }
-            let seed = patch.key ^ ((i + 1) as u32).wrapping_mul(0x9e3779b9);
-            let r = if i == 0 {
-                0.
-            } else {
-                (0.30 + 1.20 * (i as f32 / (count - 1) as f32).sqrt())
-                    * (0.85 + 0.22 * unit(seed ^ 47))
-                    * (0.8 + 0.33 * patch.density)
-            };
-            let p = offset(patch.center, i as f32 * 2.399, r);
-            if !clear(layout, p, 0.13) {
-                continue;
-            }
-            let Some((bed, _)) = terrain.surface(p[0], p[1]) else {
-                continue;
-            };
-            let depth = DATUM - bed;
-            if depth < 0.29 {
-                continue;
-            }
-            let position = [p[0], bed, p[1]];
-            let mut detail = if i == 0 && share >= 700 {
-                Detail::Near
-            } else if i == 0 || i % 4 == 0 || share > 720 {
-                Detail::Mid
-            } else {
-                Detail::Far
-            };
-            let mut plant = specimen(patch, i, depth, position, seed, detail);
-            if i == 0 && plant.triangle_count() > remaining {
-                detail = Detail::Far;
-                plant = specimen(patch, i, depth, position, seed, detail);
-            }
-            if plant.triangle_count() > remaining && detail > Detail::Stand {
-                plant = specimen(patch, i, depth, position, seed, Detail::Stand);
-            }
-            let cost = plant.triangle_count();
-            let allowance = if i == 0 {
-                remaining + share / 3
-            } else {
-                remaining
-            };
-            if cost <= allowance && mesh.triangle_count() + cost <= budget {
-                mesh.append(plant);
-            }
-        }
-    }
-    mesh
+    GardenPlan::new(ctx, layout, terrain, schools).build(layout, terrain, budget)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -749,6 +825,36 @@ pub(super) fn fish_mesh(school: School) -> FishMesh {
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn progressive_reef_matches_the_complete_dense_mesh() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -11,
+            y: -12,
+        };
+        let layout = pit_room(&ctx);
+        let mut ground = terrain(&ctx);
+        ground.heights.fill(-3.6);
+        let schools = schools(&ctx, &layout, &ground);
+        let plan = GardenPlan::new(&ctx, &layout, &ground, &schools);
+        assert!(!plan.empty());
+        let full = plan.build(&layout, &ground, REEF_TRIANGLES);
+        let mut progress = GardenBuild::new(REEF_TRIANGLES);
+        let mut steps = 0;
+        while !progress.complete(&plan) {
+            progress.advance(&plan, &layout, &ground, plan.chunk());
+            steps += 1;
+            assert!(progress.mesh.triangle_count() <= REEF_TRIANGLES);
+        }
+        assert!((3..=12).contains(&steps), "{steps} batches");
+        assert_eq!(progress.mesh.positions, full.positions);
+        assert_eq!(progress.mesh.indices, full.indices);
+        assert_eq!(progress.mesh.colors, full.colors);
+        assert_eq!(progress.mesh.texcoords, full.texcoords);
+        assert_eq!(progress.mesh.wind, full.wind);
+        assert_eq!(progress.mesh.maps, full.maps);
+    }
 
     #[test]
     fn deep_reef_reference_and_fully_flooded_room_keep_dense_spatial_coverage() {

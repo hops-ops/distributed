@@ -10,7 +10,7 @@ use distributed_game_world::{
     },
     combustion::{hammer_beat, sample_thermal_color, ThermalMaterial},
 };
-use game_sim::mobpit::living::{Sites, Workshop};
+use game_sim::mobpit::living::Workshop;
 
 const SPARKS: usize = 14;
 const SMOKE: usize = 9;
@@ -247,15 +247,16 @@ impl Foundry {
     pub fn new(
         gpu: &mut GpuApp,
         parent: Object3D,
-        ctx: &PitRoomContext,
-        layout: &PitRoomLayout,
-        terrain: &RoomTerrain,
+        room: &RoomChunk,
         masonry: Arc<Material>,
         fx: &FoundryFx,
     ) -> Result<Option<Self>, String> {
-        let Some([x, z]) = Sites::new(ctx, layout, terrain).smithy else {
+        let Some([x, z]) = room.living.sites.smithy else {
             return Ok(None);
         };
+        let ctx = &room.context;
+        let layout = &room.layout;
+        let terrain = &room.terrain;
         let height = terrain.surface(x, z).map_or(0., |p| p.0);
         let seed = game_sim::grid::mix(ctx.seed, 14004, ctx.x, ctx.y);
         let root = group(

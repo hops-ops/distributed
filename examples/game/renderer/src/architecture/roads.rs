@@ -17,14 +17,19 @@ struct Sample {
 }
 
 #[derive(Clone, Copy)]
-struct Exclusion {
-    min: [f32; 2],
-    max: [f32; 2],
+enum Exclusion {
+    Rect { min: [f32; 2], max: [f32; 2] },
+    Circle { center: [f32; 2], radius: f32 },
 }
 
 impl Exclusion {
     fn contains(self, p: [f32; 2], margin: f32) -> bool {
-        (0..2).all(|i| p[i] >= self.min[i] - margin && p[i] <= self.max[i] + margin)
+        match self {
+            Self::Rect { min, max } => {
+                (0..2).all(|i| p[i] >= min[i] - margin && p[i] <= max[i] + margin)
+            }
+            Self::Circle { center, radius } => distance(p, center) <= radius + margin,
+        }
     }
 }
 
@@ -32,15 +37,15 @@ fn exclusions(layout: &PitRoomLayout) -> Vec<Exclusion> {
     layout
         .ramps
         .iter()
-        .map(|r| Exclusion {
+        .map(|r| Exclusion::Rect {
             min: [r.x0, r.y0],
             max: [r.x1, r.y1],
         })
-        .chain(layout.platforms.iter().map(|p| Exclusion {
+        .chain(layout.platforms.iter().map(|p| Exclusion::Rect {
             min: [p.x0, p.y0],
             max: [p.x1, p.y1],
         }))
-        .chain(layout.holes.iter().map(|h| Exclusion {
+        .chain(layout.holes.iter().map(|h| Exclusion::Rect {
             min: [h.x0, h.y0],
             max: [h.x1, h.y1],
         }))
@@ -87,6 +92,33 @@ fn distance_segment_squared(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     (p[0] - (a[0] + t * dx)).powi(2) + (p[1] - (a[1] + t * dz)).powi(2)
 }
 
+/// Rasterize each bounded one-metre path segment into nearby half-metre
+/// tiles. Testing only the segment's expanded rectangle preserves the same
+/// stroke distance and seam-width rule without scanning the entire room.
+fn segment_classes(segments: &[([f32; 2], [f32; 2], f32)]) -> Vec<u8> {
+    let mut classes = vec![0; TILES * TILES];
+    for &(a, b, width) in segments {
+        let margin = width.max(0.95);
+        let bounds = |i: usize| {
+            let index = |v: f32| ((v + HALF) / TILE - 0.5).clamp(0., (TILES - 1) as f32);
+            (index(a[i].min(b[i]) - margin).floor() as usize)
+                ..=(index(a[i].max(b[i]) + margin).ceil() as usize)
+        };
+        for row in bounds(1) {
+            for col in bounds(0) {
+                let tile = row * TILES + col;
+                let p = tile_center(tile);
+                let seam_distance = HALF - p[0].abs().max(p[1].abs());
+                let width = if seam_distance < 1.5 { 0.95 } else { width };
+                if distance_segment_squared(p, a, b) < width * width {
+                    classes[tile] = classes[tile].max(if width >= 0.9 { 2 } else { 1 });
+                }
+            }
+        }
+    }
+    classes
+}
+
 /// Doorway coordinates shared by both adjacent owners. Positive inset
 /// moves toward this room. The terrain halo supplies the other owner's
 /// neighbouring half-metre tile as well.
@@ -126,14 +158,20 @@ impl RoadNetwork {
         garden: Option<([f32; 2], [f32; 2])>,
         smithy: Option<[f32; 2]>,
         tree: Option<[f32; 2]>,
+        ledges: impl IntoIterator<Item = ([f32; 2], f32, f32)>,
     ) -> Self {
         let mut excluded = exclusions(layout);
+        excluded.extend(
+            ledges
+                .into_iter()
+                .map(|(center, radius, _)| Exclusion::Circle { center, radius }),
+        );
         if let Some((min, max)) = garden {
-            excluded.push(Exclusion { min, max });
+            excluded.push(Exclusion::Rect { min, max });
         }
         for (center, radius) in [(smithy, 1.28), (tree, 0.49)] {
             if let Some([x, z]) = center {
-                excluded.push(Exclusion {
+                excluded.push(Exclusion::Rect {
                     min: [x - radius, z - radius],
                     max: [x + radius, z + radius],
                 });
@@ -311,7 +349,8 @@ impl RoadNetwork {
             && segments
                 .iter()
                 .any(|&(a, b, _)| a == road.plaza || b == road.plaza);
-        for tile in 0..road.tiles.len() {
+        let classes = segment_classes(&segments);
+        for (tile, &segment_class) in classes.iter().enumerate() {
             let p = tile_center(tile);
             let seam_distance = HALF - p[0].abs().max(p[1].abs());
             let lateral = p[0].abs().min(p[1].abs());
@@ -337,15 +376,7 @@ impl RoadNetwork {
             } else if plaza && distance(p, road.plaza) < 2.25 {
                 3
             } else {
-                segments
-                    .iter()
-                    .filter_map(|&(a, b, width)| {
-                        let width = if seam_distance < 1.5 { 0.95 } else { width };
-                        (distance_segment_squared(p, a, b) < width * width)
-                            .then_some(if width >= 0.9 { 2 } else { 1 })
-                    })
-                    .max()
-                    .unwrap_or(0)
+                segment_class
             };
             if class == 0 || !clear(layout, &excluded, p, TILE * 0.71) {
                 continue;
@@ -531,6 +562,48 @@ mod tests {
     }
 
     #[test]
+    fn bounded_rasterization_matches_the_full_room_segment_mask() {
+        let segments = [
+            ([-HALF, 0.], [-HALF + 1., 1.], 0.95),
+            ([8.2, 11.0], [7.1, 12.1], 0.65),
+            ([-3.0, -5.2], [-2.0, -5.2], 1.13),
+            ([0., HALF - 0.25], [0.7, HALF - 1.2], 0.88),
+            ([-8.1, -19.7], [-9.1, -18.7], 0.72),
+        ];
+        let classes = segment_classes(&segments);
+        for (tile, &class) in classes.iter().enumerate() {
+            let p = tile_center(tile);
+            let seam_distance = HALF - p[0].abs().max(p[1].abs());
+            let expected =
+                segments
+                    .iter()
+                    .filter_map(|&(a, b, width)| {
+                        let width = if seam_distance < 1.5 { 0.95 } else { width };
+                        (distance_segment_squared(p, a, b) < width * width)
+                            .then_some(if width >= 0.9 { 2 } else { 1 })
+                    })
+                    .max()
+                    .unwrap_or(0);
+            assert_eq!(class, expected, "tile {p:?}");
+        }
+    }
+
+    #[test]
+    fn paths_exclude_spring_ledge_collision_shapes() {
+        let field = ground(|_, _| 0.3);
+        let ledges = [([0., 0.], 2.2, 2.8), ([3.7, 3.], 1.1, 2.0)];
+        let road = RoadNetwork::plan(&layout(), &field, &[], None, None, None, ledges);
+        let mut mesh = Architecture::default();
+        road.pave(&mut mesh, &field, &Palette::for_region(Region::Meadow), 9);
+        assert!(!mesh.indices.is_empty());
+        for &[x, _, z] in mesh.positions.as_chunks::<3>().0 {
+            assert!(ledges
+                .iter()
+                .all(|&(center, radius, _)| distance([x, z], center) >= radius));
+        }
+    }
+
+    #[test]
     fn surveyed_roads_connect_gate_lanes_and_avoid_reserved_ground() {
         let mut layout = layout();
         layout.obstacles.push(Obstacle {
@@ -550,7 +623,15 @@ mod tests {
         });
         let field = ground(|x, z| 1. + x * 0.025 - z * 0.01);
         let garden = ([-2., 6.], [2., 9.]);
-        let road = RoadNetwork::plan(&layout, &field, &[Recipe::House], Some(garden), None, None);
+        let road = RoadNetwork::plan(
+            &layout,
+            &field,
+            &[Recipe::House],
+            Some(garden),
+            None,
+            None,
+            std::iter::empty(),
+        );
         for point in [[-19.75, 0.25], [19.75, 0.25], [0.25, -19.75], [0.25, 19.75]] {
             assert!(road.covers(point), "missing gate approach at {point:?}");
         }
@@ -568,7 +649,15 @@ mod tests {
         }
         // Another owner with a different room layout retains the same
         // central gate pavement pattern on its shared terrain edge.
-        let other = RoadNetwork::plan(&super::tests::layout(), &field, &[], None, None, None);
+        let other = RoadNetwork::plan(
+            &super::tests::layout(),
+            &field,
+            &[],
+            None,
+            None,
+            None,
+            std::iter::empty(),
+        );
         for i in 0..TILES {
             let z = -HALF + (i as f32 + 0.5) * TILE;
             assert_eq!(road.covers([19.75, z]), other.covers([-19.75, z]));
@@ -593,6 +682,7 @@ mod tests {
             None,
             None,
             None,
+            std::iter::empty(),
         );
         assert!(road.approaches[..3].iter().all(Option::is_some));
         assert!(road.approaches[3].is_none());
@@ -688,7 +778,7 @@ mod tests {
     #[test]
     fn paving_stops_at_water_and_leaves_independent_bank_approaches() {
         let field = ground(|x, _| if x.abs() < 1.8 { -1.1 } else { 0.1 });
-        let road = RoadNetwork::plan(&layout(), &field, &[], None, None, None);
+        let road = RoadNetwork::plan(&layout(), &field, &[], None, None, None, std::iter::empty());
         assert!(road.covers([-19.75, 0.25]));
         assert!(road.covers([19.75, 0.25]));
         let mut mesh = Architecture::default();

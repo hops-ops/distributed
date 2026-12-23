@@ -40,34 +40,47 @@ impl ReefRenderer {
         vegetation: &Vegetation,
     ) -> Result<RoomReef, String> {
         let schools = model::schools(ctx, layout, terrain);
-        let far = model::garden(ctx, layout, terrain, &schools, model::REEF_FAR_TRIANGLES);
-        let near = model::garden(ctx, layout, terrain, &schools, model::REEF_TRIANGLES);
-        let cover = if !near.indices.is_empty() {
-            let near = cover_geometry(near)?;
-            let far = if far.indices.is_empty() {
-                Arc::clone(&near)
-            } else {
-                cover_geometry(far)?
-            };
-            let id = gpu
-                .spawn_with_material(
-                    root,
-                    Arc::clone(&far),
-                    Arc::clone(&vegetation.material),
-                    Default::default(),
-                )
-                .map_err(|e| e.to_string())?;
-            let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
-            node.name = "Rooted coral, algae and kelp garden".into();
-            node.receive_shadow = true;
-            Some(ReefCover {
-                id,
-                near,
-                far,
-                detailed: false,
-            })
-        } else {
+        let plan = model::GardenPlan::new(ctx, layout, terrain, &schools);
+        let cover = if plan.empty() {
             None
+        } else {
+            let far = plan.build(layout, terrain, model::REEF_FAR_TRIANGLES);
+            // A tiny site may have no low-detail specimen under its
+            // budget. Preserve the original full-detail fallback there.
+            let (far, near) = if far.indices.is_empty() {
+                let near = plan.build(layout, terrain, model::REEF_TRIANGLES);
+                if near.indices.is_empty() {
+                    (None, None)
+                } else {
+                    let near = cover_geometry(near)?;
+                    (Some(Arc::clone(&near)), Some(near))
+                }
+            } else {
+                (Some(cover_geometry(far)?), None)
+            };
+            if let Some(far) = far {
+                let id = gpu
+                    .spawn_with_material(
+                        root,
+                        Arc::clone(&far),
+                        Arc::clone(&vegetation.material),
+                        Default::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
+                node.name = "Rooted coral, algae and kelp garden".into();
+                node.receive_shadow = true;
+                Some(ReefCover {
+                    id,
+                    plan,
+                    near,
+                    build: None,
+                    far,
+                    detailed: false,
+                })
+            } else {
+                None
+            }
         };
         let mut out = Vec::new();
         for school in schools {
@@ -122,9 +135,75 @@ fn cover_geometry(reef: habitat::Cover) -> Result<Arc<BufferGeometry>, String> {
 
 struct ReefCover {
     id: Object3D,
-    near: Arc<BufferGeometry>,
+    plan: model::GardenPlan,
+    near: Option<Arc<BufferGeometry>>,
+    build: Option<model::GardenBuild>,
     far: Arc<BufferGeometry>,
     detailed: bool,
+}
+
+impl ReefCover {
+    fn advance(
+        &mut self,
+        gpu: &mut GpuApp,
+        ground: (&PitRoomLayout, &RoomTerrain),
+        distance: f32,
+        budget: &mut StreamBudget,
+    ) -> Result<(), String> {
+        let detailed = distance < 11. || (self.detailed && distance < 15.);
+        if self.near.is_none() && budget.admit_reef_detail(distance, detailed) {
+            let (layout, terrain) = ground;
+            let build = self
+                .build
+                .get_or_insert_with(|| model::GardenBuild::new(model::REEF_TRIANGLES));
+            let cold_close = budget.cold && detailed;
+            if cold_close {
+                // The initial close reef must already be fully detailed
+                // when the first frame is presented.
+                build.advance(&self.plan, layout, terrain, usize::MAX);
+            }
+            if build.complete(&self.plan) {
+                // Final normals/geometry conversion has its own budgeted
+                // frame, separate from the last group of specimens.
+                let mesh = self.build.take().expect("completed reef").mesh;
+                self.near = Some(if mesh.indices.is_empty() {
+                    Arc::clone(&self.far)
+                } else {
+                    cover_geometry(mesh)?
+                });
+            } else {
+                build.advance(&self.plan, layout, terrain, self.plan.chunk());
+            }
+        }
+        let ready = detailed && self.near.is_some();
+        if ready != self.detailed {
+            let node = gpu
+                .scene_mut()
+                .get_mut(self.id)
+                .map_err(|e| e.to_string())?;
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
+                mesh.geometry = Arc::clone(if ready {
+                    self.near.as_ref().expect("ready reef")
+                } else {
+                    &self.far
+                });
+            }
+            self.detailed = ready;
+        }
+        if distance > 32. {
+            self.build = None;
+            // Returning from a quick orbit keeps the dense mesh; a remote
+            // reef keeps only its far geometry and small immutable survey.
+            if self
+                .near
+                .as_ref()
+                .is_some_and(|near| !Arc::ptr_eq(near, &self.far))
+            {
+                self.near = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct RoomReef {
@@ -138,23 +217,15 @@ impl RoomReef {
         seconds: f64,
         field: WaterField,
         distance: f32,
+        ground: (&PitRoomLayout, &RoomTerrain),
+        budget: &mut StreamBudget,
     ) -> Result<(), String> {
         if !seconds.is_finite() {
             return Ok(());
         }
         let clock = seconds.rem_euclid(4096.) as f32;
         if let Some(cover) = &mut self.cover {
-            let detailed = distance < 11. || (cover.detailed && distance < 15.);
-            if detailed != cover.detailed {
-                let node = gpu
-                    .scene_mut()
-                    .get_mut(cover.id)
-                    .map_err(|e| e.to_string())?;
-                if let NodeKind::Mesh(mesh) = &mut node.kind {
-                    mesh.geometry = Arc::clone(if detailed { &cover.near } else { &cover.far });
-                }
-                cover.detailed = detailed;
-            }
+            cover.advance(gpu, ground, distance, budget)?;
         }
         for &(school, id) in &self.schools {
             let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;

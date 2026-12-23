@@ -524,10 +524,8 @@ impl Environment {
         &mut self,
         gpu: &mut GpuApp,
         root: Object3D,
-        ctx: &PitRoomContext,
-        layout: &PitRoomLayout,
-        terrain: &RoomTerrain,
-        scars: &crate::habitat::CoverScars,
+        room: &RoomChunk,
+        plan: &architecture::SettlementPlan,
     ) -> Result<
         (
             Vec<FireBowl>,
@@ -536,9 +534,13 @@ impl Environment {
         ),
         String,
     > {
+        let ctx = &room.context;
+        let layout = &room.layout;
+        let terrain = &room.terrain;
+        let scars = &room.living.scars;
         let (mut structures, mut tags, trees) =
-            architecture::build_living(ctx, layout, terrain, self.style.as_ref());
-        if let Some(site) = game_sim::mobpit::living::garden(ctx, layout, terrain) {
+            architecture::build_living_with_plan(ctx, layout, terrain, plan, self.style.as_ref());
+        if let Some(site) = room.living.sites.garden {
             crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
             let start = tags.len();
             tags.extend_from_slice(

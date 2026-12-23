@@ -71,6 +71,13 @@ impl StreamBudget {
         self.busy = true;
         ready
     }
+
+    /// Prefetch dense reef detail in spare streaming frames well before
+    /// the close-visibility threshold. During the initial cold frame only
+    /// the already-close reef should prepare its dense mesh.
+    pub fn admit_reef_detail(&mut self, distance: f32, close: bool) -> bool {
+        distance < 27. && (!self.cold || close) && self.admit(close)
+    }
 }
 
 #[cfg(test)]
@@ -86,6 +93,26 @@ mod tests {
             assert!(frame.admit(true), "nearby gate");
             assert_eq!(frame.admit(false), cold, "distant foliage");
         }
+    }
+
+    #[test]
+    fn reef_detail_prepares_on_spare_frames_and_preserves_close_spawn() {
+        let mut cold = StreamBudget {
+            cold: true,
+            busy: false,
+        };
+        assert!(!cold.admit_reef_detail(20., false));
+        assert!(!cold.busy);
+        assert!(cold.admit_reef_detail(0., true));
+        let mut frame = StreamBudget {
+            cold: false,
+            busy: false,
+        };
+        assert!(!frame.admit_reef_detail(32., false));
+        assert!(!frame.busy);
+        assert!(frame.admit_reef_detail(20., false));
+        assert!(!frame.admit_reef_detail(24., false));
+        assert!(frame.admit_reef_detail(8., true));
     }
 
     #[test]

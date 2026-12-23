@@ -353,7 +353,9 @@ pub(crate) fn build(
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
 ) -> Architecture {
-    assemble(ctx, layout, terrain, None, None, |_, _| {})
+    let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
+    let plan = settlement_plan(ctx, layout, terrain, &sites, false);
+    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {})
 }
 
 /// Keep both halves of an arch in the lower owner's stone, even when the
@@ -374,19 +376,36 @@ pub(crate) fn build_styled(
     terrain: &RoomTerrain,
     style: Option<&BuildingStyle>,
 ) -> (Architecture, Vec<u8>) {
-    finish_parts(ctx, layout, terrain, style, None)
+    let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
+    let plan = settlement_plan(ctx, layout, terrain, &sites, style.is_some());
+    finish_parts(ctx, layout, terrain, &plan, style, None)
 }
 
 /// Separate the renewable crowns from the permanent built surfaces while
 /// retaining the same settlement survey, site keys and collision footprints.
+#[cfg(test)]
 pub(crate) fn build_living(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
     style: Option<&BuildingStyle>,
 ) -> (Architecture, Vec<u8>, Architecture) {
+    let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
+    let plan = settlement_plan(ctx, layout, terrain, &sites, style.is_some());
+    build_living_with_plan(ctx, layout, terrain, &plan, style)
+}
+
+/// Reuse the same surveyed recipes and pavement mask for architecture and
+/// vegetation. Terrain and gameplay allocation are immutable for a chunk.
+pub(crate) fn build_living_with_plan(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    plan: &SettlementPlan,
+    style: Option<&BuildingStyle>,
+) -> (Architecture, Vec<u8>, Architecture) {
     let mut trees = Architecture::default();
-    let (mesh, tags) = finish_parts(ctx, layout, terrain, style, Some(&mut trees));
+    let (mesh, tags) = finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
     (mesh, tags, trees)
 }
 
@@ -394,11 +413,12 @@ fn finish_parts(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
+    plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
     trees: Option<&mut Architecture>,
 ) -> (Architecture, Vec<u8>) {
     let mut overrides = Vec::new();
-    let mesh = assemble(ctx, layout, terrain, style, trees, |range, stone| {
+    let mesh = assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
         if stone != layout.biome {
             overrides.push((range, stone));
         }
@@ -483,12 +503,19 @@ fn site_surveys(terrain: &RoomTerrain, sites: &[ObjectSite]) -> Vec<SiteSurvey> 
         .collect()
 }
 
-fn settlement(
+pub(crate) struct SettlementPlan {
+    recipes: Vec<Recipe>,
+    pub(crate) roads: RoadNetwork,
+    pub(crate) authored: bool,
+}
+
+pub(crate) fn settlement_plan(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
+    living: &game_sim::mobpit::living::Sites,
     authored_style: bool,
-) -> (Vec<Recipe>, RoadNetwork) {
+) -> SettlementPlan {
     let sites: Vec<_> = layout
         .obstacles
         .iter()
@@ -540,7 +567,6 @@ fn settlement(
             recipes[i] = Recipe::House;
         }
     }
-    let living = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
     let garden = living.garden.map(|garden| {
         let [x, z] = garden.center;
         let [w, d] = if garden.east_west {
@@ -557,29 +583,37 @@ fn settlement(
         garden,
         living.smithy,
         living.tree,
+        living.ledge(),
     );
-    (recipes, roads)
+    SettlementPlan {
+        recipes,
+        roads,
+        authored: authored_style,
+    }
 }
 
-/// Road footprint for the habitat renderer to suppress vegetation.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn road_network(
+#[cfg(test)]
+fn settlement(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
     authored_style: bool,
-) -> RoadNetwork {
-    settlement(ctx, layout, terrain, authored_style).1
+) -> (Vec<Recipe>, RoadNetwork) {
+    let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
+    let plan = settlement_plan(ctx, layout, terrain, &sites, authored_style);
+    (plan.recipes, plan.roads)
 }
 
 fn assemble(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
+    plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
     mut trees: Option<&mut Architecture>,
     mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
 ) -> Architecture {
+    debug_assert_eq!(plan.authored, style.is_some());
     let mut mesh = Architecture::default();
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
     let palette = Palette::for_region(region(layout.biome));
@@ -594,9 +628,14 @@ fn assemble(
     }
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
-    let (recipes, roads) = settlement(ctx, layout, terrain, style.is_some());
+    let roads = &plan.roads;
     roads.pave(&mut mesh, terrain, &palette, seed);
-    for (i, (o, recipe)) in layout.obstacles.iter().zip(recipes).enumerate() {
+    for (i, (o, recipe)) in layout
+        .obstacles
+        .iter()
+        .zip(plan.recipes.iter().copied())
+        .enumerate()
+    {
         let origin = [o.x, height(terrain, o.x, o.y), o.y];
         let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
         let facing = roads.approaches[i];
@@ -1044,6 +1083,39 @@ mod tests {
                     .iter()
                     .any(|placement| placement.vertices.contains(&i)));
             }
+        }
+    }
+
+    #[test]
+    fn a_cached_settlement_matches_independent_architecture_and_plant_paving() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -18,
+            y: 10,
+        };
+        let layout = pit_room(&ctx);
+        let ground = terrain(&ctx);
+        let sites = game_sim::mobpit::living::Sites::new(&ctx, &layout, &ground);
+        for authored in [false, true] {
+            let plan = settlement_plan(&ctx, &layout, &ground, &sites, authored);
+            let (recipes, roads) = settlement(&ctx, &layout, &ground, authored);
+            assert_eq!(plan.recipes, recipes);
+            assert_eq!(plan.roads.approaches, roads.approaches);
+            for y in -40..40 {
+                for x in -40..40 {
+                    let p = [x as f32 * 0.5 + 0.25, y as f32 * 0.5 + 0.25];
+                    assert_eq!(plan.roads.covers(p), roads.covers(p));
+                }
+            }
+            let style = authored
+                .then(|| BuildingStyle::regional(region(layout.biome), 2.4, &mut Random::new(7)));
+            let (a, tags_a, trees_a) =
+                build_living_with_plan(&ctx, &layout, &ground, &plan, style.as_ref());
+            let (b, tags_b, trees_b) = build_living(&ctx, &layout, &ground, style.as_ref());
+            assert_eq!(a.positions, b.positions);
+            assert_eq!(a.indices, b.indices);
+            assert_eq!(tags_a, tags_b);
+            assert_eq!(trees_a.positions, trees_b.positions);
         }
     }
 
