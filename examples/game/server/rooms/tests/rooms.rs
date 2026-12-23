@@ -182,29 +182,205 @@ fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
 }
 
 #[test]
-fn a_ticket_from_the_previous_worker_still_carries_motion() {
-    let clock = ManualClock::new();
-    let mut room = host("pit.1.0", &clock);
+fn tickets_from_previous_workers_still_carry_motion() {
+    #[derive(distributed_game::GameRecord)]
+    struct PreviousDoorway {
+        state: game_sim::mobpit::PitState,
+        credits: distributed_game::InputCreditState,
+    }
+
     let state = game_sim::mobpit::PitState {
         x: -19.4,
         y: 1.7,
         vx: 5.0,
         ..Default::default()
     };
-    let transfer = Transfer {
-        claims: TicketClaims::new("ana", "pit.1.0", u64::MAX, "t2", Role::Player),
-        source_zone: "pit.0.0".into(),
-        issuer: "test".into(),
-        generation: 0,
-        carried: distributed_game::codec::to_bytes(&state),
-        departed_at_ms: 0,
-    };
-    let joined = room.join_transfer(&transfer, 0, "").expect("legacy ticket");
-    let Viewer::Player(player) = joined.viewer else {
-        panic!("player")
-    };
-    let (at, _) = room.zone().player_state(player).unwrap();
-    assert_eq!(at, game_sim::mobpit::canonicalize(state));
+    let credits = distributed_game::InputCredits::new(4).snapshot(distributed_game::PlayerId(1));
+    for carried in [
+        distributed_game::codec::to_bytes(&state),
+        distributed_game::codec::to_bytes(&PreviousDoorway { state, credits }),
+    ] {
+        let clock = ManualClock::new();
+        let mut room = host("pit.1.0", &clock);
+        let transfer = Transfer {
+            claims: TicketClaims::new("ana", "pit.1.0", u64::MAX, "t2", Role::Player),
+            source_zone: "pit.0.0".into(),
+            issuer: "test".into(),
+            generation: 0,
+            carried,
+            departed_at_ms: 0,
+        };
+        let joined = room.join_transfer(&transfer, 0, "").expect("legacy ticket");
+        let Viewer::Player(player) = joined.viewer else {
+            panic!("player")
+        };
+        let (at, hp) = room.zone().player_state(player).unwrap();
+        assert_eq!(at, game_sim::mobpit::canonicalize(state));
+        assert_eq!(hp, mobpit_rooms::PLAYER_HP, "legacy tickets had no HP");
+    }
+}
+
+#[test]
+fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
+    use distributed_game::ZoneInbound;
+    use mobpit_rooms::PitMessage;
+
+    // Begin one input frame from the eastward handoff line. Both cases use
+    // an actual authority-issued payload and a real receiving ZoneHost.
+    for (source, target, submerged) in [
+        ("pit.0.0", "pit.1.0", false),
+        ("pit.-1.-2", "pit.0.-2", true),
+    ] {
+        let clock = ManualClock::new();
+        let outbound = Issued::default();
+        let mut room = host_issuing(source, &clock, outbound.clone());
+        let (client, player) = join(&mut room, "ana");
+        room.deliver(ZoneInbound::Message(PitMessage::Loaded {
+            principal: "ana".into(),
+            xp: 400,
+            level: 4,
+            kills: 10,
+        }));
+        // Keep the room's mobs out of this movement/combat-clock scenario.
+        for (id, ..) in room.zone().mob_positions() {
+            room.zone_mut().place_mob(id, -15.0, -15.0);
+        }
+        room.zone_mut().set_player_hp(player, 42);
+        for _ in 0..13 {
+            tick(&mut room, &clock);
+        }
+        assert_eq!(room.zone().player_state(player).unwrap().1, 42);
+        room.zone_mut().place_player(player, 20.49, 0.0);
+        let departure = room.zone().player_state(player).unwrap().0;
+        let waterline = game_sim::mobpit::pit_world().water_level;
+        assert_eq!(departure.z < waterline, submerged, "{source} doorway");
+        let yaw = 1.25;
+        let strike = PitInput {
+            mx: 127,
+            buttons: PitInput::ATTACK | PitInput::FIRE | PitInput::AIM,
+            yaw,
+            pitch: 1.4,
+            shot: 1,
+            ..PitInput::default()
+        };
+        room.push_input(
+            client,
+            1,
+            room.tick() as u32,
+            &distributed_game::GameInput::to_payload(&strike),
+        );
+        let out = tick(&mut room, &clock);
+        assert!(events(&out)
+            .iter()
+            .any(|e| matches!(e, PitEvent::Shot { shot: 1, .. })));
+        assert!(room.zone().player_state(player).is_none(), "left {source}");
+        let request = outbound.lock().unwrap().take().expect("eastward handoff");
+        assert_eq!(request.target_zone, target);
+
+        // Time in transit is allowed for input replay. It does not replace
+        // the player's combat state with a newly spawned one.
+        clock.advance(Duration::from_millis(400));
+        let returning = Issued::default();
+        let mut next = host_issuing(target, &clock, returning.clone());
+        for (id, ..) in next.zone().mob_positions() {
+            next.zone_mut().place_mob(id, 15.0, 15.0);
+        }
+        let transfer = Transfer {
+            claims: TicketClaims::new("ana", target, u64::MAX, "t2", Role::Player),
+            source_zone: source.into(),
+            issuer: "test".into(),
+            generation: 0,
+            carried: request.carried,
+            departed_at_ms: request.departed_at_ms,
+        };
+        let joined = next.join_transfer(&transfer, 0, "").expect("transfer join");
+        let Viewer::Player(arrived) = joined.viewer else {
+            panic!("player")
+        };
+        let view = next.zone().player_view(arrived).unwrap();
+        assert_eq!(view.hp, 42, "damage survives departure");
+        assert_eq!(view.level, 4);
+        assert!(
+            (view.face - yaw).abs() < 0.001,
+            "facing survives departure: {view:?}"
+        );
+        assert_eq!((view.swing, view.shot), (6, 6));
+        assert!(view.x < -19.0 && (view.z < waterline) == submerged && view.air == 0);
+
+        // Attack and fire immediately while reversing back to the original
+        // room. Neither cooldown may restart, and the next regen tick is
+        // the fifteenth since entering the original room.
+        let reverse = PitInput {
+            mx: -127,
+            shot: 2,
+            ..strike
+        };
+        next.push_input(
+            joined.client,
+            1,
+            next.tick() as u32,
+            &distributed_game::GameInput::to_payload(&reverse),
+        );
+        let out = tick(&mut next, &clock);
+        assert!(!events(&out)
+            .iter()
+            .any(|e| matches!(e, PitEvent::Shot { shot: 2, .. })));
+        let view = next.zone().player_view(arrived).unwrap();
+        assert_eq!(
+            (view.swing, view.shot),
+            (5, 5),
+            "animations count down, not restart"
+        );
+        assert_eq!(view.hp, 43, "regen phase survived the handoff");
+
+        for seq in 2..=14 {
+            let input = PitInput {
+                mx: -127,
+                buttons: PitInput::AIM,
+                yaw,
+                ..Default::default()
+            };
+            next.push_input(
+                joined.client,
+                seq,
+                next.tick() as u32,
+                &distributed_game::GameInput::to_payload(&input),
+            );
+            tick(&mut next, &clock);
+            if returning.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        let request = returning
+            .lock()
+            .unwrap()
+            .take()
+            .expect("walked back across the doorway");
+        assert_eq!(request.target_zone, source);
+        assert!(next.zone().player_state(arrived).is_none());
+        let transfer = Transfer {
+            claims: TicketClaims::new("ana", source, u64::MAX, "t3", Role::Player),
+            source_zone: target.into(),
+            issuer: "test".into(),
+            generation: 0,
+            carried: request.carried,
+            departed_at_ms: request.departed_at_ms,
+        };
+        let joined = room
+            .join_transfer(&transfer, 0, "")
+            .expect("roundtrip join");
+        let Viewer::Player(returned) = joined.viewer else {
+            panic!("player")
+        };
+        let view = room.zone().player_view(returned).unwrap();
+        assert_eq!(
+            view.hp, 43,
+            "returning does not heal to full or restore stale HP"
+        );
+        assert_eq!(view.level, 4);
+        assert!((view.face - yaw).abs() < 0.001);
+        assert!(view.x > 19.0 && (view.z < waterline) == submerged && view.air == 0);
+    }
 }
 
 #[test]

@@ -1011,6 +1011,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_world"
+version = "0.1.0"
+
+[[package]]
 name = "distributed_leaderboard"
 version = "0.1.0"
 dependencies = [
@@ -1316,6 +1320,7 @@ name = "game_sim"
 version = "0.1.0"
 dependencies = [
  "distributed_game",
+ "distributed_game_world",
 ]
 
 [[package]]

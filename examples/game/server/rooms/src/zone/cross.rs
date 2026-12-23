@@ -226,7 +226,7 @@ impl MobPit {
     /// near and fit through there); visitors find the player they came
     /// after.
     pub(super) fn pick_follows(&mut self, tick: u64, living: &[(PlayerId, f32, f32)]) {
-        let open = self.open;
+        let open = self.movement.open();
         for m in &mut self.mobs {
             if m.away.is_some() || m.state == MobState::Dead {
                 continue;
@@ -696,7 +696,7 @@ impl MobPit {
         at: [f32; 3],
         tick: u64,
     ) {
-        let open = self.open;
+        let open = self.movement.open();
         let players = &self.players;
         let Some(m) = self.mobs.get_mut(i) else {
             return;

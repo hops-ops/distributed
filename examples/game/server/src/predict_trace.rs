@@ -375,6 +375,8 @@ fn floor_patch_args() -> Vec<Vec<u8>> {
             (0.0f32, 0.0f32, 2.6f32),
             (12.0, -7.5, 3.2),
             (-16.0, 9.0, 1.8),
+            (19.875, 0.0, 2.625),
+            (0.0, -20.125, 2.625),
         ] {
             args.push(
                 game_sim::mobpit::FloorPatch {

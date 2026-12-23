@@ -1,0 +1,601 @@
+//! Physical elevations in the seeded lattice. The simulation, targeting,
+//! terrain mesh, vegetation and water all read the same half-metre samples.
+use super::*;
+use distributed_game_world::water::{self, Basin, Inlet, WaterSample};
+
+/// A single free surface in world metres. Deep channels remain wadeable.
+pub const BASIN: Basin = Basin {
+    bank: 0.48,
+    depth: 0.72,
+};
+
+/// A grade below 1/sqrt(2) also bounds travel across the steepest
+/// diagonal of a triangle. Leave room for the quantized player position.
+pub(super) const GRADE: f32 = 0.67;
+
+/// Leave at least 18 cm of water beneath the centre of a wet crossing.
+/// The same ceiling constrains hills and the pads supporting buildings.
+pub(super) fn inlet_ceiling(setback: f32) -> f32 {
+    (setback * GRADE - BASIN.bank - 0.18).max(0.)
+}
+
+fn survey_axis(p: f32) -> f32 {
+    (p + arena::HALF) * (grid::CELL / ROOM_SIZE)
+}
+
+/// Survey at a point inside a room. The noise lattice uses local coordinates
+/// so a half-metre step survives even at the farthest room.
+pub fn survey(seed: u32, room: (i32, i32), x: f32, y: f32) -> WaterSample {
+    let local = (survey_axis(x), survey_axis(y));
+    water::sample(|salt, spacing| grid::noise(seed, salt, room, local, spacing))
+}
+
+fn owner(p: f32) -> i32 {
+    if p >= arena::HALF {
+        1
+    } else if p < -arena::HALF {
+        -1
+    } else {
+        0
+    }
+}
+
+// Each channel is sampled thousands of times over a small patch. Reuse
+// its lattice corners and both separable interpolation coordinates. The
+// signed-cell and f32 arithmetic here matches grid::noise exactly.
+const CHANNELS: [(u32, i32); 8] = [
+    (234, 256),
+    (235, 64),
+    (236, 16),
+    (204, 64),
+    (205, 32),
+    (206, 8),
+    (207, 16),
+    (208, 8),
+];
+
+#[derive(Clone, Copy)]
+struct AxisPoint {
+    corner: usize,
+    weight: f32,
+}
+
+struct NoiseAxis {
+    base: i32,
+    points: Vec<AxisPoint>,
+    corners: usize,
+}
+
+impl NoiseAxis {
+    fn new(samples: &[(i32, f32)], spacing: i32) -> Self {
+        let lattice = |c: i32, l: f32| {
+            let s = spacing as f32;
+            let (index, fraction) = if spacing <= grid::CELL as i32 {
+                let per = grid::CELL as i32 / spacing;
+                let k = ((l / s).floor() as i32).clamp(0, per);
+                let frac = (l - (k * spacing) as f32) / s;
+                (c.wrapping_mul(per).wrapping_add(k), frac)
+            } else {
+                let n = spacing / grid::CELL as i32;
+                let mut i = c.div_euclid(n);
+                let mut off = (c - i * n) as f32 * grid::CELL + l;
+                if off >= s {
+                    i = i.wrapping_add(1);
+                    off -= s;
+                }
+                (i, off / s)
+            };
+            (index, fraction * fraction * (3. - 2. * fraction))
+        };
+        let base = lattice(samples[0].0, samples[0].1).0;
+        let points: Vec<_> = samples
+            .iter()
+            .map(|&(c, l)| {
+                let (index, weight) = lattice(c, l);
+                AxisPoint {
+                    corner: index.wrapping_sub(base) as usize,
+                    weight,
+                }
+            })
+            .collect();
+        let corners = points.iter().map(|p| p.corner).max().unwrap_or(0) + 2;
+        Self {
+            base,
+            points,
+            corners,
+        }
+    }
+}
+
+struct NoiseWindow {
+    width: usize,
+    y: Vec<AxisPoint>,
+    rows: Vec<f32>,
+}
+impl NoiseWindow {
+    fn new(seed: u32, salt: u32, spacing: i32, axes: [&[(i32, f32)]; 2]) -> Self {
+        let x = NoiseAxis::new(axes[0], spacing);
+        let y = NoiseAxis::new(axes[1], spacing);
+        // Interpolate horizontally once per lattice row. Every terrain
+        // sample then takes the same final vertical lerp as grid::noise.
+        let width = x.points.len();
+        let mut rows = Vec::with_capacity(width * y.corners);
+        let mut corners = Vec::with_capacity(x.corners);
+        for j in 0..y.corners {
+            corners.clear();
+            for i in 0..x.corners {
+                corners.push(grid::unit(grid::mix(
+                    seed,
+                    salt,
+                    x.base.wrapping_add(i as i32),
+                    y.base.wrapping_add(j as i32),
+                )));
+            }
+            rows.extend(x.points.iter().map(|p| {
+                let a = corners[p.corner];
+                let b = corners[p.corner + 1];
+                a + (b - a) * p.weight
+            }));
+        }
+        Self {
+            width,
+            y: y.points,
+            rows,
+        }
+    }
+    fn sample(&self, i: usize, j: usize) -> f32 {
+        let y = self.y[j];
+        let k = y.corner * self.width + i;
+        let a = self.rows[k];
+        let b = self.rows[k + self.width];
+        a + (b - a) * y.weight
+    }
+}
+
+struct SurveyGrid {
+    channels: [NoiseWindow; 8],
+}
+impl SurveyGrid {
+    fn new(seed: u32, room: Cell, positions: &[f32]) -> Self {
+        let axis = |room: i32| {
+            positions
+                .iter()
+                .map(|&p| {
+                    let step = owner(p);
+                    (room + step, survey_axis(p - step as f32 * ROOM_SIZE))
+                })
+                .collect::<Vec<_>>()
+        };
+        let x = axis(room.0);
+        let y = axis(room.1);
+        let channels =
+            CHANNELS.map(|(salt, spacing)| NoiseWindow::new(seed, salt, spacing, [&x, &y]));
+        Self { channels }
+    }
+    fn sample(&self, i: usize, j: usize) -> WaterSample {
+        water::sample(|salt, _| {
+            let channel = match salt {
+                234 => 0,
+                235 => 1,
+                236 => 2,
+                204 => 3,
+                205 => 4,
+                206 => 5,
+                207 => 6,
+                208 => 7,
+                _ => unreachable!("water survey channel"),
+            };
+            self.channels[channel].sample(i, j)
+        })
+    }
+}
+
+type Cell = (i32, i32);
+fn offset(cell: Cell, step: Cell) -> Cell {
+    (cell.0 + step.0, cell.1 + step.1)
+}
+
+// Only join wet approaches. Both neighbours evaluate the exact same two
+// half-channels. A remote puddle in a dry room cannot open a flooded door.
+pub(super) fn inlet(seed: u32, cell: Cell, step: Cell) -> Option<Inlet> {
+    let wet = |at: Cell, dir: Cell| {
+        let mut count = 0;
+        for d in [3., 5., 7.] {
+            let axial = arena::HALF - d;
+            for lateral in [-1.5, 0., 1.5] {
+                let x = dir.0 as f32 * axial + dir.1.abs() as f32 * lateral;
+                let y = dir.1 as f32 * axial + dir.0.abs() as f32 * lateral;
+                // A positive signal can cut a shallow pool. Requiring extra
+                // depth here can leave a dry sill between two visible pools.
+                // The three independent wet samples already reject a puddle.
+                if survey(seed, at, x, y).depth > 0. {
+                    count += 1;
+                    if count == 3 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    if !wet(cell, step) || !wet(offset(cell, step), (-step.0, -step.1)) {
+        return None;
+    }
+    Some(Inlet {
+        half_width: 2.2,
+        reach: 6.75,
+        strength: 0.128,
+    })
+}
+
+struct Relief {
+    open: u8,
+    hills: Vec<Hill>,
+    holes: Vec<Hole>,
+    flat: Vec<(f32, f32, f32)>,
+    levels: Vec<(f32, f32, f32, f32)>,
+}
+impl Relief {
+    fn new(seed: u32, cell: Cell) -> Self {
+        let levels = room_obstacles(seed, cell)
+            .1
+            .iter()
+            .zip(obstacle_levels(seed, cell))
+            .map(|(o, z)| (o.x, o.y, o.r + 1., z))
+            .collect();
+        Self {
+            open: open_sides(seed, cell),
+            hills: room_hills(seed, cell),
+            holes: room_holes(seed, cell),
+            flat: ramp_and_platform_circles(seed, cell),
+            levels,
+        }
+    }
+
+    fn height(&self, x: f32, y: f32) -> f32 {
+        if self
+            .holes
+            .iter()
+            .any(|h| x > h.x0 && x < h.x1 && y > h.y0 && y < h.y1)
+        {
+            return HOLE;
+        }
+        if self.hills.is_empty() {
+            return 0.;
+        }
+        let z = hill_height(&self.hills, &self.flat, x, y);
+        let mut pull = (1., 0.);
+        for &(ox, oy, r, level) in &self.levels {
+            let (dx, dy) = (x - ox, y - oy);
+            let w = ease(((dx * dx + dy * dy).sqrt() - r) / 2.);
+            if w < pull.0 {
+                pull = (w, level);
+            }
+        }
+        let (w, level) = pull;
+        let z = level + (z * wall_fade(x, y) - level) * w;
+        let wall = arena::HALF - x.abs().max(y.abs());
+        z * ease(wall - 0.5)
+    }
+
+    // Keep the ground level under foundations and ramps. Force the rim of
+    // a trench above the water table, including under a stepping stone.
+    fn clearance(&self, x: f32, y: f32, mut d: f32) -> f32 {
+        for h in &self.holes {
+            d = d.min((x - h.x1).max(h.x0 - x).max(y - h.y1).max(h.y0 - y) - 0.55);
+        }
+        for &(ox, oy, r, _) in &self.levels {
+            let (dx, dy) = (x - ox, y - oy);
+            d = d.min((dx * dx + dy * dy).sqrt() - r);
+        }
+        for &(fx, fy, fr) in &self.flat {
+            let (dx, dy) = (x - fx, y - fy);
+            d = d.min((dx * dx + dy * dy).sqrt() - fr - 0.25);
+        }
+        d
+    }
+}
+
+pub(super) struct Catchment {
+    seed: u32,
+    cell: Cell,
+    relief: [Relief; 9],
+    inlets: [Option<Inlet>; 4],
+}
+
+impl Catchment {
+    pub(super) fn new(seed: u32, cell: Cell) -> Self {
+        Self {
+            seed,
+            cell,
+            relief: std::array::from_fn(|i| {
+                Relief::new(seed, offset(cell, (i as i32 % 3 - 1, i as i32 / 3 - 1)))
+            }),
+            inlets: DOORWAYS.map(|(_, step)| inlet(seed, cell, step)),
+        }
+    }
+    /// Carving into a descending hillside can combine two individually
+    /// gentle grades into a ledge. Bound the final surface before handing
+    /// it to prediction, raycasts or either renderer.
+    pub(super) fn terrain(&self, edge: f32, cell: f32) -> Heightfield {
+        let grade = water::BankGrade { rise: cell * GRADE };
+        let halo = grade.halo(TERRAIN_TOP - BASIN.minimum());
+        let n = (2. * edge / cell) as usize + 1;
+        let width = n + halo * 2;
+        let at = |i: usize| (i as isize - halo as isize) as f32 * cell - edge;
+        let positions: Vec<_> = (0..width).map(at).collect();
+        let survey = SurveyGrid::new(self.seed, self.cell, &positions);
+        let mut heights = Vec::with_capacity(width * width);
+        for (j, &y) in positions.iter().enumerate() {
+            for (i, &x) in positions.iter().enumerate() {
+                heights.push(self.bed(x, y, survey.sample(i, j).depth));
+            }
+        }
+        grade.smooth(&mut heights, width, |i| {
+            let (x, y) = (at(i % width), at(i / width));
+            let owner = |v: f32| ((v + arena::HALF) / ROOM_SIZE).floor() as i32;
+            let (a, b) = (owner(x), owner(y));
+            let (x, y) = (x - a as f32 * ROOM_SIZE, y - b as f32 * ROOM_SIZE);
+            self.relief[(4 + a + b * 3) as usize]
+                .levels
+                .iter()
+                .any(|&(ox, oy, r, level)| {
+                    level > 0. && (x - ox).powi(2) + (y - oy).powi(2) <= r * r
+                })
+        });
+        for j in 0..n {
+            let start = (j + halo) * width + halo;
+            heights.copy_within(start..start + n, j * n);
+        }
+        heights.truncate(n * n);
+        Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated()
+    }
+
+    fn bed(&self, x: f32, y: f32, mut signal: f32) -> f32 {
+        let half = arena::HALF;
+        let dx = x.abs() - half;
+        let dy = y.abs() - half;
+        let owner = (owner(x), owner(y));
+        let at = |a: i32, b: i32| &self.relief[(4 + a + 3 * b) as usize];
+        let px = x - owner.0 as f32 * ROOM_SIZE;
+        let py = y - owner.1 as f32 * ROOM_SIZE;
+        let site = at(owner.0, owner.1);
+        let ground = site.height(px, py);
+        if ground == HOLE {
+            return HOLE;
+        }
+        let mut datum = ground;
+        // The inlet's reach is independent of room ownership. Its banks
+        // run through the opening. Solid jambs and posts keep a dry footing.
+        let side_x = usize::from(x < 0.);
+        let side_y = 2 + usize::from(y < 0.);
+        let mut clearance = (dx * dx + dy * dy).sqrt();
+        for (i, d, across) in [(side_x, dx, y), (side_y, dy, x)] {
+            if let Some(inlet) = self.inlets[i] {
+                signal = signal.max(inlet.survey(d, across));
+                datum = datum.min(inlet_ceiling(inlet.setback(d, across, 0.)));
+            }
+            let axis = if i < 2 {
+                usize::from(px < 0.)
+            } else {
+                2 + usize::from(py < 0.)
+            };
+            if site.open & DOORWAYS[axis].0 == 0 {
+                let a = (DOOR_HALF - across.abs()).max(0.);
+                clearance = clearance.min((d * d + a * a).sqrt());
+            }
+        }
+        if signal < -0.15 || clearance == 0. {
+            return datum;
+        }
+        // Structures near an open edge affect both owners. The halo is
+        // wider than the longest excavation taper. Canonical sample positions
+        // make the entire handoff overlap bit-identical even across zero.
+        let nearby = |p: f32| {
+            if p.abs() > half - 5. {
+                p.signum() as i32
+            } else {
+                0
+            }
+        };
+        let (sx, sy) = (nearby(x), nearby(y));
+        for b in sy.min(0)..=sy.max(0) {
+            for a in sx.min(0)..=sx.max(0) {
+                clearance = at(a, b).clearance(
+                    x - a as f32 * ROOM_SIZE,
+                    y - b as f32 * ROOM_SIZE,
+                    clearance,
+                );
+            }
+        }
+        BASIN.carve(datum, signal, clearance)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_survey_is_bit_identical_on_the_full_halo() {
+        let grade = water::BankGrade {
+            rise: TERRAIN_CELL * GRADE,
+        };
+        let halo = grade.halo(TERRAIN_TOP - BASIN.minimum());
+        let edge = arena::HALF + PASSAGE;
+        let width = (2. * edge / TERRAIN_CELL) as usize + 1 + halo * 2;
+        let positions: Vec<_> = (0..width)
+            .map(|i| (i as isize - halo as isize) as f32 * TERRAIN_CELL - edge)
+            .collect();
+        for (seed, room) in [
+            (DEFAULT_SEED, (-1, -2)),
+            (DEFAULT_SEED, (0, 0)),
+            (0, (-32, 32)),
+            (17, (-999986, 998910)),
+            (u32::MAX, (456789, -987654)),
+            (42, (536870911, -536870912)),
+        ] {
+            let window = SurveyGrid::new(seed, room, &positions);
+            for (j, &y) in positions.iter().enumerate() {
+                for (i, &x) in positions.iter().enumerate() {
+                    let (a, b) = (owner(x), owner(y));
+                    let expected = survey(
+                        seed,
+                        offset(room, (a, b)),
+                        x - a as f32 * ROOM_SIZE,
+                        y - b as f32 * ROOM_SIZE,
+                    );
+                    let actual = window.sample(i, j);
+                    assert_eq!(
+                        [actual.depth, actual.sea, actual.flow].map(f32::to_bits),
+                        [expected.depth, expected.sea, expected.flow].map(f32::to_bits),
+                        "seed {seed} room {room:?} at ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjoining_rooms_own_identical_passage_samples_including_the_bed() {
+        let mut wet = 0;
+        let mut dry = 0;
+        for (seed, cell) in [
+            (DEFAULT_SEED, (-1, -2)),
+            (DEFAULT_SEED, (-3, -3)),
+            (DEFAULT_SEED, (23, -6)),
+            (DEFAULT_SEED, (-4, -4)),
+            (0, (0, 0)),
+            (17, (-999986, 998910)),
+            (u32::MAX, (456789, -987654)),
+        ] {
+            let a = room_terrain(seed, cell);
+            let sample = |field: &Heightfield, x: f32, y: f32| {
+                let index = |p: f32| ((p + arena::HALF + PASSAGE) / TERRAIN_CELL) as usize;
+                field.samples()[index(y) * field.size().0 + index(x)]
+            };
+            for (_, step) in DOORWAYS {
+                let b = room_terrain(seed, offset(cell, step));
+                for i in -4..=4 {
+                    let along = arena::HALF + i as f32 * TERRAIN_CELL;
+                    for j in -40..=40 {
+                        let across = j as f32 * TERRAIN_CELL;
+                        let xy = |d| {
+                            if step.0 != 0 {
+                                (d * step.0 as f32, across)
+                            } else {
+                                (across, d * step.1 as f32)
+                            }
+                        };
+                        let (ax, ay) = xy(along);
+                        let (bx, by) = xy(along - ROOM_SIZE);
+                        let left = sample(&a, ax, ay);
+                        let right = sample(&b, bx, by);
+                        assert_eq!(
+                            left, right,
+                            "seed {seed} at {cell:?} via {step:?} ({ax}, {ay})"
+                        );
+                        if left != HOLE {
+                            if left < BASIN.level() {
+                                wet += 1;
+                            } else {
+                                dry += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wet > 100 && dry > 100);
+    }
+
+    #[test]
+    fn paired_inlets_have_a_submerged_walkable_approach() {
+        for (seed, cell, step) in [
+            // Shallow margins on the north approach used to be ignored.
+            (DEFAULT_SEED, (3, 1), (0, 1)),
+            (u32::MAX, (456792, -987653), (1, 0)),
+            (DEFAULT_SEED, (-3, -5), (1, 0)),
+            (DEFAULT_SEED, (-1, -2), (1, 0)),
+            (2_288_495_565, (0, -1), (0, 1)),
+            (9_918_772, (-503, 496), (0, 1)),
+        ] {
+            assert!(inlet(seed, cell, step).is_some());
+            for (room, sign) in [(cell, 1.), (offset(cell, step), -1.)] {
+                let collision = room_terrain(seed, room);
+                let mesh = terrain(&PitRoomContext {
+                    seed,
+                    x: room.0,
+                    y: room.1,
+                });
+                for i in 0..=20 {
+                    let along = (arena::HALF - i as f32 * 0.25) * sign;
+                    let (x, y) = (along * step.0 as f32, along * step.1 as f32);
+                    let (h, n) = collision.height_at([x, y]).unwrap();
+                    let (visual, _) = mesh.surface(x, y).unwrap();
+                    assert_eq!(h, visual);
+                    assert!(
+                        h < BASIN.level() && collide::walkable(n),
+                        "{seed} {room:?} {x} {y} {h}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wading_both_ways_keeps_the_player_grounded_in_the_water() {
+        for (from, step) in [
+            ((-1, -2), (1, 0)),
+            ((0, -2), (-1, 0)),
+            // A tall plateau on the old west approach used to block
+            // movement at x = -18.2, before reaching the threshold.
+            ((-2, -5), (-1, 0)),
+            ((-3, -5), (1, 0)),
+            ((-3, -3), (0, 1)),
+            ((-3, -2), (0, -1)),
+        ] {
+            let (dx, dy) = (step.0 as f32, step.1 as f32);
+            let origin = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x: from.0,
+                y: from.1,
+            };
+            let mut room = origin;
+            let (x, y) = (dx * 18., dy * 18.);
+            let (z, _) = room_terrain(origin.seed, from).height_at([x, y]).unwrap();
+            let mut state = canonicalize(PitState {
+                x,
+                y,
+                z,
+                ..Default::default()
+            });
+            let input = PitInput {
+                mx: step.0 as i8 * 127,
+                my: step.1 as i8 * 127,
+                ..Default::default()
+            };
+            let mut transfers = 0;
+            for _ in 0..26 {
+                state = pit_step(&state, &input, &room, arena::DT);
+                assert!(state.z < BASIN.level(), "{origin:?} {state:?}");
+                assert_eq!(state.air, 0, "{origin:?} {state:?}");
+                if let Some(through) = crossing(state.x, state.y) {
+                    assert_eq!(through, step);
+                    let old = state;
+                    state = into_neighbour(step, state);
+                    assert_eq!((old.z, old.vx, old.vy), (state.z, state.vx, state.vy));
+                    assert!(admissible(&state));
+                    transfers += 1;
+                    room.x += step.0;
+                    room.y += step.1;
+                }
+            }
+            assert_eq!(transfers, 1);
+        }
+        assert!(!admissible(&PitState {
+            z: BASIN.minimum() - 0.1,
+            ..Default::default()
+        }));
+    }
+}

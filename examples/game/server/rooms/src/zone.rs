@@ -1,7 +1,8 @@
 //! One Mob Pit room: authoritative melee combat at 30 Hz.
 //!
-//! Movement is the Arena's step through [`pit_step`], the declared predicted
-//! step the client runs as WebAssembly; combat is server-only. Entities:
+//! Each room keeps its [`RoomMovement`] for the lifetime of an activation.
+//! The client runs the same movement code through [`pit_step`] in Wasm.
+//! Combat is server-only. Entities
 //!
 //! | kind | ids | fields |
 //! |---|---|---|
@@ -62,9 +63,9 @@ use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible, borough_of, crossing, hood_of, into_neighbour, pair_shard,
-    parse_room, pit_room, pit_world, room_colliders, room_ground, room_zone, FloorPatchFn,
-    LaserHit, LaserPathFn, PitRoomContext, PitRoomFn, RoomTerrainFn, RoomsInReachFn, BOSS_TIER,
-    GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
+    parse_room, pit_room, pit_world, room_zone, FloorPatchFn, LaserHit, LaserPathFn,
+    PitRoomContext, PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, BOSS_TIER, GROUND_MASK,
+    LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
 };
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -904,11 +905,77 @@ struct Mob {
     follow: Option<cross::Follow>,
 }
 
-/// A doorway preserves both the player's motion and the remaining input budget.
+/// The previous doorway record is still accepted from in-flight tickets.
 #[derive(GameRecord)]
 struct Doorway {
     state: MoveState,
     credits: InputCreditState,
+}
+
+/// Server-owned player state carried alongside motion and input credits.
+/// Timers are remaining room ticks, so the receiving room continues them.
+#[derive(Clone, Copy, GameRecord)]
+struct PlayerCombat {
+    hp: i32,
+    face: f32,
+    swing_cd: u8,
+    swing_anim: u8,
+    level: u32,
+    regen: u8,
+    fire_cd: u8,
+    shot_anim: u8,
+}
+
+impl PlayerCombat {
+    fn fresh(hp: i32, face: f32) -> Self {
+        Self {
+            hp,
+            face,
+            swing_cd: 0,
+            swing_anim: 0,
+            level: 1,
+            regen: 0,
+            fire_cd: 0,
+            shot_anim: 0,
+        }
+    }
+
+    fn carried(player: &Player) -> Self {
+        Self {
+            hp: player.hp,
+            face: player.face,
+            swing_cd: player.swing_cd,
+            swing_anim: player.swing_anim,
+            level: player.level,
+            regen: player.regen,
+            fire_cd: player.fire_cd,
+            shot_anim: player.shot_anim,
+        }
+    }
+
+    fn validated(self) -> Self {
+        Self {
+            // Only living players can depart. The signed transfer owns their HP.
+            hp: self.hp.clamp(1, PLAYER_HP),
+            face: if self.face.is_finite() {
+                self.face
+            } else {
+                0.0
+            },
+            swing_cd: self.swing_cd.min(SWING_COOLDOWN),
+            swing_anim: self.swing_anim.min(SWING_FRAMES),
+            level: self.level.max(1),
+            fire_cd: self.fire_cd.min(FIRE_COOLDOWN),
+            shot_anim: self.shot_anim.min(SHOT_FRAMES),
+            ..self
+        }
+    }
+}
+
+#[derive(GameRecord)]
+struct PlayerHandoff {
+    doorway: Doorway,
+    combat: PlayerCombat,
 }
 
 struct Player {
@@ -1030,15 +1097,12 @@ pub struct MobPit {
     fires: Vec<Fire>,
     /// The content pack of the room's content version.
     pack: ContentPack,
-    /// What players and mobs stand on: ramps, platforms and the terrain
-    /// (`game_sim::mobpit::room_ground`).
-    ground: Colliders,
+    /// Seeded ground, obstacles and open sides for this activation.
+    movement: RoomMovement,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
     transfers: TransferIds,
-    /// The room's open sides (`game_sim::mobpit::open_sides`).
-    open: u8,
 }
 
 /// Who killed a mob: a player in this room, or a shooter next door whose
@@ -1063,13 +1127,14 @@ struct Fire {
     compensated: bool,
 }
 
-fn spawn_state(player: PlayerId) -> MoveState {
+fn spawn_state(player: PlayerId, ground: &Colliders) -> MoveState {
     let (x, y) = spawn_point(player);
-    MoveState {
+    rooms::canonicalize(MoveState {
         x,
         y,
+        z: floor_at(ground, x, y),
         ..MoveState::default()
-    }
+    })
 }
 
 fn spawn_point(player: PlayerId) -> (f32, f32) {
@@ -1153,6 +1218,11 @@ impl MobPit {
         let state = MoveState {
             x: parked.x,
             y: parked.y,
+            z: self
+                .movement
+                .ground()
+                .ground_at([parked.x, parked.y], GROUND_MASK)?
+                .height,
             ..MoveState::default()
         };
         (admissible(&state) && parked.face.is_finite()).then(|| {
@@ -1289,12 +1359,6 @@ impl MobPit {
         let mut swings = Vec::new();
         let mut fires = Vec::new();
         let mut fallen: Vec<PlayerId> = Vec::new();
-        // The predicted step's context: this room (its seeded obstacles).
-        let context = PitRoomContext {
-            seed: self.room.seed,
-            x: self.room.room.0,
-            y: self.room.room.1,
-        };
         let blessing = self.world.event == "blessing";
         // InputCredits accounts for dropped ticks. Cooldowns use the same
         // elapsed time so a shot or swing after a stall is still answered.
@@ -1308,12 +1372,7 @@ impl MobPit {
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
-                    let (x, y) = spawn_point(*id);
-                    p.state = MoveState {
-                        x,
-                        y,
-                        ..MoveState::default()
-                    };
+                    p.state = spawn_state(*id, self.movement.ground());
                     p.hp = PLAYER_HP;
                     p.dead_until = None;
                 }
@@ -1325,8 +1384,8 @@ impl MobPit {
             while let Some(input) = self.credits.take_next(ctx, *id) {
                 let client_tick = input.client_tick;
                 let input = input.input;
-                // The declared predicted step: what the client runs as WASM.
-                p.state = pit_step(&p.state, &input, &context, movement::DT);
+                // Same step as the Wasm predictor, with the room already prepared.
+                p.state = self.movement.step(p.state, input);
                 let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
                 if input.aims() && input.yaw.is_finite() {
                     // First person: you face where you look.
@@ -1419,9 +1478,12 @@ impl MobPit {
             let p = self.players.get_mut(&player).expect("player");
             // Carried through the doorway: the player's state in the
             // neighbour's frame (a jump carries on).
-            let carried = Doorway {
-                state: into_neighbour((dx, dy), p.state),
-                credits: self.credits.snapshot(player),
+            let carried = PlayerHandoff {
+                doorway: Doorway {
+                    state: into_neighbour((dx, dy), p.state),
+                    credits: self.credits.snapshot(player),
+                },
+                combat: PlayerCombat::carried(p),
             };
             if held && !p.told_stale {
                 p.told_stale = true;
@@ -1636,7 +1698,7 @@ impl MobPit {
             .players
             .iter()
             .filter(|(_, p)| {
-                p.state.z - floor_at(&self.ground, p.state.x, p.state.y) < SLAM_CLEARANCE
+                p.state.z - floor_at(self.movement.ground(), p.state.x, p.state.y) < SLAM_CLEARANCE
             })
             .map(|(id, _)| *id)
             .collect();
@@ -1845,14 +1907,13 @@ impl MobPit {
         self.last_tick = Some(now);
     }
 
-    /// Admit `player` at `state` (with `hp` and facing `face`) and greet it.
+    /// Admit `player` at `state` with the supplied combat state and greet it.
     fn admit(
         &mut self,
         ctx: &mut Ctx<'_, Self>,
         player: PlayerId,
         state: MoveState,
-        hp: i32,
-        face: f32,
+        combat: PlayerCombat,
     ) {
         let (principal, name) = ctx
             .player(player)
@@ -1871,15 +1932,15 @@ impl MobPit {
                 principal,
                 name,
                 state,
-                hp,
-                face,
-                swing_cd: 0,
-                swing_anim: 0,
+                hp: combat.hp,
+                face: combat.face,
+                swing_cd: combat.swing_cd,
+                swing_anim: combat.swing_anim,
                 dead_until: None,
-                level: 1,
-                regen: 0,
-                fire_cd: 0,
-                shot_anim: 0,
+                level: combat.level,
+                regen: combat.regen,
+                fire_cd: combat.fire_cd,
+                shot_anim: combat.shot_anim,
                 leaving: false,
                 told_stale: false,
             },
@@ -1934,16 +1995,15 @@ impl Zone for MobPit {
     }
 
     fn on_create(ctx: &mut Ctx<'_, Self>, room: RoomConfig) -> Self {
-        let layout = pit_room(&PitRoomContext {
+        let context = PitRoomContext {
             seed: room.seed,
             x: room.room.0,
             y: room.room.1,
-        });
-        // Columns, boulders, trees, ramps, walls and the floor: lasers
-        // bounce off them; mobs walk round all but the floor.
+        };
+        let layout = pit_room(&context);
         let pillars = Pillar::of(&layout.obstacles);
-        ctx.set_colliders(room_colliders(room.seed, room.room));
-        let ground = room_ground(room.seed, room.room);
+        let movement = RoomMovement::new(context);
+        ctx.set_colliders(movement.colliders());
         let mobs = layout
             .mobs
             .iter()
@@ -1979,10 +2039,9 @@ impl Zone for MobPit {
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
             mobs,
             pillars,
-            ground,
+            movement,
             departed: Vec::new(),
             transfers: TransferIds::default(),
-            open: game_sim::mobpit::open_sides(room.seed, room.room),
             pending: HashMap::new(),
             facts_queued: 0,
             last_tick: None,
@@ -2020,8 +2079,8 @@ impl Zone for MobPit {
             .unwrap_or_default();
         let (state, hp, face) = self
             .unpark(&principal)
-            .unwrap_or_else(|| (spawn_state(player), PLAYER_HP, 0.0));
-        self.admit(ctx, player, state, hp, face);
+            .unwrap_or_else(|| (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0));
+        self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
     }
 
     fn on_reconnected(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
@@ -2059,30 +2118,56 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let state = match distributed_game::codec::from_bytes::<Doorway>(&carried) {
-            Ok(door) => {
-                self.credits.resume(ctx, player, door.credits);
-                Some(door.state)
+        let (state, combat) = match distributed_game::codec::from_bytes::<PlayerHandoff>(&carried) {
+            Ok(handoff) => {
+                self.credits.resume(ctx, player, handoff.doorway.credits);
+                (
+                    Some(handoff.doorway.state),
+                    Some(handoff.combat.validated()),
+                )
             }
-            // In-flight tickets from a room running the previous worker.
-            Err(_) => distributed_game::codec::from_bytes::<MoveState>(&carried).ok(),
+            // In-flight tickets from earlier workers preserve the motion
+            // and, when present, the remaining input budget.
+            Err(_) => match distributed_game::codec::from_bytes::<Doorway>(&carried) {
+                Ok(doorway) => {
+                    self.credits.resume(ctx, player, doorway.credits);
+                    (Some(doorway.state), None)
+                }
+                Err(_) => (
+                    distributed_game::codec::from_bytes::<MoveState>(&carried).ok(),
+                    None,
+                ),
+            },
         };
         let at = state
             .filter(admissible)
+            // Low positions are valid on a submerged bed. Never admit a
+            // carried player below the receiving floor or inside a trench.
+            .filter(|s| {
+                s.z >= 0.
+                    || self
+                        .movement
+                        .ground()
+                        .ground_at([s.x, s.y], GROUND_MASK)
+                        .is_some_and(|g| s.z + 0.02 >= g.height)
+            })
             .map(|s| {
                 rooms::canonicalize(MoveState {
                     buf: s.buf.min(rooms::JUMP_BUFFER),
                     ..s
                 })
             })
-            .unwrap_or_else(|| spawn_state(player));
-        // Still here inside its reconnect grace (a doorway bounce): replace.
-        let hp = self.players.remove(&player).map_or(PLAYER_HP, |p| p.hp);
+            .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+        // A reconnect-grace slot can still exist after a doorway bounce.
+        // The new signed payload owns combat state, including when returning.
+        let previous = self.players.remove(&player);
+        let combat = combat
+            .unwrap_or_else(|| PlayerCombat::fresh(previous.map_or(PLAYER_HP, |p| p.hp), 0.0));
         if let Some(principal) = ctx.player(player).map(|p| p.principal.clone()) {
             // It arrives from elsewhere: an old place here is stale.
             self.parked.retain(|p| p.principal != principal);
         }
-        self.admit(ctx, player, at, hp, 0.0);
+        self.admit(ctx, player, at, combat);
     }
 
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
@@ -2348,7 +2433,7 @@ impl Zone for MobPit {
         for m in self.mobs.iter().filter(|m| m.state != MobState::Dead) {
             let half = mob_height(m.tier) / 2.0;
             // Standing on the terrain (mobs keep off ramps and platforms).
-            let base = floor_at(&self.ground, m.x, m.y);
+            let base = floor_at(self.movement.ground(), m.x, m.y);
             frame.push(Historic::capsule(
                 m.id.get(),
                 [m.x, m.y, base + half],
@@ -2570,7 +2655,7 @@ impl MobPit {
     /// Test hook: put a player at room-local `(x, y)`, on the ground, still.
     #[doc(hidden)]
     pub fn place_player(&mut self, player: PlayerId, x: f32, y: f32) {
-        let z = floor_at(&self.ground, x, y);
+        let z = floor_at(self.movement.ground(), x, y);
         if let Some(p) = self.players.get_mut(&player) {
             p.state = MoveState {
                 x,
@@ -2622,6 +2707,12 @@ impl MobPit {
     /// A player's predicted state and hit points (tests and bots).
     pub fn player_state(&self, player: PlayerId) -> Option<(MoveState, i32)> {
         self.players.get(&player).map(|p| (p.state, p.hp))
+    }
+
+    /// A player's public replica (tests and bots).
+    #[doc(hidden)]
+    pub fn player_view(&self, player: PlayerId) -> Option<PlayerView> {
+        self.players.get(&player)?.view()
     }
 
     /// Mobs winding up a slam: `(id, x, y, ticks left)` (tests and bots).

@@ -21,6 +21,9 @@
 
 use std::cell::RefCell;
 
+pub mod drainage;
+use drainage::BASIN;
+
 use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, Uphill, HOLE};
 use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
 
@@ -126,11 +129,11 @@ pub const RATES: arena::Rates = arena::Rates {
 pub const GRAVITY: f32 = 24.0;
 /// Take-off speed of a jump (m/s): about 1.5 m up, 0.7 s in the air.
 pub const JUMP_SPEED: f32 = 8.5;
-/// Wire type of `z` (height above the floor, m).
+/// Wire type of `z` (foot elevation relative to the room datum, m).
 pub const HEIGHT: FieldType = FieldType::quant_centered(4.0, 14);
 
 /// Mob Pit's predicted state: the Arena capsule on the floor plus a
-/// vertical axis (`z` above the floor, `vz`). Every field is replicated
+/// vertical axis (foot elevation `z` and vertical velocity `vz`). Every field is replicated
 /// under the same name, so clients rebase on the authoritative copy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, GameRecord)]
 pub struct PitState {
@@ -146,7 +149,7 @@ pub struct PitState {
     pub dash: u8,
     /// Remaining dash cooldown frames.
     pub cd: u8,
-    /// Height above the floor (m); 0 on the ground.
+    /// Foot elevation (m). The bed can lie below zero and ramps above it.
     pub z: f32,
     /// Vertical velocity (m/s).
     pub vz: f32,
@@ -185,20 +188,63 @@ impl PitState {
         }
     }
 
-    /// Standing on the room's floor (`z = 0`; a ramp is above it).
+    /// Settled on walkable ground at the last step. The air counter clears
+    /// on the step after landing. Elevation alone cannot distinguish an
+    /// airborne player over a low bed from one standing on a raised ramp.
     pub fn grounded(self) -> bool {
-        self.z <= 0.0
+        self.air == 0 && self.vz == 0.0
     }
 }
 
-/// `(seed, x, y)` → that room's obstacles as `(x, y, radius)`, its
-/// ground ([`room_ground`]) and its [`open_sides`].
-type ObstacleCache = Option<((u32, i32, i32), (Vec<(f32, f32, f32)>, Colliders, u8))>;
+/// Immutable movement geometry of one room. Each live authority keeps its
+/// own copy. Sharing a last-room cache between zones in one worker would
+/// regenerate the entire terrain every time their input ticks interleave.
+pub struct RoomMovement {
+    context: PitRoomContext,
+    circles: Vec<(f32, f32, f32)>,
+    ground: Colliders,
+    open: u8,
+}
+
+impl RoomMovement {
+    pub fn new(context: PitRoomContext) -> Self {
+        let at = (context.x, context.y);
+        let circles = room_obstacles(context.seed, at)
+            .1
+            .iter()
+            .map(|o| (o.x, o.y, o.r))
+            .collect();
+        Self {
+            context,
+            circles,
+            ground: room_ground(context.seed, at),
+            open: open_sides(context.seed, at),
+        }
+    }
+
+    pub fn ground(&self) -> &Colliders {
+        &self.ground
+    }
+
+    pub fn open(&self) -> u8 {
+        self.open
+    }
+
+    /// Add the room's solid walls, obstacles and barriers for ray queries.
+    /// Reuse the same bed the player stands on, including the overlap.
+    pub fn colliders(&self) -> Colliders {
+        let PitRoomContext { seed, x, y } = self.context;
+        add_room_solids(seed, (x, y), self.ground.clone())
+    }
+
+    pub fn step(&self, state: PitState, input: PitInput) -> PitState {
+        step_among(state, input, &self.circles, &self.ground, self.open)
+    }
+}
 
 thread_local! {
-    /// Obstacles of the last room stepped in (a player stays in a room for
-    /// many frames).
-    static OBSTACLES: RefCell<ObstacleCache> = const { RefCell::new(None) };
+    /// A predictor advances one local player, usually in the same room.
+    static PREDICTED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
 }
 
 /// The own capsule's predicted step: the Arena's movement of
@@ -212,21 +258,12 @@ pub fn pit_step(
     context: &PitRoomContext,
     _dt: f32,
 ) -> PitState {
-    let key = (context.seed, context.x, context.y);
-    OBSTACLES.with(|cache| {
+    PREDICTED_ROOM.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().map(|(k, _)| *k) != Some(key) {
-            let at = (context.x, context.y);
-            let circles = room_obstacles(context.seed, at)
-                .1
-                .iter()
-                .map(|o| (o.x, o.y, o.r))
-                .collect();
-            let open = open_sides(context.seed, at);
-            *cache = Some((key, (circles, room_ground(context.seed, at), open)));
+        if cache.as_ref().is_none_or(|room| room.context != *context) {
+            *cache = Some(RoomMovement::new(*context));
         }
-        let (obstacles, ground, open) = &cache.as_ref().expect("filled above").1;
-        step_among(*state, *input, obstacles, ground, *open)
+        cache.as_ref().expect("filled above").step(*state, *input)
     })
 }
 
@@ -330,6 +367,41 @@ fn swept_blocked(ramps: &Colliders, (x0, y0): (f32, f32), (x1, y1): (f32, f32), 
     })
 }
 
+// A grounded dash covers more than one walkable step in a frame. Follow
+// the continuous terrain between swept samples while keeping the usual
+// ledge and rim checks. Ramps, platforms, holes and jumps use the ordinary
+// fixed-height sweep.
+fn dash_slope_clear(ramps: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) -> bool {
+    let Some(field) = ramps.terrain() else {
+        return false;
+    };
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let dist = (dx * dx + dy * dy).sqrt();
+    let steps = (dist / (arena::PLAYER_RADIUS / 2.0)).ceil().max(1.0) as u32;
+    let mut previous = from;
+    let mut feet = z;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let point = (from.0 + dx * t, from.1 + dy * t);
+        let Some((height, normal)) = field.height_at([point.0, point.1]) else {
+            return false;
+        };
+        if !collide::walkable(normal) || ground(ramps, point.0, point.1).0 != height {
+            return false;
+        }
+        if i == 0 {
+            if (height - feet).abs() > TOUCH {
+                return false;
+            }
+        } else if height < feet - SNAP_DOWN || swept_blocked(ramps, previous, point, feet) {
+            return false;
+        }
+        previous = point;
+        feet = height;
+    }
+    true
+}
+
 /// One command frame: [`arena::advance_among`] (stick, dash, the room's
 /// obstacles), then the walls with their doorway passages, then the
 /// ramps and the jump, snapped to the wire precision.
@@ -368,12 +440,16 @@ pub fn step_among(
         open,
     );
     let from = (s.x, s.y);
-    if (!ramps.is_empty() || ramps.terrain().is_some())
-        && swept_blocked(ramps, from, (next.x, next.y), s.z)
-    {
-        if !swept_blocked(ramps, from, (next.x, s.y), s.z) {
+    let follow_slope =
+        on_floor && (s.dash > 0 || next.dash > 0) && s.buf == 0 && !(input.jump() && !s.held);
+    let blocks_move = |to| {
+        swept_blocked(ramps, from, to, s.z)
+            && !(follow_slope && dash_slope_clear(ramps, from, to, s.z))
+    };
+    if (!ramps.is_empty() || ramps.terrain().is_some()) && blocks_move((next.x, next.y)) {
+        if !blocks_move((next.x, s.y)) {
             (next.y, next.vy) = (s.y, 0.0);
-        } else if !swept_blocked(ramps, from, (s.x, next.y), s.z) {
+        } else if !blocks_move((s.x, next.y)) {
             (next.x, next.vx) = (s.x, 0.0);
         } else {
             (next.x, next.y, next.vx, next.vy) = (s.x, s.y, 0.0, 0.0);
@@ -671,24 +747,31 @@ const KEEP: [(f32, f32, f32); 7] = [
 ];
 
 /// The obstacles of room `room` and its pattern ([`PATTERNS`]): the
-/// entrance has the classic pillars; every other room one seeded pattern,
+/// entrance uses the classic pattern. Every room has a seeded pattern,
 /// each obstacle kept clear of the door corridors, the walls, the spawn
 /// points, the mob homes and the other obstacles (by at least a player's
 /// width), so the floor stays one connected place. Pure and deterministic.
 pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
-    let classic = || {
-        arena::PILLARS
-            .iter()
-            .map(|&(x, y, r)| Obstacle { x, y, r, look: 0 })
-            .collect::<Vec<_>>()
-    };
-    if room == (0, 0) {
-        return (0, classic());
-    }
     let h = grid::mix(seed, SALT_OBSTACLE, room.0, room.1);
-    let pattern = (h % PATTERNS.len() as u32) as u8;
+    let pattern = if room == (0, 0) {
+        0
+    } else {
+        (h % PATTERNS.len() as u32) as u8
+    };
     if pattern == 0 {
-        return (0, classic());
+        // Only the four outer pillars of this legacy pattern intersect
+        // the eight-metre approaches. Leave a clear course in wet ones.
+        let pillars = arena::PILLARS
+            .iter()
+            .filter_map(|&(x, y, r)| {
+                let in_channel = DOORWAYS.iter().any(|&(_, dir)| {
+                    x * dir.0 as f32 + y * dir.1 as f32 > arena::HALF - 8.
+                        && drainage::inlet(seed, room, dir).is_some()
+                });
+                (!in_channel).then_some(Obstacle { x, y, r, look: 0 })
+            })
+            .collect();
+        return (0, pillars);
     }
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
     for m in mob_slots(seed, room) {
@@ -1023,14 +1106,36 @@ pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
     }
     let roll = |i: u32| grid::unit(grid::hash32(h ^ i.wrapping_mul(0x9e37_79b9)));
     let trenches = if h & 0x100 != 0 { 2 } else { 1 };
+    // The coarse drainage survey is independent of terrain generation.
+    // A trench may span a dry approach, but never cut an inlet in two.
+    // Try the original side, its opposite and then the perpendicular pair.
+    let first = usize::from((h >> 10) & 1 == 0) * 2 + usize::from((h >> 9) & 1 != 0);
+    let mut sites = Vec::new();
+    for axis in [first, first ^ 2] {
+        let mut candidate = Vec::new();
+        for side in [axis, axis ^ 1] {
+            if drainage::inlet(seed, room, DOORWAYS[side].1).is_none() {
+                candidate.push(side);
+                if candidate.len() == trenches {
+                    break;
+                }
+            }
+        }
+        if candidate.len() > sites.len() {
+            sites = candidate;
+        }
+        if sites.len() == trenches {
+            break;
+        }
+    }
     let mut holes = Vec::new();
-    for t in 0..trenches {
-        let k = 4 * t;
+    for (t, side) in sites.into_iter().enumerate() {
+        let k = 4 * t as u32;
         let w = HOLE_WIDTH.0 + (HOLE_WIDTH.1 - HOLE_WIDTH.0) * roll(k + 1);
         let c = 10.5 + w / 2.0 + (7.0 - w) * roll(k + 2);
         // The second trench is on the other side of the same axis.
-        let sign = if (h >> 9) & 1 == t { 1.0 } else { -1.0 };
-        let along_x = (h >> 10) & 1 == 0;
+        let sign = if side & 1 == 0 { 1.0 } else { -1.0 };
+        let along_x = side >= 2;
         // On the terrain grid: the cells inside are exactly the trench.
         let snap = |v: f32| (v / TERRAIN_CELL).round() * TERRAIN_CELL;
         let (lo, hi) = (snap(sign * c - w / 2.0), snap(sign * c + w / 2.0));
@@ -1300,59 +1405,66 @@ pub fn obstacle_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
         let r = root(&group, i);
         top[r] = top[r].max(level);
     }
-    for (i, level) in levels.iter_mut().enumerate() {
-        *level = top[root(&group, i)];
+    // A terrace can approach a flooded doorway directly. Bound each
+    // support individually by its setback, then only propagate limits
+    // far enough for a walkable slope between adjacent pads.
+    let distance = |dx: f32, dy: f32| (dx * dx + dy * dy).sqrt();
+    let inlets = DOORWAYS.map(|(_, dir)| (dir, drainage::inlet(seed, room, dir)));
+    for (i, o) in obstacles.iter().enumerate() {
+        let r = o.r + 1.;
+        let wall = arena::HALF - o.x.abs().max(o.y.abs()) - r;
+        let mut limit = (wall * drainage::GRADE + BASIN.minimum()).max(0.);
+        for &(x, y, radius) in &flat {
+            let reach = (distance(o.x - x, o.y - y) - r - radius).max(0.);
+            limit = limit.min(reach * drainage::GRADE);
+        }
+        for ((dx, dy), inlet) in inlets {
+            if let Some(inlet) = inlet {
+                let along = arena::HALF - o.x * dx as f32 - o.y * dy as f32;
+                let across = o.y * dx as f32 + o.x * dy as f32;
+                limit = limit.min(drainage::inlet_ceiling(inlet.setback(along, across, r)));
+            }
+        }
+        levels[i] = top[root(&group, i)].min(limit);
+    }
+    let mut pairs = Vec::new();
+    for (i, a) in obstacles.iter().enumerate() {
+        for (j, b) in obstacles.iter().enumerate().skip(i + 1) {
+            let gap = distance(a.x - b.x, a.y - b.y) - a.r - b.r - 2.;
+            let rise = gap.max(0.) * drainage::GRADE;
+            if rise < TERRAIN_TOP {
+                pairs.push((i, j, rise));
+            }
+        }
+    }
+    for _ in 1..n {
+        let mut changed = false;
+        for &(a, b, rise) in &pairs {
+            let (low, high) = if levels[a] < levels[b] {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let ceiling = levels[low] + rise;
+            if levels[high] > ceiling {
+                levels[high] = ceiling;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
     }
     levels
 }
 
-/// Room `room`'s terrain over the floor and its passages: the hills
-/// ([`hill_height`]), level round each obstacle at its
-/// [`obstacle_levels`] height, eased to level near the walls, and
-/// [`HOLE`] over the holes. Polynomials
-/// only, so the browser's WebAssembly computes the same samples. Pure and
-/// deterministic.
+/// Solid terrain and the passage overlap, with the same seeded river and
+/// lake beds on both sides of a handoff. The water table is a constant
+/// elevation. The collision floor follows the submerged bed.
 pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
-    let hills = room_hills(seed, room);
-    let holes = room_holes(seed, room);
-    let flat = ramp_and_platform_circles(seed, room);
-    let levels: Vec<(f32, f32, f32, f32)> = room_obstacles(seed, room)
-        .1
-        .iter()
-        .zip(obstacle_levels(seed, room))
-        .map(|(o, level)| (o.x, o.y, o.r + 1.0, level))
-        .collect();
+    let catchment = drainage::Catchment::new(seed, room);
     let edge = arena::HALF + PASSAGE;
-    let n = (2.0 * edge / TERRAIN_CELL) as usize + 1;
-    Heightfield::new([-edge, -edge], TERRAIN_CELL, n, n, |x, y| {
-        // Strictly inside: the edge samples are ground, so a cell is open
-        // exactly when it lies in the trench.
-        if holes
-            .iter()
-            .any(|h| x > h.x0 && x < h.x1 && y > h.y0 && y < h.y1)
-        {
-            return HOLE;
-        }
-        if hills.is_empty() {
-            return 0.0;
-        }
-        let z = hill_height(&hills, &flat, x, y);
-        // Toward the level of the obstacle that pulls hardest here (each
-        // patch keeps its own level where two meet).
-        let mut pull = (1.0f32, 0.0f32);
-        for &(ox, oy, r, level) in &levels {
-            let (dx, dy) = (x - ox, y - oy);
-            let w = ease(((dx * dx + dy * dy).sqrt() - r) / 2.0);
-            if w < pull.0 {
-                pull = (w, level);
-            }
-        }
-        let (w, level) = pull;
-        let z = level + (z * wall_fade(x, y) - level) * w;
-        // Rooms meet flat, even past an obstacle's patch near a wall.
-        let wall = arena::HALF - x.abs().max(y.abs());
-        z * ease((wall - 0.5) / 1.0)
-    })
+    catchment.terrain(edge, TERRAIN_CELL)
 }
 
 /// What a player stands on in room `room`: its ramps and platforms over
@@ -1380,6 +1492,37 @@ pub struct RoomTerrain {
     pub ny: u16,
     /// Heights row by row (`y` outer); [`TERRAIN_HOLE`] over a hole.
     pub heights: Vec<f32>,
+}
+
+impl RoomTerrain {
+    /// Ground elevation and slope in the exact triangle under a point. Use
+    /// this for roots, wakes, footsteps and precipitation on a drawn room.
+    pub fn surface(&self, x: f32, y: f32) -> Option<(f32, [f32; 2])> {
+        if self.cell <= 0. || self.nx < 2 || self.ny < 2 {
+            return None;
+        }
+        let (u, v) = ((x - self.min_x) / self.cell, (y - self.min_y) / self.cell);
+        if !(0. ..=f32::from(self.nx - 1)).contains(&u)
+            || !(0. ..=f32::from(self.ny - 1)).contains(&v)
+        {
+            return None;
+        }
+        let (w, h) = (usize::from(self.nx), usize::from(self.ny));
+        let (i, j) = ((u as usize).min(w - 2), (v as usize).min(h - 2));
+        let start = i + j * w;
+        if start + w + 1 >= self.heights.len() {
+            return None;
+        }
+        let corners = [start, start + 1, start + w, start + w + 1].map(|k| self.heights[k]);
+        if corners.iter().any(|&v| v < -100.) {
+            return None;
+        }
+        Some(Heightfield::triangle_plane(
+            corners,
+            [u - i as f32, v - j as f32],
+            self.cell,
+        ))
+    }
 }
 
 /// [`RoomTerrain`] height of a hole sample.
@@ -1446,23 +1589,34 @@ const GROUNDS_KEPT: usize = 9;
 /// WASM copy must match the native one bit for bit).
 #[game_pure(FloorPatchFn)]
 pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
-    let key = (patch.seed, patch.room_x, patch.room_y);
     GROUNDS.with(|grounds| {
         let mut grounds = grounds.borrow_mut();
-        let i = match grounds.iter().position(|(k, _)| *k == key) {
-            Some(i) => i,
-            None => {
-                if grounds.len() >= GROUNDS_KEPT {
-                    grounds.remove(0);
-                }
-                grounds.push((key, room_ground(key.0, (key.1, key.2))));
-                grounds.len() - 1
+        let mut height = |x: f32, y: f32| {
+            // A swing or warning can extend past the two-metre physics
+            // overlap. Sample the owning tile on either side of the cut.
+            // Only the local 3×3 neighbourhood can contribute to a patch.
+            let owner = |v: f32| i32::from(v >= arena::HALF) - i32::from(v < -arena::HALF);
+            let (dx, dy) = (owner(x), owner(y));
+            let rx = patch.room_x.saturating_add(dx);
+            let ry = patch.room_y.saturating_add(dy);
+            if rx.unsigned_abs().max(ry.unsigned_abs()) > MAX_ROOM as u32 {
+                return TERRAIN_HOLE;
             }
-        };
-        let ground = &grounds[i].1;
-        let height = |x: f32, y: f32| {
-            ground
-                .ground_at([x, y], GROUND_MASK)
+            let key = (patch.seed, rx, ry);
+            let i = match grounds.iter().position(|(k, _)| *k == key) {
+                Some(i) => i,
+                None => {
+                    if grounds.len() >= GROUNDS_KEPT {
+                        grounds.remove(0);
+                    }
+                    grounds.push((key, room_ground(patch.seed, (rx, ry))));
+                    grounds.len() - 1
+                }
+            };
+            let local = [x - dx as f32 * ROOM_SIZE, y - dy as f32 * ROOM_SIZE];
+            grounds[i]
+                .1
+                .ground_at(local, GROUND_MASK)
                 .map_or(TERRAIN_HOLE, |g| g.height)
         };
         let rings = usize::from(patch.rings.clamp(1, 16));
@@ -1516,6 +1670,10 @@ pub fn ramp_colliders(ramps: &[Ramp]) -> Colliders {
 /// [`LASER_MASK`]), and above each wall its laser barrier on
 /// [`LAYER_BARRIER`] (standing uses [`GROUND_MASK`]).
 pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
+    add_room_solids(seed, room, room_ground(seed, room))
+}
+
+fn add_room_solids(seed: u32, room: (i32, i32), ground: Colliders) -> Colliders {
     let mut colliders = room_obstacles(seed, room)
         .1
         .iter()
@@ -1524,7 +1682,7 @@ pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
             // From the floor up to its full height above its ground.
             Collider::cylinder([o.x, o.y], o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID)
         })
-        .fold(room_ground(seed, room), Colliders::with);
+        .fold(ground, Colliders::with);
     for hole in room_holes(seed, room) {
         colliders.push(
             Collider::aabb([hole.x0, hole.y0], [hole.x1, hole.y1], 0.0).on_layers(LAYER_HOLE),
@@ -1746,7 +1904,7 @@ pub fn parse_pair(shard: &str) -> Option<(i32, i32)> {
     let (x, y) = shard.split_once('.')?;
     let parse = |s: &str| -> Option<i32> {
         let v: i32 = s.parse().ok()?;
-        (v.to_string() == s && v.abs() <= MAX_ROOM).then_some(v)
+        ((-MAX_ROOM..=MAX_ROOM).contains(&v) && v.to_string() == s).then_some(v)
     };
     Some((parse(x)?, parse(y)?))
 }
@@ -1903,6 +2061,10 @@ pub struct PitWorld {
     pub door_half: f32,
     /// Room edge length (m): room `(x, y)` is centred at world `(x, y) × room_size`.
     pub room_size: f32,
+    /// Free surface in metres above the world datum. Terrain below it is submerged.
+    pub water_level: f32,
+    /// Deepest wadeable water above the solid bed.
+    pub water_depth: f32,
     /// Doorway passage depth past the wall line (m).
     pub passage: f32,
     /// Handoff hysteresis past the wall line (m).
@@ -1934,6 +2096,8 @@ pub fn pit_world() -> PitWorld {
         pillars: arena::arena_floor().pillars,
         door_half: DOOR_HALF,
         room_size: ROOM_SIZE,
+        water_level: BASIN.level(),
+        water_depth: BASIN.depth,
         passage: PASSAGE,
         hysteresis: HYSTERESIS,
         max_room: MAX_ROOM,
@@ -1953,13 +2117,7 @@ pub fn room_zone(room: (i32, i32)) -> String {
 
 /// Parse `pit.<x>.<y>` (canonical integers within [`MAX_ROOM`]).
 pub fn parse_room(zone_id: &str) -> Option<(i32, i32)> {
-    let rest = zone_id.strip_prefix("pit.")?;
-    let (x, y) = rest.split_once('.')?;
-    let parse = |s: &str| -> Option<i32> {
-        let v: i32 = s.parse().ok()?;
-        (v.to_string() == s && v.abs() <= MAX_ROOM).then_some(v)
-    };
-    Some((parse(x)?, parse(y)?))
+    parse_pair(zone_id.strip_prefix("pit.")?)
 }
 
 /// The neighbour a player at room-local `(x, y)` belongs to, as a room
@@ -2002,7 +2160,7 @@ pub fn admissible(s: &PitState) -> bool {
         && s.vy.is_finite()
         && s.z.is_finite()
         && s.vz.is_finite()
-        && (0.0..=4.0).contains(&s.z)
+        && (BASIN.minimum() - SLACK..=4.0).contains(&s.z)
         && ((ax <= lim && ay <= lim) || (ay <= gap && ax <= far) || (ax <= gap && ay <= far))
 }
 
@@ -2106,6 +2264,32 @@ pub fn wake_allowed(from: (i32, i32), to: (i32, i32)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_flooded_strike_sees_the_far_bank_beyond_the_overlap_from_either_room() {
+        let west = FloorPatch {
+            seed: DEFAULT_SEED,
+            room_x: -1,
+            room_y: -2,
+            x: arena::HALF,
+            y: 0.,
+            radius: PASSAGE + 0.625,
+            rings: 6,
+            segments: 64,
+        };
+        let east = FloorPatch {
+            room_x: 0,
+            x: -arena::HALF,
+            ..west
+        };
+        let patch = floor_patch(&west);
+        assert_eq!(patch, floor_patch(&east));
+        // The two ends along the watercourse are outside the other room's
+        // collision overlap, yet both are fully submerged, traversable bed.
+        for i in [1 + 5 * 64, 1 + 5 * 64 + 32] {
+            assert!((BASIN.minimum()..BASIN.level()).contains(&patch[i]));
+        }
+    }
+
     #[test]
     fn ring_dirs_go_evenly_round_the_circle() {
         for n in [4, 8, 16, 32, 64] {
@@ -2780,7 +2964,8 @@ mod tests {
             let n = (h.nx * h.nx + h.ny * h.ny + h.nz * h.nz).sqrt();
             assert!((n - 1.0).abs() < 1e-3 || n == 0.0, "{h:?}");
         }
-        // A shot straight at the floor comes straight back up.
+        // A vertical shot bounces off the very same bed a player stands on.
+        // A bank may deflect the shot sideways as well as upwards.
         let down = laser_path(&LaserShot {
             seed: DEFAULT_SEED,
             room_x: 0,
@@ -2791,11 +2976,18 @@ mod tests {
             dz: -1.0,
             ..LaserShot::default()
         });
-        assert!((down[0].z).abs() < 1e-4 && down[0].nz > 0.99, "{down:?}");
+        let (height, normal) = room_terrain(DEFAULT_SEED, (0, 0))
+            .height_at([4.5, 4.5])
+            .unwrap();
+        assert!((down[0].z - height).abs() < 1e-4, "{down:?}");
+        assert!(
+            (down[0].nz - normal[2]).abs() < 1e-4 && down[1].z > down[0].z,
+            "{down:?}"
+        );
     }
 
     #[test]
-    fn terrain_rolls_meets_level_at_the_walls_and_has_holes_in_some_rooms() {
+    fn terrain_rolls_meets_neighbours_and_has_holes_in_some_rooms() {
         let (mut hilly, mut holed, mut platforms) = (0, 0, 0);
         for y in -6..=6 {
             for x in -6..=6 {
@@ -2812,11 +3004,17 @@ mod tests {
                     hilly += 1;
                 }
                 assert!(top < 3.0, "pit.{x}.{y}: {top}");
-                // Level along every wall and in the passages.
-                for t in [-19.5f32, -10.0, 0.0, 7.5, 19.5] {
-                    for (px, py) in [(t, 19.9), (t, -19.9), (19.9, t), (-19.9, t), (21.0, 0.0)] {
-                        if let Some((h, _)) = field.height_at([px, py]) {
-                            assert!(h.abs() < 1e-3, "pit.{x}.{y} ({px}, {py}): {h}");
+                // Closed spans support masonry at datum. A flooded opening
+                // can cut through it, with a bounded, traversable bed.
+                let open = open_sides(DEFAULT_SEED, at);
+                for &(bit, (dx, dy)) in &DOORWAYS {
+                    for t in [-19.5f32, -10., 0., 7.5, 19.5] {
+                        let px = if dx == 0 { t } else { dx as f32 * arena::HALF };
+                        let py = if dy == 0 { t } else { dy as f32 * arena::HALF };
+                        let (h, _) = field.height_at([px, py]).expect("edge sample");
+                        assert!(h >= BASIN.minimum() && h <= 0.);
+                        if open & bit == 0 && t.abs() >= DOOR_HALF {
+                            assert_eq!(h, 0., "pit.{x}.{y} at {px}, {py}");
                         }
                     }
                 }
@@ -3194,6 +3392,147 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_authorities_match_prediction_on_each_bed() {
+        let mut active = [(-2, -5), (0, 0), (1, 0)].map(|(x, y)| {
+            let room = RoomMovement::new(PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            });
+            let x = -12.5;
+            let z = ground(room.ground(), x, 0.).0;
+            (
+                room,
+                canonicalize(PitState {
+                    x,
+                    z,
+                    ..Default::default()
+                }),
+            )
+        });
+        for frame in 0..6 {
+            for (room, state) in &mut active {
+                let input = PitInput {
+                    mx: 127,
+                    buttons: match frame {
+                        0 => PitInput::DASH,
+                        4 => PitInput::JUMP,
+                        _ => 0,
+                    },
+                    ..Default::default()
+                };
+                let predicted = pit_step(state, &input, &room.context, arena::DT);
+                *state = room.step(*state, input);
+                assert_eq!(*state, predicted);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dash_climbs_a_walkable_submerged_bank() {
+        let context = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -2,
+            y: -5,
+        };
+        let ground = room_ground(context.seed, (context.x, context.y));
+        let x = -12.5;
+        let z = ground.ground_at([x, 0.0], GROUND_MASK).unwrap().height;
+        assert!(z < BASIN.level());
+        let s = canonicalize(PitState {
+            x,
+            z,
+            ..PitState::default()
+        });
+        assert!(s.grounded());
+        let jump = pit_step(
+            &s,
+            &PitInput {
+                buttons: PitInput::JUMP,
+                ..PitInput::default()
+            },
+            &context,
+            arena::DT,
+        );
+        assert!(jump.z < 0. && !jump.grounded());
+        let next = pit_step(
+            &s,
+            &PitInput {
+                mx: 127,
+                buttons: arena::BUTTON_DASH,
+                ..PitInput::default()
+            },
+            &context,
+            arena::DT,
+        );
+        assert!(
+            (next.x - s.x - arena::DASH_SPEED * arena::DT).abs() < 0.001,
+            "{next:?}"
+        );
+        let bed = ground
+            .ground_at([next.x, next.y], GROUND_MASK)
+            .unwrap()
+            .height;
+        assert!(
+            (next.z - bed).abs() < 0.001 && next.z - s.z > STEP_UP,
+            "{next:?}"
+        );
+        assert_eq!(
+            (next.air, next.dash, next.cd),
+            (0, arena::DASH_FRAMES - 1, arena::DASH_COOLDOWN)
+        );
+    }
+
+    #[test]
+    fn dashing_on_a_bank_still_collides_with_ledges_and_obstacles() {
+        let slope = || {
+            Colliders::new().with_terrain(
+                Heightfield::new([-2., -2.], TERRAIN_CELL, 9, 9, |x, _| x * drainage::GRADE)
+                    .triangulated(),
+                LAYER_FLOOR,
+            )
+        };
+        let start = PitState::default();
+        let dash = PitInput {
+            mx: 127,
+            buttons: arena::BUTTON_DASH,
+            ..PitInput::default()
+        };
+        // The plain bank can be climbed at dash speed, but a discrete
+        // ledge added above the same bed is too tall to step onto.
+        let clear = step_among(start, dash, &[], &slope(), 0);
+        assert!(clear.x > 0.45, "{clear:?}");
+        let ledge = slope().with(Collider::aabb([0.3, -1.], [1., 1.], 0.7).on_layers(LAYER_SOLID));
+        let blocked = step_among(start, dash, &[], &ledge, 0);
+        assert!(blocked.x <= 0.001 && blocked.z == 0., "{blocked:?}");
+        let wall = slope().with(Collider::aabb([0.6, -1.], [0.65, 1.], 2.).on_layers(LAYER_SOLID));
+        let blocked = step_among(start, dash, &[], &wall, 0);
+        assert!(blocked.x <= 0.001, "{blocked:?}");
+        let obstacle = step_among(start, dash, &[(1.1, 0., 0.5)], &slope(), 0);
+        assert!(obstacle.x <= 0.101, "{obstacle:?}");
+    }
+
+    #[test]
+    fn a_dash_keeps_flat_land_range_and_timing() {
+        let terrain = Colliders::new().with_terrain(
+            Heightfield::new([-4., -4.], TERRAIN_CELL, 17, 17, |_, _| 0.).triangulated(),
+            LAYER_FLOOR,
+        );
+        let mut flat = PitState::default();
+        let mut empty = flat;
+        for frame in 0..arena::DASH_FRAMES {
+            let buttons = if frame == 0 { arena::BUTTON_DASH } else { 0 };
+            flat = on_ramps(flat, 127, 0, buttons, &terrain);
+            empty = on_ramps(empty, 127, 0, buttons, &Colliders::new());
+            assert_eq!(flat, empty);
+        }
+        assert!(
+            (flat.x - arena::DASH_SPEED * arena::DT * f32::from(arena::DASH_FRAMES)).abs() < 0.001
+        );
+        assert_eq!(flat.dash, 0);
+    }
+
+    #[test]
     fn a_fast_move_cannot_tunnel_through_a_thin_wall() {
         // A 0.1 m slab 2 m tall between two points 1.2 m apart: the
         // end-point test alone misses it; the swept test sees it.
@@ -3247,9 +3586,15 @@ mod tests {
     fn room_ids_and_doorways() {
         assert_eq!(room_zone((1, -2)), "pit.1.-2");
         assert_eq!(parse_room("pit.1.-2"), Some((1, -2)));
-        assert_eq!(parse_room("pit.01.2"), None);
         assert_eq!(parse_room("pit-1"), None);
-        assert_eq!(parse_room("pit.2000000.0"), None);
+        let corner = (-MAX_ROOM, MAX_ROOM);
+        assert_eq!(parse_room(&room_zone(corner)), Some(corner));
+        // Keep out-of-bounds neighbours out of the survey lattice. The
+        // smallest signed integer has no positive i32 absolute value.
+        for invalid in ["01.2", "2000000.0", "-2147483648.0", "0.-2147483648"] {
+            assert_eq!(parse_pair(invalid), None);
+            assert_eq!(parse_room(&format!("pit.{invalid}")), None);
+        }
     }
 
     fn walk(mut s: PitState, mx: i8, my: i8, frames: usize) -> PitState {
