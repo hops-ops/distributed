@@ -586,8 +586,11 @@ impl IceSurvey {
         broken: u64,
         sides: [u64; 4],
     ) -> IceState {
-        let line = living::snowline_height(ctx.seed, seconds);
-        let coarse = self.coarse.map(|p| p.fraction(line));
+        let line = living::ice_line(ctx.seed, seconds);
+        let field = living::water_field(ctx, (seconds * 4.).floor() * 0.25);
+        let coarse = std::array::from_fn(|i| {
+            self.coarse[i].fraction(line, field.at(living::uv(living::ice_center(i))))
+        });
         let thickness = coarse.map(living::thickness_for_cover);
         let cover = if coarse.iter().any(|&v| v > 0.) {
             if self.detail.is_empty() {
@@ -601,7 +604,14 @@ impl IceSurvey {
                     }
                 }
             }
-            self.detail.iter().map(|s| s.fraction(line)).collect()
+            self.detail
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let p = [i % COVER_RES, i / COVER_RES].map(|v| v as f32 - HALF);
+                    s.fraction(line, water(field, p))
+                })
+                .collect()
         } else {
             Vec::new()
         };

@@ -10,7 +10,7 @@ use distributed_game_world::water::{
 };
 use game_sim::mobpit::{
     drainage::BASIN,
-    living::{self, snowline_height as snowline, CurrentSite, IceSite},
+    living::{self, ice_line as snowline, CurrentSite, IceSite},
 };
 use std::collections::HashSet;
 
@@ -310,8 +310,8 @@ impl ShoreAtlas {
         if refreshed {
             room.epoch = epoch;
             room.snowline = snowline(ctx.seed, seconds);
-            for (alpha, site) in room.support.iter_mut().zip(&room.ice_sites) {
-                *alpha = site.cover(room.snowline);
+            for (i, (alpha, site)) in room.support.iter_mut().zip(&room.ice_sites).enumerate() {
+                *alpha = site.cover(room.snowline, field.at(sample_uv(i)));
             }
             for i in 0..4 {
                 let local = [i & 1, i >> 1].map(|v| v as f32 * ROOM_SIZE - HALF);
@@ -597,7 +597,13 @@ mod tests {
                 let line = snowline(seed, seconds);
                 for &(at, site) in &sites {
                     let expected = (living::ice_cover(&ctx, at, seconds) * 255.).round() as u8;
-                    assert_eq!(site.cover(line), expected, "{ctx:?} at {at:?} on {seconds}");
+                    let level =
+                        living::water_field(&ctx, (seconds * 4.).floor() * 0.25).at(living::uv(at));
+                    assert_eq!(
+                        site.cover(line, level),
+                        expected,
+                        "{ctx:?} at {at:?} on {seconds}"
+                    );
                 }
             }
         }

@@ -209,7 +209,7 @@ mod falls;
 pub use falls::FallSite;
 mod ice;
 pub use ice::{
-    ice_cover, ice_thickness, snowline_height, thickness_for_cover, IceSite, SOLID_COVER,
+    ice_cover, ice_line, ice_thickness, snowline_height, thickness_for_cover, IceSite, SOLID_COVER,
 };
 
 /// Contact thresholds in metres, shared by command prediction and prompts.
@@ -439,7 +439,9 @@ impl WaterContact {
             water_field(&owner, seconds)
         };
         let (level, slope) = stage_and_slope(owner, center, seconds, p);
-        let solid = !fractured && ice_thickness(&owner, p, seconds) > 0.;
+        let solid = !fractured
+            && IceSite::new(&owner, p).fraction(ice_line(owner.seed, seconds), level)
+                >= SOLID_COVER;
         let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
         let velocity = CurrentSite::new(&owner, p).flow_at(slope, wind);
         Self {

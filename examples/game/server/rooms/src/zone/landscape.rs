@@ -738,8 +738,8 @@ impl Landscape {
             let ice = contact
                 .ice
                 .get_or_insert_with(|| living::IceSite::new(&owner, local));
-            let line = living::snowline_height(owner.seed, self.last_ms as f64 * 0.001);
-            ice.fraction(line) >= living::SOLID_COVER
+            let line = living::ice_line(owner.seed, self.last_ms as f64 * 0.001);
+            ice.fraction(line, level) >= living::SOLID_COVER
         };
         living::MobSupport::at(contact.bed, level, solid, height)
     }
