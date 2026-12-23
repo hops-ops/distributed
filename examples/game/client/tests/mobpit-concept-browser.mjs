@@ -86,6 +86,16 @@ async function observeRenderer(page) {
 	await page.evaluate(() => {
 		window.conceptCalls = [];
 		const proto = Object.getPrototypeOf(window.mobpit.renderer);
+		// A player can mark a site on any frame. Observe the native result
+		// even between the HUD's 100 ms samples while rooms rebuild.
+		window.conceptOwners = new Set();
+		const render = proto.render;
+		proto.render = function (...args) {
+			const result = render.apply(this, args);
+			const site = JSON.parse(this.worldInfo());
+			if (site.design && site.home) window.conceptOwners.add(site.homeRoom?.join(','));
+			return result;
+		};
 		for (const method of ['setConcept', 'setFinish']) {
 			const original = proto[method];
 			proto[method] = function (...args) {
@@ -382,8 +392,10 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 		assert.ok(gable.style.windowColor[2] > gable.style.windowColor[0] * 2);
 		await downloaded(page, 'gabled');
 		const site = panel(page).locator('.concept-site');
-		await site.waitFor({ state: 'visible' });
+		await site.getByRole('button', { name: 'Mark house' }).waitFor({ state: 'visible' });
 		assert.match(await site.textContent(), /in this room/);
+		assert.deepEqual(await page.evaluate(() => [...window.conceptOwners]), ['-18,10'],
+			'a neighbouring house must never be offered before this room finishes its own survey');
 		await site.getByRole('button', { name: 'Mark house' }).click();
 		await page.waitForFunction(() => document.querySelector('.field-bearing').textContent.includes('Your design'));
 		assert.equal(await panel(page).isVisible(), false);

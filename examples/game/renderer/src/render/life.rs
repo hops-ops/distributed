@@ -475,6 +475,15 @@ struct House {
     distance: f32,
 }
 
+/// A design change rebuilds the streamed rooms over several frames. The
+/// player's room must have its own new landscape before a neighbour (or a
+/// cached offshore result) can be offered as a permanent bearing.
+fn showing_design(room: &RoomChunk) -> bool {
+    !room.refresh
+        && room.landscape.is_some()
+        && room.settlement.as_ref().is_some_and(|plan| plan.authored)
+}
+
 /// Prefer the player's own room. If it has no dry foundation, point
 /// towards a nearby instance of the active design in a streamed room.
 /// Subtract integer room indices before converting to local metres.
@@ -488,7 +497,7 @@ fn nearest_home(
     let mut nearest: Option<House> = None;
     for (&(rx, ry), other) in rooms {
         let owner = [rx, ry];
-        if owner != here && (!authored || other.landscape.is_none()) {
+        if owner != here && (!authored || !showing_design(other)) {
             continue;
         }
         let Some(plan) = other.settlement.as_ref().filter(|s| s.authored == authored) else {
@@ -528,7 +537,8 @@ pub(super) fn advance_home_search(
     let Some(room) = rooms.get(&focus) else {
         return false;
     };
-    if room.living.home_search.done(&room.context)
+    if !showing_design(room)
+        || room.living.home_search.done(&room.context)
         || nearest_home(room, rooms, [0.; 2], true).is_some()
     {
         return false;
@@ -772,19 +782,24 @@ impl Clock {
             .waterfall
             .as_ref()
             .and_then(cascade::RoomCascade::conditions);
-        let home = nearest_home(room, rooms, p, design).or_else(|| {
-            if !design {
-                return None;
-            }
-            let site = r.home_search.result(ctx)?;
-            let point = site.relative_to(ctx);
-            Some(House {
-                point,
-                owner: site.owner,
-                distance: (point[0] - x).powi(2) + (point[1] - y).powi(2),
+        let pending_design = design && !showing_design(room);
+        let home = if pending_design {
+            None
+        } else {
+            nearest_home(room, rooms, p, design).or_else(|| {
+                if !design {
+                    return None;
+                }
+                let site = r.home_search.result(ctx)?;
+                let point = site.relative_to(ctx);
+                Some(House {
+                    point,
+                    owner: site.owner,
+                    distance: (point[0] - x).powi(2) + (point[1] - y).powi(2),
+                })
             })
-        });
-        let home_search = design && home.is_none() && !r.home_search.done(ctx);
+        };
+        let home_search = design && home.is_none() && (pending_design || !r.home_search.done(ctx));
         // Only survey when a player enters. The static low-water mark
         // uses the same bed and collision exclusions as the atlas.
         let dive = r
