@@ -22,6 +22,13 @@ pub struct Survey {
     pub foreshore_depth: f32,
 }
 
+/// Signed channel centreline. Its zero contour follows the river bed,
+/// so its local gradient supplies a cross-channel direction even at the
+/// bottom of the channel where the unsigned flow mask is flat.
+pub fn channel_signal(n: impl Fn(u32, i32) -> f32) -> f32 {
+    0.68 * n(204, 64) + 0.25 * n(205, 32) + 0.07 * n(206, 8) - 0.5
+}
+
 /// Sample both signals in one evaluation of the noise fields. Use
 /// `water.depth` to connect rivers and coves before grading the foreshore.
 pub fn survey(n: impl Fn(u32, i32) -> f32) -> Survey {
@@ -30,8 +37,7 @@ pub fn survey(n: impl Fn(u32, i32) -> f32) -> Survey {
     let sea = (0.34 - continental) * 3.0;
     // The narrow contour of this drainage field snakes across room boundaries.
     // Finer features split and reconnect the channel at its shallower edges.
-    let drainage = 0.68 * n(204, 64) + 0.25 * n(205, 32) + 0.07 * n(206, 8);
-    let river = (0.038 - (drainage - 0.5).abs()) * 4.8;
+    let river = (0.038 - channel_signal(&n).abs()) * 4.8;
     // Water retained in smaller closed basins between the larger waterways.
     let basin = (0.31 - (0.72 * n(207, 16) + 0.28 * n(208, 8))) * 1.7;
     Survey {

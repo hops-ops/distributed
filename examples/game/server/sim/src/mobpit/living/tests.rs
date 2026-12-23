@@ -10,6 +10,31 @@ fn room(x: i32, y: i32) -> PitRoomContext {
 }
 
 #[test]
+fn head_runs_along_the_channel_and_open_water_keeps_wind_leeway() {
+    let channel = CurrentSite {
+        flow: 1.,
+        sea: 0.,
+        normal: [1., 0.],
+    };
+    let slope = [0.001, 0.001];
+    let v = channel.flow_at(slope, [-18., 8.]);
+    assert!((v[1] - 0.55).abs() < 1e-5);
+    assert!(v[0] > 0. && v[0] < v[1] * 0.15);
+    let sea = CurrentSite {
+        flow: 0.,
+        sea: 1.,
+        normal: [1., 0.],
+    };
+    assert_eq!(sea.flow_at([0.; 2], [2., -1.]), [0.07, -0.035]);
+    assert_eq!(channel.flow_at([0.; 2], [0.; 2]), [0.; 2]);
+    let junction = CurrentSite {
+        normal: [0., 0.],
+        ..channel
+    };
+    assert_eq!(junction.flow_at(slope, [0.; 2]), [0.55, 0.55]);
+}
+
+#[test]
 fn water_is_the_same_on_both_sides_of_a_signed_room_handoff() {
     let mut changing = 0;
     let mut frozen = 0;
@@ -34,6 +59,8 @@ fn water_is_the_same_on_both_sides_of_a_signed_room_handoff() {
                             rhs.encode(),
                             "{x},{y} -> {dx},{dy} at {p:?} t={seconds}"
                         );
+                        assert_eq!(lhs.velocity, water_velocity(&a, first, seconds, p));
+                        assert_eq!(rhs.velocity, water_velocity(&b, other, seconds, q));
                         frozen += usize::from(lhs.solid);
                         let packed = WaterContact::decode(lhs.encode());
                         assert!((lhs.level - packed.level).abs() < 0.00051);

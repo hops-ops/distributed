@@ -35,6 +35,12 @@ pub fn survey(seed: u32, room: (i32, i32), x: f32, y: f32) -> WaterSample {
     water::sample(|salt, spacing| grid::noise(seed, salt, room, local, spacing))
 }
 
+/// The signed contour underlying the surveyed channel incision.
+pub(super) fn channel_signal(seed: u32, room: (i32, i32), p: [f32; 2]) -> f32 {
+    let local = (survey_axis(p[0]), survey_axis(p[1]));
+    water::channel_signal(|salt, spacing| grid::noise(seed, salt, room, local, spacing))
+}
+
 /// Marine exposure for the native atlas and terrain materials. Use the
 /// owner's local coordinates, including for the dry side of a room cut.
 pub fn coast(seed: u32, room: (i32, i32)) -> water::coast::Coast {

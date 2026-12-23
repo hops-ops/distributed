@@ -10,7 +10,7 @@ use distributed_game_world::water::{
 };
 use game_sim::mobpit::{
     drainage::BASIN,
-    living::{self, snowline_height as snowline, IceSite},
+    living::{self, snowline_height as snowline, CurrentSite, IceSite},
 };
 use std::collections::HashSet;
 
@@ -21,7 +21,11 @@ const SHORE_SLOTS: usize = 49;
 const INDEX: usize = 32 * 32;
 const WEATHER: usize = INDEX;
 const ROOM_HEADERS: usize = WEATHER + 8;
-const ROOM_HEADER: usize = 8;
+// Current nodes include all four edges. Adjacent rooms sample exactly the
+// same logical location there, even across the signed world/phase wrap.
+const CURRENT_SIZE: usize = 9;
+const CURRENT_NODES: usize = CURRENT_SIZE * CURRENT_SIZE;
+const ROOM_HEADER: usize = 8 + CURRENT_NODES;
 const SHORE_LOOKUP: usize = ROOM_HEADERS + SHORE_SLOTS * ROOM_HEADER;
 const SHORE_CELLS: usize = SHORE_SIZE * SHORE_SIZE;
 pub(crate) const PHASE_PERIOD: f32 = 32. * ROOM_SIZE;
@@ -35,6 +39,18 @@ fn sample_at(i: usize) -> [f32; 2] {
 }
 fn sample_uv(i: usize) -> [f32; 2] {
     [i % SHORE_SIZE, i / SHORE_SIZE].map(|v| (v as f32 + 0.5) / SHORE_SIZE as f32)
+}
+
+fn current_at(i: usize) -> [f32; 2] {
+    [i % CURRENT_SIZE, i / CURRENT_SIZE]
+        .map(|v| v as f32 * ROOM_SIZE / (CURRENT_SIZE - 1) as f32 - HALF)
+}
+
+fn pack_current(velocity: [f32; 2]) -> [u8; 4] {
+    let [x, y] = velocity.map(|v| ((v / 3.).clamp(-1., 1.) * 32767.).round() as i16);
+    let [a, b] = x.to_le_bytes();
+    let [c, d] = y.to_le_bytes();
+    [a, b, c, d]
 }
 
 /// A live or intentionally previewed moving band in the same signed game
@@ -93,6 +109,8 @@ struct RoomShore {
     tile: ShoreTile,
     phases: Vec<[f32; 2]>,
     current: Vec<f32>,
+    current_sites: Box<[CurrentSite; CURRENT_NODES]>,
+    current_epoch: u64,
     level: WaterField,
     broken: u64,
     support: Vec<u8>,
@@ -207,6 +225,10 @@ impl ShoreAtlas {
             tile,
             phases,
             current,
+            current_sites: Box::new(std::array::from_fn(|i| {
+                CurrentSite::new(ctx, current_at(i))
+            })),
+            current_epoch: u64::MAX,
             level: WaterField([0.; 4]),
             broken: 0,
             support: vec![0; SHORE_CELLS],
@@ -266,6 +288,18 @@ impl ShoreAtlas {
             for (i, value) in room.level.0.iter().enumerate() {
                 let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + i);
                 self.bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            self.dirty = true;
+        }
+        let current_epoch = (seconds * 4.).floor() as u64;
+        if room.current_epoch != current_epoch {
+            room.current_epoch = current_epoch;
+            let start = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 8);
+            for (i, site) in room.current_sites.iter().enumerate() {
+                let velocity =
+                    site.velocity(ctx, field, current_epoch as f64 * 0.25, current_at(i));
+                self.bytes[start + i * 4..start + i * 4 + 4]
+                    .copy_from_slice(&pack_current(velocity));
             }
             self.dirty = true;
         }
@@ -654,6 +688,53 @@ mod tests {
             let texel = pack([0., 0.5, level, 1.]);
             assert!((texel[2] as f32 / (8. * 255.) - level).abs() < 0.00025);
             assert_eq!([texel[0], texel[1], texel[3]], [0, 128, 255]);
+        }
+    }
+
+    #[test]
+    fn packed_current_grid_has_shared_signed_edges_and_matches_authority() {
+        assert_eq!(ROOM_HEADER, 89);
+        assert_eq!(SHORE_LOOKUP, 5393);
+        let seconds = 1_798_011_322.;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -999_982,
+            y: 999_982,
+        };
+        let next = PitRoomContext {
+            x: ctx.x + 1,
+            ..ctx
+        };
+        let mut atlas = ShoreAtlas::new();
+        for room in [ctx, next] {
+            let field = living::water_field(&room, seconds);
+            atlas.register(&room, &terrain(&room));
+            atlas.observe(&room, field, 0, seconds);
+        }
+        let packed = |slot: usize, i: usize| {
+            let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 8 + i);
+            let bytes = &atlas.bytes[offset..offset + 4];
+            [0, 2].map(|p| {
+                i16::from_le_bytes(bytes[p..p + 2].try_into().unwrap()) as f32 * 3. / 32767.
+            })
+        };
+        for i in 0..CURRENT_NODES {
+            let exact = living::water_velocity(
+                &ctx,
+                living::water_field(&ctx, seconds),
+                seconds,
+                current_at(i),
+            );
+            let decoded = packed(0, i);
+            for (a, b) in exact.into_iter().zip(decoded) {
+                assert!((a - b).abs() < 0.00005);
+            }
+        }
+        for row in 0..CURRENT_SIZE {
+            assert_eq!(
+                packed(0, row * CURRENT_SIZE + CURRENT_SIZE - 1),
+                packed(1, row * CURRENT_SIZE)
+            );
         }
     }
 }

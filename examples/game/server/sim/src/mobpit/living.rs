@@ -338,6 +338,92 @@ fn stage_and_slope(
     (center.at(local), velocity)
 }
 
+/// The stationary geometry of the current at a physical point. The
+/// channel's smooth transverse gradient deflects head-driven flow along
+/// the incised bed rather than straight across its banks.
+#[derive(Clone, Copy, Debug)]
+pub struct CurrentSite {
+    flow: f32,
+    sea: f32,
+    normal: [f32; 2],
+}
+
+impl CurrentSite {
+    pub fn new(ctx: &PitRoomContext, position: [f32; 2]) -> Self {
+        let (owner, p) = water_owner(ctx, position);
+        let channel = super::drainage::survey(owner.seed, (owner.x, owner.y), p[0], p[1]);
+        let mut normal = [0.; 2];
+        if channel.flow > 0. && channel.sea < 1. {
+            const STEP: f32 = 1.5;
+            let signal = |axis: usize, delta: f32| {
+                let mut at = p;
+                at[axis] += delta;
+                let (room, at) = water_owner(&owner, at);
+                super::drainage::channel_signal(room.seed, (room.x, room.y), at)
+            };
+            normal = std::array::from_fn(|axis| signal(axis, STEP) - signal(axis, -STEP));
+            // Smoothly relinquish guidance at channel junctions or
+            // extrema, where a transverse direction is undefined.
+            let scale = normal[0].hypot(normal[1]).max(0.006);
+            normal = normal.map(|n| n / scale);
+        }
+        Self {
+            flow: channel.flow,
+            sea: channel.sea,
+            normal,
+        }
+    }
+
+    fn flow_at(self, slope: [f32; 2], wind: [f32; 2]) -> [f32; 2] {
+        let speed = (0.42 + 0.58 * self.flow) * 550.;
+        let drift = 0.035 * (1. - self.flow);
+        let guidance = self.flow * (1. - self.sea) * 0.88;
+        let project = slope[0] * self.normal[0] + slope[1] * self.normal[1];
+        let mut velocity = std::array::from_fn(|i| {
+            speed * (slope[i] - guidance * project * self.normal[i]) + drift * wind[i]
+        });
+        let power = slope[0] * velocity[0] + slope[1] * velocity[1];
+        if power < 0. && self.flow > 0.32 {
+            let adjust = power / (slope[0].powi(2) + slope[1].powi(2)).max(1e-14);
+            for i in 0..2 {
+                velocity[i] -= slope[i] * adjust;
+            }
+        }
+        velocity.map(|v| v.clamp(-3., 3.))
+    }
+
+    /// The same current that carries a player's capsule or skiff. Cache
+    /// the site for repeated samples at a fixed world location.
+    pub fn velocity(
+        self,
+        ctx: &PitRoomContext,
+        field: WaterField,
+        seconds: f64,
+        position: [f32; 2],
+    ) -> [f32; 2] {
+        let (owner, p) = water_owner(ctx, position);
+        let center = if owner == *ctx {
+            field
+        } else {
+            water_field(&owner, seconds)
+        };
+        let (_, slope) = stage_and_slope(owner, center, seconds, p);
+        let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
+        self.flow_at(slope, wind)
+    }
+}
+
+/// Logical XY metres per second at a point, independent of ice cover.
+/// Rendering and simulation use the same head, channel and wind model.
+pub fn water_velocity(
+    ctx: &PitRoomContext,
+    field: WaterField,
+    seconds: f64,
+    position: [f32; 2],
+) -> [f32; 2] {
+    CurrentSite::new(ctx, position).velocity(ctx, field, seconds, position)
+}
+
 impl WaterContact {
     pub fn at(
         ctx: &PitRoomContext,
@@ -355,22 +441,7 @@ impl WaterContact {
         let (level, slope) = stage_and_slope(owner, center, seconds, p);
         let solid = !fractured && ice_thickness(&owner, p, seconds) > 0.;
         let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
-        let channel = super::drainage::survey(owner.seed, (owner.x, owner.y), p[0], p[1]);
-        let speed = (0.42 + 0.58 * channel.flow) * 550.;
-        // Keep head-driven channel flow downstream. Wind produces the
-        // strongest leeway over open water and diminishes along river beds.
-        let drift = 0.035 * (1. - channel.flow.clamp(0., 1.));
-        let mut velocity = [
-            slope[0] * speed + wind[0] * drift,
-            slope[1] * speed + wind[1] * drift,
-        ];
-        let power = slope[0] * velocity[0] + slope[1] * velocity[1];
-        if power < 0. && channel.flow > 0.32 {
-            let adjust =
-                power / (slope[0] * slope[0] + slope[1] * slope[1]).max(1e-14) - speed * 0.23;
-            velocity[0] -= slope[0] * adjust;
-            velocity[1] -= slope[1] * adjust;
-        }
+        let velocity = CurrentSite::new(&owner, p).flow_at(slope, wind);
         Self {
             level,
             solid,

@@ -100,6 +100,23 @@ fn sea_noise(p:vec2<f32>)->f32 {
     let i=vec2<i32>(floor(p));let f=fract(p);let t=f*f*(3.0-2.0*f);
     return mix(mix(sea_hash(i),sea_hash(i+vec2(1,0)),t.x),mix(sea_hash(i+vec2(0,1)),sea_hash(i+vec2(1,1)),t.x),t.y);
 }
+
+fn stretched_noise(position:vec2<f32>, axis:vec2<f32>)->f32 {
+    let p=position*3.2;
+    return .40*sea_noise(p)+.30*sea_noise(p+axis*1.8)+.30*sea_noise(p-axis*1.8);
+}
+
+// Two overlapping, short advection windows avoid the growing displacement
+// and phase jumps of multiplying a changing current by the whole clock.
+// Each window moves at the sampled physical velocity before it dissolves.
+fn transported_noise(p:vec2<f32>, current:vec2<f32>, t:f32)->f32 {
+    let a=fract(t/3.2);
+    let b=fract(a+.5);
+    let axis=current/max(.05,length(current));
+    let n0=stretched_noise(p-current*(3.2*a),axis);
+    let n1=stretched_noise(p-current*(3.2*b),axis);
+    return mix(n0,n1,abs(2.*a-1.));
+}
 fn sea_fresnel(cosine:f32)->f32 {
     let c=clamp(abs(cosine),0.0,1.0);let eta=1.0/1.333;
     let t=sqrt(max(0.,1.0-eta*eta*(1.0-c*c)));
@@ -237,10 +254,12 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let receiver_fade=smoothstep(0.,.036,max(bed_gap,gap*.025));
     let clipped_edge=smoothstep(-.38,-.32,surface.color.r);
     let downhill=water_downhill(surface.uv,stage.yz);
-    let current=downhill*(.42+.58*flow)*550.;
-    let drift=current/max(1.,length(current));
-    let flowphase=(p-drift*t*1.18)*SEA_TAU/40.;
-    let stream=vec2(cos(dot(flowphase,vec2(11.,7.))-t*2.9),sin(dot(flowphase,vec2(-5.,17.))+t*2.3));
+    let current=water_current(surface.uv);
+    let speed=length(current);
+    let across=vec2(-current.y,current.x)/max(.05,speed);
+    let motion=smoothstep(.015,.38,speed);
+    let transport=transported_noise(p,current,t);
+    let stream=across*(transport-.5)*motion*2.;
     let hull_gradient=hull.slope*vec2(1.,-1.)*smoothstep(0.,.24,signed_depth);
     let slope=(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*0.75+hull_gradient)*liquid;
     let fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;
@@ -339,7 +358,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     // lacelike cells and fine pores preserve actual history rather than
     // drawing a fixed white border along the generated coastline.
     let spectral_foam=clamp(a.displacement.w+b.displacement.w+c.displacement.w*0.7,0.,1.);
-    let whorl=sea_noise(p*3.2+vec2(-t*0.22,t*0.13));
+    let whorl=mix(sea_noise(p*3.2),transport,motion);
     let pore=sea_noise(p*25.6+whorl*4.1);
     let web=sea_cells(p*6.4+whorl*0.65);
     let lace=1.0-smoothstep(0.035,0.22,web);
@@ -349,7 +368,8 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let strand=exp(-filament*filament)*0.25;
     let crest=smoothstep(0.68,0.98,1.0-jacobian)*sea;
     let bow=hull.foam*(.86+.75*pore)*smoothstep(.025,.18,wade);
-    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y+crest*0.22+abs(contact.x)*2.+bow,0.,1.);
+    let current_lace=smoothstep(.54,.76,transport)*motion*flow*(1.-.65*sea)*smoothstep(.025,.24,wade);
+    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y+crest*0.22+abs(contact.x)*2.+bow+current_lace*.66,0.,1.);
     let foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
     color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
     color+=vec3(.076,.139,.15)*ripples.z*lit;

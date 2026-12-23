@@ -138,8 +138,10 @@ impl RoomLife {
     }
 
     pub fn tick(&mut self, ctx: &PitRoomContext, clock: &Clock) {
-        let t = clock.seconds;
-        let quarter = (4. * t) as u64;
+        // A newly resident room and its neighbors must see the same
+        // head at their common corners even between authority samples.
+        let quarter = (4. * clock.seconds) as u64;
+        let t = quarter as f64 * 0.25;
         self.rebuild |= self.cutaway != clock.roots;
         self.cutaway = clock.roots;
         if self.last_tick == quarter {

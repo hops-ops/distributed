@@ -1,10 +1,12 @@
-// Phase-room lookup, eight weather words, 49 eight-word room headers,
+// Phase-room lookup, eight weather words, 49 room headers with four
+// stages, four cold values and 81 packed current vectors,
 // followed by 40×40 packed shore histories per resident slot.
 // Layout mirrors hydrology::shore::ShoreAtlas.
 @group(1) @binding(1) var<storage,read> shore_data: array<u32>;
 const SHORE_WEATHER:u32=1024u;
 const SHORE_HEADERS:u32=1032u;
-const SHORE_TILES:u32=1424u;
+const SHORE_TILES:u32=5393u;
+const SHORE_HEADER_WORDS:u32=89u;
 fn shore_slot(cell:vec2<i32>)->i32 {
     let room=((cell%32)+32)%32;
     return i32(shore_data[u32(room.x+room.y*32)])-1;
@@ -25,9 +27,26 @@ fn shore_sample(uv:vec2<f32>)->vec4<f32>{
                mix(shore_cell(i+vec2(0,1)),shore_cell(i+vec2(1,1)),f.x),f.y);
 }
 fn shore_quad(slot:i32,offset:u32)->vec4<f32>{
-    let i=SHORE_HEADERS+u32(slot)*8u+offset;
+    let i=SHORE_HEADERS+u32(slot)*SHORE_HEADER_WORDS+offset;
     return vec4(bitcast<f32>(shore_data[i]),bitcast<f32>(shore_data[i+1u]),
                 bitcast<f32>(shore_data[i+2u]),bitcast<f32>(shore_data[i+3u]));
+}
+
+fn current_node(slot:i32, p:vec2<u32>)->vec2<f32> {
+    let i=SHORE_HEADERS+u32(slot)*SHORE_HEADER_WORDS+8u+p.y*9u+p.x;
+    return unpack2x16snorm(shore_data[i])*3.;
+}
+
+// Shared physical XY m/s samples include all room edges. Interpolating
+// the same edge nodes joins the flow across signed coordinates and wraps.
+fn water_current(uv:vec2<f32>)->vec2<f32> {
+    let slot=shore_slot(vec2<i32>(floor(uv)));
+    if slot<0 {return vec2(0.);}
+    let p=fract(uv)*8.;
+    let i=min(vec2<u32>(floor(p)),vec2(7u));
+    let f=p-vec2<f32>(i);
+    return mix(mix(current_node(slot,i),current_node(slot,i+vec2(1u,0u)),f.x),
+               mix(current_node(slot,i+vec2(0u,1u)),current_node(slot,i+vec2(1u,1u)),f.x), f.y);
 }
 
 // Height relative to datum and downhill gradient of the shared catchment.
