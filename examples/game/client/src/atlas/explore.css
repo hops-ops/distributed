@@ -75,7 +75,25 @@ html:has(.journey[open]) { overflow: hidden; }
 	border-radius: 4px;
 	box-shadow: 0 2px 12px #0002;
 }
-.journey-chart select { top: 16px; left: 16px; padding: 0 10px; }
+.journey-layers {
+	position: absolute;
+	inset: 16px auto auto 16px;
+	display: flex;
+	gap: 7px;
+}
+.journey-layers select { position: static; padding: 0 10px; max-width: 40vw; }
+.journey .journey-storms {
+	gap: 5px;
+	padding: 0 10px;
+	border-color: #b1bea259;
+	background: #0b2225ed;
+}
+.journey .journey-storms[aria-pressed=true] {
+	color: #08282d;
+	background: #9af3df;
+	border-color: #bdfff1;
+}
+.journey.tracking select { opacity: .85; }
 .journey-compass {
 	top: 16px;
 	right: 16px;
@@ -137,6 +155,62 @@ html:has(.journey[open]) { overflow: hidden; }
 .journey-launch { margin-top: auto; }
 .journey-launch p { font-size: 12px; margin-bottom: 14px; }
 .journey-launch a { width: 100%; justify-content: space-between; }
+.journey-weather { padding: 19px 0 0; border-top: 1px solid var(--line); }
+.journey-weather small { color: #98ebda; }
+.journey-reading {
+	margin: 9px 0;
+	font-size: 13px;
+	line-height: 1.6;
+	font-variant-numeric: tabular-nums;
+}
+.journey-key, .journey-track { display: flex; gap: 9px; align-items: center; }
+.journey-key { font-size: 12px; color: var(--muted); }
+.journey-key i {
+	height: 7px;
+	flex: 1;
+	border-radius: 2px;
+	background: linear-gradient(90deg, #155479, #25a3d6, #25e5d8, #e1e779, #ff8e50);
+}
+.journey-track { margin: 26px 0 4px; }
+.journey-track strong { font: 600 18px Georgia, serif; }
+.journey-track svg { color: #f5a478; width: 23px; height: 23px; }
+.journey .journey-watch {
+	width: 100%;
+	margin: 15px 0 12px;
+	justify-content: space-between;
+	color: #aef6e7;
+	border-color: #61aa9a;
+}
+.journey .journey-watch:disabled { color: #b8c8c4; opacity: .75; cursor: default; }
+.journey .journey-explain { font-size: 13px; }
+.journey-weather .journey-distance { font-variant-numeric: tabular-nums; }
+.journey.tracking .journey-route { display: none; }
+@media (max-width: 746px), (max-height: 680px) {
+	.journey-weather:not([hidden]) {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		align-items: center;
+		padding-top: 9px;
+		column-gap: 8px;
+		row-gap: 5px;
+	}
+	.journey-weather small { display: none; }
+	.journey-reading { margin: 0; grid-column: 1/-1; font-size: 12px; }
+	.journey-key { grid-column: 1/-1; }
+	.journey-track { margin: 4px 0 0; gap: 4px; }
+	.journey-track strong { font-size: 15px; }
+	.journey-track svg { width: 17px; }
+	.journey .journey-watch { width: auto; grid-area: 3/2/5/3; font-size: 12px; padding: 0 8px; margin: 0; }
+	.journey .journey-explain { grid-column: 1/-1; font-size: 12px; }
+	.journey .journey-distance { font-size: 12px; }
+}
+@media (max-width: 415px), (min-width: 747px) and (max-height: 680px) {
+	.journey .journey-watch svg { display: none; }
+	.journey .journey-watch { padding: 0 6px; }
+	.journey-layers { inset: 10px auto auto 10px; }
+	.journey-layers select { font-size: 13px; padding: 0 4px; }
+	.journey .journey-storms { font-size: 13px; padding: 0 8px; }
+}
 @media (max-width: 1010px) {
 	#journey-tip { display: none; }
 	.journey-body { grid-template-columns: minmax(0, 1fr) 292px; }

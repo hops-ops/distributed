@@ -301,6 +301,54 @@ fn pit_room_args() -> Vec<Vec<u8>> {
     args
 }
 
+/// The storm atlas uses a compact integer field and forecast through clock wraps.
+fn storm_chart_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{StormQuery, DEFAULT_SEED};
+    let mut args = Vec::new();
+    for (x, y) in [
+        (0, 0),
+        (3, -7),
+        (-3, 1),
+        (4, -17),
+        (-7, -12),
+        (6, 8),
+        (-1_000_000, -1_000_000),
+        (1_000_000, 1_000_000),
+        (1_000_000, -1_000_000),
+        (-1_000_000, 1_000_000),
+    ] {
+        for second in [
+            0,
+            191,
+            192,
+            1_795_000_319,
+            1_795_000_320,
+            u32::MAX - 10,
+            u32::MAX,
+        ] {
+            args.push(
+                StormQuery {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                    second,
+                }
+                .encode_context(),
+            );
+        }
+    }
+    args.push(
+        StormQuery {
+            seed: 0xdead_beef,
+            x: -23,
+            y: 17,
+            second: 191,
+        }
+        .encode_context(),
+    );
+    args
+}
+
 /// Proximity wake: positions over the room and its doorway passages (a
 /// lattice plus seeded random points, edge values included), with every
 /// prior near set.
@@ -425,6 +473,7 @@ pub fn traces() -> Value {
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::StormChartFn>(storm_chart_args()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),

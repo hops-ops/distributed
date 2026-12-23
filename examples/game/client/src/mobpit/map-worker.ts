@@ -1,10 +1,14 @@
 import { createMobpitPures } from '#mobpit';
 import { MAP_TILE_SIZE, chartRoom, rasterTopography } from './map-topography.ts';
-import type { MapWork, MapReply } from './map-tiles.ts';
+import type { MapWork, MapReply, StormWork, StormReply } from './map-tiles.ts';
 
 const pures = createMobpitPures();
-self.onmessage = ({ data: work }: MessageEvent<MapWork>) => {
+self.onmessage = ({ data: work }: MessageEvent<MapWork | StormWork>) => {
 	void pures.ready.then(() => {
+		if (work.kind === 'storm') {
+			self.postMessage({ ...work, chart: pures.stormChart(work.job) } satisfies StormReply);
+			return;
+		}
 		const { job } = work;
 		if (work.kind === 'live') {
 			// Only the cached half-metre bed crosses the worker boundary; live

@@ -14,7 +14,44 @@ The `distributed_game_world::weather` library ports the renderer-free numerical 
 
 Automatic storm scheduling and the ordinary multi-return optical envelope are provided by `weather::storm::{Lightning, Strike, Stroke, Front}`. The WebGPU channel renderer consumes that `Strike` directly, including its cloud anchor and ground contact, and preserves its absolute anchor through rebases. The directed timeline produces its own sustained pulse while sharing `Strike`/`Stroke` with automatic storms, so the sky illumination can use the strongest event consistently.
 
-Automatic lightning uses the native joined ribbon batch, leader and return timing, atmospheric attenuation, directional illumination and travel-delayed thunder. See [weather.md](weather.md) for the live integration. Directed strike light sections, authored storm fronts and vortex/debris states are callable world APIs. The playable scene currently uses automatic strikes and weather, while the authored tornado volume, debris meshes, shadow hull and directed-strike labs remain host integrations.
+## Live storms
+
+Open the [storm atlas](http://localhost:5173/#map/22/-16/storm) and select
+**Find a lookout**, then **Enter room**. The terrain worker calls the same
+Rust front sampler as the game once a second. Its 65 × 65 rain field has
+10 m spacing. Nine samples per vortex trace 40 seconds of travel. Dots
+mark 10-second intervals and the shaded strip covers the 7 m damage radius.
+The lookout search checks every projected segment against each candidate
+room centre, keeping at least 31 m clear. The centre is a reference point.
+A player can spawn elsewhere in the room and the front continues moving.
+
+The map uses the device clock before joining. The live bearing waits for an
+authoritative observation, and a clock correction invalidates the previous
+eye position. The map and in-room forecasts are both read-only. Exploring
+the atlas opens no room sockets and cannot wake a sleeping room.
+
+The travelling world front supplies its signed absolute centre, heading,
+width, strength, clock and vortex to the WebGPU renderer. The condensation
+column uses the leaned and swaying axis, pressure-based radius, rotating noise
+and low wall cloud. A bounded 192 × 224 GPU raymarch integrates the funnel and
+ground skirt with analytical light extinction. Its mean visible depth maps
+onto a subdivided screen-facing mesh for scene occlusion. A resident batch
+draws up to 360 seeded flying debris fragments from the shared solver.
+Resources are reused as the front travels and hidden outside view.
+
+The authority schedules discrete strikes at surveyed orchards along the dry
+leading edge. `build_strike` uses the elevated tree contact and a stable world
+anchor. The joined ribbon batch shares timing and position with sky lighting,
+water reflection and travel-delayed thunder. A missed event within the bounded
+history produces aged char and crop effects subject to historical conditions.
+It cannot revive a doused fire or relay a historical burn into another room.
+
+The live storm and the local travelling-front tour use the same rendering
+resources. Live damage samples the shared vortex field at the player's
+position with a 7 m radius. The expedition HUD shows a danger warning and
+retreat bearing within 31 m of that vortex even when cosmetic weather or
+reduced motion hides the actual funnel. See [weather.md](weather.md) and
+[fire.md](fire.md) for climate and combustion behavior.
 
 ## Example API
 

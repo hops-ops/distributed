@@ -24,6 +24,8 @@ use std::cell::RefCell;
 pub mod drainage;
 mod field_guide;
 pub use field_guide::{field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark};
+mod storm_chart;
+pub use storm_chart::{storm_chart, StormChart, StormChartFn, StormPath, StormPoint, StormQuery};
 pub mod living;
 mod skiff;
 use drainage::BASIN;

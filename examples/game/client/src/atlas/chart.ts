@@ -3,6 +3,7 @@ import type { RoomGuide } from '../mobpit/map-topography.ts';
 import { surveyableRoom } from '../mobpit/map-topography.ts';
 import { destination, type Destination } from '../mobpit/survey-marks.ts';
 import { TerrainMap } from '../mobpit/map-tiles.ts';
+import { radar, type Reading } from './radar.ts';
 
 export type Room = { x: number; y: number };
 export type Selection = Room & { site?: Destination };
@@ -70,14 +71,17 @@ const clip = (v: number) => Math.max(-W.maxRoom, Math.min(W.maxRoom, v));
 
 /** Camera coordinates are in rooms. Only relative pixel offsets pass to
  * canvas, even at the signed limits of the world. */
-export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) => void, update: (guide?: RoomGuide) => void, failed: () => void) {
+export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) => void, update: (guide?: RoomGuide) => void, failed: () => void, observe: (row?: Reading) => void) {
 	const ctx = canvas.getContext('2d')!;
 	const paths = new Map(priority.map(site => [site, new Path2D(symbols[site])]));
 	const tiles = new TerrainMap(undefined, { changed: redraw, failed });
+	const weather = radar(tiles, redraw, observe);
+	let storms = false;
 	let selected: Selection = { x: 0, y: 0 };
 	let filter: Destination | undefined;
 	let cx = 0, cy = 0;
 	let width = 1, height = 1, scale = 145;
+	let landScale = scale, fitStorms = false;
 	let frame = 0;
 	let pins: Pin[] = [];
 	let drag: { id: number; x: number; y: number; cx: number; cy: number; moved: boolean } | undefined;
@@ -101,7 +105,10 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 		ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
 		ctx.fillStyle = '#102a2b';
 		ctx.fillRect(0, 0, width, height);
-		const min = Math.max(68, width / 12, height / 12);
+		// Include the eye at a 100 m lookout, with space for the tools on
+		// small phones. Keep a manual zoom until the user changes layers.
+		if (fitStorms) scale = Math.min(145, Math.min(width, height) / 6.1);
+		const min = Math.max(storms ? 48 : 68, width / 12, height / 12);
 		scale = Math.max(min, Math.min(310, Math.round(scale)));
 		const cols = width / scale, rows = height / scale;
 		tiles.prepare(seed, cx * size, cy * size, cols * size, rows * size);
@@ -128,6 +135,7 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 			ctx.translate(u + scale / 2, v + scale / 2);
 			land(ctx, guide, scale);
 			ctx.restore();
+			if (storms) continue;
 			const visible = filter ? [filter] : priority;
 			const pin = (p: SurveyMark, site: Destination) => {
 				marks.push({ x, y, u: u + scale * (0.5 + p.x / size), v: v + scale * (0.5 - p.y / size),
@@ -145,6 +153,7 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 				ctx.fillRect(u, v, scale, scale);
 			}
 		}
+		if (storms) weather.draw(ctx, cx, cy, scale, width, height);
 		const u = left(selected.x), v = top(selected.y);
 		ctx.lineWidth = 2;
 		ctx.fillStyle = '#ffd8871a';
@@ -195,9 +204,11 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 	function change(next: Selection, center = true) {
 		selected = next;
 		if (center) { cx = next.x; cy = next.y; }
+		if (storms) weather.start(selected);
 		redraw();
 	}
 	function zoom(factor: number) {
+		fitStorms = false;
 		scale *= factor;
 		redraw();
 	}
@@ -222,7 +233,11 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 		if (!drag || event.pointerId !== drag.id) return;
 		const moved = drag.moved;
 		drag = undefined;
-		if (moved) return;
+		if (moved) {
+			// Forecast values refer to the room at the centre of the lens.
+			if (storms) select({ x: Math.round(cx), y: Math.round(cy) });
+			return;
+		}
 		const rect = canvas.getBoundingClientRect();
 		const u = event.clientX - rect.left, v = event.clientY - rect.top;
 		const pin = pins.find(p => Math.hypot(u - p.u, v - p.v) <= 15);
@@ -252,7 +267,23 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 	return {
 		change, zoom,
 		show(site?: Destination) { filter = site; redraw(); },
+		storms(on: boolean) {
+			if (on === storms) return;
+			storms = on;
+			fitStorms = on;
+			if (!on) {
+				scale = landScale;
+				weather.stop();
+			} else {
+				landScale = scale;
+				cx = selected.x;
+				cy = selected.y;
+				weather.start(selected);
+			}
+			redraw();
+		},
 		dispose() {
+			weather.stop();
 			observer.disconnect();
 			cancelAnimationFrame(frame);
 			tiles.dispose();

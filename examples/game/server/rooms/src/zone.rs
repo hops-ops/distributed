@@ -64,8 +64,8 @@ use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible, borough_of, crossing, hood_of, into_neighbour, pair_shard,
     parse_room, pit_room, pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn,
-    PitRoomContext, PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, BOSS_TIER, GROUND_MASK,
-    LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
+    PitRoomContext, PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn,
+    BOSS_TIER, GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
 };
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -675,6 +675,7 @@ pub fn game_surface() -> GameSurface {
         .predict::<PitStep>()
         .pure::<PitRoomFn>()
         .pure::<FieldGuideFn>()
+        .pure::<StormChartFn>()
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
         .pure::<RoomTerrainFn>()

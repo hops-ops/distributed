@@ -2,6 +2,7 @@ import { PIT_WORLD as W } from '#mobpit';
 import { destinationName, destinations, type Destination } from '../mobpit/survey-marks.ts';
 import type { RoomGuide } from '../mobpit/map-topography.ts';
 import { matches, parseCoordinates, priority, symbols, worldChart, type Selection } from './chart.ts';
+import type { Reading } from './radar.ts';
 import './explore.css';
 
 const hint: Record<Destination, string> = {
@@ -39,7 +40,12 @@ export function openAtlas() {
 			<div class="journey-chart">
 				<canvas tabindex="0" autofocus aria-label="Terrain map. Select with arrow keys. Zoom with plus and minus." aria-describedby="journey-tip"></canvas>
 				<div class="journey-compass" aria-hidden="true"><b>N</b><img src="/mobpit/compass.svg" alt="" width="32" height="32" /></div>
-				<select aria-label="Highlight landmarks"><option value="">All landmarks</option></select>
+				<div class="journey-layers">
+					<select aria-label="Highlight landmarks"><option value="">All landmarks</option></select>
+					<button type="button" class="journey-storms" aria-pressed="false">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15C-1 15 1 5 7 7c2-6 11-5 11 2 6-1 6 7 0 6M13 10l-4 6h5l-4 6"/></svg>Storms
+					</button>
+				</div>
 				<div class="journey-zoom">
 					<button type="button" aria-label="Centre selected room" title="Centre selected room">
 						<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg>
@@ -59,6 +65,20 @@ export function openAtlas() {
 					<div class="journey-sites"></div>
 					<p class="journey-hint"></p>
 				</div>
+				<div class="journey-weather" hidden>
+					<small>Live forecast</small>
+					<div class="journey-reading"></div>
+					<div class="journey-key" aria-hidden="true"><span>Light rain</span><i></i><span>Heavy</span></div>
+					<div class="journey-track">
+						<svg viewBox="0 0 25 25" aria-hidden="true"><path d="M2 4h18c5 0 4 5 1 5H7c-4 0-4 5 0 5h10c3 0 3 4 0 4h-6l2 4"/></svg>
+						<strong>Nearest tornado</strong>
+					</div>
+					<p class="journey-distance"></p>
+					<button type="button" class="journey-watch"><span>Find a lookout</span>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 18 12-12M7 6h11v11"/></svg>
+					</button>
+					<p class="journey-explain">The line forecasts 40 seconds of travel. The red strip marks the danger zone.</p>
+				</div>
 				<div class="journey-launch">
 					<p>Mapped at low water. Rain, snowmelt and ice change the crossing in play.</p>
 					<a class="enter" href="/mobpit/webgpu/">Enter room <span aria-hidden="true">→</span></a>
@@ -73,18 +93,66 @@ export function openAtlas() {
 	const name = node('.journey-head strong'), address = node('.journey-head small');
 	const stats = node('.journey-stats'), sites = node('.journey-sites'), guideNote = node('.journey-hint');
 	const launch = node<HTMLAnchorElement>('.enter');
+	const layers = node<HTMLButtonElement>('.journey-storms');
+	const weather = node('.journey-weather'), report = node('.journey-reading'), distance = node('.journey-distance');
+	const watch = node<HTMLButtonElement>('.journey-watch');
+	const note = node('.journey-launch p'), tip = node('#journey-tip');
+	const baseNote = note.textContent, baseTip = tip.textContent;
+	let observing = false;
+	let vantage: Selection | undefined;
 	const [centre, out, into] = dialog.querySelectorAll<HTMLButtonElement>('.journey-zoom button');
 	const [, hx, hy, target] = location.hash.split('/');
 	let selected: Selection = parseCoordinates(hx + ',' + hy) ?? { x: 22, y: -16 };
 	let current: RoomGuide | undefined;
 	let error = false;
 	const chart = worldChart(canvas, room => choose(room), drawGuide, () => {
-		if (!dialog.open || current || error) return;
+		if (!dialog.open || error) return;
 		error = true;
+		if (observing) forecast();
+		if (current) return;
 		guideNote.textContent = 'The survey could not load. Enter the room or reopen the map to retry.';
 		name.textContent = 'Uncharted';
-	});
+	}, forecast);
 	const requested = destinations.find(key => target === key);
+	function forecast(row?: Reading) {
+		vantage = row?.watch;
+		watch.disabled = !vantage;
+		if (!row) {
+			report.textContent = error ? 'Forecast unavailable. Reopen the map to retry.' : 'Reading the front…';
+			node('.journey-watch span').textContent = 'Find a lookout';
+			note.textContent = 'The forecast uses the world seed and your device clock.';
+			distance.textContent = '';
+			return;
+		}
+		report.textContent = 'Wind ' + row.wind.toFixed(1) + ' m/s · Rain ' + row.rain + '% · ' + (row.peak ? 'Peak in ' + row.peak + ' s' : 'Peak now');
+		distance.textContent = row.distance + ' m ' + row.bearing + ' of the room centre';
+		node('.journey-watch span').textContent = vantage ? 'Find a lookout' : 'No lookout nearby';
+		note.textContent = row.distance < 32
+			? 'A tornado is close to this room. Choose a lookout to see the storm from farther away.'
+			: 'Choose a lookout off the projected path. Storms keep moving as you enter.';
+	}
+	function showStorms(on: boolean) {
+		observing = on;
+		layers.setAttribute('aria-pressed', String(on));
+		dialog.classList.toggle('tracking', on);
+		node('.journey-route').hidden = on;
+		weather.hidden = !on;
+		note.textContent = on ? 'The forecast uses the world seed and your device clock.' : baseNote;
+		tip.textContent = on ? 'Tornado path · 10 seconds between marks' : baseTip;
+		if (on) {
+			filter.value = '';
+			chart.show();
+		}
+		chart.storms(on);
+		const guide = current;
+		route(!on && guide ? priority.find(site => matches(guide, site).length) : undefined);
+	}
+	layers.onclick = () => showStorms(!observing);
+	watch.onclick = () => {
+		if (!vantage) return;
+		choose(vantage);
+		canvas.focus({ preventScroll: true });
+	};
 	function choose(room: Selection) {
 		selected = room;
 		current = undefined;
@@ -99,12 +167,14 @@ export function openAtlas() {
 		route(room.site);
 	}
 	function route(site?: Destination) {
+		if (observing) site = undefined;
 		selected = { x: selected.x, y: selected.y, site };
 		chart.change(selected, false);
 		const parameters = new URLSearchParams({ world: 'habitats', zone: 'pit.' + selected.x + '.' + selected.y, weather: 'live', hour: '15.5' });
-		if (site) parameters.set('find', site);
+		const bearing = observing ? 'storm' : site;
+		if (bearing) parameters.set('find', bearing);
 		launch.href = '/mobpit/webgpu/?' + parameters;
-		history.replaceState(history.state, '', '#map/' + selected.x + '/' + selected.y + (site ? '/' + site : ''));
+		history.replaceState(history.state, '', '#map/' + selected.x + '/' + selected.y + (bearing ? '/' + bearing : ''));
 		for (const button of sites.querySelectorAll('button')) {
 			button.setAttribute('aria-pressed', String(site === button.dataset.site));
 		}
@@ -136,6 +206,7 @@ export function openAtlas() {
 	function activeFilter() { return destinations.find(key => key === filter.value); }
 	for (const key of priority) filter.add(new Option(label(key), key));
 	filter.addEventListener('change', () => {
+		if (observing) showStorms(false);
 		const key = activeFilter();
 		chart.show(key);
 		route(key && current && matches(current, key).length ? key : undefined);
@@ -172,4 +243,5 @@ export function openAtlas() {
 	}, { once: true });
 	dialog.showModal();
 	choose({ ...selected, site: requested });
+	if (target === 'storm') showStorms(true);
 }

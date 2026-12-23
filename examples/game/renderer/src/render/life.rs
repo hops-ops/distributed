@@ -196,12 +196,20 @@ impl Clock {
             self.target = f64::from(epoch);
             if (self.seconds - self.target).abs() > 2. {
                 self.seconds = self.target;
+                // worldInfo is sampled between observation and rendering. A
+                // pre-correction eye would point the camera at another front.
+                self.storm_at = None;
             }
         }
     }
     pub fn advance(&mut self, ms: f64) {
         let dt = ms.clamp(0., 500.) * 0.001;
         self.preview += dt;
+        // Zero means the first authoritative sample is still in flight.
+        // Never use the time since boot as the live world clock.
+        if self.epoch == 0 {
+            return;
+        }
         self.target += dt;
         self.seconds += dt + (self.target - self.seconds - dt).clamp(-dt * 0.25, dt * 0.25);
     }
@@ -221,7 +229,7 @@ impl Clock {
         listener: Vector3,
         rooms: &HashMap<(i32, i32), RoomChunk>,
     ) -> Option<environment::StormFrame> {
-        if self.mode == 0 {
+        if self.mode == 0 || (self.mode == 1 && self.epoch == 0) {
             return None;
         }
         let ctx = &room.context;

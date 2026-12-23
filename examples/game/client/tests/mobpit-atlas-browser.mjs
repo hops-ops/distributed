@@ -1,7 +1,9 @@
 /** The atlas surveys the exact terrain without creating a game session.
  * The clicked bearing then has to resolve in the actual streamed room. */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { PIT_WORLD, createMobpitPures } from '#mobpit';
 import { startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 test('world atlas discovers rooms without admission and carries real bearings into play', { timeout: 100_000 }, async () => {
@@ -93,6 +95,54 @@ test('world atlas discovers rooms without admission and carries real bearings in
 	}
 });
 
+test('the live storm map leads into the same moving vortex in play', { timeout: 60_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const page = await h.browser.newPage({ viewport: { width: 390, height: 844 } });
+		const errors = [], sessions = [];
+		page.on('pageerror', e => errors.push(e.message));
+		page.on('websocket', socket => {
+			if (socket.url().includes('/zones/')) sessions.push(socket.url());
+		});
+		const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
+		await pures.ready;
+		await page.goto(h.url + '/#map/22/-16/storm');
+		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Watcher'));
+		const dialog = page.getByRole('dialog');
+		const toggle = dialog.getByRole('button', { name: 'Storms' });
+		await dialog.locator('.journey-reading').filter({ hasText: 'Wind' }).waitFor();
+		assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+		assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth && d.scrollHeight <= d.clientHeight));
+		await page.setViewportSize({ width: 1280, height: 750 });
+		await dialog.getByRole('button', { name: 'Find a lookout' }).click();
+		await dialog.locator('.journey-distance').filter({ hasText: 'of the room centre' }).waitFor();
+		const bearing = await dialog.locator('.journey-distance').innerText();
+		assert.ok(parseInt(bearing) > 35 && parseInt(bearing) <= 110, bearing);
+		const launch = dialog.getByRole('link');
+		const link = new URL(await launch.getAttribute('href'), h.url);
+		const zone = link.searchParams.get('zone');
+		const [, x, y] = zone.split('.').map(Number);
+		assert.equal(link.searchParams.get('find'), 'storm');
+		assert.equal(link.searchParams.get('weather'), 'live');
+		assert.equal(sessions.length, 0);
+		await launch.click();
+		await page.waitForFunction(zone => window.mobpit?.pit?.room() === zone &&
+			window.mobpit.pit.arrival.snapshot()?.status === 'playable' &&
+			window.mobpit.feel().world?.storm, zone, { timeout: 22_000 });
+		const { storm, storms, epoch } = await page.evaluate(() => window.mobpit.feel().world);
+		assert.equal(storms, 1);
+		assert.ok(Math.abs(Date.now() / 1000 - epoch) < 10, 'live bearings wait for the room clock');
+		// The renderer uses fractional server seconds. Compare against the
+		// nearest whole chart sample, allowing half a second of travel.
+		const chart = pures.stormChart({ seed: PIT_WORLD.defaultSeed, x, y, second: Math.round(epoch) });
+		const eye = chart.paths[0].points[0];
+		assert.ok(Math.hypot(eye.x / 10 - storm[0], eye.y / 10 - storm[1]) < 2.2, JSON.stringify({ zone, epoch, storm, eye }));
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('the atlas can still survey the chosen room when workers are blocked', { timeout: 40_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
@@ -103,6 +153,12 @@ test('the atlas can still survey the chosen room when workers are blocked', { ti
 		await page.goto(h.url + '/#map/-7/-12/deep');
 		await page.locator('dialog [data-site=deep][aria-pressed=true]').waitFor({ timeout: 10_000 });
 		assert.match(await page.locator('.journey-stats').innerText(), /% water/);
+		const storms = page.getByRole('button', { name: 'Storms' });
+		await storms.click();
+		await page.locator('.journey-reading').filter({ hasText: 'Wind' }).waitFor({ timeout: 6000 });
+		await storms.click();
+		assert.equal(await storms.getAttribute('aria-pressed'), 'false');
+		assert.ok(await page.locator('.journey-sites').isVisible());
 		await page.getByRole('button', { name: 'Close atlas' }).click();
 		await page.locator('dialog').waitFor({ state: 'detached' });
 	} finally {
