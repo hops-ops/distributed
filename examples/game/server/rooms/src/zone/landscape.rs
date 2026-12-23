@@ -24,6 +24,38 @@ use crate::seams::{
 };
 const STRIKE_PERIOD: u32 = 100;
 
+/// A manually wetted fuel cell cannot accept an ignition during this
+/// interval. The bounded durable ember horizon only needs sparse intervals,
+/// and repeated dousing extends an existing interval instead of logging
+/// every input packet.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct WetInterval {
+    index: u8,
+    from: u32,
+    until: u32,
+}
+
+fn remember_wet(history: &mut Vec<WetInterval>, index: u8, from: u32, duration: u32) {
+    if duration == 0 {
+        return;
+    }
+    let mut interval = WetInterval {
+        index,
+        from,
+        until: from.saturating_add(duration),
+    };
+    history.retain(|old| {
+        if old.index == index && old.until >= interval.from && old.from <= interval.until {
+            interval.from = interval.from.min(old.from);
+            interval.until = interval.until.max(old.until);
+            false
+        } else {
+            true
+        }
+    });
+    history.push(interval);
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Saved {
@@ -32,7 +64,11 @@ pub(super) struct Saved {
     fruit: u32,
     cracks: Vec<(u8, u32)>,
     fire: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    precise_fire: Vec<(u8, f32, f32)>,
     wet: Vec<(u8, u8)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wet_history: Vec<WetInterval>,
     pressure: Vec<(u8, f32)>,
     furnace_seconds: f32,
     forge: u32,
@@ -66,6 +102,7 @@ pub(super) struct Landscape {
     loads: [f32; PLATES],
     thaw: [u32; PLATES],
     pub woods: Woodland,
+    wet_history: Vec<WetInterval>,
     /// Static actual fuel positions and climate altitudes, including the
     /// tree and garden anchors within their survey cells.
     fuel_sites: living::FuelSurvey,
@@ -111,6 +148,7 @@ impl Landscape {
             loads: [0.; PLATES],
             thaw: [0; PLATES],
             woods,
+            wet_history: Vec::new(),
             fuel_sites,
             forge: Workshop::default(),
             metal: ThermalBody::new(ThermalMaterial::Steel, seed),
@@ -138,7 +176,9 @@ impl Landscape {
                 .map(|(i, &t)| (i as u8, t))
                 .collect(),
             fire: self.woods.visible.clone(),
+            precise_fire: self.woods.precise_scars(),
             wet: self.woods.wet_cells(),
+            wet_history: self.wet_history.clone(),
             pressure: self
                 .loads
                 .iter()
@@ -163,6 +203,7 @@ impl Landscape {
         self.hops = saved.hops.min(EMBER_LIMIT);
         self.seen_embers = saved.seen_embers;
         self.pending_seams = saved.pending_seams;
+        self.wet_history = saved.wet_history;
         self.prune_seams();
         let gap = self.second.saturating_sub(saved.second) as f32;
         for (i, t) in saved.cracks {
@@ -175,8 +216,27 @@ impl Landscape {
                 *load = (value - gap * 0.035).clamp(0., 2.);
             }
         }
-        self.woods.restore(&saved.fire, gap);
+        if saved.precise_fire.is_empty() {
+            self.woods.restore(&saved.fire, gap);
+        } else {
+            self.woods.restore_precise(&saved.precise_fire, gap);
+        }
         self.woods.restore_wet_cells(&saved.wet, gap);
+        // Older room histories lack dousing epochs. Their saved moisture
+        // still establishes a known interval from the snapshot onward.
+        for &(index, moisture) in &saved.wet {
+            let duration = self
+                .woods
+                .protection_seconds(usize::from(index), f32::from(moisture) / 255.);
+            if saved
+                .second
+                .saturating_add(duration)
+                .saturating_add(EMBER_MEMORY)
+                > self.second
+            {
+                remember_wet(&mut self.wet_history, index, saved.second, duration);
+            }
+        }
         self.history_due = false;
         if gap >= 18. {
             self.hops = 0;
@@ -235,13 +295,13 @@ impl Landscape {
         } else {
             Vec::new()
         };
+        let dt = gap.min(1.);
         if gap > 1. {
-            self.woods.age_existing(gap);
+            self.woods.age_existing(gap - dt);
             if gap >= 18. {
                 self.hops = 0;
             }
         }
-        let dt = gap.min(1.);
         self.last_ms = ms;
         self.second = (ms / 1000) as u32;
         let time = ms as f64 * 0.001;
@@ -571,9 +631,37 @@ impl Landscape {
                 living::fuel_weather_at_altitude(&self.context, point, time, fuel.altitude);
             let field = living::water_field(&self.context, time);
             let site = self.woods.front.sample(point[0].into(), point[1].into());
+            let index = Scar::index(living::uv(point)) as u8;
+            let was_wet = self
+                .wet_history
+                .iter()
+                .any(|wet| wet.index == index && wet.from <= ember.sent && ember.sent < wet.until);
+            let moisture = if was_wet {
+                1.
+            } else {
+                self.woods.moisture_since(point, &[], 0.)
+            };
             if site.elevation >= f64::from(field.at(living::uv(point)))
-                && self.woods.can_kindle(point, weather, site.moisture)
+                && self.woods.can_kindle(point, weather, moisture)
             {
+                // A later dousing could quench this historical arrival, but
+                // cannot erase whatever scar was already formed by then.
+                let quench = self
+                    .wet_history
+                    .iter()
+                    .filter(|wet| {
+                        wet.index == index && wet.from > ember.sent && wet.from <= self.second
+                    })
+                    .map(|wet| wet.from)
+                    .min();
+                if let Some(when) = quench {
+                    self.woods.age_ember_after_quench(
+                        point,
+                        age as f32,
+                        (when - ember.sent) as f32,
+                    );
+                    return;
+                }
                 let current = living::fuel_weather_at_altitude(
                     &self.context,
                     point,
@@ -603,6 +691,8 @@ impl Landscape {
     fn prune_seams(&mut self) {
         self.seen_embers
             .retain(|e| e.sent.saturating_add(EMBER_MEMORY) > self.second);
+        self.wet_history
+            .retain(|wet| wet.until.saturating_add(EMBER_MEMORY) > self.second);
         self.pending_seams.retain(|input| match input.disturbance {
             Disturbance::Ice { fracture } => fracture.until > self.second,
             Disturbance::Fire { ember } => ember.sent.saturating_add(EMBER_MEMORY) > self.second,
@@ -817,6 +907,15 @@ impl Landscape {
         false
     }
 
+    fn douse(&mut self, point: [f32; 2], radius: f32) {
+        let at = self.second;
+        let history = &mut self.wet_history;
+        self.woods
+            .douse_with_history(point, radius, |index, duration| {
+                remember_wet(history, index, at, duration)
+            });
+    }
+
     pub(super) fn action(&mut self, state: MoveState, hp: &mut i32) -> Option<&'static str> {
         let p = [state.x, state.y];
         if Scar::can_douse(
@@ -824,7 +923,7 @@ impl Landscape {
             living::uv(p),
             living::DOUSE_REACH / ROOM_SIZE,
         ) {
-            self.woods.douse(p, 5.8);
+            self.douse(p, 5.8);
             return Some("Fire doused · wet ground");
         }
         if self.sites.workshop(p) {

@@ -71,6 +71,40 @@ fn reopen(land: &Landscape, gap: u32) -> Landscape {
 }
 
 #[test]
+fn repeated_room_wakes_keep_fractional_fuel_and_legacy_snapshot_compatibility() {
+    let mut land = patch(5, -17, START);
+    let idle = serde_json::to_value(land.snapshot()).unwrap();
+    assert!(idle.get("precise_fire").is_none() && idle.get("wet_history").is_none());
+    let (index, site) = land
+        .fuel_sites
+        .sites
+        .iter()
+        .enumerate()
+        .find(|(i, s)| !s.tree && land.woods.front.fuel[*i] > 0.05)
+        .unwrap();
+    let point = site.point;
+    let fuel = land.woods.front.fuel[index];
+    land.history_due = false;
+    land.woods
+        .restore_precise(&[(index as u8, 0., 4. / 7.)], 0.);
+    let original = land.woods.visible.clone();
+    let saved = serde_json::to_value(land.snapshot()).unwrap();
+    assert!(saved.get("precise_fire").is_some());
+    let mut legacy = saved.clone();
+    legacy.as_object_mut().unwrap().remove("precise_fire");
+    let mut old = patch(5, -17, START);
+    old.restore(serde_json::from_value(legacy).unwrap());
+    assert_eq!(old.woods.visible, original);
+    for _ in 0..10 {
+        land = reopen(&land, 5);
+    }
+    let sample = land.woods.front.sample(point[0].into(), point[1].into());
+    let expected = 4. / 7. - 50. * 0.004;
+    assert!((sample.char / fuel - expected).abs() < 0.00002);
+    assert!((sample.char + sample.fuel - fuel).abs() < 0.00002);
+}
+
+#[test]
 fn shared_harvest_is_single_use_and_regrows_while_the_room_sleeps() {
     for (x, y, i) in [(-12, 18, 0), (-12, 18, 1), (-12, 18, 2), (-16, 16, 3)] {
         let mut land = patch(x, y, START);
@@ -513,6 +547,92 @@ fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
     let mut healed = patch(5, -17, sent + EMBER_MEMORY);
     healed.apply_seams(Vec::new(), vec![e]);
     assert!(healed.woods.visible.is_empty());
+}
+
+#[test]
+fn delayed_ember_uses_manual_wetness_at_its_actual_arrival_epoch() {
+    let survey = patch(5, -17, START);
+    let c = survey.context;
+    let (sent, lane, point) = (START + 3..START + 192 * 2)
+        .find_map(|sent| {
+            let time = f64::from(sent);
+            let field = living::water_field(&c, time);
+            (0..GRID).find_map(|lane| {
+                let y = (lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
+                let contact = [-20., y];
+                let fuel = survey.fuel_sites.at([-18., y]);
+                let p = fuel.point;
+                let weather = living::fuel_weather_at_altitude(&c, p, time, fuel.altitude);
+                let passage = living::fuel_weather(&c, contact, time);
+                let site = survey.woods.front.sample(p[0].into(), p[1].into());
+                (passage.rain <= 0.36
+                    && survey.woods.can_kindle(p, weather, site.moisture)
+                    && site.elevation >= f64::from(field.at(living::uv(p))))
+                .then_some((sent, lane as u8, p))
+            })
+        })
+        .expect("real dry ingress for historical ember");
+    let event = Ember {
+        x: 4,
+        y: -17,
+        lane,
+        hops: 1,
+        sent,
+    };
+    let at = |land: &Landscape| land.woods.front.sample(point[0].into(), point[1].into());
+    let mut dry = patch(5, -17, sent + 35);
+    dry.apply_seams(Vec::new(), vec![event]);
+    assert!(at(&dry).char > 0.05);
+
+    // The room is doused, goes dormant, and receives an ember only after
+    // its private wetness has drained. It must remember the actual ingress.
+    let mut wet = patch(5, -17, sent - 2);
+    wet.history_due = false;
+    wet.douse(point, 5.8);
+    let index = Scar::index(living::uv(point)) as u8;
+    assert!(wet
+        .wet_history
+        .iter()
+        .any(|r| r.index == index && r.from <= sent && sent < r.until));
+    let mut restored = reopen(&wet, 37);
+    assert!(at(&restored).moisture < distributed_game_world::ecology::woodland::SATURATION);
+    restored.apply_seams(Vec::new(), vec![event]);
+    assert_eq!(at(&restored).heat, 0.);
+    assert_eq!(at(&restored).char, 0.);
+    assert_eq!(restored.seen_embers, vec![event]);
+
+    // An ember before the later dousing can leave a small cooled scar, but
+    // must never reconstruct a flame or full uninterrupted burn afterward.
+    let mut quenched = patch(5, -17, sent + 3);
+    quenched.history_due = false;
+    let full = at(&quenched).fuel;
+    quenched.douse(point, 5.8);
+    let mut after = reopen(&quenched, 21);
+    after.apply_seams(Vec::new(), vec![event]);
+    let scar = at(&after);
+    assert!((scar.char / full - (3. * 0.12 - 24. * 0.004)).abs() < 0.00002);
+    assert_eq!(scar.heat, 0.);
+    assert_eq!(after.hops, 0);
+    assert!(after.seam_work().is_none());
+}
+
+#[test]
+fn dousing_intervals_merge_repeated_input_and_expire_with_durable_embers() {
+    let mut history = Vec::new();
+    for second in 100..110 {
+        remember_wet(&mut history, 3, second, 12);
+    }
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        (history[0].index, history[0].from, history[0].until),
+        (3, 100, 121)
+    );
+    remember_wet(&mut history, 3, 125, 12);
+    assert_eq!(history.len(), 2);
+    let mut land = patch(5, -17, 137 + EMBER_MEMORY);
+    land.wet_history = history;
+    land.prune_seams();
+    assert!(land.wet_history.is_empty());
 }
 
 #[test]

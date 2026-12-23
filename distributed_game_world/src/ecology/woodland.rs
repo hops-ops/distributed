@@ -283,6 +283,24 @@ impl Woodland {
     }
 
     fn age_disturbance(&mut self, point: [f32; 2], age: f32, warm: bool) -> bool {
+        let mut scar = Scar { heat: 1., char: 0. }.after_sleep(age);
+        if !warm {
+            scar.heat = 0.;
+        }
+        self.merge_disturbance(point, scar)
+    }
+
+    /// A durable ember can predate a later manual dousing. Preserve the
+    /// local char produced before that event, then age the cooled fuel for
+    /// the remainder of the gap. Never overwrite newer active heat.
+    pub fn age_ember_after_quench(&mut self, point: [f32; 2], age: f32, burn_for: f32) -> bool {
+        let burn_for = burn_for.clamp(0., age.max(0.));
+        let mut scar = Scar { heat: 1., char: 0. }.after_sleep(burn_for);
+        scar.heat = 0.;
+        self.merge_disturbance(point, scar.after_sleep(age - burn_for))
+    }
+
+    fn merge_disturbance(&mut self, point: [f32; 2], scar: Scar) -> bool {
         let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
             return false;
         };
@@ -290,14 +308,12 @@ impl Woodland {
         if base <= 0.005 {
             return false;
         }
-        let scar = Scar { heat: 1., char: 0. }.after_sleep(age);
         let char = scar.char * base;
-        let heat = if warm { scar.heat } else { 0. };
         let consumed = (char - self.front.char[i]).max(0.).min(self.front.fuel[i]);
         self.front.char[i] += consumed;
         self.front.fuel[i] -= consumed;
-        self.front.heat[i] = self.front.heat[i].max(heat);
-        let changed = consumed > 0. || heat > 0.;
+        self.front.heat[i] = self.front.heat[i].max(scar.heat);
+        let changed = consumed > 0. || scar.heat > 0.;
         if changed {
             self.awake = true;
             self.encode();
@@ -305,7 +321,32 @@ impl Woodland {
         changed
     }
 
-    pub fn douse(&mut self, [x, y]: [f32; 2], radius: f32) {
+    pub fn douse(&mut self, point: [f32; 2], radius: f32) {
+        self.douse_with_history(point, radius, |_, _| {});
+    }
+
+    /// Wet fuel protects against delayed ignition until its manual water
+    /// has drained to the same saturation threshold as an active bed.
+    pub fn protection_seconds(&self, index: usize, moisture: f32) -> u32 {
+        let Some(cell) = self.initial.get(index) else {
+            return 0;
+        };
+        let base = cell.moisture;
+        if cell.fuel <= 0.005 || base >= SATURATION || moisture <= SATURATION {
+            return 0;
+        }
+        (-((SATURATION - base) / (moisture - base)).ln() / DRYING_RATE).ceil() as u32
+    }
+
+    /// Report precisely the wetted fuel cells and the exclusive expiry of
+    /// their natural protection relative to the dousing time. The room can
+    /// retain this compact record for durable ember deliveries.
+    pub fn douse_with_history(
+        &mut self,
+        [x, y]: [f32; 2],
+        radius: f32,
+        mut record: impl FnMut(u8, u32),
+    ) {
         let here = self.front.cell_at(x.into(), y.into());
         let extent = GRID as f32 * self.front.config.cell_size as f32;
         for i in 0..CELLS {
@@ -313,6 +354,11 @@ impl Woodland {
             if (u - x).hypot(v - y) <= radius || Some(i) == here {
                 self.front.heat[i] = 0.;
                 self.front.moisture[i] = 1.;
+                let duration = self.protection_seconds(i, 1.);
+                if duration != 0 {
+                    self.awake = true;
+                    record(i as u8, duration);
+                }
             }
         }
         self.front.embers.retain(|e| {
@@ -433,25 +479,41 @@ impl Woodland {
         self.encode();
     }
 
+    fn exact_scar(&self, i: usize) -> Scar {
+        let cell = self.initial[i];
+        if cell.fuel > 0.005 {
+            Scar {
+                heat: self.front.heat[i],
+                char: self.front.char[i] / cell.fuel,
+            }
+        } else {
+            Scar::default()
+        }
+    }
+
     pub fn encode(&mut self) {
         self.visible.clear();
         let mut changed = false;
-        for (i, cell) in self.initial.iter().enumerate() {
-            let scar = if cell.fuel > 0.005 {
-                Scar {
-                    heat: self.front.heat[i],
-                    char: self.front.char[i] / cell.fuel,
-                }
-            } else {
-                Scar::default()
-            };
-            let symbol = scar.encode();
+        for i in 0..CELLS {
+            let symbol = self.exact_scar(i).encode();
             self.visible.push(char::from(symbol));
             changed |= symbol != ALPHABET[0];
         }
         if !changed {
             self.visible.clear();
         }
+    }
+
+    /// The public scar remains six bits per cell. A private snapshot keeps
+    /// only the changed cells at their original precision, so short sleeps
+    /// or a paused authority cannot round away recovery or residual heat.
+    pub fn precise_scars(&self) -> Vec<(u8, f32, f32)> {
+        (0..CELLS)
+            .filter_map(|i| {
+                let scar = self.exact_scar(i);
+                (scar.heat > 0. || scar.char > 0.).then_some((i as u8, scar.heat, scar.char))
+            })
+            .collect()
     }
 
     /// Keep wet firebreaks out of the player-facing scar stream.
@@ -487,12 +549,24 @@ impl Woodland {
         if !self.awake {
             return;
         }
-        let encoded = self.visible.clone();
-        let wet = self.wet_cells();
+        let scars = self.precise_scars();
+        // An in-memory pause does not need either public quantization or
+        // quantized moisture storage. The transient front is reset as on
+        // a cold wake, while fractional recovery and drying are retained.
+        let wet: [f32; CELLS] = std::array::from_fn(|i| self.front.moisture[i]);
         self.front.reset();
         self.awake = false;
-        self.restore(&encoded, gap);
-        self.restore_wet_cells(&wet, gap);
+        self.restore_precise(&scars, gap);
+        let decay = (-DRYING_RATE * gap.max(0.)).exp();
+        if decay >= 0.01 {
+            for (i, &m) in wet.iter().enumerate() {
+                let base = self.initial[i];
+                if base.fuel > 0.005 && m > base.moisture + 0.001 {
+                    self.front.moisture[i] = base.moisture + (m - base.moisture) * decay;
+                    self.awake = true;
+                }
+            }
+        }
     }
 
     pub fn restore_wet_cells(&mut self, cells: &[(u8, u8)], gap: f32) {
@@ -513,25 +587,50 @@ impl Woodland {
         }
     }
 
-    /// Rehydrate after sleeping. No wall-clock catch-up loop or retroactive
-    /// neighbour messages. Unattended flames burn out and the scar heals.
-    pub fn restore(&mut self, encoded: &str, gap: f32) {
-        if encoded.len() != CELLS {
-            return;
-        }
-        for (i, symbol) in encoded.bytes().enumerate() {
+    fn restore_scars(&mut self, scars: [Scar; CELLS], gap: f32) {
+        self.awake = false;
+        for (i, scar) in scars.into_iter().enumerate() {
             let cell = self.initial[i];
             let scar = if cell.fuel > 0.005 {
-                Scar::decode(symbol).after_sleep(gap)
+                scar.after_sleep(gap)
             } else {
                 Scar::default()
             };
             self.front.char[i] = scar.char * cell.fuel;
             self.front.fuel[i] = (1. - scar.char) * cell.fuel;
             self.front.heat[i] = scar.heat;
+            self.awake |= scar.char > 0. || scar.heat > 0.;
         }
-        self.awake = true;
         self.encode();
+    }
+
+    /// Rehydrate an old six-bit snapshot, keeping backwards compatibility
+    /// with previously saved room histories.
+    pub fn restore(&mut self, encoded: &str, gap: f32) {
+        if encoded.len() != CELLS {
+            return;
+        }
+        self.restore_scars(
+            std::array::from_fn(|i| Scar::decode(encoded.as_bytes()[i])),
+            gap,
+        );
+    }
+
+    /// Restore the sparse, high-precision private state. Unattended flames
+    /// burn out analytically, without a catch-up loop or new seam messages.
+    pub fn restore_precise(&mut self, encoded: &[(u8, f32, f32)], gap: f32) {
+        let mut scars = [Scar::default(); CELLS];
+        for &(index, heat, char) in encoded.iter().take(CELLS) {
+            if let Some(scar) = scars.get_mut(usize::from(index)) {
+                if heat.is_finite() && char.is_finite() {
+                    *scar = Scar {
+                        heat: heat.clamp(0., 1.),
+                        char: char.clamp(0., 1.),
+                    };
+                }
+            }
+        }
+        self.restore_scars(scars, gap);
     }
 }
 
@@ -581,6 +680,49 @@ mod tests {
         assert_eq!(legacy.front.heat[0], 0.);
         assert_eq!(legacy.front.char[0], 0.);
         assert_eq!(legacy.front.fuel[0], 0.);
+    }
+
+    #[test]
+    fn precise_sleep_cycles_and_pauses_retain_recovery_below_display_grades() {
+        let original = [(0, 0., 4. / 7.)];
+        let mut resumed = forest();
+        resumed.restore_precise(&original, 0.);
+        let mut paused = forest();
+        paused.restore_precise(&original, 0.);
+        for _ in 0..20 {
+            let saved = resumed.precise_scars();
+            let mut next = forest();
+            next.restore_precise(&saved, 5.);
+            resumed = next;
+            paused.age_existing(5.);
+        }
+        let expected = 4. / 7. - 100. * 0.004;
+        assert!((resumed.front.char[0] - expected).abs() < 0.00001);
+        assert!((paused.front.char[0] - expected).abs() < 0.00001);
+        assert!((resumed.front.char[0] + resumed.front.fuel[0] - 1.).abs() < 0.00001);
+        let mut faint = forest();
+        faint.restore_precise(&[(3, 0.03, 0.012)], 0.);
+        assert!(faint.visible.is_empty());
+        let mut next = forest();
+        next.restore_precise(&faint.precise_scars(), 0.);
+        assert_eq!(next.front.heat[3], 0.03);
+        assert_eq!(next.front.char[3], 0.012);
+        assert!(next.visible.is_empty());
+    }
+
+    #[test]
+    fn historical_quenching_preserves_only_the_char_burned_before_dousing() {
+        let mut woods = forest();
+        let point = [-2., -2.];
+        assert!(woods.age_ember_after_quench(point, 24., 3.));
+        let sample = woods.front.sample(-2., -2.);
+        let expected = 3. * 0.12 - 24. * 0.004;
+        assert!((sample.char - expected).abs() < 0.00001);
+        assert_eq!(sample.heat, 0.);
+        assert!(woods.kindle([2., 2.], 1.));
+        assert!(woods.front.sample(2., 2.).heat > 0.);
+        assert!(woods.age_ember_after_quench(point, 26., 4.));
+        assert!(woods.front.sample(2., 2.).heat > 0.);
     }
 
     #[test]
