@@ -27,6 +27,18 @@ The Mob Pit adapter (`examples/game/renderer/src/architecture.rs`) tessellates r
 
 ### Materials and cuts
 
+One opening layout reserves the doors and glazing before placing braces
+and columns. The rails meet the jambs. A lower timber plate supports the
+diagonal braces. Each doorway has recessed boards, hinges and a latch.
+Angled reveals, a stone sill and a projecting lintel frame the windows.
+The native generator records the glazed vertices separately from the
+woodwork. The [WebGPU chart](../src/architecture/windows.rs) gives all four
+panes one view behind the sash. The [glass shader](../src/render/windows.wgsl)
+intersects the sight line with a recessed wall, ceiling and curtains. Light
+changes at dusk, the sky reflects at grazing angles and the local wetness
+controls window-specific droplets. The view is a shader effect. The solid
+footprint still governs movement.
+
 The mesh preserves a surface role per vertex and each face has one role.
 Each half of a gateway uses the same edge owner for shape, palette and
 masonry layer, including where two biomes meet. The room batch also carries
@@ -39,7 +51,16 @@ walkable lip. In selected highland and steppe cuts the inner walls pick
 up the light of the [molten surface](fire.md).
 
 
-### Marine barriers
+### Shared boundaries and open water
+
+Both banks contribute to one choice of stone, gate and wall for each
+signed boundary. The survey uses the same canonical owner, climate, seed
+and moisture on opposite sides. Agricultural boundaries favour fieldstone
+and timber. A settlement can have a dressed civic wall or a gateway.
+Some doorways have no overhead arch, so farm tracks, coastal inlets and
+temple entrances have different silhouettes. The opening and its clearance
+come from the physical layout.
+
 
 The wall adapter surveys five positions along each solid span, on both sides of
 the common room cut. Strong marine exposure selects a coastal rock span using
@@ -49,9 +70,15 @@ beds, salt-weathered crests, darker tidal erosion and chiseled facets. Rock
 profiles meet precisely on the common seam. Their crest stays within the
 original 1.6 m wall height and all vertices stay inside the original footprint.
 Selected intact masonry and the jambs of actual arches remain as harbor ruins.
-Wall-rooted ivy and moss use the intact masonry spans; the rock has its own
+Wall-rooted ivy and moss use intact masonry spans. The rock has its own
 lichen pigments. The existing structure batch uses the rock material with its
-bedding aligned to the geological ledges, and the simulation retains the same walls, barriers, gateways and collision.
+bedding aligned to the geological ledges.
+
+Strongly marine approaches can open a passage across its entire width.
+Where four open sea edges meet, four independently generated basalt faces
+share a weathered summit. Each quarter keeps the original 0.4 m footprint,
+1.6 m collision height and an embedded stone foot. Each costs 88 triangles.
+Offshore rooms omit the ordinary post-top hearths. See [the marine survey](water.md#marine-coasts-and-reefs).
 
 ### Workshop
 
@@ -60,7 +87,28 @@ The surveyed smithy reserves a 1.28 m site with a 0.92 m collision cylinder for 
 
 ### Export a reference building
 
-After a PNG or JPEG reference has been applied in **Local world · From a reference image**, the **Export building (.glb)** button builds a self-contained glTF 2.0 binary locally in a dedicated worker. The file uses the same authored house mesh as the game, with the inferred roof shape and rise, storey count, window bays, columns, and trim pigments. A triangular reference roofline places a gable toward the entrance. The authored ground floor retains its observed glazed bays alongside a separate entrance, and saturated cool as well as warm window colors carry through to the model. For portability it uses a representative 2.4 m collision radius, a ground-level origin, and metre coordinates with Y up. The footprint may differ from a smaller or larger building site in the current room.
+Open **B → Land → Build from a reference image**. A local worker examines
+a front-view PNG or JPEG. A confidence below 60% waits for confirmation.
+You can change roof shape and rise, storeys, bays, columns and masonry
+material. The image supplies pigments and proportions. The grammar supplies
+depth and unseen sides. **Mark house** pins one usable
+foundation even when another is closer after a handoff.
+
+The marker waits for the local landscape to show the active design before
+it considers any neighbour. This prevents an early, faster-loading neighbour
+from capturing the bearing while a local house is still being rebuilt.
+From deep water the renderer checks up to four rings of rooms around the
+observer, within the signed coordinate limits. It verifies the same eligible
+footprint and building recipe as the destination. One spare streaming frame
+can process a layout or a terrain survey. It skips up to eight known offshore
+or otherwise ineligible candidates. The result stays with the occupied room
+and requires no server wake. The [offshore regression](../../client/tests/mobpit-concept-browser.mjs)
+starts in `pit.-11.-12`. With the default seed the normal authored plan in
+`pit.-9.-14` builds the marked house.
+
+**Export building (.glb)** creates a self-contained glTF 2.0 binary locally
+in a dedicated worker. [Batch export](concept-batch.md) uses the same
+native grammar for offline image sets. The file uses the same authored house mesh as the game, with the inferred roof shape and rise, storey count, window bays, columns, and trim pigments. A triangular reference roofline places a gable toward the entrance. The authored ground floor retains its observed glazed bays alongside a separate entrance, and saturated cool as well as warm window colors carry through to the model. For portability it uses a representative 2.4 m collision radius, a ground-level origin, and metre coordinates with Y up. The footprint may differ from a smaller or larger building site in the current room.
 
 The GLB includes indexed mesh primitives, facade UVs, normalized normals, per-vertex craft pigments, and embedded PNGs for the selected material's base color, tangent normal, and occlusion/roughness/metalness maps. The base-color alpha carries the Caldera relief height for hosts that support it. Roof, timber, glazing, and metal trim use their authored pigments and corresponding glTF PBR materials. The original reference image, room layout, and game simulation are unnecessary to open the exported asset in a glTF reader. Runtime weather, cutaways, and room lighting are supplied by the host rather than baked into the building. Export does not change the active concept, and restoring regional buildings still clears the image-generated geometry and material.
 

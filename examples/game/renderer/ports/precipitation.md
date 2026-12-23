@@ -16,13 +16,27 @@ The MIT-licensed [AllWeatherJS 0.3.0 at 8e715ffa6f6e8761f96f9fff88a0ad16f54db00a
 
 ## Live precipitation and clouds
 
-`src/render/rain.rs` uses the actual streamed landscape to sample terrain, ramps, platforms and water. Architecture triangles populate a quarter-metre roof grid, and nearby exposed roof slopes and botanical leaf triangles receive capillary runoff. The precipitation and runoff solvers retain absolute world positions through floating-origin changes. A single instanced GPU batch renders up to 7,200 active rain streaks, snowflakes, impact rings and attached or falling droplets. Roof coverage and the nearest runoff contacts supply shelter, drip and gutter sound controls. The room cache retires unloaded tiles and limits active runoff to six nearby rooms.
+`src/render/rain.rs` samples the streamed terrain, ramps and platforms, including wet surfaces at the current catchment water level. Impact contacts use the actual surveyed ground or water surface. Architecture triangles populate a quarter-metre roof grid, and nearby exposed roof slopes and botanical leaf triangles receive capillary runoff. The precipitation and runoff solvers retain absolute world positions through floating-origin changes. A single instanced GPU batch renders up to 7,200 active rain streaks, snowflakes, impact rings and attached or falling droplets. Roof coverage and the nearest runoff contacts supply shelter, drip and gutter sound controls. The room cache retires unloaded tiles and limits active runoff to six nearby rooms.
 
-The WebGPU cloud pass uses a reduced periodic noise atlas and coverage map, marches the convective density in `cumulus.wgsl`, then updates a bounded three-page panorama shared by the sky and water. The live renderer uses the automatic weather presets. Authored cloudscape, moving-front and vortex fields remain reusable CPU APIs. The precipitation shader and cloud panorama are native renderer adaptations with their own sampling budgets and visual shading.
+The WebGPU cloud pass marches a reduced periodic noise atlas and weather
+coverage in `cumulus.wgsl` and updates a bounded three-page panorama shared by
+the sky and water. The moving front builds a rolled shelf, feeder towers,
+anvil, rotating deck and broken shower curtains in signed world coordinates.
+The cloudscape chooser adds towering anvils, lenticular banks, cloud streets
+and rotating storm bands. Local rain and snow slots enter and leave the pools
+according to the shared `ecology::rain_at` footprint and interpolated
+room-corner temperatures. A room enters the runoff calculation when any part of it can be wet.
+The liquid fraction at each roof or leaf patch controls its direct feed,
+including when the room centre is dry. Six pools with up to 28 patches
+each retain their own water between showers. Live rainfall feeds shared catchment storage, delayed downslope
+flow and snowmelt, while the bank film reflects inundation and exposed wet
+sediment. Camera-local weather and travelling-front previews supply visual
+precipitation and wet contacts. World water levels, load-bearing ice and the
+live forecast continue on the authority clock.
 
 ## Host APIs
 
-`PrecipitationField::new(PrecipitationConfig)` initializes the bounded pools. A host calls `update(eye, WeatherInput, dt, &mut host)` each frame. `WeatherInput` includes optional absolute time, wind vector and strength, rain, snow, wetness and season. Read the active `rain()`, `snow()` and `impacts()` slices after the update. `PrecipitationHost` supplies optional ground height, roof height and a clipped `RainSegment` receiver. Enable `has_roof` or `has_receiver` when implementing those callbacks. The default `()` host describes flat, unsheltered ground. A short custom volume finishes the departing fall before wrapping the slot, so a shallow near-surface passage still generates a contact. A receiver can intercept a falling streak even when its own bead pool is full.
+`PrecipitationField::new(PrecipitationConfig)` initializes the bounded pools. A host calls `update(eye, WeatherInput, dt, &mut host)` each frame. `WeatherInput` includes optional absolute time, wind vector and strength, rain, snow, wetness and season. Read the active `rain()`, `snow()` and `impacts()` slices after the update. `PrecipitationHost` supplies optional ground height, roof height and a clipped `RainSegment` receiver. Enable `has_roof` or `has_receiver` when implementing those callbacks. `rain_fraction(position)` and `snow_fraction(position)` supply the local proportions of the respective peak rates for advected showers, both defaulting to one. The default `()` host describes flat, unsheltered ground. A short custom volume finishes the departing fall before wrapping the slot, so a shallow near-surface passage still generates a contact. A receiver can intercept a falling streak even when its own bead pool is full.
 
 `Runoff::new(RunoffConfig)` allocates a bounded persistent drop pool for any number of parameterized surfaces, including real plant leaves, gutters, tile slopes and built structures. `RunoffHost::surface(index, UV)` samples current deformed geometry. Optional area and visibility affect direct feed, and ground/impact callbacks report landing. A host supplies `RunoffControls { rain, water, wind }` and calls `update` after updating surface transforms. A `RainSegment` can then be sent to `intercept` to seed a drop from actual airborne rain. Set `direct_rain: false` for a receiver driven only by visible precipitation. `add_drop` allows author-controlled placement. `drops()` exposes world coordinates, attachment/chart, normal, motion, radius and flying state for bead rendering. The physics consumes at most six substeps per update, with zero elapsed time leaving the state untouched.
 

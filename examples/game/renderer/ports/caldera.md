@@ -10,9 +10,9 @@
 - `caldera/patch.rs` ports the photometric detail extraction in `core.glsl` and crop preparation in `sample.py`. It accepts arbitrary tightly packed RGB8 images and an optional top-left crop, constructs the repeat-wrapped mip chain, reads the low-frequency ground at LOD 3.55 and computes the opposed-layout cosine crossfade at three scales. `None` in the sampling APIs is equivalent to a uniform reference patch.
 - `caldera/bake.rs` reproduces the first pass's signal clamps, the derivative blend and eight-direction/six-scale horizon approximation in `relief.frag`, and the bit depth/channel conventions in `bake.py`. Height mips retain unquantized floating-point data until the normal and AO pass is complete. The CPU bake partitions independent texels across native threads.
 
-The full source references are available upstream at [Caldera at fdb4531883a0b3e6bc83e0d16bfedba756676626](https://github.com/gokayfem/caldera/tree/fdb4531883a0b3e6bc83e0d16bfedba756676626), with component license notices in `distributed_game_world/THIRD_PARTY_NOTICES.md`. The original reference crops, example textures, Blender studio scene, test-sphere mesh, HTML viewer and film remain upstream. The Rust port covers surface generation and metadata. Image selection and physical depth/material estimates are author-controlled, as in the original. Numerical baking runs on the CPU from the selected image and authored material controls.
+The full source references are available upstream at [Caldera at fdb4531883a0b3e6bc83e0d16bfedba756676626](https://github.com/gokayfem/caldera/tree/fdb4531883a0b3e6bc83e0d16bfedba756676626), with component license notices in `distributed_game_world/THIRD_PARTY_NOTICES.md`. The original reference crops, example textures, Blender studio scene, test-sphere mesh, HTML viewer and film remain upstream. The Rust port covers surface generation and metadata. The native facade analyzer adds image-derived estimates of wall crops, roof forms, storeys and facade features. Image selection and material controls remain author-controlled. Numerical baking runs on the CPU from the selected image and material controls.
 
-## CLI
+## Offline CLI
 
 Create all six maps for selected surfaces with neutral patch conditioning.
 
@@ -71,9 +71,11 @@ The shader reconstructs normal Z and derives metalness from the surface
 role. The two mip chains cost 240,284 bytes each before compression.
 Independent filtering keeps adjacent roof, masonry and trim details separate.
 
-The larger optional finish replaces masonry alone. Other surfaces keep
-their regional colors, texture, and response to rain or snow. A shared
-batch carries per-face tags, avoiding a separate draw per material.
+The larger optional finish replaces masonry on settlement structures and the
+smithy foundation, including resident rooms when the selection changes. Roofs,
+trim and the remaining surface roles retain their regional colors, textures
+and response to rain or snow. A shared batch carries per-face tags, avoiding
+a separate draw per material.
 
 ## Renderer-ready packs
 
@@ -94,10 +96,74 @@ Each file contains three contiguous, top-down RGBA8 planes with no headers or ro
 
 The GPU mode quantizes the authored 16-bit height and tangent normal to the nearest 8-bit codes. The original six PNG exports retain their full precision. The manifest records `revision`, `size`, plane formats, colour spaces, byte offsets and channel definitions, with safe catalog tags as unique material IDs. Each material entry includes its file name, display label, original numeric ID and slug, repeat, depth, byte length and optional source crop. A full-catalog 192² export was verified to produce 24 independently usable packs of 442,368 bytes each, with the correct plane boundaries and opaque alpha in the normal and ORM planes. A cropped copper export also retained its concept crop metadata. The packing unit test checks exact channel ordering and quantization against known values.
 
-The renderer build script bakes the 24 packs at 192² and publishes the manifest and packs for the standalone and authenticated WebGPU clients. The WebGPU World panel downloads only its selected finish. The native renderer validates the material ID and all three planes, overrides the masonry channels, and preserves the geometric mesh and original inlay colours. The previous successful finish survives failed downloads and is restored on renderer remount or URL reload. The Babylon fallback uses its regional material.
+The renderer build script bakes the 24 packs at 192² and publishes the manifest and packs for the standalone and authenticated WebGPU clients. Open **B**, select Land and choose a Masonry finish. The World panel downloads only the selected finish. The native renderer validates the material ID and all three planes, overrides the masonry channels, and preserves the mesh and original inlay colours. The previous successful finish survives failed downloads and is restored on renderer remount or URL reload. The Babylon fallback uses its regional material.
+
+## Landscape materials from an image
+
+Both importers run in a local worker. Before requesting a decoded bitmap, it
+checks the PNG dimensions or walks JPEG headers past embedded thumbnails to
+the outer image. The worker accepts files up to 32 MiB with 16 to 8192 pixels
+on each side, up to 16 megapixels and an aspect ratio up to 32∶1. It checks
+the decoded dimensions again and samples at most 512 pixels per side. A
+failed import leaves the last accepted world or building in place.
+
+Open **B → Land → Landscape materials from an image**. Choose a PNG or
+JPEG, then inspect the five marked crops for stone, soil, timber, leaves and
+accent colours. The local worker uses `synthesizeRegion` to analyse a
+bounded image and bake eleven surface roles plus a pebbled soil layer.
+The result affects terrain, structures and plant pigments on both sides
+of a room cut. A local image never changes a collider, crop or other
+player's client. The independent facade and masonry controls keep their
+own selections. An imported house retains its reference pigments on
+masonry, glass, trim and roofing when the landscape palette changes.
+
+The pack begins with a four-byte version header and fifteen palette bytes.
+Each of two 64² RGBA planes contains twelve full mip chains. The first
+plane carries pigment and height. The second carries tangent normal X/Y,
+roughness and ambient occlusion. Total transfer is 524,275 bytes. The
+texture arrays retain the eleven default layers alongside the twelve
+optional layers. The two resident arrays together cost 1,004,824
+uncompressed bytes, excluding the separate leaf and large masonry textures.
+
+**Blend with world** changes a uniform. **Show original** and **Show
+changes** compare the same camera and lighting without another bake or
+texture upload. The last complete packet survives a renderer remount.
+A failed replacement leaves the previous selection intact. Local images
+remain on the device.
+
+## Reference buildings in Mob Pit
+
+Open **B**, select Land and expand **Build from a reference image**. Choose a
+front-view PNG or JPEG. A local browser worker checks the image signature,
+resizes it to a maximum of 512 pixels on its longer side, and calls the native
+Wasm `synthesizeConcept` function. The reference image stays on the device.
+The worker analyzes facade proportions, roofline, storey lines, window bays,
+columns, pigments and the wall crop. **Regional stone** lets the analyzer choose
+a material from the image evidence. A named masonry preset bakes that recipe
+using the sampled wall crop. The worker returns a 192² three-plane native material pack and
+facade metadata with an image-evidence summary.
+
+Procedural roofs, walls, windows and trims are fitted inside the existing
+surveyed foundations. The concept material applies to the authored facade
+masonry, with independent roof and inlay palettes. In a sparse room the
+preview may use another eligible existing cover footprint. The authority
+continues to own room layout, collision, shared gameplay and atlas landmarks.
+The native building grammar produces a local procedural interpretation of a
+single reference view.
+
+**Export building (.glb)** generates one self-contained building using the same
+native grammar and embedded BaseColor, normal and packed ORM textures. It is a
+local worker export via `exportConceptGlb`. The active reference stays in the
+current browser session and survives renderer remount. Select **Restore regional
+buildings** or an ordinary masonry finish to return to the regional recipes.
+The URL retains the regular masonry selection for reloads. The offline CLI
+above produces six standalone PNG maps or renderer-ready packs from a selected
+image and crop. The browser workflow adds facade analysis and GLB building
+export.
 
 ```bash
 cargo test -p distributed_game_world --lib --features bake caldera::
+cargo test --manifest-path examples/game/renderer/Cargo.toml --lib concept
 ```
 
-The browser coverage is in `examples/game/client/tests/mobpit-habitat-controls-browser.mjs`.
+The browser coverage is in `examples/game/client/tests/mobpit-habitat-controls-browser.mjs` and `examples/game/client/tests/mobpit-concept-browser.mjs`. It exercises preset replacement and rollback, local reference generation, renderer remount, regional restoration and GLB export.

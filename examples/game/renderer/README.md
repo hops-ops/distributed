@@ -1,366 +1,316 @@
 # Mob Pit WebGPU renderer
 
-A Mob Pit page on [`distributed_game_three`](../../../distributed_game_three),
-the shared `three-rs-wasm` client renderer. The default grid view matches
-the Babylon.js page at `/mobpit/`. [Habitats](#habitats-experiment) adds
-a procedural WebGPU presentation to the same multiplayer world. This crate is a separate workspace
-(`examples/game/renderer`), excluded from the framework workspace and from
-`examples/game/server`, because it is a wasm-pack cdylib and
-`three-rs-wasm` is edition 2024 and pins Rust 1.100
-(`rust-toolchain.toml` here). Scene, camera, mesh, lighting, material,
-input and the WebGPU frame loop come from `distributed_game_three`; this
-crate keeps `pit_step`, `pit_room` / `terrain` meshes and the JS bindings.
+Mob Pit uses [`distributed_game_three`](../../../distributed_game_three), the shared
+`three-rs-wasm` client renderer, to render the same multiplayer world as the
+Babylon.js page. The default WebGPU and WebGL 2 routes present the grid view.
+[Habitats](#habitats) adds the procedural landscape, climate, materials and
+living systems to that world.
+
+This crate is a separate workspace, excluded from the framework and the game
+server workspace. It builds a wasm-pack cdylib using Rust 1.100.1. The shared
+renderer supplies scene, camera, mesh, lighting, input and the frame loop.
+Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 
 ## What runs where
 
-| Work | Where |
+| Work | Implementation |
 |---|---|
-| Zone watches, doorway handoffs, `handoffFrame`, `InputPacer` | `client/src/mobpit/client.ts` (target floor during handoff, rollback on failure) |
-| Predicted `pit_step` | This crate, `step_components`, called from the page's `predict` hook. The step bypasses the generated scratch buffer. |
-| Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room. GPU upload goes through `distributed_game_three`. |
-| Proximity wake (`roomsInReach`), floor queries (`floorPatch`) and bow path (`laserPath`) | Still the generated pure module inside `client.ts` |
-| Scene meshes, fog, lights, camera, HUD projection and combat effects | This crate, in Rust and WebGPU |
-| Canvas, keys, network statistics and effects events | `client/src/mobpit/webgpu.ts` |
-| Minimap, durable facts, XP, leaderboard, world events and admin UI | `client/src/mobpit/panels.ts`, shared with Babylon |
-| Weather palette and biome light tint | `client/src/mobpit/presentation.ts`, shared with Babylon |
+| Authority, room handoff, combat, hydrology, harvest, fire and ice | [Game rooms](../server/rooms/src/zone.rs) and [shared simulation](../server/sim/src/mobpit.rs) |
+| Client prediction | [`step_components`](src/step.rs) in WebGPU, generated `pit_step` in Babylon. Both call the same Rust movement step. |
+| Room watches, handoff bridge, input pacing and arrival | [Mob Pit client](../client/src/mobpit/client.ts) |
+| World weather, water, combustion and botany | [Shared world crate](../../../distributed_game_world), with renderer-free authority code and presentation kernels |
+| Terrain and landmarks, chart and laser queries | Generated Rust pures, including `pit_room`, `terrain`, `field_guide`, `storm_chart`, `floor_patch` and `laser_path` |
+| WebGPU meshes, dynamic surfaces, effects and camera | [Renderer](src/render.rs) and its `render/` modules |
+| Browser controls, network and HUD | [WebGPU page](../client/src/mobpit/webgpu.ts), [world controls](../client/src/mobpit/habitats.ts), and [shared panels](../client/src/mobpit/panels.ts) |
 
-The step crossing is a flat `f64` slice (`x y vx vy dash cd z vz air buf held`,
-then `mx my buttons yaw pitch shot delayMs`), not the 64 KiB `dg_predict_*`
-scratch buffer.
+The flat WebGPU step ABI passes 13 state values (`x y vx vy dash cd z vz air buf held ambient travel`)
+and seven input values (`mx my buttons yaw pitch shot delayMs`). The shared
+movement step consumes authoritative water support through `ambient`.
 
-## Pin
+## Pin and setup
 
-[`takahirox/three-rs-wasm`](https://github.com/takahirox/three-rs-wasm)
-commit `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e` (2026-11-06, "Collapse the
-specializer's nested ifs for clippy"). Not published on crates.io. The
-`basisu` feature is off.
+[`takahirox/three-rs-wasm`](https://github.com/takahirox/three-rs-wasm) is pinned
+to `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e` (2026-11-06). The `basisu`
+feature is disabled. See [Cargo.toml](Cargo.toml) and
+[rust-toolchain.toml](rust-toolchain.toml).
 
-## Run
-
-From `examples/game/renderer` (Rust 1.100.1, the `wasm32-unknown-unknown`
-target, and `wasm-pack`):
+Build from `examples/game/renderer` with Rust, `wasm-pack` and the
+`wasm32-unknown-unknown` target.
 
 ```sh
 ./build.sh
 ```
 
-This builds the WebGPU Wasm module, the sound worklet and the offline
-material packs into the ignored client and SvelteKit static directories.
-The authoring example runs natively on the build machine. To start the demo,
-run the following commands from the renderer directory.
+The script produces the WebGPU module, separate Wasm audio guest and offline
+material packs and seed illustrations in the ignored client and SvelteKit static directories. It
+runs the material authoring example natively. Preserve the
+[third-party notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md)
+when distributing those files.
+
+Start the game services and client from `examples/game`.
 
 ```sh
-cd ..
 ./run.sh mobpit
-# Babylon:  http://localhost:5173/mobpit/
-# WebGPU:   http://localhost:5173/mobpit/webgpu/
 ```
 
-Or, with the services already up, `npm run dev` in `examples/game/client`.
-The WebGPU page is served in dev from disk; it is not a Rollup input unless
-`WEBGPU=1` (so a missing wasm artifact does not fail `vite build` or CI).
+- [World atlas](http://localhost:5173/)
+- [Babylon grid](http://localhost:5173/mobpit/)
+- [WebGPU grid](http://localhost:5173/mobpit/webgpu/)
+- [Habitats](http://localhost:5173/mobpit/webgpu/?world=habitats&weather=live)
+
+With services already running, use `npm run dev` in `examples/game/client`.
+The production Vite build includes the WebGPU page and atlas when `WEBGPU=1`.
+Build the renderer first, then run `WEBGPU=1 npm run build` in the client.
+The ordinary client build remains available on machines without WebGPU tools.
+
+## Presentation
+
+Both grid views draw biome-tinted floors, wall openings, props, mobs, health
+bars, lasers, impact marks, swings and ground-draped attack warnings. They
+support camera-relative movement, orbit and first person. The WebGPU server
+ghost shows visible differences between predicted and authoritative poses.
+Short visual contact pauses preserve ongoing input and simulation. Scene nodes
+and fade materials for combat effects are pooled.
+
+Coordinates are game X/Y with height Z. three-rs uses X, up Y and reflected
+Z (`-game_y`). Rooms share a two-metre simulation overlap, while drawn terrain
+and walls end at the room edges. The 5×5 renderer window maintains a floating
+origin and defers expensive non-urgent uploads. At a gate the outer row begins
+80 m away and streams into view as the player moves. Nearby terrain remains
+resident through the handoff. See [room_window.rs](src/room_window.rs).
+
+<a id="habitats-experiment"></a>
+
+## Habitats
+
+Follow the [field guide](ports/living-world.md) to try each environmental
+system, see which changes other players share and find the corresponding
+Rust implementation and tests.
+
+The [world atlas](http://localhost:5173/) offers 18 starting rooms on the
+ordinary seeded world, with photographs captured in play. Its Explore map
+surveys the entire signed grid of room coordinates from −1,000,000 to
++1,000,000 on either axis. Browse terrain and available landmarks, search by
+coordinates or choose a random room. The atlas uses pure survey results on a
+worker, so browsing needs no room admission or live player subscription.
+
+Enable the storm layer to see the moving rainbands and 40-second vortex
+tracks. The 65×65 weather grid samples at ten-metre spacing with north at the
+top. **Find a lookout** selects a room away from the forecast danger corridor
+and carries a bearing to the moving storm into play. The atlas forecasts from
+the world seed and device clock. Conditions continue changing during room
+admission, and the in-game warning uses the live authority clock.
+
+On the ordinary map, **Find dry fuel** surveys the nearest seven-by-seven
+group of rooms. It checks orchards against a short weather forecast, snow,
+water and access, then offers a bearing to a candidate. Other players can
+burn, harvest or douse a tree before you arrive. The live game shows the
+actual condition. Opening the atlas does not start a room.
+
+Try these starts for different parts of the living world.
+
+- [Meadow Ford](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.22.-16&weather=live&hour=8.4&season=summer&toward=north) leads north through the river arch. Wade or take a skiff.
+- [Reef Garden](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-16.29&weather=clear&hour=15.8&find=deep) offers a dive among coral. Hold **X** to descend and tap **V** for first person.
+- [Squall Reach](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-11.-12&weather=rain&sea=squall&hour=15.5&toward=north) starts over a deep shelf. Board with **F** and row through the rain.
+- [Open Channel](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.6.8&weather=clear&hour=14.8&sea=windsea&toward=north) crosses from shore into open water. Board with **F** and hold **W** to row from 6, 8 through 6, 9 to 6, 10.
+- [Storm Road](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.1&weather=front&clouds=anvil&hour=14.2&find=storm) demonstrates a passing tornado in a local preview. Use Live weather or the atlas lookout for the actual world storm.
+- [Kitchen Garden](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-12.18&weather=clear&hour=16.7&season=summer&roots=1&find=garden) faces the kitchen beds. Choose one of 31 seeds with **I**. Walk up to a ripe crop, press **F**, step onto the picked bed and use **I → Plant now** within 15 seconds. Leaving the plot alone lets the same crop regrow.
+- [Wild Orchard](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-16.16&weather=live&hour=16.4&find=tree) has harvestable figs, dense layered crowns in summer and winter snow on the slope.
+- [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=live&hour=17.6&season=summer&find=tree) has a meadow orchard. Press **V** to aim, **R** to light dry fuel and **F** within reach to douse a fire.
+- [Ember Foundry](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-17&weather=fair&hour=16.98&find=smithy) takes steel through furnace, casting, forging and welding to launch a rocket. The **F** prompt follows the shared operation.
+- [Ice Crossing](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-9.-16&weather=clear&hour=15.5&find=fall) has a seasonal frozen spring. Dash on thin ice to fracture it in live cold conditions.
+- [Molten Ravine](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-6.0&weather=fair&hour=17.45&season=summer&find=vent) has flowing lava and ash in a lethal trench. Approach its rim and tilt the camera down.
+
+Launch links choose the room and an initial heading (`toward`) or landmark
+(`find`). The same browser guest can revisit different rooms. Movement and
+camera control remain available immediately after playable arrival. All
+starts share the same generated geometry and multiplayer authority.
+
+### Controls
+
+| Key | Action |
+|---|---|
+| WASD | Move, swim, steer or row the skiff |
+| E / Q | Dash or break thin ice, jump |
+| F | Interact, harvest, douse, operate a workshop, board or leave a skiff |
+| X | Hold to dive in deep water, release to surface |
+| Space / R | Strike or fire a laser |
+| V / H / O | First person or orbit, hide the interface, diagnostics |
+| I | Browse seeds, choose a variety or replant a harvested bed |
+| L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
+| B / T / Y | World controls, cycle local weather, change solar hour |
+| M or minimap | Chart water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
+
+The **B** panel offers three tabs.
+
+- **Sky & sea** shows the live forecast and offers solar time, clock rate,
+  season, weather, authored cloud formations, wave presets and shoreline controls.
+  Select a formation, then **Shape clouds** to edit bearing, spacing, density,
+  height and high wisps. Copy the URL to share your [sky settings](ports/weather.md#shape-clouds).
+- **Land** offers planting, masonry, hearth profile and palette, root cutaway,
+  [local image sampling for the landscape](ports/caldera.md#landscape-materials-from-an-image),
+  an [editable facade and GLB export](ports/architecture.md#export-a-reference-building).
+  **Mark house** points to a suitable foundation, including across multiple room edges.
+- **Play & sound** offers quiet exploration until an attack, lightning flashes,
+  and opt-in stereo audio and volume. Fire, tornadoes and other hazards still
+  affect an exploring player.
+
+Choose **Use live weather** in the atlas or sky panel to follow the shared
+world clock. Solar, weather, season, wave and
+other presentation overrides change the current view. Water levels, ice
+support, current, damage, fire spread, harvests, workshops and ownership follow
+the authority. The live tornado warning appears near a damaging vortex even
+when local weather or reduced motion hides its funnel. Sound begins on an
+explicit gesture. See [interactions](ports/fire.md), [weather](ports/weather.md)
+and [sound](ports/sound.md).
+
+<a id="how-a-water-crossing-works"></a>
+
+### Water crossings and surface interaction
+
+The low-water datum is **−0.48 m** below the plain. Inland basins can reach
+**−1.20 m**, with exposed reefs excavated down to **−3.60 m**. Rain, delayed
+upstream discharge and snowmelt add up to **0.26 m** to the datum.
+[Drainage](../server/sim/src/mobpit/drainage.rs) uses the signed regional survey,
+shared inlet geometry and graded banks. Foundations, hazard lips, ramps and
+wall corners retain stable support. Adjacent owners agree on the entire
+handoff overlap. The shared terrain step follows the surveyed triangle and
+preserves ordinary collisions and falls.
+
+Two strongly marine approaches open the shared edge between corner rocks.
+Wholly offshore rooms leave space for swimming and rowing across the entire
+shelf. They retain encounters and reef life. Drier banks, hazard ends and
+reserved encounters keep their ordinary constraints. Crossing, parking and
+rejoining use the same open-lane mask.
+
+Players wade on the bed or swim when water depth exceeds 1.04 m. Hold **X**
+to dive where depth exceeds 1.69 m. Current and ice thickness come from the
+actual local water contact. **F** boards a skiff in at least 0.42 m of liquid
+water with hull clearance. Its draft and support govern beaching and leaving.
+The skiff uses a larger collision envelope, so it must fit the doorway and
+clear obstacles. Load and dash can fracture thin ice. Shared plates and
+windborne embers retain bounded, durable seam history through dormant rooms.
+See [water](ports/water.md) and [room seams](ports/seams.md).
+
+The WebGPU skiff uses nine surface probes for heave, pitch and roll. The
+seated rider shares the hull's attitude. Paired wooden oars pivot in fixed
+oarlocks and the two hands follow their handles through each stroke. The sword
+is stowed between attacks. Stroke effort follows velocity relative to the
+water, so drifting with the current settles the oars. Water contact drives
+surface pressure, the bow rise and compensating trough, breaking foam, spray,
+footfalls and world-anchored wakes. An active oar sweeps the actual surface,
+with submerged blade contact producing ripples and spray. Wake history and emitted splash contacts
+survive a turn or room cut. Underwater lighting and audio follow actual depth.
+
+[Waterways](../client/src/mobpit/map-view.ts) shows the surveyed bed in both
+renderers. The north-up map uses pale teal for shallows and darker blue for
+deeper channels. Tap to pin a depth measurement, or clear the pin to follow
+your player. Choose **Passage** or tap a shared opening for ten-metre sections
+along and across the banks. Measurements use the still-water stage and the
+bed triangles. Waves, foam and a bridge above the bed have separate visual
+and collision behavior. A fully submerged, continuous sampled path reads
+**Flooded passage**. The map cache limits resident tiles to 196.
+In WebGPU Habitats, the chart places fires and cooling scars at their
+surveyed fuel sites. Cycle **L** for the nearest active fire within 52 m.
+A marked site can be across the next doorway.
+
+### Shared systems and visual ports
+
+The renderer streams detailed presentation within its 5×5 room window.
+The authority and prediction compile the shared world with presentation
+features disabled. The linked notes retain upstream revisions, numerical
+coverage and detailed implementation limits.
+
+| System | Notes |
+|---|---|
+| Vegetation, rooted plant communities and burn recovery | [Botany](ports/weeds.md) |
+| Settlements, masonry, local facades and materials | [Architecture](ports/architecture.md), [materials](ports/caldera.md) |
+| Solar atmosphere, clouds, spatial rain and snow, lightning and tornadoes | [Weather](ports/weather.md), [precipitation](ports/precipitation.md), [storms](ports/storm.md) |
+| Spectral waves, drainage, shore wetness, breaking surf, ice, underwater optics and vessel wakes | [Water](ports/water.md) |
+| Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [seams](ports/seams.md) |
+| Rust stereo weather, thunder, water and workshop audio in an AudioWorklet | [Sound](ports/sound.md) |
+
+See [port evaluation](ports/evaluation.md) for integration coverage, performance
+measurements and remaining limits. GPU-accelerated waves, volumetric clouds,
+lightning, full water optics, volcanic and workshop effects and the procedural
+audio guest use the WebGPU Habitats presentation. Babylon Habitats uses native
+scene meshes, CPU water and a sampled sky with simpler shaders. Both renderers
+share the movement and room authority. With the optional renderer module
+missing, the Babylon grid remains playable.
+
+## Storage, remount and recovery
+
+The browser stores its guest identity, chosen name and wake preference in
+local storage when available. World presentation controls update the URL.
+Local image authoring works on the device and can survive a renderer remount
+within the same page. Audio is opt-in for each document.
+
+The Babylon [room worker](../client/src/mobpit/room-worker.ts) persists only the pure
+terrain height grid. Its versioned IndexedDB database uses 128 slots and a
+64 KiB entry limit, keyed by seed, signed coordinates and a hash of the Wasm
+content. Layouts and live entities are regenerated or supplied by the network.
+Blocked workers or unavailable storage fall back to pure generation on the
+main thread. Atlas/map previews do not create live room subscriptions.
+
+An authority stores its room snapshot, including combat, crops, ice, workshop
+and wildfire state. A durable seam cell merges expiring fractures and embers
+without starting cold-room tick chains. Cached renderer observations age when
+a room leaves observation. The next authority snapshot reconciles them.
+See [seams](ports/seams.md).
+
+WebGPU initialization, frame or device failure closes the current session and
+navigates to the same room and presentation on Babylon using the stored guest.
+Normal navigation disposes the scene, GPU resources and listeners. Renderer
+remount preserves controls and starts a fresh presentation for the same live
+player. A browser with a blocked shared WebGPU swapchain may fail before the
+first playable frame.
+
+<a id="three-rs-wasm-caveats-for-a-later-meridian-port"></a>
+
+## Pinned renderer caveats
+
+- The `three-rs-wasm` git dependency vendors a patched wgpu 26.0.1. Cargo ignores
+  patches inside a git dependency, so this project uses stock wgpu 26.0.1. Its
+  basic canvas path works with the stock build. Layered 3D slice attachments,
+  subgroups and WebXR helpers depend on the vendor patch.
+- `Renderer::new` owns its device and the browser canvas owns its surface.
+  The WebGPU Habitats directional light targets the current scene and uses a
+  2048² shadow map. Custom WGSL casters need a matching depth program.
+- Indexed geometry supplies the cylinders, capsules and cones. Actor joint
+  poses use the same deformation in colour and shadow programs. The shared
+  collision step remains independent of scene geometry and rigid-body physics.
+- The grid presentation uses authored colours, unorm output and radial fog
+  matched to Babylon. Habitat materials and atmospheric tables add their own
+  optical response.
+
+<a id="verify-the-generator"></a>
+<a id="native-webgpu-browser-verification"></a>
+
+## Verification
+
+After generating the client, the following native checks exercise shared
+simulation, world numerical models and renderer code without a GPU.
 
 ```sh
-cd examples/game/client
-WEBGPU=1 npx vite build   # after ./build.sh
-```
-
-Native checks, no GPU:
-
-```sh
+# From the repository root
+cargo test -p distributed_game_world --all-features --all-targets
+cargo test --manifest-path examples/game/server/Cargo.toml -p game_sim -p mobpit_rooms
 cd examples/game/renderer
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --target wasm32-unknown-unknown --all-targets -- -D warnings
 ```
 
-This renderer requires WebGPU. On startup failure, a render exception,
-an uncaptured GPU error or device loss, Mob Pit closes its session and
-replaces the page with the same-origin Babylon WebGL client. The browser's
-stored guest and current room carry over. A normal exit stops the renderer
-without triggering recovery.
+From `examples/game/client`, `npm test` includes native/Wasm prediction and
+pure-function parity, movement, handoff and authority cases. `npm run test:water`
+checks the shared bed and ten-metre passages. Add `-- --sweep` for the extended
+signed-world drainage, foundations, collision and handoff survey. The
+`mobpit-seams-headless.test.mjs` and `mobpit-wildfire-headless.test.mjs`
+scenarios exercise actual celld room lifecycle and environmental interactions.
 
-A GPU process that cannot create a WebGPU swapchain shared image leaves
-the canvas blank even while the HUD frame counter advances. Headless
-Chrome on Linux presented this page with `--use-gl=angle
---use-angle=swiftshader --enable-unsafe-webgpu`. The same Chrome with
-`--use-angle=swiftshader-webgl` logged `WebGPUSwapBufferProvider` /
-`Unable to create shared image` and showed a white canvas.
-
-## three-rs-wasm caveats (for a later Meridian port)
-
-These showed up while wiring Mob Pit. They are properties of the pinned
-commit, not of this demo.
-
-- **Cargo ignores `[patch]` inside a git dependency.** `three-rs-wasm`
-  vendors wgpu 26.0.1 (`vendor/wgpu/PATCH.md`) to forward
-  `RenderPassColorAttachment.depthSlice`, map `Features::SUBGROUP`, and add
-  WebXR GPU helpers. This crate depends on stock wgpu `=26.0.1` from
-  crates.io. A basic canvas does not need the patch. Layered 3D slice
-  attachments, subgroups, and WebXR do. Vendoring that patch is a follow-up,
-  not this slice. `info()` on the page says the patch is not applied.
-- **`Renderer::new` creates its own device.** The canvas surface is a second
-  `wgpu::Instance` with `Backends::BROWSER_WEBGPU`, matching the gallery
-  (`gallery/src/browser.rs`). The instance is dropped after
-  `create_surface`; the `Surface` is `'static`.
-- **WebGPU only.** Mob Pit handles recovery in the browser page.
-- **`Light::Sun` is not a roaming sun.** Its direction is
-  `world_position().normalize()` (relative to the world origin) and it
-  builds a fixed 2-cascade `SunCascade`. A pit that walks away from the
-  origin would aim that light at zero. This scene uses a hemisphere plus one
-  directional light whose direction is `(position - target)`.
-- **Shadows.** The grid keeps shadows off. Habitats sets up one 2048²
-  directional shadow map. Stone and actors use a matching rigid depth
-  program. A custom WGSL caster without a shadow program fails the frame.
-- **No `CylinderGeometry`.** The renderer builds cylinders, cones and capsules
-  from indexed `BufferGeometry`, with distance-based detail for props and
-  round mobs. `BufferGeometry` also covers terrain, ramp wedges and draped
-  slam warnings.
-- **Tone mapping is `None`.** For Mob Pit's Babylon StandardMaterial look,
-  the WebGPU scene uses the authored palette components directly on an unorm
-  target. Light intensity compensates the normalized Phong lobe and a shared
-  output shader corrects three-rs's axial smoothstep fog to radial linear fog.
-  Texture, transparency and the presentation blit use the same color space.
-- **Coordinates.** The game plane is x, y with height z. three-rs is Y-up:
-  three x = game x, three y = height, three z = -game y. Room meshes are
-  mirrored in Z and positioned relative to the authority room (floating
-  origin). Entity yaw uses `Quaternion::from_rotation_y(face)` so yaw 0
-  looks along +game x and camera-relative movement agrees with Babylon.
-- **`Object3D` is `Copy`.** Handles are cheap. Canvas listeners live in a
-  `CanvasListeners` guard from `distributed_game_three`; `PitRenderer.dispose`
-  drops them so a remount sees one orbit response per gesture.
-- **Not used here, present in the crate:** glTF, WebP, skinning, TSL, and
-  rapier3d 0.36. Authority and prediction both use `RoomMovement::step`.
-  The `three-rs-wasm` dependency brings in Rapier, which this game leaves idle.
-
-## Presentation
-
-By default both pages show biome-tinted grid floors and walls, round props, tier-specific
-mobs and player capsules, health bars, names and doors, predicted and
-confirmed laser paths, impact marks, swings and terrain-draped slam warnings.
-Weather and boss proximity affect fog and lighting. The camera supports orbit
-and first person, with camera-relative controls, 20–30 ms visual contact pauses and an 80 ms
-finisher pause. Input and simulation advance during a pause.
-
-The WebGPU page renders the replicated entities and the predicted local
-player in Rust. It matches the Babylon palette, grid spacing, radial fog,
-light intensity, and inertial orbit/zoom. Both pages trim their drawn terrain
-to the room boundary, and each room draws half of its doorway strip. Wall
-segments stop at the adjoining corner posts so the top faces never overlap
-at a four-room junction. The physics still samples the two-metre passages
-beyond the boundary. Both grid views draw the clipped water surface over
-the same lowered floor. Wake ripples stay in place across room boundaries.
-The WebGPU server ghost appears when the authoritative and predicted poses
-differ visibly. Beam segments, impact discs and shot markers reuse scene
-nodes and share their fade materials. Proximity wake and the laser query still go
-through the generated scratch-buffer pure module.
-
-## Habitats experiment
-
-Open the [world atlas](http://localhost:5173/) after building the WebGPU
-renderer. The seven starting points use ordinary generated rooms. Select
-[Meadow Ford](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.22.-16&weather=clear&hour=16.4&toward=north)
-and hold **W**. From each of the six spawn positions the path descends
-from dry grass into the river, continues under the arch and climbs the
-opposite bank in the next room. Open **M** and choose **Passage** to
-inspect the bed, water depth and boundaries along the approach.
-
-For surface detail, try [Dawn Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.6.-3&weather=clearing&hour=8&toward=east).
-Look at the masonry, roof glaze and foliage as the light changes. In
-[Molten Ravine](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-6.0&weather=clear&hour=18.8&toward=west),
-walk west, stop at the rim and tilt down. The original trench is lethal.
-Try snow in the [highlands](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-9.-11&weather=snow&hour=11.8&toward=south)
-and rain in the [islands](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-11.6&weather=storm&hour=15&toward=south).
-Use **B** to compare plantings, masonry, waves and weather in place or
-to enable sound. The atlas images are captures from the playable client.
-They load on the launcher page only.
-
-[Wade north into the forest](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.0&weather=clear&hour=12&toward=north)
-or [follow the channel east at sunset](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-6.-9&weather=clear&hour=17.3&toward=east).
-These links choose a starting room and aim the camera once. Hold **W** through
-the opening. The routes use ordinary generated rooms on the default seed.
-Both renderers accept `toward=east`, `west`, `north` or `south`. If WebGPU
-fails before the first pose, WebGL 2 applies the requested bearing. Once you
-have arrived, turning the camera remains under your control.
-
-For a longer route, start in [the flooded ruins](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-11.-12&weather=clear&hour=16.4&toward=north).
-Aim straight north again as you pass under the first arch. The channel runs
-through the whole next room and under a second arch into the meadow.
-
-For a close look at the banks, head east from [the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-1.-2&weather=clear&hour=16.4&toward=east).
-Open **M** and tap the eastern opening. On the default seed the gate is 56 cm
-deep and the path stays 56–71 cm underwater for the full ten metres.
-Compare [the same opening in WebGL 2](http://localhost:5173/mobpit/?world=habitats&zone=pit.-1.-2&weather=clear&toward=east)
-and [a dry approach that slopes into the river](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&hour=16.4&toward=east).
-The latter is dry at the gate and reaches 33 cm on the other side.
-
-Try [the same forest approach in WebGL 2](http://localhost:5173/mobpit/?world=habitats&zone=pit.1.0&weather=clear&toward=north)
-or [inspect the cut in the grid](http://localhost:5173/mobpit/webgpu/?zone=pit.-3.-1).
-Both presentations can play together.
-
-| Keys | Action |
-| --- | --- |
-| WASD / E / Q | Move, dash, jump |
-| Space / R | Strike or fire |
-| V / H / O | Switch view, hide the interface, show diagnostics |
-| B / T / Y | Open world controls, cycle weather, change solar hour |
-| M or tap minimap | Open Waterways. Use + or − to zoom. M or Escape closes it. |
-
-The WebGPU world panel controls sun, clock rate, season, planting, masonry,
-weather, waves, shoreline foam, drainage, fire, lightning flashes and sound.
-Sound loads on an explicit gesture. With no override, weather follows the
-borough. The local choices change presentation for the current player.
-The floor, doors, combat, boss state and room ownership stay authoritative.
-
-### How a water crossing works
-
-The shared [basin and bank functions](../../../distributed_game_world/src/water.rs)
-work in metres. [Mob Pit drainage](../server/sim/src/mobpit/drainage.rs)
-samples regional drainage, ocean exposure and local depressions. The water
-table sits **0.48 m below the plain**. Excavation cuts the walkable bed up
-to a further **0.72 m**. The simulation keeps ramps, hazard lips and foundations
-dry. The surface slope stays walkable along the banks. A dry room can still
-border a wet one.
-
-Each side evaluates both approaches to the same opening. When at least three
-of nine sites on each side signal water, both owners cut the same inlet.
-A surrounding band of samples lets the grade limit cross room boundaries
-without generating or messaging a neighbour. [Terrain collision](../../../distributed_game/src/collide.rs)
-uses the visible triangle diagonal. The two-metre simulation overlap agrees
-in either direction. The drawn rooms end at the cut.
-
-A room prepares its immutable movement surface once per activation and
-reuses it for all players. The local predictor caches its current room.
-Both use the same collision step. When a dash rises more than a walking
-step, smaller sweeps follow the grade of a continuous walkable bank.
-A ledge, platform, hole or wall still uses the ordinary collision rules.
-
-[Room handoff](../server/rooms/src/zone.rs) carries the player's pose and
-combat state. [Prediction](../client/src/mobpit/client.ts) switches to the
-destination floor for the carried pose and restores the source if the handoff
-fails. Both clients enable the [SDK's interpolated handoff](../../../js/README.md).
-The next connection gets the simulated endpoint in its own coordinates.
-The player, camera and wake follow the current visual step on its original
-clock, including while the connection is opening. In both habitat views
-the orbit target follows the player 75 cm above their feet, so it drops
-with the bed and climbs the opposite bank.
-
-The [WebGPU room window](src/room_window.rs) keeps adjacent terrain resident.
-At a gate the new outer row starts 80 m away. Habitats builds one of
-those rooms per frame after sampling the player. A reversal drops unneeded
-work. A new seed, a distant warp or a missing nearby room loads immediately.
-In the band from 54 m to 49 m, surface and structure uploads take separate
-slots in the streaming budget. The nearer region can load both immediately.
-A vegetation upgrade keeps the previous cover visible until its replacement
-is ready.
-
-Ranged prediction locates each mob's hit volume on the collision floor.
-Melee fans and mob warnings sample the ground, rise to the waterline where
-submerged and leave holes open. The [WebGPU swing](src/strike.rs) and
-[Babylon swing](../client/src/mobpit/main.ts) can sample into the next room
-beyond the two-metre collision overlap.
-
-[Waterways](../client/src/mobpit/map-view.ts) shows the surveyed bed in
-both renderers, including the grid view. The map faces north. Pale teal marks
-the shallows and dark blue marks deeper channels. Open it with **M** or tap
-the minimap. The reading starts under your player. Point for a local depth
-or tap to pin a spot while you move. Use **Clear pin** to follow the player
-again. A measurement uses the original bed triangles and the still waterline,
-independent of waves and foam.
-
-Tap a shared opening or choose **Passage** to inspect the nearest one.
-The [two sections](../client/src/mobpit/map-passage.ts) show ten metres
-along the path and across its banks at the same vertical scale. The marker
-sits on the room boundary. The depth range covers the path, sampled at
-every half-metre vertex. Only a path with a submerged bed for its full
-length reads **Flooded passage**. Gaps in the bed interrupt both fills.
-A bridge or platform above the bed is a separate gameplay surface.
-
-[Map tiles](../client/src/mobpit/map-tiles.ts) are generated in the
-background. A 196-tile limit bounds the cache at maximum zoom out. Previewing
-a room on the map does not wake it or subscribe to its players.
-
-Water is wadeable. The player stands on the bed. Ice, waves, droplets, foam
-and wakes are local effects. In the WebGPU habitat view, **B → Sound**
-enables stereo splashes that respond to foot speed and depth.
-Swimming, server-side currents, ice support
-and fire damage would require new gameplay rules.
-
-### What runs in the world
-
-The [shared Rust crate](../../../distributed_game_world) accepts the world
-seed, signed coordinates and host-supplied terrain or site data. The room
-adapter uses a floating origin and a 5×5 window. Expensive visual batches
-stream within that window, with one non-urgent admission per frame. The
-simulation builds the world crate without its presentation feature. Neither
-cell workers nor the prediction step need a browser, GPU or image decoder.
-
-| System | Playable implementation and reference notes |
-| --- | --- |
-| [Vegetation](ports/weeds.md) | Native recipes for 180 catalog entries and 42 planting presets. Climate, depth, slope, travel lanes and foundations select sites. Eight organ maps, wind, player contact and wall-trained climbers add local detail. |
-| [Architecture](ports/architecture.md) | Regional towers, trees, arches, stone decks, altars and ruins grow from collision footprints. Cutaways keep the controlled player visible. |
-| [Materials](ports/caldera.md) | Eleven default surface types use two texture arrays. Choose from 24 optional masonry finishes. A selection fetches one 192² pack. A failed fetch keeps the last successful material. |
-| [Sky](ports/weather.md), [clouds and precipitation](ports/precipitation.md), [lightning](ports/storm.md) | Solar atmosphere, distant terrain, cloud evolution, rain, runoff, snow and storm lighting use a common clock and weather state. |
-| [Water](ports/water.md) | Clipped triangles, four spectral bands, refraction, screen-space reflections, ice, contact spray and a bounded history of shore wetness and foam. GPU FFT has a CPU fallback. |
-| [Fire](ports/fire.md) and [sound](ports/sound.md) | Streamed hearths share a combustion field. Volcanic trenches have flowing basalt and vapor. Local wind and rain affect flame, smoke and embers. The optional Rust stereo mixer runs in an AudioWorklet. |
-
-The Babylon route clips the same floor triangles at the same water level.
-In Habitats it can use the Rust meshes for scenery and actors with simpler
-lighting, flame and water shaders. If the renderer module is missing, grid
-geometry and water remain playable. With the native module, the WebGL 2
-habitat view uses the CPU spectrum and a sampled sky. GPU wave compute,
-refraction, screen-space reflections, the full weather system, volcanic
-effects and the optional procedural audio worklet use WebGPU Habitats.
-
-See the [Meridian evaluation and rollout](ports/evaluation.md) for upstream
-revision pins, coverage limits, performance measurements and the remaining
-integration gates. Preserve the [third-party notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md)
-when distributing the generated files.
-
-### Verify the generator
-
-After generating the client, run these commands from the repository root.
-
-```sh
-cargo test -p distributed_game_world --all-features --all-targets
-cargo test --manifest-path examples/game/server/Cargo.toml -p game_sim -p mobpit_rooms
-cargo test --manifest-path examples/game/renderer/Cargo.toml --workspace
-cd examples/game/client
-npm test
-npm run test:water
-npm run test:water -- --sweep
-```
-
-The extended sweep compares adjacent samples bit for bit, checks the shared
-ten-metre channel and clearance at wet doors, walks through from both sides,
-and checks foundation levels, obstacle raycasts and collision versus visible
-floor height. It includes negative coordinates and distant seeds. The live
-browser suite below crosses a flooded doorway on WebGL 2, checking that
-an existing ripple ages in place across the phase wrap. WebGPU follows
-one wader through two entrances and the full room between them. The first
-welcome is held for 500 ms. The checks require forward motion and wet
-footfalls before admission, replay on arrival, a submerged floor through
-both transfers and the correct north–south passage on the map. WebGL 2 also
-inspects the east–west profile with the renderer artifact unavailable.
-
-For the optional aged-state test, run the following in the client directory
-with the same server and worker setup. It restarts the runtime after waking
-150 rooms, drives four players for a minute and traverses three cold doors.
-Each join attempt reports the elapsed time to socket creation, socket open,
-first message and predicted player on the same client clock.
-
-```sh
-GAME_DEMOS_BIN="$PWD/../server/target/debug/game-demos" \
-CELLD_BIN="$(../../../scripts/celld.sh check)" \
-CELLD_ESBUILD="$PWD/node_modules/.bin/esbuild" \
-MOBPIT_SOAK=1 node --test tests/mobpit-soak-headless.test.mjs
-```
-
-## Native WebGPU browser verification
-
-From the repository root, prepare the demo and renderer, then use the opt-in
-Playwright suite. It starts its own temporary celld and gateway, so the live
-preview's world is unaffected by the boss fight and content rollout.
+The opt-in Chromium suites start independent temporary celld and gateway
+instances. Prepare the demo and renderer from the repository root, then run
+from the client directory.
 
 ```sh
 examples/game/run.sh build
@@ -374,30 +324,37 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The suite opens all seven atlas links as the same returning guest. Each
-visit must enter the requested room, become playable and render habitat
-geometry. The suite also checks room preparation, persistent reuse and
-playable arrivals. It compares the moving server ghost with the authoritative
-replica over twelve doorway crossings, delaying one Welcome by 500 ms
-to catch accumulated input lag. It also forces renderer initialization
-and frame failures, destroys a real device after a room crossing, and
-verifies that normal navigation does not trigger recovery. `npm run test:streaming` runs just these checks.
+The suite checks 18 atlas starts, signed-world exploration without admission,
+landmark and storm launches, controls, sound opt-in, worker and storage
+fallbacks, and a playable arrival after each of twelve doorway crossings
+including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an
+actual WebGPU device loss, compares predicted and authoritative motion, and
+checks remount and effect reuse. `npm run test:streaming` targets arrival and
+recovery. `npm run test:webgpu-parity` runs the grid comparison and the
+[Three scene example](../three_scene/). Tests use ordinary game inputs and
+real authority sessions.
 
-The full browser suite checks all four biomes and weather levels, settled camera
-motion, a multiplayer boss fight, live and pinned content clients, effect
-pool reuse, and six consecutive rendered room handoffs. The shooting soak
-reports average frame rate, Wasm linear memory, JS heap after collection and
-Chromium renderer/GPU process RSS. `MOBPIT_WEBGPU_SOAK_S` defaults to 120;
-`MOBPIT_WEBGPU_SCREENSHOTS` saves comparison and gameplay screenshots when set
-to a directory. `MOBPIT_CHROMIUM` selects an existing Chromium executable;
-`MOBPIT_WEBGPU_SWIFTSHADER=1` opts into software rendering for headless machines
-that have no native WebGPU adapter (`--use-gl=angle --use-angle=swiftshader`). The default client test suite does not
-require the renderer artifact or a browser installation.
+For a longer water route run `npm run test:webgpu-channel` with the same
+environment. It boards a skiff in Open Channel, steers north two rooms and
+rows back three times. It checks the order of all twelve crossings, player
+survival, hull clearance, wake history and rider alignment throughout. The
+report includes frame intervals, the slowest interval within the first
+second of each crossing, peak drawn triangles and Wasm memory at each turn.
+These measurements depend on hardware and are logged separately from the
+gameplay assertions.
 
-`npm run test:webgpu-parity` is the pinned comparison: the same seed, camera,
-1280×720 viewport and recorded pointer path on Babylon and Three/WebGPU.
-It covers the connected floors between zones, an outside wall corner, moving
-frames at a shallow camera angle, remounting the WebGPU scene, a room
-crossing and a rejoin. It logs the adapter backend and device. Build
-`examples/game/three_scene` and open `/three-scene/` to check the same
-renderer from a second consumer.
+The shooting soak reports frame rate, Wasm memory, collected JS heap and
+Chromium renderer/GPU RSS. `MOBPIT_WEBGPU_SOAK_S` defaults to 120 seconds.
+`MOBPIT_WEBGPU_SCREENSHOTS` saves captures to a supplied directory.
+`MOBPIT_CHROMIUM` selects Chromium, and `MOBPIT_WEBGPU_SWIFTSHADER=1` enables
+ANGLE SwiftShader for headless machines. Chromium on Linux needs
+`--use-gl=angle --use-angle=swiftshader --enable-unsafe-webgpu` for software
+WebGPU. The `swiftshader-webgl` backend may advance the HUD while displaying
+a blank canvas due to a failed swapchain shared image.
+
+The optional aged-state soak restarts the runtime after waking 150 rooms,
+drives four players and traverses cold doors. From the client directory use
+the same server/worker environment as above with `MOBPIT_SOAK=1 node --test tests/mobpit-soak-headless.test.mjs`.
+It reports connection, first-message and predicted-arrival timing. During
+play it records server tick loss and the longest interval without a message
+on the initial player socket separately.

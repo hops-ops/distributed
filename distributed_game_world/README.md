@@ -9,9 +9,9 @@ crate has no renderer, networking, browser or asset-server dependency.
 
 | Consumer | Features | Available work |
 | --- | --- | --- |
-| Simulation, prediction and map survey | `default-features = false` | `Site`, stable ground-cover placement, drainage samples, basin incision, bank grades and shared inlets |
-| Renderer or native preview | `presentation` (default) | The above plus architecture, botany, materials, horizon, weather, combustion, water dynamics, optics and sound |
-| Offline material tools | `bake` | Presentation plus PNG and JPEG input and output for the [material baker](examples/bake_materials.rs) |
+| Simulation, prediction and map survey | `default-features = false` | `Site`, stable ground-cover placement, basin incision, bank grades, inlets, coast, hydraulics, shore, springs, ecology and combustion |
+| Renderer or native preview | `presentation` (default) | The above plus architecture, botany, materials, horizon, weather presentation, boats, breakers, ice geometry, spectral waves, optics and sound |
+| Offline material tools | `bake` | Presentation plus PNG and JPEG input and output for the [material baker](examples/bake_materials.rs) and [seed illustrations](examples/bake_garden.rs) |
 
 Mob Pit keeps [simulation](../examples/game/server/sim/Cargo.toml) small and
 enables the full library in its [renderer](../examples/game/renderer/Cargo.toml).
@@ -32,9 +32,10 @@ quality settings and resource budgets.
    the full elevation span. Its `rise` is metres per grid step. Trim the
    halo after smoothing. Keep the overlap needed by the collision solver.
 4. Share the resulting heights and triangle diagonal with collision,
-   prediction and the visible mesh. Clip the surface at `Basin::level()`.
-   **Actual depth** is `Basin::depth_above(bed)` after grading. A positive
-   value means submerged ground. Never fill a missing floor sample.
+   prediction and the visible mesh. The reference waterline is
+   `Basin::level()`. For moving water add the local rise to this datum,
+   then subtract the graded bed to find depth. A positive value means
+   submerged ground. Never fill a missing floor sample.
 5. Plant on the measured ground and select materials using the same site
    fields. Keep waves, wetness history and camera effects local so eviction
    cannot alter player movement or a recorded simulation.
@@ -42,8 +43,50 @@ quality settings and resource budgets.
 The complete adapter lives in [Mob Pit drainage](../examples/game/server/sim/src/mobpit/drainage.rs).
 [Room movement](../examples/game/server/sim/src/mobpit.rs) and
 [mesh generation](../examples/game/renderer/src/terrain_mesh.rs) use its
-elevations. The [integration guide](../examples/game/renderer/README.md#how-a-water-crossing-works)
+elevations. The [integration guide](../examples/game/renderer/README.md#water-crossings-and-surface-interaction)
 includes playable routes, controls and cross-room checks.
+
+## Connecting weather, drainage and vegetation
+
+The [ecology module](src/ecology.rs) takes a seed, horizontal world metres
+as two `f64` values and elapsed seconds on one clock. Pass the same time
+to every owner of a shared point. Keep render coordinates local and
+convert the vertical axis at the host boundary.
+
+1. Sample `Front::at` at the contact point for wind, rain and the moving
+   storm. Use the host's temperature function to partition rain and snow.
+2. Cache a [catchment survey](src/ecology/catchment.rs) at each shared
+   grid vertex. Give `Catchment::survey` the vertex, grid spacing in metres
+   and a normalized regional height function. Sample it with the current
+   clock and the host's cold fraction. It evaluates delayed upstream
+   contributions through four downhill links. Precomputed reservoir
+   responses supply storage, melt, overflow and rise even after sleep.
+3. Add those rises to the reference waterline to form a
+   [`WaterField`](src/ecology/runoff.rs). Sample its bilinear surface
+   and slope in tile UV coordinates. The host chooses a contact model,
+   including how far to blend opposing edge derivatives. In Mob Pit the
+   authority sends [one packed water contact](../examples/game/server/sim/src/mobpit/living.rs)
+   with player state so prediction can replay the same current and ice.
+4. Survey initial fuels once with [`Woodland::new`](src/ecology/woodland.rs).
+   Use `step_spatial` with rain and stage sampled per cell. Its normalized
+   cell centres map to the host's local metres. Saturation prevents
+   ignition and burning. Preserve wet cells separately from the compact
+   visible scar string when persisting the simulation.
+5. The host owns authority, inputs, action deadlines and delivery between
+   rooms. The [Mob Pit adapter](../examples/game/server/rooms/src/zone/landscape.rs)
+   advances at quarter-second boundaries, ages persisted damage on wake,
+   resolves strikes, shares ice fractures and forwards embers. Its
+   bounded recovery rules avoid a tick loop over an absent world.
+
+## Cultivating a site
+
+Keep a [`Planting`](src/ecology.rs) per working plot. Zero selects its
+seeded variety. Positive IDs resolve to one of 31 crops in the
+[botanical catalog](src/botany/planting.rs). Keep deadlines and access checks
+in the host. A renderer can use the variety, remaining harvest time and
+freshly sown flag to distinguish a new seedling from regrowth on a mature
+vine. The [Mob Pit garden](../examples/game/renderer/ports/weeds.md#playable-cultivation-and-recovery)
+shares that state across players.
 
 ## Checks and authoring
 

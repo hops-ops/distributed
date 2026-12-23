@@ -21,7 +21,7 @@ Source [FireyJS 0.2.0, 93a4c301167d8f60d8373032b76059d18e4183ad](https://github.
 
 ## Live hearth rendering
 
-Mob Pit emits hearth sockets from its architectural recipes. `src/render/fire.rs` shares one `FuelField` across the streamed hearths and updates its RG mass/enthalpy volume at approximately 30 Hz. The WebGPU shader draws twelve translucent volume slices, a halo and a particle card per socket, with advected turbulence, ember detail and soot. Four point lights follow the closest relevant emitters. Local rain and snow suppress heat, and the World panel selects six hearth profiles, flame palettes or extinguished state. The `Hearth` five-cell model also supplies persistent heat for nearby materials. The sound layer receives the nearest three emitters, described in [sound.md](sound.md).
+Mob Pit emits hearth sockets from its architectural recipes. `src/render/fire.rs` shares one `FuelField` across the streamed hearths and updates its RG mass/enthalpy volume at approximately 30 Hz. The WebGPU shader draws twelve translucent volume slices, a halo and a particle card per socket, with advected turbulence, ember detail and soot. Four point lights follow the closest relevant emitters. Local rain and snow suppress heat, and the World panel selects six hearth profiles, flame palettes or extinguished state. The `Hearth` five-cell model also supplies persistent heat for nearby materials. The sound layer receives the nearest three emitters, including candidates from the authoritative wildfire renderer. See [sound.md](sound.md).
 
 ## Volcanic cuts
 
@@ -42,12 +42,44 @@ of the west trench in `pit.-6.0` and checks the player remains grounded.
 
 ## Live woodland and workshops
 
-The room authority advances a seeded fuel grid with terrain, moisture, wind and
-rain. Lightning and player laser shots can ignite it, embers relay across room
-boundaries, and F douses reachable fires. Persisted fuel and scar state controls
-player damage, garden recovery, tree regrowth and the WebGPU wildfire volumes.
-Volcanic cuts follow a deterministic `AshFlow` route and render its moving basal
-head and trailing billows as bounded raymarched volumes.
+The room authority surveys a 10×10 fuel grid every quarter second. Laser
+contacts and deterministic lightning can ignite dry, unflooded fuel. The
+ignition gate samples the actual ground point. Active fire uses local rain
+for every cell's cooling, moisture and regrowth, with wind-directed spread.
+Outgoing embers sample wind and rain at the shared boundary lane. F douses a
+reachable fire and leaves a wet firebreak. Persisted heat, char and moisture
+control damage, crops, orchard recovery and the rendered vegetation succession.
+
+**Find dry fuel** in the [world atlas](http://localhost:5173/#map/-88/-94/tree)
+uses the same Rust survey as the simulation in a background worker. It
+examines up to 49 rooms and samples the next 30 seconds in five-second
+increments. It checks tree exposure, recent lightning, snow, precipitation,
+water, walkable approaches and lines of sight. A reachable downwind fuel bed
+across an edge can improve a candidate's rank. The lookup runs before joining
+a room and cannot see another player's recent fire or dousing. The forecast
+expires and the player must check the condition on arrival.
+
+Press **V** to aim and **R** to fire. Move close and press **F** to douse a
+burning patch. The **M** chart distinguishes active heat from cooling scars.
+The **L** bearing can point to a fire across an edge within the same 52 m
+range as the renderer. The authority calculates exposure at the player's
+position. Accumulated snow shields fuel until the local thaw.
+
+The leading edge of a front can strike a seeded orchard before the showers.
+On first tick, restore or a tick gap, the authority can recover at most two
+recent scheduled strikes within 240 seconds. A missed strike leaves local
+aged char and crop cooldowns, subject to the historical rain, inundation and
+saved fuel moisture. It generates no new burning heat or ember relay. The
+stored strike timestamp prevents replay after dousing or restart. Durable
+ember deliveries and ice fractures are described in [seams.md](seams.md).
+
+The WebGPU wildfire renderer uses at most 18 local flame volumes and 11 ash
+volumes from one resident pool. Flame origins follow surveyed trees, crops or
+seeded vegetation. The separate volcanic ash run uses a seeded `AshFlow`
+route over the lava cut with a moving basal head, rising backwash and trailing
+billows. Rain reduces its intensity and wind bends the suspended cloud.
+Reduced motion holds the ash phase. The cut retains its surveyed collision
+and fall behavior. Nearby active fires feed the shared light and audio banks.
 
 A surveyed smithy uses the authority's replicated thermal state. Use F to light
 the furnace and heat steel, pour it when molten, forge the cooled billet, weld
@@ -57,7 +89,7 @@ strikes, and welding deposits the seam over 4.5 seconds. The prompt displays
 progress and the authority rejects premature actions. The render adapter animates
 the actual rigid tools and molten stream, controls metal radiance from heat,
 emits contact sparks and moves the rocket with a raymarched exhaust plume and
-historical smoke trail. All players observe the same work phase.
+historical smoke trail. All players observe the same work phase. The separate audio guest follows the replicated operation time and emits furnace, pour, hammer, welding and launch sounds at the smithy.
 
 ## Numerical reference fixtures
 
@@ -72,7 +104,7 @@ Tests compare results captured from the upstream CPU functions at revision 93a4c
 
 ## Native adaptations
 
-The numerical solvers and hardware recipes are reusable by other hosts. The playable scene integrates hearths, molten channels, wildfire, ash and the surveyed smithy. Native hardware uses representative source dimensions and materials, with simplified mechanical animation, particle variants and molten-bed detail. The upstream Three.js browser lab, authoring scenes and compositor remain separate.
+The numerical solvers and hardware recipes are reusable by other hosts. The playable scene integrates hearths, molten channels, wildfire, ash and the surveyed smithy. Native hardware uses representative source dimensions and materials, with simplified mechanical animation, particle variants and molten-bed detail.
 
 ```bash
 cargo test -p distributed_game_world --lib combustion::

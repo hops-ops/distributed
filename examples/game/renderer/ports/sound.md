@@ -9,7 +9,7 @@ The source projects are MIT-licensed. The world crate contains the required thir
 
 ## Host interface
 
-`distributed_game_world::sound::Soundscape` combines a continuous weather and water beds, local fire voices, delayed thunder strikes and one-shot acoustic cues. It owns every DSP state and its sample clock, while the host owns the audio device and permission to play. It can render planar or interleaved f32 PCM.
+`distributed_game_world::sound::Soundscape` combines continuous weather and water beds, local fire voices, delayed thunder strikes and one-shot acoustic cues. It owns every DSP state and its sample clock, while the host owns the audio device and permission to play. It can render planar or interleaved f32 PCM.
 
 ```rust
 use distributed_game_world::sound::{FireCue, FireProfile, FireSource, Soundscape, WeatherAudio, WaterAudio, WaterfallAudio};
@@ -76,7 +76,16 @@ The original fire profile index order is wood, embers, stove, barrel, torch, sco
 
 The `mobpit_audio` crate in `examples/game/renderer/audio` builds an import-free WebAssembly guest. The browser creates its AudioContext and downloads the guest on an explicit Sound checkbox gesture. `sound-worklet.js` performs synchronous calls to the Rust mixer on the audio thread. The main-thread `habitat-sound.ts` transfers a 75-float control record at up to 30 Hz. The first 40 values carry weather, roof and runoff, the anchored strike and up to three nearby fire sources. Values 40–44 retain the footfall ID, strength, depth, speed and pan. Values 45–50 carry two waterfall strengths, distances and pans, values 51–54 carry surf and skiff energy and pans, and values 55–56 carry immersion and movement. Values 57–74 carry two nearest active workshop slots with stable source ID, stage, interpolated authority elapsed time, stage-start clock modulo 65536 seconds, heat, liquid fraction, distance and pan. Water source collection runs only when the controller requests a frame. Continuous water and underwater synthesis use fixed, seeded filter voices with no per-sample allocation. Dry inactive voices are skipped. The guest checks event IDs so repeated control frames trigger each contact and strike once. The worklet reads planar stereo PCM from the guest’s exported memory. Volume acts on the native output gain. Visibility suspension, opt-out, remount and re-enable are handled by the browser controller. This integration is used by the WebGPU habitat page.
 
-The reusable DSP retains all ten cue families and offline scoring. The smithy uses the existing Forge Impact modal response with the shared thermal strike strengths and timestamps. A new viewer starts at the current operation time, without replaying old impacts. The Babylon fallback currently has its own simpler presentation path.
+The reusable DSP retains all ten cue families and offline scoring. The live
+smithy uses stage-specific fire timbres and heat/liquid controls for the
+furnace, casting, welding and ignition. Forge impacts follow the eight shared
+thermal strike timestamps in the 9.68-second hammer cycle. Stereo pan and
+attenuation follow the workbench as the listener turns or crosses rooms.
+The launch cue is spatially anchored to the active workshop. A new viewer
+starts at the current operation time without replaying old impacts, and idle
+workshops retire their voices. Nearby active wildfire emitters also contribute
+to the bounded fire source selection. The Babylon fallback has its own simpler
+presentation path.
 
 ## Numerical checks
 

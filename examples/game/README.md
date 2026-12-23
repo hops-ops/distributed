@@ -81,15 +81,20 @@ camera, mesh, lighting and frame loop live in
 crate (Rust 1.100, excluded from this repo's workspace). The Babylon and
 WebGPU pages share their HUD panels and weather palette.
 
-[Habitats](renderer/README.md#habitats-experiment) uses the same live world
+[Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
 water. Both the grid and habitat views use the surveyed bed for movement
 and collision. A flooded doorway connects the two lowered approaches.
 Press **M** or tap the minimap to see the waterways in either view.
 Point for a depth reading. Tap an opening or use **Passage** to inspect
 the route and its banks for five metres either side of the room boundary.
-The [water guide](renderer/README.md#how-a-water-crossing-works) covers
+The [water guide](renderer/README.md#water-crossings-and-surface-interaction) covers
 the shared geometry, handoff and headless checks.
+
+The WebGPU view adds live storm tracking, seasonal ice, swimming and diving,
+fire spread, harvesting and metalwork. **L** cycles local landmarks. **I**
+opens the seed collection. For controls and playable routes, see the
+[world guide](renderer/README.md#habitats).
 
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
@@ -164,8 +169,11 @@ the rooms, players and progress on celld). The debug overlay (rooms panel;
 on by default, **O** toggles) shows the room's dropped ticks over the last ~30 s, red
 when it degrades. `MOBPIT_SOAK=1 node --test
 client/tests/mobpit-soak-headless.test.mjs` ages a state and checks rooms
-still keep their pace (`MOBPIT_SOAK_FLEET=3` on a local fleet). The test
-also walks across three consecutive doors with proximity wake disabled.
+still keep their pace (`MOBPIT_SOAK_FLEET=3` on a local fleet). Alongside
+the server counters it logs the longest interval without a player socket
+message, when it started and whether that first connection stayed open.
+This includes delays in the test client itself. The test then walks across
+three consecutive doors with proximity wake disabled.
 It logs time to Welcome, time to first Delta and input replay counts, then
 checks the player's replicated position inside each destination.
 Set `MOBPIT_SOAK_CROSSINGS=6` to walk back through the same doors.
