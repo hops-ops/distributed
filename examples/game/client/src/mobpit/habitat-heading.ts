@@ -35,6 +35,7 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	if (!hasClock) clock.remove();
 	const coords = header.querySelector('small')!;
 	const title = header.querySelector('h1')!;
+	let roomX: number | undefined, roomY: number | undefined;
 	const guide = document.createElement('div');
 	guide.className = 'habitat-guide';
 	guide.innerHTML = `<kbd>WASD</kbd> Move <kbd>Space</kbd> Strike <kbd>R</kbd> Laser <kbd>E</kbd> Dash <kbd>Q</kbd> Jump ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
@@ -48,8 +49,12 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 		button,
 		clock,
 		room(name: string, x: number, y: number) {
-			coords.textContent = fallback ? `${x}, ${y} · WebGL 2` : `Mob Pit   /   ${x}, ${y}`;
-			title.textContent = name;
+			if (x !== roomX || y !== roomY) {
+				roomX = x;
+				roomY = y;
+				coords.textContent = fallback ? `${x}, ${y} · WebGL 2` : `Mob Pit   /   ${x}, ${y}`;
+			}
+			if (title.textContent !== name) title.textContent = name;
 		},
 		weather(phase: string, live: boolean) {
 			const text = `${phase} · ${live ? 'Live' : 'Local'}`;

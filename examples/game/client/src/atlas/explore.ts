@@ -236,7 +236,7 @@ export function openAtlas() {
 	function drawGuide(guide?: RoomGuide) {
 		if (!guide || current === guide) return;
 		current = guide;
-		name.textContent = W.biomes[guide.biome] ?? 'Wilds';
+		name.textContent = guide.name;
 		const water = guide.coverage + '% water' + (guide.deepest ? ' · ' + guide.deepest.toFixed(1) + ' m deep' : '');
 		stats.textContent = water + (guide.boss ? ' · Boss' : ' · Danger ' + guide.danger);
 		const available = priority.filter(site => matches(guide, site).length > 0);

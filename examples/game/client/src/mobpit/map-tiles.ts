@@ -1,5 +1,5 @@
 import { PIT_WORLD, createMobpitPures, type MobpitPures, type PitRoomContext, type StormChart, type StormQuery, type DryFuel } from '#mobpit';
-import { MAP_TILE_SIZE, chartRoom, rasterTopography, surveyPoint, surveyableRoom, type RoomGuide } from './map-topography.ts';
+import { MAP_TILE_SIZE, atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, type RoomGuide } from './map-topography.ts';
 import { landmarks, owner, rasterKey, roomKey, waterReading, type Burn, type Landmark, type RoomSurvey } from './map-survey.ts';
 
 const keyOf = ({ seed, x, y }: PitRoomContext) => `${seed}:${x}:${y}`;
@@ -20,7 +20,7 @@ export type StormWork = { kind: 'storm'; job: StormQuery };
 export type StormReply = StormWork & { chart: StormChart };
 export type FuelWork = { kind: 'fuel'; job: StormQuery };
 export type FuelReply = FuelWork & { result: DryFuel };
-type Tile = { canvas: HTMLCanvasElement; bed: BaseTile['bed']; biome: number; guide?: RoomGuide; live?: { canvas: HTMLCanvasElement; signature: string } };
+type Tile = { canvas: HTMLCanvasElement; bed: BaseTile['bed']; biome: number; name: string; guide?: RoomGuide; live?: { canvas: HTMLCanvasElement; signature: string } };
 type AtlasOptions = { changed(): void; failed(): void };
 
 /** Bounded, viewport-driven raster cache. Base terrain is immutable. A live
@@ -154,6 +154,10 @@ export class TerrainMap {
 	guideAt(seed: number, x: number, y: number): RoomGuide | undefined {
 		return this.tiles.get(keyOf({ seed, x, y }))?.guide;
 	}
+	nameAt(seed: number, x: number, y: number): string {
+		const job = { seed, x, y };
+		return this.tiles.get(keyOf(job))?.name ?? atlasName(job) ?? 'Uncharted';
+	}
 	waterAt(seed: number, wx: number, wy: number) {
 		const [x, y] = owner(wx, wy);
 		const live = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
@@ -274,7 +278,7 @@ export class TerrainMap {
 			if (ctx) {
 				ctx.putImageData(new ImageData(reply.pixels, MAP_TILE_SIZE, MAP_TILE_SIZE), 0, 0);
 				if (reply.kind === 'base') {
-					this.tiles.set(key, { canvas, bed: reply.bed, biome: reply.biome, guide: reply.guide });
+					this.tiles.set(key, { canvas, bed: reply.bed, biome: reply.biome, name: reply.name, guide: reply.guide });
 					while (this.tiles.size > MAX_TILES) this.tiles.delete(this.tiles.keys().next().value!);
 				} else {
 					const tile = this.tiles.get(key), live = this.live.get(roomKey(job.x, job.y));

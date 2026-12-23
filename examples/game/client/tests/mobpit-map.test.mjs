@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
+import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
 
@@ -20,6 +20,24 @@ test('topography uses the shared triangle diagonal and leaves missing cells dry'
 	assert.deepEqual(surveyPoint(terrain, 0.75, 0.25), { height: 1.5, dx: 1, dy: 3 });
 	assert.deepEqual(surveyPoint(terrain, 0.25, 0.75), { height: 2, dx: 2, dy: 2 });
 	assert.equal(surveyPoint({ ...terrain, heights: [-1000, 1, 2, 4] }, 0.75, 0.25), undefined);
+});
+
+test('printed names stay on their seed and the minimap uses the atlas bed at unlisted addresses', async () => {
+	const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
+	await pures.ready;
+	const seed = PIT_WORLD.defaultSeed;
+	for (const [x, y, expected] of [
+		[22, -16, 'Meadow Ford'], [-16, 29, 'Reef Garden'], [6, 8, 'Open Channel'],
+		[6, 9, 'Open Water'], [-7, -12, 'Shoreline'], [4, 20, 'Wetlands'], [0, 0, 'Forest']
+	]) {
+		const job = { seed, x, y };
+		const atlas = chartRoom(pures, job, true);
+		const mini = chartRoom(pures, job);
+		assert.equal(atlas.guide.name, expected);
+		assert.equal(mini.name, expected);
+		assert.equal(mini.guide, undefined);
+		assert.equal(atlasName({ ...job, seed: seed + 1 }), undefined);
+	}
 });
 
 test('canonical meadow and its east neighbour show a continuous flooded doorway', async () => {

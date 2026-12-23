@@ -54,6 +54,7 @@ export function createMobPitPanels(options: {
 	params: URLSearchParams;
 	debug: () => boolean;
 	compact?: () => boolean;
+	heading?: (name: string, x: number, y: number) => void;
 	popup: (key: string, zone: string, x: number, y: number, text: string, className: string, ttlMs: number) => void;
 }) {
 	const { pit, api, pitApi, hud, pinContent, params, debug, popup } = options;
@@ -268,6 +269,7 @@ export function createMobPitPanels(options: {
 		ctx.fillRect(0, 0, width, height);
 		const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 		chart.tiles.prepare(seed, cx, cy, miniSpanM);
+		options.heading?.(chart.tiles.nameAt(seed, here[0], here[1]), here[0], here[1]);
 		chart.refreshSurvey(seed);
 		let surveyed = 0;
 		let visible = 0;

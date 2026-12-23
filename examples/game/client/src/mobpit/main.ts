@@ -272,7 +272,12 @@ client.on('correction', (c) => {
 	lastCorrection = Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0);
 });
 
-const panels = createMobPitPanels({ pit, api, pitApi, hud, pinContent, params, debug: () => debug, compact: () => Boolean(habitats) && !host && !debug, popup });
+const panels = createMobPitPanels({
+	pit, api, pitApi, hud, pinContent, params, debug: () => debug,
+	compact: () => Boolean(habitats) && !host && !debug,
+	heading: (name, x, y) => heading?.room(name, x, y),
+	popup
+});
 const { boards, rooms } = panels;
 
 // ---- materials and templates ----
@@ -738,7 +743,6 @@ function showRoom(zone: string): void {
 	if (pit.pures.loaded() && seed !== shownSeed) {
 		const room = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
 		shownSeed = seed;
-		heading?.room(PIT_WORLD.biomes[room.biome] ?? 'Wilds', at[0], at[1]);
 		hud.row('Room', `${zone} · ${PIT_WORLD.biomes[room.biome] ?? '?'} · ${PATTERNS[room.pattern] ?? '?'} · danger ${room.danger} · ${room.mobs.length} mobs${room.boss ? ' · BOSS ROOM' : ''}`);
 	}
 }

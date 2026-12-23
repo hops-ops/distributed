@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PIT_WORLD, createMobpitPures } from '#mobpit';
+import { atlasName } from '../src/mobpit/map-topography.ts';
 import { startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 test('world atlas discovers rooms without admission and carries real bearings into play', { timeout: 100_000 }, async () => {
@@ -21,6 +22,13 @@ test('world atlas discovers rooms without admission and carries real bearings in
 		const start = await linkFor(/Enter Meadow Ford/);
 		assert.equal(start.searchParams.get('weather'), 'live');
 		assert.equal(start.searchParams.has('season'), false);
+		const cards = await page.locator('a[href*="zone=pit."] strong').evaluateAll(nodes =>
+			nodes.map(n => [new URL(n.closest('a').href).searchParams.get('zone'), n.textContent.trim()]));
+		assert.equal(cards.length, 17);
+		for (const [zone, name] of cards) {
+			const [, x, y] = zone.split('.').map(Number);
+			assert.equal(atlasName({ seed: PIT_WORLD.defaultSeed, x, y }), name);
+		}
 		const follow = page.getByLabel('Use live weather');
 		const strand = await linkFor(/Shell Strand/);
 		assert.equal(strand.searchParams.get('sea'), 'windsea');
@@ -85,9 +93,12 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			assert.equal(url.searchParams.get('zone'), zone);
 			assert.equal(url.searchParams.get('find'), site);
 			assert.equal(url.searchParams.get('weather'), 'live');
+			const name = await dialog.locator('.journey-head strong').textContent();
+			assert.equal(name, site === 'deep' ? 'Shoreline' : 'Ember Foundry');
 			await launch.click();
 			await page.waitForFunction(zone => window.mobpit?.pit?.room() === zone &&
 				window.mobpit.pit.arrival.snapshot()?.status === 'playable', zone, { timeout: 22_000 });
+			await page.locator('.habitat-heading h1').filter({ hasText: name }).waitFor();
 			// A real tornado temporarily takes priority over the bearing.
 			await page.locator('.field-bearing').filter({ hasText: bearing }).waitFor({ state: 'attached' });
 			if (site === 'deep') {

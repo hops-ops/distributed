@@ -524,6 +524,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		params,
 		debug: () => debug,
 		compact: () => field !== undefined && !debug,
+		heading: field?.room,
 		popup(key, zone, x, y, text, cls, ttl) {
 			const now = performance.now();
 			const existing = popups.get(key);
@@ -720,7 +721,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			view.setFocus(seed, at[0], at[1]);
 			if (pit.pures.loaded() && (here !== lastRoom || seed !== lastSeed || roomLayout === undefined)) {
 				roomLayout = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
-				field?.room(PIT_WORLD.biomes[roomLayout.biome] ?? 'Wilds', at[0], at[1]);
 				lastRoom = here;
 				lastSeed = seed;
 				hud.row(

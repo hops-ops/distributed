@@ -4,6 +4,32 @@ import { iceAt, waterLevel, type RoomSurvey } from './map-survey.ts';
 export const MAP_TILE_SIZE = 128;
 const HALF = PIT_WORLD.half;
 
+// Printed names from the atlas. These only label sites on its original seed.
+// They have no effect on terrain, spawning, climate or where routes lead.
+const namedSites = new Map<string, string>([
+	['22,-16', 'Meadow Ford'], ['-16,29', 'Reef Garden'], ['4,-17', 'Ember Foundry'],
+	['-3,1', 'Storm Road'], ['-12,18', 'Kitchen Garden'], ['6,-8', 'Reedwater Falls'],
+	['-9,-16', 'Ice Crossing'], ['10,-7', 'Shell Strand'], ['-18,10', 'Market Street'],
+	['7,3', 'The Blue House'], ['-11,-12', 'Squall Reach'], ['-16,16', 'Wild Orchard'],
+	['-88,-94', 'Cinder Grove'], ['-6,0', 'Molten Ravine'], ['6,-3', 'Dawn Grove'],
+	['6,8', 'Open Channel'], ['-4,1', 'Copper Pass'], ['-9,-11', 'Snowline'],
+	['10,-17', 'Frozen Spring']
+]);
+
+export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {
+	return seed === PIT_WORLD.defaultSeed ? namedSites.get(x + ',' + y) : undefined;
+}
+
+/** Use the permanent bed, so a tide, storm or freeze cannot rename a place.
+ * Coverage describes the view and does not classify the source of the water. */
+function landscapeName(biome: number, coverage: number, deepest: number) {
+	if (coverage >= 90) return deepest >= 1 ? 'Open Water' : 'Shallows';
+	if (coverage >= 40) return deepest >= 1 ? 'Shoreline' : 'Wetlands';
+	if (coverage >= 20 && deepest >= 1) return 'Waterfront';
+	const land = PIT_WORLD.biomes[biome] ?? 'wilds';
+	return land.charAt(0).toUpperCase() + land.slice(1);
+}
+
 export function surveyableRoom(x: number, y: number): boolean {
 	return Math.max(Math.abs(x), Math.abs(y)) <= PIT_WORLD.maxRoom;
 }
@@ -119,8 +145,6 @@ export function chartRoom(pures: MobpitPures, job: PitRoomContext, guide = false
 	const terrain = pures.terrain(job);
 	const { biome, open, obstacles, danger, boss } = pures.pitRoom(job);
 	const tile = chartTile(terrain, biome);
-	if (!guide) return { ...tile, guide: undefined };
-	const { places } = pures.fieldGuide(job);
 	// Area from cell centres, excluding neighbouring overlap samples and holes.
 	let wet = 0, surveyed = 0, deepest = 0;
 	for (let y = -HALF + terrain.cell / 2; y < HALF; y += terrain.cell) {
@@ -134,6 +158,9 @@ export function chartRoom(pures: MobpitPures, job: PitRoomContext, guide = false
 		}
 	}
 	const coverage = surveyed ? Math.round(wet * 100 / surveyed) : 0;
-	return { ...tile, guide: { biome, open, obstacles, places, coverage, deepest, danger, boss } };
+	const name = atlasName(job) ?? landscapeName(biome, coverage, deepest);
+	if (!guide) return { ...tile, name, guide: undefined };
+	const { places } = pures.fieldGuide(job);
+	return { ...tile, name, guide: { name, biome, open, obstacles, places, coverage, deepest, danger, boss } };
 }
 export type RoomGuide = NonNullable<ReturnType<typeof chartRoom>['guide']>;
