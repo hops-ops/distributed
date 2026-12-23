@@ -227,7 +227,12 @@ impl RoomMovement {
             .obstacles
             .iter()
             .map(|o| (o.x, o.y, o.r))
-            .chain(sites.cylinders().map(|([x, y], r, _)| (x, y, r)))
+            .chain(
+                sites
+                    .cylinders()
+                    .chain(sites.ledge())
+                    .map(|([x, y], r, _)| (x, y, r)),
+            )
             .collect();
         Self {
             context,
@@ -1798,6 +1803,9 @@ fn add_room_solids(
     mut ground: Colliders,
     sites: living::Sites,
 ) -> Colliders {
+    for (p, r, top) in sites.ledge() {
+        ground.push(Collider::cylinder(p, r, top).on_layers(LAYER_SOLID));
+    }
     for (p, r, rise) in sites.cylinders() {
         if let Some((h, _)) = ground.terrain().and_then(|t| t.height_at(p)) {
             ground.push(Collider::cylinder(p, r, h + rise).on_layers(LAYER_SOLID));

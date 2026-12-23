@@ -12,7 +12,7 @@ fn main() -> io::Result<()> {
         .clamp(0, 100);
     let out = io::stdout();
     let mut out = io::BufWriter::new(out.lock());
-    writeln!(out,"room,biome,z,min,marginal_ice,permanent_ice,garden,forge,fig,wet_gates,deep_gates,depth_cells,storm_offset")?;
+    writeln!(out,"room,biome,z,min,marginal_ice,permanent_ice,garden,forge,fig,wet_gates,deep_gates,depth_cells,storm_offset,fall_m,fall_facing,fall_cold_min,fall_cold_max,homes,house_m")?;
     for x in -radius..=radius {
         for y in -radius..=radius {
             let ctx = PitRoomContext {
@@ -59,7 +59,26 @@ fn main() -> io::Result<()> {
             );
             let lateral = (front.centre[0] - living::world(&ctx, p)[0]) * front.heading[1]
                 - (front.centre[1] - living::world(&ctx, p)[1]) * front.heading[0];
-            writeln!(out,"{x}.{y},{},{:.2},{deepest:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{wet},{dive},{deep},{lateral:.1}",layout.biome,h(p),
+            let fall = nearest(sites.fall.map(|s| s.pool));
+            let [facing, min, max] = sites.fall.map_or([-1., 0., 0.], |s| {
+                let polar = ((p[0] - s.pool[0]) * s.forward[0] + (p[1] - s.pool[1]) * s.forward[1])
+                    / fall.max(0.01);
+                let q = living::world(&ctx, s.pool);
+                let cold =
+                    std::array::from_fn::<_, 16, _>(|i| living::cold(ctx.seed, q, i as f64 * 96.));
+                [
+                    polar,
+                    cold.iter().copied().fold(1., f32::min),
+                    cold.into_iter().fold(0., f32::max),
+                ]
+            });
+            let homes = layout.obstacles.iter().filter(|o| o.look == 4);
+            let house = homes
+                .clone()
+                .map(|o| nearest(Some([o.x, o.y])))
+                .fold(99., f32::min);
+            let count = homes.count();
+            writeln!(out,"{x}.{y},{},{:.2},{deepest:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{wet},{dive},{deep},{lateral:.1},{fall:.2},{facing:.2},{min:.2},{max:.2},{count},{house:.2}",layout.biome,h(p),
                 cold.iter().copied().fold(0.,f32::max),cold.iter().copied().fold(1.,f32::min),
                 nearest(sites.garden.map(|g|g.center)),nearest(sites.smithy),nearest(sites.tree))?;
         }

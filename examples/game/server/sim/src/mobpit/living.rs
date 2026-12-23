@@ -171,6 +171,8 @@ pub fn ice_center(index: usize) -> [f32; 2] {
         .map(|c| (c as f32 + 0.5) * ROOM_SIZE / ICE_RES as f32 - arena::HALF)
 }
 
+mod falls;
+pub use falls::FallSite;
 mod ice;
 pub use ice::{
     ice_cover, ice_thickness, snowline_height, thickness_for_cover, IceSite, SOLID_COVER,
@@ -403,6 +405,7 @@ pub struct Sites {
     pub garden: Option<GardenSite>,
     pub smithy: Option<[f32; 2]>,
     pub tree: Option<[f32; 2]>,
+    pub fall: Option<FallSite>,
 }
 impl Sites {
     pub fn new(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain) -> Self {
@@ -487,11 +490,14 @@ impl Sites {
             None
         };
         let tree = find(14005, 0.49, smithy);
-        Self {
+        let mut result = Self {
             garden,
             smithy,
             tree,
-        }
+            fall: None,
+        };
+        result.fall = falls::survey(ctx, layout, &result, ground);
+        result
     }
 
     pub fn plot(&self, [x, y]: [f32; 2]) -> Option<usize> {
@@ -512,6 +518,10 @@ impl Sites {
         ]
         .into_iter()
         .flatten()
+    }
+
+    pub fn ledge(&self) -> impl Iterator<Item = ([f32; 2], f32, f32)> {
+        self.fall.into_iter().flat_map(FallSite::ledge)
     }
 
     pub fn workshop(&self, [x, y]: [f32; 2]) -> bool {

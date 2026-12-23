@@ -171,6 +171,7 @@ fn the_authority_and_render_survey_pick_the_same_physical_sites() {
         assert_eq!(art.garden, server.garden);
         assert_eq!(art.tree, server.tree);
         assert_eq!(art.smithy, server.smithy);
+        assert_eq!(art.fall, server.fall);
         for (count, site) in
             totals
                 .iter_mut()
@@ -185,4 +186,46 @@ fn the_authority_and_render_survey_pick_the_same_physical_sites() {
         }
     }
     assert!(totals.iter().all(|n| *n > 0));
+}
+
+#[test]
+fn the_spring_ledge_stops_players_and_lasers_but_leaves_the_plunge_pool_open() {
+    use crate::mobpit::{PitInput, PitState, LAYER_SOLID};
+    use distributed_game::collide::Ray;
+
+    let ctx = room(0, -3);
+    let movement = RoomMovement::new(ctx);
+    let ledge = movement.sites().fall.expect("a spring");
+    let [x, y] = ledge.pool;
+    let [dx, dy] = ledge.forward;
+    let shot = |z| Ray::new([x, y, z], [-dx, -dy, 0.], 2.5).mask(LAYER_SOLID);
+    let world = movement.colliders();
+    let hit = world
+        .raycast(&shot(ledge.height - 0.1))
+        .expect("hits the rock");
+    let range = (x - hit.point[0]).hypot(y - hit.point[1]);
+    assert!((1.1..1.5).contains(&range));
+    assert!(world.raycast(&shot(ledge.height + 0.1)).is_none());
+    let mut player = PitState {
+        x,
+        y,
+        z: BASIN.level(),
+        ..Default::default()
+    };
+    for _ in 0..50 {
+        player = movement.step(
+            player,
+            PitInput {
+                mx: (-127. * dx).round() as i8,
+                my: (-127. * dy).round() as i8,
+                ..Default::default()
+            },
+        );
+        for (p, radius, _) in ledge.ledge() {
+            assert!(
+                (player.x - p[0]).hypot(player.y - p[1]) >= radius + arena::PLAYER_RADIUS - 0.001
+            );
+        }
+    }
+    assert!((player.x - x).hypot(player.y - y) > 0.2);
 }
