@@ -7,6 +7,7 @@ type Address = (i32, i32);
 type Focus = (u32, i32, i32);
 
 const RANGE: i32 = 2;
+pub(crate) const MAX_ROOMS: usize = (2 * RANGE as usize + 1).pow(2);
 
 pub(crate) struct RoomWindow {
     pub wanted: HashSet<Address>,

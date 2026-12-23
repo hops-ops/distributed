@@ -190,6 +190,7 @@ impl Environment {
         let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
+        let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let bank = format!(
             "{}\n{}\n{}",
             include_str!("climate.wgsl"),
@@ -206,7 +207,7 @@ impl Environment {
                 &bank,
                 include_str!("sediment.wgsl"),
                 "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
-                &[&field, &water.shore_buffer],
+                &[&field, &water.shore_buffer, &wildfire.scorch],
                 &[
                     (&gravel.view, &gravel.sampler),
                     (&finishes.pigment.view, &finishes.pigment.sampler),
@@ -264,7 +265,6 @@ impl Environment {
                 .map_err(|e| e.to_string())?,
         ));
         let fire = fire::Flames::new(gpu, &field).await?;
-        let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let dome = dome(gpu, &field, &clouds.atlas, &relief).await?;
         let rain = rain::Rain::new(gpu, &field).await?;
         let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;

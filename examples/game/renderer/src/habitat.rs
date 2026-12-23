@@ -520,118 +520,13 @@ impl CoverScars {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn pristine(&self) -> bool {
         *self == Self::default()
     }
 
     pub(crate) fn at(&self, position: [f32; 2]) -> Scar {
         Scar::decode(self.0[Scar::index(game_sim::mobpit::living::uv(position))])
-    }
-}
-
-/// Thin ash patches rest on the same sampled collision bed as the
-/// dead crowns. Root placement already omits gardens and paving, and the
-/// sheet follows the dry bed through the full period of soil recovery.
-pub(crate) fn append_ash(
-    mesh: &mut Cover,
-    placements: &[Root],
-    terrain: &RoomTerrain,
-    scars: &CoverScars,
-) {
-    use botany::{Organ, PlantTexture};
-    if scars.pristine() {
-        return;
-    }
-    const SIDE: usize = 80;
-    const STEP: f32 = 0.5;
-    let mut burn = [0_u8; SIDE * SIDE];
-    for root in placements.iter().filter(|r| {
-        r.pebble.is_none()
-            && r.strand != Some(botany::Strand::Driftwood)
-            && !r.species.info().aquatic()
-    }) {
-        let [x, _, z] = root.position;
-        let scar = scars.at([x, z]);
-        if scar.char <= 0.01 {
-            continue;
-        }
-        let chance = grid::unit(root.seed ^ 0x93b7);
-        if chance > scar.char * 0.90 {
-            continue;
-        }
-        let ix = ((x + HALF) / STEP).floor() as i32;
-        let iz = ((z + HALF) / STEP).floor() as i32;
-        let range = if root.undergrowth { 0 } else { 1 };
-        for j in iz - range..=iz + range {
-            for i in ix - range..=ix + range {
-                if i < 0 || j < 0 || i >= SIDE as i32 || j >= SIDE as i32 {
-                    continue;
-                }
-                let px = -HALF + (i as f32 + 0.5) * STEP;
-                let pz = -HALF + (j as f32 + 0.5) * STEP;
-                if (px - x).hypot(pz - z) > 0.48 {
-                    continue;
-                }
-                let grade = (scars.at([px, pz]).char * 7.).round() as u8;
-                let idx = j as usize * SIDE + i as usize;
-                burn[idx] = burn[idx].max(grade);
-            }
-        }
-    }
-    for (cell, grade) in burn.into_iter().enumerate().filter(|(_, grade)| *grade > 0) {
-        let rand = |salt| grid::unit(distributed_game_world::variation(cell as u32 ^ salt));
-        let x = -HALF + (cell % SIDE) as f32 * STEP + 0.25 + (rand(41) - 0.5) * 0.16;
-        let z = -HALF + (cell / SIDE) as f32 * STEP + 0.25 + (rand(82) - 0.5) * 0.16;
-        let height = 0.012 + rand(962) * 0.006;
-        let sample = |x, z| {
-            terrain
-                .surface(x, z)
-                .filter(|(h, _)| water_depth(*h) <= 0.)
-                .map(|(h, _)| [x, h + height, z])
-        };
-        let Some(center) = sample(x, z) else { continue };
-        let char = f32::from(grade) / 7.;
-        let radius = (0.28 + 0.16 * rand(113)) * (0.58 + 0.42 * char);
-        const SIDES: usize = 8;
-        let mut rim = [([0.; 3], [0.; 2]); SIDES];
-        let mut dry = true;
-        for (i, edge) in rim.iter_mut().enumerate() {
-            let a =
-                rand(9) * std::f32::consts::TAU + i as f32 * std::f32::consts::TAU / SIDES as f32;
-            let r = radius * (0.78 + 0.35 * rand(318 + i as u32 * 709));
-            let (s, c) = a.sin_cos();
-            let Some(position) = sample(x + r * c, z + r * s) else {
-                dry = false;
-                break;
-            };
-            *edge = (position, [0.5 + c * 0.5, 0.5 + s * 0.5]);
-        }
-        if !dry {
-            continue;
-        }
-        let tone = 0.09 + 0.05 * rand(371);
-        let color = [tone, tone * 0.80, tone * 0.57].map(|v| v + 0.065 * (1. - char));
-        let rim_color = [
-            color[0] * 1.45 + 0.06,
-            color[1] * 1.38 + 0.035,
-            color[2] * 1.35 + 0.01,
-        ];
-        let first = mesh.positions.len() as u32 / 3;
-        for (position, uv, c) in std::iter::once((center, [0.5, 0.5], color)).chain(
-            rim.into_iter()
-                .map(|(position, uv)| (position, uv, rim_color)),
-        ) {
-            mesh.positions.extend(position);
-            mesh.colors.extend(c);
-            mesh.wind.extend([0., 0.]);
-            mesh.organs.push(Organ::Tissue);
-            mesh.maps.push(PlantTexture::Surface);
-            mesh.texcoords.extend(uv);
-        }
-        for i in 0..SIDES as u32 {
-            mesh.indices
-                .extend([first, first + 1 + (i + 1) % SIDES as u32, first + 1 + i]);
-        }
     }
 }
 
@@ -1005,19 +900,6 @@ mod tests {
         let mesh_time = start.elapsed();
         let burned_mesh = Cover::grow_detail(&during, Detail::Near);
         assert!(burned_mesh.triangle_count() < healthy_mesh.triangle_count());
-        let mut ash = Cover::default();
-        append_ash(&mut ash, &roots, &ground, &CoverScars::default());
-        assert_eq!(ash.triangle_count(), 0);
-        let mut symbols = [b'0'; CELLS];
-        symbols[cell] = b'_';
-        let scar = CoverScars::from_woodland(std::str::from_utf8(&symbols).unwrap());
-        append_ash(&mut ash, &roots, &ground, &scar);
-        assert!(ash.triangle_count() > 0 && ash.triangle_count() <= 512);
-        for &[x, y, z] in ash.positions.as_chunks::<3>().0 {
-            let (bed, _) = ground.surface(x, z).unwrap();
-            assert!((0.011..=0.019).contains(&(y - bed)));
-            assert!(water_depth(bed) <= 0.);
-        }
         if let Some(garden) = game_sim::mobpit::living::garden(&ctx, &layout, &ground) {
             assert!(roots.iter().all(|root| !garden_reserved(
                 garden,

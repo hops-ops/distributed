@@ -1216,12 +1216,6 @@ impl RoomChunk {
                     exposed_bank,
                 );
             }
-            habitat::append_ash(
-                &mut batch,
-                &self.placements,
-                &self.terrain,
-                &self.living.scars,
-            );
             if let Some(garden) = &self.living.sites.garden {
                 habitat::append_garden(
                     &mut batch,

@@ -19,5 +19,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.roughness=clamp(roughness*(1.-.43*wet)-rock.z*.08+.09*exposed,.31,.96);
     let up=max(dot(result.normal,normalize(-s.view_position)),.0);
     result.emissive+=pow(1.-up,3.)*wet*climate.haze.rgb*vec3(.065,.094,.13);
+    result.roughness=mix(result.roughness,.94,cinders.x*(1.-wet)*.88);
+    result.emissive+=vec3(2.2,.29,.019)*cinders.y;
     return result;
 }

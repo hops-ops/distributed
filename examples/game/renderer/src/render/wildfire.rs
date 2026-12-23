@@ -2,6 +2,7 @@
 //! rooms own no GPU fire resources. Each occupied cell chooses a stable site
 //! and contributes at most one volume, sound and point-light candidate.
 use super::*;
+use crate::scorch;
 use distributed_game_world::ecology::{woodland::Scar, Front};
 use game_sim::{grid, mobpit::living};
 
@@ -25,6 +26,8 @@ pub(super) struct Wildfire {
     slots: Vec<Object3D>,
     trails: firebrands::Trails,
     params: GpuBuffer,
+    pub scorch: GpuBuffer,
+    survey: scorch::Survey,
     burns: Vec<Parcel>,
     ash: Vec<Parcel>,
     pub emitters: Vec<fire::Emitter>,
@@ -82,7 +85,11 @@ impl Wildfire {
             n.render_order = 8;
             slots.push(node);
         }
+        let scorch = GpuBuffer::zeroed(gpu.renderer(), scorch::BYTES as u64, BufferAccess::Read)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
+            scorch,
+            survey: scorch::Survey::default(),
             slots,
             trails: firebrands::Trails::new(gpu, climate).await?,
             params,
@@ -101,6 +108,7 @@ impl Wildfire {
         clock: &life::Clock,
     ) -> Result<(), String> {
         self.trails.advance(gpu, rooms, listener, clock)?;
+        self.survey.begin();
         self.burns.clear();
         self.ash.clear();
         self.emitters.clear();
@@ -122,6 +130,9 @@ impl Wildfire {
                 continue;
             }
             let ctx = &room.context;
+            self.survey.record(ctx.x, ctx.y, &room.living.trees, |i| {
+                burn_point(room, i).map(|(point, _)| point)
+            });
             for (index, c) in room.living.trees.bytes().enumerate() {
                 let scar = Scar::decode(c);
                 if scar.heat <= 0. {
@@ -236,6 +247,11 @@ impl Wildfire {
                 .get_mut(slot)
                 .map_err(|e| e.to_string())?
                 .visible = false;
+        }
+        if let Some(bytes) = self.survey.update() {
+            self.scorch
+                .write(gpu.renderer(), 0, bytes)
+                .map_err(|e| e.to_string())?;
         }
         self.visible = n;
         if n > 0 {

@@ -1,12 +1,46 @@
 // The cut bed, bank and shore history share a water datum. All texture
 // frequencies wrap on the 32-room phase lattice, including negative rooms.
-@group(1) @binding(2) var gravel_map:texture_2d<f32>;
-@group(1) @binding(3) var gravel_sampler:sampler;
-@group(1) @binding(4) var land_colors:texture_2d_array<f32>;
-@group(1) @binding(5) var land_color_sampler:sampler;
-@group(1) @binding(6) var land_shapes:texture_2d_array<f32>;
-@group(1) @binding(7) var land_shape_sampler:sampler;
+@group(1) @binding(2) var<storage,read> burn_data:array<u32>;
+@group(1) @binding(3) var gravel_map:texture_2d<f32>;
+@group(1) @binding(4) var gravel_sampler:sampler;
+@group(1) @binding(5) var land_colors:texture_2d_array<f32>;
+@group(1) @binding(6) var land_color_sampler:sampler;
+@group(1) @binding(7) var land_shapes:texture_2d_array<f32>;
+@group(1) @binding(8) var land_shape_sampler:sampler;
 var<private> regional_soil:vec4<f32>;
+var<private> cinders:vec2<f32>;
+
+// A cell can be part river, part hillside. Centre each irregular patch
+// on the dry fuel point, then join the ash across adjacent cells. Fetch
+// the wrapped address but measure distance in unwrapped metres so even
+// the -1/0 room transition samples the other side of the fire.
+fn fire_ground(p:vec2<f32>,grain:f32,drift:f32)->vec2<f32>{
+    let seed=floor(p*.25);
+    var cover=vec2(0.);
+    for(var dy=-1;dy<=1;dy++){
+        for(var dx=-1;dx<=1;dx++){
+            let index=vec2<i32>(seed)+vec2(dx,dy);
+            let wrapped=((index%320)+320)%320;
+            let room=wrapped/10;
+            let tile=burn_data[1u+u32(room.y*32+room.x)];
+            if tile==0u {continue;}
+            let local=wrapped%10;
+            let word=burn_data[tile+u32(local.y*10+local.x)];
+            if word==0u {continue;}
+            let item=unpack4x8unorm(word);
+            let delta=p-(vec2<f32>(index)+item.xy)*4.;
+            let distance=length(delta);
+            // The radii remain below the four-metre lookup reach, even
+            // at the roughest edge or when a tree sits astride a boundary.
+            let radius=clamp(2.29+.74*drift+grain*.83,.93,3.08);
+            let scar=max(item.z,item.w*.72);
+            let amount=scar*(1.-smoothstep(.33*radius,radius+.67,distance));
+            let coal=item.w*(1.-smoothstep(.26,radius*.83,distance));
+            cover=max(cover,vec2(amount,coal));
+        }
+    }
+    return cover;
+}
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{return p;}
 
 fn river_mix(s:VertexOut)->vec4<f32>{
@@ -107,6 +141,24 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let stranded=bank.y*exposed*(.12+.88*bubbles)*.44;
     let frozen=clamp(.67*bank.y+.39*bank.z,0.,1.);
     let foam=mix(stranded,frozen,bank.w);
-    let ground=mix(sand,vec3(.82,.94,.92),foam);
+    var ground=mix(sand,vec3(.82,.94,.92),foam);
+    if burn_data[0]!=0u && height>0. {
+        // Fresh soot is black, the cooler leeward pockets retain pale ash.
+        // Keep the mineral and relief detail underneath. Wet banks extinguish
+        // the glowing fragments independently of the old charcoal stain.
+        let grit=clamp((fine-.84)*5.,-1.,1.);
+        let streaks=clamp(mottling*.63+(soil-.84)*2.4,-1.,1.);
+        let burn=fire_ground(p,grit,streaks)*smoothstep(0.,.11,height);
+        let charred=smoothstep(.035,.89,burn.x*(1.+.25*grit+.13*mottling));
+        let ash=smoothstep(-.26,.84,streaks-.54*grit+.31*stones.z)*(1.-.68*burn.y);
+        let carbon=mix(vec3(.035,.022,.020),vec3(.27,.25,.23),ash*.87);
+        let black=carbon*relief*(.84+.14*grit+.18*stones.w)*(1.-.46*wet);
+        let crust=mix(ground*vec3(.56,.37,.21),black,smoothstep(.03,.48,burn.x));
+        ground=mix(ground,crust,charred*.96);
+        let pulse=.71+.29*sin(climate.field.x*4.8+21.*soil+streaks*4.);
+        let cracks=1.-smoothstep(.008,.09,abs(soil-fine-.076));
+        let coal=burn.y*burn.y*(.022+cracks*cracks*smoothstep(.14,.71,grit)*1.7);
+        cinders=vec2(charred,coal*pulse*(1.-wet)*detail);
+    }
     return vec4(mix(ground,vec3(.78,.86,.93)*(.9+.1*relief),frost*.79),1.);
 }

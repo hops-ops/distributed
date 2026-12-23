@@ -24,6 +24,9 @@ mod room_window;
 mod room_memory;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod scorch;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod discharge;
 
 #[cfg(any(target_arch = "wasm32", test))]
