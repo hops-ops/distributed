@@ -22,6 +22,8 @@
 use std::cell::RefCell;
 
 pub mod drainage;
+mod field_guide;
+pub use field_guide::{field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark};
 pub mod living;
 use drainage::BASIN;
 

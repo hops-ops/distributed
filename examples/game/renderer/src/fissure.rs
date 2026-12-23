@@ -29,7 +29,7 @@ fn key(ctx: &PitRoomContext, hole: usize) -> u32 {
 /// already a dry cut in the drainage topology, and the sheet is below both
 /// the water table and any floor which can support players.
 pub(crate) fn active(ctx: &PitRoomContext, layout: &PitRoomLayout, hole: usize) -> bool {
-    layout.holes.get(hole).is_some() && layout.biome <= 1 && key(ctx, hole) % 5 < 3
+    game_sim::mobpit::volcanic_fissure(ctx, layout, hole).is_some()
 }
 
 #[derive(Debug, Default, PartialEq)]

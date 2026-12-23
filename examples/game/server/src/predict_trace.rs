@@ -424,6 +424,7 @@ pub fn traces() -> Value {
         "abi": distributed_game::prediction::ABI_VERSION,
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
