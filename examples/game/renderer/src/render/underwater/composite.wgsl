@@ -41,9 +41,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let transmission=exp(-absorption*path);
     let daylight=water_light();
     let beam=clamp(climate.solar.w,0.,1.);
-    let ambient=daylight*exp(-eye_depth*(.08+.16*(1.-column.surface.z)));
-    let scatter=water_scatter()*ambient;
-    var color=raw*transmission+scatter*(1.-transmission);
+    let clarity=column.surface.z;
+    let ambient=daylight*exp(-eye_depth*(.065+.14*(1.-clarity)));
+    // More light arrives from the ceiling of the column. At grazing
+    // angles the full length of water still veils distant silhouettes.
+    let sky_fill=.83+.40*smoothstep(-.34,.42,ray.y);
+    let scatter=water_scatter()*ambient*sky_fill;
+    // This viewport is the game's display-referred unorm target. Decode
+    // before mixing radiance so a red fin remains visible at arm's length.
+    // Shorten the effective exposure near the bright air/water boundary.
+    let adaptation=1.+(.27+.33*clarity)*smoothstep(.03,.9,eye_depth);
+    let incident=raw*raw*adaptation;
+    var color=incident*transmission+scatter*scatter*(1.-transmission);
     let sunray=water_refracted_sun();
     let hit=u.camera.xyz+ray*distance_to_hit;
     let reached=distance_to_hit<exit && distance_to_hit<40. && hit.y<column.surface.x-.02;
@@ -56,9 +65,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let normal=cross(dx,dy);
     let facing=abs(dot(normal/max(.00001,length(normal)),-sunray));
     if reached && climate.sun.y>.025 {
-        let depth_gain=exp(-depth_below*(.23+.32*(1.-column.surface.z)));
-        let focus=max(0.,caustic-.32)*depth_gain*facing*daylight*column.surface.z*(.08+.92*beam);
-        color+=raw*vec3(.50,.88,.83)*focus*.76*transmission;
+        let depth_gain=exp(-depth_below*(.145+.32*(1.-clarity)));
+        let focus=smoothstep(.10,.83,caustic)*depth_gain*facing*daylight*clarity*(.17+.83*beam);
+        let tint=vec3(.50,.91,1.);
+        color+=(incident+vec3(.046))*tint*focus*1.72*transmission;
     }
     // Integrate shafts through the same clipped view segment, projecting
     // suspended scattering to the current wave-focusing pattern above it.
@@ -77,10 +87,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let layer=exp(-h*(.24+.27*(1.-column.surface.z))-d*.19);
             shafts+=beam*layer;
         }
-        let gain=shafts*.53*(1.-exp(-path*.72))*phase_gain*daylight*(.06+.94*beam);
-        let tint=mix(vec3(.16,.34,.46),vec3(.22,.53,.47),column.surface.w);
-        color+=tint*gain*(.55+.45*column.surface.z);
+        let gain=shafts*.53*(1.-exp(-path*.72))*phase_gain*daylight*(.11+.89*beam);
+        let tint=mix(vec3(.13,.39,.54),vec3(.19,.53,.58),column.surface.w);
+        color+=tint*tint*gain*(.55+.45*clarity);
     }
     // Tiny wave lensing and absorption rise smoothly through the meniscus.
-    return vec4(color,immersion);
+    return vec4(sqrt(max(color,vec3(0.))),immersion);
 }

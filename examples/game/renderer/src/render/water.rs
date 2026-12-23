@@ -278,6 +278,7 @@ impl WaterRenderer {
         gpu: &mut GpuApp,
         rooms: &HashMap<(i32, i32), RoomChunk>,
         (_, x, y): (u32, i32, i32),
+        submerged: bool,
     ) -> Result<(), String> {
         // A distant warp may alias the thirty-two-room phase lattice.
         // Adjacent cuts (including -1 to 0) retain both wake and droplets.
@@ -349,7 +350,6 @@ impl WaterRenderer {
                 )));
                 let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
                 node.scale.z = -1.;
-                node.render_order = -2;
                 node.name = "Connected water".into();
                 self.sheet = Some(sheet);
             }
@@ -357,10 +357,13 @@ impl WaterRenderer {
             self.drawn.clone_from(&self.visible);
         }
         if let Some(sheet) = self.sheet {
-            gpu.scene_mut()
-                .get_mut(sheet)
-                .map_err(|e| e.to_string())?
-                .position = Vector3::new(
+            let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+            // From below, capture the shore's translucent effects before the
+            // surface refracts the view. Otherwise flames and weather paint
+            // straight through total internal reflection at grazing angles.
+            // Order 16 still composites the water column and 17 the bubbles.
+            node.render_order = if submerged { 15 } else { -2 };
+            node.position = Vector3::new(
                 f64::from(self.origin.0 - x) * f64::from(ROOM_SIZE),
                 0.,
                 f64::from(y - self.origin.1) * f64::from(ROOM_SIZE),

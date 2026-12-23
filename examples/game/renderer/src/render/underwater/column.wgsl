@@ -10,17 +10,18 @@ fn water_immersion()->f32 {
 fn water_absorption()->vec3<f32> {
     // Longer red wavelengths disappear first. Cold/silty water also
     // removes more of the blue and green light than a clear lagoon.
-    let clear=mix(vec3(.78,.22,.13),vec3(.58,.13,.095),column.surface.w);
-    let turbid=mix(vec3(1.15,.49,.37),vec3(.96,.46,.31),column.surface.w);
+    let clear=mix(vec3(.57,.23,.15),vec3(.43,.16,.11),column.surface.w);
+    let turbid=mix(vec3(1.15,.56,.48),vec3(.96,.49,.43),column.surface.w);
     return mix(turbid,clear,column.surface.z);
 }
 fn water_scatter()->vec3<f32> {
-    let cold=mix(vec3(.064,.135,.157),vec3(.027,.137,.206),column.surface.z);
-    let warm=mix(vec3(.095,.182,.133),vec3(.026,.312,.293),column.surface.z);
+    let cold=mix(vec3(.089,.21,.239),vec3(.037,.25,.39),column.surface.z);
+    let warm=mix(vec3(.132,.253,.206),vec3(.024,.385,.50),column.surface.z);
     return mix(cold,warm,column.surface.w);
 }
 fn water_light()->f32 {
-    return (.22+.78*climate.sun.w)*(1.-.44*climate.air.x)+.18*climate.moon.w+.55*climate.optics.x;
+    let diffuse=smoothstep(-.12,.36,climate.sun.y);
+    return (.29+.48*climate.sun.w+.33*diffuse)*(1.-.39*climate.air.x)+.22*climate.moon.w+.55*climate.optics.x;
 }
 fn water_hash(p:vec2<f32>)->f32 {
     var q=fract(p.xyx*vec3(.1031,.1030,.0973));

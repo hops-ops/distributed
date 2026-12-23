@@ -2735,7 +2735,8 @@ impl Inner {
                     .map_err(|e| e.to_string())?
                     .position;
                 let current = self.rooms.get(&(origin.1, origin.2));
-                env.set_underwater(self.clock.submerged(&self.rooms, origin, eye));
+                let column = self.clock.submerged(&self.rooms, origin, eye);
+                env.set_underwater(column);
                 env.set_storm(current.and_then(|r| self.clock.storm(r, self.follow, &self.rooms)));
                 env.cold = if self.clock.mode == 1 {
                     current.map_or(0., |r| {
@@ -2757,7 +2758,12 @@ impl Inner {
                     env.cycle.weather.clock.season = (year * 4.) as u8 % 4;
                     env.cycle.weather.clock.day = 1 + ((year * 365.) as u32 + 90) % 365;
                 }
-                env.water.sync_surface(&mut self.gpu, &self.rooms, origin)?;
+                env.water.sync_surface(
+                    &mut self.gpu,
+                    &self.rooms,
+                    origin,
+                    column.is_some_and(|w| w.level > eye.y as f32),
+                )?;
             }
             let boss_distance = self
                 .focus
