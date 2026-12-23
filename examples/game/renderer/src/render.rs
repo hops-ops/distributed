@@ -417,6 +417,19 @@ impl PitRenderer {
             )
     }
 
+    /// Read once, when the player first reaches an open bed. Keep the
+    /// catalogue and preview silhouettes keyed to the same native recipes.
+    #[wasm_bindgen(js_name=gardenSeeds)]
+    pub fn garden_seeds(&self) -> String {
+        let seeds: Vec<_> = (1..=game_sim::mobpit::living::SEED_COUNT)
+            .filter_map(|id| {
+                let species = botany::garden_seed_species(id)?.info();
+                Some((id, habitat::garden_seed_name(id)?, species.scientific_name))
+            })
+            .collect();
+        serde_json::to_string(&seeds).expect("fixed garden seed labels")
+    }
+
     /// Current water surfaces, sampled ice and known landmarks for the map.
     #[wasm_bindgen(js_name=chartSurvey)]
     pub fn chart_survey(&self) -> String {
@@ -1224,6 +1237,7 @@ impl RoomChunk {
                     detail,
                     season,
                     std::array::from_fn(|i| self.living.crops[i]),
+                    self.living.plantings,
                     self.living.cutaway,
                     &self.living.scars,
                 );
@@ -1870,6 +1884,7 @@ impl Inner {
             if self.environment.is_some() && entity.mine && entity.kind == "player" {
                 self.clock.travel = entity.travel & game_sim::mobpit::living::MODE;
                 self.clock.feet = [entity.x, entity.y, entity.z];
+                self.clock.airborne = entity.airborne;
                 self.clock.contact = entity.ambient;
                 self.audio_velocity = [entity.vx, entity.vy];
                 entity.k = String::from("controlled");

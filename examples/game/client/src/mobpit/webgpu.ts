@@ -59,6 +59,7 @@ const CLICK_SLOP_PX = 5;
 type PitView = HabitatRenderer & {
 	observeLife(packet: string): void;
 	worldInfo(): string;
+	gardenSeeds(): string;
 	chartSurvey(): string;
 	free(): void;
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
@@ -237,7 +238,7 @@ window.addEventListener('pageshow', (event) => {
 });
 
 function rendererAction(action: () => void): void {
-	if (stopped) return;
+	if (stopped || !activeView) return;
 	try {
 		action();
 	} catch (error) {
@@ -403,7 +404,7 @@ void loadRenderer()
 
 function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
 	let view = initial;
-	let remounting = false;
+	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
@@ -440,7 +441,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
-	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome()) : undefined;
+	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -473,7 +474,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			lodOn = on;
 			rendererAction(() => view.setLod(on));
 		},
-		'l'
+		habitats ? undefined : 'l'
 	);
 	hud.toggle(
 		'Wake rooms in reach (doorway neighbours you walk up to)',
@@ -536,12 +537,12 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			});
 		}
 	});
-	if (habitats) panels.setSurvey(() => view.chartSurvey());
+	if (habitats) panels.setSurvey(() => activeView?.chartSurvey() ?? '[]');
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
 	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 	if (!field) {
-		const applyMotion = () => view.setReducedMotion(reduceMotion.matches);
+		const applyMotion = () => activeView?.setReducedMotion(reduceMotion.matches);
 		applyMotion();
 		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
 	}
@@ -601,10 +602,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		crossing.delete(key);
 	});
 
-	const sampler = new InputSampler(window, host?.paused);
-	activeSampler = sampler;
 	const signal = inputEvents.signal;
-	const living = habitats ? expedition(params, signal, host?.paused) : undefined;
+	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), () => !!remounting || !!host?.paused()) : undefined;
+	const sampler = new InputSampler(window, () => !!host?.paused() || !!living?.browsing());
+	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let fireQueued = false;
@@ -672,7 +673,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			delayMs: 0
 		};
 		const now = performance.now();
-		if (host?.paused()) fireQueued = false;
+		if (travel?.sowing) {
+			input = { ...input, buttons: (input.buttons & (BUTTON.aim | BUTTON.explore)) | travel.sowing };
+		}
+		if (host?.paused() || travel?.sowing || living?.browsing()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, first);
 			if (shot !== undefined) {
@@ -1015,35 +1019,38 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		pit,
 		rooms: panels.rooms,
 		boards: panels.boards,
-		renderer: view,
-		cameraState: () => Array.from(view.cameraState()),
-		setCamera: (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius),
+		get renderer() { return activeView; },
+		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
+		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
-			remounting = true;
+			if (remounting || stopped) return;
+			// Telemetry and player input can arrive while the old Wasm object
+			// has been released but the new adapter is still mounting.
+			const camera = Array.from(view.cameraState());
+			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
+			remounting = { camera, effects: Array.from(view.effectStats()) };
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
+				if (stopped) return;
 				view.dispose();
 				releaseRenderer();
 				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
-				if (!field) view.setReducedMotion(reduceMotion.matches);
 				activeView = view;
+				if (stopped) { releaseRenderer(); return; }
+				view.setCamera(camera[0], camera[1], camera[2]);
+				view.setView(mode);
+				if (mode === 'first') view.look((view.aimYaw() - yaw) / LOOK_PX.first, -pitch / LOOK_PX.first);
+				view.setLod(lodOn);
+				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
-				if (stopped) releaseRenderer();
+				living?.invalidate();
 			} catch (error) {
 				recover(error);
 				throw error;
 			} finally {
-				remounting = false;
+				remounting = undefined;
 			}
-			const page = window.mobpit as {
-				renderer: PitView;
-				cameraState: () => number[];
-				setCamera: (alpha: number, beta: number, radius: number) => void;
-			};
-			page.renderer = view;
-			page.cameraState = () => Array.from(view.cameraState());
-			page.setCamera = (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius);
 			return view.info();
 		},
 		feel: () => ({
@@ -1052,7 +1059,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
 			effects: effects.size,
 			pools: (() => {
-				const [beams, liveBeams, sparks, liveSparks, markers, liveMarkers, created, reused, meshes] = Array.from(view.effectStats());
+				const [beams, liveBeams, sparks, liveSparks, markers, liveMarkers, created, reused, meshes] = remounting?.effects ?? view.effectStats();
 				return {
 					beams: { size: beams, active: liveBeams },
 					sparks: { size: sparks, active: liveSparks },

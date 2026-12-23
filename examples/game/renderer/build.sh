@@ -24,6 +24,8 @@ packs="$PWD/target/materials"
 cargo run --release --locked --manifest-path ../../../Cargo.toml \
 	-p distributed_game_world --features bake --example bake_materials -- \
 	--gpu --size 192 --out "$packs"
+cargo run --release --locked --manifest-path ../../../Cargo.toml \
+	-p distributed_game_world --features bake --example bake_garden -- "$packs/garden.png"
 
 # The authenticated host loads the same renderer module as the standalone page.
 dest=../sveltekit/static/mobpit-renderer
@@ -34,6 +36,7 @@ cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
 for dir in ../client/public/mobpit-renderer "$dest"; do
 	cp ../../../distributed_game_world/THIRD_PARTY_NOTICES.md "$dir/"
 	cp audio/sound-worklet.js target/wasm32-unknown-unknown/release/mobpit_audio.wasm "$dir/"
+	cp "$packs/garden.png" "$dir/"
 	mkdir -p "$dir/materials"
 	cp "$packs"/{*.rgba,manifest.json} "$dir/materials/"
 done

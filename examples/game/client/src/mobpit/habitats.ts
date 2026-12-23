@@ -53,7 +53,7 @@ function options(select: HTMLSelectElement, choices: string[], wanted: string | 
 	select.value = wanted && choices.includes(wanted) ? wanted : fallback;
 }
 
-export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void) {
+export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void) {
 	const heading = habitatHeading(signal);
 	const { compass, button, clock } = heading;
 	const panel = document.createElement('section');
@@ -92,6 +92,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		</section>
 		<section role="tabpanel" id="land-options" aria-labelledby="land-tab">
 			<label>Planting<select name="plants"><option value="auto">Local climate</option></select></label>
+			<button class="habitat-seeds" type="button" aria-haspopup="dialog">Browse seeds · I</button>
 			<details class="habitat-concept region">
 				<summary>Landscape materials from an image</summary>
 				<div class="concept-panel region-panel"></div>
@@ -148,7 +149,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>X</dt><dd>Hold to dive, release to surface</dd>
 				<dt>E</dt><dd>Dash or break thin ice</dd>
 				<dt>L</dt><dd>Point to the next local landmark</dd>
-				<dt>M</dt><dd>Chart water routes and ice</dd>
+				<dt>I</dt><dd>Choose seeds and replant harvested beds</dd>
+				<dt>M</dt><dd>Chart water routes, ice and fires</dd>
 				<dt>H</dt><dd>Hide the interface</dd>
 			</dl>
 		</section>
@@ -350,6 +352,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		clock.blur();
 	}
 	compass.onclick = () => show(panel.hidden);
+	panel.querySelector<HTMLButtonElement>('.habitat-seeds')!.onclick = browseSeeds;
 	button.onclick = cycle;
 	clock.onclick = nextHour;
 	panel.querySelector('button')!.onclick = () => show(false);

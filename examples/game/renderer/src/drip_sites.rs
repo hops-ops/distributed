@@ -101,6 +101,7 @@ mod tests {
             Detail::Near,
             Season::Summer,
             [1.; 3],
+            [game_sim::mobpit::living::Planting::default(); 3],
             false,
             &CoverScars::default(),
         );

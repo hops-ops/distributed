@@ -8,7 +8,9 @@ pub(crate) use fields::{profile as field_profile, FieldPlan};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use garden::append_garden;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use garden::{append_garden, append_garden_structure, garden_plot_name};
+pub(crate) use garden::{
+    append_garden, append_garden_structure, garden_plot_name, garden_seed_name,
+};
 
 use crate::hydrology::water_depth;
 pub(crate) use distributed_game_world::botany::Mesh as Cover;

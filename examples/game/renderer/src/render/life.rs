@@ -12,7 +12,7 @@ use distributed_game_world::{
         vortex::{seed_phase, VortexState},
     },
 };
-use game_sim::mobpit::living::{self, Sites, Workshop};
+use game_sim::mobpit::living::{self, Planting, Sites, Workshop};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +25,8 @@ pub(super) struct Observation {
     cracks_hi: u32,
     workshop: u32,
     crops: u32,
+    #[serde(default)]
+    plantings: u32,
     woodland: String,
     #[serde(default)]
     airborne: String,
@@ -45,6 +47,7 @@ pub(super) struct RoomLife {
     flash_epoch: u32,
     orchard_y: f32,
     pub crops: [f32; 4],
+    pub plantings: [Planting; 3],
     pub age: f32,
     /// The undamaged forest's seeded cohort, independent of seasonal growth.
     stand_age: f32,
@@ -83,6 +86,7 @@ impl RoomLife {
                 terrain.surface(tree[0], tree[1]).map_or(0., |s| s.0) + 0.86 * root.height
             }),
             crops: [1.; 4],
+            plantings: [Planting::default(); 3],
             age: 0.7,
             stand_age: 0.33
                 + 0.62 * game_sim::grid::unit(game_sim::grid::mix(ctx.seed, 1834, ctx.x, ctx.y)),
@@ -114,6 +118,7 @@ impl RoomLife {
             cracks: u64::from(o.cracks_hi) << 32 | u64::from(o.cracks_lo),
             forge: Workshop::decode(o.workshop),
             crops: o.crops.to_le_bytes().map(|v| f32::from(v) / 255.),
+            plantings: living::unpack_plantings(o.plantings),
             trees: o.woodland,
         };
         self.last_estimate = o.epoch;
@@ -141,7 +146,13 @@ impl RoomLife {
         let grade = |v: f32| (v * 7.).floor() as i32;
         let scars = habitat::CoverScars::from_woodland(&sample.trees)
             .with_harvest_sites(&sample.trees, self.sites);
-        self.rebuild |= self.crops.map(grade) != crops.map(grade) || self.scars != scars;
+        // A replacement can keep exactly the same growth band. Rebuild its
+        // geometry once, never for the seconds ticking off the planting offer.
+        let form = |p: Planting| (p.seed, p.sown);
+        self.rebuild |= self.crops.map(grade) != crops.map(grade)
+            || self.scars != scars
+            || self.plantings.map(form) != sample.plantings.map(form);
+        self.plantings = sample.plantings;
         self.scars = scars;
         self.trees.clone_from(&sample.trees);
         self.crops = crops;
@@ -244,6 +255,7 @@ pub(super) struct Clock {
     pub reduced: bool,
     pub travel: u8,
     pub feet: [f32; 3],
+    pub airborne: bool,
     pub contact: u32,
     preview: f64,
     preview_origin: Option<[f64; 2]>,
@@ -526,6 +538,15 @@ fn nearest_fire(
         .map(|(_, point)| point)
 }
 
+#[derive(serde::Serialize)]
+struct BedInfo {
+    plot: usize,
+    within: bool,
+    name: &'static str,
+    remaining: u8,
+    seconds: u32,
+}
+
 /// Flat, read-only view consumed by the expedition HUD. Serialize from the
 /// typed fields directly on each observation, without allocating a JSON DOM.
 #[derive(serde::Serialize)]
@@ -550,6 +571,8 @@ struct ExpeditionInfo {
     design: bool,
     local_home: bool,
     plots: [f32; 4],
+    varieties: [u8; 3],
+    bed: Option<BedInfo>,
     broken: u32,
     heat: f32,
     smithing: bool,
@@ -622,6 +645,7 @@ impl Clock {
                 None => "low moisture",
             }
         });
+        let mut bed_info = None;
         let action = if self.travel == living::DIVE {
             "Release X to surface".to_owned()
         } else if self.travel == living::ICE {
@@ -670,10 +694,9 @@ impl Clock {
                 _ => "Launch pad cooling".to_owned(),
             }
         } else if let Some(i) = if is_tree { Some(3) } else { plot } {
-            let name = sites
-                .garden
-                .filter(|_| i != 3)
-                .map_or("figs", |g| habitat::garden_plot_name(&g, i));
+            let name = sites.garden.filter(|_| i != 3).map_or("figs", |g| {
+                habitat::garden_plot_name(&g, i, r.plantings[i].seed)
+            });
             let site = if is_tree {
                 sites.tree
             } else {
@@ -682,6 +705,17 @@ impl Clock {
             let site_scar = site
                 .map(|position| Scar::at(&r.trees, living::uv(position)))
                 .unwrap_or_default();
+            if i < 3 && !site_scar.harvest_blocked() {
+                bed_info = Some(BedInfo {
+                    plot: i,
+                    name,
+                    remaining: r.plantings[i].remaining,
+                    seconds: living::REGROW[i],
+                    within: self.travel == living::FOOT
+                        && !self.airborne
+                        && sites.garden.is_some_and(|g| g.contains(x, y)),
+                });
+            }
             if site_scar.harvest_blocked() {
                 format!("{} recovering", name)
             } else if r.crops[i] < 1. {
@@ -741,6 +775,8 @@ impl Clock {
             design,
             local_home: home.is_some_and(|h| h.owner == [ctx.x, ctx.y]),
             plots: r.crops,
+            varieties: r.plantings.map(|p| p.seed),
+            bed: bed_info,
             broken: r.cracks.count_ones(),
             heat: r.forge.heat,
             smithing: sites.workshop(p),

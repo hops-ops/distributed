@@ -2,7 +2,7 @@
 //! age the last observation with the same bounded recovery as a sleeping
 //! authority. A fresh observation always replaces this visual estimate.
 use distributed_game_world::ecology::woodland::{Firebrand, Scar};
-use game_sim::mobpit::living::{Workshop, CRACK_SECONDS, FRUIT_TIME, REGROW};
+use game_sim::mobpit::living::{Planting, Workshop, CRACK_SECONDS, FRUIT_TIME, REGROW};
 
 /// The room clock has whole-second precision. Flights also carry the
 /// quarter of the second they were sampled in. Anchor each new sample
@@ -44,6 +44,7 @@ pub(crate) struct Snapshot {
     pub cracks: u64,
     pub forge: Workshop,
     pub crops: [f32; 4],
+    pub plantings: [Planting; 3],
     pub trees: String,
 }
 
@@ -76,6 +77,9 @@ impl Snapshot {
             .zip(REGROW.into_iter().chain([FRUIT_TIME]))
         {
             *crop = (*crop + dt / span as f32).min(1.);
+        }
+        for (plot, progress) in result.plantings.iter_mut().zip(result.crops) {
+            *plot = plot.after_sleep(elapsed, progress >= 1.);
         }
         result.trees.clear();
         for cell in self.trees.bytes() {
@@ -125,19 +129,38 @@ mod tests {
                 ..Default::default()
             },
             crops: [0.; 4],
+            plantings: [
+                Planting {
+                    seed: 17,
+                    remaining: 15,
+                    sown: false,
+                },
+                Planting {
+                    seed: 28,
+                    remaining: 0,
+                    sown: true,
+                },
+                Planting::default(),
+            ],
             trees: "7".repeat(100),
         };
         assert!(seen.at(199).is_none() && seen.at(202).is_none());
         assert!(seen.at(206).unwrap().forge.stage == 5);
+        assert_eq!(seen.at(206).unwrap().plantings[0].remaining, 9);
         let after = seen.at(218).unwrap();
         assert_eq!(after.forge.stage, 0);
         assert_eq!(after.crops[1], 0.25);
+        assert_eq!(after.plantings[0].remaining, 0);
+        assert!(after.plantings[1].sown);
         assert_eq!(after.cracks, seen.cracks);
         let cooled = Scar::decode(after.trees.as_bytes()[0]);
         assert_eq!(cooled.heat, 0.);
         assert!(cooled.char > 0.8);
         assert_eq!(seen.at(200 + CRACK_SECONDS).unwrap().cracks, 0);
         assert_eq!(seen.at(272).unwrap().crops, [1.; 4]);
+        let mature = seen.at(272).unwrap().plantings;
+        assert_eq!(mature.map(|p| p.seed), [17, 28, 0]);
+        assert!(!mature[1].sown);
         assert!(!seen.at(600).unwrap().transient());
         // No feedback from a later estimate into the source packet.
         assert_eq!(seen.at(218).unwrap().trees, after.trees);

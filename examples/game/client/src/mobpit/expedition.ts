@@ -5,6 +5,7 @@ import type { RenderedEntity } from '@hops-ops/distributed/game';
 import { parseRoom } from './client.ts';
 import { habitatShortcut } from './habitat-heading.ts';
 import { destinations, destinationName } from './survey-marks.ts';
+import { seedCatalog, type Bed } from './seed-catalog.ts';
 import './expedition.css';
 
 type XY = [number, number];
@@ -30,6 +31,8 @@ export type ExpeditionInfo = {
 	smithing: boolean;
 	elapsed: number;
 	plots: number[];
+	varieties: number[];
+	bed?: Bed | null;
 	heat: number;
 	metal: number;
 	stage: number;
@@ -73,7 +76,7 @@ function landmark(place: Place, info: ExpeditionInfo): string {
 }
 type Player = { rx: number; ry: number; x: number; y: number; dead: boolean };
 
-export function expedition(params: URLSearchParams, signal: AbortSignal, paused?: () => boolean) {
+export function expedition(params: URLSearchParams, signal: AbortSignal, catalogue: () => string, paused?: () => boolean) {
 	const layer = document.createElement('div');
 	layer.className = 'field-actions';
 	layer.innerHTML = `
@@ -88,6 +91,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 		<button class="field-use" type="button" hidden></button>
 		<button class="field-dive" type="button" hidden>Hold to dive</button>`;
 	document.body.append(layer);
+	const seeds = seedCatalog(layer, catalogue, signal);
 	const message = layer.querySelector<HTMLElement>('.field-message')!;
 	const use = layer.querySelector<HTMLButtonElement>('.field-use')!;
 	const work = layer.querySelector<HTMLElement>('.field-work')!;
@@ -139,6 +143,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 		if (e.code === 'KeyF') f = tap = true;
 		if (e.code === 'KeyX') x = true;
 		if (e.code === 'KeyL') next();
+		if (e.code === 'KeyI' && !document.querySelector('.pit-rooms.chart-open')) seeds.open();
 	}, { signal });
 	window.addEventListener('keyup', e => {
 		if (e.code === 'KeyF') f = false;
@@ -161,6 +166,14 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 
 	return {
 		announce,
+		browseSeeds() { if (!paused?.()) seeds.open(); },
+		browsing: seeds.browsing,
+		invalidate() {
+			previous = '';
+			info = undefined;
+			seeds.update(undefined, current, true);
+			reset();
+		},
 		markHome() {
 			if (!origin || !info?.design || !info.home) return;
 			// Preserve the chosen building through room handoffs even if
@@ -171,19 +184,26 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 			announce('House marked · L to change landmark');
 		},
 		sample() {
-			if (paused?.()) reset();
-			const result = { interact: f || tap, dive: x || hold, dash };
+			const blocked = paused?.() || seeds.browsing();
+			const sowing = seeds.take();
+			if (blocked || sowing) reset();
+			const result = { interact: f || tap, dive: x || hold, dash, sowing: blocked ? 0 : sowing };
 			tap = dash = false;
 			return result;
 		},
 		read() { return info; },
 		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number) {
-			if (me === undefined) return;
+			if (me === undefined) {
+				seeds.update(undefined, '', true);
+				return;
+			}
 			const id = me.rx + '.' + me.ry;
 			if (id !== current) {
 				if (current && !markedHome && target !== 'wildfire') target = undefined;
 				origin = [me.rx, me.ry];
 				current = id;
+				seeds.update(undefined, id, true);
+				info = undefined;
 				previous = '';
 				lastSample = 0;
 			}
@@ -194,8 +214,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					if (!isPit(row) || row.stale) continue;
 					const at = parseRoom(row.zoneId);
 					if (!at) continue;
-					const { epoch, strike, cracksLo, cracksHi, crops, workshop, woodland, airborne } = pitFields(row);
-					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, workshop, woodland, airborne });
+					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne } = pitFields(row);
+					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne });
 				}
 				const packet = JSON.stringify(frames);
 				if (packet !== previous || now - refreshed > 1250) {
@@ -205,6 +225,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				}
 				const hadFire = info?.wildfire;
 				info = JSON.parse(view.worldInfo()) as ExpeditionInfo;
+				seeds.update(info.bed, id, me.dead || !!paused?.() || !info.epoch);
 				if (!info.epoch) return;
 				if (markedHome && !info.design) {
 					markedHome = undefined;

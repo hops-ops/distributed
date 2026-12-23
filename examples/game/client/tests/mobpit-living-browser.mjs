@@ -328,9 +328,30 @@ test('ice carries the player until a dash fractures it, and a harvested plot sta
 		assert.deepEqual(ice.errors, []);
 		await ice.page.close();
 		const { page, errors } = await visit(h, 'Gardener', 'pit.-12.18', { find: 'garden', roots: '1' });
+		// Browsing the collection is free of gameplay actions. No image
+		// transfer is needed for a player who never opens it.
+		assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(r => r.name.endsWith('/garden.png'))), false);
+		await page.keyboard.press('KeyI');
+		const collection = page.getByRole('dialog', { name: 'Seed collection' });
+		await collection.waitFor();
+		const choice = collection.locator('.seed-grid button');
+		assert.equal(await choice.count(), 10);
+		await page.keyboard.press('Digit2');
+		assert.equal(await choice.count(), 9);
+		await page.keyboard.press('Digit3');
+		assert.equal(await choice.count(), 12);
+		await page.keyboard.press('ArrowRight');
+		assert.equal(await collection.locator('.seed-grid [aria-pressed=true]').getAttribute('value'), '21');
+		await page.keyboard.press('Digit1');
+		await collection.getByRole('button', { name: 'Beetroot', exact: true }).click();
+		await collection.getByRole('button', { name: 'Keep selection' }).click();
+		await page.waitForFunction(() => performance.getEntriesByType('resource').some(r => r.name.endsWith('/garden.png') && r.decodedBodySize > 1000));
 		await page.keyboard.down('KeyW');
 		try {
-			await action(page, 'Harvest');
+			await page.waitForFunction(() => {
+				const w = window.mobpit.feel().world;
+				return w.bed?.within && w.action.includes('Harvest');
+			}, null, { timeout: 9000 });
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
@@ -339,6 +360,27 @@ test('ice carries the player until a dash fractures it, and a harvested plot sta
 		const index = await page.evaluate(() => window.mobpit.feel().world.plots.slice(0, 3).findIndex(p => p < 0.1));
 		assert.ok(index >= 0, 'the picked vegetable was removed from the shared bed');
 		await page.waitForFunction(i => window.mobpit.feel().world.plots[i] > 0.04, index, { timeout: 9000 });
+		await page.locator('.seed-offer').click();
+		assert.equal(await collection.locator('.seed-choice strong').textContent(), 'Beetroot');
+		await collection.getByRole('button', { name: 'Plant now' }).click();
+		const planted = i => {
+			const w = window.mobpit.feel().world;
+			return w?.varieties?.[i] === 2 && w.bed?.remaining === 0 && w.action.includes('Beetroot growing');
+		};
+		await page.waitForFunction(planted, index, { timeout: 5000 });
+		const before = await page.evaluate(() => window.mobpit.cameraState());
+		await page.evaluate(async () => {
+			const g = window.mobpit;
+			const remount = g.remountRenderer();
+			g.cameraState();
+			await new Promise(resolve => requestAnimationFrame(resolve));
+			g.feel();
+			g.cameraState();
+			await remount;
+		});
+		await page.waitForFunction(planted, index, { timeout: 7000 });
+		assert.deepEqual(await page.evaluate(() => window.mobpit.cameraState()), before);
+		assert.ok(await page.locator('.seed-offer').isHidden());
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
