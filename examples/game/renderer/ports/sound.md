@@ -9,10 +9,10 @@ The source projects are MIT-licensed. The world crate contains the required thir
 
 ## Host interface
 
-`distributed_game_world::sound::Soundscape` combines a continuous weather bed, local fire voices, delayed thunder strikes and one-shot acoustic cues. It owns every DSP state and its sample clock, while the host owns the audio device and permission to play. It can render planar or interleaved f32 PCM.
+`distributed_game_world::sound::Soundscape` combines a continuous weather and water beds, local fire voices, delayed thunder strikes and one-shot acoustic cues. It owns every DSP state and its sample clock, while the host owns the audio device and permission to play. It can render planar or interleaved f32 PCM.
 
 ```rust
-use distributed_game_world::sound::{FireCue, FireProfile, FireSource, Soundscape, WeatherAudio};
+use distributed_game_world::sound::{FireCue, FireProfile, FireSource, Soundscape, WeatherAudio, WaterAudio, WaterfallAudio};
 
 let mut mix = Soundscape::new(48_000, 6138);
 mix.set_weather(WeatherAudio {
@@ -20,6 +20,12 @@ mix.set_weather(WeatherAudio {
     wind: 0.4,
     storm: 0.3,
     shelter: 0.1,
+    ..Default::default()
+});
+mix.set_water(WaterAudio {
+    falls: [WaterfallAudio { strength: 0.6, distance: 8.0, pan: -0.4 }, WaterfallAudio::default()],
+    surf: 0.3,
+    surf_pan: 0.5,
     ..Default::default()
 });
 mix.set_fire_sources(&[FireSource {
@@ -54,6 +60,8 @@ The host should only create or resume the browser audio context from an authoriz
 | Natural control changes | Random drift between targets, 64-frame control cadence, smoothed rain/wind/snow/shelter, runoff attack and longer decay, independent directional wind-wash |
 | Discrete wet sounds | Bounded twenty-voice pool for rain, leaf crackle, roof, eaves and pipes, with damp impacts with swept bubble resonance and satellite splash |
 | Wading and landings | Eight stereo voices synthesize short water impacts. Local foot motion, depth, impact strength, speed and camera-relative pan shape each one. |
+| Falling and breaking water | Two restrained stereo cascade voices follow measured discharge and the squared unfrozen fraction. Spatially weighted rendered crest height, curl and foam drive the surf wash. Moving skiffs produce aerated hull wash from their actual velocity. |
+| Underwater listening | Camera depth and submerged diving-body depth smoothly reduce environmental treble and level with cascaded low-pass filters. Gentle pressure noise and bubble resonance follow immersion and swimmer motion. |
 | Thunder | Sample-accurate acoustic onset, seeded crack envelope and multi-cluster low pressure body, distance-dependent air loss, eight filtered stereo echo taps, shelter smoothing and foreground ducking |
 | Fire timbre catalog | All 29 source profiles, exact source gains, band centers/widths, crack rates, space, breath and spool characteristics |
 | Fire excitation | Coupled pressure, low modes, decorrelated air bands, clustered hairline fractures, leaky whistles, gas pockets, shell/cavity resonators and short stereo reflection lines |
@@ -65,17 +73,17 @@ The original fire profile index order is wood, embers, stove, barrel, torch, sco
 
 ## Browser integration
 
-The `mobpit_audio` crate in `examples/game/renderer/audio` builds an import-free WebAssembly guest. The browser creates its AudioContext and downloads the guest on an explicit Sound checkbox gesture. `sound-worklet.js` performs synchronous calls to the Rust mixer on the audio thread. The main-thread `habitat-sound.ts` transfers a 45-float control record at up to 30 Hz. The first 40 values carry weather, roof and runoff, the anchored strike and up to three nearby fire sources. The last five carry a footfall ID, strength, depth, speed and pan. The guest checks event IDs so repeated control frames trigger each contact and strike once. The worklet reads planar stereo PCM from the guest’s exported memory. Volume acts on the native output gain. Visibility suspension, opt-out, remount and re-enable are handled by the browser controller. This integration is used by the WebGPU habitat page.
+The `mobpit_audio` crate in `examples/game/renderer/audio` builds an import-free WebAssembly guest. The browser creates its AudioContext and downloads the guest on an explicit Sound checkbox gesture. `sound-worklet.js` performs synchronous calls to the Rust mixer on the audio thread. The main-thread `habitat-sound.ts` transfers a 57-float control record at up to 30 Hz. The first 40 values carry weather, roof and runoff, the anchored strike and up to three nearby fire sources. Values 40–44 retain the footfall ID, strength, depth, speed and pan. Values 45–50 carry two waterfall strengths, distances and pans, values 51–54 carry surf and skiff energy and pans, and values 55–56 carry immersion and movement. Water source collection runs only when the controller requests a frame. Continuous water and underwater synthesis use fixed, seeded filter voices with no per-sample allocation. Dry inactive voices are skipped. The guest checks event IDs so repeated control frames trigger each contact and strike once. The worklet reads planar stereo PCM from the guest’s exported memory. Volume acts on the native output gain. Visibility suspension, opt-out, remount and re-enable are handled by the browser controller. This integration is used by the WebGPU habitat page.
 
 The reusable DSP retains all ten cue families and offline scoring. Scene-specific one-shot scoring is a host API. The Babylon fallback currently has its own simpler presentation path.
 
 ## Numerical checks
 
-The native sound tests cover all 29 profiles against source-derived RMS fixtures, seeded stereo output, exact block-boundary independence, all ten cue families, scored impact isolation, spatial attenuation/pan, loop boundary length and fades, delayed thunder sample onset, distant treble loss, long reflection tail, weather gust movement and seasonal/shelter bands, overlapping eight-strike headroom at 8/44.1/48/96 kHz, and a mixed six-voice weather/fire scene through voice retirement. The tests exercise the native Rust PCM engine.
+The native sound tests cover all 29 profiles against source-derived RMS fixtures, seeded stereo output, exact block-boundary independence, all ten cue families, scored impact isolation, spatial attenuation/pan, loop boundary length and fades, delayed thunder sample onset, distant treble loss, long reflection tail, weather gust movement and seasonal/shelter bands, overlapping eight-strike headroom at 8/44.1/48/96 kHz, a mixed six-voice weather/fire scene through voice retirement, cascade distance/pan/freeze attenuation, distinct surf and skiff timbres, underwater treble and power loss, smooth release to silence, and block-boundary invariance across repeated water control packets. Water controls have been checked at 8/44.1/48/96/192 kHz. The tests exercise the native Rust PCM engine.
 
 A separate direct comparison with the two original standalone ES DSP modules generated three seconds of 24 kHz PCM. With identical controls cast to binary32 at the host boundary, diffuse weather, thunder alone and their combined stereo render differed from the JavaScript source by at most about `5.96e-8` per sample. The raw Firey synthesis and ten cue-family evaluations matched source output to float rounding precision. The Afterburner phase comparison with original decimal controls versus binary32 Rust inputs had a maximum difference of about `3.1e-6`. The durable Rust tests retain reference-derived RMS fixtures and acoustic relationships.
 
-The worklet guest has native ABI, control validation, strike and footfall de-duplication tests. The isolated headless Chromium test `examples/game/client/tests/mobpit-habitat-controls-browser.mjs` observes actual post-gain PCM, no audio downloads before opt-in, mute/unmute, close/restart, remount and reduced-motion behavior. The wet crossing test checks the footfall stream through the change in room ownership.
+The worklet guest has native ABI, control validation, spatial water and underwater control tests, and strike and footfall de-duplication tests. The isolated headless Chromium test `examples/game/client/tests/mobpit-habitat-controls-browser.mjs` observes actual post-gain PCM, no audio downloads before opt-in, mute/unmute, close/restart, remount and reduced-motion behavior. The wet crossing test checks the footfall stream through the change in room ownership.
 
 ```bash
 cargo test -p distributed_game_world --lib sound::

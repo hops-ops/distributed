@@ -426,6 +426,52 @@ impl Surf {
     pub fn impacts(&self) -> &[SurfImpact] {
         &self.impacts
     }
+    /// Water audio uses the same visible crest height, curl and foam
+    /// as the GPU sheet. Survey only the bounded resident crest list
+    /// when the opt-in audio frame is requested.
+    pub fn sound_wash(
+        &self,
+        rooms: &HashMap<RoomKey, RoomChunk>,
+        origin: (u32, i32, i32),
+        listener: Vector3,
+        right: Vector3,
+        seconds: f64,
+    ) -> [f32; 2] {
+        let shift = world_origin(origin);
+        let listener = listener + shift;
+        let mut survey = Survey { rooms, seconds };
+        let mut wash = 0.;
+        let mut stereo = 0.;
+        for strand in &self.sites {
+            let site = &strand.site;
+            let Some(state) = self.states.get(&site.key) else {
+                continue;
+            };
+            if !survey
+                .at(site.point)
+                .is_some_and(|sample| sample.level - sample.bed > 0.1)
+            {
+                continue;
+            }
+            let delta = Vector3::new(
+                site.point[0] + f64::from(site.direction[0] * state.offset) - listener.x,
+                0.,
+                site.point[1] + f64::from(site.direction[1] * state.offset) - listener.z,
+            );
+            let distance = delta.length() as f32;
+            if distance > 45. {
+                continue;
+            }
+            let energy = (0.72 * state.height + 0.33 * state.foam)
+                * (0.25 + 0.75 * state.curl.max(state.foam))
+                * site.exposure
+                / (1. + (distance / 13.).powi(2));
+            wash += energy;
+            stereo += energy * right.dot(delta.normalize_or_zero()).clamp(-1., 1.) as f32;
+        }
+        [wash.min(1.), if wash > 0. { stereo / wash } else { 0. }]
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "shared per-frame sea clock, world survey and vessel inputs"

@@ -1,7 +1,7 @@
 //! Import-free stereo guest for an AudioWorklet. No audio device, JavaScript
 //! callbacks, DOM access or host imports are needed by the synthesis code.
 //!
-//! The renderer sends a `Float32Array` of **45 values**, in this order:
+//! The renderer sends a `Float32Array` of **57 values**, in this order:
 //!
 //! - 0..10: rain, wind, storm, snow, shelter, drips, gutter, season, gust,
 //!   wind pan. Optional drips/gutter use a negative value for automatic levels.
@@ -14,6 +14,10 @@
 //!   unused. The two ID halves preserve an exact u32 in float32 transport.
 //! - 40..45: the last fresh wading contact's id, strength, depth in metres,
 //!   speed in metres/second and listener-relative pan. A zero id is silent.
+//! - 45..51: two waterfalls (flow after freeze, distance, pan).
+//! - 51..53: breaking surf energy and pan.
+//! - 53..55: skiff wash energy and pan.
+//! - 55..57: listener immersion and swim movement, normalized.
 //!
 //! `audio_init` resets an instance at the AudioContext sample rate. The host
 //! writes the frame to `audio_frame_ptr`, then calls `audio_update`. It asks
@@ -21,7 +25,9 @@
 //! copies the left and right buffers from their respective pointers. Calls
 //! are synchronous, on one worklet thread; the host accesses the exported
 //! memory only between calls and refreshes its views after memory grows.
-use distributed_game_world::sound::{FireProfile, FireSource, Soundscape, WeatherAudio};
+use distributed_game_world::sound::{
+    FireProfile, FireSource, Soundscape, WaterAudio, WaterfallAudio, WeatherAudio,
+};
 use std::cell::RefCell;
 
 mod layout;
@@ -140,12 +146,26 @@ impl Guest {
         synth.set_fire_sources(&sources[..count]);
         // Frames arrive in order over one message port. A contact persists
         // across several control frames to tolerate missed animation frames.
-        let contact = &values[layout::FIRE_END..];
+        let contact = &values[layout::FIRE_END..layout::CONTACT_END];
         let id = id_half(contact[0]);
         if id != 0 && id != self.last_splash {
             self.last_splash = id;
             synth.splash(contact[1], contact[2], contact[3], contact[4]);
         }
+        let falls = &values[layout::CONTACT_END..layout::FALL_END];
+        synth.set_water(WaterAudio {
+            falls: std::array::from_fn(|i| WaterfallAudio {
+                strength: falls[3 * i],
+                distance: falls[3 * i + 1],
+                pan: falls[3 * i + 2],
+            }),
+            surf: values[layout::FALL_END],
+            surf_pan: values[layout::FALL_END + 1],
+            skiff: values[layout::SURF_END],
+            skiff_pan: values[layout::SURF_END + 1],
+            immersion: values[layout::SKIFF_END],
+            motion: values[layout::SKIFF_END + 1],
+        });
     }
     fn render(&mut self, count: usize) -> usize {
         let count = count.min(MAX_FRAMES);
@@ -266,7 +286,7 @@ mod tests {
             guest.init(48000, 19);
             guest.apply();
         }
-        a.frame[40..].copy_from_slice(&[42., 2., 0.46, 5., 0.35]);
+        a.frame[40..layout::CONTACT_END].copy_from_slice(&[42., 2., 0.46, 5., 0.35]);
         b.frame = a.frame;
         a.apply();
         b.apply();
@@ -292,6 +312,31 @@ mod tests {
         assert_ne!(a.left, b.left);
     }
     #[test]
+    fn water_controls_produce_spatial_water_without_weather_or_contact_events() {
+        let mut guest = Guest::empty();
+        guest.init(48000, 9);
+        guest.frame[layout::CONTACT_END..layout::FALL_END]
+            .copy_from_slice(&[1., 2., -0.8, 0., 0., 0.]);
+        guest.apply();
+        for _ in 0..15 {
+            guest.render(2048);
+        }
+        let power = |samples: &[f32]| samples.iter().map(|x| x * x).sum::<f32>();
+        assert!(power(&guest.left) > 3. * power(&guest.right));
+        guest.frame[layout::CONTACT_END..].fill(0.);
+        guest.apply();
+        for _ in 0..40 {
+            guest.render(2048);
+        }
+        assert!(guest.left.iter().all(|v| *v == 0.));
+        guest.frame[layout::SKIFF_END..].copy_from_slice(&[1., 1.]);
+        guest.apply();
+        guest.render(2048);
+        assert!(power(&guest.left) > 0.0001);
+        assert!(guest.left.iter().all(|v| v.is_finite() && v.abs() < 0.96));
+    }
+
+    #[test]
     fn raw_guest_survives_uninitialized_and_invalid_controls() {
         let mut guest = Guest::empty();
         assert_eq!(guest.render(MAX_FRAMES + 1), MAX_FRAMES);
@@ -301,7 +346,7 @@ mod tests {
         guest.apply();
         guest.render(128);
         assert!(guest.left[..128].iter().all(|v| v.is_finite()));
-        assert_eq!(audio_frame_len(), 45);
+        assert_eq!(audio_frame_len(), 57);
         assert_eq!(audio_max_frames(), MAX_FRAMES as u32);
         assert!(!audio_frame_ptr().is_null());
         assert!(!audio_left_ptr().is_null());

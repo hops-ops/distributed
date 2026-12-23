@@ -1,11 +1,13 @@
 //! Deterministic streaming stereo environmental synthesis. No browser or
 //! audio device is owned here. Hosts supply environmental controls and read
 //! PCM in their own audio callback or scheduled buffers.
+mod ambience;
 mod cues;
 mod fire;
 mod water;
 mod weather;
 
+pub use ambience::{WaterAudio, WaterfallAudio};
 pub use cues::{render_fire_sound, FireBurst, FireCue, FireSoundOptions};
 pub use fire::{FireProfile, FireSynth};
 pub use weather::{WeatherAudio, WeatherMixer};
@@ -225,6 +227,7 @@ pub struct Soundscape {
     cues: Vec<CueVoice>,
     next_cue: u32,
     water: water::WaterMixer,
+    ambience: ambience::Ambience,
 }
 impl Soundscape {
     pub fn new(sample_rate: u32, seed: u32) -> Self {
@@ -237,7 +240,11 @@ impl Soundscape {
             cues: Vec::with_capacity(16),
             next_cue: 0,
             water: water::WaterMixer::new(rate, seed),
+            ambience: ambience::Ambience::new(rate, seed),
         }
+    }
+    pub fn set_water(&mut self, state: WaterAudio) {
+        self.ambience.update(state);
     }
     pub fn set_weather(&mut self, state: WeatherAudio) {
         self.weather.update(state);
@@ -335,6 +342,7 @@ impl Soundscape {
             }
         }
         self.water.mix_into(&mut sample);
+        self.ambience.mix_into(&mut sample);
         [limit(sample[0]), limit(sample[1])]
     }
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {

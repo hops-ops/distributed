@@ -31,6 +31,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 mod atmosphere;
+mod audio;
 mod cascade;
 mod clouds;
 #[path = "render/underwater/camera.rs"]
@@ -463,7 +464,10 @@ impl PitRenderer {
         let Ok(camera) = inner.gpu.scene().get(inner.camera) else {
             return vec![0.; crate::audio_layout::FRAME_LEN];
         };
-        env.sound_frame(inner.follow, camera.quaternion * Vector3::new(1., 0., 0.))
+        let right = camera.quaternion * Vector3::new(1., 0., 0.);
+        let mut frame = env.sound_frame(inner.follow, right);
+        audio::append_water(&inner, env, camera.position, right, &mut frame);
+        frame
     }
 
     #[wasm_bindgen(js_name = setReducedMotion)]
@@ -1182,6 +1186,7 @@ struct Body {
 struct Inner {
     clock: life::Clock,
     vessels: Vec<surf::VesselFrame>,
+    audio_velocity: [f32; 2],
     diving: f64,
     dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
@@ -1312,6 +1317,7 @@ impl Inner {
             materials: HashMap::new(),
             clock: life::Clock::default(),
             vessels: Vec::new(),
+            audio_velocity: [0.; 2],
             diving: 0.,
             dive_boom: None,
             rooms: HashMap::new(),
@@ -1685,6 +1691,7 @@ impl Inner {
     fn sync(&mut self, json: &str, dt_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         self.vessels.clear();
+        self.audio_velocity = [0.; 2];
         let mut seen = HashSet::new();
         for mut entity in drawn {
             // An authority handoff changes network IDs, but the controlled
@@ -1692,6 +1699,7 @@ impl Inner {
             if self.environment.is_some() && entity.mine && entity.kind == "player" {
                 self.clock.travel = entity.travel & game_sim::mobpit::living::MODE;
                 self.clock.feet = [entity.x, entity.y, entity.z];
+                self.audio_velocity = [entity.vx, entity.vy];
                 entity.k = String::from("controlled");
             }
             if entity.kind != "player" && entity.kind != "mob" && entity.kind != "ghost" {

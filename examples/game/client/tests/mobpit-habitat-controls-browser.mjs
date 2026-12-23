@@ -249,7 +249,7 @@ test('environmental audio is opt-in, responds to volume and survives a renderer 
 			const data = window.mobpit.renderer.soundFrame();
 			return Array.from(data);
 		});
-		assert.equal(samples.length, 45);
+		assert.equal(samples.length, 57);
 		assert.ok(samples.every(Number.isFinite));
 		assert.ok(samples[0] > 0.7 && samples[2] > 0.7);
 		assert.equal(samples[10], 0, 'explicitly disabled lightning must emit no strike');

@@ -516,8 +516,14 @@ impl Environment {
                 0.8,
             ]);
         }
-        frame[crate::audio_layout::FIRE_END..].copy_from_slice(&self.water.footfall(right));
+        frame[crate::audio_layout::FIRE_END..crate::audio_layout::CONTACT_END]
+            .copy_from_slice(&self.water.footfall(right));
         frame
+    }
+
+    pub fn camera_water_depth(&self, eye: Vector3) -> f32 {
+        self.submerged
+            .map_or(0., |frame| (frame.level - eye.y as f32).max(0.))
     }
 
     pub fn room(
