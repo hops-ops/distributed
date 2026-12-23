@@ -213,6 +213,13 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.equal(await control(page, 'fire').inputValue(), 'off');
 		assert.equal(await control(page, 'sea').inputValue(), 'squall');
 		assert.ok(Math.abs(await page.evaluate(() => window.mobpit.renderer.solarHour()) - 9.5) < 0.02);
+		await control(page, 'clouds').selectOption('anvil');
+		await panel(page).getByRole('button', { name: 'Use live weather' }).click();
+		const synced = new URL(page.url()).searchParams;
+		for (const [k, v] of Object.entries({ weather: 'live', season: 'live', sea: 'weather', clouds: 'auto', hour: '9.5', foam: '1.65' })) {
+			assert.equal(synced.get(k), v, k);
+		}
+		await panel(page).getByRole('button', { name: 'Use live weather' }).waitFor({ state: 'hidden' });
 		await rendererCalls(page);
 		await panel(page).getByRole('button', { name: 'Reset' }).click();
 		await finishApplied(page, 'auto');

@@ -116,8 +116,26 @@ kbd {
 	min-width: 27px;
 	text-align: center;
 }
+.atlas-heading {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	margin: 36px 0 4px;
+}
+.atlas-heading label {
+	display: flex;
+	gap: 8px;
+	min-height: 36px;
+	align-items: center;
+	font-size: 14px;
+	cursor: pointer;
+}
+.atlas-heading input { width: 17px; height: 17px; margin: 0; accent-color: var(--gold); }
+#conditions { font-size: 14px; color: var(--muted); margin: 0 0 21px; }
 h2 {
-	margin: 38px 0 20px;
+	flex: 1 0 max-content;
+	margin: 0;
 	font-size: clamp(25px, 2.1vw, 34px);
 	letter-spacing: -.02em;
 	gap: 20px;

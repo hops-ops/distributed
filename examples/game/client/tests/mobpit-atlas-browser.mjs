@@ -17,6 +17,22 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			if (socket.url().includes('/zones/')) sockets.push(socket.url());
 		});
 		await page.goto(h.url);
+		const linkFor = async name => new URL(await page.getByRole('link', { name }).evaluate(n => n.href));
+		const start = await linkFor(/Enter Meadow Ford/);
+		assert.equal(start.searchParams.get('weather'), 'live');
+		assert.equal(start.searchParams.has('season'), false);
+		const follow = page.getByLabel('Use live weather');
+		const strand = await linkFor(/Shell Strand/);
+		assert.equal(strand.searchParams.get('sea'), 'windsea');
+		await follow.check();
+		for (const name of [/Shell Strand/, /Storm Road/, /Snowline/]) {
+			const url = await linkFor(name);
+			assert.equal(url.searchParams.get('weather'), 'live');
+			assert.ok(['season', 'sea', 'clouds'].every(k => !url.searchParams.has(k)));
+			assert.ok(url.searchParams.has('zone') && url.searchParams.has('hour'));
+		}
+		await follow.uncheck();
+		assert.equal((await linkFor(/Shell Strand/)).href, strand.href);
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Surveyor'));
 		assert.equal(workers.length, 0);
 		await page.getByRole('button', { name: 'Explore map' }).click();

@@ -71,7 +71,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<div class="habitat-forecast" hidden>
 				<strong>Live conditions</strong>
 				<span></span>
-				<small>This forecast stays live during local previews.</small>
+				<small>Local previews leave water, fire and ice on the shared clock. <button type="button">Use live weather</button></small>
 			</div>
 			<label>Sun <output></output><input id="habitat-hour" type="range" min="0" max="23.9833333333" step="0.0166666667"></label>
 			<div class="habitat-row">
@@ -330,6 +330,18 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		remember();
 		button.blur();
 	}
+	function followWeather() {
+		season.value = 'live';
+		weather.value = 'live';
+		formation.value = 'auto';
+		sea.value = 'weather';
+	}
+	previewNote.querySelector('button')!.onclick = () => {
+		followWeather();
+		apply();
+		remember();
+		weather.focus({ preventScroll: true });
+	};
 	function nextHour() {
 		sun.valueAsNumber = nextSolarHour(sun.valueAsNumber);
 		rate.value = '0';
@@ -345,14 +357,11 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		chart.reset();
 		sun.valueAsNumber = 17.95;
 		rate.value = '0';
-		season.value = 'live';
+		followWeather();
 		roots.checked = false;
 		explore.checked = true;
 		concept.remove(false);
 		region.clear();
-		weather.value = 'live';
-		formation.value = 'auto';
-		sea.value = 'weather';
 		plants.value = 'auto';
 		fuel.value = 'brazier';
 		palette.value = 'auto';
@@ -453,7 +462,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				chart.update(view, info.epoch);
 				if (text !== observations.textContent) observations.textContent = text;
 				station.hidden = false;
-				previewNote.hidden = mode === 0 && season.value === 'live';
+				previewNote.hidden = mode === 0 && season.value === 'live' && sea.value === 'weather' && formation.value === 'auto';
 				lastInfo = info;
 			}
 			const sky = mode === 0 ? (info?.epoch ? conditions(info) : 'weather') : weather.value === 'front' ? 'front' : phases[phase]!;

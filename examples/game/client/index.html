@@ -17,9 +17,9 @@
 				<div>
 					<p class="eyebrow"><span class="star" aria-hidden="true">✦</span> Meadow &nbsp; / &nbsp; 22, −16</p>
 					<h1 id="title">Mob Pit</h1>
-					<p class="intro">Walk north to the river at Meadow Ford.<br />Wade through the arch or take a skiff.</p>
+					<p class="intro">Follow the live weather at Meadow Ford.<br />Wade north through the arch or take a skiff.</p>
 					<div class="atlas-actions">
-						<a class="enter" href="/mobpit/webgpu/?world=habitats&amp;zone=pit.22.-16&amp;weather=clearing&amp;hour=8.4&amp;season=summer&amp;toward=north">Enter Meadow Ford <span aria-hidden="true">→</span></a>
+						<a class="enter" href="/mobpit/webgpu/?world=habitats&amp;zone=pit.22.-16&amp;weather=live&amp;hour=8.4&amp;toward=north">Enter Meadow Ford <span aria-hidden="true">→</span></a>
 						<button type="button" class="atlas-open gpu" aria-haspopup="dialog">
 							<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2ZM9 3v16M15 5v16"/></svg>Explore map
 						</button>
@@ -36,13 +36,17 @@
 				<span><kbd>B</kbd> World &amp; sound</span>
 			</div>
 			<section class="atlas" aria-labelledby="places">
-				<h2 id="places">World atlas</h2>
+				<div class="atlas-heading">
+					<h2 id="places">World atlas</h2>
+					<label><input type="checkbox" id="follow-weather" aria-describedby="conditions" /> Use live weather</label>
+				</div>
+				<p id="conditions">These views use local sky presets. Water, ice and fire always follow the shared weather.</p>
 				<nav aria-label="Starting rooms">
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-7.-12&amp;weather=clear&amp;hour=16.5&amp;find=deep">
+					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-16.29&amp;weather=clear&amp;hour=15.8&amp;find=deep">
 						<img src="/src/atlas/reef.webp" alt="" />
-						<small>Forest &nbsp; / &nbsp; −7, −12</small>
+						<small>Forest &nbsp; / &nbsp; −16, 29</small>
 						<strong>Reef Garden</strong>
-						<span>Hold X to dive among the coral. Tap V to look through the water.</span>
+						<span>Hold X to dive. Tap V to swim among the coral and shoals of fish.</span>
 					</a>
 					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.4.-17&amp;weather=fair&amp;hour=16.98&amp;find=smithy">
 						<img src="/src/atlas/forge.webp" alt="" />
@@ -54,7 +58,7 @@
 						<img src="/src/atlas/storm.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −3, 1</small>
 						<strong>Storm Road</strong>
-						<span>Watch a tornado sweep across the road in a local storm preview.</span>
+						<span id="storm-tip">Watch a tornado sweep across the road in a local storm preview.</span>
 					</a>
 					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-12.18&amp;weather=fair&amp;hour=15.8&amp;find=garden">
 						<img src="/src/atlas/garden.webp" alt="" />
@@ -116,11 +120,11 @@
 						<strong>Dawn Grove</strong>
 						<span>Head east through the trees as the rain clears.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.6.8&amp;weather=live&amp;hour=16.5&amp;toward=north">
+					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.6.8&amp;weather=clear&amp;hour=14.8&amp;toward=north&amp;sea=windsea">
 						<img src="/src/atlas/channel.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; 6, 8</small>
 						<strong>Open Channel</strong>
-						<span>Take a skiff north into the next basin. Press M to check the channel depth.</span>
+						<span>Press F and row north through the surf. Watch your wake cross into the next basin.</span>
 					</a>
 					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-4.1&amp;weather=clear&amp;hour=15.7&amp;toward=north">
 						<img src="/src/atlas/copper.webp" alt="" />
@@ -153,6 +157,25 @@
 				play.textContent = 'Enter Mob Pit →';
 				document.title = 'Mob Pit · Game Demos';
 			} else {
+				const follow = document.querySelector('#follow-weather');
+				const cards = Array.from(document.querySelectorAll('.atlas nav a'), link => [link, link.href]);
+				const note = document.querySelector('#conditions');
+				const tip = document.querySelector('#storm-tip');
+				const original = [note.textContent, tip.textContent];
+				const updateWeather = () => {
+					for (const [link, href] of cards) {
+						const url = new URL(href);
+						if (follow.checked) {
+							url.searchParams.set('weather', 'live');
+							for (const key of ['season', 'sea', 'clouds']) url.searchParams.delete(key);
+						}
+						link.href = url.href;
+					}
+					note.textContent = follow.checked ? 'The sky, waves and seasons follow the shared world. Conditions change as you explore.' : original[0];
+					tip.textContent = follow.checked ? 'Look for the next storm from the road. Use Explore map to find an active tornado.' : original[1];
+				};
+				follow.addEventListener('change', updateWeather);
+				window.addEventListener('pageshow', updateWeather);
 				const launch = document.querySelector('.atlas-open');
 				const show = async () => {
 					launch.disabled = true;
