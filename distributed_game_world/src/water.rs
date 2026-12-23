@@ -29,6 +29,9 @@ pub fn sample(n: impl Fn(u32, i32) -> f32) -> WaterSample {
 }
 
 #[cfg(feature = "presentation")]
+pub mod boats;
+#[cfg(feature = "presentation")]
+pub mod breaker;
 pub mod hydraulics;
 #[cfg(feature = "presentation")]
 pub mod ice;
@@ -36,7 +39,6 @@ pub mod ice;
 pub mod interaction;
 #[cfg(feature = "presentation")]
 pub mod optics;
-#[cfg(feature = "presentation")]
 pub mod shore;
 #[cfg(feature = "presentation")]
 pub mod spectral;

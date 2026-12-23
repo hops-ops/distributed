@@ -196,8 +196,8 @@ pub mod architecture;
 pub mod botany;
 #[cfg(feature = "presentation")]
 pub mod caldera;
-#[cfg(feature = "presentation")]
 pub mod combustion;
+pub mod ecology;
 #[cfg(feature = "presentation")]
 pub mod horizon;
 #[cfg(feature = "presentation")]

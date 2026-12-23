@@ -74,6 +74,7 @@ mod tests {
 }
 
 mod catalog;
+#[cfg(feature = "presentation")]
 mod fixture;
 mod source;
 mod spread;
@@ -81,6 +82,7 @@ mod thermal;
 mod volcanic;
 
 pub use catalog::*;
+#[cfg(feature = "presentation")]
 pub use fixture::*;
 pub use source::*;
 pub use spread::*;
@@ -116,7 +118,7 @@ impl Random {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "presentation"))]
 mod reference_tests {
     use super::*;
     fn near(a: f64, b: f64, epsilon: f64) {

@@ -122,6 +122,11 @@ pub trait PrecipitationHost {
     fn ground(&mut self, _position: DVec2) -> Option<f64> {
         None
     }
+    /// Local fraction of the supplied peak rainfall. An advected shower
+    /// may leave parts of the active volume dry without moving its slots.
+    fn rain_fraction(&self, _position: DVec2) -> f64 {
+        1.
+    }
     fn has_roof(&self) -> bool {
         false
     }
@@ -733,7 +738,11 @@ impl<H: PrecipitationHost> Step<'_, H> {
                         && dt > 0.
                         && p.position.y < bottom
                     {
-                        self.finish_fall(p, snow, dt, full, bottom, sweep)?;
+                        let local =
+                            snow || self.host.rain_fraction(p.position.xz()) > key_at(p.key, 12);
+                        if local {
+                            self.finish_fall(p, snow, dt, full, bottom, sweep)?;
+                        }
                     }
                     p.position.y = bottom + wrap(p.position.y - bottom, height);
                     p.cycle = p.cycle.wrapping_add(1);
@@ -757,6 +766,20 @@ impl<H: PrecipitationHost> Step<'_, H> {
             if p.hidden {
                 continue;
             }
+            let fraction = if snow {
+                1.
+            } else {
+                self.host.rain_fraction(p.position.xz()).clamp(0., 1.)
+            };
+            let local_opacity = if fraction >= 1. {
+                1.
+            } else {
+                ((fraction - key_at(p.key, 12)) * 8.).clamp(0., 1.)
+            };
+            if local_opacity <= 0. {
+                continue;
+            }
+            let full = full && local_opacity > 0.5;
             let edge = p.position.y - if snow { 0.5 * p.size } else { 0. };
             if sweep && !wrapped && self.crosses_roof(p, edge, dt, bottom)? {
                 p.hidden = true;
@@ -795,7 +818,7 @@ impl<H: PrecipitationHost> Step<'_, H> {
             if fade == 0. {
                 continue;
             }
-            p.alpha = fade * (target - i as f64).min(1.);
+            p.alpha = fade * (target - i as f64).min(1.) * local_opacity;
             visible += 1;
         }
         Ok(visible)
@@ -866,6 +889,47 @@ mod tests {
             assert_eq!(f.snow(), expected.snow());
             assert_eq!(f.impacts(), expected.impacts());
         }
+    }
+    #[test]
+    fn moving_shower_admits_only_the_local_rain_slots_and_contacts() {
+        struct Shower {
+            edge: f64,
+        }
+        impl PrecipitationHost for Shower {
+            fn rain_fraction(&self, p: DVec2) -> f64 {
+                if p.x > self.edge {
+                    1.
+                } else {
+                    0.
+                }
+            }
+        }
+        let mut field = PrecipitationField::new(PrecipitationConfig::default()).unwrap();
+        let mut host = Shower { edge: 0. };
+        let weather = WeatherInput {
+            rain: 1.,
+            ..WeatherInput::default()
+        };
+        for _ in 0..60 {
+            field
+                .update(dvec3(0., 1.65, 0.), weather, Some(1. / 60.), &mut host)
+                .unwrap();
+        }
+        assert!(field.stats().rain > 0);
+        assert!(field
+            .rain()
+            .iter()
+            .filter(|p| p.alpha > 0.)
+            .all(|p| p.position.x > 0.));
+        assert!(field.impacts().iter().all(|hit| hit.position.x > 0.));
+        host.edge = 100.;
+        for _ in 0..90 {
+            field
+                .update(dvec3(0., 1.65, 0.), weather, Some(1. / 60.), &mut host)
+                .unwrap();
+        }
+        assert_eq!(field.stats().rain, 0);
+        assert!(field.impacts().is_empty());
     }
     struct Sloped {
         edge: f64,

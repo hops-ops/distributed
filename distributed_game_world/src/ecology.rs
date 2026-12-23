@@ -1,0 +1,125 @@
+//! Shared, position-addressed weather and surface processes. There is no
+//! notion of active rooms here. Hosts supply horizontal world metres and
+//! elapsed seconds on one clock, including when a region wakes from storage.
+
+mod runoff;
+pub mod woodland;
+pub use runoff::{drainage, Runoff, WaterField, MAX_RISE};
+
+/// Period of a succession of fronts, in accelerated game seconds.
+pub const PERIOD: f64 = 192.;
+pub const SPEED: f64 = 3.6;
+pub const WIDTH: f32 = 98.;
+const SPACING: f64 = SPEED * PERIOD;
+const LANE: f64 = 4. * std::f64::consts::TAU / 0.107;
+
+fn ease(x: f64) -> f64 {
+    let t = x.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Rain sampled at the ground. Distinct cells within one moving band carry
+/// different amounts of moisture. The cross-axis is reflection symmetric.
+pub fn rain_at(peak: f32, front: [f64; 2], heading: [f64; 2], width: f32, point: [f64; 2]) -> f32 {
+    let [x, y] = [point[0] - front[0], point[1] - front[1]];
+    let across = (x * heading[0] + y * heading[1]) / f64::from(width.max(1.));
+    let along = (y * heading[0] - x * heading[1]).abs();
+    let envelope = 1. - ease((across.abs() - 0.16) / 0.84);
+    peak.clamp(0., 1.) * (envelope * (0.62 + 0.38 * (along * 0.107 + across * 1.6).cos())) as f32
+}
+
+/// A section of a moving weather front in an inertial horizontal frame.
+/// The centre is on the leading line. The vortex follows the same line.
+#[derive(Clone, Copy, Debug)]
+pub struct Front {
+    pub centre: [f64; 2],
+    pub heading: [f64; 2],
+    pub vortex: [f64; 2],
+    pub width: f32,
+    pub strength: f32,
+    pub rain: f32,
+    pub wind: [f32; 2],
+    pub vortex_speed: f32,
+    pub id: u32,
+    /// Time after the core passed, modulo one period.
+    pub phase: f64,
+    lateral: f64,
+}
+
+impl Front {
+    /// Synthesise the same weather at every owner of a world-space point.
+    /// Reduce time before the multiply to retain sub-metre precision on
+    /// distant and long lived shards. Rain goes to zero at a band change.
+    pub fn at(seed: u32, point: [f64; 2], seconds: f64) -> Self {
+        let [x, y] = point;
+        let [u, v] = Self::bearing(seed);
+        let lead =
+            seconds.rem_euclid(PERIOD) * SPEED + f64::from(crate::fraction(seed ^ 197)) * SPACING;
+        let diff = lead - (x * u + y * v);
+        let offset = (diff + SPACING * 0.5).rem_euclid(SPACING) - SPACING * 0.5;
+        let raw = y * u - x * v + f64::from(crate::fraction(seed ^ 533)) * LANE;
+        let lateral = (raw + LANE * 0.5).rem_euclid(LANE) - LANE * 0.5;
+        let centre = [x + u * offset + v * lateral, y + v * offset - u * lateral];
+        let column = ((raw - lateral) / LANE).round() as i32;
+        let row = (seconds / PERIOD).floor() as i64 + ((diff - offset) / SPACING).round() as i64;
+        // At the time wrap the apparent offset in the band lattice shifts by -1.
+        let id = crate::variation(seed ^ (column as u32).wrapping_mul(105929) ^ row as u32);
+        let sway = (seconds * 0.17 + f64::from(crate::fraction(id)) * 21.).sin() * 9.;
+        let vortex = [centre[0] - v * sway, centre[1] + u * sway];
+        let radius = (x - vortex[0]).hypot(y - vortex[1]);
+        let swirl = ease((35. - radius) / 29.) * (44. + 18. * f64::from(crate::fraction(id)));
+        let rain = rain_at(1., centre, [u, v], WIDTH, point);
+        let strength = ease((155. - offset.abs()) / 110.) as f32;
+        let wind = 2.8 + f64::from(strength * 10. + rain * 4.) + (seconds * 0.55).sin() * 0.8;
+        let rotation = swirl / radius.max(6.);
+        Self {
+            centre,
+            heading: [u, v],
+            vortex,
+            width: WIDTH,
+            strength,
+            rain,
+            wind: [
+                (u * wind - (y - vortex[1]) * rotation) as f32,
+                (v * wind + (x - vortex[0]) * rotation) as f32,
+            ],
+            vortex_speed: swirl as f32,
+            id,
+            phase: (offset / SPEED).rem_euclid(PERIOD),
+            lateral,
+        }
+    }
+
+    pub fn bearing(seed: u32) -> [f64; 2] {
+        let sign = |mask| if seed & mask == 0 { -1. } else { 1. };
+        [0.8 * sign(32), 0.6 * sign(4)]
+    }
+
+    /// The next local peak, useful to plan a crossing or a weather preview.
+    pub fn peak_in(self) -> f64 {
+        (-self.phase).rem_euclid(PERIOD)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fronts_cross_owner_and_clock_boundaries_without_jumping() {
+        for seed in [43, u32::MAX, 1092, 0] {
+            for t in [0., 192., 1_795_000_320.] {
+                let p = [17., -201.];
+                let near = Front::at(seed, p, t - 0.001);
+                let far = Front::at(seed, p, t + 0.001);
+                assert_eq!(near.id, far.id);
+                assert!((near.rain - far.rain).abs() < 0.001);
+                assert!((near.vortex[0] - far.vortex[0]).abs() < 0.02);
+                let peak = Front::at(seed, p, t + far.peak_in());
+                assert!(peak.rain > 0.23 && peak.strength > 0.99);
+                let other = Front::at(seed, [19., -201.], t + far.peak_in());
+                assert!((other.centre[1] - peak.centre[1]).abs() < 0.00001);
+            }
+        }
+    }
+}

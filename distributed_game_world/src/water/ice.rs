@@ -66,6 +66,24 @@ impl Floe {
     pub fn freeboard(&self) -> f32 {
         self.thickness * (1. - 917. / 1000.)
     }
+    /// Actual outline after pack drift and rotation, with a uniform lead
+    /// clearance along rays from the original seeded centre. The caller
+    /// may further clip the result to a shoreline or authoritative hole.
+    pub fn outline(&self, clearance: f32) -> Vec<[f32; 2]> {
+        let (s, c) = self.rotation.sin_cos();
+        self.polygon
+            .iter()
+            .map(|&p| {
+                let x = p[0] - self.centre[0];
+                let y = p[1] - self.centre[1];
+                let scale = (1. - clearance.max(0.) / x.hypot(y).max(0.001)).max(0.);
+                [
+                    self.centre[0] + self.offset[0] + (x * c - y * s) * scale,
+                    self.centre[1] + self.offset[1] + (x * s + y * c) * scale,
+                ]
+            })
+            .collect()
+    }
 }
 
 /// Seeded gap-free ice partition in a bounded rectangle. Thermal leads and
