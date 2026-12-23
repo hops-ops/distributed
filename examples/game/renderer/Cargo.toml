@@ -4,7 +4,7 @@
 # crate keeps the wasm-bindgen page, pit_step and room meshes.
 # `three-rs-wasm` is edition 2024 and needs Rust 1.94+ (`rust-toolchain.toml`).
 [workspace]
-members = ["."]
+members = [".", "audio"]
 resolver = "2"
 
 [package]
@@ -25,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+glam = "0.30.10"
 distributed_game_world = { path = "../../../distributed_game_world" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -40,3 +41,7 @@ console_error_panic_hook = "0.1"
 lto = false
 codegen-units = 16
 opt-level = 2
+
+[build-dependencies]
+distributed_game_three = { path = "../../../distributed_game_three" }
+distributed_game_world = { path = "../../../distributed_game_world" }

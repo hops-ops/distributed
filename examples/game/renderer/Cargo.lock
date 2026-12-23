@@ -305,6 +305,9 @@ dependencies = [
 [[package]]
 name = "distributed_game_world"
 version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+]
 
 [[package]]
 name = "document-features"
@@ -445,6 +448,7 @@ name = "game_sim"
 version = "0.1.0"
 dependencies = [
  "distributed_game",
+ "distributed_game_world",
 ]
 
 [[package]]
@@ -867,6 +871,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mobpit_audio"
+version = "0.1.0"
+dependencies = [
+ "distributed_game_world",
+]
+
+[[package]]
 name = "mobpit_renderer"
 version = "0.1.0"
 dependencies = [
@@ -874,6 +885,7 @@ dependencies = [
  "distributed_game_three",
  "distributed_game_world",
  "game_sim",
+ "glam 0.30.10",
  "serde",
  "serde_json",
  "wasm-bindgen",

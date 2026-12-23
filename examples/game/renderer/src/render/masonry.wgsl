@@ -1,0 +1,64 @@
+// One draw covers the entire room. The four regional stones and seven
+// surface types use independent mip chains, even where different inlays meet.
+@group(1) @binding(2) var pigment_layers:texture_2d_array<f32>;
+@group(1) @binding(3) var pigment_sampler:sampler;
+@group(1) @binding(4) var relief_layers:texture_2d_array<f32>;
+@group(1) @binding(5) var relief_sampler:sampler;
+var<private> craft_detail:vec4<f32>;
+var<private> craft_normal:vec3<f32>;
+
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+fn craft(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
+fn use_finish(id:i32)->bool{return id<4 && u.custom[0].x>.5;}
+
+fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    let id=craft(s);
+    let layer=select(id,4,id>=11); // the cuts share basalt
+    let uv=s.uv*select(vec2(1.),vec2(1.35,.75),id==5);
+    var albedo=textureSample(pigment_layers,pigment_sampler,uv,layer);
+    craft_detail=textureSample(relief_layers,relief_sampler,uv,layer);
+    // Damp corners and the foot of a forest wall hold moss. Warm dry
+    // faces still show the chisel work underneath it.
+    let base_stone=textureSample(pigment_layers,pigment_sampler,uv,3);
+    let substrate=textureSample(relief_layers,relief_sampler,uv,3);
+    if id==2 {
+        let p=s.local_position;
+        let pooling=(1.-smoothstep(.04,.94,p.y))*.32+.14*max(0.,s.local_normal.y);
+        let growth=magma_noise(vec2(p.x+p.z*.57,p.y-.64*p.z)*1.64);
+        let damp=clamp(.04+.07*climate.haze.w+.17*growth+pooling,.05,.48);
+        albedo=mix(base_stone,albedo,damp);
+        craft_detail=mix(substrate,craft_detail,damp);
+    }
+    let occlusion=textureSample(mr_map,mr_sampler,s.uv).r;
+    let dx=dpdx(s.view_position);
+    let dy=dpdy(s.view_position);
+    let stx=dpdx(uv);
+    let sty=dpdy(uv);
+    let n=normalize(s.normal);
+    let perp_y=cross(dy,n);
+    let perp_x=cross(n,dx);
+    let t=perp_y*stx.x+perp_x*sty.x;
+    let b=perp_y*stx.y+perp_x*sty.y;
+    let scale=inverseSqrt(max(max(dot(t,t),dot(b,b)),1.e-16));
+    let tangent=craft_detail.xy*2.-1.;
+    // Keep the geologic strata prominent. The much smaller roof ornaments
+    // and gilding need a gentler perturbation at oblique angles.
+    let strength=select(.64,1.2,id==4 || id>=11);
+    craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
+        (t*tangent.x+b*tangent.y)*(strength*scale));
+    let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
+    if dither<sight_mask(s.uv2,s.uv1.y,s.view_position) {discard;}
+    let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
+    let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
+    let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
+    var masonry=s.color.rgb*patina*wear;
+    if use_finish(id) {
+        let pigment=base.rgb/max(s.color.rgb,vec3(.015));
+        let relief=base.a/s.color.a;
+        masonry=pigment*(.83+.38*s.color.rgb)*1.28*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
+    }
+    let up=smoothstep(.21,.94,s.local_normal.y);
+    let frost=climate.ground.x*up*select(1.,0.,id==12);
+    let rain=climate.haze.w*(.09+.19*up);
+    return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost),1.);
+}

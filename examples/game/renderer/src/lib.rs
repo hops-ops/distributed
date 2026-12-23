@@ -18,6 +18,12 @@
 mod step;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod room_window;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod strike;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod terrain_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -26,7 +32,18 @@ mod wall_layout;
 pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 
 #[cfg(target_arch = "wasm32")]
+#[path = "../audio/src/layout.rs"]
+mod audio_layout;
+#[cfg(target_arch = "wasm32")]
 mod render;
+#[cfg(target_arch = "wasm32")]
+mod textures;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use glam::DVec3 as Vector3;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/lightning/model.rs"]
+mod lightning_model;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod habitat;
@@ -36,4 +53,13 @@ mod actors;
 #[cfg(any(target_arch = "wasm32", test))]
 mod architecture;
 #[cfg(any(target_arch = "wasm32", test))]
+mod climbers;
+#[cfg(any(target_arch = "wasm32", test))]
+mod fissure;
+#[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pose;
+
+#[cfg(target_arch = "wasm32")]
+mod fallback;

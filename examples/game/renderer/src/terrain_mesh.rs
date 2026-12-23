@@ -1,6 +1,6 @@
 //! The simulation samples a two-metre passage beyond every room edge.
 //! Rendering owns only the room's square: adjacent chunks meet at the
-//! same flat boundary without drawing two coplanar floors.
+//! same elevation without drawing two coplanar floors.
 use game_sim::{arena::HALF, mobpit::RoomTerrain};
 
 pub(crate) struct TerrainMesh {
@@ -68,7 +68,7 @@ mod tests {
     use game_sim::mobpit::{terrain, PitRoomContext, ROOM_SIZE};
 
     #[test]
-    fn neighbouring_floors_share_only_the_flat_boundary() {
+    fn neighbouring_floors_share_only_the_boundary_profile() {
         let left = terrain(&PitRoomContext {
             seed: 186474221,
             x: 0,
@@ -97,20 +97,16 @@ mod tests {
                 assert!((b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]) > 0.0);
             }
         }
-        assert!(left
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|p| p[0] == HALF)
-            .all(|p| p[1] == 0.0));
-        assert!(right
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|p| p[0] == -HALF)
-            .all(|p| p[1] == 0.0));
+        let edge = |mesh: &TerrainMesh, x: f32| {
+            mesh.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|v| v[0] == x)
+                .map(|v| (v[1], v[2]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(edge(&left, HALF), edge(&right, -HALF));
         let left_max = left
             .positions
             .as_chunks::<3>()

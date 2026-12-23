@@ -1,0 +1,136 @@
+//! A single batched surface program per device. The optional full-resolution
+//! material overrides the regional stone, preserving the other crafts.
+use super::*;
+use crate::textures;
+use distributed_game_three::three_rs_wasm::{
+    material::{Filter, MeshStandardMaterial, Wrapping},
+    math::Vector2,
+    shader::DEFAULT_HOOKS,
+    shadow::ShadowProgram,
+};
+use distributed_game_three::{layers::Encoding, wgpu};
+use distributed_game_world::caldera::Material as Finish;
+
+pub(super) struct Finishes {
+    pub current: Arc<Material>,
+    default: Arc<Material>,
+}
+
+fn plane(side: u32, data: &[u8], srgb: bool) -> Result<Arc<Texture>, String> {
+    let mut texture =
+        Texture::from_rgba(side, side, data.to_vec(), srgb).map_err(|e| e.to_string())?;
+    texture.wrap_s = Wrapping::Repeat;
+    texture.wrap_t = Wrapping::Repeat;
+    texture.anisotropy = 4;
+    texture.min_filter = Some(Filter::Linear);
+    texture.mipmap_filter = Some(Filter::Linear);
+    Ok(Arc::new(texture))
+}
+
+fn maps(mat: &mut MeshStandardMaterial, side: u32, data: &[u8]) -> Result<(), String> {
+    if !(16..=2048).contains(&side) || data.len() != 12 * side as usize * side as usize {
+        return Err("Invalid material dimensions".into());
+    }
+    let (color, rest) = data.split_at(data.len() / 3);
+    let (normal, orm) = rest.split_at(rest.len() / 2);
+    mat.properties.map = Some(plane(side, color, true)?);
+    mat.normal_map = Some(plane(side, normal, false)?);
+    let packed = plane(side, orm, false)?;
+    // The surface program applies occlusion only to the chosen stone.
+    mat.metallic_roughness_map = Some(packed);
+    Ok(())
+}
+
+impl Finishes {
+    pub fn rock(&self) -> Arc<Material> {
+        Arc::clone(&self.default)
+    }
+
+    pub async fn new(gpu: &GpuApp, field: &GpuBuffer, molten: &GpuBuffer) -> Result<Self, String> {
+        let layer = |encoding, bytes| {
+            textures::finishes(encoding)
+                .upload(gpu, bytes, wgpu::AddressMode::Repeat)
+                .map_err(|e| e.to_string())
+        };
+        let pigment = layer(Encoding::Srgb, &textures::ALBEDO)?;
+        let relief = layer(Encoding::Linear, &textures::RELIEF)?;
+        let shader = format!(
+            "{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}",
+            include_str!("climate.wgsl"),
+            include_str!("magma-state.wgsl"),
+            include_str!("sight.wgsl"),
+            crate::fissure::LAVA_LEVEL,
+            include_str!("masonry.wgsl")
+        );
+        let program = ShaderProgram::with_surface_texture_types(
+            gpu.renderer(),
+            &shader,
+            include_str!("glaze.wgsl"),
+            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            &[field, molten],
+            &[
+                (&pigment.view, &pigment.sampler),
+                (&relief.view, &relief.sampler),
+            ],
+            &[wgpu::TextureViewDimension::D2Array; 2],
+            &[wgpu::TextureSampleType::Float { filterable: true }; 2],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut mat = MeshStandardMaterial::default();
+        let p = &mut mat.properties;
+        p.vertex_colors = true;
+        p.side = Side::Double;
+        p.vertex_program = Some(Arc::new(program));
+        p.shadow_program = Some(Arc::new(
+            ShadowProgram::new(gpu.renderer(), DEFAULT_HOOKS)
+                .await
+                .map_err(|e| e.to_string())?,
+        ));
+        mat.energy_conservation = true;
+        mat.metalness = 1.;
+        mat.normal_scale = Vector2::splat(0.85);
+        let default = Arc::new(Material::Standard(mat));
+        Ok(Self {
+            current: Arc::clone(&default),
+            default,
+        })
+    }
+
+    pub fn apply(
+        &mut self,
+        gpu: &mut GpuApp,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        tag: &str,
+        side: u32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let next = if tag == "auto" {
+            if Arc::ptr_eq(&self.current, &self.default) {
+                return Ok(());
+            }
+            Arc::clone(&self.default)
+        } else {
+            let finish = Finish::from_key(tag)
+                .filter(|m| m.info().tag == tag)
+                .ok_or("Unknown material")?;
+            let Material::Standard(template) = &*self.default else {
+                unreachable!()
+            };
+            let mut mat = template.clone();
+            maps(&mut mat, side, data)?;
+            mat.properties.vertex_uniforms[0][0] = 1.;
+            mat.properties.vertex_uniforms[0][1] = f32::from(finish.info().kind == "Metal");
+            Arc::new(Material::Standard(mat))
+        };
+        for handle in rooms.values().filter_map(|room| room.structure) {
+            let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
+                mesh.materials[0] = Arc::clone(&next);
+            }
+        }
+        self.current = next;
+        gpu.renderer().collect_resources();
+        Ok(())
+    }
+}

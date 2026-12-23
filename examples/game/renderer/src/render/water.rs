@@ -1,0 +1,549 @@
+//! One spectral ocean and a bounded cache of room-local shoreline histories.
+//! The collision simulation still owns every floor and actor position.
+use super::*;
+mod fft;
+mod grid;
+pub(super) use grid::Grid;
+mod splash;
+use crate::hydrology::{self, Sheet, Water};
+use distributed_game_world::water::{
+    interaction::{
+        self, HullPose, Impact, Impacts, Priority, Splashes, Walker, WalkerSample, MAX_IMPACTS,
+    },
+    shore::FoamControls,
+    spectral::{Ocean, SeaState, CELLS},
+};
+use fft::GpuOcean;
+use splash::Spray;
+
+use crate::hydrology::shore::{ShoreAtlas, PHASE_PERIOD};
+pub(super) const SHORE_SHADER: &str = include_str!("water/shore.wgsl");
+
+fn encode(bytes: &mut [u8], index: usize, values: [f32; 4]) {
+    for (v, b) in values
+        .iter()
+        .zip(bytes[index * 16..index * 16 + 16].as_chunks_mut::<4>().0)
+    {
+        *b = v.to_le_bytes();
+    }
+}
+
+#[derive(Default)]
+struct ActorContact {
+    walker: Walker,
+    seen: f32,
+    swing: u8,
+}
+
+// One small event survives the gap between 30 Hz audio control samples.
+// Repeated frames carry the same id and the guest consumes it exactly once.
+#[derive(Default)]
+struct Footfall {
+    id: u16,
+    born: f32,
+    strength: f32,
+    depth: f32,
+    speed: f32,
+    offset: [f32; 2],
+}
+
+pub(super) struct WaterRenderer {
+    material: Arc<Material>,
+    sheet: Option<Object3D>,
+    origin: (i32, i32),
+    drawn: Vec<(i32, i32)>,
+    visible: Vec<(i32, i32)>,
+    pub shore_buffer: GpuBuffer,
+    wave_buffer: GpuBuffer,
+    impact_buffer: GpuBuffer,
+    ocean: Ocean,
+    gpu_ocean: Option<GpuOcean>,
+    reseed_gpu: bool,
+    pub(super) shore: ShoreAtlas,
+    impacts: Impacts,
+    controls: FoamControls,
+    seed: u32,
+    time: f32,
+    real_time: f32,
+    step: f32,
+    state: SeaState,
+    profile: Option<SeaState>,
+    actors: HashMap<String, ActorContact>,
+    footfall: Footfall,
+    contact_origin: Option<(i32, i32)>,
+    splashes: Splashes,
+    spray: Spray,
+    reduced_motion: bool,
+}
+
+impl WaterRenderer {
+    pub async fn new(
+        gpu: &mut GpuApp,
+        field: &GpuBuffer,
+        clouds: &GpuBuffer,
+        relief: &GpuBuffer,
+    ) -> Result<Self, String> {
+        let shore = ShoreAtlas::new();
+        let shore_buffer = GpuBuffer::new(gpu.renderer(), &shore.bytes, BufferAccess::Read)
+            .map_err(|e| e.to_string())?;
+        let wave_buffer =
+            GpuBuffer::zeroed(gpu.renderer(), (CELLS * 32) as u64, BufferAccess::ReadWrite)
+                .map_err(|e| e.to_string())?;
+        let impact_buffer = GpuBuffer::zeroed(
+            gpu.renderer(),
+            ((1 + MAX_IMPACTS * 2) * 16) as u64,
+            BufferAccess::Read,
+        )
+        .map_err(|e| e.to_string())?;
+        let shader = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            include_str!("climate.wgsl"),
+            clouds::PANORAMA,
+            environment::ranges(5),
+            SHORE_SHADER,
+            include_str!("water/optics.wgsl"),
+            include_str!("water/surface.wgsl")
+        );
+        let program = ShaderProgram::with_projection(
+            gpu.renderer(),
+            &shader,
+            &[
+                field,
+                &shore_buffer,
+                &wave_buffer,
+                &impact_buffer,
+                clouds,
+                relief,
+            ],
+            &[],
+            include_str!("water/project.wgsl"),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut mat = MeshBasicMaterial::default();
+        mat.properties.vertex_program = Some(Arc::new(program));
+        mat.properties.transparent = true;
+        mat.properties.force_single_pass = true;
+        mat.properties.depth_write = false;
+        mat.properties.side = Side::Double;
+        mat.properties.fog = true;
+        let material = Arc::new(Material::Basic(mat));
+        let seed = game_sim::mobpit::DEFAULT_SEED;
+        let ocean = Ocean::new(seed);
+        let gpu_ocean = GpuOcean::new(gpu, &wave_buffer, &ocean.spectrum).await.ok();
+        let mut result = Self {
+            material,
+            sheet: None,
+            origin: (0, 0),
+            drawn: Vec::new(),
+            visible: Vec::new(),
+            shore_buffer,
+            wave_buffer,
+            impact_buffer,
+            ocean,
+            gpu_ocean,
+            reseed_gpu: false,
+            shore,
+            impacts: Impacts::default(),
+            controls: FoamControls::default(),
+            seed,
+            time: 0.,
+            real_time: 0.,
+            step: 1.,
+            state: SeaState::HARBOR,
+            profile: None,
+            actors: HashMap::new(),
+            footfall: Footfall::default(),
+            contact_origin: None,
+            splashes: Splashes::default(),
+            spray: Spray::new(gpu, field).await?,
+            reduced_motion: false,
+        };
+        result.advance(gpu, 0., 0.25, 0., 0.)?;
+        Ok(result)
+    }
+    pub fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
+        if self.seed != ctx.seed {
+            self.seed = ctx.seed;
+            self.drawn.clear();
+            self.ocean = Ocean::new(ctx.seed);
+            self.reseed_gpu = true;
+            self.shore = ShoreAtlas::new();
+            self.impacts = Impacts::default();
+            self.step = 1.;
+            self.actors.clear();
+            self.footfall.strength = 0.;
+            self.contact_origin = None;
+            self.splashes.clear();
+        }
+        self.shore.register(ctx, terrain);
+    }
+    pub fn advance(
+        &mut self,
+        gpu: &GpuApp,
+        dt: f32,
+        wind: f32,
+        rain: f32,
+        frost: f32,
+    ) -> Result<(), String> {
+        let dt = dt.clamp(0., 0.1);
+        self.state = self
+            .profile
+            .unwrap_or_else(|| SeaState::weather(wind, rain, frost));
+        // Weather remains live in all three preview spectra.
+        self.state.rain = rain;
+        self.state.frost = frost;
+        self.time += dt * self.state.rate;
+        self.real_time += dt;
+        self.actors.retain(|_, a| self.real_time - a.seen < 1.2);
+        self.splashes.advance(self.real_time);
+        self.step += dt;
+        if self.step >= 1. / 30. {
+            let elapsed = self.step.min(0.1);
+            self.step = 0.;
+            let gpu_result = self.gpu_ocean.as_mut().map(|ocean| {
+                if self.reseed_gpu {
+                    ocean.reseed(gpu, &self.ocean.spectrum)?;
+                }
+                ocean.advance(gpu, self.time, elapsed, self.state)
+            });
+            self.reseed_gpu = false;
+            if !matches!(gpu_result, Some(Ok(()))) {
+                self.gpu_ocean = None;
+                let cells = self.ocean.update(self.time, elapsed, self.state);
+                let mut bytes = vec![0; CELLS * 32];
+                for (i, cell) in cells.iter().enumerate() {
+                    encode(&mut bytes, i * 2, cell.displacement);
+                    encode(&mut bytes, i * 2 + 1, cell.shading);
+                }
+                self.wave_buffer
+                    .write(gpu.renderer(), 0, &bytes)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if self
+            .shore
+            .advance(dt, self.real_time, self.state, self.controls, &self.impacts)
+        {
+            self.shore_buffer
+                .write(gpu.renderer(), 0, self.shore.occupied_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        let mut bytes = [0; (1 + MAX_IMPACTS * 2) * 16];
+        encode(
+            &mut bytes,
+            0,
+            [self.real_time, self.time, self.state.wind, self.state.foam],
+        );
+        for (i, e) in self.impacts.events().iter().enumerate() {
+            encode(
+                &mut bytes,
+                1 + i * 2,
+                [e.position[0], e.position[1], e.born, e.strength],
+            );
+            encode(
+                &mut bytes,
+                2 + i * 2,
+                [e.velocity[0], e.velocity[1], e.radius, e.silt],
+            );
+        }
+        self.impact_buffer
+            .write(gpu.renderer(), 0, &bytes)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    /// three-rs snapshots the framebuffer immediately before each
+    /// viewport-reading draw. Assemble one sheet for the entire resident
+    /// shoreline so a neighboring tile never sees a previously shaded tile.
+    pub fn sync_surface(
+        &mut self,
+        gpu: &mut GpuApp,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        (_, x, y): (u32, i32, i32),
+    ) -> Result<(), String> {
+        // A distant warp may alias the thirty-two-room phase lattice.
+        // Adjacent cuts (including -1 to 0) retain both wake and droplets.
+        if self
+            .contact_origin
+            .replace((x, y))
+            .is_some_and(|(old_x, old_y)| old_x.abs_diff(x) > 1 || old_y.abs_diff(y) > 1)
+        {
+            self.actors.clear();
+            self.footfall.strength = 0.;
+            self.impacts = Impacts::default();
+            self.splashes.clear();
+        }
+        self.spray
+            .draw(gpu, &self.splashes, self.real_time, (x, y), rooms)?;
+        self.visible.clear();
+        self.visible.extend(rooms.iter().filter_map(|(pos, room)| {
+            room.surface
+                .as_ref()
+                .filter(|tile| !tile.indices.is_empty())
+                .map(|_| *pos)
+        }));
+        self.visible.sort_unstable();
+        if self.visible.is_empty() {
+            if let Some(sheet) = self.sheet.take() {
+                gpu.dispose(sheet).map_err(|e| e.to_string())?;
+            }
+            self.drawn.clear();
+            return Ok(());
+        }
+        if self.drawn != self.visible {
+            let mut batch = Sheet::batch(
+                self.visible
+                    .iter()
+                    .filter_map(|pos| rooms[pos].surface.as_ref()),
+            );
+            for &(rx, ry) in &self.visible {
+                if let Some(tile) = &rooms[&(rx, ry)].surface {
+                    batch.append(tile, rx - x, ry - y);
+                }
+            }
+            let geometry = Arc::new(attribute_mesh(
+                batch.positions,
+                batch.climate,
+                batch.indices,
+            )?);
+            let phase = hydrology::phase(
+                &PitRoomContext {
+                    seed: self.seed,
+                    x,
+                    y,
+                },
+                0.,
+                0.,
+            );
+            Arc::make_mut(&mut self.material)
+                .properties_mut()
+                .vertex_uniforms[0] = [phase[0], phase[1], ROOM_SIZE, 0.];
+            if let Some(sheet) = self.sheet {
+                let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+                if let NodeKind::Mesh(mesh) = &mut node.kind {
+                    mesh.geometry = geometry;
+                    mesh.materials[0] = Arc::clone(&self.material);
+                }
+            } else {
+                let sheet = gpu.scene_mut().insert(NodeKind::Mesh(Mesh::new(
+                    geometry,
+                    Arc::clone(&self.material),
+                )));
+                let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+                node.scale.z = -1.;
+                node.render_order = -2;
+                node.name = "Connected water".into();
+                self.sheet = Some(sheet);
+            }
+            self.origin = (x, y);
+            self.drawn.clone_from(&self.visible);
+        }
+        if let Some(sheet) = self.sheet {
+            gpu.scene_mut()
+                .get_mut(sheet)
+                .map_err(|e| e.to_string())?
+                .position = Vector3::new(
+                f64::from(self.origin.0 - x) * f64::from(ROOM_SIZE),
+                0.,
+                f64::from(y - self.origin.1) * f64::from(ROOM_SIZE),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn grid_geometry(water: Water) -> Result<BufferGeometry, String> {
+        let mut geometry = attribute_mesh(water.positions, water.uvs, water.indices)?;
+        set_colors(&mut geometry, water.colors)?;
+        Ok(geometry)
+    }
+    /// A nearby observer contributes only when the host observes contact,
+    /// actual movement, or a completed wet landing. No physics is fed
+    /// back into the world or the server's authoritative actor.
+    pub fn actor(&mut self, room: &RoomChunk, entity: &Drawn, feet: f32, distance: f64) {
+        if entity.dead || (!entity.mine && distance > 18.) {
+            self.actors.remove(&entity.k);
+            return;
+        }
+        let ground = sample_height(&room.terrain, entity.x, entity.y);
+        let depth = hydrology::water_depth(ground);
+        let position = hydrology::phase(&room.context, entity.x, entity.y).map(|p| p * ROOM_SIZE);
+        let priority = if entity.mine {
+            Priority::Local
+        } else {
+            Priority::Remote
+        };
+        let radius = if entity.kind == "mob" {
+            mob_radius(entity.tier) as f32
+        } else {
+            0.34
+        };
+        if !self.actors.contains_key(&entity.k) {
+            self.actors
+                .insert(entity.k.clone(), ActorContact::default());
+        }
+        let contact = self.actors.get_mut(&entity.k).expect("tracked actor");
+        let observed = contact.walker.observe(
+            WalkerSample {
+                position,
+                depth,
+                lift: (feet - ground).max(0.),
+                radius,
+                time: self.real_time,
+                priority,
+            },
+            PHASE_PERIOD,
+        );
+        let swing =
+            entity.mine && entity.swing > contact.swing && depth > 0.25 && feet - ground < 0.18;
+        contact.swing = entity.swing;
+        contact.seen = self.real_time;
+        if let Some(mut event) = observed {
+            // An alternating foot can be on the bank while the other is
+            // submerged. Centre the disturbance on its wet support.
+            let offset = interaction::delta(event.position, position, PHASE_PERIOD);
+            let foot_depth = hydrology::water_depth(sample_height(
+                &room.terrain,
+                entity.x + offset[0],
+                entity.y + offset[1],
+            ));
+            if foot_depth < 0.018 {
+                event.position = position;
+            }
+            if entity.mine {
+                self.footfall = Footfall {
+                    id: self.footfall.id.wrapping_add(1).max(1),
+                    born: self.real_time,
+                    strength: event.strength,
+                    depth,
+                    speed: event.velocity[0].hypot(event.velocity[1]),
+                    offset,
+                };
+            }
+            self.contact(event, priority, depth);
+        }
+        if swing {
+            let direction = [entity.face.cos(), entity.face.sin()];
+            let [x, y] = [entity.x + direction[0] * 0.9, entity.y + direction[1] * 0.9];
+            let depth = hydrology::water_depth(sample_height(&room.terrain, x, y));
+            if x.abs() < HALF && y.abs() < HALF && depth > 0.04 {
+                self.contact(
+                    Impact {
+                        position: hydrology::phase(&room.context, x, y).map(|p| p * ROOM_SIZE),
+                        born: self.real_time,
+                        strength: 0.72 + 0.8 * depth,
+                        velocity: direction.map(|v| v * 2.2),
+                        radius: 0.46,
+                        silt: 0.18,
+                    },
+                    Priority::Strike,
+                    depth,
+                );
+            }
+        }
+    }
+
+    pub fn footfall(&self, right: Vector3) -> [f32; 5] {
+        let step = &self.footfall;
+        if step.strength <= 0. || self.real_time - step.born > 0.1 {
+            return [0.; 5];
+        }
+        // The camera's right axis is in render space (game y is -z).
+        let pan = (step.offset[0] * right.x as f32 - step.offset[1] * right.z as f32) * 2.5;
+        [
+            step.id as f32,
+            step.strength,
+            step.depth,
+            step.speed,
+            pan.clamp(-0.4, 0.4),
+        ]
+    }
+
+    fn contact(&mut self, mut event: Impact, priority: Priority, depth: f32) {
+        if depth <= 0.015 {
+            return;
+        }
+        if self.reduced_motion {
+            event.strength *= 0.48;
+        }
+        if !self.impacts.push_prioritized(event, priority) || self.reduced_motion {
+            return;
+        }
+        // Sample the largest visible crests only when a contact begins.
+        // All drops in that local crown share the free-water elevation.
+        let wave = self
+            .ocean
+            .spectrum
+            .probe(event.position[0], event.position[1], self.time, self.state)
+            .height
+            .clamp(-0.085, 0.085);
+        let level = game_sim::mobpit::drainage::BASIN.level() + wave * (depth / 0.24).clamp(0., 1.);
+        self.splashes.emit(event, level, priority);
+    }
+    pub fn impact(&mut self, ctx: &PitRoomContext, x: f32, y: f32, ground: f32, strength: f32) {
+        let depth = hydrology::water_depth(ground);
+        self.contact(
+            Impact {
+                position: hydrology::phase(ctx, x, y).map(|p| p * ROOM_SIZE),
+                born: self.real_time,
+                strength: strength.clamp(0., 4.),
+                radius: 0.32,
+                silt: 0.75,
+                ..Impact::default()
+            },
+            Priority::Strike,
+            depth,
+        );
+    }
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        if reduced {
+            self.splashes.clear();
+        }
+    }
+    pub fn buoyancy(&self, ctx: &PitRoomContext, x: f32, y: f32, heading: f32) -> HullPose {
+        interaction::buoyancy(
+            &self.ocean.spectrum,
+            hydrology::phase(ctx, x, y).map(|p| p * ROOM_SIZE),
+            heading,
+            [1., 0.5, 0.1],
+            self.time,
+            self.state,
+        )
+    }
+    pub fn gpu_fft_enabled(&self) -> bool {
+        self.gpu_ocean.is_some()
+    }
+    pub fn set_controls(&mut self, controls: FoamControls) {
+        self.controls = controls;
+    }
+    pub fn set_profile(&mut self, index: Option<u8>) {
+        self.profile = index.map(|i| match i {
+            0 => SeaState::HARBOR,
+            1 => SeaState::WINDSEA,
+            _ => SeaState::SQUALL,
+        });
+    }
+}
+
+/// Secondary UV set identifies the bank's persistent tile; the primary UV
+/// remains available to tile the ground material's pigment and normal maps.
+pub(super) fn set_ground_phase(
+    geometry: &mut BufferGeometry,
+    ctx: &PitRoomContext,
+) -> Result<(), String> {
+    let Some(Attribute::F32(position)) = geometry.get_attribute("position") else {
+        return Ok(());
+    };
+    let uv = position
+        .array()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|p| hydrology::phase(ctx, p[0], p[2]))
+        .collect();
+    geometry.set_attribute(
+        "uv1",
+        Attribute::F32(BufferAttribute::new(uv, 2, false).map_err(|e| e.to_string())?),
+    );
+    Ok(())
+}

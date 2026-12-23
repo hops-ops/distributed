@@ -1,0 +1,13 @@
+[package]
+name = "mobpit_audio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Import-free WebAssembly AudioWorklet guest for Mob Pit"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+distributed_game_world = { path = "../../../../distributed_game_world" }

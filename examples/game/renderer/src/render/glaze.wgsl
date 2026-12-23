@@ -1,0 +1,43 @@
+fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
+    var result=input;
+    let id=craft(s);
+    let moisture=climate.haze.w*(.46+.54*max(0.,s.local_normal.y));
+    if use_finish(id) {
+        result.metalness=input.metalness*.84;
+        result.roughness=max(.16,input.roughness-moisture*.34);
+    } else {
+        let face=select(-1.,1.,dot(s.normal,input.normal)>=0.);
+        result.normal=craft_normal*face;
+        result.metalness=select(0.,.66,id==7);
+        result.roughness=clamp(craft_detail.b-moisture*.30,.17,.96);
+    }
+    let world_n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
+    let view=normalize(u.camera.xyz-s.position);
+    let R=reflect(-view,world_n);
+    let sky=mix(vec3(.037,.048,.033),climate.haze.rgb,smoothstep(-.46,.63,R.y));
+    let fresnel=pow(1.-clamp(dot(view,world_n),.0,1.),4.);
+    let gloss=.012+(.14+.17*fresnel)*(1.-result.roughness);
+    result.emissive=sky*gloss*(.38+result.metalness+moisture*.55)*(.18+.82*climate.sun.w);
+    if id==10 || id==7 {
+        let sun=pow(max(0.,dot(R,climate.sun.xyz)),24.);
+        let sheen=select(.13,.24,id==10);
+        result.emissive+=s.color.rgb*(sheen*(.58+.72*fresnel)+.48*sun*climate.sun.w);
+    }
+    if id==12 {
+        let h=max(.0,s.local_position.y-LAVA_LEVEL);
+        let p=s.local_position;
+        let undulation=sin(dot(p.xz,vec2(2.7,1.85))-lava_flow()*3.2);
+        let source=.52+.4*magma_noise(p.xz*vec2(1.8,.89)+vec2(lava_flow()*.12));
+        let spill=exp(-2.10*h)*(.70+.23*undulation)*(.42+.80*molten.state.y)*source;
+        result.emissive+=vec3(1.36,.202,.017)*spill*(.56+.64*craft_detail.w);
+    }
+    if s.uv1.x>.001 {
+        for(var i=0u;i<light_count();i++){
+            if light_type(i)==1. {
+                let delta=s.position-u.light_position[i].xyz;
+                result.emissive+=u.light_color[i].rgb*max(0.,1.-dot(delta,delta)*.45)*.026*s.uv1.x;
+            }
+        }
+    }
+    return result;
+}

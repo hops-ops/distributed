@@ -1,0 +1,17 @@
+fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
+    var result=input;
+    let rock=river_mix(s);
+    let bank=shore_sample(s.uv1);
+    let shore=riparian(s);
+    let wet=max(shore*.57,max(climate.haze.w,bank.x));
+    let detail=1.-smoothstep(6.,24.,length(s.view_position));
+    let n=textureSample(normal_map,normal_sampler,s.uv1.yx*27.+vec2(.35,.07)).yx*2.-1.;
+    let facets=(rock.xy*2.-1.)*smoothstep(.03,.21,rock.z);
+    let slope=(n*.63+facets*(.33+.38*shore))*detail;
+    let offset=(u.view*vec4(slope.x,0.,-slope.y,0.)).xyz;
+    result.normal=normalize(input.normal+offset);
+    result.roughness=clamp(input.roughness*(1.-.43*wet)-rock.z*.08,.31,.96);
+    let up=max(dot(result.normal,normalize(-s.view_position)),.0);
+    result.emissive+=pow(1.-up,3.)*wet*climate.haze.rgb*vec3(.065,.094,.13);
+    return result;
+}

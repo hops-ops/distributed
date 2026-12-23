@@ -14,7 +14,26 @@ wasm-pack build --release --target web \
 	--out-dir ../client/public/mobpit-renderer \
 	--out-name mobpit_renderer
 
+# The audio guest is import-free. The worklet can instantiate it without
+# WebGPU, wasm-bindgen or a JS environment on the audio thread.
+cargo build --locked --release --target wasm32-unknown-unknown -p mobpit_audio
+
+# Bake the native material library once. No image decoder or unselected
+# material maps need to travel in the WebAssembly renderer.
+packs="$PWD/target/materials"
+cargo run --release --locked --manifest-path ../../../Cargo.toml \
+	-p distributed_game_world --features bake --example bake_materials -- \
+	--gpu --size 192 --out "$packs"
+
 # The authenticated host loads the same renderer module as the standalone page.
 dest=../sveltekit/static/mobpit-renderer
 mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
+
+# The world generator includes MIT-licensed algorithms ported to Rust/WGSL.
+for dir in ../client/public/mobpit-renderer "$dest"; do
+	cp ../../../distributed_game_world/THIRD_PARTY_NOTICES.md "$dir/"
+	cp audio/sound-worklet.js target/wasm32-unknown-unknown/release/mobpit_audio.wasm "$dir/"
+	mkdir -p "$dir/materials"
+	cp "$packs"/{*.rgba,manifest.json} "$dir/materials/"
+done
