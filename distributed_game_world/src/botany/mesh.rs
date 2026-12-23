@@ -1534,7 +1534,7 @@ impl Painter<'_> {
                     }
                 }
                 Recipe::Umbel => {
-                    let n = self.count([2, 4, 5, 7, 10]);
+                    let n = self.count([3, 4, 5, 7, 10]);
                     for k in 0..n {
                         let a = k as f32 * TAU / n as f32;
                         let p = radial(top, a, 0.19, 0.065 + 0.03 * self.rnd(k as u32 + 197));
@@ -1985,14 +1985,21 @@ impl Painter<'_> {
                 }
             }
             Recipe::Ribbon => {
-                let n = self.count([3, 5, 7, 10, 14]);
+                let n = self.count([4, 7, 9, 13, 18]);
                 for j in 0..n {
+                    let a = j as f32 * 2.399 + (self.rnd(j as u32 + 0x37) - 0.5) * 0.45;
+                    let root = radial(
+                        [0., -0.012, 0.],
+                        a,
+                        0.03 + 0.08 * self.rnd(j as u32 + 0x48),
+                        0.,
+                    );
                     self.ribbon(
-                        [0., 0., 0.],
-                        j as f32 * 2.399,
-                        0.72 + 0.28 * self.rnd(j as u32 + 18),
-                        0.31 + 0.26 * self.rnd(j as u32 + 1),
-                        0.07,
+                        root,
+                        a,
+                        0.52 + 0.45 * self.rnd(j as u32 + 18),
+                        0.42 + 0.42 * self.rnd(j as u32 + 1),
+                        0.028,
                         self.leaf,
                     );
                 }
@@ -2143,33 +2150,46 @@ impl Painter<'_> {
                     ];
                     if self.detail == Detail::Stand {
                         self.coral_limb(joint, tip, [0.024, 0.0045], self.leaf, true);
-                        let tie = add(mul(joint, 0.42), mul(tip, 0.58));
+                        let tie = add(mul(joint, 0.40), mul(tip, 0.60));
+                        for side in [-1., 1.] {
+                            let end = add(tie, [side * 0.095, 0.11, 0.]);
+                            self.fan_twig(tie, end, 0.006, self.tip);
+                        }
                         if let Some(prior) = previous {
-                            self.coral_limb(prior, tie, [0.008, 0.008], self.tip, false);
+                            self.fan_twig(prior, tie, 0.006, self.tip);
                         }
                         previous = Some(tie);
                         continue;
                     }
                     self.coral_limb(joint, knee, [0.031, 0.018], self.leaf, false);
                     self.coral_limb(knee, tip, [0.018, 0.0045], self.tip, true);
-                    for side in [-1., 1.] {
-                        let fork = add(tip, [side * 0.075, -0.085 + 0.04 * side, 0.014 * side]);
-                        self.coral_limb(
-                            add(mul(knee, 0.4), mul(tip, 0.6)),
-                            fork,
-                            [0.009, 0.0028],
-                            shade(self.tip, 1.07),
-                            true,
-                        );
+                    let count = self.count([1, 2, 3, 4, 5]);
+                    let heading = normalize(sub(tip, knee));
+                    let across = normalize([-heading[1], heading[0], 0.]);
+                    for j in 0..count {
+                        let t = 0.18 + 0.66 * j as f32 / count as f32;
+                        let from = add(mul(knee, 1. - t), mul(tip, t));
+                        for side in [-1., 1.] {
+                            let reach = (0.088 + 0.080 * self.rnd(key * 11 + j as u32 + 0x92))
+                                * (1. - 0.31 * t);
+                            let end =
+                                add(add(from, mul(across, side * reach)), mul(heading, 0.081));
+                            self.fan_twig(
+                                from,
+                                end,
+                                0.007 * (1. - 0.47 * t),
+                                mix(self.leaf, self.tip, 0.44 + 0.42 * t),
+                            );
+                            if self.detail >= Detail::Mid {
+                                let joint = add(mul(from, 0.36), mul(end, 0.64));
+                                let tip =
+                                    add(add(joint, mul(heading, 0.059)), mul(across, side * 0.025));
+                                self.fan_twig(joint, tip, 0.0038, shade(self.tip, 1.04));
+                            }
+                        }
                     }
                     if let Some(prior) = previous {
-                        self.coral_limb(
-                            prior,
-                            knee,
-                            [0.011, 0.011],
-                            mix(self.leaf, self.tip, 0.38),
-                            false,
-                        );
+                        self.fan_twig(prior, knee, 0.006, mix(self.leaf, self.tip, 0.38));
                     }
                     previous = Some(knee);
                 }
@@ -2182,7 +2202,7 @@ impl Painter<'_> {
                     Species::RedOgo => (0.34, 0.47, 0.023),
                     _ => (0.28, 0.43, 0.032),
                 };
-                let n = self.count([3, 4, 5, 7, 10]);
+                let n = self.count([2, 4, 5, 7, 10]);
                 for i in 0..n {
                     let key = i as u32;
                     let a = i as f32 * 2.399 + (self.rnd(key + 0x27) - 0.5) * 0.49;

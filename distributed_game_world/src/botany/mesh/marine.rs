@@ -125,6 +125,23 @@ pub fn reef_crust(
 }
 
 impl Painter<'_> {
+    /// Very thin branches sit in the fan's plane. This preserves the
+    /// silhouette of a porous sea fan with two faces per fine branchlet.
+    pub(super) fn fan_twig(&mut self, a: Vec3, b: Vec3, width: f32, color: Rgb) {
+        let direction = normalize(sub(b, a));
+        let side = mul(normalize([-direction[1], direction[0], 0.]), width);
+        let i = self.point(sub(a, side), shade(color, 0.83), Organ::Tissue, [0., 0.]);
+        let j = self.point(add(a, side), shade(color, 0.94), Organ::Tissue, [1., 0.]);
+        let k = self.point(add(b, mul(side, 0.32)), color, Organ::Tissue, [1., 1.]);
+        let l = self.point(
+            sub(b, mul(side, 0.32)),
+            shade(color, 1.07),
+            Organ::Tissue,
+            [0., 1.],
+        );
+        self.mesh.quad(i, j, k, l);
+    }
+
     /// Brain coral's convoluted ridges are welded into the dome itself.
     /// The lower tiers retain a curved, textured hemispheric silhouette.
     pub(super) fn brain_coral(&mut self) {

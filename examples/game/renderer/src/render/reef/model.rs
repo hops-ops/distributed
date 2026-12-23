@@ -499,7 +499,8 @@ fn specimen(
         BrainCoral => 0.54,
         CushionSponge | SeaAnemone | ReefRose => 0.43,
         SeaStar | SeaCucumber => 0.13,
-        TurtleGrass | SeaFeather => 0.78,
+        TurtleGrass => 0.60,
+        SeaFeather => 0.78,
         ScrollAlga | SeaCactus => 0.52,
         _ => 0.65,
     };
