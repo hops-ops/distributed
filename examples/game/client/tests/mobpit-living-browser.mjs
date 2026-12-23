@@ -1,0 +1,164 @@
+/** Play through the real command stream with a fresh celld store. Weather
+ * controls here only change lighting. Water, growth and jobs still use
+ * authoritative time, so wait for each physical condition before acting. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+async function visit(h, name, room, options = {}, prepare) {
+	const tab = await openPit(h, 'webgpu', name, room, { world: 'habitats', weather: 'clear', hour: '15', ...options }, prepare);
+	await tab.page.waitForFunction(() => {
+		const g = window.mobpit;
+		return g.pit.arrival.snapshot()?.status === 'playable' && g.feel().world?.epoch > 0
+			&& g.renderer.habitatRooms() > 0 && g.renderer.triangles() > 0;
+	});
+	return tab;
+}
+
+async function action(page, word) {
+	await page.waitForFunction(s => window.mobpit.feel().world?.action?.includes(s), word, { timeout: 22_000 });
+}
+
+async function mode(page, expected) {
+	await page.waitForFunction(want => {
+		const g = window.mobpit;
+		const actual = g.pit.me()?.fields.travel;
+		return actual !== undefined && (actual & 7) === want && g.feel().world?.mode === want;
+	}, expected, { timeout: 8000 });
+}
+
+async function use(page) {
+	await page.keyboard.press('KeyF', { delay: 85 });
+	await page.waitForFunction(() => (window.mobpit.pit.me().fields.travel & 8) === 0);
+}
+
+test('a skiff enters deep water, its swimmer dives, surfaces and crosses into another flooded room', { timeout: 75_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const next = 'pit.6.9';
+		const { page, errors } = await visit(h, 'Mariner', 'pit.6.8', { toward: 'north' }, p => delayRoomAdmission(p, next, 400));
+		await action(page, 'Board skiff');
+		await use(page);
+		await mode(page, 3);
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(() => window.mobpit.feel().world.depth > 2.65, null, { timeout: 9000 });
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		await use(page);
+		await mode(page, 1);
+		await page.keyboard.down('KeyX');
+		try {
+			await mode(page, 2);
+			await page.waitForFunction(() => window.mobpit.feel().world.submerged > 0.7);
+			await page.keyboard.press('KeyV');
+			await page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
+			const d = await page.evaluate(() => window.mobpit.feel().world.depth);
+			assert.ok(d > PIT_WORLD.diveDepthMm / 1000);
+		} finally {
+			await page.keyboard.up('KeyX');
+		}
+		await mode(page, 1);
+		await page.keyboard.press('KeyV');
+		// Point down the channel and correct for lateral drift before
+		// sampling the actual water on both sides of the authority change.
+		await page.evaluate(() => {
+			const g = window.mobpit;
+			const p = g.pit.me().fields;
+			g.setCamera(Math.atan2(p.y - 20, p.x), 1.13, 10.8);
+			window.swimCrossing = [];
+			const read = () => {
+				const p = g.pit.me()?.fields;
+				if (p && Math.abs(p.y) > 17) {
+					window.swimCrossing.push({ room: g.pit.room(), y: p.y, z: p.z, air: p.air, mode: p.travel & 7, waiting: !g.client.predictor.active });
+				}
+				if (!window.swimComplete) requestAnimationFrame(read);
+			};
+			requestAnimationFrame(read);
+		});
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(to => window.mobpit.pit.room() === to && window.mobpit.client.predictor.active, next, { timeout: 16_000 });
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		const rows = await page.evaluate(() => {
+			window.swimComplete = true;
+			return window.swimCrossing;
+		});
+		const before = rows.findLast(r => r.room !== next);
+		const after = rows.find(r => r.room === next);
+		assert.ok(before && after && rows.some(r => r.room === next && r.waiting), 'rendered while waiting for admission');
+		assert.ok(Math.abs(after.y + PIT_WORLD.roomSize - before.y) < 1, 'continuous horizontal position');
+		assert.ok(Math.abs(after.z - before.z) < 0.08, 'continuous swimming draft');
+		assert.ok(rows.every(r => !r.air && r.mode === 1), 'no dry frame or jump at the gate');
+		await mode(page, 1);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('two players see the same thermal process through a remount, forging, welding and launch', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const smith = await visit(h, 'Smith', 'pit.4.-17', { find: 'smithy' });
+		const watcher = await visit(h, 'Apprentice', 'pit.4.-17');
+		const { page } = smith;
+		const shared = async step => {
+			for (const tab of [smith, watcher]) {
+				await tab.page.waitForFunction(stage => window.mobpit.feel().world?.stage === stage, step, { timeout: 9000 });
+			}
+		};
+		await action(page, 'Light furnace');
+		await use(page);
+		await shared(1);
+		await watcher.page.evaluate(() => window.mobpit.remountRenderer());
+		await shared(1);
+		await action(page, 'Pour steel');
+		assert.ok(await page.evaluate(() => window.mobpit.feel().world.metal >= 0.45));
+		for (const [step, cue] of [[2, 'Pour steel'], [3, 'Forge fins'], [4, 'Weld seams'], [5, 'Launch rocket']]) {
+			await action(page, cue);
+			if (step === 3) assert.ok(await page.evaluate(() => window.mobpit.feel().world.metal <= 0.2));
+			await use(page);
+			await shared(step);
+		}
+		assert.match(await page.locator('.field-message').innerText(), /Rocket launched/);
+		assert.deepEqual([...smith.errors, ...watcher.errors], []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('ice carries the player until a dash fractures it, and a harvested plot starts growing again', { timeout: 70_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const ice = await visit(h, 'Skater', 'pit.-9.-16', { find: 'fall' });
+		await mode(ice.page, 4);
+		await ice.page.keyboard.press('KeyM');
+		await ice.page.waitForFunction(() => document.querySelector('.chart-key b')?.textContent?.endsWith(' · ice'));
+		await ice.page.keyboard.press('KeyM');
+		await ice.page.keyboard.press('KeyE', { delay: 85 });
+		await ice.page.waitForFunction(() => window.mobpit.feel().world.broken > 0);
+		await mode(ice.page, 1);
+		assert.deepEqual(ice.errors, []);
+		await ice.page.close();
+		const { page, errors } = await visit(h, 'Gardener', 'pit.-12.18', { find: 'garden', roots: '1' });
+		await page.keyboard.down('KeyW');
+		try {
+			await action(page, 'Harvest');
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		await use(page);
+		await action(page, 'growing');
+		const index = await page.evaluate(() => window.mobpit.feel().world.plots.slice(0, 3).findIndex(p => p < 0.1));
+		assert.ok(index >= 0, 'the picked vegetable was removed from the shared bed');
+		await page.waitForFunction(i => window.mobpit.feel().world.plots[i] > 0.04, index, { timeout: 9000 });
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

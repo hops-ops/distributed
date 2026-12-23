@@ -348,16 +348,31 @@ test('pooled effects stay reusable during sustained shooting and repeated render
 			['pit.23.-6', 'KeyA']
 		]) {
 			const started = Date.now();
+			let nextShot = started;
+			let steering;
 			await page.keyboard.down(key);
 			try {
 				for (;;) {
 					const p = await pos();
 					if (p.zone === target && p.active) break;
-					assert.ok(Date.now() - started < 30_000, `handoff to ${target}: ${JSON.stringify(p)}`);
-					await page.keyboard.press('KeyR');
-					await page.waitForTimeout(500);
+					const now = Date.now();
+					assert.ok(now - started < 45_000, `handoff to ${target}: ${JSON.stringify(p)}`);
+					// Current crosses the colonnade. Steer back toward the
+					// original lane while holding forward and firing as usual.
+					const correction = Math.abs(p.y) > 0.5 ? p.y > 0 ? 'KeyS' : 'KeyW' : undefined;
+					if (correction !== steering) {
+						if (steering) await page.keyboard.up(steering);
+						if (correction) await page.keyboard.down(correction);
+						steering = correction;
+					}
+					if (now >= nextShot) {
+						await page.keyboard.press('KeyR');
+						nextShot = now + 500;
+					}
+					await page.waitForTimeout(105);
 				}
 			} finally {
+				if (steering) await page.keyboard.up(steering);
 				await page.keyboard.up(key);
 			}
 			await checkRenderer(gpu);

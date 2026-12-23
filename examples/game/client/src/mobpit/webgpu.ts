@@ -28,6 +28,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
+import { expedition } from './expedition.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
@@ -56,6 +57,9 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & {
+	observeLife(packet: string): void;
+	worldInfo(): string;
+	chartSurvey(): string;
 	free(): void;
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
@@ -282,7 +286,9 @@ function packState(state: EntityFields): Float64Array {
 		num(state.vz),
 		num(state.air),
 		num(state.buf),
-		state.held === true ? 1 : 0
+		state.held === true ? 1 : 0,
+		num(state.ambient),
+		num(state.travel)
 	]);
 }
 
@@ -302,7 +308,9 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 		vz: next[7] ?? 0,
 		air: next[8] ?? 0,
 		buf: next[9] ?? 0,
-		held: (next[10] ?? 0) !== 0
+		held: (next[10] ?? 0) !== 0,
+		ambient: next[11] ?? 0,
+		travel: next[12] ?? 0
 	};
 }
 
@@ -321,6 +329,9 @@ type Drawn = {
 	hp: number;
 	swing?: number;
 	airborne?: boolean;
+	travel?: number;
+	vx?: number;
+	vy?: number;
 	held?: boolean;
 	state?: number;
 	tele?: number;
@@ -367,6 +378,9 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		mine,
 		dead: player.dead,
 		hp: player.hp,
+		travel: player.travel,
+		vx: player.vx,
+		vy: player.vy,
 		airborne: player.air > 0,
 		swing: player.swing
 	};
@@ -518,6 +532,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			});
 		}
 	});
+	if (habitats) panels.setSurvey(() => view.chartSurvey());
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
 	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -585,6 +600,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const sampler = new InputSampler(window, host?.paused);
 	activeSampler = sampler;
 	const signal = inputEvents.signal;
+	const living = habitats ? expedition(params, signal, host?.paused) : undefined;
+	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let fireQueued = false;
 	let lastFireAt = 0;
@@ -634,6 +651,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const sendCommandFrame = (): void => {
 		const sample = sampler.sample();
+		const travel = living?.sample();
 		if (sample.fire) fireQueued = true;
 		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
 		const first = view.view() === 'first';
@@ -641,7 +659,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
 			buttons:
-				(sample.action ? BUTTON.attack : 0) | (sample.alt ? BUTTON.dash : 0) | (sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0),
+				(sample.action ? BUTTON.attack : 0) | ((sample.alt || travel?.dash) && !travel?.interact ? BUTTON.dash : 0) |
+				(travel?.interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0) |
+				(sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0) | (field?.exploring() ? BUTTON.explore : 0),
 			yaw: view.aimYaw(),
 			pitch: view.aimPitch(),
 			shot: 0,
@@ -701,7 +721,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		}
 		const live = pit.world()?.weather ?? 0;
-		const weather = field?.weather(live, view) ?? live;
+		const weather = field?.weather(live, view, living?.read()) ?? live;
 		view.setWeather(weather);
 		const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
 		const hex = Number.parseInt(sky.clear.slice(1), 16);
@@ -861,6 +881,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
 		view.sync(JSON.stringify(drawn), dt * 1000);
+		living?.refresh(view, rendered, me, now);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(
@@ -1022,6 +1043,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		},
 		feel: () => ({
 			trauma: trauma.value,
+			world: living?.read(),
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
 			effects: effects.size,
 			pools: (() => {

@@ -24,6 +24,7 @@ export function finishes(select: HTMLSelectElement, status: HTMLElement, initial
 	let request: AbortController | undefined;
 	let applied = 'auto';
 	let wanted = initial ?? 'auto';
+	let suspended = false;
 	const detach = () => {
 		revision++;
 		request?.abort();
@@ -36,7 +37,7 @@ export function finishes(select: HTMLSelectElement, status: HTMLElement, initial
 		const version = ++revision;
 		request?.abort();
 		const target = view;
-		if (!target || !library) return;
+		if (!target || !library || suspended) return;
 		const entry = library.materials.find(m => m.id === id);
 		const next = entry?.id ?? 'auto';
 		select.value = next;
@@ -91,16 +92,34 @@ export function finishes(select: HTMLSelectElement, status: HTMLElement, initial
 		select.disabled = false;
 		void choose(wanted);
 	}).catch(() => {
-		if (!signal.aborted) status.textContent = 'Using local stone. Material library unavailable.';
+		if (!signal.aborted && !suspended) status.textContent = 'Using local stone. Material library unavailable.';
 	});
 	return {
 		attach(renderer: Target) {
 			detach();
 			view = renderer;
-			select.dataset.applied = 'auto';
+			select.dataset.applied = suspended ? 'concept' : 'auto';
 			void choose(wanted);
 		},
 		detach,
+		// A reference retains the selected catalog recipe, while its own
+		// material occupies the renderer. Cancel any outstanding catalog
+		// fetch before the reference takes ownership.
+		suspend() {
+			suspended = true;
+			revision++;
+			request?.abort();
+			select.dataset.applied = 'concept';
+			status.textContent = 'Reference active on generated buildings. Selecting masonry restores regional buildings.';
+		},
+		resume(reapply = true) {
+			if (!suspended) return;
+			suspended = false;
+			applied = 'auto';
+			select.dataset.applied = 'auto';
+			status.textContent = '';
+			if (reapply) void choose(wanted);
+		},
 		reset() { void choose('auto'); }
 	};
 }

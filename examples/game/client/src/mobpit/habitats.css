@@ -112,8 +112,14 @@
 	border-bottom: 1px solid #edc678;
 	color: #fff1cf;
 }
+@media (max-width: 1300px) {
+    .habitat-play .habitat-guide { font-size: 12px; gap: 4px; }
+    .habitat-guide kbd { margin-left: 4px; padding-inline: 4px; }
+}
+@media (max-width: 1120px) {
+    .habitat-play .habitat-guide { display: none; }
+}
 @media (max-width: 1000px) {
-	.habitat-play .habitat-guide { display: none; }
 	.habitat-play .pit-event span { display: none; }
 	.habitat-play .pit-top { top: 14px; left: calc(50% + 48px); }
 	.habitat-play .habitat-heading { left: 14px; }
@@ -215,6 +221,16 @@ body:not(.habitat-play) #habitat-controls { display: none; }
 }
 
 #habitat-controls .habitat-note:not(:empty) { display: block; color: #abcfc5; margin-top: 6px; font-size: 12px; }
+.habitat-forecast {
+	margin-top: 12px;
+	padding-left: 10px;
+	border-left: 2px solid #d7b162;
+	font: 12px/1.5 system-ui, sans-serif;
+	font-variant-numeric: tabular-nums;
+	color: #d5e8df;
+}
+.habitat-forecast strong { display: block; color: #ffe2a9; }
+.habitat-forecast small:not([hidden]) { display: block; color: #abcfc5; font-size: 11px; margin-top: 4px; }
 #habitat-controls .habitat-volume { display: flex; align-items: center; gap: 8px; flex: 1.8; }
 #habitat-controls .habitat-volume input { margin: 0; min-width: 30px; }
 #habitat-controls select:disabled { opacity: .65; }

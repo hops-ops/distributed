@@ -4,7 +4,7 @@ import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
-test('every atlas start opens its own playable WebGPU room for a returning guest', { timeout: 180_000 }, async () => {
+test('every atlas start opens its own playable WebGPU room for a returning guest', { timeout: 285_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const page = await h.browser.newPage();
@@ -14,8 +14,12 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 7);
+		assert.equal(zones.length, 13);
 		assert.equal(new Set(zones).size, zones.length);
+		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent']) {
+			assert.equal(await cards.evaluateAll((links, site) =>
+				links.some(a => new URL(a.href).searchParams.get('find') === site), landmark), true, landmark);
+		}
 		assert.ok(await page.locator('main img').evaluateAll(images => images.every(image => image.naturalWidth > 0)));
 
 		// Use actual clicks and Back so a remembered room or a previous
@@ -119,7 +123,9 @@ test('habitat batches follow the live player across a room boundary and a render
 
 test('a wader stays on the bed through two flooded doorways and the whole room between them', { timeout: 65_000 }, async () => {
 	const h = await startBrowserPit();
-	const route = ['pit.-11.-12', 'pit.-11.-11', 'pit.-11.-10'];
+	// The forest ford stays shallow over the full seasonal cycle. The old
+	// Flooded Ruins route now crosses a deep shelf where the gait stops.
+	const route = ['pit.4.20', 'pit.4.21', 'pit.4.22'];
 	try {
 		// Install interception before the SDK opens its observer sockets.
 		// Delay the first flooded gate only. The next one admits normally.
@@ -128,7 +134,7 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		}, tab => delayRoomAdmission(tab, route[1], 500));
 		await page.waitForFunction(() => window.mobpit.renderer.forwardY() > 0.9);
 		await page.keyboard.press('KeyM');
-		await page.waitForFunction(() => document.querySelector('.chart-key b').textContent.endsWith(' cm'));
+		await page.waitForFunction(() => document.querySelector('.chart-heading small').textContent.includes('4, 20 · live'));
 		// The first heading aims at the doorway from the real spawn. Straighten
 		// the camera north at that opening and keep holding W to the next one.
 		// Capture each frame, including handoffs that fall between browser polls.
@@ -150,7 +156,7 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 					}
 					if (y > size / 2 - 2) {
 						const frame = g.renderer.soundFrame();
-						window.passage.push({ room, y, z: p.z, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
+						window.passage.push({ room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
 					}
 				}
 				if (!window.crossed) requestAnimationFrame(sample);
@@ -183,7 +189,7 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 			assert.ok(Math.abs(last.y - first.y) < 1, 'continuous world position at the gate');
 			assert.ok(Math.abs(last.z - first.z) < 0.16, 'authority change preserves bed elevation');
 		}
-		const dry = passage.find(row => row.z >= PIT_WORLD.waterLevel || row.air !== 0);
+		const dry = passage.find(row => row.z >= PIT_WORLD.waterLevel || row.air !== 0 || row.mode !== 0);
 		assert.equal(dry, undefined, 'no dry sill or airborne frame along the flooded passage');
 		const dryMap = passage.find(row => !/^You · [1-9][0-9]? cm$/.test(row.map));
 		assert.equal(dryMap, undefined, 'the survey follows the submerged player across the same gates');
@@ -192,11 +198,11 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		await profile.locator('.chart-summary').waitFor();
 		assert.match(await profile.innerText(), /Flooded passage/);
 		assert.match(await profile.innerText(), /Along · S–N/);
-		assert.equal(await page.locator('.chart-heading small').textContent(), '-11, -11 ↔ -11, -10');
+		assert.equal(await page.locator('.chart-heading small').textContent(), '4, 21 ↔ 4, 22 · live');
 		await page.keyboard.press('KeyM');
 		assert.equal(await page.locator('.pit-rooms canvas').getAttribute('aria-expanded'), 'false');
 		const steps = passage.filter(row => row.step > 0);
-		assert.ok(steps.every(row => row.depth > 0 && row.depth <= 0.721));
+		assert.ok(steps.every(row => row.depth > 0 && row.depth <= PIT_WORLD.swimDepthMm / 1000));
 		assert.deepEqual([...new Set(steps.map(row => row.room))], [0, 1, 2], 'wet footsteps in every room');
 		for (let i = 1; i < steps.length; i++) assert.ok(steps[i].step >= steps[i - 1].step, 'the gait survives authority changes');
 		await page.waitForTimeout(450);

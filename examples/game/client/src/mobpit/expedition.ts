@@ -1,0 +1,224 @@
+/** World interactions use the normal command stream. All map coordinates
+ * stay room-local until a projection, even on the outer edges of the world. */
+import { isPit, pitFields, PIT_WORLD } from '#mobpit';
+import type { RenderedEntity } from '@hops-ops/distributed/game';
+import { parseRoom } from './client.ts';
+import { habitatShortcut } from './habitat-heading.ts';
+import './expedition.css';
+
+type XY = [number, number];
+export type ExpeditionInfo = {
+	action?: string;
+	mode: number;
+	garden?: XY;
+	tree?: XY;
+	smithy?: XY;
+	fall?: XY;
+	cascade?: [flow: number, frozen: number];
+	home?: XY;
+	vent?: XY;
+	storm?: XY;
+	year: number;
+	smithing: boolean;
+	elapsed: number;
+	plots: number[];
+	heat: number;
+	metal: number;
+	stage: number;
+	epoch: number;
+	cold: number;
+	next: number;
+	wind: XY;
+	rain: number;
+	level: number;
+	depth: number;
+	submerged: number;
+	snow: number;
+	overflow: number;
+	melt: number;
+	scorched: number;
+	struck: number;
+	broken: number;
+	vortex: XY;
+};
+
+type Scene = {
+	observeLife(packet: string): void;
+	worldInfo(): string;
+	setCamera(alpha: number, beta: number, radius: number): void;
+	forwardX(): number;
+	forwardY(): number;
+};
+
+const places = ['garden', 'smithy', 'tree', 'fall', 'home', 'vent', 'storm'] as const;
+const title = { garden: 'Kitchen garden', smithy: 'Foundry', tree: 'Fig tree', fall: 'Waterfall', home: 'Nearest house', vent: 'Volcanic rift', storm: 'Tornado' };
+type Place = typeof places[number];
+
+function landmark(place: Place, info: ExpeditionInfo): string {
+	if (place !== 'fall' || !info.cascade) return title[place];
+	const [flow, frozen] = info.cascade;
+	if (frozen > 0.7) return 'Frozen falls';
+	if (frozen > 0.24) return 'Icy falls';
+	return flow > 0.67 ? 'Swollen falls' : flow < 0.26 ? 'Spring trickle' : 'Waterfall';
+}
+type Player = { rx: number; ry: number; x: number; y: number; dead: boolean };
+
+export function expedition(params: URLSearchParams, signal: AbortSignal, paused?: () => boolean) {
+	const layer = document.createElement('div');
+	layer.className = 'field-actions';
+	layer.innerHTML = `
+		<div class="field-bearing" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1 17 18 10 14 3 18Z"/></svg><span></span></div>
+		<div class="field-message" role="status" hidden></div>
+		<div class="field-work" hidden>
+			<div><span></span><output></output></div>
+			<div class="field-temperature"><i></i></div>
+		</div>
+		<div class="field-depth" hidden></div>
+		<button class="field-use" type="button" hidden></button>
+		<button class="field-dive" type="button" hidden>Hold to dive</button>`;
+	document.body.append(layer);
+	const message = layer.querySelector<HTMLElement>('.field-message')!;
+	const use = layer.querySelector<HTMLButtonElement>('.field-use')!;
+	const work = layer.querySelector<HTMLElement>('.field-work')!;
+	const process = work.querySelector('span')!;
+	const reading = work.querySelector('output')!;
+	const gauge = work.querySelector('i')!;
+	const depth = layer.querySelector<HTMLElement>('.field-depth')!;
+	const dive = layer.querySelector<HTMLButtonElement>('.field-dive')!;
+	const bearing = layer.querySelector<HTMLElement>('.field-bearing')!;
+	const arrow = bearing.querySelector('svg')!;
+	const destination = bearing.querySelector('span')!;
+	const request = params.get('find');
+	let target: Place | undefined = places.find(p => p === request);
+	let turn = target !== undefined;
+	let info: ExpeditionInfo | undefined;
+	let previous = '';
+	let refreshed = 0;
+	let lastSample = 0;
+	let until = 0;
+	let current = '';
+	let f = false;
+	let tap = false;
+	let dash = false;
+	let x = false;
+	let hold = false;
+	function reset() { f = tap = dash = x = hold = false; }
+	function announce(text: string) {
+		message.textContent = text;
+		message.hidden = false;
+		until = performance.now() + 2200;
+	}
+	function next() {
+		const options = places.filter(p => info?.[p]);
+		if (!options.length) return announce('No landmarks in this room');
+		const i = target === undefined ? -1 : options.indexOf(target);
+		target = options[i + 1];
+		turn = target !== undefined;
+		if (target === undefined) announce('Bearing cleared');
+	}
+	window.addEventListener('keydown', e => {
+		if (paused?.() || !habitatShortcut(e)) return;
+		if (e.code === 'KeyF') f = tap = true;
+		if (e.code === 'KeyX') x = true;
+		if (e.code === 'KeyL') next();
+	}, { signal });
+	window.addEventListener('keyup', e => {
+		if (e.code === 'KeyF') f = false;
+		if (e.code === 'KeyX') x = false;
+	}, { signal });
+	window.addEventListener('blur', reset, { signal });
+	use.addEventListener('click', () => {
+		if (info?.mode === 4) dash = true;
+		else tap = true;
+		use.blur();
+	});
+	dive.addEventListener('pointerdown', e => {
+		hold = true;
+		dive.setPointerCapture(e.pointerId);
+	});
+	for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+		dive.addEventListener(event, () => { hold = false; });
+	}
+	signal.addEventListener('abort', () => layer.remove(), { once: true });
+
+	return {
+		announce,
+		sample() {
+			if (paused?.()) reset();
+			const result = { interact: f || tap, dive: x || hold, dash };
+			tap = dash = false;
+			return result;
+		},
+		read() { return info; },
+		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number) {
+			if (me === undefined) return;
+			const id = me.rx + '.' + me.ry;
+			if (id !== current) {
+				if (current) target = undefined;
+				current = id;
+				previous = '';
+				lastSample = 0;
+			}
+			if (now - lastSample >= 100 || !info) {
+				lastSample = now;
+				const frames = [];
+				for (const row of rendered) {
+					if (!isPit(row) || row.stale) continue;
+					const at = parseRoom(row.zoneId);
+					if (!at) continue;
+					const { epoch, strike, cracksLo, cracksHi, crops, workshop, woodland } = pitFields(row);
+					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, workshop, woodland });
+				}
+				const packet = JSON.stringify(frames);
+				if (packet !== previous || now - refreshed > 1250) {
+					view.observeLife(packet);
+					refreshed = now;
+					previous = packet;
+				}
+				info = JSON.parse(view.worldInfo()) as ExpeditionInfo;
+				if (!info.epoch) return;
+				if (now >= until) message.hidden = true;
+				const action = info.action ?? '';
+				work.hidden = !info.smithing || !info.stage || me.dead;
+				if (!work.hidden) {
+					const cooling = info.stage === 2 || info.stage === 5;
+					const steel = info.stage <= 2;
+					process.textContent = ['Ready', 'Crucible', 'Cast billet', 'Anvil', 'Weld', 'Launch pad'][info.stage];
+					const liquid = Math.round(info.metal * 100);
+					reading.textContent = steel ? liquid + '% molten' : Math.round(info.heat * 100) + '% heat';
+					work.classList.toggle('cooling', cooling);
+					gauge.style.transform = 'scaleX(' + info.heat.toFixed(3) + ')';
+				}
+				use.hidden = !action || me.dead || info.mode === 2;
+				use.textContent = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
+				use.disabled = !use.textContent.startsWith('F ') && info.mode !== 4;
+				dive.hidden = info.depth <= PIT_WORLD.diveDepthMm / 1000 || me.dead || info.mode === 3 || info.mode === 4;
+				dive.textContent = info.mode === 2 ? 'Release X to surface' : 'X  Hold to dive';
+				depth.hidden = info.depth < 0.15 || me.dead;
+				const label = ['Wading', 'Swimming', 'Diving', 'Skiff', 'Ice'][info.mode] ?? 'Water';
+				depth.textContent = label + '  ·  ' + info.depth.toFixed(2) + ' m deep';
+			}
+			const point = target && info?.[target];
+			bearing.hidden = !point || me.dead;
+			if (point && target) {
+				const dx = point[0] - me.x;
+				const dy = point[1] - me.y;
+				const distance = Math.hypot(dx, dy);
+				if (turn && distance > 0.2) {
+					// Look past the shoulder so the player's cape cannot hide the
+					// workpiece when the foundry is already within reach.
+					const working = target === 'smithy' && distance <= 2.8;
+					const azimuth = Math.atan2(-dy, -dx) + (working ? 0.76 : 0);
+					if (target === 'storm') view.setCamera(azimuth, 1.45, 17.5);
+					else if (target === 'home') view.setCamera(azimuth, 1.21, distance < 10 ? 7.7 : 11.8);
+					else if (target === 'fall') view.setCamera(azimuth, 1.26, distance < 12 ? 6.8 : 10.2);
+					else view.setCamera(azimuth, working ? 1.08 : 1.20, working ? 6 : Math.min(12, 6.4 + distance * 0.30));
+					turn = false;
+				}
+				const angle = Math.atan2(dx, dy) - Math.atan2(view.forwardX(), view.forwardY());
+				arrow.style.transform = 'rotate(' + angle + 'rad)';
+				destination.textContent = landmark(target, info) + '  ·  ' + Math.round(distance) + ' m';
+			}
+		}
+	};
+}

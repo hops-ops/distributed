@@ -1,16 +1,41 @@
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
 import { HabitatSound } from './habitat-sound.ts';
+import { exportConcept, generateConcept, type GeneratedConcept, type ConceptMetadata } from './concept.ts';
 import { finishes } from './finishes.ts';
+import { PIT_WORLD } from '#mobpit';
+import type { ExpeditionInfo } from './expedition.ts';
 
 // The first four phases belong to the borough protocol. All overrides are local.
 const phases = ['storm', 'rain', 'clearing', 'clear', 'snow', 'fog', 'cloudy', 'drizzle', 'fair'];
-const modes = ['live', 'clear', 'rain', 'storm', 'snow', 'clearing', 'fog', 'cloudy', 'drizzle', 'fair'];
-const seasons = ['spring', 'summer', 'autumn', 'winter'];
+const modes = ['live', 'clear', 'rain', 'storm', 'snow', 'clearing', 'fog', 'cloudy', 'drizzle', 'fair', 'front'];
+const seasons = ['spring', 'summer', 'autumn', 'winter', 'live'];
+const clouds = ['auto', 'anvil', 'lenticular', 'cloudStreets', 'spiral'];
 const spectra = ['weather', 'harbor', 'windsea', 'squall'];
 const label = (id: string) => id.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+function conditions(f: ExpeditionInfo) {
+	if (f.rain > 0.08) {
+		if (f.cold >= 0.65) return 'snow';
+		if (f.cold >= 0.35) return 'sleet';
+		return f.rain > 0.58 ? 'downpour' : f.rain > 0.25 ? 'rain' : 'drizzle';
+	}
+	if (Math.hypot(...f.wind) > 9) return 'high wind';
+	return f.next < 26 ? 'gathering clouds' : 'fair';
+}
+
+function forecast(f: ExpeditionInfo) {
+	const wind = Math.round(Math.hypot(...f.wind));
+	const level = Math.round((f.level - PIT_WORLD.waterLevel) * 100);
+	const tide = level ? (level > 0 ? '+' : '−') + Math.abs(level) + ' cm' : 'normal level';
+	const season = label(seasons[Math.floor(f.year * 4) % 4]);
+	const runoff = f.melt > 0.05 ? 'snowmelt' : f.overflow > 0.05 ? 'overflow' : '';
+	return [season + ' · ' + conditions(f), 'wind ' + wind + ' m/s', 'rain peak in ' + Math.ceil(f.next) + ' s', 'water ' + tide, runoff].filter(Boolean).join('  ·  ');
+}
 type Planting = [id: string, title: string, aquatic: boolean, species: number];
 
 export interface HabitatRenderer {
+	setClouds(formation: number): void;
+	setConcept(metadata: string, side: number, packed: Uint8Array): void;
+	worldMode(forecast: number, seasonal: boolean, roots: boolean): void;
 	setReducedMotion(reduced: boolean): void;
 	setDaylight(hour: number, season: number, scale: number, flashes: boolean): void;
 	solarHour(): number;
@@ -38,6 +63,11 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	panel.hidden = true;
 	panel.innerHTML = `
 		<div class="habitat-headline"><span>Local world</span><button type="button" aria-label="Close world controls">×</button></div>
+		<div class="habitat-forecast" hidden>
+			<strong>Live conditions</strong>
+			<span></span>
+			<small>Local previews leave the shared water, crops and fires running.</small>
+		</div>
 		<label>Sun <output></output><input id="habitat-hour" type="range" min="0" max="23.9833333333" step="0.0166666667"></label>
 		<div class="habitat-row">
 			<label>Clock<select name="rate"><option value="0">Still</option><option value="60">24 minutes</option><option value="360">4 minutes</option><option value="1440">1 minute</option></select></label>
@@ -47,9 +77,23 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 			<label>Weather<select name="weather"></select></label>
 			<label>Waves<select name="sea"></select></label>
 		</div>
+		<label>Cloud formation<select name="clouds"></select></label>
 		<label>Planting<select name="plants"><option value="auto">Local climate</option></select></label>
 		<label>Masonry<select name="finish"><option value="auto">Regional stone</option></select></label>
 		<span class="habitat-note" role="status" id="habitat-finish-status"></span>
+		<details class="habitat-concept concept">
+			<summary>From a reference image</summary>
+			<div class="concept-panel">
+				<span class="habitat-note">Use a facade photo or concept painting to shape roofs, windows and materials. Processed on this device.</span>
+				<input type="file" name="concept" aria-label="Choose a facade image" accept="image/jpeg,image/png">
+				<output class="concept-report" role="status"></output>
+				<button class="concept-export" type="button" hidden>Export building (.glb)</button>
+				<button class="concept-remove" type="button" hidden>Restore regional buildings</button>
+			</div>
+		</details>
+		<label class="habitat-flash"><input type="checkbox" name="roots"> Show a cutaway of garden roots</label>
+		<label class="habitat-flash"><input type="checkbox" name="explore"> Explore quietly until I attack</label>
+		<span class="habitat-note">Attacks draw monsters for five seconds. Fire and other hazards still hurt.</span>
 		<div class="habitat-row">
 			<label>Fire<select name="fire"></select></label>
 			<label>Flame<select name="palette"></select></label>
@@ -70,7 +114,12 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	const select = (name: string) => panel.querySelector<HTMLSelectElement>(`[name="${name}"]`)!;
 	const rate = select('rate');
 	const season = select('season');
+	const station = panel.querySelector<HTMLElement>('.habitat-forecast')!;
+	const observations = station.querySelector('span')!;
+	const previewNote = station.querySelector('small')!;
+	let lastInfo: ExpeditionInfo | undefined;
 	const weather = select('weather');
+	const formation = select('clouds');
 	const sea = select('sea');
 	const plants = select('plants');
 	const fuel = select('fire');
@@ -106,11 +155,114 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	const sun = panel.querySelector<HTMLInputElement>('#habitat-hour')!;
 	const flashes = panel.querySelector<HTMLInputElement>('[name="flashes"]')!;
 	const output = panel.querySelector('output')!;
-	const shore = [...panel.querySelectorAll<HTMLInputElement>('.habitat-shore input')];
+	const shore = [...panel.querySelectorAll<HTMLInputElement>('.habitat-shore input[type=range]')];
+	const roots = panel.querySelector<HTMLInputElement>('[name=roots]')!;
+	roots.checked = params.get('roots') === '1';
+	const explore = panel.querySelector<HTMLInputElement>('[name=explore]')!;
+	explore.checked = params.get('explore') !== '0';
+	const source = panel.querySelector<HTMLInputElement>('[name=concept]')!;
+	const report = panel.querySelector<HTMLOutputElement>('.concept-report')!;
+	const clear = panel.querySelector<HTMLButtonElement>('.concept-remove')!;
+	const exportBuilding = panel.querySelector<HTMLButtonElement>('.concept-export')!;
+	let image: GeneratedConcept | undefined;
+	let job: AbortController | undefined;
+	let exporting: AbortController | undefined;
+	const stopExport = () => {
+		exporting?.abort();
+		exporting = undefined;
+		exportBuilding.disabled = false;
+	};
+	exportBuilding.onclick = async () => {
+		const reference = image;
+		if (!reference || exporting) return;
+		const running = new AbortController();
+		exporting = running;
+		exportBuilding.disabled = true;
+		report.value = 'Preparing building GLB…';
+		try {
+			const bytes = await exportConcept(reference, running.signal);
+			if (running.signal.aborted || exporting !== running || image !== reference) return;
+			const data = JSON.parse(reference.metadata) as ConceptMetadata;
+			const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: 'model/gltf-binary' }));
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = 'mobpit-' + data.style.roof + '-building.glb';
+			document.body.append(link);
+			link.click();
+			link.remove();
+			setTimeout(() => URL.revokeObjectURL(url), 1000);
+			report.value = data.summary + ' Building exported.';
+		} catch (error) {
+			if (!running.signal.aborted) report.value = error instanceof Error ? error.message : 'Building export failed.';
+		} finally {
+			if (exporting === running) {
+				exporting = undefined;
+				exportBuilding.disabled = false;
+			}
+		}
+	};
+	const removeImage = (reapply = true) => {
+		job?.abort();
+		job = undefined;
+		stopExport();
+		if (image) {
+			// Clear the authored geometry before a regular material is
+			// applied. The catalog resumes its independently selected recipe.
+			renderer?.setConcept('', 0, new Uint8Array());
+			image = undefined;
+			library.resume(reapply);
+		}
+		source.value = '';
+		report.value = '';
+		clear.hidden = true;
+		exportBuilding.hidden = true;
+	};
+	clear.onclick = () => removeImage();
+	// The capture listener runs before the catalog's own input handler.
+	// Selecting ordinary masonry cancels a pending import or clears an
+	// active concept, then lets the requested catalog material take over.
+	finish.addEventListener('input', () => {
+		if (image || job) removeImage(false);
+	}, { capture: true, signal });
+	source.addEventListener('change', async () => {
+		const file = source.files?.[0];
+		if (!file) return;
+		job?.abort();
+		stopExport();
+		const running = new AbortController();
+		job = running;
+		report.value = 'Reading the facade and baking materials…';
+		clear.hidden = false;
+		try {
+			const result = await generateConcept(file, finish.value, running.signal);
+			if (running.signal.aborted || job !== running) return;
+			const data = JSON.parse(result.metadata) as ConceptMetadata;
+			// Stop catalog traffic before atomically replacing geometry and
+			// material; this also persists through a device remount.
+			library.suspend();
+			try {
+				renderer?.setConcept(result.metadata, result.side, result.packed);
+			} catch (error) {
+				if (!image) library.resume();
+				throw error;
+			}
+			image = result;
+			exportBuilding.hidden = false;
+			report.value = data.summary;
+		} catch (error) {
+			if (!running.signal.aborted) {
+				report.value = error instanceof Error ? error.message : 'This image could not be processed.';
+			}
+		} finally {
+			if (job === running) job = undefined;
+		}
+	}, { signal });
+	signal.addEventListener('abort', () => { job?.abort(); stopExport(); }, { once:true });
 	const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 	const hour = Number(params.get('hour') ?? '17.95');
-	options(season, seasons, params.get('season'), 'summer');
+	options(season, seasons, params.get('season'), 'live');
 	options(weather, modes, params.get('weather'), 'live');
+	options(formation, clouds, params.get('clouds'), 'auto');
 	options(sea, spectra, params.get('sea'), 'weather');
 	sun.valueAsNumber = Number.isFinite(hour) && hour >= 0 && hour < 24 ? hour : 17.95;
 	rate.value = params.get('rate') ?? '0';
@@ -154,16 +306,18 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 		mode = weather.selectedIndex;
 		display(sun.valueAsNumber);
 		renderer?.setReducedMotion(motion.matches);
-		renderer?.setDaylight(sun.valueAsNumber, season.selectedIndex / 4, Number(rate.value), flashes.checked && !motion.matches);
+		renderer?.setClouds(formation.selectedIndex);
+		renderer?.worldMode(weather.value === 'live' ? 1 : weather.value === 'front' ? 2 : 0, season.value === 'live', roots.checked);
+		renderer?.setDaylight(sun.valueAsNumber, season.value === 'live' ? .25 : season.selectedIndex / 4, Number(rate.value), flashes.checked && !motion.matches);
 		renderer?.setOcean(sea.selectedIndex - 1, ...shore.map(control => control.valueAsNumber) as [number, number, number, number]);
 		renderer?.setPlanting(plants.value);
 		renderer?.setFire(fuel.value === 'off' ? 'brazier' : fuel.value, palette.value, fuel.value !== 'off');
 	}
 	function remember() {
 		const url = new URL(location.href);
-		const values = { hour: String(+sun.valueAsNumber.toFixed(4)), flashes: flashes.checked ? '1' : '0' };
+		const values = { explore: explore.checked ? '1' : '0', roots: roots.checked ? '1' : '0', hour: String(+sun.valueAsNumber.toFixed(4)), flashes: flashes.checked ? '1' : '0' };
 		for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);
-		for (const control of [rate, season, weather, sea, plants, finish, fuel, palette, ...shore]) url.searchParams.set(control.name, control.value);
+		for (const control of [rate, season, weather, formation, sea, plants, finish, fuel, palette, ...shore]) url.searchParams.set(control.name, control.value);
 		history.replaceState(history.state, '', url);
 	}
 	function cycle() {
@@ -186,8 +340,12 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	panel.querySelector<HTMLButtonElement>('footer button')!.onclick = () => {
 		sun.valueAsNumber = 17.95;
 		rate.value = '0';
-		season.value = 'summer';
+		season.value = 'live';
+		roots.checked = false;
+		explore.checked = true;
+		removeImage(false);
 		weather.value = 'live';
+		formation.value = 'auto';
 		sea.value = 'weather';
 		plants.value = 'auto';
 		fuel.value = 'brazier';
@@ -204,13 +362,13 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 		remember();
 	};
 	panel.addEventListener('input', (event) => {
-		if (event.target === audio || event.target === volume || event.target === finish) return;
+		if (event.target === audio || event.target === volume || event.target === finish || event.target === source) return;
 		if (event.target === sun) rate.value = '0';
 		apply();
 	});
 	panel.addEventListener('change', (event) => {
 		if (event.target instanceof HTMLSelectElement) event.target.blur();
-		if (event.target !== volume && event.target !== audio) remember();
+		if (event.target !== volume && event.target !== audio && event.target !== source) remember();
 	});
 	panel.addEventListener('keydown', (e) => {
 		if (e.key === 'Tab') return;
@@ -244,7 +402,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 			document.body.classList.toggle('habitat-play', !on);
 		},
 		room: heading.room,
-		weather(live: number, view: HabitatRenderer) {
+		exploring: () => explore.checked,
+		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
 				if (!populated) {
 					populated = true;
@@ -268,6 +427,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 				}
 				renderer = view;
 				library.attach(view);
+				if (image) view.setConcept(image.metadata, image.side, image.packed);
 				apply();
 			}
 			sound.update(view);
@@ -276,8 +436,16 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 				sun.valueAsNumber = now;
 				display(now);
 			}
-			const phase = mode === 0 ? live : phases.indexOf(modes[mode]);
-			heading.weather(phases[phase]!, mode === 0);
+			const phase = mode === 0 ? live : weather.value === 'front' ? 0 : phases.indexOf(modes[mode]);
+			if (info?.epoch && !panel.hidden && info !== lastInfo) {
+				const text = forecast(info);
+				if (text !== observations.textContent) observations.textContent = text;
+				station.hidden = false;
+				previewNote.hidden = mode === 0 && season.value === 'live';
+				lastInfo = info;
+			}
+			const sky = mode === 0 ? (info?.epoch ? conditions(info) : 'weather') : weather.value === 'front' ? 'front' : phases[phase]!;
+			heading.weather(sky, mode === 0);
 			return phase;
 		}
 	};

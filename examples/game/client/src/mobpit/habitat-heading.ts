@@ -37,7 +37,7 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	const title = header.querySelector('h1')!;
 	const guide = document.createElement('div');
 	guide.className = 'habitat-guide';
-	guide.innerHTML = `<kbd>WASD</kbd> Move <kbd>Space</kbd> Strike <kbd>R</kbd> Laser <kbd>E</kbd> Dash <kbd>Q</kbd> Jump <kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
+	guide.innerHTML = `<kbd>WASD</kbd> Move <kbd>Space</kbd> Strike <kbd>R</kbd> Laser <kbd>E</kbd> Dash <kbd>Q</kbd> Jump ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
 	document.body.append(header, guide);
 	signal.addEventListener('abort', () => {
 		header.remove();

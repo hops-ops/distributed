@@ -110,18 +110,18 @@ h2 {
 	gap: 20px;
 }
 h2::after { content: ''; flex: 1; height: 1px; background: var(--line); }
-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(16px, 1.55vw, 24px); }
+nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 36px clamp(16px, 1.65vw, 28px); }
 nav img {
 	display: block;
 	width: 100%;
-	aspect-ratio: 1.87;
+	aspect-ratio: 1.78;
 	object-fit: cover;
 	border-radius: 3px;
 	margin-bottom: 15px;
 }
 nav small { display: block; font-size: 10px; letter-spacing: .13em; }
 nav strong { display: block; font-size: clamp(21px, 1.58vw, 27px); margin: 6px 0; }
-nav span { display: block; font-size: 13px; color: var(--muted); }
+nav span { display: block; font-size: 14px; color: var(--muted); text-wrap: pretty; }
 nav a:hover img, nav a:focus-visible img { outline: 2px solid var(--gold); outline-offset: 2px; }
 nav a:hover strong { color: var(--gold); }
 footer { margin-top: 36px; padding: 20px 0 30px; border-top: 1px solid var(--line); flex-wrap: wrap; gap: 14px 24px; }
@@ -146,10 +146,14 @@ footer > span { margin-right: auto; }
 	.intro { font-size: 14px; }
 	.shortcuts { font-size: 12px; column-gap: 14px; }
 	nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	nav span { font-size: 13px; }
 	nav img { margin-bottom: 11px; aspect-ratio: 1.55; }
 	nav small { font-size: 9px; letter-spacing: .065em; }
 	nav strong { font-size: 20px; }
 	h2 { margin: 28px 0 18px; }
 	footer > span { width: 100%; }
 	footer { column-gap: 15px; }
+}
+@media (max-width: 355px) {
+	nav { grid-template-columns: 1fr; }
 }
