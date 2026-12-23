@@ -5,8 +5,10 @@ use crate::{
     hydrology::water_depth,
     wall_layout::{wall_pieces, WallPiece},
 };
+#[cfg(test)]
+use distributed_game_world::botany::trained_climber_mesh;
 use distributed_game_world::botany::{
-    pigment, train_climber, trained_climber_mesh, Colony as SurfaceColony, ColonyEdit, Detail,
+    attached_climber_mesh, pigment, train_climber, Colony as SurfaceColony, ColonyEdit, Detail,
     Organ, Root, Season, Species, SupportPath, SurfacePoint,
 };
 use game_sim::{
@@ -172,6 +174,18 @@ impl Colony {
             0.66 + 0.28 * chance(self.seed, 0xc35)
         };
         let mut roots = train_climber(self.species, path, self.seed, extent, |_| false);
+        self.condition(&mut roots, season, age, humidity, scar);
+        roots
+    }
+
+    fn condition(
+        &self,
+        roots: &mut [Root],
+        season: Season,
+        age: f32,
+        humidity: f32,
+        scar: distributed_game_world::ecology::woodland::Scar,
+    ) {
         let count = roots.len().saturating_sub(1).max(1) as f32;
         let recovery = (1. - scar.char * 1.35).max(0.);
         let wetness = (self.moisture * 0.55 + humidity * 0.45).clamp(0., 1.);
@@ -191,7 +205,52 @@ impl Colony {
             root.state.recover(recovery, scar.char);
             root.vigor = 0.48 + 0.48 * wetness;
         }
-        roots
+    }
+
+    /// Side shoots depart from actually sampled woody junctions. They hug
+    /// the wall and fan horizontally into an irregular cluster, leaving
+    /// a margin by the gateway and the wall's end.
+    fn branches(&self, roots: &[Root]) -> Vec<SupportPath> {
+        let w = &self.wall;
+        let mut branches = Vec::new();
+        if roots.len() < 4 {
+            return branches;
+        }
+        let count = if chance(self.seed, 0x48b) < 0.43 {
+            2
+        } else {
+            3
+        };
+        let initial_side = if chance(self.seed, 0x131) < 0.5 {
+            -1.
+        } else {
+            1.
+        };
+        let left = w.center - w.half_length + 1.25;
+        let right = w.center + w.half_length - 1.25;
+        for i in 0..count {
+            let rank = ((roots.len() - 1) as f32 * (0.37 + 0.17 * i as f32)).round() as usize;
+            let anchor = roots[rank].position;
+            let along = if w.along_x { anchor[0] } else { anchor[2] };
+            let side = initial_side * if i % 2 == 0 { 1. } else { -1. };
+            let tip = (along + side * (0.78 + 0.72 * chance(self.seed, 0x892 + i as u32)))
+                .clamp(left, right);
+            if (tip - along).abs() < 0.31 {
+                continue;
+            }
+            let rise = 0.13 + 0.24 * chance(self.seed, 0x217 + i as u32);
+            let height = |t: f32| (anchor[1] + rise * t).min(WALL_HEIGHT - 0.09);
+            let at = |t: f32| along + (tip - along) * t;
+            branches.push(SupportPath {
+                points: vec![
+                    anchor,
+                    w.point(at(0.36), height(0.6), -0.057),
+                    w.point(at(0.72), height(0.82) - 0.04, -0.046),
+                    w.point(tip, height(1.), -0.059),
+                ],
+            });
+        }
+        branches
     }
 
     fn guide(&self) -> SupportPath {
@@ -274,23 +333,40 @@ pub(crate) fn append(
             break;
         }
         let path = colony.guide();
-        if path.points.iter().any(|&[x, _, z]| !clear(layout, x, z))
-            || path.points.windows(2).any(|pair| {
-                let [a, b] = [pair[0], pair[1]];
-                !clear(layout, (a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5)
-            })
-        {
+        let clear_path = |path: &SupportPath| {
+            path.points.iter().all(|&[x, _, z]| clear(layout, x, z))
+                && path.points.windows(2).all(|pair| {
+                    let [a, b] = [pair[0], pair[1]];
+                    clear(layout, (a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5)
+                })
+        };
+        if !clear_path(&path) {
             continue;
         }
-        // The botanical climber builder trains the nodes at species-specific
-        // spacing and connects them by a continuous woody cordon.
         // Keep the same ranked sites on approach. A dense first plant
         // should not evict a different one when the near tier loads.
         let share = (budget - added) / (max_colonies - count);
         let [x, _, z] = path.points[0];
         let scar = scars.at([x, z]);
         let roots = colony.roots(&path, season, age, humidity, scar);
-        let mut patch = trained_climber_mesh(&roots, level, share);
+        let branches = colony.branches(&roots);
+        let mut paths = vec![roots];
+        for (i, guide) in branches.iter().enumerate() {
+            if !clear_path(guide) {
+                continue;
+            }
+            let seed = grid::hash32(colony.seed ^ 0x194c ^ i as u32);
+            let mut roots = train_climber(colony.species, guide, seed, 1., |_| false);
+            colony.condition(&mut roots, season, age, humidity, scar);
+            paths.push(roots);
+        }
+        let inward = -colony.wall.face.signum();
+        let normal = if colony.wall.along_x {
+            [0., 0., inward]
+        } else {
+            [inward, 0., 0.]
+        };
+        let mut patch = attached_climber_mesh(&paths, normal, WALL_HEIGHT, level, share);
         seasonal_color(&mut patch, colony.species, season);
         added += patch.triangle_count();
         mesh.append(patch);
@@ -578,6 +654,86 @@ mod tests {
             } else {
                 assert!(winter_mesh.organs.iter().all(|o| *o == Organ::Stem));
             }
+        }
+    }
+
+    #[test]
+    fn spreading_shoots_share_real_junctions_and_perennial_wall_planes() {
+        use distributed_game_world::ecology::woodland::Scar;
+        for species in [Species::Ivy, Species::VirginiaCreeper, Species::BostonIvy] {
+            let colony = Colony {
+                wall: Wall {
+                    along_x: true,
+                    center: 10.,
+                    half_length: 6.,
+                    face: 19.6,
+                },
+                along: 10.,
+                ground: 0.1,
+                species,
+                seed: 8373,
+                rank: 1.,
+                moisture: 0.72,
+            };
+            let primary = colony.roots(&colony.guide(), Season::Summer, 1., 0.8, Scar::default());
+            let guides = colony.branches(&primary);
+            assert!(guides.len() >= 2);
+            let mut paths = vec![primary];
+            for (i, guide) in guides.iter().enumerate() {
+                let [first, .., end] = guide.points.as_slice() else {
+                    panic!("shoot")
+                };
+                assert!(paths[0].iter().any(|r| r.position == *first));
+                assert!((end[0] - first[0]).abs() >= 0.31);
+                assert!(guide
+                    .points
+                    .iter()
+                    .all(|p| (p[2] - colony.wall.face).abs() < 0.20));
+                let mut roots =
+                    train_climber(species, guide, colony.seed ^ i as u32, 1., |_| false);
+                colony.condition(&mut roots, Season::Summer, 1., 0.8, Scar::default());
+                paths.push(roots);
+            }
+            let near = attached_climber_mesh(&paths, [0., 0., -1.], WALL_HEIGHT, Detail::Far, 1666);
+            let mid = attached_climber_mesh(&paths, [0., 0., -1.], WALL_HEIGHT, Detail::Stand, 600);
+            assert!(near.triangle_count() <= 1666 && mid.triangle_count() <= 600);
+            assert!(near.organs.contains(&Organ::Leaf) && mid.organs.contains(&Organ::Leaf));
+            let leaves: Vec<_> = near
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(&near.organs)
+                .filter_map(|(p, organ)| (*organ == Organ::Leaf).then_some(p))
+                .collect();
+            assert!(leaves.iter().all(|p| (p[2] < colony.wall.face
+                && p[2] > colony.wall.face - 0.30)
+                || (p[1] >= WALL_HEIGHT && p[1] < WALL_HEIGHT + 0.12)));
+            let spread = leaves
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::NEG_INFINITY, f32::max)
+                - leaves.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            assert!(spread > 1.20, "{species:?} {spread}");
+            let recall = paths.clone();
+            for path in &mut paths {
+                colony.condition(path, Season::Winter, 1., 0.8, Scar::default());
+            }
+            let winter =
+                attached_climber_mesh(&paths, [0., 0., -1.], WALL_HEIGHT, Detail::Far, 1666);
+            assert_eq!(
+                winter.organs.contains(&Organ::Leaf),
+                species == Species::Ivy
+            );
+            paths = recall;
+            for path in &mut paths {
+                colony.condition(path, Season::Summer, 1., 0.8, Scar { char: 1., heat: 1. });
+            }
+            let burned =
+                attached_climber_mesh(&paths, [0., 0., -1.], WALL_HEIGHT, Detail::Far, 1666);
+            assert!(burned.organs.iter().all(|o| *o == Organ::Stem));
+            assert!(!burned.indices.is_empty());
+            assert_eq!(&near.positions[..burned.positions.len()], &burned.positions);
         }
     }
 

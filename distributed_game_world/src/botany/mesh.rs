@@ -450,14 +450,13 @@ impl Painter<'_> {
         } else {
             self.flexibility
         };
-        // The mature orchard bole does not sway like a metre-high herb.
-        // Its fine leaves still respond to the same local wind field.
-        let compliance =
-            if self.root.species == Species::Fig && self.root.height > 2. && organ == Organ::Stem {
-                0.08
-            } else {
-                1.
-            };
+        // Orchard leaves and figs share the flex of their supporting twig.
+        // The trunk stays grounded and compliance rises gently through the crown.
+        let compliance = if self.root.species == Species::Fig && self.root.height > 2. {
+            0.045 + 0.39 * ramp(0.35, 0.94, p[1])
+        } else {
+            1.
+        };
         let flex = y.max(0.) * flexible * compliance;
         let map = match organ {
             Organ::Leaf | Organ::UpperLeaf => match info.recipe {
@@ -657,20 +656,41 @@ impl Painter<'_> {
     /// triangular spear. Each ring is shared by adjacent faces.
     fn blade(&mut self, a: Vec3, angle: f32, shape: [f32; 3], color: Rgb, curved: bool) {
         let [span, height, width] = shape;
+        let pasture = self.root.species.info().recipe == Recipe::Grass;
+        let arch = ramp(0.62, 1.45, span / height.max(0.001));
         let root = self.point(a, shade(color, 0.81), Organ::Leaf, [0.5, 0.]);
-        let bend = radial(a, angle, span * 0.24, height * 0.69);
+        let bend = radial(
+            a,
+            angle,
+            span * 0.24,
+            height * if pasture { 0.59 } else { 0.69 },
+        );
         let side = mul(ray(angle + TAU * 0.25), width);
         let l = self.point(add(bend, side), shade(color, 0.88), Organ::Leaf, [0., 0.48]);
         let r = self.point(sub(bend, side), color, Organ::Leaf, [1., 0.48]);
         self.mesh.tri(root, l, r);
         let tip = self.point(
-            radial(a, angle, span, height),
-            shade(color, 1.11),
+            radial(
+                a,
+                angle + if pasture { 0.10 * arch } else { 0. },
+                span,
+                height * if pasture { 1. - 0.48 * arch } else { 1. },
+            ),
+            if pasture {
+                mix(color, self.tip, 0.31)
+            } else {
+                shade(color, 1.11)
+            },
             Organ::Leaf,
             [0.5, 1.],
         );
         if curved {
-            let shoulder = radial(a, angle + 0.11, span * 0.69, height * 1.08);
+            let shoulder = radial(
+                a,
+                angle + 0.11,
+                span * 0.64,
+                height * if pasture { 0.91 + 0.10 * arch } else { 1.08 },
+            );
             let sl = self.point(
                 add(shoulder, mul(side, 0.47)),
                 shade(color, 1.05),
@@ -686,7 +706,12 @@ impl Painter<'_> {
             self.mesh.quad(l, sl, sr, r);
             self.mesh.tri(sl, tip, sr);
         } else if self.detail >= Detail::Far && span > height * 1.05 {
-            let shoulder = radial(a, angle + 0.07, span * 0.64, height * 1.12);
+            let shoulder = radial(
+                a,
+                angle + 0.07,
+                span * 0.64,
+                height * if pasture { 1. } else { 1.12 },
+            );
             let crest = self.point(
                 add(shoulder, mul(side, 0.5)),
                 shade(color, 1.06),
@@ -1136,22 +1161,49 @@ impl Painter<'_> {
                 .tri(upper_pole, first + k + stride, first + j + stride);
         }
     }
+    // Fine tillers and folded low mats. The blade count matches the ordinary
+    // tuft at every tier; species differ in proportions and leaf habit.
+    fn pasture(&mut self) {
+        let (width, stature, spread) = match self.root.species {
+            Species::Lawn => (0.047, 0.90, 1.52),
+            Species::Painterly => (0.031, 0.87, 1.13),
+            _ => (0.023, 1.00, 0.86),
+        };
+        let n = if self.root.undergrowth {
+            self.count([4, 5, 7, 9, 12])
+        } else {
+            self.count([4, 6, 9, 12, 17])
+        };
+        for j in 0..n {
+            let rank = j as f32 / n as f32;
+            let key = j as u32;
+            let angle = j as f32 * 2.399 + (self.rnd(key + 0x31) - 0.5) * 0.87;
+            let base = radial(
+                [0., -0.027, 0.],
+                angle + 0.53,
+                spread * (0.03 + 0.12 * self.rnd(key + 0x57)),
+                0.,
+            );
+            let span = spread * (0.15 + 1.01 * rank) * (0.75 + 0.43 * self.rnd(key + 0x59));
+            let rise = stature * (1. - 0.64 * rank) * (0.72 + 0.37 * self.rnd(key + 0x12));
+            let width = width * (0.76 + 0.44 * self.rnd(key + 0x68));
+            let color = mix(
+                self.leaf,
+                self.tip,
+                0.06 + 0.42 * self.rnd(key + 0x83).powi(2),
+            );
+            self.blade(
+                base,
+                angle,
+                [span, rise, width],
+                color,
+                self.detail >= Detail::Near || (self.detail >= Detail::Mid && j % 3 == 0),
+            );
+        }
+    }
     fn grass(&mut self, recipe: Recipe) {
         match recipe {
-            Recipe::Grass => {
-                let wide = if self.root.species == Species::Painterly {
-                    0.075
-                } else if self.root.species == Species::Lawn {
-                    0.052
-                } else {
-                    0.038
-                };
-                if self.root.undergrowth {
-                    self.tuft(wide * 0.65, 0.86, 1.08);
-                } else {
-                    self.tuft(wide, 1., 0.94);
-                }
-            }
+            Recipe::Grass => self.pasture(),
             Recipe::Straw
             | Recipe::Reed
             | Recipe::Wheat
@@ -2308,11 +2360,16 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
         } else {
             1.
         };
-    let ripening = if info.has(SpeciesInfo::CEREAL)
+    let ripening = if info.recipe == Recipe::Grass {
+        // A mature perennial pasture is still green at the base. Seasonal
+        // senescence, drought and the distal straw tips carry the gold.
+        ramp(0.63, 1., root.state.maturity) * 0.30
+    } else if info.has(SpeciesInfo::CEREAL)
         || matches!(
             info.recipe,
-            Recipe::Grass | Recipe::Straw | Recipe::Reed | Recipe::Oats | Recipe::Wheat
-        ) {
+            Recipe::Straw | Recipe::Reed | Recipe::Oats | Recipe::Wheat
+        )
+    {
         ramp(0.22, 0.91, root.state.maturity)
     } else {
         ramp(0.66, 1., root.state.maturity) * 0.36
@@ -2498,6 +2555,57 @@ pub fn get_plant_map(name: &str, size: u16, seed: u32) -> Option<PlantMap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasture_blades_are_narrow_bowed_and_keep_the_tuft_face_budget() {
+        for species in [Species::Meadow, Species::Painterly, Species::Lawn] {
+            for undergrowth in [false, true] {
+                let mut root = Root::new(species, [0.; 3], 17911);
+                root.undergrowth = undergrowth;
+                let counts = if undergrowth {
+                    [4, 5, 7, 9, 12]
+                } else {
+                    [4, 6, 9, 12, 17]
+                };
+                for (i, detail) in [
+                    Detail::Stand,
+                    Detail::Far,
+                    Detail::Mid,
+                    Detail::Near,
+                    Detail::Macro,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mesh = get_plant_data(&root, detail);
+                    assert!(mesh.triangle_count() <= counts[i] * [2, 3, 4, 4, 4][i]);
+                }
+                let mesh = get_plant_data(&root, Detail::Near);
+                let vertices = mesh.positions.as_chunks::<3>().0;
+                let (blades, remainder) = vertices.as_chunks::<6>();
+                assert!(remainder.is_empty());
+                let mut arched = 0;
+                for &[_, l, r, tip, sl, sr] in blades {
+                    // Even undergrowth spreads as thin ribbons, never large
+                    // spearheads wider than their individual crown height.
+                    let width = (l[0] - r[0]).hypot(l[2] - r[2]);
+                    let stretch = if undergrowth { 1.64 } else { 1. };
+                    assert!(width < root.height * stretch * 0.12);
+                    arched += usize::from(tip[1] < (sl[1] + sr[1]) * 0.5);
+                }
+                assert!(arched >= blades.len() / 3);
+                root.state.maturity = 1.;
+                let summer = get_plant_data(&root, Detail::Near);
+                root.state.season = Season::Winter;
+                let winter = get_plant_data(&root, Detail::Near);
+                // Maturity alone must not turn a perennial base into straw.
+                let base = summer.colors.as_chunks::<3>().0[0];
+                assert!(base[1] > base[0]);
+                assert_eq!(summer.positions, winter.positions);
+                assert_ne!(summer.colors, winter.colors);
+            }
+        }
+    }
 
     fn painted(species: Species, detail: Detail, emit: impl FnOnce(&mut Painter<'_>)) -> Mesh {
         let mut mesh = Mesh::default();

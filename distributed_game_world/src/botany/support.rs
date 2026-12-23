@@ -226,6 +226,175 @@ pub fn trained_climber_mesh(roots: &[Root], detail: Detail, triangles: usize) ->
     mesh
 }
 
+/// Wall-bound foliage spreads in the plane of the supporting surface. The
+/// first path is the basal cordon; each subsequent path begins at a real
+/// junction on an existing cordon. Share a single mesh and triangle cap.
+pub fn attached_climber_mesh(
+    paths: &[Vec<Root>],
+    outward: Vec3,
+    cap_height: f32,
+    detail: Detail,
+    triangles: usize,
+) -> Mesh {
+    let mut mesh = Mesh::default();
+    if !cap_height.is_finite()
+        || !outward.iter().all(|v| v.is_finite())
+        || outward[0].hypot(outward[2]) < 1e-5
+    {
+        return mesh;
+    }
+    let links = paths
+        .iter()
+        .flat_map(|p| p.windows(2))
+        .filter(|p| len(sub(p[1].position, p[0].position)) < 0.38)
+        .count();
+    if links > triangles / 4 {
+        return mesh;
+    }
+    for path in paths {
+        add_cordon(&mut mesh, path);
+    }
+    let candidates: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .flat_map(|(i, path)| path.iter().skip(usize::from(i != 0)))
+        .collect();
+    let slots = candidates.len().max(2).next_power_of_two();
+    let shift = usize::BITS - slots.ilog2();
+    let outward = norm([outward[0], 0., outward[2]]);
+    let tangent = norm(cross([0., 1., 0.], outward));
+    for i in 0..slots {
+        let at = i.reverse_bits() >> shift;
+        let Some(root) = candidates.get(at) else {
+            continue;
+        };
+        // Where the trained cordon crests the parapet, its leaves settle
+        // onto that top surface instead of passing through the masonry.
+        let normal = if root.position[1] >= cap_height {
+            [0., 1., 0.]
+        } else {
+            outward
+        };
+        let foliage = attached_crown(root, normal, tangent, detail);
+        if mesh.triangle_count() + foliage.triangle_count() <= triangles {
+            mesh.append(foliage);
+        } else {
+            break;
+        }
+    }
+    mesh
+}
+
+fn attached_crown(root: &Root, normal: Vec3, tangent: Vec3, detail: Detail) -> Mesh {
+    let mut mesh = Mesh::default();
+    let growth = root.state.growth.clamp(0., 1.);
+    if growth <= 0.01 {
+        return mesh;
+    }
+    let species = root.species;
+    let info = species.info();
+    let tone = |p| pigment(p).map(|c| c * 0.26 + c.sqrt() * 0.74);
+    let color = super::mix(
+        shade(
+            tone(info.green),
+            (0.83 + root.vigor * 0.24) * (1. - root.state.wetness * 0.17),
+        ),
+        tone(0x30251c),
+        root.state.char * 0.81,
+    );
+    let phase = unit(root.seed ^ 0x63ae) * TAU;
+    let up = cross(normal, tangent);
+    let count = detail.pick([1, 2, 2, 3, 4]);
+    // A pleated, palmately lobed leaf sits slightly above the stone. The
+    // petiole and all lobes share the same seeded node and flex chart.
+    let lamina = |mesh: &mut Mesh, p: Vec3, forward: Vec3, span: f32, width: f32, lobed: bool| {
+        let side = cross(normal, forward);
+        let ridge = mesh.point(
+            add(add(p, mul(forward, span * 0.43)), mul(normal, span * 0.09)),
+            shade(color, 1.10),
+            phase,
+            0.023,
+            Organ::Leaf,
+            (PlantTexture::Leaf, [0.5, 0.43]),
+        );
+        let contour: &[(f32, f32)] = if lobed {
+            &[
+                (0., 0.),
+                (0.18, -0.71),
+                (0.47, -1.),
+                (0.50, -0.39),
+                (1., 0.),
+                (0.48, 0.41),
+                (0.42, 1.),
+                (0.17, 0.68),
+            ]
+        } else {
+            &[(0., 0.), (0.32, -1.), (1., 0.), (0.38, 1.)]
+        };
+        let first = mesh.positions.len() as u32 / 3;
+        for &(t, w) in contour {
+            let p = add(add(p, mul(forward, span * t)), mul(side, width * w));
+            let p = add(p, mul(normal, span * t * (0.04 + 0.07 * (1. - w.abs()))));
+            mesh.point(
+                p,
+                shade(color, 0.87 + 0.22 * t + 0.05 * w),
+                phase,
+                0.023 * t,
+                Organ::Leaf,
+                (PlantTexture::Leaf, [0.5 + w * 0.5, t]),
+            );
+        }
+        for i in 0..contour.len() as u32 {
+            mesh.tri(ridge, first + i, first + (i + 1) % contour.len() as u32);
+        }
+    };
+    for i in 0..count {
+        let key = root.seed ^ (i as u32).wrapping_mul(0x81b5_294d);
+        if unit(key ^ 8) > growth {
+            continue;
+        }
+        let angle = phase + i as f32 * 2.399;
+        let forward = add(mul(tangent, angle.cos()), mul(up, angle.sin()));
+        let base = add(
+            add(root.position, mul(forward, 0.025 + 0.025 * unit(key ^ 29))),
+            mul(normal, 0.028),
+        );
+        stick(
+            &mut mesh,
+            root.position,
+            base,
+            0.0032,
+            color,
+            PlantTexture::Stem,
+        );
+        let span = root.height * (0.42 + 0.18 * unit(key ^ 33)) * (0.72 + 0.28 * growth);
+        if species == Species::VirginiaCreeper {
+            let side = cross(normal, forward);
+            for offset in [-0.92_f32, 0., 0.92] {
+                let axis = add(mul(forward, offset.cos()), mul(side, offset.sin()));
+                lamina(
+                    &mut mesh,
+                    base,
+                    axis,
+                    span * (1. - offset.abs() * 0.23),
+                    span * 0.22,
+                    false,
+                );
+            }
+        } else {
+            lamina(
+                &mut mesh,
+                base,
+                forward,
+                span,
+                span * if species == Species::Ivy { 0.52 } else { 0.59 },
+                true,
+            );
+        }
+    }
+    mesh
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HedgeShape {
     Box,

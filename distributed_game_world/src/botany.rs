@@ -24,8 +24,8 @@ pub use planting::{
 };
 pub use succession::{forest_succession, Succession};
 pub use support::{
-    climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, Colony,
-    ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
+    attached_climber_mesh, climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh,
+    vine_plan, Colony, ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
 };
 
 pub type Vec3 = [f32; 3];
@@ -824,6 +824,41 @@ mod tests {
         valid(&ripe);
         assert!(ripe.organs.contains(&Organ::Fruit));
         assert!(ripe.triangle_count() < 10_000);
+        let vertices = ripe.positions.as_chunks::<3>().0;
+        let stems: Vec<_> = vertices
+            .iter()
+            .zip(&ripe.organs)
+            .enumerate()
+            .filter(|(_, (_, organ))| **organ == Organ::Stem)
+            .collect();
+        let mut attached = 0;
+        let mut leaf_range = [f32::INFINITY, f32::NEG_INFINITY];
+        for (i, ((&point, organ), uv)) in vertices
+            .iter()
+            .zip(&ripe.organs)
+            .zip(ripe.texcoords.as_chunks::<2>().0)
+            .enumerate()
+        {
+            if *organ != Organ::Leaf {
+                continue;
+            }
+            leaf_range[0] = leaf_range[0].min(point[1]);
+            leaf_range[1] = leaf_range[1].max(point[1]);
+            if *uv != [0.5, 0.] {
+                continue;
+            }
+            // The leaf starts at its own petiole, and their sway chart
+            // shares the same physical tip instead of separating in a gust.
+            assert!(stems.iter().any(|(j, (p, _))| {
+                let distance = (point[0] - p[0])
+                    .hypot(point[2] - p[2])
+                    .hypot(point[1] - p[1]);
+                distance < 0.023 && (ripe.wind[2 * i + 1] - ripe.wind[2 * j + 1]).abs() < 0.012
+            }));
+            attached += 1;
+        }
+        assert!(attached > 140);
+        assert!(leaf_range[1] - leaf_range[0] > 0.45);
         root.pick(1.);
         let picked = get_plant_data(&root, Detail::Near);
         assert!(!picked.organs.contains(&Organ::Fruit));

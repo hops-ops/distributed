@@ -181,9 +181,9 @@ pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
     let variation = 0.82 + 0.36 * unit(root.seed ^ 0x765f);
     let height = info.height * variation * (0.78 + 0.34 * moisture);
     root.height = if root.undergrowth {
-        (height * 0.75).clamp(0.09, 0.44)
+        (height * 0.75).clamp(0.045, 0.44)
     } else {
-        (height * 1.18).clamp(0.18, 1.12)
+        (height * 1.18).clamp((info.height * 0.52).clamp(0.04, 0.18), 1.12)
     };
     root.state.maturity =
         (0.25 + 0.62 * age + 0.16 * (unit(root.seed ^ 0x43f1) - 0.5)).clamp(0., 1.);

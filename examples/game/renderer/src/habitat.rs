@@ -246,7 +246,9 @@ pub(crate) fn plants_with_garden(
                 | Recipe::Sunflower => 1.35,
                 _ => 0.93,
             };
-            root.height = root.height.clamp(0.17, ceiling);
+            root.height = root
+                .height
+                .clamp((info.height * 0.52).clamp(0.04, 0.17), ceiling);
         }
     }
 
@@ -321,6 +323,18 @@ pub(crate) fn plants_with_garden(
                 };
                 (0.24 + 0.35 * environment.patch + 0.25 * bank) * regional
             } * (1. - environment.wear).powi(2);
+            // Each small colony shares a seed-stable, metre-scale patch of
+            // cover. Bare gaps and overlapping crowns emerge without more
+            // candidates or a different room-wide density budget.
+            let scale = grid::CELL / ROOM_SIZE;
+            let clump = grid::noise(
+                ctx.seed,
+                0xc76a,
+                (ctx.x, ctx.y),
+                ((x + HALF) * scale, (z + HALF) * scale),
+                2,
+            );
+            let density = density * (0.34 + 1.32 * clump);
             if chance(0x77) > density {
                 continue;
             }
@@ -379,7 +393,10 @@ pub(crate) fn plants_with_garden(
                     guild[(band * guild.len() as f32) as usize]
                 };
                 let mut root = Root::new(species, position, id);
-                root.height = 0.19 + 0.20 * chance(0x7c) + 0.08 * bank;
+                // Preserve the species' actual proportions. A clover mat,
+                // low lawn and plantain cannot all be the height of a fern.
+                let scale = 0.57 + 0.43 * chance(0x7c) + 0.12 * bank;
+                root.height = (root.height * scale).clamp(0.045, 0.47);
                 root.slope = slope.map(|v| v.clamp(-0.7, 0.7));
                 root.state.maturity = 0.29 + 0.18 * chance(0x31);
                 root
@@ -1107,6 +1124,83 @@ mod tests {
             );
         }
         assert!(populations.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+
+    #[test]
+    fn fine_cover_keeps_small_species_and_forms_metrescale_colonies() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -12,
+            y: 18,
+        };
+        let mut layout = pit_room(&ctx);
+        layout.biome = 3;
+        let ground = RoomTerrain {
+            min_x: -20.,
+            min_y: -20.,
+            cell: 0.5,
+            nx: 81,
+            ny: 81,
+            heights: vec![0.4; 81 * 81],
+        };
+        let roots = plants_with_garden(&ctx, &layout, &ground, None, None);
+        let fine: std::collections::HashSet<_> = roots
+            .iter()
+            .filter(|root| root.undergrowth && root.strand.is_none())
+            .map(|root| root.seed)
+            .collect();
+        let mut lawn = 0;
+        for root in roots
+            .iter()
+            .filter(|r| r.undergrowth && r.surface.is_none() && r.pebble.is_none())
+        {
+            if matches!(
+                root.species,
+                Species::Lawn | Species::WhiteClover | Species::Plantain
+            ) {
+                assert!(root.height < 0.14);
+                lawn += 1;
+            }
+        }
+        assert!(lawn > 30);
+        let mut bins = [[0; 2]; 2];
+        let scale = grid::CELL / ROOM_SIZE;
+        let under = 84;
+        let step = ROOM_SIZE / under as f32;
+        for j in 0..under {
+            for i in 0..under {
+                let key = botany::cell_seed(
+                    ctx.seed ^ 0xa448f,
+                    ctx.x.wrapping_mul(under).wrapping_add(i),
+                    ctx.y.wrapping_mul(under).wrapping_add(j),
+                );
+                let chance = |salt| grid::unit(distributed_game_world::variation(key ^ salt));
+                let x = -HALF + step * (i as f32 + 0.13 + 0.74 * chance(0x13));
+                let z = -HALF + step * (j as f32 + 0.13 + 0.74 * chance(0x48));
+                if reserved(&layout, x, z) {
+                    continue;
+                }
+                let patch = grid::noise(
+                    ctx.seed,
+                    0xc76a,
+                    (ctx.x, ctx.y),
+                    ((x + HALF) * scale, (z + HALF) * scale),
+                    2,
+                );
+                let bin = if patch < 0.25 {
+                    0
+                } else if patch > 0.75 {
+                    1
+                } else {
+                    continue;
+                };
+                bins[bin][0] += 1;
+                bins[bin][1] += usize::from(fine.contains(&key));
+            }
+        }
+        let occupancy = bins.map(|[all, live]| live as f32 / all as f32);
+        assert!(bins.iter().all(|b| b[0] > 40));
+        assert!(occupancy[1] > 1.55 * occupancy[0], "{occupancy:?}");
     }
 
     #[test]
