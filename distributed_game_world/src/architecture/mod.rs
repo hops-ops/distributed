@@ -6,9 +6,11 @@ use std::f32::consts::TAU;
 mod deck;
 mod objects;
 mod plan;
+mod rock;
 mod structures;
 pub use deck::PavedDeck;
 pub use plan::{plan, ObjectKind, ObjectSite, Recipe};
+pub use rock::rock_cut;
 pub use structures::gateway;
 
 /// Regional visual grammar.
@@ -134,19 +136,51 @@ pub struct Placement {
     pub radius: f32,
 }
 
+/// Authored surface role, independent of the region's vertex pigments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Surface {
+    #[default]
+    Masonry = 0,
+    Rock = 1,
+    Timber = 2,
+    /// Region-specific cladding, including glazed architectural inlays.
+    Roof = 3,
+    Metal = 4,
+    Foliage = 5,
+    Fabric = 6,
+    /// Crystals and small colored glass details.
+    Crystal = 7,
+    /// Exposed geological cross sections along open trenches.
+    Cut = 8,
+}
+
 #[derive(Default)]
 pub struct Mesh {
     pub positions: Vec<f32>,
     pub colors: Vec<f32>,
+    /// One role for each position triple. All vertices of a face share a role.
+    pub materials: Vec<Surface>,
     pub indices: Vec<u32>,
     pub hearths: Vec<FireBowl>,
     pub placements: Vec<Placement>,
 }
 
 impl Mesh {
+    /// Assign a uniform surface to all vertices emitted by a compound shape.
+    pub fn with_surface(&mut self, surface: Surface, emit: impl FnOnce(&mut Self)) {
+        let start = self.materials.len();
+        emit(self);
+        self.materials[start..].fill(surface);
+    }
+
     /// Isolate each face to retain the chiseled edges under per-vertex lighting.
     /// Faces should be convex and counterclockwise as seen from the outside.
     pub fn face(&mut self, points: &[Point], color: Color) {
+        self.face_as(points, color, Surface::Masonry);
+    }
+
+    pub fn face_as(&mut self, points: &[Point], color: Color, surface: Surface) {
         if points.len() < 3 {
             return;
         }
@@ -154,6 +188,7 @@ impl Mesh {
         for &point in points {
             self.positions.extend(point);
             self.colors.extend(color);
+            self.materials.push(surface);
         }
         for i in 1..points.len() as u32 - 1 {
             self.indices.extend([start, start + i, start + i + 1]);
@@ -163,16 +198,24 @@ impl Mesh {
     /// Ring points increase clockwise when viewed from above (+x toward +z).
     /// Side faces are wound outward. Adjacent ring radii make bevels and trim.
     pub fn join(&mut self, lower: &[Point], upper: &[Point], color: Color) {
+        self.join_as(lower, upper, color, Surface::Masonry);
+    }
+
+    pub fn join_as(&mut self, lower: &[Point], upper: &[Point], color: Color, surface: Surface) {
         assert_eq!(lower.len(), upper.len(), "loft rings must match");
         for i in 0..lower.len() {
             let j = (i + 1) % lower.len();
-            self.face(&[lower[i], upper[i], upper[j], lower[j]], color);
+            self.face_as(&[lower[i], upper[i], upper[j], lower[j]], color, surface);
         }
     }
 
     pub fn top(&mut self, ring: &[Point], color: Color) {
+        self.top_as(ring, color, Surface::Masonry);
+    }
+
+    pub fn top_as(&mut self, ring: &[Point], color: Color, surface: Surface) {
         let points: Vec<_> = ring.iter().rev().copied().collect();
-        self.face(&points, color);
+        self.face_as(&points, color, surface);
     }
 
     /// Axially symmetric masonry, including fluted shafts with alternating radii.
@@ -184,11 +227,54 @@ impl Mesh {
         angle: f32,
         flute: f32,
     ) {
-        if profile.is_empty() || sides < 3 {
+        self.lathe_as(origin, profile, sides, angle, flute, Surface::Masonry);
+    }
+
+    pub fn lathe_as(
+        &mut self,
+        origin: Point,
+        profile: &[(f32, f32, Color)],
+        sides: usize,
+        angle: f32,
+        flute: f32,
+        surface: Surface,
+    ) {
+        self.lathe_profile(
+            origin,
+            profile.iter().map(|&(y, r, c)| (y, r, c, surface)),
+            sides,
+            angle,
+            flute,
+        );
+    }
+
+    /// Each profile entry describes the pigment and role of the join from the
+    /// previous ring. The final entry also defines the top cap.
+    pub fn lathe_tagged(
+        &mut self,
+        origin: Point,
+        profile: &[(f32, f32, Color, Surface)],
+        sides: usize,
+        angle: f32,
+        flute: f32,
+    ) {
+        self.lathe_profile(origin, profile.iter().copied(), sides, angle, flute);
+    }
+
+    fn lathe_profile(
+        &mut self,
+        origin: Point,
+        profile: impl Iterator<Item = (f32, f32, Color, Surface)>,
+        sides: usize,
+        angle: f32,
+        flute: f32,
+    ) {
+        if sides < 3 {
             return;
         }
         let mut lower = Vec::new();
-        for &(height, radius, color) in profile {
+        let mut cap = None;
+        for (height, radius, color, surface) in profile {
             let upper: Vec<_> = (0..sides)
                 .map(|i| {
                     let (s, c) = (angle + TAU * i as f32 / sides as f32).sin_cos();
@@ -197,16 +283,31 @@ impl Mesh {
                 })
                 .collect();
             if !lower.is_empty() {
-                self.join(&lower, &upper, color);
+                self.join_as(&lower, &upper, color, surface);
             }
             lower = upper;
+            cap = Some((color, surface));
         }
-        self.top(&lower, tint(profile.last().unwrap().2, 1.13));
+        if let Some((color, surface)) = cap {
+            self.top_as(&lower, tint(color, 1.13), surface);
+        }
     }
 
     /// A tapered limb, straight between two branch joints. It is oriented
     /// independently of the trunk axis to expose the angled bark facets.
     pub fn limb(&mut self, a: Point, b: Point, radii: [f32; 2], color: Color, sides: usize) {
+        self.limb_as(a, b, radii, color, sides, Surface::Masonry);
+    }
+
+    pub fn limb_as(
+        &mut self,
+        a: Point,
+        b: Point,
+        radii: [f32; 2],
+        color: Color,
+        sides: usize,
+        surface: Surface,
+    ) {
         if a == b || sides < 3 {
             return;
         }
@@ -231,9 +332,9 @@ impl Mesh {
         for i in 0..sides {
             let j = (i + 1) % sides;
             let tone = tint(color, 0.80 + 0.29 * (i % 3) as f32 / 2.);
-            self.face(&[lower[i], upper[i], upper[j], lower[j]], tone);
+            self.face_as(&[lower[i], upper[i], upper[j], lower[j]], tone, surface);
         }
-        self.top(&upper, tint(color, 1.16));
+        self.top_as(&upper, tint(color, 1.16), surface);
     }
 }
 
@@ -244,6 +345,7 @@ mod tests {
     fn validate(mesh: &Mesh) {
         assert!(!mesh.positions.is_empty());
         assert_eq!(mesh.positions.len(), mesh.colors.len());
+        assert_eq!(mesh.positions.len() / 3, mesh.materials.len());
         assert_eq!(mesh.positions.len() % 3, 0);
         assert_eq!(mesh.indices.len() % 3, 0);
         assert!(mesh
@@ -252,6 +354,10 @@ mod tests {
             .all(|&i| (i as usize) < mesh.positions.len() / 3));
         assert!(mesh.positions.iter().all(|p| p.is_finite()));
         assert!(mesh.colors.iter().all(|p| (0.0..=1.0).contains(p)));
+        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            assert_eq!(mesh.materials[a as usize], mesh.materials[b as usize]);
+            assert_eq!(mesh.materials[a as usize], mesh.materials[c as usize]);
+        }
         assert!(mesh.indices.len() < 21_000);
     }
 
@@ -286,6 +392,7 @@ mod tests {
                 let repeated = emit();
                 assert_eq!(mesh.positions, repeated.positions);
                 assert_eq!(mesh.colors, repeated.colors);
+                assert_eq!(mesh.materials, repeated.materials);
                 assert_eq!(mesh.indices, repeated.indices);
                 assert_eq!(mesh.hearths, repeated.hearths);
                 assert_eq!(mesh.hearths.len(), usize::from(recipe == Recipe::Altar));
@@ -295,6 +402,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn representative_assets_distinguish_authored_surface_roles() {
+        use Surface::*;
+        for (recipe, expected) in [
+            (Recipe::Column, &[Masonry, Roof, Metal, Foliage][..]),
+            (Recipe::Boulder, &[Rock]),
+            (Recipe::Tree, &[Timber, Foliage]),
+            (Recipe::Crystal, &[Masonry, Metal, Crystal]),
+            (Recipe::Altar, &[Masonry, Timber, Roof, Metal, Rock]),
+            (
+                Recipe::Pagoda,
+                &[Masonry, Timber, Roof, Metal, Foliage, Fabric, Crystal],
+            ),
+            (
+                Recipe::RuinedArch,
+                &[Masonry, Timber, Roof, Metal, Foliage, Fabric],
+            ),
+        ] {
+            let mut mesh = Mesh::default();
+            recipe.emit(&mut mesh, [0., 0., 0.], 1.4, Region::Forest, 81);
+            validate(&mesh);
+            for role in expected {
+                assert!(mesh.materials.contains(role), "{recipe:?}: {role:?}");
+            }
+            assert!(
+                mesh.materials.iter().all(|role| expected.contains(role)),
+                "{recipe:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deck_roles_cover_the_walkable_stone_and_ornamental_bands() {
+        let deck = PavedDeck {
+            origin: [0., 0.],
+            length: 2.,
+            width: 1.25,
+            direction: 0,
+            bottom: -2.5,
+            low: 0.,
+            high: 0.,
+        };
+        let emit = || {
+            let mut mesh = Mesh::default();
+            deck.pave(
+                &mut mesh,
+                Palette::for_region(Region::Meadow).stone,
+                &mut Random::new(7),
+            );
+            mesh
+        };
+        let mesh = emit();
+        validate(&mesh);
+        assert_eq!(mesh.materials, emit().materials);
+        for surface in [Surface::Masonry, Surface::Metal, Surface::Roof] {
+            assert!(mesh.materials.contains(&surface));
         }
     }
 
@@ -322,6 +488,8 @@ mod tests {
         let mut mesh = Mesh::default();
         gateway(&mut mesh, [0., 0., 0.], 0., 2.5, 0.4, Region::Meadow);
         validate(&mesh);
+        assert!(mesh.materials.contains(&Surface::Metal));
+        assert!(mesh.materials.contains(&Surface::Masonry));
         for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
             assert!(z.abs() <= 0.203);
             assert!(x.abs() >= 2.5 - 1e-5 || y >= 3.9 - 1e-5);

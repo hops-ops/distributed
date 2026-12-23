@@ -63,6 +63,15 @@ pub struct LavaSample {
     pub cap: f64,
     pub slope: [f64; 2],
 }
+/// Signals for a surface texture. These omit the four neighbouring height
+/// evaluations needed to calculate a geometric normal.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LavaSkin {
+    pub stream: f64,
+    pub heat: f64,
+    pub liquid: f64,
+    pub cap: f64,
+}
 #[derive(Clone, Debug, Default)]
 pub struct LavaMesh {
     pub positions: Vec<f32>,
@@ -354,6 +363,19 @@ impl LavaFlow {
             )
         }
     }
+    fn skin(&self, stream: f64, cap: f64) -> LavaSkin {
+        LavaSkin {
+            stream,
+            heat: self.state.heat * smooth(-0.21, 0.83, stream),
+            liquid: self.state.liquid * smooth(0.04, 0.82, stream),
+            cap,
+        }
+    }
+    /// Sample the molten material at local coordinates in metres.
+    pub fn sample_skin(&self, x: f64, z: f64) -> LavaSkin {
+        let (_, stream, _, cap) = self.height_field(x / self.scale, z / self.scale);
+        self.skin(stream, cap)
+    }
     pub fn sample(&self, x: f64, z: f64) -> LavaSample {
         let x = x / self.scale;
         let z = z / self.scale;
@@ -361,14 +383,14 @@ impl LavaFlow {
         let h = 0.015;
         let dx = (self.height_field(x + h, z).0 - self.height_field(x - h, z).0) / (2. * h);
         let dz = (self.height_field(x, z + h).0 - self.height_field(x, z - h).0) / (2. * h);
-        let liquid = self.state.liquid * smooth(0.04, 0.82, b);
+        let skin = self.skin(b, cap);
         LavaSample {
             y: y * self.scale,
             stream: b,
             cross: c * self.scale,
-            heat: self.state.heat * smooth(-0.21, 0.83, b),
-            liquid,
-            crust: 1. - liquid,
+            heat: skin.heat,
+            liquid: skin.liquid,
+            crust: 1. - skin.liquid,
             cap,
             slope: [-dx, -dz],
         }
@@ -439,7 +461,8 @@ impl LavaFlow {
         self.fire.set(c)?;
         for i in 0..self.fire.ports.len() {
             let p = self.fire.ports[i].position;
-            self.fire.ports[i].position[1] = self.sample(p[0], p[2]).y;
+            self.fire.ports[i].position[1] =
+                self.height_field(p[0] / self.scale, p[2] / self.scale).0 * self.scale;
         }
         self.fire.update(seconds)?;
         Ok(&self.state)

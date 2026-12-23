@@ -1,8 +1,8 @@
 //! Surface colonies and trained, clipped vegetation. The host can attach
 //! guides to arbitrary structures without a scene graph.
 use super::{
-    cell_seed, get_plant_data, pigment, ramp, shade, unit, Detail, Mesh, Organ, Root, Species,
-    Vec3, SURFACES,
+    cell_seed, get_plant_data, pigment, ramp, shade, unit, Detail, Mesh, Organ, PlantTexture, Root,
+    Species, Vec3, SURFACES,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -108,7 +108,7 @@ pub fn train_climber(
         })
         .collect()
 }
-fn stick(mesh: &mut Mesh, a: Vec3, b: Vec3, r: f32, color: [f32; 3]) {
+fn stick(mesh: &mut Mesh, a: Vec3, b: Vec3, r: f32, color: [f32; 3], map: PlantTexture) {
     let direction = norm(sub(b, a));
     let side = mul(
         norm(cross(
@@ -123,10 +123,38 @@ fn stick(mesh: &mut Mesh, a: Vec3, b: Vec3, r: f32, color: [f32; 3]) {
     );
     let second = mul(norm(cross(direction, side)), r);
     for v in [side, second] {
-        let i = mesh.point(add(a, v), shade(color, 0.66), 0., 0., Organ::Stem);
-        let j = mesh.point(sub(a, v), shade(color, 0.8), 0., 0., Organ::Stem);
-        let k = mesh.point(sub(b, mul(v, 0.7)), color, 0., 0., Organ::Stem);
-        let l = mesh.point(add(b, mul(v, 0.7)), shade(color, 0.9), 0., 0., Organ::Stem);
+        let i = mesh.point(
+            add(a, v),
+            shade(color, 0.66),
+            0.,
+            0.,
+            Organ::Stem,
+            (map, [0., 0.]),
+        );
+        let j = mesh.point(
+            sub(a, v),
+            shade(color, 0.8),
+            0.,
+            0.,
+            Organ::Stem,
+            (map, [1., 0.]),
+        );
+        let k = mesh.point(
+            sub(b, mul(v, 0.7)),
+            color,
+            0.,
+            0.,
+            Organ::Stem,
+            (map, [1., 1.]),
+        );
+        let l = mesh.point(
+            add(b, mul(v, 0.7)),
+            shade(color, 0.9),
+            0.,
+            0.,
+            Organ::Stem,
+            (map, [0., 1.]),
+        );
         mesh.quad(i, j, k, l);
     }
 }
@@ -140,20 +168,56 @@ pub fn climber_mesh(
 ) -> Mesh {
     let roots = train_climber(species, path, seed, growth, &mut opening);
     let mut mesh = Mesh::grow_detail(&roots, detail);
+    add_cordon(&mut mesh, &roots);
+    mesh
+}
+
+fn add_cordon(mesh: &mut Mesh, roots: &[Root]) {
     // Main woody cordon follows the guide even when foliage is sparse.
     for pair in roots.windows(2) {
         if len(sub(pair[1].position, pair[0].position)) < 0.38 {
             stick(
-                &mut mesh,
+                mesh,
                 pair[0].position,
                 pair[1].position,
                 0.012,
                 pigment(0x64452e),
+                PlantTexture::Stem,
             );
         }
     }
+}
+
+/// Render an already trained support under a hard triangle limit. Always
+/// keep the entire woody path, then spread intact leaf clusters along it.
+/// Return an empty mesh if even the woody path would exceed the limit.
+pub fn trained_climber_mesh(roots: &[Root], detail: Detail, triangles: usize) -> Mesh {
+    let mut mesh = Mesh::default();
+    if roots.len().saturating_sub(1) > triangles / 4 {
+        let links = roots
+            .windows(2)
+            .filter(|p| len(sub(p[1].position, p[0].position)) < 0.38);
+        if links.count() > triangles / 4 {
+            return mesh;
+        }
+    }
+    add_cordon(&mut mesh, roots);
+    // Visit the start, halfway point, quarter points and so on. A smaller
+    // budget thins the full length instead of leaving a long bare tip.
+    let slots = roots.len().max(2).next_power_of_two();
+    let shift = usize::BITS - slots.ilog2();
+    for i in 0..slots {
+        let at = i.reverse_bits() >> shift;
+        let Some(root) = roots.get(at) else { continue };
+        let leaf = get_plant_data(root, detail);
+        if mesh.triangle_count() + leaf.triangle_count() > triangles {
+            break;
+        }
+        mesh.append(leaf);
+    }
     mesh
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HedgeShape {
     Box,
@@ -219,6 +283,7 @@ pub fn hedge_mesh(
                     0.,
                     0.018 * height * t,
                     Organ::Leaf,
+                    (PlantTexture::Leaf, [i as f32 / sides as f32, t]),
                 );
             }
         }
@@ -476,6 +541,7 @@ impl Colony {
                 0.,
                 0.,
                 Organ::Tissue,
+                (PlantTexture::Surface, [0.5, 0.5]),
             );
             let first = (mesh.positions.len() / 3) as u32;
             let n = if detail >= Detail::Mid { 7 } else { 4 };
@@ -491,6 +557,10 @@ impl Colony {
                     0.,
                     0.,
                     Organ::Tissue,
+                    (
+                        PlantTexture::Surface,
+                        [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()],
+                    ),
                 );
             }
             for j in 0..n {
@@ -509,7 +579,14 @@ impl Colony {
                             mul(d, distance * 0.38),
                         ),
                     );
-                    stick(&mut mesh, root, tip, 0.004, shade(c, 1.15));
+                    stick(
+                        &mut mesh,
+                        root,
+                        tip,
+                        0.004,
+                        shade(c, 1.15),
+                        PlantTexture::Surface,
+                    );
                 }
             }
         }
@@ -543,6 +620,7 @@ pub(crate) fn surface_patch(
         0.,
         0.,
         Organ::Tissue,
+        (PlantTexture::Surface, [0.5, 0.5]),
     );
     let count = match detail {
         Detail::Stand => 4,
@@ -554,7 +632,8 @@ pub(crate) fn surface_patch(
     let first = (mesh.positions.len() / 3) as u32;
     for j in 0..count {
         let a = j as f32 * TAU / count as f32;
-        let reach = r * (0.72 + 0.31 * unit(root.seed ^ j as u32));
+        let fraction = 0.72 + 0.31 * unit(root.seed ^ j as u32);
+        let reach = r * fraction;
         let v = add(base, [a.cos() * reach, 0.001, a.sin() * reach]);
         mesh.point(
             v,
@@ -562,6 +641,13 @@ pub(crate) fn surface_patch(
             0.,
             0.,
             Organ::Tissue,
+            (
+                PlantTexture::Surface,
+                [
+                    0.5 + 0.5 * a.cos() * fraction,
+                    0.5 + 0.5 * a.sin() * fraction,
+                ],
+            ),
         );
     }
     for j in 0..count {
@@ -584,6 +670,7 @@ pub(crate) fn surface_patch(
                     0.,
                     0.,
                     Organ::Tissue,
+                    (PlantTexture::Surface, [0.5, 0.5]),
                 );
                 let first = (mesh.positions.len() / 3) as u32;
                 for i in 0..5 {
@@ -594,6 +681,10 @@ pub(crate) fn surface_patch(
                         0.,
                         0.,
                         Organ::Tissue,
+                        (
+                            PlantTexture::Surface,
+                            [0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()],
+                        ),
                     );
                 }
                 for i in 0..5 {
@@ -602,7 +693,7 @@ pub(crate) fn surface_patch(
             }
             5 => {
                 let tip = add(at, [0., p.height * 2.2, 0.]);
-                stick(mesh, at, tip, p.height * 0.16, color);
+                stick(mesh, at, tip, p.height * 0.16, color, PlantTexture::Surface);
                 for k in 0..3 {
                     let angle = k as f32 * TAU / 3. + a;
                     stick(
@@ -618,6 +709,7 @@ pub(crate) fn surface_patch(
                         ),
                         p.height * 0.11,
                         shade(color, 1.14),
+                        PlantTexture::Surface,
                     );
                 }
             }
@@ -629,7 +721,14 @@ pub(crate) fn surface_patch(
                 } else {
                     7
                 };
-                let root_idx = mesh.point(at, shade(color, 0.61), 0., 0., Organ::Leaf);
+                let root_idx = mesh.point(
+                    at,
+                    shade(color, 0.61),
+                    0.,
+                    0.,
+                    Organ::Leaf,
+                    (PlantTexture::Surface, [0.5, 0.5]),
+                );
                 for k in 0..leaves {
                     let angle = k as f32 * TAU / leaves as f32 + a;
                     let reach = p.height * if profile == 1 { 2.3 } else { 1.15 };
@@ -639,6 +738,10 @@ pub(crate) fn surface_patch(
                         0.,
                         0.,
                         Organ::Leaf,
+                        (
+                            PlantTexture::Surface,
+                            [0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()],
+                        ),
                     );
                     let side = mesh.point(
                         add(
@@ -653,6 +756,13 @@ pub(crate) fn surface_patch(
                         0.,
                         0.,
                         Organ::Leaf,
+                        (
+                            PlantTexture::Surface,
+                            [
+                                0.5 + 0.5 * (angle.cos() * 0.35 - angle.sin() * 0.25),
+                                0.5 + 0.5 * (angle.sin() * 0.35 + angle.cos() * 0.25),
+                            ],
+                        ),
                     );
                     mesh.tri(root_idx, side, tip);
                 }

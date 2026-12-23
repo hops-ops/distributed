@@ -57,15 +57,15 @@ impl PavedDeck {
         let across = Self::paving_axis(self.width);
         for (u0, u1, a) in Self::paving_axis(self.length) {
             for &(v0, v1, b) in &across {
-                let surface = match a.max(b) {
-                    3 => DEEP_TEAL,
-                    2 => tint(stone, 1.13),
-                    1 => tint(stone, 0.62),
-                    _ => tint(stone, rng.range(0.85, 1.11)),
+                let (color, surface) = match a.max(b) {
+                    3 => (DEEP_TEAL, Surface::Roof),
+                    2 => (tint(stone, 1.13), Surface::Masonry),
+                    1 => (tint(stone, 0.62), Surface::Masonry),
+                    _ => (tint(stone, rng.range(0.85, 1.11)), Surface::Masonry),
                 };
                 let top = |u, v| self.point(u, v, self.top(u));
                 let points = [top(u0, v0), top(u0, v1), top(u1, v1), top(u1, v0)];
-                mesh.face(&points, surface);
+                mesh.face_as(&points, color, surface);
             }
         }
         let corners = [
@@ -121,8 +121,12 @@ impl PavedDeck {
                     face(mesh, t1 - seam, t1, a, b - joint, tint(stone, 0.43));
                     face(mesh, t0, t1, b - joint, b, tint(stone, 0.40));
                     if row + 1 == course_count {
-                        face(mesh, t0, t1, 0.87, 0.90, GOLD);
-                        face(mesh, t0, t1, 0.90, 0.95, DEEP_TEAL);
+                        mesh.with_surface(Surface::Metal, |mesh| {
+                            face(mesh, t0, t1, 0.87, 0.90, GOLD)
+                        });
+                        mesh.with_surface(Surface::Roof, |mesh| {
+                            face(mesh, t0, t1, 0.90, 0.95, DEEP_TEAL)
+                        });
                         face(mesh, t0, t1, 0.95, 1., tint(stone, 1.08));
                     }
                 }
@@ -161,12 +165,17 @@ impl PavedDeck {
                             spring + rise * radius / inner * theta.sin(),
                         )
                     };
-                    mesh.face(
+                    mesh.face_as(
                         &[arc(a, false), arc(a, true), arc(b, true), arc(b, false)],
                         if j == 3 || j == 4 {
                             GOLD
                         } else {
                             tint(stone, 1.15)
+                        },
+                        if j == 3 || j == 4 {
+                            Surface::Metal
+                        } else {
+                            Surface::Masonry
                         },
                     );
                 }

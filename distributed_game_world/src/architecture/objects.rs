@@ -5,15 +5,15 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
     let angle = rng.range(0., TAU);
     let shadow = tint(stone, 0.55);
     let pedestal = [
-        (-0.04, r * 0.98, stone),
-        (0.14, r * 0.98, stone),
-        (0.21, r * 0.88, tint(stone, 1.15)),
-        (0.39, r * 0.88, stone),
-        (0.44, r * 0.91, shadow),
-        (0.50, r * 0.91, GOLD),
-        (0.57, r * 0.67, stone),
+        (-0.04, r * 0.98, stone, Surface::Masonry),
+        (0.14, r * 0.98, stone, Surface::Masonry),
+        (0.21, r * 0.88, tint(stone, 1.15), Surface::Masonry),
+        (0.39, r * 0.88, stone, Surface::Masonry),
+        (0.44, r * 0.91, shadow, Surface::Masonry),
+        (0.50, r * 0.91, GOLD, Surface::Metal),
+        (0.57, r * 0.67, stone, Surface::Masonry),
     ];
-    mesh.lathe(origin, &pedestal, 12, angle, 0.);
+    mesh.lathe_tagged(origin, &pedestal, 12, angle, 0.);
     mesh.lathe(
         origin,
         &[
@@ -26,17 +26,17 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         angle,
         0.15,
     );
-    mesh.lathe(
+    mesh.lathe_tagged(
         origin,
         &[
-            (1.93, r * 0.60, stone),
-            (1.99, r * 0.69, stone),
-            (2.04, r * 0.69, BRONZE),
-            (2.15, r * 0.73, TEAL),
-            (2.19, r * 0.75, GOLD),
-            (2.30, r * 0.96, stone),
-            (2.36, r * 0.96, stone),
-            (2.4, r * 0.86, tint(stone, 1.07)),
+            (1.93, r * 0.60, stone, Surface::Masonry),
+            (1.99, r * 0.69, stone, Surface::Masonry),
+            (2.04, r * 0.69, BRONZE, Surface::Metal),
+            (2.15, r * 0.73, TEAL, Surface::Roof),
+            (2.19, r * 0.75, GOLD, Surface::Metal),
+            (2.30, r * 0.96, stone, Surface::Masonry),
+            (2.36, r * 0.96, stone, Surface::Masonry),
+            (2.4, r * 0.86, tint(stone, 1.07), Surface::Masonry),
         ],
         12,
         angle,
@@ -47,7 +47,7 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         let a = angle + TAU / 24. + k as f32 * TAU / 6.;
         let (s, c) = a.sin_cos();
         let at = |u: f32, y: f32| add(origin, [r * 0.86 * c - u * s, y, r * 0.86 * s + u * c]);
-        mesh.face(
+        mesh.face_as(
             &[
                 at(-r * 0.10, 0.30),
                 at(0., 0.23),
@@ -55,6 +55,7 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
                 at(0., 0.39),
             ],
             TEAL,
+            Surface::Roof,
         );
     }
     for _ in 0..2 {
@@ -66,7 +67,7 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
             let radius = r * (0.65 - (y - 0.74).max(0.) * 0.085);
             let root = add(origin, [radius * c, y, radius * s]);
             let tip = add(root, [-s * 0.16, -0.12, c * 0.16]);
-            mesh.face(
+            mesh.face_as(
                 &[
                     root,
                     add(root, [c * 0.025, -0.11, s * 0.025]),
@@ -74,6 +75,7 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
                     add(tip, [-c * 0.025, 0.055, -s * 0.025]),
                 ],
                 tint(palette.moss, rng.range(0.75, 1.15)),
+                Surface::Foliage,
             );
         }
     }
@@ -81,21 +83,21 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
 
 pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
     let stone = palette.stone;
-    mesh.lathe(
+    mesh.lathe_tagged(
         origin,
         &[
-            (-0.04, r * 0.99, stone),
-            (0.16, r * 0.99, stone),
-            (0.25, r * 0.85, stone),
-            (0.40, r * 0.85, tint(stone, 0.83)),
-            (0.46, r * 0.82, GOLD),
-            (0.57, r * 0.68, stone),
-            (1.58, r * 0.53, stone),
-            (1.65, r * 0.59, stone),
-            (1.72, r * 0.63, DEEP_TEAL),
-            (1.81, r * 0.64, TEAL),
-            (1.86, r * 0.68, GOLD),
-            (1.91, r * 0.55, BRONZE),
+            (-0.04, r * 0.99, stone, Surface::Masonry),
+            (0.16, r * 0.99, stone, Surface::Masonry),
+            (0.25, r * 0.85, stone, Surface::Masonry),
+            (0.40, r * 0.85, tint(stone, 0.83), Surface::Masonry),
+            (0.46, r * 0.82, GOLD, Surface::Metal),
+            (0.57, r * 0.68, stone, Surface::Masonry),
+            (1.58, r * 0.53, stone, Surface::Masonry),
+            (1.65, r * 0.59, stone, Surface::Masonry),
+            (1.72, r * 0.63, DEEP_TEAL, Surface::Roof),
+            (1.81, r * 0.64, TEAL, Surface::Roof),
+            (1.86, r * 0.68, GOLD, Surface::Metal),
+            (1.91, r * 0.55, BRONZE, Surface::Metal),
         ],
         12,
         TAU / 24.,
@@ -103,17 +105,17 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
     );
     // A hollow hammered bowl. The reversed inward slope leads to a dark bed
     // of coals, where the renderer places the animated flames.
-    mesh.lathe(
+    mesh.lathe_tagged(
         origin,
         &[
-            (1.88, r * 0.46, BRONZE),
-            (2.03, r * 0.53, BRONZE),
-            (2.22, r * 0.76, tint(GOLD, 0.78)),
-            (2.28, r * 0.83, GOLD),
-            (2.36, r * 0.83, GOLD),
-            (2.36, r * 0.70, tint(GOLD, 1.12)),
-            (2.18, r * 0.49, BRONZE),
-            (2.09, r * 0.29, [0.19, 0.09, 0.035]),
+            (1.88, r * 0.46, BRONZE, Surface::Metal),
+            (2.03, r * 0.53, BRONZE, Surface::Metal),
+            (2.22, r * 0.76, tint(GOLD, 0.78), Surface::Metal),
+            (2.28, r * 0.83, GOLD, Surface::Metal),
+            (2.36, r * 0.83, GOLD, Surface::Metal),
+            (2.36, r * 0.70, tint(GOLD, 1.12), Surface::Metal),
+            (2.18, r * 0.49, BRONZE, Surface::Metal),
+            (2.09, r * 0.29, [0.19, 0.09, 0.035], Surface::Rock),
         ],
         12,
         0.,
@@ -123,19 +125,21 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
     for j in 0..3 {
         let (s, c) = (TAU * j as f32 / 3. + 0.43).sin_cos();
         let end = |t: f32, h| add(origin, [r * (t * c - 0.15 * s), h, r * (t * s + 0.15 * c)]);
-        mesh.limb(
+        mesh.limb_as(
             end(-0.47, 2.21),
             end(0.41, 2.32),
             [0.066, 0.051],
             [0.12, 0.065, 0.033],
             6,
+            Surface::Timber,
         );
-        mesh.limb(
+        mesh.limb_as(
             end(-0.41, 2.263),
             end(0.35, 2.368),
             [0.016, 0.009],
             [0.44, 0.09, 0.021],
             4,
+            Surface::Timber,
         );
     }
     mesh.hearths.push(FireBowl {
@@ -148,7 +152,7 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
             let radius = r * (0.68 - (y - 0.57) * 0.15 / 1.01 + relief);
             add(origin, [radius * c - u * s, y, radius * s + u * c])
         };
-        mesh.face(
+        mesh.face_as(
             &[
                 at(0., 0.79, 0.002),
                 at(r * 0.10, 1.06, 0.002),
@@ -156,8 +160,9 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
                 at(-r * 0.10, 1.06, 0.002),
             ],
             DEEP_TEAL,
+            Surface::Roof,
         );
-        mesh.face(
+        mesh.face_as(
             &[
                 at(0., 0.94, 0.011),
                 at(r * 0.054, 1.06, 0.011),
@@ -165,6 +170,7 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
                 at(-r * 0.054, 1.06, 0.011),
             ],
             GOLD,
+            Surface::Metal,
         );
     }
 }
@@ -218,24 +224,27 @@ pub(super) fn crag(
         for i in 0..sides {
             let j = (i + 1) % sides;
             let color = blend(color, top_color, layer as f32 * 0.34);
-            mesh.face(
+            mesh.face_as(
                 &[pair[0][i], pair[1][i], pair[1][j]],
                 tint(color, rng.range(0.78, 1.14)),
+                Surface::Rock,
             );
-            mesh.face(
+            mesh.face_as(
                 &[pair[0][i], pair[1][j], pair[0][j]],
                 tint(color, rng.range(0.78, 1.14)),
+                Surface::Rock,
             );
         }
     }
     let ring = rings.last().unwrap();
     for i in 0..sides {
-        mesh.face(
+        mesh.face_as(
             &[ring[i], peak, ring[(i + 1) % sides]],
             tint(top_color, rng.range(0.87, 1.13)),
+            Surface::Rock,
         );
     }
-    mesh.face(&rings[0], tint(color, 0.65));
+    mesh.face_as(&rings[0], tint(color, 0.65), Surface::Rock);
 }
 
 pub(super) fn rock(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
@@ -277,8 +286,22 @@ fn roots(mesh: &mut Mesh, origin: Point, r: f32, trunk: Color, angle: f32, rng: 
         let shoulder = add(origin, [c * r * 0.21, 0.62, s * r * 0.21]);
         let elbow = add(origin, [c * r * 0.58, 0.13, s * r * 0.58]);
         let tip = add(origin, [c * r * 0.91, -0.015, s * r * 0.91]);
-        mesh.limb(shoulder, elbow, [r * 0.23, r * 0.13], trunk, 5);
-        mesh.limb(elbow, tip, [r * 0.13, r * 0.025], tint(trunk, 0.84), 4);
+        mesh.limb_as(
+            shoulder,
+            elbow,
+            [r * 0.23, r * 0.13],
+            trunk,
+            5,
+            Surface::Timber,
+        );
+        mesh.limb_as(
+            elbow,
+            tip,
+            [r * 0.13, r * 0.025],
+            tint(trunk, 0.84),
+            4,
+            Surface::Timber,
+        );
     }
 }
 
@@ -306,6 +329,7 @@ fn canopy_leaf(mesh: &mut Mesh, center: Point, angle: f32, dimensions: [f32; 3],
     ] {
         mesh.positions.extend(p);
         mesh.colors.extend(tint(color, tone));
+        mesh.materials.push(Surface::Foliage);
     }
     mesh.indices.extend([
         index,
@@ -379,8 +403,15 @@ fn pine_bough(
     let (s, c) = angle.sin_cos();
     let elbow = add(start, [c * size * 0.44, -0.09, s * size * 0.44]);
     let end = add(start, [c * size * 0.96, -0.19, s * size * 0.96]);
-    mesh.limb(start, elbow, [size * 0.04, size * 0.025], trunk, 5);
-    mesh.limb(elbow, end, [size * 0.025, 0.015], trunk, 4);
+    mesh.limb_as(
+        start,
+        elbow,
+        [size * 0.04, size * 0.025],
+        trunk,
+        5,
+        Surface::Timber,
+    );
+    mesh.limb_as(elbow, end, [size * 0.025, 0.015], trunk, 4, Surface::Timber);
     for j in 0..5 {
         let t = (j as f32 + 0.9) / 5.;
         let side = if j % 2 == 0 { -1. } else { 1. };
@@ -416,6 +447,7 @@ fn pine_bough(
             for (p, f) in [(base, 0.66), (l, 0.89), (tip, 1.17), (r, 1.0)] {
                 mesh.positions.extend(p);
                 mesh.colors.extend(tint(tone, f));
+                mesh.materials.push(Surface::Foliage);
             }
             mesh.indices.extend([i, i + 1, i + 3, i + 1, i + 2, i + 3]);
         }
@@ -430,12 +462,13 @@ fn conifer(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut 
     let at = |t: f32| add(origin, [c * t * t * 0.37, height * t, s * t * t * 0.37]);
     let radii = [r * 0.66, r * 0.45, r * 0.31, r * 0.18, r * 0.08, 0.022];
     for (i, radii) in radii.windows(2).enumerate() {
-        mesh.limb(
+        mesh.limb_as(
             at(i as f32 / 5.),
             at((i + 1) as f32 / 5.),
             [radii[0], radii[1]],
             trunk,
             7,
+            Surface::Timber,
         );
     }
     roots(mesh, origin, r, trunk, angle, rng);
@@ -491,8 +524,22 @@ pub(super) fn tree_for_region(
     } else {
         tint(BARK, rng.range(0.86, 1.17))
     };
-    mesh.limb(origin, lower, [r * 0.69, r * 0.42], trunk, 9);
-    mesh.limb(lower, fork, [r * 0.42, r * 0.22], tint(trunk, 1.05), 8);
+    mesh.limb_as(
+        origin,
+        lower,
+        [r * 0.69, r * 0.42],
+        trunk,
+        9,
+        Surface::Timber,
+    );
+    mesh.limb_as(
+        lower,
+        fork,
+        [r * 0.42, r * 0.22],
+        tint(trunk, 1.05),
+        8,
+        Surface::Timber,
+    );
     roots(mesh, origin, r, trunk, lean, rng);
 
     let (inner, outer) = match region {
@@ -521,14 +568,22 @@ pub(super) fn tree_for_region(
             ],
         );
         let tip = add(origin, [c * reach, y, s * reach]);
-        mesh.limb(
+        mesh.limb_as(
             if i % 2 == 0 { lower } else { fork },
             elbow,
             [r * 0.24, r * 0.14],
             trunk,
             6,
+            Surface::Timber,
         );
-        mesh.limb(elbow, tip, [r * 0.14, r * 0.043], tint(trunk, 1.04), 5);
+        mesh.limb_as(
+            elbow,
+            tip,
+            [r * 0.14, r * 0.043],
+            tint(trunk, 1.04),
+            5,
+            Surface::Timber,
+        );
         let depth = spread * crown_depth * rng.range(0.72, 1.12);
         let tone = rng.range(0.88, 1.10);
         for j in 0..2 {
@@ -540,8 +595,15 @@ pub(super) fn tree_for_region(
                 [tc * length, depth * rng.range(-0.09, 0.43), ts * length],
             );
             let joint = add(tip, [tc * length * 0.39, depth * 0.04, ts * length * 0.39]);
-            mesh.limb(tip, joint, [r * 0.041, r * 0.027], trunk, 4);
-            mesh.limb(joint, twig, [r * 0.027, 0.015], trunk, 4);
+            mesh.limb_as(
+                tip,
+                joint,
+                [r * 0.041, r * 0.027],
+                trunk,
+                4,
+                Surface::Timber,
+            );
+            mesh.limb_as(joint, twig, [r * 0.027, 0.015], trunk, 4, Surface::Timber);
             let radius = spread * rng.range(0.35, 0.53);
             broad_spray(
                 mesh,
@@ -564,13 +626,13 @@ pub(super) fn tree_for_region(
         );
     }
     let top = add(origin, [c * crook * 1.12, height, s * crook * 1.12]);
-    mesh.limb(fork, top, [r * 0.22, r * 0.04], trunk, 6);
+    mesh.limb_as(fork, top, [r * 0.22, r * 0.04], trunk, 6, Surface::Timber);
     if region != Region::Steppe {
         for j in 0..2 {
             let a = lean + j as f32 * TAU / 3.;
             let (s, c) = a.sin_cos();
             let tip = add(top, [c * spread * 0.44, -0.20, s * spread * 0.44]);
-            mesh.limb(top, tip, [r * 0.04, 0.014], trunk, 4);
+            mesh.limb_as(top, tip, [r * 0.04, 0.014], trunk, 4, Surface::Timber);
             broad_spray(
                 mesh,
                 tip,
@@ -584,13 +646,13 @@ pub(super) fn tree_for_region(
 }
 
 pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
-    mesh.lathe(
+    mesh.lathe_tagged(
         origin,
         &[
-            (-0.04, r * 0.98, palette.stone),
-            (0.15, r * 0.98, palette.stone),
-            (0.26, r * 0.85, GOLD),
-            (0.43, r * 0.79, palette.stone),
+            (-0.04, r * 0.98, palette.stone, Surface::Masonry),
+            (0.15, r * 0.98, palette.stone, Surface::Masonry),
+            (0.26, r * 0.85, GOLD, Surface::Metal),
+            (0.43, r * 0.79, palette.stone, Surface::Masonry),
         ],
         10,
         0.,
@@ -610,8 +672,15 @@ pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette,
         let width = r * if main { 0.44 } else { 0.24 };
         let lower = add(pos, [0., 0.39, 0.]);
         let upper = add(pos, [c * r * 0.12, h - width * 0.62, s * r * 0.12]);
-        mesh.limb(lower, upper, [width * 0.81, width], TEAL, 6);
+        mesh.limb_as(
+            lower,
+            upper,
+            [width * 0.81, width],
+            TEAL,
+            6,
+            Surface::Crystal,
+        );
         let tip = add(upper, [c * r * 0.10, width * 0.62, s * r * 0.10]);
-        mesh.limb(upper, tip, [width, 0.018], glint, 6);
+        mesh.limb_as(upper, tip, [width, 0.018], glint, 6, Surface::Crystal);
     }
 }

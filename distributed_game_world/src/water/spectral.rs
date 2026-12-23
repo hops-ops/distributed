@@ -12,11 +12,18 @@ pub const N: usize = 32;
 pub const CASCADES: usize = 4;
 pub const AREA: usize = N * N;
 pub const CELLS: usize = CASCADES * AREA;
+/// Width and height of a cascade with its one-texel periodic border.
+pub const PADDED_SIZE: usize = N + 2;
+/// Byte length of the RGBA8 atlas of vertically stacked padded cascades.
+pub const RGBA8_BYTES: usize = CASCADES * PADDED_SIZE * PADDED_SIZE * 4;
+/// Signed channel gains in normalized texture units for each cascade.
+pub const RGBA8_GAINS: [f32; CASCADES] = [2., 2., 1., 0.5];
 /// All tiles divide the game's 1280 m floating-origin period exactly.
 pub const LENGTHS: [f32; CASCADES] = [80., 20., 5., 1.25];
 const G: f32 = 9.81;
 const CAPILLARY: f32 = 7.3e-5;
-const LOOP: f32 = 300.;
+/// Period in seconds of the repeating spectral phases.
+pub const LOOP: f32 = 300.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Complex {
@@ -488,6 +495,41 @@ impl Ocean {
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
+
+    /// Pack the current ocean into a compact texture atlas for CPU-driven
+    /// renderers. Each cascade is a row-major tile with a periodic border
+    /// for bilinear sampling. RGB encode the two slopes and signed Jacobian
+    /// compression, decoded as `(byte - 128) / (255 * RGBA8_GAINS[band])`.
+    /// Alpha is foam coverage in UNORM8.
+    pub fn pack_rgba8(&self, destination: &mut [u8; RGBA8_BYTES]) {
+        for (band, tile) in destination
+            .as_chunks_mut::<{ PADDED_SIZE * PADDED_SIZE * 4 }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let scale = 255. * RGBA8_GAINS[band];
+            let signed = |value: f32| (128. + value * scale).clamp(0., 255.).round() as u8;
+            for (z, row) in tile
+                .as_chunks_mut::<{ PADDED_SIZE * 4 }>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let source_z = (z + N - 1) % N;
+                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let source_x = (x + N - 1) % N;
+                    let cell = &self.cells[band * AREA + source_z * N + source_x];
+                    pixel.copy_from_slice(&[
+                        signed(cell.shading[0]),
+                        signed(cell.shading[1]),
+                        signed(1. - cell.shading[2]),
+                        (cell.displacement[3].clamp(0., 1.) * 255.).round() as u8,
+                    ]);
+                }
+            }
+        }
+    }
 }
 
 fn bilinear(x: f32, z: f32, at: impl Fn(usize) -> f32) -> f32 {
@@ -543,6 +585,105 @@ mod tests {
             assert!(energy > 1e-8, "band {band}: {energy}");
             for i in r {
                 assert!((first[i].displacement[0] - next[i].displacement[0]).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn packed_ocean_tiles_wrap_every_edge_and_corner() {
+        let mut sea = Ocean::new(6138);
+        for (i, cell) in sea.cells.iter_mut().enumerate() {
+            let scale = [510., 510., 255., 127.5][i / AREA];
+            cell.shading = [
+                (i % N) as f32 / scale,
+                ((i % AREA) / N) as f32 / scale,
+                1.,
+                0.,
+            ];
+            cell.displacement[3] = (i / AREA) as f32 / 255.;
+        }
+        let mut atlas = [0; RGBA8_BYTES];
+        sea.pack_rgba8(&mut atlas);
+        for band in 0..CASCADES {
+            for z in 0..PADDED_SIZE {
+                for x in 0..PADDED_SIZE {
+                    let offset = ((band * PADDED_SIZE + z) * PADDED_SIZE + x) * 4;
+                    let wrapped_x = (x + N - 1) % N;
+                    let wrapped_z = (z + N - 1) % N;
+                    assert_eq!(
+                        atlas[offset..offset + 4],
+                        [
+                            128 + wrapped_x as u8,
+                            128 + wrapped_z as u8,
+                            128,
+                            band as u8
+                        ]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_ocean_channels_preserve_neutral_and_saturate() {
+        let mut sea = Ocean::new(6138);
+        let mut atlas = [0; RGBA8_BYTES];
+        for (shading, foam, expected) in [
+            ([0., 0., 1., 0.], 0., [[128, 128, 128, 0]; CASCADES]),
+            (
+                [-0.125, 0.125, 1.125, 0.],
+                0.5,
+                [
+                    [64, 192, 64, 128],
+                    [64, 192, 64, 128],
+                    [96, 160, 96, 128],
+                    [112, 144, 112, 128],
+                ],
+            ),
+            ([3., -3., -2., 0.], 1.5, [[255, 0, 255, 255]; CASCADES]),
+            ([-3., 3., 4., 0.], -1., [[0, 255, 0, 0]; CASCADES]),
+        ] {
+            for band in 0..CASCADES {
+                sea.cells[band * AREA].shading = shading;
+                sea.cells[band * AREA].displacement[3] = foam;
+            }
+            sea.pack_rgba8(&mut atlas);
+            for (band, pixel) in expected.into_iter().enumerate() {
+                let offset = ((band * PADDED_SIZE + 1) * PADDED_SIZE + 1) * 4;
+                assert_eq!(atlas[offset..offset + 4], pixel);
+            }
+        }
+    }
+
+    #[test]
+    fn packed_ocean_tracks_the_seeded_native_surface_over_time() {
+        let mut sea = Ocean::new(6138);
+        let mut atlas = [0; RGBA8_BYTES];
+        let mut first = [0; RGBA8_BYTES];
+        let state = SeaState::weather(0.8, 0.3, 0.);
+        for time in [0., 0.2, 0.4] {
+            sea.update(time, if time == 0. { 0. } else { 0.2 }, state);
+            sea.pack_rgba8(&mut atlas);
+            for (i, cell) in sea.cells().iter().enumerate() {
+                let scale = [510., 510., 255., 127.5][i / AREA];
+                let row = i / AREA * PADDED_SIZE + i % AREA / N + 1;
+                let col = i % N + 1;
+                let offset = (row * PADDED_SIZE + col) * 4;
+                for (channel, source) in [cell.shading[0], cell.shading[1], 1. - cell.shading[2]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let decoded = (atlas[offset + channel] as f32 - 128.) / scale;
+                    let clamped = source.clamp(-128. / scale, 127. / scale);
+                    assert!((decoded - clamped).abs() <= 0.501 / scale);
+                }
+                let decoded_foam = atlas[offset + 3] as f32 / 255.;
+                assert!((decoded_foam - cell.displacement[3]).abs() <= 0.501 / 255.);
+            }
+            if time == 0. {
+                first = atlas;
+            } else {
+                assert_ne!(first, atlas);
             }
         }
     }

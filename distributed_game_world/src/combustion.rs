@@ -481,6 +481,14 @@ mod reference_tests {
             let flow = lava.state.flow;
             let sample = lava.sample(0., 0.);
             assert!(sample.heat > 0.7 && sample.liquid > 0.4);
+            for (x, z) in [(0., 0.), (-0.71, 3.), (6., 9.), (1.15, -7.62)] {
+                let skin = lava.sample_skin(x, z);
+                let mesh = lava.sample(x, z);
+                assert_eq!(
+                    [skin.stream, skin.heat, skin.liquid, skin.cap],
+                    [mesh.stream, mesh.heat, mesh.liquid, mesh.cap]
+                );
+            }
             let mesh = lava.mesh(12, 16);
             assert_eq!(mesh.positions.len() / 3, mesh.band.len() / 4);
             assert!(mesh.positions.iter().all(|v| v.is_finite()));

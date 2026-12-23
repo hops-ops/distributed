@@ -13,14 +13,14 @@ mod support;
 
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
-pub use mesh::{get_plant_data, get_plant_map, Mesh, Organ, PlantMap};
+pub use mesh::{get_plant_data, get_plant_map, Mesh, Organ, PlantMap, PlantTexture};
 pub use planting::{
     bed_plan, cell_seed, habitat, habitats, lagoon_plan, scatter, Biome, FieldPattern,
     HabitatSample, Obstacle, ObstacleMask, Placement, SiteSample, Sowing, TrackProfile,
 };
 pub use support::{
-    climber_mesh, hedge_mesh, hop_plan, train_climber, vine_plan, Colony, ColonyCell, ColonyEdit,
-    HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
+    climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, Colony,
+    ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
 };
 
 pub type Vec3 = [f32; 3];
@@ -415,10 +415,21 @@ mod tests {
         assert_eq!(mesh.positions.len(), mesh.colors.len());
         assert_eq!(mesh.positions.len() / 3, mesh.wind.len() / 2);
         assert_eq!(mesh.positions.len() / 3, mesh.organs.len());
+        assert_eq!(mesh.positions.len() / 3, mesh.maps.len());
+        assert_eq!(mesh.positions.len() / 3 * 2, mesh.texcoords.len());
+        assert!(mesh
+            .texcoords
+            .iter()
+            .all(|v| v.is_finite() && (0. ..=1.).contains(v)));
+        assert_eq!(mesh.indices.len() % 3, 0);
         assert!(mesh
             .indices
             .iter()
             .all(|&i| (i as usize) < mesh.positions.len() / 3));
+        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            assert_eq!(mesh.maps[a as usize], mesh.maps[b as usize]);
+            assert_eq!(mesh.maps[b as usize], mesh.maps[c as usize]);
+        }
         assert!(mesh
             .positions
             .iter()
@@ -467,6 +478,99 @@ mod tests {
         assert_eq!(animal_count, 7);
         assert_eq!(CATALOG.iter().filter(|i| i.submerged()).count(), 16);
     }
+    #[test]
+    fn folded_leaf_uvs_are_local_and_follow_the_ridge() {
+        let root = Root::new(Species::Stonecrop, [0.; 3], 713);
+        let mesh = get_plant_data(&root, Detail::Macro);
+        valid(&mesh);
+        let p = mesh.positions.as_chunks::<3>().0;
+        let uv = mesh.texcoords.as_chunks::<2>().0;
+        // The first folded leaf has a base, two shoulders, a tip, two
+        // tapered edges and a raised centre point shared by four faces.
+        assert_eq!(&mesh.maps[..7], &[PlantTexture::Leaf; 7]);
+        assert_eq!(
+            &uv[..7],
+            &[
+                [0.5, 0.],
+                [0., 0.43],
+                [1., 0.43],
+                [0.5, 1.],
+                [0.215, 0.74],
+                [0.785, 0.74],
+                [0.5, 0.43],
+            ]
+        );
+        for axis in [0, 2] {
+            assert!((p[6][axis] - (p[1][axis] + p[2][axis]) * 0.5).abs() < 1e-6);
+        }
+        assert!(p[6][1] > (p[1][1] + p[2][1]) * 0.5);
+        assert_eq!(&mesh.indices[..6], &[0, 1, 6, 0, 6, 2]);
+        let moved = Root {
+            yaw: root.yaw + 1.7,
+            position: [13., 7., -9.],
+            slope: [0.37, -0.23],
+            height: root.height * 1.5,
+            ..root
+        };
+        let moved = get_plant_data(&moved, Detail::Macro);
+        assert_eq!(mesh.texcoords, moved.texcoords);
+        assert_eq!(mesh.maps, moved.maps);
+        assert_ne!(mesh.positions, moved.positions);
+    }
+
+    #[test]
+    fn aquatic_pads_ribbons_and_reef_use_their_own_charts() {
+        let mut root = Root::new(Species::WhiteWaterLily, [0.; 3], 713);
+        root.yaw = 0.;
+        let pad = get_plant_data(&root, Detail::Near);
+        valid(&pad);
+        let p = pad.positions.as_chunks::<3>().0;
+        let uv = pad.texcoords.as_chunks::<2>().0;
+        assert_eq!(&pad.maps[..14], &[PlantTexture::Pad; 14]);
+        assert_eq!(uv[0], [0.5, 0.5]);
+        for i in 1..14 {
+            // The first pad has no local rotation. Its UV directions
+            // follow the rays from its actual attachment to the rim.
+            let xy = [uv[i][0] - 0.5, uv[i][1] - 0.5];
+            let xz = [p[i][0] - p[0][0], p[i][2] - p[0][2]];
+            assert!((xy[0] * xz[1] - xy[1] * xz[0]).abs() < 1e-6);
+            assert!(xy[0] * xz[0] + xy[1] * xz[1] > 0.);
+            let r = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
+            assert!((0.43..=0.501).contains(&r));
+        }
+        assert!(pad.maps.contains(&PlantTexture::Tissue));
+
+        let mut root = Root::new(Species::TurtleGrass, [0.; 3], 713);
+        root.water_depth = 0.19;
+        let ribbon = get_plant_data(&root, Detail::Near);
+        valid(&ribbon);
+        let uv = ribbon.texcoords.as_chunks::<2>().0;
+        assert!(ribbon.maps.iter().all(|&m| m == PlantTexture::Fern));
+        for j in 0..=4 {
+            let t = j as f32 / 4.;
+            assert_eq!(uv[j * 2], [0., t]);
+            assert_eq!(uv[j * 2 + 1], [1., t]);
+        }
+        assert!(ribbon.wind.as_chunks::<2>().0.iter().any(|w| w[1] < 0.));
+
+        let reef = get_plant_data(&Root::new(Species::BrainCoral, [0.; 3], 713), Detail::Near);
+        valid(&reef);
+        assert!(reef.maps.iter().all(|&m| m == PlantTexture::Reef));
+        let mut combined = pad.clone();
+        combined.append(ribbon.clone());
+        valid(&combined);
+        assert_eq!(&combined.texcoords[..pad.texcoords.len()], &pad.texcoords);
+        assert_eq!(
+            &combined.texcoords[pad.texcoords.len()..],
+            &ribbon.texcoords
+        );
+        assert_eq!(&combined.maps[pad.maps.len()..], &ribbon.maps);
+        assert_eq!(
+            combined.indices[pad.indices.len()],
+            ribbon.indices[0] + pad.maps.len() as u32
+        );
+    }
+
     #[test]
     fn floating_pondweed_hugs_the_surface_and_shale_stays_on_its_bank() {
         let mut root = Root::new(Species::Pondweed, [1., 0.4, -3.], 713);
@@ -693,6 +797,21 @@ mod tests {
         let mesh = climber_mesh(Species::Ivy, &path, 713, 0.8, Detail::Mid, |_| false);
         valid(&mesh);
         assert!(mesh.triangle_count() > 0);
+        let ivy = train_climber(Species::Ivy, &path, 713, 0.8, |_| false);
+        let cordon = (ivy.len() - 1) * 4;
+        assert_eq!(
+            trained_climber_mesh(&ivy, Detail::Far, cordon - 1),
+            Mesh::default()
+        );
+        let wood = trained_climber_mesh(&ivy, Detail::Far, cordon);
+        assert_eq!(wood.triangle_count(), cordon);
+        for detail in [Detail::Far, Detail::Stand] {
+            let patch = trained_climber_mesh(&ivy, detail, cordon + 700);
+            valid(&patch);
+            assert!((cordon + 1..=cordon + 700).contains(&patch.triangle_count()));
+            assert!(patch.positions.starts_with(&wood.positions));
+            assert_eq!(patch, trained_climber_mesh(&ivy, detail, cordon + 700));
+        }
         let plan = hop_plan(4., 2, 2.4, 3.5, 713);
         assert!(plan.supports.len() > 4 && plan.roots.len() > 4);
         let vine = vine_plan(4., 1, 2.1, 713, true);
@@ -773,6 +892,21 @@ mod tests {
     }
     #[test]
     fn cultivation_and_material_map_channel_fixtures() {
+        for (code, texture) in [
+            PlantTexture::Leaf,
+            PlantTexture::Tissue,
+            PlantTexture::Pad,
+            PlantTexture::Reef,
+            PlantTexture::Surface,
+            PlantTexture::Stem,
+            PlantTexture::Fruit,
+            PlantTexture::Fern,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(texture as usize, code);
+        }
         let field = FieldPattern::preset("tramlines", 713).unwrap();
         assert!(field.sample(0.86, 0.).wheel > 0.98);
         assert!(field.sample(0.86, 0.).density < field.sample(2., 0.).density);

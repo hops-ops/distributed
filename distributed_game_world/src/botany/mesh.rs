@@ -24,6 +24,21 @@ pub enum Organ {
     Tissue,
 }
 
+/// Material map selected per vertex. Every face uses one map; its numeric value
+/// is stable for renderer-side texture arrays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PlantTexture {
+    Leaf = 0,
+    Tissue = 1,
+    Pad = 2,
+    Reef = 3,
+    Surface = 4,
+    Stem = 5,
+    Fruit = 6,
+    Fern = 7,
+}
+
 /// Double-sided triangle geometry, with world-local metre positions. The
 /// two wind attributes hold a phase and metre compliance; negative compliance
 /// indicates underwater motion. Organ tags identify harvestable components.
@@ -34,15 +49,62 @@ pub struct Mesh {
     pub wind: Vec<f32>,
     pub indices: Vec<u32>,
     pub organs: Vec<Organ>,
+    /// Local organ UV pairs in the unit square, independent of root placement.
+    pub texcoords: Vec<f32>,
+    pub maps: Vec<PlantTexture>,
+    /// Original and UV-split vertex indices whose face normals are combined.
+    /// Every split points directly to its original, never another copy.
+    pub seams: Vec<[u32; 2]>,
 }
 impl Mesh {
-    pub(crate) fn point(&mut self, p: Vec3, c: Rgb, phase: f32, flex: f32, organ: Organ) -> u32 {
+    pub(crate) fn point(
+        &mut self,
+        p: Vec3,
+        c: Rgb,
+        phase: f32,
+        flex: f32,
+        organ: Organ,
+        material: (PlantTexture, [f32; 2]),
+    ) -> u32 {
         let index = (self.positions.len() / 3) as u32;
         self.positions.extend(p);
         self.colors.extend(c);
         self.wind.extend([phase, flex]);
         self.organs.push(organ);
+        self.maps.push(material.0);
+        self.texcoords.extend(material.1.map(|v| v.clamp(0., 1.)));
         index
+    }
+    // Keep boundary positions, pigment and wind attributes identical even
+    // if the texture chart needs separate vertices at the same point.
+    fn uv_copy(&mut self, original: u32, uv: [f32; 2]) -> u32 {
+        let i = original as usize;
+        let [phase, flex] = self.wind.as_chunks::<2>().0[i];
+        let copy = self.point(
+            self.positions.as_chunks::<3>().0[i],
+            self.colors.as_chunks::<3>().0[i],
+            phase,
+            flex,
+            self.organs[i],
+            (self.maps[i], uv),
+        );
+        self.seams.push([original, copy]);
+        copy
+    }
+    // Each cap triangle's pole has the midpoint U of its two ring
+    // vertices. This keeps even the last wedge inside one texture sector.
+    fn pole(&mut self, original: u32, sector: u32, sides: u32) -> u32 {
+        if sector == 0 {
+            original
+        } else {
+            self.uv_copy(
+                original,
+                [
+                    (sector as f32 + 0.5) / sides as f32,
+                    self.texcoords[original as usize * 2 + 1],
+                ],
+            )
+        }
     }
     pub(crate) fn tri(&mut self, a: u32, b: u32, c: u32) {
         self.indices.extend([a, b, c]);
@@ -56,6 +118,10 @@ impl Mesh {
         self.colors.extend(other.colors);
         self.wind.extend(other.wind);
         self.organs.extend(other.organs);
+        self.texcoords.extend(other.texcoords);
+        self.maps.extend(other.maps);
+        self.seams
+            .extend(other.seams.into_iter().map(|[a, b]| [a + start, b + start]));
         self.indices
             .extend(other.indices.into_iter().map(|i| i + start));
     }
@@ -166,7 +232,19 @@ impl Mesh {
                 n[i as usize] = add(n[i as usize], f);
             }
         }
-        n.into_iter().flat_map(normalize).collect()
+        // Accumulate all incident faces on the original before copying the
+        // sum onto the split vertices. The chart is thus smooth at its
+        // seam and at the caps, with the same normals as the shared mesh.
+        for &[original, split] in &self.seams {
+            n[original as usize] = add(n[original as usize], n[split as usize]);
+        }
+        for &[original, split] in &self.seams {
+            n[split as usize] = n[original as usize];
+        }
+        for normal in &mut n {
+            *normal = normalize(*normal);
+        }
+        n.into_flattened()
     }
 }
 pub fn get_plant_data(root: &Root, detail: Detail) -> Mesh {
@@ -206,6 +284,20 @@ fn radial(center: Vec3, angle: f32, r: f32, y: f32) -> Vec3 {
     add(center, [r * angle.cos(), y, r * angle.sin()])
 }
 
+fn disk_uv(angle: f32, fraction: f32) -> [f32; 2] {
+    [
+        0.5 + 0.5 * fraction * angle.cos(),
+        0.5 + 0.5 * fraction * angle.sin(),
+    ]
+}
+
+fn disk_project(p: Vec3, center: Vec3, radius: f32) -> [f32; 2] {
+    [
+        0.5 + 0.5 * (p[0] - center[0]) / radius,
+        0.5 + 0.5 * (p[2] - center[2]) / radius,
+    ]
+}
+
 fn curve(a: Vec3, b: Vec3, bow: Vec3, t: f32) -> Vec3 {
     add(add(mul(a, 1. - t), mul(b, t)), mul(bow, 4. * t * (1. - t)))
 }
@@ -229,7 +321,7 @@ impl Painter<'_> {
     fn rnd(&self, salt: u32) -> f32 {
         unit(self.root.seed ^ salt.wrapping_mul(0x9e3779b9) ^ ((self.root.variant as u32) << 24))
     }
-    fn point(&mut self, p: Vec3, c: Rgb, organ: Organ) -> u32 {
+    fn point(&mut self, p: Vec3, c: Rgb, organ: Organ, uv: [f32; 2]) -> u32 {
         let (s, c_y) = self.root.yaw.sin_cos();
         let x = (p[0] * c_y - p[2] * s) * self.root.height * self.stretch;
         let z = (p[0] * s + p[2] * c_y) * self.root.height * self.stretch;
@@ -248,7 +340,27 @@ impl Painter<'_> {
             self.flexibility
         };
         let flex = y.max(0.) * flexible;
-        self.mesh.point(pos, c, self.phase, flex, organ)
+        let map = match organ {
+            Organ::Leaf | Organ::UpperLeaf => match info.recipe {
+                Recipe::Pad | Recipe::Butterbur => PlantTexture::Pad,
+                Recipe::Fern
+                | Recipe::StrapFern
+                | Recipe::Grass
+                | Recipe::Reed
+                | Recipe::Straw
+                | Recipe::Cattail
+                | Recipe::Ribbon
+                | Recipe::FeatherAlga => PlantTexture::Fern,
+                _ => PlantTexture::Leaf,
+            },
+            Organ::Stem | Organ::Awn => PlantTexture::Stem,
+            Organ::Fruit | Organ::Root | Organ::Tuber | Organ::Cob | Organ::Kernel => {
+                PlantTexture::Fruit
+            }
+            Organ::Tissue if info.animal => PlantTexture::Reef,
+            _ => PlantTexture::Tissue,
+        };
+        self.mesh.point(pos, c, self.phase, flex, organ, (map, uv))
     }
     fn stem(&mut self, a: Vec3, b: Vec3, width: f32, color: Rgb, organ: Organ) {
         let direction = normalize(sub(b, a));
@@ -266,20 +378,32 @@ impl Painter<'_> {
             let (s, c) = (side as f32 * TAU / if sides <= 2 { 4. } else { sides as f32 }).sin_cos();
             if sides == 1 || sides == 2 {
                 let offset = mul(add(mul(u, c), mul(v, s)), width);
-                let i = self.point(sub(a, offset), shade(color, 0.85), organ);
-                let j = self.point(add(a, offset), shade(color, 0.89), organ);
-                let k = self.point(add(b, mul(offset, 0.55)), color, organ);
-                let l = self.point(sub(b, mul(offset, 0.55)), shade(color, 0.92), organ);
+                let i = self.point(sub(a, offset), shade(color, 0.85), organ, [0., 0.]);
+                let j = self.point(add(a, offset), shade(color, 0.89), organ, [1., 0.]);
+                let k = self.point(add(b, mul(offset, 0.55)), color, organ, [1., 1.]);
+                let l = self.point(
+                    sub(b, mul(offset, 0.55)),
+                    shade(color, 0.92),
+                    organ,
+                    [0., 1.],
+                );
                 self.mesh.quad(i, j, k, l);
             } else {
                 // Closed tube sides for the inspectable tiers.
                 let (ns, nc) = ((side + 1) as f32 * TAU / sides as f32).sin_cos();
                 let offset = mul(add(mul(u, c), mul(v, s)), width);
                 let next = mul(add(mul(u, nc), mul(v, ns)), width);
-                let i = self.point(add(a, offset), shade(color, 0.79), organ);
-                let j = self.point(add(a, next), shade(color, 0.85), organ);
-                let k = self.point(add(b, mul(next, 0.65)), color, organ);
-                let l = self.point(add(b, mul(offset, 0.65)), shade(color, 0.91), organ);
+                let u0 = side as f32 / sides as f32;
+                let u1 = (side + 1) as f32 / sides as f32;
+                let i = self.point(add(a, offset), shade(color, 0.79), organ, [u0, 0.]);
+                let j = self.point(add(a, next), shade(color, 0.85), organ, [u1, 0.]);
+                let k = self.point(add(b, mul(next, 0.65)), color, organ, [u1, 1.]);
+                let l = self.point(
+                    add(b, mul(offset, 0.65)),
+                    shade(color, 0.91),
+                    organ,
+                    [u0, 1.],
+                );
                 self.mesh.quad(i, j, k, l);
             }
         }
@@ -316,11 +440,13 @@ impl Painter<'_> {
                     add(center, mul(offset, w)),
                     shade(color, 0.78 + 0.22 * t),
                     Organ::Stem,
+                    [0., t],
                 );
                 let r = self.point(
                     sub(center, mul(offset, w)),
                     shade(color, 0.95 + 0.16 * t),
                     Organ::Stem,
+                    [1., t],
                 );
                 if let Some((pl, pr)) = prior {
                     self.mesh.quad(pl, pr, r, l);
@@ -335,20 +461,36 @@ impl Painter<'_> {
         let shoulder = radial(a, angle, span * 0.43, rise * 0.68 + width * 0.18);
         let tip = radial(a, angle + 0.055, span, rise - width * 0.09);
         let side = mul(ray(angle + TAU * 0.25), width);
-        let root = self.point(a, shade(color, 0.81), Organ::Leaf);
-        let l = self.point(add(shoulder, side), shade(color, 0.91), Organ::Leaf);
-        let r = self.point(sub(shoulder, side), color, Organ::Leaf);
-        let t = self.point(tip, shade(color, 1.12), Organ::Leaf);
+        let root = self.point(a, shade(color, 0.81), Organ::Leaf, [0.5, 0.]);
+        let l = self.point(
+            add(shoulder, side),
+            shade(color, 0.91),
+            Organ::Leaf,
+            [0., 0.43],
+        );
+        let r = self.point(sub(shoulder, side), color, Organ::Leaf, [1., 0.43]);
+        let t = self.point(tip, shade(color, 1.12), Organ::Leaf, [0.5, 1.]);
         if self.detail >= Detail::Mid && width > span.abs() * 0.14 {
             // Narrow outer shoulders avoid the old square-cut leaf tips.
             let edge = radial(a, angle, span * 0.74, rise * 0.99);
-            let ltip = self.point(add(edge, mul(side, 0.57)), shade(color, 1.02), Organ::Leaf);
-            let rtip = self.point(sub(edge, mul(side, 0.57)), shade(color, 1.10), Organ::Leaf);
+            let ltip = self.point(
+                add(edge, mul(side, 0.57)),
+                shade(color, 1.02),
+                Organ::Leaf,
+                [0.215, 0.74],
+            );
+            let rtip = self.point(
+                sub(edge, mul(side, 0.57)),
+                shade(color, 1.10),
+                Organ::Leaf,
+                [0.785, 0.74],
+            );
             if self.detail >= Detail::Near {
                 let ridge = self.point(
                     add(shoulder, [0., width * 0.34, 0.]),
                     shade(color, 1.15),
                     Organ::Leaf,
+                    [0.5, 0.43],
                 );
                 self.mesh.tri(root, l, ridge);
                 self.mesh.tri(root, ridge, r);
@@ -363,6 +505,7 @@ impl Painter<'_> {
                 add(shoulder, [0., width * 0.29, 0.]),
                 shade(color, 1.13),
                 Organ::Leaf,
+                [0.5, 0.43],
             );
             self.mesh.tri(root, l, ridge);
             self.mesh.tri(root, ridge, r);
@@ -378,16 +521,17 @@ impl Painter<'_> {
     /// triangular spear. Each ring is shared by adjacent faces.
     fn blade(&mut self, a: Vec3, angle: f32, shape: [f32; 3], color: Rgb, curved: bool) {
         let [span, height, width] = shape;
-        let root = self.point(a, shade(color, 0.81), Organ::Leaf);
+        let root = self.point(a, shade(color, 0.81), Organ::Leaf, [0.5, 0.]);
         let bend = radial(a, angle, span * 0.24, height * 0.69);
         let side = mul(ray(angle + TAU * 0.25), width);
-        let l = self.point(add(bend, side), shade(color, 0.88), Organ::Leaf);
-        let r = self.point(sub(bend, side), color, Organ::Leaf);
+        let l = self.point(add(bend, side), shade(color, 0.88), Organ::Leaf, [0., 0.48]);
+        let r = self.point(sub(bend, side), color, Organ::Leaf, [1., 0.48]);
         self.mesh.tri(root, l, r);
         let tip = self.point(
             radial(a, angle, span, height),
             shade(color, 1.11),
             Organ::Leaf,
+            [0.5, 1.],
         );
         if curved {
             let shoulder = radial(a, angle + 0.11, span * 0.69, height * 1.08);
@@ -395,11 +539,13 @@ impl Painter<'_> {
                 add(shoulder, mul(side, 0.47)),
                 shade(color, 1.05),
                 Organ::Leaf,
+                [0.265, 0.79],
             );
             let sr = self.point(
                 sub(shoulder, mul(side, 0.47)),
                 shade(color, 1.12),
                 Organ::Leaf,
+                [0.735, 0.79],
             );
             self.mesh.quad(l, sl, sr, r);
             self.mesh.tri(sl, tip, sr);
@@ -409,6 +555,7 @@ impl Painter<'_> {
                 add(shoulder, mul(side, 0.5)),
                 shade(color, 1.06),
                 Organ::Leaf,
+                [0.25, 0.77],
             );
             self.mesh.tri(l, crest, r);
             self.mesh.tri(crest, tip, r);
@@ -431,8 +578,8 @@ impl Painter<'_> {
                 width * (0.27 + 0.73 * (std::f32::consts::PI * t).sin()) * (1. - 0.85 * t.powi(3));
             let side = mul(ray(angle + TAU * 0.25 + 0.37 * t), w);
             let col = shade(color, 0.48 + 0.73 * t);
-            let l = self.point(add(center, side), shade(col, 0.82), Organ::Leaf);
-            let r = self.point(sub(center, side), col, Organ::Leaf);
+            let l = self.point(add(center, side), shade(col, 0.82), Organ::Leaf, [0., t]);
+            let r = self.point(sub(center, side), col, Organ::Leaf, [1., t]);
             if let Some((pl, pr)) = previous {
                 self.mesh.quad(pl, pr, r, l);
             }
@@ -440,13 +587,25 @@ impl Painter<'_> {
         }
     }
     fn sphere(&mut self, center: Vec3, radii: Vec3, color: Rgb, organ: Organ) {
-        let sides = self.count([4, 5, 6, 7, 10]);
-        let rings = self.count([1, 1, 1, 2, 4]);
-        let bottom = self.point(add(center, [0., -radii[1], 0.]), shade(color, 0.5), organ);
-        let top = self.point(add(center, [0., radii[1], 0.]), shade(color, 1.19), organ);
+        let sides = self.count([4, 5, 6, 7, 10]) as u32;
+        let stride = sides + 1;
+        let rings = self.count([1, 1, 1, 2, 4]) as u32;
+        let bottom = self.point(
+            add(center, [0., -radii[1], 0.]),
+            shade(color, 0.5),
+            organ,
+            [0.5 / sides as f32, 0.],
+        );
+        let top = self.point(
+            add(center, [0., radii[1], 0.]),
+            shade(color, 1.19),
+            organ,
+            [0.5 / sides as f32, 1.],
+        );
         let first = (self.mesh.positions.len() / 3) as u32;
         for j in 0..rings {
-            let lat = std::f32::consts::PI * ((j + 1) as f32 / (rings + 1) as f32 - 0.5);
+            let v = (j + 1) as f32 / (rings + 1) as f32;
+            let lat = std::f32::consts::PI * (v - 0.5);
             let (sl, cl) = lat.sin_cos();
             for i in 0..sides {
                 let angle = i as f32 * TAU / sides as f32;
@@ -461,47 +620,70 @@ impl Painter<'_> {
                     ),
                     shade(color, 0.8 + 0.18 * sl + 0.12 * angle.sin()),
                     organ,
+                    [i as f32 / sides as f32, v],
                 );
             }
+            self.mesh.uv_copy(first + j * stride, [1., v]);
         }
-        for i in 0..sides as u32 {
-            let j = (i + 1) % sides as u32;
-            self.mesh.tri(bottom, first + i, first + j);
-            for r in 1..rings as u32 {
-                let base = first + (r - 1) * sides as u32;
-                self.mesh.quad(
-                    base + i,
-                    base + i + sides as u32,
-                    base + j + sides as u32,
-                    base + j,
-                );
+        for i in 0..sides {
+            let j = i + 1;
+            let lower_pole = self.mesh.pole(bottom, i, sides);
+            self.mesh.tri(lower_pole, first + i, first + j);
+            for r in 1..rings {
+                let base = first + (r - 1) * stride;
+                self.mesh
+                    .quad(base + i, base + i + stride, base + j + stride, base + j);
             }
-            let upper = first + (rings - 1) as u32 * sides as u32;
-            self.mesh.tri(top, upper + j, upper + i);
+            let upper = first + (rings - 1) * stride;
+            let upper_pole = self.mesh.pole(top, i, sides);
+            self.mesh.tri(upper_pole, upper + j, upper + i);
         }
     }
     /// Petal with cupped rim and distinct yellow or dark disc. Broader
     /// poppy petals and slender ray-florets have different silhouettes.
     fn bloom(&mut self, p: Vec3, radius: f32, petals: usize, wide: f32, color: Rgb, core: Rgb) {
         let petals = petals.min(self.count([4, 5, 8, 12, 18]));
-        let center = self.point(p, shade(color, 0.69), Organ::Flower);
+        let center = self.point(p, shade(color, 0.69), Organ::Flower, [0.5, 0.5]);
         for j in 0..petals {
             let a = j as f32 * TAU / petals as f32;
             let r = radius * (0.91 + 0.13 * self.rnd(j as u32 + 77));
             let shoulder = radial(p, a, r * 0.60, r * 0.10);
             let side = mul(ray(a + TAU * 0.25), r * wide);
-            let l = self.point(add(shoulder, side), shade(color, 0.91), Organ::Flower);
-            let q = self.point(sub(shoulder, side), shade(color, 1.04), Organ::Flower);
+            let l = self.point(
+                add(shoulder, side),
+                shade(color, 0.91),
+                Organ::Flower,
+                disk_project(add(shoulder, side), p, radius * 1.05),
+            );
+            let q = self.point(
+                sub(shoulder, side),
+                shade(color, 1.04),
+                Organ::Flower,
+                disk_project(sub(shoulder, side), p, radius * 1.05),
+            );
             if self.detail >= Detail::Mid {
                 let rim = radial(p, a, r * 0.92, r * 0.35);
-                let left = self.point(add(rim, mul(side, 0.65)), color, Organ::Flower);
-                let right =
-                    self.point(sub(rim, mul(side, 0.65)), shade(color, 1.15), Organ::Flower);
+                let left = self.point(
+                    add(rim, mul(side, 0.65)),
+                    color,
+                    Organ::Flower,
+                    disk_project(add(rim, mul(side, 0.65)), p, radius * 1.05),
+                );
+                let right = self.point(
+                    sub(rim, mul(side, 0.65)),
+                    shade(color, 1.15),
+                    Organ::Flower,
+                    disk_project(sub(rim, mul(side, 0.65)), p, radius * 1.05),
+                );
                 self.mesh.tri(center, l, q);
                 self.mesh.quad(l, left, right, q);
                 if self.detail >= Detail::Near {
-                    let tip =
-                        self.point(radial(p, a, r, r * 0.43), shade(color, 1.18), Organ::Flower);
+                    let tip = self.point(
+                        radial(p, a, r, r * 0.43),
+                        shade(color, 1.18),
+                        Organ::Flower,
+                        disk_uv(a, r / (radius * 1.05)),
+                    );
                     self.mesh.tri(left, tip, right);
                 }
             } else {
@@ -509,6 +691,7 @@ impl Painter<'_> {
                     radial(p, a, r * 0.97, r * 0.31),
                     shade(color, 1.17),
                     Organ::Flower,
+                    disk_uv(a, r * 0.97 / (radius * 1.05)),
                 );
                 self.mesh.tri(center, l, q);
                 self.mesh.tri(l, tip, q);
@@ -518,6 +701,7 @@ impl Painter<'_> {
             add(p, [0., radius * 0.23, 0.]),
             shade(core, 1.15),
             Organ::Head,
+            [0.5, 0.5],
         );
         let n = self.count([3, 4, 5, 7, 9]);
         let first = (self.mesh.positions.len() / 3) as u32;
@@ -526,6 +710,7 @@ impl Painter<'_> {
                 radial(p, i as f32 * TAU / n as f32, radius * 0.26, radius * 0.13),
                 core,
                 Organ::Head,
+                disk_uv(i as f32 * TAU / n as f32, 1.),
             );
         }
         for i in 0..n {
@@ -536,7 +721,12 @@ impl Painter<'_> {
     fn fan(&mut self, p: Vec3, angle: f32, shape: [f32; 2], lobes: usize, c: Rgb, organ: Organ) {
         let [r, aspect] = shape;
         let n = self.count([5, 6, 8, 12, 18]);
-        let center = self.point(add(p, [0., r * 0.09, 0.]), shade(c, 0.66), organ);
+        let center = self.point(
+            add(p, [0., r * 0.09, 0.]),
+            shade(c, 0.66),
+            organ,
+            [0.5, 0.5],
+        );
         let first = (self.mesh.positions.len() / 3) as u32;
         for i in 0..n {
             let t = i as f32 * TAU / n as f32;
@@ -560,6 +750,7 @@ impl Painter<'_> {
                 ),
                 shade(c, 0.85 + 0.24 * t.sin().abs()),
                 organ,
+                disk_uv(t, ripple),
             );
         }
         for i in 0..n {
@@ -618,8 +809,14 @@ impl Painter<'_> {
         if flowers && self.detail <= Detail::Mid {
             // Joined whorls of tiny flowers along one stalk, with a narrow
             // tapered crown. Shared rings avoid detached gem-like buds.
-            let sides = self.count([3, 4, 5, 7, 8]);
-            let base = self.point(p, shade(color, 0.78), Organ::Flower);
+            let sides = self.count([3, 4, 5, 7, 8]) as u32;
+            let stride = sides + 1;
+            let base = self.point(
+                p,
+                shade(color, 0.78),
+                Organ::Flower,
+                [0.5 / sides as f32, 0.],
+            );
             let first = (self.mesh.positions.len() / 3) as u32;
             for (ring, (height, width)) in [(0.16, 0.81), (0.36, 1.), (0.74, 0.76)]
                 .into_iter()
@@ -631,20 +828,29 @@ impl Painter<'_> {
                         radial(p, a, w * width, h * height),
                         shade(color, 0.89 + 0.27 * height + 0.11 * a.cos()),
                         Organ::Flower,
+                        [j as f32 / sides as f32, height],
                     );
                 }
+                self.mesh
+                    .uv_copy(first + ring as u32 * stride, [1., height]);
             }
-            let tip = self.point(add(p, [0., h, 0.]), shade(color, 1.19), Organ::Flower);
-            for i in 0..sides as u32 {
-                let j = (i + 1) % sides as u32;
-                self.mesh.tri(base, first + i, first + j);
+            let tip = self.point(
+                add(p, [0., h, 0.]),
+                shade(color, 1.19),
+                Organ::Flower,
+                [0.5 / sides as f32, 1.],
+            );
+            for i in 0..sides {
+                let j = i + 1;
+                let lower_pole = self.mesh.pole(base, i, sides);
+                self.mesh.tri(lower_pole, first + i, first + j);
                 for ring in 0..2 {
-                    let k = first + ring * sides as u32;
-                    self.mesh
-                        .quad(k + i, k + j, k + j + sides as u32, k + i + sides as u32);
+                    let k = first + ring * stride;
+                    self.mesh.quad(k + i, k + j, k + j + stride, k + i + stride);
                 }
-                let end = first + 2 * sides as u32;
-                self.mesh.tri(tip, end + j, end + i);
+                let end = first + 2 * stride;
+                let upper_pole = self.mesh.pole(tip, i, sides);
+                self.mesh.tri(upper_pole, end + j, end + i);
             }
             return;
         }
@@ -700,16 +906,18 @@ impl Painter<'_> {
                     if self.detail >= Detail::Near {
                         self.leaf(p, a + sign * 1.03, w, 0.055, w * 0.24, col);
                     } else {
-                        let l = self.point(p, shade(col, 0.7), Organ::Leaf);
+                        let l = self.point(p, shade(col, 0.7), Organ::Leaf, [0.5, 0.]);
                         let r = self.point(
                             at((t + 0.75 / (pinnae + 1) as f32).min(1.)),
                             col,
                             Organ::Leaf,
+                            [1., 0.45],
                         );
                         let tip = self.point(
                             radial(p, a + sign * 1.03, w, 0.031),
                             shade(col, 1.16),
                             Organ::Leaf,
+                            [0.5, 1.],
                         );
                         self.mesh.tri(l, r, tip);
                     }
@@ -718,31 +926,43 @@ impl Painter<'_> {
         }
     }
     fn cattail_head(&mut self, p: Vec3, color: Rgb, angle: f32) {
-        let n = self.count([4, 5, 6, 7, 10]);
-        let base = self.point(add(p, [0., -0.028, 0.]), shade(color, 0.72), Organ::Head);
+        let n = self.count([4, 5, 6, 7, 10]) as u32;
+        let stride = n + 1;
+        let base = self.point(
+            add(p, [0., -0.028, 0.]),
+            shade(color, 0.72),
+            Organ::Head,
+            [0.5 / n as f32, 0.],
+        );
         let first = (self.mesh.positions.len() / 3) as u32;
-        for (h, r) in [(0., 0.034), (0.135, 0.037)] {
+        for (ring, (h, r)) in [(0., 0.034), (0.135, 0.037)].into_iter().enumerate() {
+            let v = (h + 0.028) / 0.19;
             for j in 0..n {
                 let a = angle + j as f32 * TAU / n as f32;
                 self.point(
                     radial(p, a, r, h),
                     shade(color, 0.87 + 0.20 * a.cos().abs()),
                     Organ::Head,
+                    [j as f32 / n as f32, v],
                 );
             }
+            self.mesh.uv_copy(first + ring as u32 * stride, [1., v]);
         }
-        let top = self.point(add(p, [0., 0.162, 0.]), shade(color, 1.19), Organ::Head);
-        for j in 0..n as u32 {
-            let k = (j + 1) % n as u32;
-            self.mesh.tri(base, first + j, first + k);
-            self.mesh.quad(
-                first + j,
-                first + j + n as u32,
-                first + k + n as u32,
-                first + k,
-            );
+        let top = self.point(
+            add(p, [0., 0.162, 0.]),
+            shade(color, 1.19),
+            Organ::Head,
+            [0.5 / n as f32, 1.],
+        );
+        for j in 0..n {
+            let k = j + 1;
+            let lower_pole = self.mesh.pole(base, j, n);
+            self.mesh.tri(lower_pole, first + j, first + k);
             self.mesh
-                .tri(top, first + k + n as u32, first + j + n as u32);
+                .quad(first + j, first + j + stride, first + k + stride, first + k);
+            let upper_pole = self.mesh.pole(top, j, n);
+            self.mesh
+                .tri(upper_pole, first + k + stride, first + j + stride);
         }
     }
     fn grass(&mut self, recipe: Recipe) {
@@ -1413,7 +1633,8 @@ impl Painter<'_> {
                         let rings = self.count([6, 7, 8, 12, 18]);
                         let r = (if lily { 0.62 } else { 0.33 })
                             * (0.69 + 0.46 * self.rnd(j as u32 + 86));
-                        let root = self.point(center, shade(self.leaf, 0.92), Organ::Leaf);
+                        let root =
+                            self.point(center, shade(self.leaf, 0.92), Organ::Leaf, [0.5, 0.5]);
                         let first = (self.mesh.positions.len() / 3) as u32;
                         for i in 0..=rings {
                             let t = a + 0.21 + (TAU - 0.42) * i as f32 / rings as f32;
@@ -1426,6 +1647,7 @@ impl Painter<'_> {
                                 ),
                                 shade(self.leaf, 1.06 + 0.14 * t.sin().abs()),
                                 Organ::Leaf,
+                                disk_uv(t - a, 0.94 + 0.06 * (t * 5. + a).sin()),
                             );
                         }
                         for i in 0..rings as u32 {
@@ -1702,7 +1924,7 @@ impl Painter<'_> {
                 }
             }
             Recipe::SeaStar => {
-                let center = self.point([0., 0.72, 0.], self.tip, Organ::Tissue);
+                let center = self.point([0., 0.72, 0.], self.tip, Organ::Tissue, [0.5, 0.5]);
                 let n = 5;
                 for j in 0..n {
                     let a = j as f32 * TAU / 5.;
@@ -1710,10 +1932,30 @@ impl Painter<'_> {
                     let left = radial([0., 0., 0.], a - 0.49, 0.81, 0.03);
                     let right = radial([0., 0., 0.], a + 0.49, 0.81, 0.03);
                     let mid = radial([0., 0., 0.], a, 1.33, 0.54);
-                    let l = self.point(left, self.leaf, Organ::Tissue);
-                    let r = self.point(right, shade(self.leaf, 0.7), Organ::Tissue);
-                    let m = self.point(mid, self.tip, Organ::Tissue);
-                    let t = self.point(tip, shade(self.leaf, 0.9), Organ::Tissue);
+                    let l = self.point(
+                        left,
+                        self.leaf,
+                        Organ::Tissue,
+                        disk_project(left, [0.; 3], 2.9),
+                    );
+                    let r = self.point(
+                        right,
+                        shade(self.leaf, 0.7),
+                        Organ::Tissue,
+                        disk_project(right, [0.; 3], 2.9),
+                    );
+                    let m = self.point(
+                        mid,
+                        self.tip,
+                        Organ::Tissue,
+                        disk_project(mid, [0.; 3], 2.9),
+                    );
+                    let t = self.point(
+                        tip,
+                        shade(self.leaf, 0.9),
+                        Organ::Tissue,
+                        disk_project(tip, [0.; 3], 2.9),
+                    );
                     self.mesh.tri(center, l, m);
                     self.mesh.tri(center, m, r);
                     self.mesh.tri(m, l, t);
@@ -1762,6 +2004,10 @@ fn pebble_mesh(mesh: &mut Mesh, root: &Root, radius: f32, detail: Detail) {
             0.,
             0.,
             Organ::Tissue,
+            (
+                PlantTexture::Surface,
+                [0.5 + 0.5 * x / radius, 0.5 + 0.5 * z / radius],
+            ),
         )
     };
     let tip = point(
@@ -2008,4 +2254,158 @@ pub fn get_plant_map(name: &str, size: u16, seed: u32) -> Option<PlantMap> {
         channels,
         repeat,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painted(species: Species, detail: Detail, emit: impl FnOnce(&mut Painter<'_>)) -> Mesh {
+        let mut mesh = Mesh::default();
+        let mut root = Root::new(species, [1., 0.2, -3.], 713);
+        root.slope = [0.15, -0.25];
+        emit(&mut Painter {
+            mesh: &mut mesh,
+            root: &root,
+            detail,
+            h: 0.8,
+            stretch: 1.,
+            leaf: [0.3, 0.5, 0.2],
+            tip: [0.4, 0.6, 0.3],
+            accent: [0.7, 0.4, 0.2],
+            phase: 0.37,
+            flexibility: 0.24,
+        });
+        mesh
+    }
+
+    fn check_chart(
+        mesh: &Mesh,
+        sides: u32,
+        rings: u32,
+        first: u32,
+        bottom: u32,
+        top: u32,
+        reverse_quads: bool,
+    ) {
+        let stride = sides + 1;
+        assert_eq!(mesh.triangle_count(), (2 * sides * rings) as usize);
+        assert_eq!(mesh.seams.len(), (rings + 2 * (sides - 1)) as usize);
+        let positions = mesh.positions.as_chunks::<3>().0;
+        let colors = mesh.colors.as_chunks::<3>().0;
+        let wind = mesh.wind.as_chunks::<2>().0;
+        let uv = mesh.texcoords.as_chunks::<2>().0;
+        let mut original: Vec<u32> = (0..positions.len() as u32).collect();
+        for &[a, b] in &mesh.seams {
+            let (a, b) = (a as usize, b as usize);
+            assert_eq!(positions[a], positions[b]);
+            assert_eq!(colors[a], colors[b]);
+            assert_eq!(wind[a], wind[b]);
+            assert_eq!(mesh.maps[a], mesh.maps[b]);
+            assert_eq!(mesh.organs[a], mesh.organs[b]);
+            assert_eq!(uv[a][1], uv[b][1]);
+            assert_ne!(uv[a][0], uv[b][0]);
+            original[b] = a as u32;
+        }
+        for row in 0..rings {
+            let first = (first + row * stride) as usize;
+            assert_eq!(uv[first][0], 0.);
+            assert_eq!(uv[first + sides as usize][0], 1.);
+            assert_eq!(positions[first], positions[first + sides as usize]);
+        }
+        for face in mesh.indices.as_chunks::<3>().0 {
+            let u = face.map(|i| uv[i as usize][0]);
+            let span =
+                u.into_iter().fold(f32::MIN, f32::max) - u.into_iter().fold(f32::MAX, f32::min);
+            assert!(span <= 1. / sides as f32 + 1e-6);
+        }
+
+        // Recover the original shared rings. Their indexed triangles must
+        // match the pre-unwrap topology in order, including cap winding.
+        let mut old = Vec::new();
+        for i in 0..sides {
+            let j = (i + 1) % sides;
+            old.extend([bottom, first + i, first + j]);
+            for row in 0..rings - 1 {
+                let a = first + row * stride;
+                let (b, c, d, e) = (a + i, a + j, a + i + stride, a + j + stride);
+                if reverse_quads {
+                    old.extend([b, d, e, b, e, c]);
+                } else {
+                    old.extend([b, c, e, b, e, d]);
+                }
+            }
+            let last = first + (rings - 1) * stride;
+            old.extend([top, last + j, last + i]);
+        }
+        let mut welded = mesh.clone();
+        welded
+            .indices
+            .iter_mut()
+            .for_each(|i| *i = original[*i as usize]);
+        assert_eq!(welded.indices, old);
+        welded.seams.clear();
+        let expected = welded.normals();
+        let actual = mesh.normals();
+        let normals = actual.as_chunks::<3>().0;
+        for (i, &a) in original.iter().enumerate() {
+            assert_eq!(normals[i], normals[a as usize]);
+            for (v, w) in normals[i]
+                .iter()
+                .zip(expected.as_chunks::<3>().0[a as usize])
+            {
+                assert!((v - w).abs() < 2e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn curved_organs_have_no_long_wrap_edges_and_keep_welded_normals() {
+        let center = [0.13, 0.5, 0.04];
+        let color = [0.4, 0.28, 0.6];
+        for (detail, sides, rings) in [
+            (Detail::Stand, 4, 1),
+            (Detail::Far, 5, 1),
+            (Detail::Mid, 6, 1),
+            (Detail::Near, 7, 2),
+            (Detail::Macro, 10, 4),
+        ] {
+            for (species, organ) in [
+                (Species::Tomato, Organ::Fruit),
+                (Species::BrainCoral, Organ::Tissue),
+            ] {
+                let mesh = painted(species, detail, |p| {
+                    p.sphere(center, [0.17, 0.24, 0.19], color, organ);
+                });
+                check_chart(&mesh, sides, rings, 2, 0, 1, true);
+            }
+            let mesh = painted(Species::Cattail, detail, |p| {
+                p.cattail_head(center, color, 1.23)
+            });
+            check_chart(&mesh, sides, 2, 1, 0, 1 + 2 * (sides + 1), true);
+        }
+        for (detail, sides) in [(Detail::Stand, 3), (Detail::Far, 4), (Detail::Mid, 5)] {
+            let mesh = painted(Species::Lavender, detail, |p| {
+                p.spike(center, 0.22, 0.09, color, true)
+            });
+            check_chart(&mesh, sides, 3, 1, 0, 1 + 3 * (sides + 1), false);
+        }
+
+        let head = painted(Species::Cattail, Detail::Near, |p| {
+            p.cattail_head(center, color, 1.23)
+        });
+        let fruit = painted(Species::Tomato, Detail::Macro, |p| {
+            p.sphere(center, [0.17, 0.24, 0.19], color, Organ::Fruit);
+        });
+        let mut combined = head.clone();
+        combined.append(fruit.clone());
+        let offset = head.maps.len() as u32;
+        for (&[a, b], &[c, d]) in combined.seams[head.seams.len()..].iter().zip(&fruit.seams) {
+            assert_eq!([a, b], [c + offset, d + offset]);
+        }
+        assert_eq!(
+            combined.normals(),
+            [head.normals(), fruit.normals()].concat()
+        );
+    }
 }

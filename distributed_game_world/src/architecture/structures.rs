@@ -43,14 +43,18 @@ impl Frame {
     }
 
     fn block(self, mesh: &mut Mesh, center: Point, size: Point, color: Color) {
+        self.block_as(mesh, center, size, color, Surface::Masonry);
+    }
+
+    fn block_as(self, mesh: &mut Mesh, center: Point, size: Point, color: Color, surface: Surface) {
         let ring = |y| {
             [[1., 1.], [-1., 1.], [-1., -1.], [1., -1.]]
                 .map(|[x, z]| self.point(add(center, [x * size[0] / 2., y, z * size[2] / 2.])))
         };
         let lo = ring(0.);
         let hi = ring(size[1]);
-        mesh.join(&lo, &hi, color);
-        mesh.top(&hi, tint(color, 1.12));
+        mesh.join_as(&lo, &hi, color, surface);
+        mesh.top_as(&hi, tint(color, 1.12), surface);
     }
 }
 
@@ -85,11 +89,12 @@ fn banner(
         let fold = (u * 9.2).sin() * 0.045 * width + (v * 7. + u * 3.).sin() * v * 0.075 * width;
         frame.point([x + u * width, top - height * v, z + fold + relief])
     };
-    frame.block(
+    frame.block_as(
         mesh,
         [x, top + 0.025, z],
         [width * 1.18, 0.055, 0.055],
         GOLD,
+        Surface::Metal,
     );
     for j in 0..5 {
         let t0 = j as f32 / 5.;
@@ -102,7 +107,7 @@ fn banner(
             } else {
                 0.
             };
-            mesh.face(
+            mesh.face_as(
                 &[
                     at(u0, t0, 0.),
                     at(u0, t1 + hem, 0.),
@@ -110,11 +115,12 @@ fn banner(
                     at(u1, t0, 0.),
                 ],
                 tint(color, if i % 2 == 0 { 0.86 } else { 1.10 }),
+                Surface::Fabric,
             );
         }
     }
     for side in [-1., 1.] {
-        mesh.face(
+        mesh.face_as(
             &[
                 at(side * 0.47, 0., 0.004),
                 at(side * 0.47, 1., 0.004),
@@ -122,9 +128,10 @@ fn banner(
                 at(side * 0.39, 0., 0.004),
             ],
             GOLD,
+            Surface::Fabric,
         );
     }
-    mesh.face(
+    mesh.face_as(
         &[
             at(-0.25, 0.47, 0.008),
             at(0., 0.20, 0.008),
@@ -132,8 +139,9 @@ fn banner(
             at(0., 0.73, 0.008),
         ],
         GOLD,
+        Surface::Fabric,
     );
-    mesh.face(
+    mesh.face_as(
         &[
             at(-0.12, 0.47, 0.012),
             at(0., 0.35, 0.012),
@@ -141,6 +149,7 @@ fn banner(
             at(0., 0.59, 0.012),
         ],
         tint(color, 0.6),
+        Surface::Fabric,
     );
 }
 
@@ -156,7 +165,14 @@ fn ivy(mesh: &mut Mesh, frame: Frame, root: Point, length: f32, color: Color, rn
         let z = root[2] + 0.016 * (t * 11.).sin();
         let point = frame.point([x, y, z]);
         if i > 0 {
-            mesh.limb(previous, point, [0.012, 0.008], tint(color, 0.48), 4);
+            mesh.limb_as(
+                previous,
+                point,
+                [0.012, 0.008],
+                tint(color, 0.48),
+                4,
+                Surface::Timber,
+            );
         }
         previous = point;
         let side = if i % 2 == 0 { -1. } else { 1. };
@@ -165,26 +181,31 @@ fn ivy(mesh: &mut Mesh, frame: Frame, root: Point, length: f32, color: Color, rn
         let ridge = frame.point([x + side * size * 0.48, y - size * 0.22, z + 0.067]);
         let upper = frame.point([x + side * size * 0.75, y + size * 0.27, z + 0.018]);
         let lower = frame.point([x + side * size * 0.20, y - size * 0.59, z + 0.012]);
-        mesh.face(
+        mesh.face_as(
             &[point, upper, leaf, ridge],
             tint(color, rng.range(0.79, 1.12)),
+            Surface::Foliage,
         );
-        mesh.face(&[point, ridge, leaf, lower], tint(color, 0.66));
+        mesh.face_as(
+            &[point, ridge, leaf, lower],
+            tint(color, 0.66),
+            Surface::Foliage,
+        );
     }
 }
 
 fn lantern(mesh: &mut Mesh, origin: Point, scale: f32) {
-    mesh.lathe(
+    mesh.lathe_tagged(
         origin,
         &[
-            (0., scale * 0.035, GOLD),
-            (0.045, scale * 0.12, BRONZE),
-            (0.08, scale * 0.16, GOLD),
-            (0.10, scale * 0.14, GOLD),
-            (0.26, scale * 0.14, [0.93, 0.76, 0.32]),
-            (0.285, scale * 0.17, GOLD),
-            (0.35, scale * 0.095, BRONZE),
-            (0.40, scale * 0.025, GOLD),
+            (0., scale * 0.035, GOLD, Surface::Metal),
+            (0.045, scale * 0.12, BRONZE, Surface::Metal),
+            (0.08, scale * 0.16, GOLD, Surface::Metal),
+            (0.10, scale * 0.14, GOLD, Surface::Metal),
+            (0.26, scale * 0.14, [0.93, 0.76, 0.32], Surface::Crystal),
+            (0.285, scale * 0.17, GOLD, Surface::Metal),
+            (0.35, scale * 0.095, BRONZE, Surface::Metal),
+            (0.40, scale * 0.025, GOLD, Surface::Metal),
         ],
         6,
         0.,
@@ -192,35 +213,37 @@ fn lantern(mesh: &mut Mesh, origin: Point, scale: f32) {
     );
     for j in 0..6 {
         let (s, c) = (TAU * j as f32 / 6.).sin_cos();
-        mesh.limb(
+        mesh.limb_as(
             add(origin, [c * scale * 0.141, 0.10, s * scale * 0.141]),
             add(origin, [c * scale * 0.141, 0.26, s * scale * 0.141]),
             [0.009, 0.009],
             BRONZE,
             4,
+            Surface::Metal,
         );
     }
-    mesh.limb(
+    mesh.limb_as(
         add(origin, [0., 0.4, 0.]),
         add(origin, [0., 0.55, 0.]),
         [0.012, 0.012],
         BRONZE,
         5,
+        Surface::Metal,
     );
 }
 
 /// A stepped podium with a carved cornice. Its base occupies the site's
 /// original collision circle even when the tower narrows higher up.
 fn podium(mesh: &mut Mesh, origin: Point, radius: f32, stone: Color) {
-    mesh.lathe(
+    mesh.lathe_tagged(
         origin,
         &[
-            (-0.04, radius * 0.98, stone),
-            (0.14, radius * 0.98, tint(stone, 0.64)),
-            (0.20, radius * 0.92, stone),
-            (0.36, radius * 0.92, stone),
-            (0.40, radius * 0.88, GOLD),
-            (0.47, radius * 0.84, tint(stone, 1.08)),
+            (-0.04, radius * 0.98, stone, Surface::Masonry),
+            (0.14, radius * 0.98, tint(stone, 0.64), Surface::Masonry),
+            (0.20, radius * 0.92, stone, Surface::Masonry),
+            (0.36, radius * 0.92, stone, Surface::Masonry),
+            (0.40, radius * 0.88, GOLD, Surface::Metal),
+            (0.47, radius * 0.84, tint(stone, 1.08), Surface::Masonry),
         ],
         16,
         0.,
@@ -251,14 +274,15 @@ fn arched_panel(
         &profile(width * 0.54, height + 0.065, y - 0.025, z),
         tint(stone, 1.15),
     );
-    mesh.face(
+    mesh.face_as(
         &profile(width * 0.42, height - 0.025, y, z + 0.006),
         if door { [0.10, 0.145, 0.13] } else { DEEP_TEAL },
+        if door { Surface::Timber } else { Surface::Roof },
     );
     let at = |x, y| frame.point([center + x, y, z + 0.011]);
     if door {
         for i in [-1., 1.] {
-            mesh.face(
+            mesh.face_as(
                 &[
                     at(i * width * 0.15 - 0.018, y + 0.025),
                     at(i * width * 0.15 + 0.018, y + 0.025),
@@ -266,9 +290,10 @@ fn arched_panel(
                     at(i * width * 0.15 - 0.018, y + height * 0.79),
                 ],
                 tint(BARK, 1.04),
+                Surface::Timber,
             );
         }
-        mesh.face(
+        mesh.face_as(
             &[
                 at(-width * 0.045, y + height * 0.41),
                 at(width * 0.045, y + height * 0.41),
@@ -276,9 +301,10 @@ fn arched_panel(
                 at(-width * 0.045, y + height * 0.49),
             ],
             GOLD,
+            Surface::Metal,
         );
     } else {
-        mesh.face(
+        mesh.face_as(
             &[
                 at(-width * 0.35, y + height * 0.47),
                 at(width * 0.35, y + height * 0.47),
@@ -286,8 +312,9 @@ fn arched_panel(
                 at(-width * 0.35, y + height * 0.52),
             ],
             GOLD,
+            Surface::Metal,
         );
-        mesh.face(
+        mesh.face_as(
             &[
                 at(-width * 0.025, y + 0.03),
                 at(width * 0.025, y + 0.03),
@@ -295,6 +322,7 @@ fn arched_panel(
                 at(-width * 0.025, y + height * 0.85),
             ],
             GOLD,
+            Surface::Metal,
         );
     }
 }
@@ -310,10 +338,10 @@ fn storey(
     stone: Color,
     ground: bool,
 ) {
-    let timber = if matches!(region, Region::Forest | Region::Meadow) {
-        tint(BARK, 0.63)
+    let (timber, post_surface) = if matches!(region, Region::Forest | Region::Meadow) {
+        (tint(BARK, 0.63), Surface::Timber)
     } else {
-        tint(stone, 0.67)
+        (tint(stone, 0.67), Surface::Masonry)
     };
     let wall = if region == Region::Forest {
         blend(stone, BARK, 0.23)
@@ -324,11 +352,12 @@ fn storey(
     let post = (half * 0.20).clamp(0.08, 0.24);
     for sx in [-1., 1.] {
         for sz in [-1., 1.] {
-            frame.block(
+            frame.block_as(
                 mesh,
                 [sx * (half - post * 0.2), base, sz * (half - post * 0.2)],
                 [post, height, post],
                 timber,
+                post_surface,
             );
         }
     }
@@ -338,17 +367,19 @@ fn storey(
         [half * 2.12, 0.075, half * 2.12],
         tint(stone, 0.75),
     );
-    frame.block(
+    frame.block_as(
         mesh,
         [0., base + height - 0.13, 0.],
         [half * 2.12, 0.075, half * 2.12],
         timber,
+        post_surface,
     );
-    frame.block(
+    frame.block_as(
         mesh,
         [0., base + height - 0.055, 0.],
         [half * 2.16, 0.055, half * 2.16],
         GOLD,
+        Surface::Metal,
     );
     for side in 0..4 {
         let f = frame.turn(side as f32 * FRAC_PI_2);
@@ -371,7 +402,7 @@ fn storey(
         for sign in [-1., 1.] {
             let x = sign * half * 0.73;
             let z = half + 0.009;
-            mesh.face(
+            mesh.face_as(
                 &[
                     f.point([x - 0.045, base + height * 0.18, z]),
                     f.point([x + 0.045, base + height * 0.18, z]),
@@ -379,6 +410,7 @@ fn storey(
                     f.point([x - 0.065, base + height * 0.71, z]),
                 ],
                 timber,
+                post_surface,
             );
         }
     }
@@ -399,48 +431,75 @@ fn roof(
     let color = roof_color(region);
     let sweep = width * if steep { 0.045 } else { 0.13 };
     let profile = [
-        (y - 0.10, width * 0.71, 0., tint(BARK, 0.53)),
-        (y - 0.015, width * 1.05, sweep, tint(color, 0.48)),
-        (y + 0.05, width * 1.07, sweep, GOLD),
-        (y + 0.105, width * 1.02, sweep, tint(color, 1.16)),
-        (y + rise * 0.32, width * 0.74, sweep * 0.44, color),
+        (
+            y - 0.10,
+            width * 0.71,
+            0.,
+            tint(BARK, 0.53),
+            Surface::Timber,
+        ),
+        (
+            y - 0.015,
+            width * 1.05,
+            sweep,
+            tint(color, 0.48),
+            Surface::Timber,
+        ),
+        (y + 0.05, width * 1.07, sweep, GOLD, Surface::Metal),
+        (
+            y + 0.105,
+            width * 1.02,
+            sweep,
+            tint(color, 1.16),
+            Surface::Roof,
+        ),
+        (
+            y + rise * 0.32,
+            width * 0.74,
+            sweep * 0.44,
+            color,
+            Surface::Roof,
+        ),
         (
             y + rise * 0.71,
             width * 0.42,
             sweep * 0.10,
             tint(color, 0.93),
+            Surface::Roof,
         ),
-        (y + rise, width * 0.18, 0., tint(color, 1.06)),
-        (y + rise + 0.055, width * 0.16, 0., GOLD),
+        (y + rise, width * 0.18, 0., tint(color, 1.06), Surface::Roof),
+        (y + rise + 0.055, width * 0.16, 0., GOLD, Surface::Metal),
     ];
     let mut lower = frame.square(profile[0].1, profile[0].0, profile[0].2);
-    for &(h, r, corner, tone) in &profile[1..] {
+    for &(h, r, corner, tone, surface) in &profile[1..] {
         let upper = frame.square(r, h, corner);
         for i in 0..lower.len() {
             let j = (i + 1) % lower.len();
             let c = tint(tone, if i % 3 == 1 { 0.95 } else { 1.07 });
-            mesh.face(&[lower[i], upper[i], upper[j], lower[j]], c);
+            mesh.face_as(&[lower[i], upper[i], upper[j], lower[j]], c, surface);
         }
         lower = upper;
     }
-    mesh.top(&lower, GOLD);
+    mesh.top_as(&lower, GOLD, Surface::Metal);
     // Upturned gilded roof-tip finials and individual exposed rafter ends.
     for corner in 0..4 {
         let f = frame.turn(corner as f32 * FRAC_PI_2);
-        mesh.limb(
+        mesh.limb_as(
             f.point([width, y + sweep + 0.07, width]),
             f.point([width * 1.035, y + sweep + 0.16, width * 1.035]),
             [0.047, 0.018],
             GOLD,
             5,
+            Surface::Metal,
         );
         for k in [-1., 0., 1.] {
             let x = k * width * 0.45;
-            f.block(
+            f.block_as(
                 mesh,
                 [x, y - 0.095, width * 0.89],
                 [0.08, 0.09, width * 0.20],
                 tint(BARK, 0.70),
+                Surface::Timber,
             );
         }
     }
@@ -449,7 +508,7 @@ fn roof(
 
 fn sun_finial(mesh: &mut Mesh, frame: Frame, base: f32, radius: f32) {
     let center = base + radius * 1.48;
-    mesh.lathe(
+    mesh.lathe_as(
         frame.origin,
         &[
             (base - radius * 0.3, radius * 0.24, BRONZE),
@@ -459,6 +518,7 @@ fn sun_finial(mesh: &mut Mesh, frame: Frame, base: f32, radius: f32) {
         8,
         frame.angle,
         0.,
+        Surface::Metal,
     );
     for side in 0..2 {
         let f = frame.turn(side as f32 * FRAC_PI_2);
@@ -466,21 +526,23 @@ fn sun_finial(mesh: &mut Mesh, frame: Frame, base: f32, radius: f32) {
         for i in 0..12 {
             let a = TAU * i as f32 / 12.;
             let b = a + TAU / 12.;
-            mesh.face(
+            mesh.face_as(
                 &[
                     at(a, radius * 0.55),
                     at(a + TAU / 24., radius),
                     at(b, radius * 0.55),
                 ],
                 GOLD,
+                Surface::Metal,
             );
-            mesh.face(
+            mesh.face_as(
                 &[
                     f.point([0., center, 0.014]),
                     at(a, radius * 0.55),
                     at(b, radius * 0.55),
                 ],
                 tint(GOLD, 1.1),
+                Surface::Metal,
             );
         }
     }
@@ -571,13 +633,13 @@ pub(super) fn temple(
             stone,
         );
         let drum = half * 0.84;
-        mesh.lathe(
+        mesh.lathe_tagged(
             origin,
             &[
-                (eave, drum, stone),
-                (eave + 0.1, drum, GOLD),
-                (eave + 0.64, drum, stone),
-                (eave + 0.70, drum * 1.10, GOLD),
+                (eave, drum, stone, Surface::Masonry),
+                (eave + 0.1, drum, GOLD, Surface::Metal),
+                (eave + 0.64, drum, stone, Surface::Masonry),
+                (eave + 0.70, drum * 1.10, GOLD, Surface::Metal),
             ],
             16,
             angle,
@@ -585,15 +647,15 @@ pub(super) fn temple(
         );
         let y = eave + 0.70;
         let color = roof_color(region);
-        mesh.lathe(
+        mesh.lathe_tagged(
             origin,
             &[
-                (y, drum * 1.18, BRONZE),
-                (y + 0.11, drum * 1.24, GOLD),
-                (y + 0.31, drum * 1.13, color),
-                (y + 0.76, drum * 0.78, tint(color, 1.1)),
-                (y + 1.12, drum * 0.34, tint(color, 1.16)),
-                (y + 1.25, drum * 0.17, GOLD),
+                (y, drum * 1.18, BRONZE, Surface::Metal),
+                (y + 0.11, drum * 1.24, GOLD, Surface::Metal),
+                (y + 0.31, drum * 1.13, color, Surface::Roof),
+                (y + 0.76, drum * 0.78, tint(color, 1.1), Surface::Roof),
+                (y + 1.12, drum * 0.34, tint(color, 1.16), Surface::Roof),
+                (y + 1.25, drum * 0.17, GOLD, Surface::Metal),
             ],
             20,
             angle,
@@ -681,7 +743,7 @@ fn arch(
         for side in [-1., 1.] {
             let z = side * (depth * 0.5 + 0.002);
             let middle = inner + (outer - inner) * 0.16;
-            mesh.face(
+            mesh.face_as(
                 &[
                     at(inner, a, z),
                     at(middle, a, z),
@@ -689,6 +751,11 @@ fn arch(
                     at(inner, b, z),
                 ],
                 if i % 3 == 1 { TEAL } else { GOLD },
+                if i % 3 == 1 {
+                    Surface::Roof
+                } else {
+                    Surface::Metal
+                },
             );
         }
     }
@@ -730,11 +797,12 @@ pub(super) fn ruin(
                 tint(stone, rng.range(0.78, 1.08)),
             );
         }
-        frame.block(
+        frame.block_as(
             mesh,
             [x, spring - 0.13, 0.],
             [width * 1.10, 0.07, depth * 1.06],
             GOLD,
+            Surface::Metal,
         );
     }
     arch(mesh, frame, spring, [inner, outer], depth, stone, true);
@@ -782,7 +850,13 @@ pub fn gateway(
     for side in [-1., 1.] {
         let x = side * (inner + outer) / 2.;
         let width = outer - inner;
-        frame.block(mesh, [x, 1.49, 0.], [width, 0.17, depth], GOLD);
+        frame.block_as(
+            mesh,
+            [x, 1.49, 0.],
+            [width, 0.17, depth],
+            GOLD,
+            Surface::Metal,
+        );
         for i in 0..7 {
             frame.block(
                 mesh,
@@ -791,14 +865,20 @@ pub fn gateway(
                 tint(stone, 0.87 + (i % 3) as f32 * 0.075),
             );
         }
-        frame.block(mesh, [x, 3.83, 0.], [width, 0.07, depth], TEAL);
+        frame.block_as(
+            mesh,
+            [x, 3.83, 0.],
+            [width, 0.07, depth],
+            TEAL,
+            Surface::Roof,
+        );
     }
     arch(mesh, frame, spring, [inner, outer], depth, stone, false);
     // A tiny gilt crown marks the peak without further widening the gate.
     let y = spring + outer;
     for sign in [-1., 1.] {
         let z = sign * (depth * 0.5 - 0.001);
-        mesh.face(
+        mesh.face_as(
             &[
                 frame.point([-0.17, y - 0.16, z]),
                 frame.point([0., y + 0.20, z]),
@@ -806,6 +886,7 @@ pub fn gateway(
                 frame.point([0., y - 0.34, z]),
             ],
             GOLD,
+            Surface::Metal,
         );
     }
 }
