@@ -362,6 +362,48 @@ mod tests {
     }
 
     #[test]
+    fn alpine_foliage_clears_head_height_and_tapers_to_the_leader() {
+        for seed in 0..64 {
+            let mut mesh = Mesh::default();
+            Recipe::Tree.emit(&mut mesh, [0.; 3], 1., Region::Highlands, seed);
+            validate(&mesh);
+            let positions = mesh.positions.as_chunks::<3>().0;
+            let leader = positions
+                .iter()
+                .zip(&mesh.materials)
+                .filter(|(_, role)| **role == Surface::Timber)
+                .map(|(p, _)| p[1])
+                .fold(0., f32::max);
+            let mut extent = [0_f32; 3];
+            let mut sectors = 0_u8;
+            for (&[x, y, z], role) in positions.iter().zip(&mesh.materials) {
+                if *role != Surface::Foliage {
+                    continue;
+                }
+                assert!(y >= 2., "low branch on tree {seed}");
+                let distance = x.hypot(z);
+                let tier = if y < leader * 0.65 {
+                    0
+                } else if y < leader * 0.90 {
+                    1
+                } else {
+                    2
+                };
+                extent[tier] = extent[tier].max(distance);
+                if tier == 0 && distance > 1. {
+                    let angle = z.atan2(x).rem_euclid(TAU);
+                    sectors |= 1 << ((angle * 8. / TAU) as u8 % 8);
+                }
+            }
+            assert_eq!(sectors, u8::MAX, "bare side on tree {seed}");
+            assert!(
+                extent[0] > extent[1] && extent[1] > extent[2] && extent[2] > 0.,
+                "tree {seed} has a broken crown {extent:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_recipe_is_seeded_finite_and_has_a_bounded_foundation() {
         let recipes = [
             Recipe::Column,

@@ -58,7 +58,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=pigment*(.83+.38*s.color.rgb)*1.28*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
     }
     let up=smoothstep(.21,.94,s.local_normal.y);
-    let frost=climate.ground.x*up*select(1.,0.,id==12);
+    var frost=climate.ground.x*up*select(1.,0.,id==12);
+    if id==8 && frost>.0 {
+        // Powder rests on the ridges of overlapping sprays. The lower folds
+        // shed it, exposing the dark needles even under a heavy snowfall.
+        let p=s.local_position;
+        let drift=magma_noise(2.7*(p.xz+vec2(.43,-.72)*p.y));
+        let settle=s.local_normal.y+.42*(drift-.5)+.18*(albedo.a-.5);
+        frost*=.14+.81*smoothstep(.69,1.04,settle);
+    }
     let rain=climate.haze.w*(.09+.19*up);
     return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost),1.);
 }

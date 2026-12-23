@@ -388,9 +388,40 @@ fn broad_spray(
     }
 }
 
-// A conifer bough has a central axis and short, oblique sprays on alternate
-// sides. Rather than closed geometric cones, overlapping individual needle
-// fans define the irregular whorls, with daylight between the lower limbs.
+// Cut two pairs of side shoots into a folded spray. The central ridge
+// catches snow while the pointed side shoots shade the tier below.
+fn needle_spray(mesh: &mut Mesh, root: Point, angle: f32, length: f32, pitch: f32, color: Color) {
+    let (s, c) = angle.sin_cos();
+    let index = (mesh.positions.len() / 3) as u32;
+    // Distance along the twig, across it, above it and pigment lightness.
+    for (along, side, lift, tone) in [
+        (0., 0., 0., 0.61),
+        (0.54, 0.34, -0.10, 0.89),
+        (0.52, 0.15, -0.04, 0.76),
+        (0.82, 0.22, 0.01, 1.08),
+        (1., 0., 0.12, 1.25),
+        (0.79, -0.23, -0.04, 1.02),
+        (0.53, -0.14, -0.05, 0.80),
+        (0.56, -0.35, -0.14, 0.95),
+        (0.36, 0., 0.09, 1.01),
+    ] {
+        let offset = [
+            along * c - side * s,
+            lift + pitch * along,
+            along * s + side * c,
+        ];
+        mesh.positions.extend(add(root, scaled(offset, length)));
+        mesh.colors.extend(tint(color, tone));
+        mesh.materials.push(Surface::Foliage);
+    }
+    for i in 0..8 {
+        mesh.indices
+            .extend([index + i, index + (i + 1) % 8, index + 8]);
+    }
+}
+
+// Heavy lower boughs bow down before turning back towards the light.
+// Each pair of sprays sprouts directly from a point on the woody axis.
 fn pine_bough(
     mesh: &mut Mesh,
     start: Point,
@@ -401,57 +432,47 @@ fn pine_bough(
     rng: &mut Random,
 ) {
     let (s, c) = angle.sin_cos();
-    let elbow = add(start, [c * size * 0.44, -0.09, s * size * 0.44]);
-    let end = add(start, [c * size * 0.96, -0.19, s * size * 0.96]);
+    let fall = rng.range(0.11, 0.20);
+    let middle = [c * 0.56, -fall, s * 0.56];
+    let elbow = add(start, scaled(middle, size));
+    let end = add(start, scaled([c, 0.12 - fall, s], size));
     mesh.limb_as(
         start,
         elbow,
-        [size * 0.04, size * 0.025],
+        [size * 0.038, size * 0.022],
         trunk,
-        5,
+        3,
         Surface::Timber,
     );
-    mesh.limb_as(elbow, end, [size * 0.025, 0.015], trunk, 4, Surface::Timber);
-    for j in 0..5 {
-        let t = (j as f32 + 0.9) / 5.;
-        let side = if j % 2 == 0 { -1. } else { 1. };
-        let a = angle + side * rng.range(0.34, 1.12);
-        let (ds, dc) = a.sin_cos();
-        let width = size * (1. - t * 0.77);
-        let p = add(start, [c * size * t, -0.15 * t, s * size * t]);
-        let bend = add(
-            p,
-            [dc * width * 0.43, rng.range(0.03, 0.19), ds * width * 0.43],
-        );
-        let tone = tint(color, rng.range(0.73, 1.17));
-        // Each spray is a pair of finely tapered, partially overlapping fans.
-        for k in 0..2 {
-            let t = k as f32 / 2.;
-            let a = a + (k as f32 - 1.) * 0.18;
-            let center = add(
-                bend,
-                [
-                    dc * width * t * 0.29,
-                    t * width * 0.14,
-                    ds * width * t * 0.29,
-                ],
+    mesh.limb_as(
+        elbow,
+        end,
+        [size * 0.022, size * 0.006],
+        trunk,
+        3,
+        Surface::Timber,
+    );
+    for (t, extent, offset) in [(0.25, 0.78, 0.94), (0.82, 0.67, 0.63)] {
+        for side in [-1., 1.] {
+            let root = add(start, scaled(middle, size * (t + rng.range(-0.07, 0.07))));
+            needle_spray(
+                mesh,
+                root,
+                angle + side * (offset + rng.range(-0.14, 0.14)),
+                size * extent * rng.range(0.89, 1.11),
+                rng.range(-0.18, 0.04),
+                tint(color, rng.range(0.76, 1.08)),
             );
-            let (s, c) = a.sin_cos();
-            let len = width * (1.2 - t * 0.28);
-            let fan = width * 0.21;
-            let base = add(center, [-c * len * 0.48, -0.13 * len, -s * len * 0.48]);
-            let tip = add(center, [c * len * 0.54, 0.15 * len, s * len * 0.54]);
-            let l = add(center, [-s * fan, 0.035, c * fan]);
-            let r = add(center, [s * fan, -0.018, -c * fan]);
-            let i = (mesh.positions.len() / 3) as u32;
-            for (p, f) in [(base, 0.66), (l, 0.89), (tip, 1.17), (r, 1.0)] {
-                mesh.positions.extend(p);
-                mesh.colors.extend(tint(tone, f));
-                mesh.materials.push(Surface::Foliage);
-            }
-            mesh.indices.extend([i, i + 1, i + 3, i + 1, i + 2, i + 3]);
         }
     }
+    needle_spray(
+        mesh,
+        elbow,
+        angle,
+        size * 0.69,
+        rng.range(0.12, 0.27),
+        tint(color, 1.08),
+    );
 }
 
 fn conifer(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
@@ -474,14 +495,15 @@ fn conifer(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut 
     roots(mesh, origin, r, trunk, angle, rng);
     let spread = rng.range(1.60, 2.25);
     let color = blend(palette.leaves, [0.20, 0.52, 0.39], 0.58);
-    for layer in 0..6 {
-        let t = layer as f32 / 6.;
-        let start = at(0.33 + t * 0.64);
-        let size = spread * (1. - t).powf(0.91);
-        let n = if layer < 3 { 5 } else { 4 };
+    // Stagger successive whorls and leave the first two metres clear.
+    let base = (3. / height).max(0.38);
+    for (layer, n) in [6, 6, 5, 5, 4, 4, 3, 3].into_iter().enumerate() {
+        let t = layer as f32 / 8.;
+        let start = at(base + (0.95 - base) * layer as f32 / 7.);
+        let size = spread * (1. - t).powf(0.82);
         for j in 0..n {
             let a =
-                angle + layer as f32 * 0.67 + j as f32 * TAU / n as f32 + rng.range(-0.23, 0.23);
+                angle + layer as f32 * 2.399 + j as f32 * TAU / n as f32 + rng.range(-0.18, 0.18);
             let size = size * rng.range(0.74, 1.16);
             pine_bough(
                 mesh,
@@ -493,6 +515,16 @@ fn conifer(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut 
                 rng,
             );
         }
+    }
+    for i in 0..3 {
+        needle_spray(
+            mesh,
+            at(0.95),
+            angle + TAU * i as f32 / 3.,
+            0.34,
+            1.27,
+            tint(color, 1.15),
+        );
     }
 }
 

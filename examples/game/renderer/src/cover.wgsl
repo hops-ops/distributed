@@ -67,12 +67,16 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let cut=between*(1.-smoothstep(.56,1.03,center));
     if max(fade,cut)>fract(52.9829189*fract(dot(s.clip.xy,vec2(.06711056,.00583715)))) { discard; }
     let up=abs(s.local_normal.y);
-    let frost=breeze.gust.z*smoothstep(.03,.38,flex)*terrestrial*(.35+.65*up);
+    // Exposed tips collect frost while submerged leaves and roots keep
+    // their original pigment. A little of the green shows through the snow.
+    let exposure=smoothstep(.02,.29,flex)*terrestrial;
+    let frost=breeze.gust.z*exposure*(.51+.49*up);
     let autumn=(1.-smoothstep(.10,.25,abs(breeze.motion.z-.5)))*.28*terrestrial;
     let wet=breeze.gust.w*.12;
     let color=mix(base.rgb*(1.-wet),base.rgb*vec3(1.15,.83,.68),autumn);
+    let winter=mix(color,color*vec3(.61,.74,.80),breeze.gust.z*terrestrial);
     let tip=select(0.,smoothstep(.38,.98,s.uv1.y),blade);
     let young=mix(vec3(.78,.89,.84),vec3(1.24,1.13,.92),tip);
-    let tissue_color=color*(1.+vein_relief)*mix(vec3(1.),young,select(0.,.64,blade));
+    let tissue_color=winter*(1.+vein_relief)*mix(vec3(1.),young,select(0.,.64,blade));
     return vec4(mix(tissue_color,vec3(.73,.84,.92),.73*frost),1.);
 }
