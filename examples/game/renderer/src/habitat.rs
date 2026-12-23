@@ -4,6 +4,7 @@ mod fields;
 pub(crate) mod focus;
 mod fringe;
 mod garden;
+pub(crate) mod seabed;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use fields::{profile as field_profile, FieldPlan};
 #[cfg(all(test, not(target_arch = "wasm32")))]

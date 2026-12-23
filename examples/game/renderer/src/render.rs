@@ -49,6 +49,7 @@ mod lightning;
 mod magma;
 mod rain;
 mod reef;
+mod seabed;
 mod surf;
 mod tree_cover;
 mod water;
@@ -741,7 +742,7 @@ impl PitRenderer {
             .borrow()
             .rooms
             .values()
-            .filter(|room| room.cover.is_some())
+            .filter(|room| room.cover.is_some() || room.beds.visible())
             .count()
     }
 
@@ -970,6 +971,7 @@ struct RoomChunk {
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
     placements: Vec<Root>,
+    beds: seabed::Beds,
     fields: habitat::FieldPlan,
     foreground: foreground::Foreground,
     drip_sites: Vec<crate::drip_sites::Leaf>,
@@ -1127,7 +1129,9 @@ impl RoomChunk {
             if let Some(old) = self.cover.take() {
                 gpu.dispose(old).map_err(|e| e.to_string())?;
             }
-            self.foliage = None;
+            if self.foliage.take().is_some() {
+                self.beds.clear(gpu)?;
+            }
             self.pending_cover = None;
             self.foreground.clear(gpu)?;
             self.set_drip_sites(Vec::new());
@@ -1216,6 +1220,7 @@ impl RoomChunk {
                 });
                 self.planting = vegetation.preset;
                 self.placement_authored = Some(self.living.authored);
+                self.beds.survey(gpu, &mut self.placements)?;
             }
             self.foliage = Some((detail, season));
             let mut roots = self.placements.clone();
@@ -1877,6 +1882,7 @@ impl Inner {
             layout,
             settlement: None,
             placements: Vec::new(),
+            beds: seabed::Beds::default(),
             fields: habitat::FieldPlan::default(),
             foreground: foreground::Foreground::default(),
             drip_sites: Vec::new(),
@@ -3135,6 +3141,13 @@ impl Inner {
                     room.set_drip_sites(sites);
                 }
             }
+            seabed::advance(
+                &mut self.gpu,
+                &mut self.rooms,
+                &env.cover,
+                (eye, self.follow),
+                &mut budget,
+            )?;
             cascade::advect_fragments(
                 &mut self.gpu,
                 &mut self.rooms,

@@ -29,7 +29,10 @@ impl Prepared {
     }
 }
 
-fn geometry(batch: habitat::Cover, catalogue: &Catalogue) -> Result<Arc<BufferGeometry>, String> {
+pub(super) fn geometry(
+    batch: habitat::Cover,
+    catalogue: &Catalogue,
+) -> Result<Arc<BufferGeometry>, String> {
     // Compute normals across UV seams before moving out the attributes.
     let normals = batch.normals();
     let mut geometry = attribute_mesh(batch.positions, batch.wind, batch.indices)?;

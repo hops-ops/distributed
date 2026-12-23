@@ -18,6 +18,7 @@
     "test:arrival": "node --test tests/mobpit-arrival-browser.mjs",
     "test:streaming": "node --test --test-concurrency=1 tests/mobpit-arrival-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs",
     "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs",
+    "test:webgpu-channel": "node --test tests/mobpit-webgpu-channel.mjs",
     "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs"
   },
   "dependencies": {
