@@ -1,7 +1,11 @@
 //! Surveyed pedestrian routes. Routing follows the existing terrain lattice
 //! and respects dry banks, cover, stairs, trenches and the doorway clearance.
 use super::*;
-use distributed_game_world::architecture::Recipe;
+use distributed_game_world::{architecture::Recipe, ecology::MAX_RISE};
+use game_sim::{
+    arena::PLAYER_RADIUS,
+    mobpit::living::{EMBARK_DEPTH, SKIFF_CLEARANCE_RADIUS},
+};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const STEP: f32 = 1.;
@@ -9,11 +13,31 @@ const GRID: usize = (2. * HALF / STEP) as usize + 1;
 const TILE: f32 = 0.5;
 const TILES: usize = (2. * HALF / TILE) as usize;
 const UNREACHABLE: u32 = u32::MAX;
+const WALK_CLEARANCE: f32 = PLAYER_RADIUS + 0.025;
+const DRY_TILE: f32 = -BASIN.bank + 0.025;
+const DRY_PATH: f32 = -BASIN.bank + 0.07;
+const HIGH_WATER: f32 = -BASIN.bank + MAX_RISE;
+const DIRECTIONS: [(i32, i32); 8] = [
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+];
 
 #[derive(Clone, Copy)]
 struct Sample {
     height: f32,
     cost: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Landing {
+    bank: [f32; 2],
+    water: [f32; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +88,13 @@ fn clear(layout: &PitRoomLayout, exclusions: &[Exclusion], p: [f32; 2], clearanc
             .all(|o| distance(p, [o.x, o.y]) > o.r + clearance)
 }
 
+fn adjacent(node: usize, direction: usize) -> Option<usize> {
+    let (x, z) = ((node % GRID) as i32, (node / GRID) as i32);
+    let (dx, dz) = DIRECTIONS[direction];
+    let (x, z) = (x + dx, z + dz);
+    (x >= 0 && z >= 0 && x < GRID as i32 && z < GRID as i32).then(|| z as usize * GRID + x as usize)
+}
+
 fn point(node: usize) -> [f32; 2] {
     [
         -HALF + STEP * (node % GRID) as f32,
@@ -90,6 +121,237 @@ fn distance_segment_squared(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let t =
         (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(0.001)).clamp(0., 1.);
     (p[0] - (a[0] + t * dx)).powi(2) + (p[1] - (a[1] + t * dz)).powi(2)
+}
+
+// One survey of the full half-metre paving grid. Its actual corner heights
+// are also the terrain used for the pavement mesh, so an accepted routing
+// edge cannot disappear later when the underlying tile is validated.
+fn paving_tiles(
+    layout: &PitRoomLayout,
+    exclusions: &[Exclusion],
+    ground: &RoomTerrain,
+) -> Vec<bool> {
+    let side = TILES + 1;
+    let corners: Vec<_> = (0..side * side)
+        .map(|i| {
+            ground
+                .surface(
+                    -HALF + (i % side) as f32 * TILE,
+                    -HALF + (i / side) as f32 * TILE,
+                )
+                .is_some_and(|(h, _)| h >= DRY_TILE)
+        })
+        .collect();
+    (0..TILES * TILES)
+        .map(|tile| {
+            let corner = tile / TILES * side + tile % TILES;
+            [corner, corner + 1, corner + side, corner + side + 1]
+                .into_iter()
+                .all(|i| corners[i])
+                && clear(layout, exclusions, tile_center(tile), TILE * 0.71)
+        })
+        .collect()
+}
+
+fn paving_at(tiles: &[bool], p: [f32; 2]) -> bool {
+    // On a tile boundary require both adjacent tiles; on a diagonal grid
+    // corner require all four. The visible path then has four-connected
+    // coverage along the entire segment rather than touching at a point.
+    [-0.001, 0.001].into_iter().all(|dx| {
+        [-0.001, 0.001].into_iter().all(|dz| {
+            let x = ((p[0] + dx + HALF) / TILE).floor() as i32;
+            let z = ((p[1] + dz + HALF) / TILE).floor() as i32;
+            x < 0
+                || z < 0
+                || x >= TILES as i32
+                || z >= TILES as i32
+                || tiles[z as usize * TILES + x as usize]
+        })
+    })
+}
+
+fn segment_hits_box(a: [f32; 2], b: [f32; 2], min: [f32; 2], max: [f32; 2], radius: f32) -> bool {
+    let mut lo = 0_f32;
+    let mut hi = 1_f32;
+    for axis in 0..2 {
+        let d = b[axis] - a[axis];
+        let lower = min[axis] - radius;
+        let upper = max[axis] + radius;
+        if d.abs() < 1e-6 {
+            if a[axis] < lower || a[axis] > upper {
+                return false;
+            }
+        } else {
+            let t0 = (lower - a[axis]) / d;
+            let t1 = (upper - a[axis]) / d;
+            lo = lo.max(t0.min(t1));
+            hi = hi.min(t0.max(t1));
+            if lo > hi {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+struct WalkSurvey<'a> {
+    layout: &'a PitRoomLayout,
+    exclusions: &'a [Exclusion],
+    ground: &'a RoomTerrain,
+    tiles: &'a [bool],
+}
+
+impl WalkSurvey<'_> {
+    fn clear_segment(&self, a: [f32; 2], b: [f32; 2], radius: f32) -> bool {
+        let misses = |center, r: f32| distance_segment_squared(center, a, b) > (r + radius).powi(2);
+        self.layout
+            .obstacles
+            .iter()
+            .all(|o| misses([o.x, o.y], o.r))
+            && self.exclusions.iter().all(|e| match *e {
+                Exclusion::Circle { center, radius: r } => misses(center, r),
+                Exclusion::Rect { min, max } => !segment_hits_box(a, b, min, max, radius),
+            })
+    }
+
+    fn segment(&self, a: [f32; 2], b: [f32; 2]) -> bool {
+        self.segment_height(a, b).is_some()
+    }
+
+    fn segment_height(&self, a: [f32; 2], b: [f32; 2]) -> Option<f32> {
+        if !self.clear_segment(a, b, WALK_CLEARANCE) {
+            return None;
+        }
+        let steps = ((distance(a, b) / 0.24).ceil() as usize).max(1);
+        // Include actual half-metre lattice and diagonal crossings as
+        // well as the finer swept substeps. Cardinal links span exactly
+        // two tiles; diagonal links cross an exact tile corner halfway.
+        let steps = steps.div_ceil(2) * 2;
+        let mut low = f32::INFINITY;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let (h, slope) = self.ground.surface(p[0], p[1])?;
+            if h < DRY_PATH || slope[0].hypot(slope[1]) > 0.69 || !paving_at(self.tiles, p) {
+                return None;
+            }
+            low = low.min(h);
+        }
+        Some(low)
+    }
+
+    // Survey a traversable bank and an actual open skiff-sized pocket at
+    // low water. The shore path ends on dry land; it adds no new pier or
+    // supporting collision surface. A steep cliff never qualifies.
+    fn landing(&self, bank: [f32; 2], direction: [f32; 2]) -> Option<Landing> {
+        let at = |d: f32| [bank[0] + direction[0] * d, bank[1] + direction[1] * d];
+        let near = at(1.5);
+        if self
+            .ground
+            .surface(near[0], near[1])
+            .is_none_or(|(h, _)| h > HIGH_WATER + 0.05)
+        {
+            return None;
+        }
+        for distance in [2.5, 3., 3.5, 4., 4.5] {
+            let water = at(distance);
+            if water[0].abs().max(water[1].abs()) > HALF - SKIFF_CLEARANCE_RADIUS {
+                break;
+            }
+            if self
+                .ground
+                .surface(water[0], water[1])
+                .is_none_or(|(h, _)| h > BASIN.level() - EMBARK_DEPTH)
+            {
+                continue;
+            }
+            if !clear(self.layout, self.exclusions, water, SKIFF_CLEARANCE_RADIUS) {
+                continue;
+            }
+            let hull_wet = [[0., 0.], [-1.1, 0.], [1.1, 0.], [0., 0.62], [0., -0.62]]
+                .into_iter()
+                .all(|[along, across]| {
+                    let p = [
+                        water[0] + direction[0] * along - direction[1] * across,
+                        water[1] + direction[1] * along + direction[0] * across,
+                    ];
+                    self.ground
+                        .surface(p[0], p[1])
+                        .is_some_and(|(h, _)| h <= BASIN.level() - 0.24)
+                });
+            if !hull_wet || !self.clear_segment(bank, water, WALK_CLEARANCE) {
+                continue;
+            }
+            let safe = (0..=(distance / 0.25) as usize).all(|i| {
+                let p = at(i as f32 * 0.25);
+                self.ground
+                    .surface(p[0], p[1])
+                    .is_some_and(|(_, slope)| slope[0].hypot(slope[1]) <= 0.72)
+            });
+            if safe {
+                return Some(Landing { bank, water });
+            }
+        }
+        None
+    }
+
+    fn links(&self, samples: &[Option<Sample>]) -> Vec<Links> {
+        let mut links = vec![Links::default(); samples.len()];
+        for (node, sample) in samples.iter().enumerate() {
+            if sample.is_none() {
+                continue;
+            }
+            for direction in 4..8 {
+                let Some(next) = adjacent(node, direction) else {
+                    continue;
+                };
+                if samples[next].is_none() {
+                    continue;
+                }
+                if let Some(h) = self.segment_height(point(node), point(next)) {
+                    links[node].valid |= 1 << direction;
+                    links[next].valid |= 1 << (7 - direction);
+                    if h < HIGH_WATER + 0.025 {
+                        links[node].tidal |= 1 << direction;
+                        links[next].tidal |= 1 << (7 - direction);
+                    }
+                }
+            }
+        }
+        links
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Links {
+    valid: u8,
+    tidal: u8,
+}
+
+// Label walkable banks once. A landing serves a building or tended garden
+// on its own reachable component, even if that component has no gateway.
+fn bank_components(samples: &[Option<Sample>], links: &[Links]) -> Vec<usize> {
+    let mut components = vec![usize::MAX; samples.len()];
+    for node in 0..samples.len() {
+        if samples[node].is_none() || components[node] != usize::MAX {
+            continue;
+        }
+        components[node] = node;
+        let mut pending = vec![node];
+        while let Some(here) = pending.pop() {
+            for direction in 0..8 {
+                if links[here].valid & (1 << direction) == 0 {
+                    continue;
+                }
+                let next = adjacent(here, direction).expect("surveyed link");
+                if components[next] == usize::MAX {
+                    components[next] = node;
+                    pending.push(next);
+                }
+            }
+        }
+    }
+    components
 }
 
 /// Rasterize each bounded one-metre path segment into nearby half-metre
@@ -148,6 +410,7 @@ pub(crate) struct RoadNetwork {
     tiles: Vec<u8>,
     pub(crate) approaches: Vec<Option<f32>>,
     plaza: [f32; 2],
+    landings: Vec<Landing>,
 }
 
 impl RoadNetwork {
@@ -177,13 +440,21 @@ impl RoadNetwork {
                 });
             }
         }
+        let tiles = paving_tiles(layout, &excluded, ground);
+        let survey = WalkSurvey {
+            layout,
+            exclusions: &excluded,
+            ground,
+            tiles: &tiles,
+        };
         let samples = (0..GRID * GRID)
             .map(|node| {
                 let p = point(node);
                 let (height, slope) = ground.surface(p[0], p[1])?;
-                if height < BASIN.level() + 0.07
+                if height < DRY_PATH
                     || slope[0].hypot(slope[1]) > 0.69
-                    || !clear(layout, &excluded, p, 0.43)
+                    || !clear(layout, &excluded, p, WALK_CLEARANCE)
+                    || !paving_at(&tiles, p)
                 {
                     return None;
                 }
@@ -196,10 +467,16 @@ impl RoadNetwork {
                 let grade = slope[0].hypot(slope[1]);
                 Some(Sample {
                     height,
-                    cost: ((grade * grade * 85.) + 12. * (0.2 - height).max(0.)) as u32,
+                    cost: ((grade * grade * 85.)
+                        + 12. * (0.2 - height).max(0.)
+                        + 180. * (HIGH_WATER + 0.06 - height).max(0.))
+                        as u32,
                 })
             })
             .collect::<Vec<_>>();
+        let links = survey.links(&samples);
+        let components = bank_components(&samples, &links);
+        let mut occupied_nodes = Vec::new();
         let nearest = |p: [f32; 2], radius: f32| {
             samples
                 .iter()
@@ -214,6 +491,7 @@ impl RoadNetwork {
             tiles: vec![0; TILES * TILES],
             approaches: vec![None; recipes.len()],
             plaza: [0.; 2],
+            landings: Vec::new(),
         };
         let houses = layout.obstacles.iter().zip(recipes).filter(|(_, r)| {
             matches!(
@@ -269,13 +547,14 @@ impl RoadNetwork {
                 };
                 for k in [1., 2.] {
                     let next = grid_node([x + k * inward[0], z + k * inward[1]]);
-                    if samples[next].is_none() {
+                    let previous = *approach.last().expect("gate mouth");
+                    if samples[next].is_none() || !survey.segment(point(previous), point(next)) {
                         break;
                     }
                     approach.push(next);
                 }
                 let inner = *approach.last().expect("gate mouth");
-                if let Some(path) = route(inner, &network, &samples) {
+                if let Some(path) = route(inner, &network, &samples, &links) {
                     append(&mut network, &mut segments, &path, street_width);
                 }
                 // Each reachable bank can have its own pedestrian network.
@@ -311,9 +590,11 @@ impl RoadNetwork {
             let path = candidates
                 .iter()
                 .take(12)
-                .find_map(|&(node, _)| route(node, &network, &samples));
+                .find_map(|&(node, _)| route(node, &network, &samples, &links))
+                .or_else(|| candidates.first().map(|&(node, _)| vec![node]));
             if let Some(path) = path {
                 let approach = point(path[0]);
+                occupied_nodes.push(path[0]);
                 // Frame::point rotates local +Z toward negative X.
                 road.approaches[i] = Some(-(approach[0] - o.x).atan2(approach[1] - o.y));
                 let width = if matches!(
@@ -329,16 +610,115 @@ impl RoadNetwork {
                 // doorstep, even when the nearest routing node is off-grid.
                 let d = distance(approach, center);
                 let landing = [0, 1]
-                    .map(|axis| center[axis] + (approach[axis] - center[axis]) * (o.r + 0.44) / d);
-                segments.push((approach, landing, width));
+                    .map(|axis| center[axis] + (approach[axis] - center[axis]) * (o.r + 0.68) / d);
+                if survey.segment(approach, landing) {
+                    segments.push((approach, landing, width));
+                }
             }
         }
-        // The workshop also receives a pedestrian approach around its
-        // reserved footprint. Garden beds and sample trees retain their soil.
+        // Tended plots and the orchard join the same pedestrian network
+        // from the outside of their reserved soil, never through the beds.
+        let mut destinations = Vec::new();
         if let Some(center) = smithy {
-            if let Some(node) = nearest(center, 3.8) {
-                if let Some(path) = route(node, &network, &samples) {
-                    append(&mut network, &mut segments, &path, 0.72);
+            destinations.push((vec![center], 3.8));
+        }
+        if let Some(center) = tree {
+            destinations.push((vec![center], 2.4));
+        }
+        if let Some((min, max)) = garden {
+            let mid = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5];
+            destinations.push((
+                vec![
+                    [min[0] - 0.8, mid[1]],
+                    [max[0] + 0.8, mid[1]],
+                    [mid[0], min[1] - 0.8],
+                    [mid[0], max[1] + 0.8],
+                ],
+                1.9,
+            ));
+        }
+        for (targets, radius) in destinations {
+            let mut candidates: Vec<_> = samples
+                .iter()
+                .enumerate()
+                .filter_map(|(n, s)| {
+                    let sample = s.as_ref()?;
+                    let d = targets
+                        .iter()
+                        .map(|&p| distance(point(n), p))
+                        .fold(f32::INFINITY, f32::min);
+                    (d <= radius).then_some((n, d + 0.018 * sample.cost as f32))
+                })
+                .collect();
+            candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let path = candidates
+                .iter()
+                .take(12)
+                .find_map(|&(node, _)| route(node, &network, &samples, &links))
+                .or_else(|| candidates.first().map(|&(node, _)| vec![node]));
+            if let Some(path) = path {
+                occupied_nodes.push(path[0]);
+                append(&mut network, &mut segments, &path, 0.64);
+            }
+        }
+        // A few safe launch pockets serve the occupied banks. Survey only
+        // where genuinely navigable water exists, and favor actual homes.
+        if !occupied_nodes.is_empty()
+            && ground
+                .heights
+                .iter()
+                .any(|&h| h > -100. && h <= BASIN.level() - EMBARK_DEPTH)
+        {
+            let mut candidates = Vec::new();
+            for (node, sample) in samples.iter().enumerate() {
+                let Some(sample) = sample else { continue };
+                let bank = point(node);
+                let component = components[node];
+                let nearby = occupied_nodes
+                    .iter()
+                    .copied()
+                    .filter(|&n| components[n] == component)
+                    .map(|n| distance(point(n), bank))
+                    .fold(f32::INFINITY, f32::min);
+                if !nearby.is_finite()
+                    || sample.height < HIGH_WATER + 0.025
+                    || sample.height > HIGH_WATER + 0.72
+                    || bank[0].abs().max(bank[1].abs()) > HALF - 2.
+                {
+                    continue;
+                }
+                for (dx, dz) in DIRECTIONS {
+                    let length = (dx as f32).hypot(dz as f32);
+                    let direction = [dx as f32 / length, dz as f32 / length];
+                    let Some(landing) = survey.landing(bank, direction) else {
+                        continue;
+                    };
+                    let score =
+                        nearby + distance(bank, landing.water) * 0.55 + sample.cost as f32 * 0.01;
+                    candidates.push((node, landing, score));
+                    break;
+                }
+            }
+            candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let mut served = Vec::new();
+            for (node, landing, _) in candidates {
+                if served.contains(&components[node]) {
+                    continue;
+                }
+                if road
+                    .landings
+                    .iter()
+                    .any(|old| distance(old.bank, landing.bank) < 8.)
+                {
+                    continue;
+                }
+                if let Some(path) = route(node, &network, &samples, &links) {
+                    append(&mut network, &mut segments, &path, 0.62);
+                    road.landings.push(landing);
+                    served.push(components[node]);
+                    if road.landings.len() == 3 {
+                        break;
+                    }
                 }
             }
         }
@@ -373,24 +753,16 @@ impl RoadNetwork {
                 } else {
                     0
                 }
+            } else if road.landings.iter().any(|l| distance(p, l.bank) < 0.93) {
+                4
             } else if plaza && distance(p, road.plaza) < 2.25 {
                 3
             } else {
                 segment_class
             };
-            if class == 0 || !clear(layout, &excluded, p, TILE * 0.71) {
-                continue;
+            if tiles[tile] {
+                road.tiles[tile] = class;
             }
-            // Every tile corner is on an actual triangle above the water.
-            // Gaps at interrupted banks intentionally expose the substrate.
-            let dry = [-1., 1.].into_iter().all(|x| {
-                [-1., 1.].into_iter().all(|z| {
-                    ground
-                        .surface(p[0] + x * TILE * 0.5, p[1] + z * TILE * 0.5)
-                        .is_some_and(|(h, _)| h >= BASIN.level() + 0.025)
-                })
-            });
-            road.tiles[tile] = if dry { class } else { 0 };
         }
         road
     }
@@ -426,6 +798,11 @@ impl RoadNetwork {
             let accent = class == 3 && (ring > 1.0 && ring < 1.48);
             let color = if accent {
                 blend(palette.stone, DEEP_TEAL, 0.42)
+            } else if class == 4 {
+                tint(
+                    blend(palette.stone, [0.81, 0.68, 0.43], 0.37),
+                    if edge { 0.81 } else { 1.08 },
+                )
             } else if class == 1 {
                 tint(
                     blend(palette.stone, palette.rock, 0.46),
@@ -464,12 +841,21 @@ fn append(
     for &node in path {
         network[node] = true;
     }
+    if let [node] = path {
+        let p = point(*node);
+        segments.push((p, p, width));
+    }
     for pair in path.windows(2) {
         segments.push((point(pair[0]), point(pair[1]), width));
     }
 }
 
-fn route(start: usize, network: &[bool], samples: &[Option<Sample>]) -> Option<Vec<usize>> {
+fn route(
+    start: usize,
+    network: &[bool],
+    samples: &[Option<Sample>],
+    links: &[Links],
+) -> Option<Vec<usize>> {
     let mut best = vec![UNREACHABLE; samples.len()];
     let mut came = vec![usize::MAX; samples.len()];
     let mut queue = BinaryHeap::new();
@@ -488,35 +874,24 @@ fn route(start: usize, network: &[bool], samples: &[Option<Sample>]) -> Option<V
             return Some(path);
         }
         let here = samples[node]?;
-        let (x, z) = ((node % GRID) as i32, (node / GRID) as i32);
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                if dx == 0 && dz == 0 {
-                    continue;
-                }
-                let (nx, nz) = (x + dx, z + dz);
-                if nx < 0 || nz < 0 || nx >= GRID as i32 || nz >= GRID as i32 {
-                    continue;
-                }
-                let next = nz as usize * GRID + nx as usize;
-                let Some(there) = samples[next] else {
-                    continue;
-                };
-                let diagonal = dx != 0 && dz != 0;
-                if diagonal
-                    && (samples[z as usize * GRID + nx as usize].is_none()
-                        || samples[nz as usize * GRID + x as usize].is_none())
-                {
-                    continue;
-                }
-                let step = if diagonal { 141 } else { 100 };
-                let ascent = ((there.height - here.height).abs() * 80.) as u32;
-                let price = cost + step + there.cost + ascent;
-                if price < best[next] {
-                    best[next] = price;
-                    came[next] = node;
-                    queue.push(Reverse((price, next)));
-                }
+        for (direction, (dx, dz)) in DIRECTIONS.into_iter().enumerate() {
+            if links[node].valid & (1 << direction) == 0 {
+                continue;
+            }
+            let next = adjacent(node, direction).expect("surveyed edge");
+            let there = samples[next]?;
+            let step = if dx != 0 && dz != 0 { 141 } else { 100 };
+            let ascent = ((there.height - here.height).abs() * 80.) as u32;
+            let flooded = if links[node].tidal & (1 << direction) != 0 {
+                166
+            } else {
+                0
+            };
+            let price = cost + step + there.cost + ascent + flooded;
+            if price < best[next] {
+                best[next] = price;
+                came[next] = node;
+                queue.push(Reverse((price, next)));
             }
         }
     }
@@ -559,6 +934,173 @@ mod tests {
             ny: n,
             heights,
         }
+    }
+
+    #[test]
+    fn swept_links_do_not_skip_narrow_wet_strips_or_collision_corners() {
+        let mut layout = layout();
+        let field = ground(|x, _| if (x - 0.5).abs() < 0.01 { -0.60 } else { -0.40 });
+        let tiles = paving_tiles(&layout, &[], &field);
+        let survey = WalkSurvey {
+            layout: &layout,
+            exclusions: &[],
+            ground: &field,
+            tiles: &tiles,
+        };
+        let a = [0., 0.];
+        let b = [1., 0.];
+        for p in [a, b] {
+            let (h, slope) = field.surface(p[0], p[1]).unwrap();
+            assert!(h >= DRY_PATH && slope[0].hypot(slope[1]) <= 0.69);
+        }
+        assert!(!survey.segment(a, b));
+        let from = grid_node(a);
+        let to = grid_node(b);
+        let mut samples = vec![None; GRID * GRID];
+        let sample = Sample {
+            height: -0.4,
+            cost: 0,
+        };
+        samples[from] = Some(sample);
+        samples[to] = Some(sample);
+        let links = survey.links(&samples);
+        let mut network = vec![false; samples.len()];
+        network[to] = true;
+        assert!(route(from, &network, &samples, &links).is_none());
+        // The capsule passes near a small pillar between two clear node
+        // centres. The swept circle, rather than just its ends, rejects it.
+        layout.obstacles.push(Obstacle {
+            x: 0.5,
+            y: 0.65,
+            r: 0.20,
+            look: 0,
+        });
+        let dry = ground(|_, _| 0.2);
+        let tiles = paving_tiles(&layout, &[], &dry);
+        let survey = WalkSurvey {
+            layout: &layout,
+            exclusions: &[],
+            ground: &dry,
+            tiles: &tiles,
+        };
+        assert!(clear(&layout, &[], a, WALK_CLEARANCE) && clear(&layout, &[], b, WALK_CLEARANCE));
+        assert!(!survey.clear_segment(a, b, WALK_CLEARANCE));
+    }
+
+    fn connected_tiles(road: &RoadNetwork, at: [f32; 2]) -> Vec<bool> {
+        let col = ((at[0] + HALF) / TILE).floor() as usize;
+        let row = ((at[1] + HALF) / TILE).floor() as usize;
+        let start = row * TILES + col;
+        assert_ne!(road.tiles[start], 0);
+        let mut seen = vec![false; road.tiles.len()];
+        let mut queue = vec![start];
+        seen[start] = true;
+        while let Some(i) = queue.pop() {
+            let (x, z) = ((i % TILES) as i32, (i / TILES) as i32);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (x, z) = (x + dx, z + dz);
+                if x < 0 || z < 0 || x >= TILES as i32 || z >= TILES as i32 {
+                    continue;
+                }
+                let j = z as usize * TILES + x as usize;
+                if !seen[j] && road.tiles[j] != 0 {
+                    seen[j] = true;
+                    queue.push(j);
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn occupied_bank_paths_connect_real_garden_access_and_navigable_water() {
+        let mut layout = layout();
+        layout.obstacles.push(Obstacle {
+            x: -11.,
+            y: -5.,
+            r: 1.8,
+            look: 4,
+        });
+        let garden = ([-14., 7.], [-9., 10.]);
+        let field = ground(|x, _| (0.25 - 0.52 * (x - 5.).max(0.)).max(-1.5));
+        let road = RoadNetwork::plan(
+            &layout,
+            &field,
+            &[Recipe::House],
+            Some(garden),
+            None,
+            None,
+            std::iter::empty(),
+        );
+        assert!(road.approaches[0].is_some());
+        assert_eq!(road.landings.len(), 1);
+        let landing = road.landings[0];
+        assert!(field.surface(landing.bank[0], landing.bank[1]).unwrap().0 >= HIGH_WATER);
+        assert!(
+            field.surface(landing.water[0], landing.water[1]).unwrap().0
+                <= BASIN.level() - EMBARK_DEPTH
+        );
+        assert!(road.tiles.contains(&4));
+        let reached = connected_tiles(&road, landing.bank);
+        let house_connected = reached
+            .iter()
+            .enumerate()
+            .any(|(i, &r)| r && distance(tile_center(i), [-11., -5.]) < 3.4);
+        let garden_connected = reached.iter().enumerate().any(|(i, &r)| {
+            let p = tile_center(i);
+            let d = (garden.0[0] - p[0])
+                .max(p[0] - garden.1[0])
+                .max(0.)
+                .hypot((garden.0[1] - p[1]).max(p[1] - garden.1[1]).max(0.));
+            r && d > 0. && d < 1.25
+        });
+        assert!(house_connected && garden_connected);
+        assert!(road.tiles.iter().enumerate().all(|(i, &class)| class == 0
+            || !Exclusion::Rect {
+                min: garden.0,
+                max: garden.1
+            }
+            .contains(tile_center(i), 0.35)));
+        assert!(road.tiles.iter().enumerate().all(|(i, &class)| class == 0
+            || field
+                .surface(tile_center(i)[0], tile_center(i)[1])
+                .unwrap()
+                .0
+                >= DRY_TILE));
+    }
+
+    #[test]
+    fn surveyed_coastal_homes_receive_reachable_bank_landings() {
+        use game_sim::mobpit::terrain;
+        let mut found = 0;
+        for (x, y) in [(-14, 15), (11, 8), (21, -21), (20, -20), (6, 8), (6, 9)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let terrain = terrain(&ctx);
+            let start = std::time::Instant::now();
+            let (_, road) = super::super::settlement(&ctx, &layout, &terrain, false);
+            eprintln!(
+                "pit.{x}.{y}: {:?} plan, landings {:?}",
+                start.elapsed(),
+                road.landings
+            );
+            for l in &road.landings {
+                assert!(road.covers(l.bank));
+                assert!(
+                    terrain.surface(l.water[0], l.water[1]).unwrap().0
+                        <= BASIN.level() - EMBARK_DEPTH
+                );
+                found += 1;
+            }
+        }
+        assert!(
+            found > 0,
+            "a real water-edge settlement must have a usable landing"
+        );
     }
 
     #[test]
