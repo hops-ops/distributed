@@ -16,7 +16,11 @@ const CRESTS: usize = 12;
 const TRAIL: usize = 112;
 const WAKE_SECTORS: usize = 16;
 const WAKE_BYTES: usize = (12 + WAKE_SECTORS * 2) * 4;
-const SPRAY: usize = 42;
+const SPRAY: usize = 84;
+// Five header vectors followed by nine cross-shore bed transects. The GPU
+// projects the folded mesh back onto this footprint, including at a seam.
+const TRANSECTS: usize = 9;
+const CREST_BYTES: usize = (5 + TRANSECTS) * 16;
 const PATCHES: usize = 4;
 const PATCH_X: usize = 10;
 const PATCH_Y: usize = 14;
@@ -90,6 +94,30 @@ struct Site {
     length: f32,
     phase: f32,
     seed: f32,
+}
+struct Strand {
+    site: Site,
+    bed: [[f32; 4]; TRANSECTS],
+}
+
+impl Strand {
+    fn survey(site: Site, survey: &mut Survey<'_>) -> Self {
+        // Keep all four bed distances independent of the current period
+        // so a change in wind cannot move dry land underneath the breaker.
+        let bed = std::array::from_fn(|k| {
+            let along = (k as f32 / (TRANSECTS - 1) as f32 * 2. - 1.) * site.length;
+            [-5.0, -2.0, 0., 2.2].map(|across| {
+                let [x, z] = site.direction;
+                let point = [
+                    site.point[0] + f64::from(across * x - along * z),
+                    site.point[1] + f64::from(across * z + along * x),
+                ];
+                // No surrounding survey (a cliff or an unloaded room) is dry.
+                survey.at(point).map_or(2., |sample| sample.bed)
+            })
+        });
+        Self { site, bed }
+    }
 }
 // The folded lip has an overhang, but the slower hull responds to its
 // broad supporting ridge. Share each visible crest's moving center,
@@ -196,7 +224,7 @@ struct Boat {
 pub(super) struct Surf {
     seed: u32,
     spectrum: Spectrum,
-    sites: Vec<Site>,
+    sites: Vec<Strand>,
     states: HashMap<(i32, i32, u8, u8), BreakerState>,
     patches: Vec<Patch>,
     wakes: Vec<Wake>,
@@ -246,12 +274,8 @@ impl Batch {
         bytes: usize,
         order: i32,
     ) -> Result<Self, String> {
-        let buffer = GpuBuffer::zeroed(
-            gpu.renderer(),
-            (capacity * bytes) as u64,
-            BufferAccess::Read,
-        )
-        .map_err(|e| e.to_string())?;
+        let buffer = GpuBuffer::zeroed(gpu.renderer(), bytes as u64, BufferAccess::Read)
+            .map_err(|e| e.to_string())?;
         let source = format!("{}\n{}", include_str!("climate.wgsl"), shader);
         let mut resources = bindings.to_vec();
         resources.push(&buffer);
@@ -283,7 +307,7 @@ impl Batch {
         Ok(Self {
             node,
             buffer,
-            bytes: Vec::with_capacity(capacity * bytes),
+            bytes: Vec::with_capacity(bytes),
         })
     }
     fn push(&mut self, data: &[f32]) {
@@ -314,31 +338,34 @@ impl Surf {
         spectrum: &GpuBuffer,
         shore: &GpuBuffer,
     ) -> Result<Self, String> {
+        let wave_sheet = |shader: &str| {
+            format!(
+                "{}\n{}\n{}\n{}",
+                super::water::SHORE_SHADER,
+                include_str!("water/spectrum.wgsl"),
+                include_str!("surf/crest-common.wgsl"),
+                shader,
+            )
+        };
         let crest = Batch::new(
             gpu,
-            &[climate],
-            grid(25, 29)?,
-            &format!(
-                "{}\n{}",
-                include_str!("surf/crest-common.wgsl"),
-                include_str!("surf/crest.wgsl")
-            ),
+            &[climate, shore, spectrum],
+            grid(41, 41)?,
+            &wave_sheet(include_str!("surf/crest.wgsl")),
             CRESTS,
-            80,
+            CRESTS * CREST_BYTES,
             1,
         )
         .await?;
         let spray = Batch::new(
             gpu,
-            &[climate],
+            &[climate, shore, spectrum],
             environment::cards([[0., 0., 0.]])?,
-            &format!(
-                "{}\n{}",
-                include_str!("surf/crest-common.wgsl"),
-                include_str!("surf/spray.wgsl")
-            ),
+            &wave_sheet(include_str!("surf/spray.wgsl")),
+            // Each droplet is its own instance but all drops from a
+            // breaker share a single surveyed strand in storage.
             CRESTS * SPRAY,
-            80,
+            CRESTS * CREST_BYTES,
             5,
         )
         .await?;
@@ -348,7 +375,7 @@ impl Surf {
             grid(PATCH_X, PATCH_Y)?,
             include_str!("surf/swash.wgsl"),
             PATCHES,
-            PATCH_X * PATCH_Y * 32,
+            PATCHES * PATCH_X * PATCH_Y * 32,
             1,
         )
         .await?;
@@ -363,7 +390,7 @@ impl Surf {
                 include_str!("surf/wake.wgsl")
             ),
             TRAIL,
-            WAKE_BYTES,
+            TRAIL * WAKE_BYTES,
             1,
         )
         .await?;
@@ -434,7 +461,7 @@ impl Surf {
             let mut survey = Survey { rooms, seconds };
             self.sites = sites(&mut survey, origin, eye + shift, listener + shift, sea);
             self.states
-                .retain(|k, _| self.sites.iter().any(|site| site.key == *k));
+                .retain(|k, _| self.sites.iter().any(|strand| strand.site.key == *k));
             self.last_origin = Some(origin);
             self.refresh = self.clock + 1.4;
         }
@@ -446,7 +473,7 @@ impl Surf {
         });
         let mut count = 0;
         let mut support = [None; CRESTS];
-        for site in &self.sites {
+        for Strand { site, bed } in &self.sites {
             let Some(sample) = survey.at(site.point) else {
                 continue;
             };
@@ -459,7 +486,10 @@ impl Surf {
             ) else {
                 continue;
             };
-            let state = model.sample(wave_time);
+            let state = self.states.get(&site.key).map_or_else(
+                || model.sample(wave_time),
+                |previous| model.advance(*previous, dt * sea.rate),
+            );
             let before = self.states.insert(site.key, state);
             if before.is_some_and(|old| state.has_collapsed(old)) && !reduced_motion {
                 let patch =
@@ -490,25 +520,18 @@ impl Surf {
                 site.point[0] + f64::from(site.direction[0] * state.offset),
                 site.point[1] + f64::from(site.direction[1] * state.offset),
             ];
-            let base = survey.at(moving).unwrap_or(sample);
+            // Use a local phase coordinate. Addressing spectrum and shore
+            // storage from the floating render origin loses the roll at a
+            // doorway; a global f32 would also lose metres in distant rooms.
             let ctx = PitRoomContext {
                 seed: origin.0,
-                x: base.room.0,
-                y: base.room.1,
+                x: sample.room.0,
+                y: sample.room.1,
             };
-            let phase = crate::hydrology::phase(&ctx, base.x, base.y).map(|q| q * ROOM_SIZE);
-            // Match the local displaced sea underneath the moving tube.
-            // One synchronous spectral probe supplies a compact tangent
-            // plane, avoiding a detached crest above the surrounding wave.
-            let wave = self.spectrum.probe(phase[0], phase[1], wave_time, sea);
-            let shoal = ((base.level - base.bed) / 0.24).clamp(0., 1.);
-            let cross =
-                (wave.slope_x * site.direction[0] - wave.slope_z * site.direction[1]) * shoal;
-            let along =
-                (-wave.slope_x * site.direction[1] - wave.slope_z * site.direction[0]) * shoal;
+            let phase = crate::hydrology::phase(&ctx, sample.x, sample.y).map(|q| q * ROOM_SIZE);
             let values = [
                 (site.point[0] - shift.x) as f32,
-                base.level,
+                sample.level,
                 (site.point[1] - shift.z) as f32,
                 model.half_width,
                 site.direction[0],
@@ -523,13 +546,17 @@ impl Surf {
                 site.seed,
                 model.period,
                 model.height,
-                wave.height * shoal,
-                cross.clamp(-0.16, 0.16),
-                along.clamp(-0.16, 0.16),
-                0.,
+                phase[0],
+                phase[1],
+                site.grade,
+                site.exposure,
             ];
-            self.crest.push(&values);
-            self.spray.push(&values);
+            for batch in [&mut self.crest, &mut self.spray] {
+                batch.push(&values);
+                for row in bed {
+                    batch.push(row);
+                }
+            }
             if !vessels.is_empty() {
                 support[count] = Some(CrestSupport {
                     center: [(moving[0] - shift.x) as f32, (moving[1] - shift.z) as f32],
@@ -762,7 +789,7 @@ fn sites(
     eye: Vector3,
     listener: Vector3,
     sea: SeaState,
-) -> Vec<Site> {
+) -> Vec<Strand> {
     let mut choices = Vec::new();
     for (&key, room) in survey.rooms {
         let center = [
@@ -793,7 +820,7 @@ fn sites(
                     continue;
                 };
                 let depth = sample.level - sample.bed;
-                if !(0.25..=1.85).contains(&depth) {
+                if !(0.24..=2.1).contains(&depth) {
                     continue;
                 }
                 let d = 0.7;
@@ -804,8 +831,24 @@ fn sites(
                 if grade < 0.035 {
                     continue;
                 }
+                // Follow the downslope ray. A footprint with no open
+                // approach cannot support an incoming wave. On the far
+                // side of a room cut this samples the neighbouring bed.
+                let direction = [gx / grade, gz / grade];
+                let [near, mid, far] = [1.75, 4., 7.].map(|metres| {
+                    let p = [
+                        point[0] - f64::from(direction[0] * metres),
+                        point[1] - f64::from(direction[1] * metres),
+                    ];
+                    survey.at(p).map_or(0., |s| (s.level - s.bed).max(0.))
+                });
+                if near < 0.24 || mid < 0.16 || depth > near + 0.12 {
+                    continue;
+                }
+                let fetch = ((near.min(mid) - 0.14) * 1.6).clamp(0., 1.)
+                    * (0.42 + 0.58 * (far / 0.85).clamp(0., 1.));
                 let water = drainage::survey(origin.0, key, local[0], local[1]);
-                let exposure = water.sea.max(0.055 + 0.18 * sea.wind).clamp(0., 1.);
+                let exposure = water.sea.max(0.04 + 0.31 * sea.wind).clamp(0., 1.) * fetch;
                 if !room.living.broken(local)
                     && living::ice_thickness(&room.context, local, survey.seconds) > 0.03
                 {
@@ -820,18 +863,20 @@ fn sites(
                 let site = Site {
                     key: (key.0, key.1, i as u8, j as u8),
                     point,
-                    direction: [gx / grade, gz / grade],
+                    direction,
                     depth,
                     grade,
                     exposure,
-                    length: 2.2 + exposure * 1.2,
+                    length: 1.6 + exposure * 2.6 + seed * 0.65,
                     phase: seed,
                     seed,
                 };
                 if Breaker::new(site.depth, site.grade, site.exposure, sea, site.phase).is_none() {
                     continue;
                 }
-                choices.push((distance / (0.6 + f64::from(exposure)), site));
+                // Prefer a true shoaling face to isolated bumps in the lake bottom.
+                let priority = 0.48 + exposure + 0.6 * grade.min(0.5);
+                choices.push((distance / f64::from(priority), site));
             }
         }
     }
@@ -839,7 +884,20 @@ fn sites(
     let mut selected: Vec<Site> = Vec::with_capacity(CRESTS);
     for (_, site) in choices {
         if selected.iter().all(|other| {
-            (site.point[0] - other.point[0]).hypot(site.point[1] - other.point[1]) > 4.6
+            let length = site.length + other.length;
+            let delta = [
+                site.point[0] - other.point[0],
+                site.point[1] - other.point[1],
+            ];
+            let normal = site.direction.map(f64::from);
+            let along = (delta[1] * normal[0] - delta[0] * normal[1]).abs();
+            let across = (delta[0] * normal[0] + delta[1] * normal[1]).abs();
+            // Parallel fronts can follow each other. Avoid crossing ribbons
+            // where adjacent survey normals face different shores.
+            let aligned =
+                site.direction[0] * other.direction[0] + site.direction[1] * other.direction[1];
+            let gap = if aligned > 0.7 { 4.3 } else { 6.3 };
+            across.hypot(along * gap / f64::from(length * 0.91)) > gap
         }) {
             selected.push(site);
         }
@@ -848,4 +906,7 @@ fn sites(
         }
     }
     selected
+        .into_iter()
+        .map(|site| Strand::survey(site, survey))
+        .collect()
 }

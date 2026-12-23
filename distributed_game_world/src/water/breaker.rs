@@ -28,7 +28,7 @@ pub struct BreakerState {
 
 impl Breaker {
     pub fn new(depth: f32, grade: f32, exposure: f32, sea: SeaState, phase: f32) -> Option<Self> {
-        if ![depth, grade, exposure, phase]
+        if ![depth, grade, exposure, phase, sea.swell, sea.wind]
             .iter()
             .all(|v| v.is_finite())
             || depth < 0.1
@@ -40,31 +40,42 @@ impl Breaker {
         let period = 3.6 + sea.swell.clamp(0., 1.) * 1.8;
         let deep_k = (std::f32::consts::TAU / period).powi(2) / 9.81;
         let (_, gain) = shoaling(depth, deep_k);
-        let amplitude = (0.16 + 0.28 * sea.swell + 0.27 * sea.wind)
+        // A short fetch gives a spilling wave. A long fetch at the outer
+        // shelf can draw up a full plunging face. In either case the
+        // available water column is the hard limit at the break point.
+        let amplitude = (0.16 + 0.56 * sea.swell.clamp(0., 1.) + 0.42 * sea.wind.clamp(0., 1.))
             * gain
-            * (0.42 + 0.58 * exposure.clamp(0., 1.));
+            * (0.18 + 0.82 * exposure.clamp(0., 1.));
         let height = amplitude.min(depth * 0.78).min(1.35);
         if height < 0.09 {
             return None;
         }
         Some(Self {
             height,
-            half_width: (height * 2.1 + 0.22).clamp(0.48, 2.4),
+            half_width: (height * 1.38 + 0.24).clamp(0.38, 2.1),
             period,
             travel: (height / grade.max(0.055) * 0.62).clamp(1.4, 5.0),
             phase: phase.rem_euclid(1.),
         })
     }
     pub fn sample(self, seconds: f32) -> BreakerState {
-        let p = (seconds / self.period + self.phase).rem_euclid(1.);
+        self.at_phase((seconds / self.period + self.phase).rem_euclid(1.))
+    }
+    /// Keep the front moving continuously when the wind changes period.
+    /// Replaying the entire elapsed clock at a new rate would teleport
+    /// the crest and trigger impacts multiple times in a single cycle.
+    pub fn advance(self, previous: BreakerState, elapsed: f32) -> BreakerState {
+        self.at_phase((previous.phase + elapsed.max(0.) / self.period).rem_euclid(1.))
+    }
+    fn at_phase(self, p: f32) -> BreakerState {
         let grow = ease(0., 0.22, p);
-        let collapse = ease(0.72, 0.99, p);
+        let collapse = ease(0.74, 0.99, p);
         BreakerState {
             phase: p,
-            height: self.height * grow * (1. - 0.94 * collapse),
+            height: self.height * grow * (1. - collapse),
             offset: self.travel * (p - 0.82),
-            curl: ease(0.30, 0.64, p) * (1. - ease(0.78, 1., p)),
-            foam: ease(0.48, 0.78, p) * (1. - ease(0.91, 1., p)),
+            curl: ease(0.24, 0.64, p) * (1. - ease(0.76, 0.95, p)),
+            foam: ease(0.31, 0.73, p) * (1. - ease(0.86, 1., p)),
         }
     }
 }
@@ -76,22 +87,25 @@ impl BreakerState {
         let c = self.curl;
         let controls = [
             [-1., 0.],
-            [-0.65, 0.08],
-            [-0.34, 0.58],
-            [0., 1.],
-            [0.18 + 0.24 * c, 0.88 - 0.12 * c],
-            [0.35 + 0.27 * c, 0.46],
-            [0.38 - 0.08 * c, 0.10],
-            [0.73, 0.03],
+            [-0.67, 0.13],
+            [-0.34, 0.56],
+            [-0.10, 0.94],
+            [0.12 + 0.11 * c, 0.93 + 0.07 * c],
+            [0.19 + 0.33 * c, 0.72 + 0.10 * c],
+            [0.27 + 0.35 * c, 0.50 - 0.22 * c],
+            [0.39 - 0.16 * c, 0.25 + 0.26 * c],
+            [0.56 - 0.30 * c, 0.095],
+            [0.75, 0.02],
             [1., 0.],
         ];
-        let p = u.clamp(0., 1.) * 8.;
-        let i = (p.floor() as usize).min(7);
+        let last = controls.len() - 1;
+        let p = u.clamp(0., 1.) * last as f32;
+        let i = (p.floor() as usize).min(last - 1);
         let t = p - i as f32;
         let a = controls[i.saturating_sub(1)];
         let b = controls[i];
         let d = controls[i + 1];
-        let e = controls[(i + 2).min(8)];
+        let e = controls[(i + 2).min(last)];
         std::array::from_fn(|j| {
             let value = 0.5
                 * ((2. * b[j])
@@ -115,14 +129,52 @@ impl BreakerState {
 mod tests {
     use super::*;
     #[test]
+    fn wind_change_preserves_the_phase_and_impact_count() {
+        let calm = Breaker::new(1.6, 0.15, 1., SeaState::HARBOR, 0.3).unwrap();
+        let storm = Breaker::new(1.6, 0.15, 1., SeaState::SQUALL, 0.3).unwrap();
+        assert!(storm.height > calm.height);
+        let mut last = calm.sample(1612.5);
+        let mut sum = last.phase;
+        let mut impacts = 0;
+        for i in 0..600 {
+            let model = if i % 2 == 0 { storm } else { calm };
+            let now = model.advance(last, 1. / 60.);
+            sum += 1. / 60. / model.period;
+            assert!((now.phase - sum.fract()).abs() < 0.0001);
+            impacts += usize::from(now.has_collapsed(last));
+            last = now;
+        }
+        assert_eq!(impacts, 2);
+        assert!(Breaker::new(
+            2.,
+            0.15,
+            1.,
+            SeaState {
+                wind: f32::NAN,
+                ..SeaState::HARBOR
+            },
+            0.
+        )
+        .is_none());
+    }
+
+    #[test]
     fn breaker_shoals_to_depth_limit_and_folds_through_its_leading_lip() {
         let b = Breaker::new(0.72, 0.19, 0.9, SeaState::SQUALL, 0.).unwrap();
         assert!(b.height <= 0.72 * 0.78);
         let s = b.sample(b.period * 0.66);
-        let lip = s.profile(b.half_width, 5. / 8.);
-        let below = s.profile(b.half_width, 6. / 8.);
-        assert!(lip[0] > below[0]);
-        assert!(lip[1] > below[1] && below[1] > 0.);
+        let lip = s.profile(b.half_width, 0.6);
+        let hollow = s.profile(b.half_width, 0.7);
+        let foot = s.profile(b.half_width, 0.8);
+        assert!(lip[0] > hollow[0] && lip[0] > foot[0]);
+        assert!(hollow[1] > lip[1] && lip[1] > foot[1] && foot[1] > 0.);
+        let section: Vec<_> = (0..=96)
+            .map(|j| s.profile(b.half_width, j as f32 / 96.))
+            .collect();
+        // Two disjoint water intervals with an air pocket under the lip.
+        let spans = super::super::hydraulics::breaker_column(&section, b.half_width * 0.36, -0.72);
+        assert_eq!(spans.len(), 2);
+        assert!(spans[0][1] < spans[1][0]);
         assert!(s.height > 0.25);
         assert!(b
             .sample(b.period * 0.78)
