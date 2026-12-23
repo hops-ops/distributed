@@ -55,7 +55,7 @@ use distributed::microsvc::cell_host::{
 };
 use distributed::microsvc::CausalDispatchError;
 use distributed::microsvc::Session;
-use distributed::Aggregate;
+use distributed::{Aggregate, Snapshottable};
 use distributed_game::cell::fact_session_from_headers;
 use distributed_game::celld_zone::{
     forward_to_zone, serve_cell, CellWatchers, ContentRolloutCell, ZoneActivityCell,
@@ -119,54 +119,87 @@ fn outbox(env: &Env) -> CelldOutbox {
     CelldOutbox::from_env(env, "OUTBOX").expect("OUTBOX Queue binding")
 }
 
+// A constructor panic resets the shared Wasm instance, disconnecting
+// unrelated rooms. Keep an activation failure local to its object. celld
+// can then retry an alarm, and a fetch fails without using an empty shard.
+type Activation<T> = std::result::Result<T, String>;
+
+fn active<T>(activation: &Activation<T>) -> Result<&T> {
+    activation.as_ref().map_err(|e| Error::RustError(e.clone()))
+}
+
+fn aggregate<A>(
+    state: State,
+    env: &Env,
+    binding: &str,
+    frequency: u64,
+    mount: fn(AggregateCell<A>) -> AggregateCell<A>,
+) -> Activation<AggregateCell<A>>
+where
+    A: Aggregate + Snapshottable + Send + Sync + 'static,
+{
+    let namespace = env.durable_object(binding).map_err(|e| e.to_string())?;
+    let cell = AggregateCell::from_state_with_snapshots_in(state, frequency, &namespace)
+        .map_err(|e| format!("{binding} activation: {e}"))?;
+    let outbox = CelldOutbox::from_env(env, "OUTBOX").map_err(|e| e.to_string())?;
+    Ok(mount(cell).with_celld_outbox(outbox))
+}
+
 #[durable_object]
 pub struct CrawlerCell {
-    cell: AggregateCell<Crawler>,
+    cell: Activation<AggregateCell<Crawler>>,
     env: Env,
 }
 
 impl DurableObject for CrawlerCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let cell = AggregateCell::<Crawler>::from_state_with_snapshots(state, 100)
-            .expect("crawler cell identity")
-            .mount(RecordKill)
-            .with_celld_outbox(outbox(&env));
+        let cell = aggregate(state, &env, "CRAWLER", 100, |cell| cell.mount(RecordKill));
         Self { cell, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        serve_cell(&self.env, &self.cell, req, read_crawler, fact_session).await
+        serve_cell(
+            &self.env,
+            active(&self.cell)?,
+            req,
+            read_crawler,
+            fact_session,
+        )
+        .await
     }
 
     async fn alarm(&self) -> Result<Response> {
-        alarm(&self.env, &self.cell).await
+        alarm(&self.env, active(&self.cell)?).await
     }
 }
 
 #[durable_object]
 pub struct PresenceCell {
-    cell: AggregateCell<PlayerPresence>,
+    cell: Activation<AggregateCell<PlayerPresence>>,
     env: Env,
 }
 
 impl DurableObject for PresenceCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let cell = mount_player_presence(
-            AggregateCell::<PlayerPresence>::from_state_with_snapshots(state, 50)
-                .expect("presence cell identity"),
-        )
-        .with_celld_outbox(outbox(&env));
+        let cell = aggregate(state, &env, "PRESENCE", 50, mount_player_presence);
         Self { cell, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        serve_cell(&self.env, &self.cell, req, read_presence, fact_session).await
+        serve_cell(
+            &self.env,
+            active(&self.cell)?,
+            req,
+            read_presence,
+            fact_session,
+        )
+        .await
     }
 
     async fn alarm(&self) -> Result<Response> {
-        alarm(&self.env, &self.cell).await
+        alarm(&self.env, active(&self.cell)?).await
     }
 }
 
@@ -224,110 +257,90 @@ async fn read_city(cell: &AggregateCell<City>) -> std::result::Result<Value, Str
 /// A hood: its boss rooms' facts and its own respawn schedule.
 #[durable_object]
 pub struct HoodCell {
-    cell: AggregateCell<Hood>,
+    cell: Activation<(AggregateCell<Hood>, CellWatchers)>,
     env: Env,
-    /// Rooms watching it (pushed after every change).
-    watchers: CellWatchers,
 }
 
 impl DurableObject for HoodCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let watchers = CellWatchers::new(HOOD_KIND, &state);
-        let cell = mount_hood(
-            AggregateCell::<Hood>::from_state_with_snapshots(state, 50)
-                .expect("hood cell identity"),
-        )
-        .with_celld_outbox(outbox(&env));
-        Self {
-            cell,
-            env,
-            watchers,
-        }
+        let cell = aggregate(state, &env, "HOOD", 50, mount_hood).map(|cell| {
+            let watchers = CellWatchers::of(HOOD_KIND, cell.shard_id());
+            (cell, watchers)
+        });
+        Self { cell, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        self.watchers
-            .serve(&self.env, &self.cell, req, read_hood, fact_session)
+        let (cell, watchers) = active(&self.cell)?;
+        watchers
+            .serve(&self.env, cell, req, read_hood, fact_session)
             .await
     }
 
     async fn alarm(&self) -> Result<Response> {
-        self.watchers.alarm(&self.env, &self.cell, read_hood).await
+        let (cell, watchers) = active(&self.cell)?;
+        watchers.alarm(&self.env, cell, read_hood).await
     }
 }
 
 /// A borough: its hoods as the saga reports them.
 #[durable_object]
 pub struct BoroughCell {
-    cell: AggregateCell<Borough>,
+    cell: Activation<(AggregateCell<Borough>, CellWatchers)>,
     env: Env,
-    /// Rooms watching it (pushed after every change).
-    watchers: CellWatchers,
 }
 
 impl DurableObject for BoroughCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let watchers = CellWatchers::new(BOROUGH_KIND, &state);
-        let cell = mount_borough(
-            AggregateCell::<Borough>::from_state_with_snapshots(state, 50)
-                .expect("borough cell identity"),
-        )
-        .with_celld_outbox(outbox(&env));
-        Self {
-            cell,
-            env,
-            watchers,
-        }
+        let cell = aggregate(state, &env, "BOROUGH", 50, mount_borough).map(|cell| {
+            let watchers = CellWatchers::of(BOROUGH_KIND, cell.shard_id());
+            (cell, watchers)
+        });
+        Self { cell, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        self.watchers
-            .serve(&self.env, &self.cell, req, read_borough, borough_session)
+        let (cell, watchers) = active(&self.cell)?;
+        watchers
+            .serve(&self.env, cell, req, read_borough, borough_session)
             .await
     }
 
     async fn alarm(&self) -> Result<Response> {
-        self.watchers
-            .alarm(&self.env, &self.cell, read_borough)
-            .await
+        let (cell, watchers) = active(&self.cell)?;
+        watchers.alarm(&self.env, cell, read_borough).await
     }
 }
 
 /// The city: its boroughs as the saga reports them.
 #[durable_object]
 pub struct CityCell {
-    cell: AggregateCell<City>,
+    cell: Activation<(AggregateCell<City>, CellWatchers)>,
     env: Env,
-    /// Rooms watching it (pushed after every change).
-    watchers: CellWatchers,
 }
 
 impl DurableObject for CityCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let watchers = CellWatchers::new(CITY_KIND, &state);
-        let cell = mount_city(
-            AggregateCell::<City>::from_state_with_snapshots(state, 50)
-                .expect("city cell identity"),
-        )
-        .with_celld_outbox(outbox(&env));
-        Self {
-            cell,
-            env,
-            watchers,
-        }
+        let cell = aggregate(state, &env, "CITY", 50, mount_city).map(|cell| {
+            let watchers = CellWatchers::of(CITY_KIND, cell.shard_id());
+            (cell, watchers)
+        });
+        Self { cell, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        self.watchers
-            .serve(&self.env, &self.cell, req, read_city, saga_session)
+        let (cell, watchers) = active(&self.cell)?;
+        watchers
+            .serve(&self.env, cell, req, read_city, saga_session)
             .await
     }
 
     async fn alarm(&self) -> Result<Response> {
-        self.watchers.alarm(&self.env, &self.cell, read_city).await
+        let (cell, watchers) = active(&self.cell)?;
+        watchers.alarm(&self.env, cell, read_city).await
     }
 }
 
@@ -426,27 +439,30 @@ fn match_session(header: &dyn Fn(&str) -> Option<String>) -> Option<Session> {
 /// One instanced match (`match/{match_id}`).
 #[durable_object]
 pub struct MatchInstanceObject {
-    cell: AggregateCell<MatchAggregate>,
+    cell: Activation<AggregateCell<MatchAggregate>>,
     env: Env,
 }
 
 impl DurableObject for MatchInstanceObject {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let cell = mount_match_instance(
-            AggregateCell::<MatchAggregate>::from_state_with_snapshots(state, 20)
-                .expect("match cell identity"),
-        )
-        .with_celld_outbox(outbox(&env));
+        let cell = aggregate(state, &env, "MATCH", 20, mount_match_instance);
         Self { cell, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        serve_cell(&self.env, &self.cell, req, read_match, match_session).await
+        serve_cell(
+            &self.env,
+            active(&self.cell)?,
+            req,
+            read_match,
+            match_session,
+        )
+        .await
     }
 
     async fn alarm(&self) -> Result<Response> {
-        alarm(&self.env, &self.cell).await
+        alarm(&self.env, active(&self.cell)?).await
     }
 }
 
