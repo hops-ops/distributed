@@ -142,6 +142,252 @@ impl Painter<'_> {
         self.mesh.quad(i, j, k, l);
     }
 
+    /// A curved, continuously tapering shoot. Thick basal arms use welded
+    /// tube rings; thin fleshy laterals are twisted flattened ribbons, with
+    /// the same three anchored centers. This keeps low-tier silhouettes
+    /// branch-rich without multiplying individual cylinders.
+    fn algal_shoot(&mut self, path: [Vec3; 3], width: [f32; 3], color: Rgb, round: bool) {
+        let sides = if round {
+            self.count([3, 4, 5, 6, 8])
+        } else {
+            2
+        };
+        let first = self.mesh.positions.len() as u32 / 3;
+        for i in 0..3 {
+            let axis = normalize(sub(path[(i + 1).min(2)], path[i.saturating_sub(1)]));
+            let right = normalize(cross(
+                axis,
+                if axis[1].abs() > 0.84 {
+                    [1., 0., 0.]
+                } else {
+                    [0., 1., 0.]
+                },
+            ));
+            let up = cross(axis, right);
+            let start = self.mesh.positions.len() as u32 / 3;
+            if round {
+                for j in 0..sides {
+                    let t = j as f32 / sides as f32;
+                    let (s, c) = (t * TAU).sin_cos();
+                    let offset = mul(add(mul(right, c), mul(up, s)), width[i]);
+                    self.point(
+                        add(path[i], offset),
+                        shade(color, 0.78 + 0.17 * i as f32 + 0.10 * c),
+                        Organ::Tissue,
+                        [t, i as f32 * 0.5],
+                    );
+                }
+                self.mesh.uv_copy(start, [1., i as f32 * 0.5]);
+            } else {
+                // A small alternating twist prevents the frond reading as
+                // a paper triangle as the swimmer passes its side.
+                let bend = if i == 1 { 0.44 } else { -0.10 };
+                let side = mul(normalize(add(right, mul(up, bend))), width[i]);
+                self.point(
+                    sub(path[i], side),
+                    shade(color, 0.75 + i as f32 * 0.14),
+                    Organ::Tissue,
+                    [0., i as f32 * 0.5],
+                );
+                self.point(
+                    add(path[i], side),
+                    shade(color, 0.94 + i as f32 * 0.12),
+                    Organ::Tissue,
+                    [1., i as f32 * 0.5],
+                );
+            }
+        }
+        let stride = if round { sides + 1 } else { 2 } as u32;
+        for i in 0..2 {
+            for j in 0..if round { sides } else { 1 } as u32 {
+                let p = first + i * stride + j;
+                self.mesh.quad(p, p + 1, p + stride + 1, p + stride);
+            }
+        }
+        if round {
+            let tip = self.point(
+                add(
+                    path[2],
+                    mul(normalize(sub(path[2], path[1])), width[2] * 0.48),
+                ),
+                shade(color, 1.10),
+                Organ::Tissue,
+                [0.5, 1.],
+            );
+            for i in 0..sides as u32 {
+                self.mesh
+                    .tri(first + 2 * stride + i, first + 2 * stride + i + 1, tip);
+            }
+        }
+    }
+
+    /// Seeded branching habits are characteristic of each algae family.
+    /// Tall fleshy spires, bushier flattened fronds and compact antler fans
+    /// branch at different levels of their curved main axis.
+    pub(super) fn fork_alga(&mut self) {
+        let species = self.root.species;
+        let (reach, height, width, spread) = match species {
+            Species::AntlerAlga => (0.24, 0.62, 0.043, 0.21),
+            Species::BlueFork => (0.33, 0.53, 0.034, 0.28),
+            Species::RedOgo => (0.27, 0.67, 0.026, 0.26),
+            _ => (0.33, 0.46, 0.033, 0.31),
+        };
+        let fleshy = matches!(species, Species::RedOgo | Species::CoralWeed);
+        let count = self.count([2, 3, 4, 6, 8]);
+        let base_color = shade(self.leaf, 0.77);
+        for i in 0..count {
+            let key = i as u32;
+            let a = i as f32 * 2.399 + (self.rnd(key + 0x31) - 0.5) * 0.78;
+            let base = radial([0., -0.01, 0.], a, 0.018 + 0.034 * self.rnd(key + 0x41), 0.);
+            let length = height * (0.71 + 0.35 * self.rnd(key + 0x48));
+            let knee = radial(
+                base,
+                a - 0.21,
+                reach * (0.43 + 0.18 * self.rnd(key + 0x62)),
+                length * 0.48,
+            );
+            let tip = radial(
+                base,
+                a + (self.rnd(key + 0x27) - 0.5) * 0.90,
+                reach * (0.88 + 0.31 * self.rnd(key + 0x56)),
+                length,
+            );
+            let size = width * (0.76 + 0.43 * self.rnd(key + 0x71));
+            self.algal_shoot(
+                [base, knee, tip],
+                [size, size * 0.65, size * 0.14],
+                mix(base_color, self.leaf, 0.44),
+                true,
+            );
+            let branches = self.count([3, 3, 4, 5, 6]);
+            for j in 0..branches {
+                let k = (i * 31 + j) as u32;
+                let t = 0.30 + 0.56 * j as f32 / branches as f32;
+                let t = t + (self.rnd(k + 0x53) - 0.5) * 0.055;
+                let from = if t < 0.5 {
+                    add(mul(base, 1. - t * 2.), mul(knee, t * 2.))
+                } else {
+                    let q = 2. * t - 1.;
+                    add(mul(knee, 1. - q), mul(tip, q))
+                };
+                let side = if j % 2 == 0 { 1. } else { -1. };
+                let az = a + side * (0.69 + 0.76 * self.rnd(k + 0x94));
+                let length = spread * (0.82 + 0.46 * self.rnd(k + 0x82)) * (1. - 0.42 * t);
+                let rise = (0.15 + 0.23 * self.rnd(k + 0x83)) * (1. - 0.38 * t);
+                let bend = radial(from, az, length * 0.42, rise * 0.54);
+                let end = radial(
+                    from,
+                    az + side * 0.23 * (self.rnd(k + 0xa7) - 0.6),
+                    length,
+                    rise,
+                );
+                let width = size * if fleshy { 0.63 } else { 0.58 };
+                let color = mix(self.leaf, self.tip, 0.18 + 0.48 * t);
+                self.algal_shoot(
+                    [from, bend, end],
+                    [width, width * 0.72, width * 0.09],
+                    color,
+                    !fleshy && self.detail >= Detail::Mid && j % 2 == 0,
+                );
+                if self.detail >= Detail::Far && (fleshy || j % 2 == 0) {
+                    let origin = add(mul(bend, 0.6), mul(end, 0.4));
+                    let fork = radial(origin, az - side * 0.96, length * 0.45, rise * 0.52);
+                    let mid = radial(origin, az - side * 0.67, length * 0.22, rise * 0.26);
+                    self.algal_shoot(
+                        [origin, mid, fork],
+                        [width * 0.37, width * 0.24, width * 0.04],
+                        shade(self.tip, 0.93),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Gorgonian fans branch from a staggered central axis into curved
+    /// primary forks, with interlacing subdivisions in their own plane.
+    /// The lowest tier retains the lace rather than a handful of spokes.
+    pub(super) fn sea_fan(&mut self) {
+        let sway = (self.rnd(0x57) - 0.5) * 0.18;
+        let trunk = [[0., -0.01, 0.], [sway * 0.4, 0.20, 0.012], [sway, 0.42, 0.]];
+        if self.detail == Detail::Stand {
+            self.coral_limb(
+                trunk[0],
+                trunk[2],
+                [0.055, 0.013],
+                shade(self.leaf, 0.78),
+                false,
+            );
+        } else {
+            self.algal_shoot(trunk, [0.055, 0.031, 0.013], shade(self.leaf, 0.78), true);
+        }
+        let arms = self.count([4, 5, 6, 8, 10]);
+        let mut previous = None;
+        for i in 0..arms {
+            let key = i as u32;
+            let a = (i as f32 / (arms - 1) as f32 - 0.5) * 2.40;
+            let attachment =
+                (0.24 + 0.34 * (1. - a.abs() / 1.20) + 0.12 * self.rnd(key + 0x13)).clamp(0., 1.);
+            let base = add(mul(trunk[1], 1. - attachment), mul(trunk[2], attachment));
+            let drift = (self.rnd(key + 0x21) - 0.5) * 0.055;
+            let middle = [
+                sway + a.sin() * (0.24 + 0.06 * self.rnd(key + 0x71)),
+                0.51 + 0.14 * a.cos(),
+                drift,
+            ];
+            let tip = [
+                sway + a.sin() * (0.48 + 0.12 * self.rnd(key + 0x23)),
+                0.70 + 0.25 * a.cos() + 0.035 * self.rnd(key + 0x25),
+                drift * 1.35,
+            ];
+            if self.detail < Detail::Mid || (self.detail == Detail::Mid && i % 3 != 1) {
+                self.fan_twig(base, middle, 0.017, self.leaf);
+                self.fan_twig(middle, tip, 0.010, mix(self.leaf, self.tip, 0.46));
+            } else {
+                self.algal_shoot([base, middle, tip], [0.022, 0.013, 0.003], self.leaf, true);
+            }
+            let heading = normalize(sub(tip, middle));
+            let cross = normalize([-heading[1], heading[0], 0.]);
+            let subdivisions = self.count([1, 2, 3, 4, 5]);
+            for j in 0..subdivisions {
+                let t = 0.13 + 0.79 * j as f32 / subdivisions as f32;
+                let at = add(mul(middle, 1. - t), mul(tip, t));
+                for side in [-1., 1.] {
+                    let branch_key = key * 29 + j as u32;
+                    let length = (0.065 + 0.105 * self.rnd(branch_key + 0xa7)) * (1. - 0.49 * t);
+                    let elbow = add(
+                        add(at, mul(cross, side * length * 0.46)),
+                        mul(heading, 0.040),
+                    );
+                    let end = add(
+                        add(at, mul(cross, side * length)),
+                        mul(heading, 0.080 + 0.02 * self.rnd(branch_key + 0x45)),
+                    );
+                    let w = 0.008 * (1. - 0.48 * t);
+                    let color = mix(self.leaf, self.tip, 0.35 + 0.46 * t);
+                    if self.detail == Detail::Stand {
+                        self.fan_twig(at, end, w, color);
+                    } else {
+                        self.fan_twig(at, elbow, w, color);
+                        self.fan_twig(elbow, end, w * 0.62, color);
+                    }
+                    if self.detail >= Detail::Far && (j % 2 == 0 || self.detail >= Detail::Mid) {
+                        let end = add(
+                            add(elbow, mul(heading, 0.077)),
+                            mul(cross, side * length * 0.24),
+                        );
+                        self.fan_twig(elbow, end, w * 0.40, shade(self.tip, 0.97));
+                    }
+                }
+            }
+            let join = add(mul(middle, 0.55), mul(tip, 0.45));
+            if let Some(old) = previous {
+                self.fan_twig(old, join, 0.0049, mix(self.leaf, self.tip, 0.42));
+            }
+            previous = Some(join);
+        }
+    }
+
     /// Brain coral's convoluted ridges are welded into the dome itself.
     /// The lower tiers retain a curved, textured hemispheric silhouette.
     pub(super) fn brain_coral(&mut self) {
@@ -156,10 +402,11 @@ impl Painter<'_> {
             for i in 0..sides {
                 let u = i as f32 / sides as f32;
                 let a = u * TAU;
-                let maze = (a * 7. + 3.0 * (t * 5. + a * 2. + phase).sin()).sin();
+                let grooves = self.count([3, 5, 7, 9, 11]) as f32;
+                let maze = (a * grooves + 2.7 * (t * 5. + a * 2. + phase).sin()).sin();
                 let ridge = 0.5 + 0.5 * maze;
                 let wrinkle = 1. + (ridge - 0.45) * 0.16;
-                let r = rim * wrinkle * (0.93 + 0.07 * (a * 3. + phase).cos());
+                let r = rim * wrinkle * (0.90 + 0.10 * (a * 3. + phase).cos());
                 let p = [
                     0.89 * r * a.cos(),
                     -0.012 + 0.66 * lat.sin() * wrinkle,
@@ -300,6 +547,57 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn affordable_underwater_crowns_keep_curved_ribbons_and_branching_relief() {
+        for detail in [Detail::Stand, Detail::Far, Detail::Mid] {
+            let kelp = kelp_mesh([0., -2.8, 0.], 2.1, 2.32, 789, detail);
+            let uv = kelp.texcoords.as_chunks::<2>().0;
+            let leaf_rows = uv
+                .iter()
+                .zip(&kelp.organs)
+                .filter(|(uv, org)| **org == Organ::Leaf && uv[1] > 0.1 && uv[1] < 0.9)
+                .count();
+            assert!(leaf_rows >= 18);
+            assert!(kelp.triangle_count() <= detail.pick([64, 120, 245, 600, 1400]));
+            assert!(kelp
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| p[1] <= -0.48));
+            assert!(kelp.normals().iter().all(|v| v.is_finite()));
+            for species in [
+                Species::RedOgo,
+                Species::BlueFork,
+                Species::AntlerAlga,
+                Species::CoralWeed,
+                Species::SeaFan,
+                Species::TableCoral,
+            ] {
+                let mut root = Root::new(species, [1., -1.9, -2.], 1239);
+                root.height = 0.75;
+                root.water_depth = 1.42;
+                let mesh = get_plant_data(&root, detail);
+                assert!(
+                    mesh.triangle_count() >= 36
+                        && mesh.triangle_count() <= detail.pick([100, 250, 420, 900, 1500]),
+                    "{species:?}: {}",
+                    mesh.triangle_count()
+                );
+                assert!(mesh
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|p| p[1] < -0.48));
+                assert!(mesh.normals().iter().all(|v| v.is_finite()));
+                let other = get_plant_data(&Root { seed: 1240, ..root }, detail);
+                assert_ne!(mesh.positions, other.positions);
+                eprintln!("{species:?} {detail:?}: {} faces", mesh.triangle_count());
+            }
+        }
+    }
+
     #[test]
     fn encrusted_buttress_lods_share_root_and_follow_sampled_bed() {
         let center = [-2.3, 6.7];

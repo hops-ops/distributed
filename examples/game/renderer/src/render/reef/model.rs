@@ -473,7 +473,10 @@ fn specimen(
             RedOgo,
         ]
     };
-    if !patch.warm && depth > 0.72 && (index == 0 || unit(seed ^ 127) < 0.31) {
+    // Kelp thrives in coherent beds on cold shelves rather than occupying
+    // the centre of every otherwise contrasting algae colony.
+    let kelp_bed = patch.density > 0.56 || unit(patch.key ^ 0x7a56) < 0.43;
+    if !patch.warm && depth > 0.72 && kelp_bed && (index == 0 || unit(seed ^ 127) < 0.23) {
         return botany::kelp_mesh(
             position,
             (1.06 + 1.44 * unit(seed ^ 14)).min(depth * 0.85),
@@ -502,6 +505,10 @@ fn specimen(
         TurtleGrass => 0.60,
         SeaFeather => 0.78,
         ScrollAlga | SeaCactus => 0.52,
+        AntlerAlga => 0.54,
+        BlueFork => 0.53,
+        RedOgo => 0.58,
+        CoralWeed => 0.46,
         _ => 0.65,
     };
     root.height = (size * scale * if index == 0 { 1.16 } else { 0.90 })
@@ -526,6 +533,11 @@ fn specimen(
             for (v, a) in color.iter_mut().zip(accent) {
                 *v = if species == BrainCoral {
                     (*v + 0.035 * a) * 1.03
+                } else if matches!(
+                    species,
+                    RedOgo | BlueFork | CoralWeed | AntlerAlga | ReefRose
+                ) {
+                    (*v + 0.03 * a) * 0.93
                 } else {
                     (*v + 0.12 * a) * 1.10
                 };
@@ -1266,6 +1278,50 @@ mod tests {
         assert_eq!(progress.mesh.texcoords, full.texcoords);
         assert_eq!(progress.mesh.wind, full.wind);
         assert_eq!(progress.mesh.maps, full.maps);
+    }
+
+    #[test]
+    fn densely_aquatic_playable_rooms_keep_marine_recipes_within_both_lod_budgets() {
+        for (x, y) in [
+            (-3, -48),
+            (-53, 0),
+            (-16, 29),
+            (86, -45),
+            (-22, 35),
+            (-77, -17),
+        ] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let terrain = terrain(&ctx);
+            let sites = schools(&ctx, &layout, &terrain);
+            let plan = GardenPlan::new(&ctx, &layout, &terrain, &sites);
+            let start = std::time::Instant::now();
+            let near = plan.build(&layout, &terrain, REEF_TRIANGLES);
+            let elapsed = start.elapsed();
+            let far = plan.build(&layout, &terrain, REEF_FAR_TRIANGLES);
+            assert!(near.triangle_count() >= 12_000 && near.triangle_count() <= REEF_TRIANGLES);
+            assert!(far.triangle_count() >= 3_000 && far.triangle_count() <= REEF_FAR_TRIANGLES);
+            assert!(near
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| p[1] <= DATUM + 0.001));
+            assert!(near.normals().iter().all(|v| v.is_finite()));
+            let repeat = plan.build(&layout, &terrain, REEF_TRIANGLES);
+            assert_eq!(near.positions, repeat.positions);
+            assert_eq!(near.indices, repeat.indices);
+            eprintln!(
+                "pit.{x}.{y}: {} colonies, {} near / {} far triangles, {elapsed:?} near build",
+                plan.patches.len(),
+                near.triangle_count(),
+                far.triangle_count()
+            );
+        }
     }
 
     #[test]

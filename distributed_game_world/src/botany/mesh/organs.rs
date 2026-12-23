@@ -181,84 +181,172 @@ impl Painter<'_> {
         rose: bool,
         color: Rgb,
     ) {
-        let n = self.count([4, 5, 7, 10, 15]);
-        let origin = self.point(center, shade(color, 0.65), Organ::Tissue, [0.5, 0.]);
+        let sides = self.count([5, 6, 8, 11, 15]) as u32;
+        let rings = if self.detail >= Detail::Mid { 3 } else { 2 };
+        let origin = self.point(center, shade(color, 0.62), Organ::Tissue, [0.5, 0.]);
         let first = self.mesh.positions.len() as u32 / 3;
-        for j in 0..=n {
-            let t = j as f32 / n as f32;
-            let a = (t - 0.5) * if rose { 2.58 } else { 2.05 };
-            let ripple = 0.88 + 0.12 * (a * 5.1 + angle).cos();
-            let inner = radial(
-                center,
-                angle + a,
-                size * 0.52 * ripple,
-                size * (0.27 + 0.12 * a.cos()),
-            );
-            let outer = radial(
-                center,
-                angle + a,
-                size * ripple,
-                size * (if rose {
-                    0.32 + 0.35 * a.cos()
+        let phase = angle * 2.37;
+        for row in 1..=rings {
+            let t = row as f32 / rings as f32;
+            for j in 0..=sides {
+                let u = j as f32 / sides as f32;
+                let a = (u - 0.5) * if rose { 2.85 } else { 2.34 };
+                let wrinkle = 0.88 + 0.14 * (a * 5. + phase).sin() + 0.055 * (a * 9. - phase).cos();
+                let r = if rose {
+                    t * (0.94 + 0.10 * (t * TAU - 0.5).sin())
                 } else {
-                    0.61 + 0.14 * (a * 4.).sin()
-                }),
-            );
-            self.point(inner, shade(color, 0.88), Organ::Tissue, [t, 0.47]);
-            self.point(
-                outer,
-                shade(color, 1.06 + 0.15 * (a * 5.).cos()),
-                Organ::Tissue,
-                [t, 1.],
-            );
+                    1.03 * t - 0.31 * t * t * t
+                };
+                let rise = if rose {
+                    0.10 * t + 0.52 * t * t
+                } else {
+                    0.14 * t + 0.66 * t * t
+                };
+                let curled = if row == rings {
+                    0.095 * (a * 5. + phase).cos()
+                } else {
+                    0.044 * (a * 4. + phase).cos()
+                };
+                let p = radial(
+                    center,
+                    angle + a + 0.13 * t * t,
+                    r * size * wrinkle,
+                    size * (rise + curled - 0.11 * a.abs() * t),
+                );
+                let tone = 0.68 + 0.32 * t + 0.11 * (a * 6. + phase).sin() * t;
+                self.point(p, shade(color, tone), Organ::Tissue, [u, t]);
+            }
         }
-        for j in 0..n as u32 {
-            let a = first + j * 2;
-            self.mesh.tri(origin, a, a + 2);
-            self.mesh.quad(a, a + 1, a + 3, a + 2);
+        let stride = sides + 1;
+        for j in 0..sides {
+            self.mesh.tri(origin, first + j, first + j + 1);
+        }
+        for row in 0..rings - 1 {
+            for j in 0..sides {
+                let a = first + row * stride + j;
+                self.mesh.quad(a, a + stride, a + stride + 1, a + 1);
+            }
         }
     }
 
-    pub(super) fn kelp(&mut self) {
-        let count = self.count([2, 2, 3, 4, 5]);
-        for j in 0..count {
-            let angle = j as f32 * 2.399;
-            let tip = radial(
-                [0., 0., 0.],
-                angle,
-                0.20 + 0.12 * self.rnd(j as u32 + 24),
-                0.87 + 0.10 * self.rnd(j as u32 + 72),
+    /// A leathery kelp blade with a tapering base, a warped midsection
+    /// and a curled terminal edge. All tiers retain the ribbon silhouette;
+    /// lower detail spends faces along the curve instead of on flat cards.
+    fn kelp_blade(&mut self, base: Vec3, angle: f32, shape: [f32; 3], color: Rgb, key: u32) {
+        let [span, rise, width] = shape;
+        let segments = self.count([3, 4, 5, 7, 9]);
+        let start = self.point(base, shade(color, 0.69), Organ::Leaf, [0.5, 0.]);
+        let mut previous = [start; 2];
+        let curl = (self.rnd(key + 0x51) - 0.5) * 0.62;
+        let twist = (self.rnd(key + 0x72) - 0.5) * 0.88;
+        for j in 1..segments {
+            let t = j as f32 / segments as f32;
+            let a = angle + curl * t * t;
+            let y =
+                rise * (1.64 * t - 0.64 * t * t) + span * 0.12 * (t * std::f32::consts::PI).sin();
+            let center = radial(base, a, span * (0.23 * t + 0.77 * t * t), y);
+            let w = width * (std::f32::consts::PI * t).sin().powf(0.72) * (1.13 - 0.35 * t);
+            let side = mul(ray(a + TAU * 0.25 + twist * t), w);
+            let folds = w * (0.22 + 0.48 * (t * TAU * 1.6 + curl).sin());
+            let left = self.point(
+                add(add(center, side), [0., folds, 0.]),
+                shade(color, 0.82 + 0.28 * t),
+                Organ::Leaf,
+                [0., t],
             );
-            let bow = radial([0., 0., 0.], angle + 0.4, -0.08, 0.02);
-            self.stem_curve([0., 0., 0.], tip, bow, 0.010, self.leaf);
-            let nodes = self.count([3, 4, 5, 7, 10]);
-            for k in 0..nodes {
-                let t = 0.2 + 0.78 * k as f32 / nodes as f32;
-                let at = self.stem_anchor([0., 0., 0.], tip, bow, t);
-                let a = angle + if k % 2 == 0 { 1.18 } else { -1.13 };
-                let span = (0.28 + 0.13 * self.rnd((j * 19 + k) as u32 + 88)) * (1. - 0.4 * t);
-                let rise = (0.24 - 0.15 * t) * (0.8 + 0.2 * self.rnd(k as u32 + 12));
-                let width = 0.052 * (1. - 0.39 * t);
-                // Small pneumatocysts keep the leathery blade at its own
-                // attachment in the upper water column.
-                if self.detail >= Detail::Near {
-                    self.sphere(
-                        at,
-                        [0.014, 0.024, 0.014],
-                        shade(self.leaf, 0.94),
-                        Organ::Tissue,
-                    );
-                    self.lamina(
-                        at,
-                        a,
-                        [span, rise, width],
-                        mix(self.leaf, self.tip, 0.31 * t),
-                        Margin::Ruffled,
-                    );
-                } else {
-                    self.basic_leaf(at, a, span, rise, width, mix(self.leaf, self.tip, 0.31 * t));
-                }
+            let right = self.point(
+                add(sub(center, side), [0., -folds, 0.]),
+                shade(color, 0.97 + 0.16 * t),
+                Organ::Leaf,
+                [1., t],
+            );
+            if j == 1 {
+                self.mesh.tri(start, left, right);
+            } else {
+                self.mesh.quad(previous[0], left, right, previous[1]);
             }
+            previous = [left, right];
+        }
+        let end = radial(base, angle + curl, span, rise - span * 0.06);
+        let tip = self.point(end, shade(color, 1.08), Organ::Leaf, [0.5, 1.]);
+        self.mesh.tri(previous[0], tip, previous[1]);
+    }
+
+    pub(super) fn kelp(&mut self) {
+        // Low holdfasts and a few curved stipes support the blades. Long
+        // paddle-like fronds and branching, narrow strap colonies share
+        // the same seeded species, with distinct natural growth habits.
+        let paddles = self.rnd(0x426) > 0.53;
+        let count = if paddles {
+            self.count([2, 2, 3, 3, 4])
+        } else {
+            self.count([2, 3, 3, 4, 5])
+        };
+        for i in 0..3 {
+            let a = i as f32 * 2.399;
+            let end = radial(
+                [0., -0.014, 0.],
+                a,
+                0.065 + 0.065 * self.rnd(i as u32 + 0x45),
+                0.008,
+            );
+            self.stem(
+                [0., 0.053, 0.],
+                end,
+                0.014,
+                shade(self.leaf, 0.68),
+                Organ::Tissue,
+            );
+        }
+        for j in 0..count {
+            let k = j as u32;
+            let angle = j as f32 * 2.399 + (self.rnd(k + 0x27) - 0.5) * 0.61;
+            let base = radial([0., 0., 0.], angle, 0.022 + 0.018 * self.rnd(k + 0x71), 0.);
+            let height = if paddles {
+                0.67 + 0.15 * self.rnd(k + 0x72)
+            } else {
+                0.80 + 0.14 * self.rnd(k + 0x72)
+            };
+            let tip = radial(base, angle, 0.18 + 0.21 * self.rnd(k + 0x24), height);
+            let bow = radial(
+                [0., 0., 0.],
+                angle + 0.9,
+                -0.11 - 0.035 * self.rnd(k + 0x42),
+                0.026,
+            );
+            self.stem_curve(base, tip, bow, 0.012, shade(self.leaf, 0.77));
+            let nodes = if paddles {
+                self.count([2, 3, 4, 5, 7])
+            } else {
+                self.count([2, 3, 4, 6, 8])
+            };
+            for i in 0..nodes {
+                let key = (j * 23 + i) as u32;
+                let t = 0.30 + 0.62 * (i as f32) / nodes as f32;
+                let at = self.stem_anchor(base, tip, bow, t);
+                let side = if i % 2 == 0 { 1. } else { -1. };
+                let a = angle + side * (0.92 + 0.42 * self.rnd(key + 0x43));
+                let span = (0.29 + 0.18 * self.rnd(key + 0x88)) * (1. - 0.33 * t);
+                let rise = (0.17 + 0.17 * self.rnd(key + 0x12)) * (1. - 0.48 * t);
+                let width = if paddles {
+                    0.047 + 0.022 * self.rnd(key + 0x18)
+                } else {
+                    0.024 + 0.019 * self.rnd(key + 0x18)
+                };
+                let color = mix(self.leaf, self.tip, 0.12 + 0.37 * t);
+                if self.detail >= Detail::Near && i % 2 == 0 {
+                    self.sphere(at, [0.012, 0.019, 0.012], shade(color, 0.87), Organ::Tissue);
+                }
+                self.kelp_blade(at, a, [span, rise, width], color, key);
+            }
+            let span = if paddles { 0.34 } else { 0.21 };
+            self.kelp_blade(
+                tip,
+                angle + 0.14,
+                [span, 0.12, if paddles { 0.059 } else { 0.027 }],
+                self.tip,
+                k + 0x529,
+            );
         }
     }
 

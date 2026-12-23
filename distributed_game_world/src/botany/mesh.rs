@@ -588,46 +588,65 @@ impl Painter<'_> {
     /// A shallow, scalloped coral plate with a real rim and under-surface.
     /// Branches connect to this skin, instead of forming transparent fans.
     fn coral_plate(&mut self, center: Vec3, radius: f32, color: Rgb, key: u32) {
-        let sides = self.count([6, 10, 12, 16, 22]) as u32;
+        let sides = self.count([8, 10, 14, 20, 26]) as u32;
+        let phase = self.rnd(key) * TAU;
         let middle = self.point(
-            add(center, [0., 0.025, 0.]),
+            add(center, [0., 0.036, 0.]),
             shade(color, 1.03),
             Organ::Tissue,
             [0.5, 0.5],
         );
         let bottom = self.point(
-            add(center, [0., -0.046, 0.]),
+            add(center, [0., -0.043, 0.]),
             shade(color, 0.69),
             Organ::Tissue,
             [0.5, 0.5],
         );
         let first = self.mesh.positions.len() as u32 / 3;
-        for i in 0..sides {
-            let a = i as f32 * TAU / sides as f32;
-            let wobble = 0.83
-                + 0.17 * (a * 5. + self.rnd(key) * TAU).sin().abs()
-                + 0.10 * self.rnd(key + i + 11);
-            let r = radius * wobble;
-            let y = 0.042 * (a * 3. + self.rnd(key + 17) * TAU).sin();
-            let p = radial(center, a, r, y);
-            let uv = disk_uv(a, 1.);
-            self.point(
-                p,
-                shade(color, 0.92 + 0.19 * self.rnd(key + i + 29)),
-                Organ::Tissue,
-                uv,
-            );
-            self.point(
-                add(p, [0., -0.038, 0.]),
-                shade(color, 0.75),
-                Organ::Tissue,
-                uv,
-            );
+        let rings = if self.detail >= Detail::Far { 2 } else { 1 };
+        for row in 0..rings {
+            for i in 0..sides {
+                let a = i as f32 * TAU / sides as f32;
+                let lobe = 0.81 + 0.18 * (a * 3. + phase).sin() + 0.10 * (a * 5. - phase).cos();
+                let r = radius
+                    * lobe
+                    * (if row + 1 == rings {
+                        1.
+                    } else {
+                        0.45 + 0.09 * self.rnd(key + i + 17)
+                    });
+                let ripple = 0.042 * (a * 4. + phase).sin() + 0.026 * (a * 7. - phase).cos();
+                let y = if row + 1 == rings {
+                    ripple - 0.018
+                } else {
+                    ripple * 0.63 + 0.045
+                };
+                let p = radial(center, a, r, y);
+                let uv = disk_uv(a, r / radius.max(r));
+                let tone = 0.82 + 0.19 * self.rnd(key + i + 29) + 0.06 * (a * 4. + phase).sin();
+                self.point(p, shade(color, tone), Organ::Tissue, uv);
+                if row + 1 == rings {
+                    let thickness = 0.022 + 0.027 * self.rnd(key + i + 77);
+                    self.point(
+                        add(p, [0., -thickness, 0.]),
+                        shade(color, 0.67 + 0.09 * self.rnd(key + i + 31)),
+                        Organ::Tissue,
+                        uv,
+                    );
+                }
+            }
         }
+        let edge = first + if rings == 2 { sides } else { 0 };
         for i in 0..sides {
-            let a = first + i * 2;
-            let b = first + ((i + 1) % sides) * 2;
-            self.mesh.tri(middle, a, b);
+            let next = (i + 1) % sides;
+            let a = edge + 2 * i;
+            let b = edge + 2 * next;
+            if rings == 2 {
+                self.mesh.tri(middle, first + i, first + next);
+                self.mesh.quad(first + i, a, b, first + next);
+            } else {
+                self.mesh.tri(middle, a, b);
+            }
             self.mesh.quad(a, a + 1, b + 1, b);
             if self.detail > Detail::Stand {
                 self.mesh.tri(bottom, b + 1, a + 1);
@@ -2034,11 +2053,11 @@ impl Painter<'_> {
                         [0., 0., 0.],
                         a,
                         if recipe == Recipe::ReefRose {
-                            0.46
+                            0.31
                         } else {
-                            0.36
+                            0.27
                         },
-                        0.2 + 0.32 * self.rnd(j as u32 + 64),
+                        0.10 + 0.22 * self.rnd(j as u32 + 64),
                     );
                     self.coral_limb(
                         [0., 0., 0.],
@@ -2079,7 +2098,7 @@ impl Painter<'_> {
             Recipe::TableCoral => {
                 // Two unequal, overlapping tables on a low branching
                 // buttress. Even the distant silhouette has both plates.
-                let base = [0.025, 0.14, -0.018];
+                let base = [0.025, 0.095, -0.018];
                 self.coral_limb(
                     [0., 0., 0.],
                     base,
@@ -2088,11 +2107,15 @@ impl Painter<'_> {
                     false,
                 );
                 let axis = self.rnd(0x57) * TAU;
-                for (i, (reach, rise, radius)) in [(0.14, 0.55, 0.40), (0.30, 0.31, 0.29)]
+                for (i, (reach, rise, radius)) in [(0.17, 0.45, 0.43), (0.32, 0.27, 0.32)]
                     .into_iter()
                     .enumerate()
                 {
                     let a = axis + i as f32 * 2.5;
+                    let key = i as u32;
+                    let reach = reach * (0.88 + 0.25 * self.rnd(key + 0x18));
+                    let rise = rise * (0.81 + 0.34 * self.rnd(key + 0x67));
+                    let radius = radius * (0.87 + 0.23 * self.rnd(key + 0x83));
                     let center = radial(base, a, reach, rise);
                     let joint = radial(base, a + 0.44, reach * 0.47, rise * 0.47);
                     if self.detail > Detail::Stand {
@@ -2127,136 +2150,8 @@ impl Painter<'_> {
                     );
                 }
             }
-            Recipe::SeaFan => {
-                let joint = [0.0, 0.19, 0.];
-                self.coral_limb(
-                    [0., 0., 0.],
-                    joint,
-                    [0.071, 0.035],
-                    shade(self.leaf, 0.83),
-                    false,
-                );
-                let n = self.count([4, 5, 7, 9, 12]);
-                let mut previous = None;
-                for i in 0..n {
-                    let key = i as u32;
-                    let a = (i as f32 / (n - 1) as f32 - 0.5) * 2.31;
-                    let drift = (self.rnd(key + 0x21) - 0.5) * 0.044;
-                    let knee = [a.sin() * 0.31, 0.45 + 0.19 * a.cos(), drift];
-                    let tip = [
-                        a.sin() * (0.52 + 0.07 * self.rnd(key + 0x23)),
-                        0.74 + 0.18 * a.cos() + 0.04 * self.rnd(key + 0x25),
-                        drift * 0.84,
-                    ];
-                    if self.detail == Detail::Stand {
-                        self.coral_limb(joint, tip, [0.024, 0.0045], self.leaf, true);
-                        let tie = add(mul(joint, 0.40), mul(tip, 0.60));
-                        for side in [-1., 1.] {
-                            let end = add(tie, [side * 0.095, 0.11, 0.]);
-                            self.fan_twig(tie, end, 0.006, self.tip);
-                        }
-                        if let Some(prior) = previous {
-                            self.fan_twig(prior, tie, 0.006, self.tip);
-                        }
-                        previous = Some(tie);
-                        continue;
-                    }
-                    self.coral_limb(joint, knee, [0.031, 0.018], self.leaf, false);
-                    self.coral_limb(knee, tip, [0.018, 0.0045], self.tip, true);
-                    let count = self.count([1, 2, 3, 4, 5]);
-                    let heading = normalize(sub(tip, knee));
-                    let across = normalize([-heading[1], heading[0], 0.]);
-                    for j in 0..count {
-                        let t = 0.18 + 0.66 * j as f32 / count as f32;
-                        let from = add(mul(knee, 1. - t), mul(tip, t));
-                        for side in [-1., 1.] {
-                            let reach = (0.088 + 0.080 * self.rnd(key * 11 + j as u32 + 0x92))
-                                * (1. - 0.31 * t);
-                            let end =
-                                add(add(from, mul(across, side * reach)), mul(heading, 0.081));
-                            self.fan_twig(
-                                from,
-                                end,
-                                0.007 * (1. - 0.47 * t),
-                                mix(self.leaf, self.tip, 0.44 + 0.42 * t),
-                            );
-                            if self.detail >= Detail::Mid {
-                                let joint = add(mul(from, 0.36), mul(end, 0.64));
-                                let tip =
-                                    add(add(joint, mul(heading, 0.059)), mul(across, side * 0.025));
-                                self.fan_twig(joint, tip, 0.0038, shade(self.tip, 1.04));
-                            }
-                        }
-                    }
-                    if let Some(prior) = previous {
-                        self.fan_twig(prior, knee, 0.006, mix(self.leaf, self.tip, 0.38));
-                    }
-                    previous = Some(knee);
-                }
-            }
-            Recipe::ForkAlga => {
-                let species = self.root.species;
-                let (reach, stalk, width) = match species {
-                    Species::AntlerAlga => (0.22, 0.51, 0.045),
-                    Species::BlueFork => (0.32, 0.41, 0.037),
-                    Species::RedOgo => (0.34, 0.47, 0.023),
-                    _ => (0.28, 0.43, 0.032),
-                };
-                let n = self.count([2, 4, 5, 7, 10]);
-                for i in 0..n {
-                    let key = i as u32;
-                    let a = i as f32 * 2.399 + (self.rnd(key + 0x27) - 0.5) * 0.49;
-                    let base = radial(
-                        [0., -0.006, 0.],
-                        a,
-                        0.019 + 0.031 * self.rnd(key + 0x39),
-                        0.,
-                    );
-                    let knee = radial(
-                        base,
-                        a,
-                        reach * (0.70 + 0.43 * self.rnd(key + 0x48)),
-                        stalk * (0.66 + 0.45 * self.rnd(key + 0x63)),
-                    );
-                    let size = width * (0.81 + 0.39 * self.rnd(key + 0x71));
-                    self.coral_limb(base, knee, [size, size * 0.55], self.leaf, false);
-                    for (k, side) in [-1., 1.].into_iter().enumerate() {
-                        let fork_key = key * 11 + k as u32;
-                        let az = a + side * (0.40 + 0.62 * self.rnd(fork_key + 0x94));
-                        let tip = radial(
-                            knee,
-                            az,
-                            0.14 + 0.22 * self.rnd(fork_key + 0x82),
-                            0.20 + 0.22 * self.rnd(fork_key + 0x83),
-                        );
-                        self.coral_limb(
-                            knee,
-                            tip,
-                            [size * 0.57, size * 0.14],
-                            mix(self.leaf, self.tip, 0.52),
-                            true,
-                        );
-                        if self.detail >= Detail::Mid
-                            || (self.detail >= Detail::Far && species == Species::RedOgo)
-                        {
-                            let from = add(mul(knee, 0.42), mul(tip, 0.58));
-                            let end = radial(
-                                from,
-                                az - side * 0.96,
-                                0.095 + 0.07 * self.rnd(fork_key + 0xa7),
-                                0.10 + 0.08 * self.rnd(fork_key + 0x81),
-                            );
-                            self.coral_limb(
-                                from,
-                                end,
-                                [size * 0.27, size * 0.065],
-                                shade(self.tip, 1.09),
-                                true,
-                            );
-                        }
-                    }
-                }
-            }
+            Recipe::SeaFan => self.sea_fan(),
+            Recipe::ForkAlga => self.fork_alga(),
             Recipe::Sponge => self.cushion_sponge(),
             Recipe::Anemone => self.anemone(),
             Recipe::BrainCoral => self.brain_coral(),
@@ -2688,17 +2583,19 @@ mod tests {
             let plate = painted(Species::TableCoral, detail, |painter| {
                 painter.coral_plate([0., 0.6, 0.], 0.46, painter.leaf, 723);
             });
+            let sides = detail.pick([8, 10, 14, 20, 26]);
+            let rings = if detail == Detail::Stand { 1 } else { 2 };
             assert_eq!(
                 plate.triangle_count(),
-                if detail == Detail::Stand {
-                    18
-                } else {
-                    4 * detail.pick([6, 10, 12, 16, 22])
-                }
+                if rings == 1 { 3 * sides } else { 6 * sides }
             );
-            for [a, b] in plate.positions.as_chunks::<3>().0[2..].as_chunks::<2>().0 {
+            let edge = 2 + if rings == 2 { sides } else { 0 };
+            for [a, b] in plate.positions.as_chunks::<3>().0[edge..]
+                .as_chunks::<2>()
+                .0
+            {
                 assert_eq!([a[0], a[2]], [b[0], b[2]]);
-                assert!(a[1] > b[1] + 0.02);
+                assert!(a[1] > b[1] + 0.014);
             }
             for species in [Species::ScrollAlga, Species::ReefRose] {
                 let mut root = Root::new(species, [0., -2., 0.], 1927);
