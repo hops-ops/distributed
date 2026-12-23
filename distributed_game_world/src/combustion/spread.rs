@@ -385,7 +385,7 @@ impl FireFront {
         }
         s
     }
-    fn fixed_step(&mut self) -> bool {
+    fn fixed_step(&mut self, cell_rain: Option<&[f32]>) -> bool {
         self.advance_embers();
         let c = self.config;
         let length = self.wind[0].hypot(self.wind[1]);
@@ -402,6 +402,7 @@ impl FireFront {
         for row in 0..c.rows {
             for col in 0..c.columns {
                 let i = row * c.columns + col;
+                let rain = cell_rain.map_or(self.rain, |r| f64::from(r[i]));
                 let old = f64::from(self.heat[i]);
                 let wet = f64::from(self.moisture[i]);
                 let has = self.fuel[i] > 1e-6 && self.fuel_rate[i] > 0.;
@@ -450,7 +451,7 @@ impl FireFront {
                         }
                     }
                     let dry = (1. - wet * 0.88).clamp(0.12, 1.);
-                    let cooling = 0.3 + wet * 0.58 + self.rain * 1.1;
+                    let cooling = 0.3 + wet * 0.58 + rain * 1.1;
                     let response = f64::from(self.fuel_rate[i]).sqrt();
                     let incoming = exposure * 1.05 + radiant * self.radiation * 0.9;
                     let warmed = old * (-cooling * STEP).exp() + incoming * dry * response * STEP;
@@ -465,9 +466,9 @@ impl FireFront {
                     }
                     (warmed + consumed * 1.35).clamp(0., 1.)
                 } else {
-                    old * (-(0.3 + self.rain * 1.1) * STEP).exp()
+                    old * (-(0.3 + rain * 1.1) * STEP).exp()
                 };
-                let moisture = (wet + self.rain * 0.2 * STEP - old * 0.24 * STEP - consumed * 0.45)
+                let moisture = (wet + rain * 0.2 * STEP - old * 0.24 * STEP - consumed * 0.45)
                     .clamp(0., 1.) as f32;
                 let smoke = (self.smoke_at(col as f64 - shift[0], row as f64 - shift[1])
                     * (-0.62 * STEP).exp()
@@ -511,6 +512,28 @@ impl FireFront {
         seconds: f64,
         weather: FrontWeather,
     ) -> Result<FrontStats, &'static str> {
+        self.step_weather(seconds, weather, None)
+    }
+
+    /// Rain at each fuel cell, in row-major order. Wind remains shared by the grid.
+    pub fn step_spatial(
+        &mut self,
+        seconds: f64,
+        weather: FrontWeather,
+        rain: &[f32],
+    ) -> Result<FrontStats, &'static str> {
+        if rain.len() != self.heat.len() || rain.iter().any(|&r| !unit(f64::from(r))) {
+            return Err("invalid fire front rain field");
+        }
+        self.step_weather(seconds, weather, Some(rain))
+    }
+
+    fn step_weather(
+        &mut self,
+        seconds: f64,
+        weather: FrontWeather,
+        rain: Option<&[f32]>,
+    ) -> Result<FrontStats, &'static str> {
         if !(0. ..=120.).contains(&seconds)
             || !unit(weather.rain)
             || weather.radiation.is_some_and(|r| !unit(r))
@@ -532,7 +555,7 @@ impl FireFront {
         let n = ((self.carry + 1e-12) / STEP).floor() as u64;
         self.carry = (self.carry - n as f64 * STEP).max(0.);
         for i in 0..n {
-            if !self.fixed_step() {
+            if !self.fixed_step(rain) {
                 self.stats.fixed_steps += n - i - 1;
                 break;
             }

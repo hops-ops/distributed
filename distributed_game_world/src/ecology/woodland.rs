@@ -66,6 +66,22 @@ impl Scar {
         })
     }
 
+    /// A normalized, published scar gates harvest on both the authority
+    /// and the player's prompt. Raw fuel mass varies by the initial stand.
+    pub fn harvest_blocked(self) -> bool {
+        self.char > 0.30 || self.heat > 0.1
+    }
+
+    /// Evaluate from the last observed scar. Applying this repeatedly to a
+    /// rounded result would make recovery depend on the observer's frame rate.
+    pub fn after_sleep(self, elapsed: f32) -> Self {
+        let gap = elapsed.max(0.);
+        Self {
+            heat: self.heat * (1. - gap / 18.).clamp(0., 1.),
+            char: (self.char + self.heat * (gap * 0.12).min(1.) - gap * 0.004).clamp(0., 1.),
+        }
+    }
+
     pub fn centre(index: usize) -> [f32; 2] {
         [index % GRID, index / GRID].map(|i| (i as f32 + 0.5) / GRID as f32)
     }
@@ -125,6 +141,15 @@ impl Woodland {
     /// Apply the same analytical ageing as snapshot restoration, merging
     /// only this fuel cell. A late arrival cannot erase a local fire.
     pub fn age_ember(&mut self, point: [f32; 2], age: f32) -> bool {
+        self.age_disturbance(point, age, true)
+    }
+
+    /// A missed lightning strike leaves a local scar, never a newly active fire.
+    pub fn age_strike(&mut self, point: [f32; 2], age: f32) -> bool {
+        self.age_disturbance(point, age.max(1.), false)
+    }
+
+    fn age_disturbance(&mut self, point: [f32; 2], age: f32, warm: bool) -> bool {
         let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
             return false;
         };
@@ -132,9 +157,9 @@ impl Woodland {
         if base <= 0.005 {
             return false;
         }
-        let age = age.max(0.);
-        let char = ((age * 0.12).min(1.) - age * 0.004).clamp(0., 1.) * base;
-        let heat = (1. - age / 18.).clamp(0., 1.);
+        let scar = Scar { heat: 1., char: 0. }.after_sleep(age);
+        let char = scar.char * base;
+        let heat = if warm { scar.heat } else { 0. };
         let consumed = (char - self.front.char[i]).max(0.).min(self.front.fuel[i]);
         self.front.char[i] += consumed;
         self.front.fuel[i] -= consumed;
@@ -167,12 +192,24 @@ impl Woodland {
     }
 
     pub fn step(&mut self, dt: f32, wind: [f32; 2], rain: f32, stage: impl Fn([f32; 2]) -> f32) {
+        self.step_spatial(dt, wind, |_| rain, stage);
+    }
+
+    pub fn step_spatial(
+        &mut self,
+        dt: f32,
+        wind: [f32; 2],
+        rain_at: impl Fn([f32; 2]) -> f32,
+        stage: impl Fn([f32; 2]) -> f32,
+    ) {
         if !self.awake {
             return;
         }
+        let rains: [f32; CELLS] = std::array::from_fn(|i| rain_at(Scar::centre(i)).clamp(0., 1.));
         let front = &mut self.front;
         let dt = dt.clamp(0., 1.);
         for (i, base) in self.initial.iter().enumerate() {
+            let rain = rains[i];
             let standing = stage(Scar::centre(i)) > base.elevation as f32 + 0.01;
             if standing && front.heat[i] > 0. {
                 front.heat[i] = 0.;
@@ -192,15 +229,16 @@ impl Woodland {
         // player can still outrun the head of a fire on foot. Rain and
         // quenching act immediately, even in a coarse survey.
         let exposure = (1. / front.config.cell_size.sqrt()).min(1.);
-        let wet = f64::from(rain.clamp(0., 1.));
+        let wet = f64::from(rains.iter().sum::<f32>() / CELLS as f32);
         front
-            .step(
+            .step_spatial(
                 f64::from(dt) * (exposure + (1. - exposure) * wet),
                 FrontWeather {
                     wind: Some(wind.map(f64::from)),
-                    rain: rain.clamp(0., 1.).into(),
+                    rain: wet,
                     radiation: None,
                 },
+                &rains,
             )
             .expect("bounded fuel timestep");
         if front.stats.active == 0
@@ -250,6 +288,32 @@ impl Woodland {
             .collect()
     }
 
+    /// Reconstruct fuel moisture at an event after the last saved survey.
+    pub fn moisture_since(&self, point: [f32; 2], cells: &[(u8, u8)], gap: f32) -> f32 {
+        let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
+            return 1.;
+        };
+        let base = self.initial[i].moisture;
+        let saved = cells
+            .iter()
+            .find(|&&(index, _)| usize::from(index) == i)
+            .map_or(base, |&(_, q)| f32::from(q) / 255.);
+        base + (saved - base) * (-0.06 * gap.max(0.)).exp()
+    }
+
+    /// Apply the same sleep ageing when a paused authority resumes ticking.
+    pub fn age_existing(&mut self, gap: f32) {
+        if !self.awake {
+            return;
+        }
+        let encoded = self.visible.clone();
+        let wet = self.wet_cells();
+        self.front.reset();
+        self.awake = false;
+        self.restore(&encoded, gap);
+        self.restore_wet_cells(&wet, gap);
+    }
+
     pub fn restore_wet_cells(&mut self, cells: &[(u8, u8)], gap: f32) {
         let decay = (-0.06 * gap.max(0.)).exp();
         if decay < 0.01 {
@@ -271,15 +335,12 @@ impl Woodland {
         if encoded.len() != CELLS {
             return;
         }
-        let elapsed = gap.max(0.);
         for (i, symbol) in encoded.bytes().enumerate() {
-            let scar = Scar::decode(symbol);
+            let scar = Scar::decode(symbol).after_sleep(gap);
             let cell = self.initial[i];
-            let consumed =
-                (scar.char + scar.heat * (elapsed * 0.12).min(1.) - elapsed * 0.004).clamp(0., 1.);
-            self.front.char[i] = consumed * cell.fuel;
-            self.front.fuel[i] = (1. - consumed) * cell.fuel;
-            self.front.heat[i] = scar.heat * (1. - elapsed / 18.).clamp(0., 1.);
+            self.front.char[i] = scar.char * cell.fuel;
+            self.front.fuel[i] = (1. - scar.char) * cell.fuel;
+            self.front.heat[i] = scar.heat;
         }
         self.awake = true;
         self.encode();
@@ -317,6 +378,24 @@ mod tests {
         assert_eq!(restored.visible, dry.visible);
         restored.restore(&dry.visible, 600.);
         assert!(restored.visible.is_empty());
+    }
+
+    #[test]
+    fn a_shower_quenches_only_the_wet_part_of_the_grid() {
+        let mut woods = forest();
+        assert!(woods.kindle([-14., -2.], 1.));
+        assert!(woods.kindle([14., -2.], 1.));
+        for _ in 0..24 {
+            woods.step_spatial(
+                0.25,
+                [0., 0.],
+                |[u, _]| if u > 0.5 { 1. } else { 0. },
+                |_| -1.,
+            );
+        }
+        assert!(woods.front.sample(-14., -2.).heat > 0.2);
+        assert!(woods.front.sample(14., -2.).heat < 0.04);
+        assert!(woods.front.sample(14., -2.).moisture > 0.3);
     }
 
     #[test]

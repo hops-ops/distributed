@@ -64,6 +64,7 @@ pub(super) struct Landscape {
     seen_embers: Vec<Ember>,
     pending_seams: Vec<SeamInput>,
     fire_until: u32,
+    history_due: bool,
 }
 
 impl Landscape {
@@ -133,6 +134,7 @@ impl Landscape {
             seen_embers: Vec::new(),
             pending_seams: Vec::new(),
             fire_until: 0,
+            history_due: true,
         }
     }
 
@@ -188,6 +190,11 @@ impl Landscape {
         }
         self.woods.restore(&saved.fire, gap);
         self.woods.restore_wet_cells(&saved.wet, gap);
+        self.history_due = false;
+        if gap >= 18. {
+            self.hops = 0;
+        }
+        self.strikes_since(saved.second, false, &saved.wet);
         if gap < 90. {
             self.forge = Workshop::decode(saved.forge);
             self.forge.elapsed = saved.furnace_seconds.clamp(0., 80.).max(self.forge.elapsed);
@@ -223,10 +230,27 @@ impl Landscape {
 
     fn advance_to(&mut self, ms: u64) -> Option<(String, PitMessage)> {
         let ms = ms / 250 * 250;
+        if self.history_due {
+            self.history_due = false;
+            self.strikes_since(self.second.saturating_sub(EMBER_MEMORY), false, &[]);
+        }
         if ms.saturating_sub(self.last_ms) < 250 {
             return None;
         }
-        let dt = (ms.saturating_sub(self.last_ms) as f32 * 0.001).min(1.);
+        let gap = ms.saturating_sub(self.last_ms) as f32 * 0.001;
+        let previous = self.second;
+        let wet = if gap > 1. {
+            self.woods.wet_cells()
+        } else {
+            Vec::new()
+        };
+        if gap > 1. {
+            self.woods.age_existing(gap);
+            if gap >= 18. {
+                self.hops = 0;
+            }
+        }
+        let dt = gap.min(1.);
         self.last_ms = ms;
         self.second = (ms / 1000) as u32;
         let time = ms as f64 * 0.001;
@@ -239,25 +263,22 @@ impl Landscape {
                 self.cracks &= !(1u64 << i);
             }
         }
-        if let Some(tree) = self.sites.tree {
-            // The dry leading edge strikes first. The same cell later
-            // receives the downpour that stops the fire.
-            let front = Front::at(c.seed, living::world(c, tree), time);
-            let peak = front.peak_in();
-            // A band has discrete strike sites. A single storm should
-            // leave unburnt stands between fronts for natural recovery.
-            let chosen = grid::mix(c.seed ^ front.id, 14017, c.x, c.y) % 5 < 2;
-            if chosen
-                && (18.0..=20.0).contains(&peak)
-                && (self.strike == 0 || self.second.saturating_sub(self.strike) > STRIKE_PERIOD)
-            {
-                self.strike = self.second;
-                self.ignite(tree, EMBER_LIMIT);
-            }
-        }
+        self.strikes_since(previous, gap <= 1., &wet);
         let field = self.field;
-        self.woods
-            .step(dt, self.weather.wind, self.weather.rain, |uv| field.at(uv));
+        let c = &self.context;
+        self.woods.step_spatial(
+            dt,
+            self.weather.wind,
+            |uv| {
+                Front::at(
+                    c.seed,
+                    living::world(c, uv.map(|v| (v - 0.5) * ROOM_SIZE)),
+                    time,
+                )
+                .rain
+            },
+            |uv| field.at(uv),
+        );
         if let Some([x, y]) = self.sites.tree {
             if self.woods.front.sample(x.into(), y.into()).heat > 0.45 {
                 self.fruit = self.second.saturating_add(living::FRUIT_TIME);
@@ -274,6 +295,71 @@ impl Landscape {
         }
         self.heat(dt);
         self.windborne()
+    }
+
+    /// The leading edge reaches a tree once per front period. Recover at most
+    /// the two recent events which could still leave visible char. The same
+    /// whole-second time is used by the active and sleeping paths.
+    fn strikes_since(&mut self, from: u32, live: bool, wet: &[(u8, u8)]) {
+        if from >= self.second {
+            return;
+        }
+        let Some(tree) = self.sites.tree else {
+            return;
+        };
+        let c = self.context;
+        let point = living::world(&c, tree);
+        let now = f64::from(self.second);
+        let front = Front::at(c.seed, point, now);
+        let mut latest = (now + front.peak_in() - 20. - 1e-7).ceil();
+        if latest > now {
+            latest -= distributed_game_world::ecology::PERIOD;
+        }
+        let cutoff = from.max(self.second.saturating_sub(EMBER_MEMORY));
+        for when in [latest - distributed_game_world::ecology::PERIOD, latest] {
+            if when <= f64::from(cutoff) || when < 1. {
+                continue;
+            }
+            let event = when as u32;
+            if self.strike != 0 && event <= self.strike.saturating_add(STRIKE_PERIOD) {
+                continue;
+            }
+            let weather = Front::at(c.seed, point, when);
+            if grid::mix(c.seed ^ weather.id, 14017, c.x, c.y) % 5 >= 2 {
+                continue;
+            }
+            self.strike = event;
+            if live && event == self.second {
+                self.ignite(tree, EMBER_LIMIT);
+                continue;
+            }
+            let site = self.woods.front.sample(tree[0].into(), tree[1].into());
+            let moisture = self
+                .woods
+                .moisture_since(tree, wet, event.saturating_sub(from) as f32);
+            let field = living::water_field(&c, when);
+            if weather.rain > 0.60
+                || moisture > 0.74
+                || site.elevation < f64::from(field.at(living::uv(tree)))
+                || site.fuel <= 0.005
+            {
+                continue;
+            }
+            if self
+                .woods
+                .age_strike(tree, self.second.saturating_sub(event) as f32)
+            {
+                self.fruit = self.fruit.max(event.saturating_add(living::FRUIT_TIME));
+                if let Some(garden) = self.sites.garden {
+                    let index = Scar::index(living::uv(tree));
+                    for (i, harvest) in self.harvest.iter_mut().enumerate() {
+                        if Scar::index(living::uv(garden.plot(i))) == index {
+                            *harvest = (*harvest).max(event.saturating_add(living::REGROW[i]));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn heat(&mut self, dt: f32) {
@@ -315,7 +401,7 @@ impl Landscape {
             .expect("fixed heat controls");
         w.heat = metal.heat as f32;
         w.liquid = metal.liquid as f32;
-        if (w.stage == 5 && w.elapsed >= 9.) || w.elapsed >= 80. {
+        if w.expired() {
             *w = Workshop::default();
             self.metal.reset();
         }
@@ -343,7 +429,12 @@ impl Landscape {
 
     fn ignite(&mut self, point: [f32; 2], hops: u8) -> bool {
         let site = self.woods.front.sample(point[0].into(), point[1].into());
-        if self.weather.rain > 0.60
+        let weather = Front::at(
+            self.context.seed,
+            living::world(&self.context, point),
+            self.last_ms as f64 * 0.001,
+        );
+        if weather.rain > 0.60
             || site.moisture > 0.74
             || site.elevation < self.field.at(living::uv(point)) as f64
             || !self.woods.kindle(point, 1.)
@@ -359,21 +450,13 @@ impl Landscape {
     /// notice can reach an awake neighbour; the durable seam carries it
     /// across a cold one without starting its room authority.
     fn windborne(&mut self) -> Option<(String, PitMessage)> {
-        if self.hops == 0
-            || self.ember_until > self.second
-            || self.weather.rain > 0.36
-            || self.woods.front.stats.burning == 0
-        {
+        if self.hops == 0 || self.ember_until > self.second || self.woods.front.stats.burning == 0 {
             return None;
         }
         let front = &self.woods.front;
         let mut best = None;
         let mut score = 0.;
         for (_, (dx, dy)) in DOORWAYS {
-            let speed = dx as f32 * self.weather.wind[0] + dy as f32 * self.weather.wind[1];
-            if speed < 1.5 {
-                continue;
-            }
             for lane in 0..GRID {
                 let a = if dx + dy > 0 { GRID - 1 } else { 0 };
                 let index = if dx != 0 {
@@ -382,7 +465,22 @@ impl Landscape {
                     lane + a * GRID
                 };
                 let heat = front.heat[index];
-                if heat > 0.36 && front.fuel[index] > 0.005 && speed * heat > score {
+                if heat <= 0.36 || front.fuel[index] <= 0.005 {
+                    continue;
+                }
+                let lateral = (lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - ROOM_SIZE * 0.5;
+                let contact = if dx != 0 {
+                    [dx as f32 * ROOM_SIZE * 0.5, lateral]
+                } else {
+                    [lateral, dy as f32 * ROOM_SIZE * 0.5]
+                };
+                let weather = Front::at(
+                    self.context.seed,
+                    living::world(&self.context, contact),
+                    f64::from(self.second),
+                );
+                let speed = dx as f32 * weather.wind[0] + dy as f32 * weather.wind[1];
+                if weather.rain <= 0.36 && speed >= 1.5 && speed * heat > score {
                     let to = (self.context.x + dx, self.context.y + dy);
                     if to.0.abs() > rooms::MAX_ROOM || to.1.abs() > rooms::MAX_ROOM {
                         continue;
@@ -449,6 +547,20 @@ impl Landscape {
         } else {
             [lateral, 18. * dy as f32]
         };
+        let contact = if dx != 0 {
+            [dx as f32 * ROOM_SIZE * 0.5, lateral]
+        } else {
+            [lateral, dy as f32 * ROOM_SIZE * 0.5]
+        };
+        let time = f64::from(ember.sent);
+        let weather = Front::at(
+            self.context.seed,
+            living::world(&self.context, contact),
+            time,
+        );
+        if weather.rain > 0.36 {
+            return;
+        }
         let age = self.second.saturating_sub(ember.sent);
         if age <= EMBER_FLIGHT {
             self.ignite(point, ember.hops);
@@ -456,12 +568,7 @@ impl Landscape {
             // Historical arrival: determine inundation and the storm at the
             // time of ignition. Reconstruct its local char but don't relay
             // expired fire through additional, unobserved rooms.
-            let time = f64::from(ember.sent);
-            let weather = Front::at(
-                self.context.seed,
-                living::world(&self.context, [0.; 2]),
-                time,
-            );
+            let weather = Front::at(self.context.seed, living::world(&self.context, point), time);
             let field = living::water_field(&self.context, time);
             let site = self.woods.front.sample(point[0].into(), point[1].into());
             if weather.rain <= 0.6
@@ -660,8 +767,8 @@ impl Landscape {
         } else {
             self.sites.garden?.plot(i)
         };
-        let cell = self.woods.front.sample(site[0].into(), site[1].into());
-        if self.growth(i) < 1. || cell.char > 0.30 || cell.heat > 0.1 {
+        let scar = Scar::at(&self.woods.visible, living::uv(site));
+        if self.growth(i) < 1. || scar.harvest_blocked() {
             return Some("Still growing");
         }
         if fruit {
@@ -684,8 +791,9 @@ impl Landscape {
         let scar = Scar::at(&self.woods.visible, living::uv(p));
         let burn = scar.heat > 0.42 && state.z > self.field.at(living::uv(p)) - 0.1;
         let point = living::world(&self.context, p);
-        let swirl =
-            (point[0] - self.weather.vortex[0]).hypot(point[1] - self.weather.vortex[1]) < 7.;
+        let front = Front::at(self.context.seed, point, self.last_ms as f64 * 0.001);
+        let swirl = (point[0] - front.vortex[0]).hypot(point[1] - front.vortex[1])
+            < living::VORTEX_HARM_RADIUS;
         i32::from(burn) * 4 + i32::from(swirl) * 5
     }
 }

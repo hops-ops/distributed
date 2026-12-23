@@ -161,6 +161,8 @@ fn snowline(seed: u32, altitude: f32, seconds: f64) -> f32 {
 /// Eight by eight load-bearing ice cells per room. Breaks are a persistent
 /// part of the room, while thickness is evaluated from the local climate.
 pub const ICE_RES: usize = 8;
+/// Upper bound on the visibility and physical lifetime of one broken plate.
+pub const CRACK_SECONDS: u32 = 44;
 pub fn ice_cell(p: [f32; 2]) -> usize {
     let [i, j] =
         uv(p).map(|u| (u * ICE_RES as f32).floor().clamp(0., ICE_RES as f32 - 1.) as usize);
@@ -532,6 +534,8 @@ impl Sites {
 
 pub const FRUIT_TIME: u32 = 65;
 pub const DOUSE_REACH: f32 = 4.7;
+/// Damage radius around the moving vortex, in world metres.
+pub const VORTEX_HARM_RADIUS: f64 = 7.;
 pub const REGROW: [u32; 3] = [46, 72, 36];
 
 /// Distant observers need only these four bytes of cyclic work state.
@@ -543,6 +547,11 @@ pub struct Workshop {
     pub elapsed: f32,
 }
 impl Workshop {
+    /// Unattended work cools and clears the station for the next traveller.
+    pub fn expired(self) -> bool {
+        (self.stage == 5 && self.elapsed >= 9.) || self.elapsed >= 80.
+    }
+
     /// Finish the visible pour and return the crucible before forging.
     pub const POUR_SECONDS: f32 = 3.85;
     /// One complete source hammer cycle, including the final strike.

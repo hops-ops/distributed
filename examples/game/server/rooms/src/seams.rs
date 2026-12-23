@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "room-ecology";
 pub const COMMAND: &str = "room_ecology.disturb";
-pub const CRACK_SECONDS: u32 = 44;
+pub use living::CRACK_SECONDS;
 pub const EMBER_LIMIT: u8 = 2;
 pub const EMBER_FLIGHT: u32 = 12;
 /// A cold room can reconstruct a scar from an older arrival until regrowth.
