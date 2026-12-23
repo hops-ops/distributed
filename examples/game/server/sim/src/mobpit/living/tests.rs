@@ -27,8 +27,8 @@ fn water_is_the_same_on_both_sides_of_a_signed_room_handoff() {
                         let mut p = [across; 2];
                         p[axis] = (dx + dy) as f32 * (arena::HALF + extra);
                         let q = [p[0] - dx as f32 * ROOM_SIZE, p[1] - dy as f32 * ROOM_SIZE];
-                        let lhs = WaterContact::at(&a, first, seconds, p, 0);
-                        let rhs = WaterContact::at(&b, other, seconds, q, 0);
+                        let lhs = WaterContact::at(&a, first, seconds, p, false);
+                        let rhs = WaterContact::at(&b, other, seconds, q, false);
                         assert_eq!(
                             lhs.encode(),
                             rhs.encode(),
@@ -74,7 +74,7 @@ fn a_skiff_and_a_diver_keep_support_through_a_real_deep_gate() {
             let (ctx, ground) = if moved { (&b, &south) } else { (&a, &north) };
             let t = seconds + f64::from(frame) / 30.;
             let field = water_field(ctx, t);
-            let water = WaterContact::at(ctx, field, t, [s.x, s.y], 0);
+            let water = WaterContact::at(ctx, field, t, [s.x, s.y], false);
             assert!(!water.solid);
             s.ambient = water.encode();
             let input = PitInput {

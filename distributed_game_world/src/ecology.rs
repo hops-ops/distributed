@@ -2,8 +2,10 @@
 //! notion of active rooms here. Hosts supply horizontal world metres and
 //! elapsed seconds on one clock, including when a region wakes from storage.
 
+mod catchment;
 mod runoff;
 pub mod woodland;
+pub use catchment::Catchment;
 pub use runoff::{drainage, Runoff, WaterField, MAX_RISE};
 
 /// Period of a succession of fronts, in accelerated game seconds.

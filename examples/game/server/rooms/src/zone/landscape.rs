@@ -17,6 +17,8 @@ use game_sim::{
     },
 };
 
+mod ice;
+use ice::{Plate, PLATES};
 const CRACK_SECONDS: u32 = 44;
 const EMBER_LIMIT: u8 = 2;
 const STRIKE_PERIOD: u32 = 100;
@@ -48,8 +50,8 @@ pub(super) struct Landscape {
     harvest: [u32; 3],
     fruit: u32,
     pub cracks: u64,
-    loads: [f32; 64],
-    thaw: [u32; 64],
+    loads: [f32; PLATES],
+    thaw: [u32; PLATES],
     pub woods: Woodland,
     pub forge: Workshop,
     metal: ThermalBody,
@@ -114,8 +116,8 @@ impl Landscape {
             harvest: [0; 3],
             fruit: 0,
             cracks: 0,
-            loads: [0.; 64],
-            thaw: [0; 64],
+            loads: [0.; PLATES],
+            thaw: [0; PLATES],
             woods,
             forge: Workshop::default(),
             metal: ThermalBody::new(ThermalMaterial::Steel, seed),
@@ -161,9 +163,8 @@ impl Landscape {
         self.hops = saved.hops.min(EMBER_LIMIT);
         let gap = self.second.saturating_sub(saved.second) as f32;
         for (i, t) in saved.cracks {
-            if i < 64 && t > self.second {
-                self.thaw[i as usize] = t.min(self.second.saturating_add(CRACK_SECONDS));
-                self.cracks |= 1u64 << i;
+            if usize::from(i) < PLATES {
+                self.open_plate(usize::from(i), t);
             }
         }
         for (index, value) in saved.pressure {
@@ -217,9 +218,9 @@ impl Landscape {
         let c = &self.context;
         self.field = living::water_field(c, time);
         self.weather = Front::at(c.seed, living::world(c, [0.; 2]), time);
-        for i in 0..64 {
+        for i in 0..PLATES {
             self.loads[i] = (self.loads[i] - dt * 0.035).max(0.);
-            if self.thaw[i] <= self.second {
+            if i < living::ICE_RES * living::ICE_RES && self.thaw[i] <= self.second {
                 self.cracks &= !(1u64 << i);
             }
         }
@@ -446,7 +447,7 @@ impl Landscape {
             self.field,
             self.last_ms as f64 * 0.001,
             [state.x, state.y],
-            self.cracks,
+            self.fractured([state.x, state.y]),
         )
         .encode()
     }
@@ -469,10 +470,13 @@ impl Landscape {
             return false;
         }
         let pos = [state.x, state.y];
-        let i = living::ice_cell(pos);
+        let (owner, local) = living::water_owner(&self.context, pos);
+        let Some(i) = Plate::at(owner, local).slot(self.context) else {
+            return false;
+        };
         let mut column = IceColumn::new(1., 0.);
-        column.thickness = living::ice_thickness(&self.context, pos, self.last_ms as f64 * 0.001);
-        if column.thickness <= 0. || self.cracks & (1u64 << i) != 0 {
+        column.thickness = living::ice_thickness(&owner, local, self.last_ms as f64 * 0.001);
+        if column.thickness <= 0. || self.thaw[i] > self.second {
             return false;
         }
         column.covered = true;
@@ -483,9 +487,7 @@ impl Landscape {
         };
         self.loads[i] += 0.009 + state.vx.hypot(state.vy) * 0.0015;
         if column.impact(impact + self.loads[i] * 4.) {
-            self.thaw[i] = self.second.saturating_add(CRACK_SECONDS);
-            self.loads[i] = 0.;
-            self.cracks |= 1u64 << i;
+            self.open_plate(i, self.second.saturating_add(CRACK_SECONDS));
             return true;
         }
         false

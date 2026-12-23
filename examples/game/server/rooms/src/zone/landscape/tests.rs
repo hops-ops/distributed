@@ -253,3 +253,62 @@ fn embers_move_one_lane_downwind_with_bounded_neighbour_wakeups() {
     last.woods.step(0.25, [-9., 0.], 0., |_| -0.48);
     assert!(last.windborne().is_none());
 }
+
+#[test]
+fn a_fracture_in_the_shared_apron_survives_handoff_without_breaking_the_next_plate() {
+    let mut west = patch(-15, -18, START);
+    let mut east = patch(-14, -18, START);
+    let on_ice = |x| MoveState {
+        x,
+        y: -19.,
+        z: -0.3,
+        travel: living::ICE,
+        ..Default::default()
+    };
+    let before = on_ice(20.25);
+    let after = on_ice(-19.75);
+    let standing = west.ambient(before);
+    assert!(WaterContact::decode(standing).solid);
+    assert_eq!(standing, east.ambient(after));
+    // A player in the outgoing zone dashes a quarter metre into an
+    // adjoining ice plate, before ownership switches at 0.5 m.
+    let dash = PitInput {
+        buttons: PitInput::DASH,
+        ..Default::default()
+    };
+    assert!(west.tread(before, dash));
+    assert_eq!(west.cracks, 0);
+    assert!(!west.fractured([19.75, -19.]));
+    let notices = west.fracture_notices(before);
+    assert_eq!(notices.len(), 3, "one corner overlaps three other surveys");
+    let (_, PitMessage::IceFracture { x, y, cell, until }) = notices
+        .into_iter()
+        .find(|(z, _)| z == "pit.-14.-18")
+        .unwrap()
+    else {
+        panic!("owner must receive the break")
+    };
+    let from = |zone| ZoneSender {
+        zone: room_zone(zone),
+        principal: None,
+    };
+    east.receive_fracture(&from((-16, -18)), x, y, cell, until);
+    east.receive_fracture(&from((-15, -18)), x, y, 63, until);
+    assert_eq!(
+        east.cracks, 0,
+        "reject notifications outside the sender's survey"
+    );
+    let sender = from((-15, -18));
+    east.receive_fracture(&sender, x, y, cell, until);
+    assert_eq!(east.cracks, 1);
+    assert_eq!(east.ambient(after), west.ambient(before));
+    assert!(!WaterContact::decode(east.ambient(after)).solid);
+    for gap in [1, CRACK_SECONDS - 1, CRACK_SECONDS] {
+        let local = reopen(&west, gap);
+        let mut owner = reopen(&east, gap);
+        owner.receive_fracture(&sender, x, y, cell, until);
+        assert_eq!(local.ambient(before), owner.ambient(after));
+        assert_eq!(local.fractured([before.x, before.y]), gap < CRACK_SECONDS);
+        assert_eq!(owner.fractured([after.x, after.y]), gap < CRACK_SECONDS);
+    }
+}

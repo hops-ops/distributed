@@ -500,6 +500,19 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A load-bearing plate in the shared doorway apron broke. Its
+    /// absolute expiry applies at the owner and every overlapping room.
+    #[game_event(id = 15)]
+    IceFracture {
+        /// Canonical east-west room coordinate.
+        x: i32,
+        /// Canonical north-south room coordinate.
+        y: i32,
+        /// Plate within the owner's ice survey.
+        cell: u8,
+        /// Unix second at which the opening refreezes.
+        until: u32,
+    },
     /// A burning particle arrived at one lane of a shared room edge.
     #[game_event(id = 14)]
     Ember {
@@ -1457,6 +1470,9 @@ impl MobPit {
                 p.state.ambient = self.landscape.ambient(p.state);
                 p.state = self.movement.step(p.state, input);
                 let feedback = if self.landscape.tread(p.state, input) {
+                    for (to, notice) in self.landscape.fracture_notices(p.state) {
+                        ctx.send_zone(&to, &notice);
+                    }
                     Some("Ice fractured")
                 } else if action && p.state.travel & rooms::living::MODE == rooms::living::FOOT {
                     self.landscape.action(p.state, &mut p.hp)
@@ -2344,6 +2360,10 @@ impl Zone for MobPit {
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
         match message {
+            PitMessage::IceFracture { x, y, cell, until } => {
+                self.landscape.advance(ctx);
+                self.landscape.receive_fracture(from, x, y, cell, until);
+            }
             PitMessage::Ember { lane, hops, sent } => {
                 self.landscape.advance(ctx);
                 self.landscape.receive(from, lane, hops, sent);
@@ -2445,7 +2465,8 @@ impl Zone for MobPit {
             }
             // Only from the rooms next door (`on_zone_message`), never a
             // service.
-            PitMessage::Ember { .. }
+            PitMessage::IceFracture { .. }
+            | PitMessage::Ember { .. }
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }

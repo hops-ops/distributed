@@ -20,7 +20,8 @@ pub struct Runoff {
 }
 
 impl Runoff {
-    fn mix(self, b: Self, t: f32) -> Self {
+    /// Interpolate two surveyed sites or successive points on a hydrograph.
+    pub fn mix(self, b: Self, t: f32) -> Self {
         let blend = |x: f32, y: f32| x + (y - x) * t;
         Self {
             snow: blend(self.snow, b.snow),
@@ -115,16 +116,10 @@ fn hydrograph(front: Front, cold: f32) -> Runoff {
     read(r as usize).mix(read(r as usize + 1), r.fract() as f32)
 }
 
-/// Sample a watershed. The cold fraction belongs to the contributing
-/// headwaters. Snow delays the crest. The long spatial gradient supplies
-/// a head difference even between short showers.
+/// Local response of the tarn, lake and outlet to precipitation and melt.
+/// Use [super::Catchment] for a routed network including upstream sites.
 pub fn drainage(seed: u32, point: [f64; 2], seconds: f64, cold: f32) -> Runoff {
-    let front = Front::at(seed, point, seconds);
-    let mut result = hydrograph(front, cold);
-    let p = (point[0] * 0.0081 + point[1] * 0.0053 + f64::from(seed % 37)).sin();
-    let q = (point[1] * 0.017 - point[0] * 0.0095).cos();
-    result.rise = (result.rise + (0.031 * p + 0.016 * q) as f32).clamp(-0.04, MAX_RISE);
-    result
+    hydrograph(Front::at(seed, point, seconds), cold.clamp(0., 1.))
 }
 
 /// Symmetric bilinear patch shared by a heightfield, predictor and shader.

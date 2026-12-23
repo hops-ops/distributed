@@ -113,7 +113,9 @@ pub fn garden_on(
     best
 }
 use super::{arena, drainage::BASIN, PitInput, PitState, ROOM_SIZE};
-use distributed_game_world::ecology::{drainage, Front, WaterField};
+use distributed_game_world::ecology::{Front, WaterField};
+mod catchment;
+pub use catchment::{runoff, water_field};
 
 /// Use double precision before combining a floating origin with a local point.
 pub fn world(ctx: &PitRoomContext, local: [f32; 2]) -> [f64; 2] {
@@ -149,31 +151,11 @@ pub fn altitude(seed: u32, point: [f64; 2]) -> f32 {
 /// Fraction of meltwater supplied by uplands. Glacier country persists
 /// throughout the summer while marginal lochs freeze seasonally.
 pub fn cold(seed: u32, point: [f64; 2], seconds: f64) -> f32 {
-    let altitude = altitude(seed, point);
-    let summer = (year(seed, seconds) * std::f32::consts::TAU - 0.55).sin();
-    super::ease((altitude - (0.564 + 0.069 * summer)) / 0.152)
+    snowline(seed, altitude(seed, point), seconds)
 }
 
-pub fn water_field(ctx: &PitRoomContext, seconds: f64) -> WaterField {
-    WaterField(std::array::from_fn(|i| {
-        let point = world(
-            ctx,
-            [
-                if i & 1 == 0 {
-                    -arena::HALF
-                } else {
-                    arena::HALF
-                },
-                if i & 2 == 0 {
-                    -arena::HALF
-                } else {
-                    arena::HALF
-                },
-            ],
-        );
-        let watershed = drainage(ctx.seed, point, seconds, cold(ctx.seed, point, seconds));
-        BASIN.level() + watershed.rise
-    }))
+fn snowline(seed: u32, altitude: f32, seconds: f64) -> f32 {
+    super::ease((altitude - snowline_height(seed, seconds)) / 0.152)
 }
 
 /// Eight by eight load-bearing ice cells per room. Breaks are a persistent
@@ -189,33 +171,10 @@ pub fn ice_center(index: usize) -> [f32; 2] {
         .map(|c| (c as f32 + 0.5) * ROOM_SIZE / ICE_RES as f32 - arena::HALF)
 }
 
-/// Fractional pack density. Cache only over short time spans: the
-/// regional snowline still moves, even while the room is vacant.
-pub fn ice_cover(ctx: &PitRoomContext, at: [f32; 2], seconds: f64) -> f32 {
-    let point = world(ctx, at);
-    let chill = cold(ctx.seed, point, seconds);
-    if chill < 0.17 {
-        return 0.;
-    }
-    let sample = super::drainage::survey(ctx.seed, (ctx.x, ctx.y), at[0], at[1]);
-    let edge = grid::noise(
-        ctx.seed,
-        988,
-        (ctx.x, ctx.y),
-        ((at[0] + 20.) * 0.8, (at[1] + 20.) * 0.8),
-        4,
-    ) - 0.5;
-    super::ease((chill - 0.34 + edge * 0.22 - sample.flow * 0.19 - sample.sea * 0.16) * 2.5)
-}
-
-pub fn ice_thickness(ctx: &PitRoomContext, at: [f32; 2], seconds: f64) -> f32 {
-    let cover = ice_cover(ctx, at, seconds);
-    if cover < 0.5 {
-        0.
-    } else {
-        0.016 + 0.056 * (cover - 0.5)
-    }
-}
+mod ice;
+pub use ice::{
+    ice_cover, ice_thickness, snowline_height, thickness_for_cover, IceSite, SOLID_COVER,
+};
 
 /// Contact thresholds in metres, shared by command prediction and prompts.
 pub const SWIM_DEPTH: f32 = 1.04;
@@ -242,7 +201,7 @@ pub struct WaterContact {
 /// A sample in the two-metre handoff apron belongs to the patch on
 /// the physical side of the seam. Smooth the normal gradient with the
 /// neighbouring patch to avoid an impulse as a vessel crosses the line.
-fn water_owner(ctx: &PitRoomContext, point: [f32; 2]) -> (PitRoomContext, [f32; 2]) {
+pub fn water_owner(ctx: &PitRoomContext, point: [f32; 2]) -> (PitRoomContext, [f32; 2]) {
     let [dx, dy] = point.map(|v| ((v + arena::HALF) / ROOM_SIZE).floor() as i32);
     let p = [
         point[0] - dx as f32 * ROOM_SIZE,
@@ -291,7 +250,7 @@ impl WaterContact {
         field: WaterField,
         seconds: f64,
         position: [f32; 2],
-        cracks: u64,
+        fractured: bool,
     ) -> Self {
         let (owner, p) = water_owner(ctx, position);
         let center = if owner.x == ctx.x && owner.y == ctx.y {
@@ -300,8 +259,7 @@ impl WaterContact {
             water_field(&owner, seconds)
         };
         let (level, slope) = stage_and_slope(owner, center, seconds, p);
-        let solid =
-            cracks & (1u64 << ice_cell(position)) == 0 && ice_thickness(&owner, p, seconds) > 0.;
+        let solid = !fractured && ice_thickness(&owner, p, seconds) > 0.;
         let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
         let channel = super::drainage::survey(owner.seed, (owner.x, owner.y), p[0], p[1]);
         let speed = (0.42 + 0.58 * channel.flow) * 550.;
