@@ -125,21 +125,29 @@ pub fn reef_crust(
 }
 
 impl Painter<'_> {
-    /// Very thin branches sit in the fan's plane. This preserves the
-    /// silhouette of a porous sea fan with two faces per fine branchlet.
-    pub(super) fn fan_twig(&mut self, a: Vec3, b: Vec3, width: f32, color: Rgb) {
-        let direction = normalize(sub(b, a));
-        let side = mul(normalize([-direction[1], direction[0], 0.]), width);
-        let i = self.point(sub(a, side), shade(color, 0.83), Organ::Tissue, [0., 0.]);
-        let j = self.point(add(a, side), shade(color, 0.94), Organ::Tissue, [1., 0.]);
-        let k = self.point(add(b, mul(side, 0.32)), color, Organ::Tissue, [1., 1.]);
-        let l = self.point(
-            sub(b, mul(side, 0.32)),
-            shade(color, 1.07),
-            Organ::Tissue,
-            [0., 1.],
-        );
+    /// Thin fan ribs follow the folded frond with tapered, continuous
+    /// edges. The adjacent vein tips share the same actual junctions.
+    fn fan_vein(&mut self, a: Vec3, b: Vec3, widths: [f32; 2], color: Rgb) {
+        let axis = normalize(sub(b, a));
+        let side = normalize([-axis[1], axis[0], 0.]);
+        let left = mul(side, widths[0]);
+        let right = mul(side, widths[1]);
+        let i = self.point(sub(a, left), shade(color, 0.79), Organ::Tissue, [0., 0.]);
+        let j = self.point(add(a, left), shade(color, 0.94), Organ::Tissue, [1., 0.]);
+        let k = self.point(add(b, right), shade(color, 1.13), Organ::Tissue, [1., 1.]);
+        let l = self.point(sub(b, right), shade(color, 0.97), Organ::Tissue, [0., 1.]);
         self.mesh.quad(i, j, k, l);
+    }
+
+    /// Terminal branchlets and the compact lattice can use a single
+    /// triangular ribbon, keeping fine contours in a low face budget.
+    fn fan_tip(&mut self, a: Vec3, b: Vec3, width: f32, color: Rgb) {
+        let axis = normalize(sub(b, a));
+        let edge = mul(normalize([-axis[1], axis[0], 0.]), width);
+        let i = self.point(sub(a, edge), shade(color, 0.87), Organ::Tissue, [0., 0.]);
+        let j = self.point(add(a, edge), color, Organ::Tissue, [1., 0.]);
+        let k = self.point(b, shade(color, 1.14), Organ::Tissue, [0.5, 1.]);
+        self.mesh.tri(i, j, k);
     }
 
     /// A curved, continuously tapering shoot. Thick basal arms use welded
@@ -304,92 +312,129 @@ impl Painter<'_> {
         }
     }
 
-    /// Gorgonian fans branch from a staggered central axis into curved
-    /// primary forks, with interlacing subdivisions in their own plane.
-    /// The lowest tier retains the lace rather than a handful of spokes.
+    /// A gorgonian grows a continuous folded lattice from a short
+    /// attached foot. Main ribs, staggered cross-veins and fine inner
+    /// forks preserve coherent openings at every detail level.
     pub(super) fn sea_fan(&mut self) {
-        let sway = (self.rnd(0x57) - 0.5) * 0.18;
-        let trunk = [[0., -0.01, 0.], [sway * 0.4, 0.20, 0.012], [sway, 0.42, 0.]];
-        if self.detail == Detail::Stand {
-            self.coral_limb(
-                trunk[0],
-                trunk[2],
-                [0.055, 0.013],
-                shade(self.leaf, 0.78),
-                false,
-            );
-        } else {
-            self.algal_shoot(trunk, [0.055, 0.031, 0.013], shade(self.leaf, 0.78), true);
-        }
-        let arms = self.count([4, 5, 6, 8, 10]);
-        let mut previous = None;
-        for i in 0..arms {
-            let key = i as u32;
-            let a = (i as f32 / (arms - 1) as f32 - 0.5) * 2.40;
-            let attachment =
-                (0.24 + 0.34 * (1. - a.abs() / 1.20) + 0.12 * self.rnd(key + 0x13)).clamp(0., 1.);
-            let base = add(mul(trunk[1], 1. - attachment), mul(trunk[2], attachment));
-            let drift = (self.rnd(key + 0x21) - 0.5) * 0.055;
-            let middle = [
-                sway + a.sin() * (0.24 + 0.06 * self.rnd(key + 0x71)),
-                0.51 + 0.14 * a.cos(),
-                drift,
-            ];
-            let tip = [
-                sway + a.sin() * (0.48 + 0.12 * self.rnd(key + 0x23)),
-                0.70 + 0.25 * a.cos() + 0.035 * self.rnd(key + 0x25),
-                drift * 1.35,
-            ];
-            if self.detail < Detail::Mid || (self.detail == Detail::Mid && i % 3 != 1) {
-                self.fan_twig(base, middle, 0.017, self.leaf);
-                self.fan_twig(middle, tip, 0.010, mix(self.leaf, self.tip, 0.46));
-            } else {
-                self.algal_shoot([base, middle, tip], [0.022, 0.013, 0.003], self.leaf, true);
+        let drift = (self.rnd(0x57) - 0.5) * 0.18;
+        let phase = self.rnd(0xb1) * TAU;
+        let width = 0.48 + 0.09 * self.rnd(0x81);
+        let length = 0.83 + 0.12 * self.rnd(0x73);
+        let neck = [drift * 0.12, 0.14, 0.];
+        let node = |u: f32, t: f32| {
+            let lobes = (u * 6.7 + phase).sin() * 0.037 + (u * 12.9 + phase * 0.42).cos() * 0.018;
+            let silhouette = 1. - 0.28 * u * u + 0.05 * u + lobes;
+            let spread = t * (1.62 - 0.62 * t);
+            let x = width * u * spread + drift * t * (1. - 0.53 * u.abs());
+            let warp = t
+                * (0.061 * (u * 4.7 + phase + t * 1.4).sin()
+                    + 0.019 * (u * 9.8 - t * 3.7 + phase).cos());
+            [
+                neck[0] + x,
+                neck[1] + (length - neck[1]) * t * silhouette,
+                warp,
+            ]
+        };
+        self.coral_limb(
+            [0., -0.01, 0.],
+            neck,
+            [0.033, 0.009],
+            shade(self.leaf, 0.72),
+            false,
+        );
+
+        let arms = self.count([5, 6, 7, 9, 11]);
+        let segments = self.count([2, 3, 4, 5, 7]);
+        let mut scaffold = [[[0.; 3]; 8]; 11];
+        for (i, spoke) in scaffold[..arms].iter_mut().enumerate() {
+            let u = 2. * i as f32 / (arms - 1) as f32 - 1.;
+            for (j, point) in spoke[..=segments].iter_mut().enumerate() {
+                *point = node(u, j as f32 / segments as f32);
             }
-            let heading = normalize(sub(tip, middle));
-            let cross = normalize([-heading[1], heading[0], 0.]);
-            let subdivisions = self.count([1, 2, 3, 4, 5]);
-            for j in 0..subdivisions {
-                let t = 0.13 + 0.79 * j as f32 / subdivisions as f32;
-                let at = add(mul(middle, 1. - t), mul(tip, t));
-                for side in [-1., 1.] {
-                    let branch_key = key * 29 + j as u32;
-                    let length = (0.065 + 0.105 * self.rnd(branch_key + 0xa7)) * (1. - 0.49 * t);
-                    let elbow = add(
-                        add(at, mul(cross, side * length * 0.46)),
-                        mul(heading, 0.040),
-                    );
-                    let end = add(
-                        add(at, mul(cross, side * length)),
-                        mul(heading, 0.080 + 0.02 * self.rnd(branch_key + 0x45)),
-                    );
-                    let w = 0.008 * (1. - 0.48 * t);
-                    let color = mix(self.leaf, self.tip, 0.35 + 0.46 * t);
-                    if self.detail == Detail::Stand {
-                        self.fan_twig(at, end, w, color);
-                    } else {
-                        self.fan_twig(at, elbow, w, color);
-                        self.fan_twig(elbow, end, w * 0.62, color);
-                    }
-                    if self.detail >= Detail::Far && (j % 2 == 0 || self.detail >= Detail::Mid) {
-                        let end = add(
-                            add(elbow, mul(heading, 0.077)),
-                            mul(cross, side * length * 0.24),
+        }
+        let spokes = &scaffold[..arms];
+        for spoke in spokes {
+            for j in 0..segments {
+                let t = j as f32 / segments as f32;
+                let q = (j + 1) as f32 / segments as f32;
+                let radius = |t: f32| 0.014 * (1. - 0.83 * t);
+                self.fan_vein(
+                    spoke[j],
+                    spoke[j + 1],
+                    [radius(t), radius(q)],
+                    mix(self.leaf, self.tip, 0.16 + 0.56 * t),
+                );
+            }
+        }
+        // Cross-vein junctions lie on the actual linearly sampled
+        // scaffold at this LOD. They cannot float away from its ribs.
+        let sample = |spoke: &[Vec3], t: f32| {
+            let at = t * segments as f32;
+            let j = (at.floor() as usize).min(segments - 1);
+            add(
+                mul(spoke[j], 1. - (at - j as f32)),
+                mul(spoke[j + 1], at - j as f32),
+            )
+        };
+        let bridges = self.count([2, 3, 4, 5, 7]);
+        for (i, pair) in spokes.windows(2).enumerate() {
+            let u = (2. * (i as f32 + 0.5) / (arms - 1) as f32) - 1.;
+            let mut previous = None;
+            for j in 0..bridges {
+                let t = 0.36 + 0.56 * j as f32 / (bridges - 1) as f32;
+                let stagger = 0.055 * if (i + j) % 2 == 0 { 1. } else { -1. };
+                let left = sample(&pair[0], (t - stagger).clamp(0., 1.));
+                let right = sample(&pair[1], (t + stagger).clamp(0., 1.));
+                // The diamond junctions bend with the fan's own cupped
+                // surface, and alternate in height by sector.
+                let mid = add(mul(add(left, right), 0.25), mul(node(u, t + 0.025), 0.5));
+                let w = 0.0065 * (1. - 0.47 * t);
+                let color = mix(self.leaf, self.tip, 0.24 + 0.56 * t);
+                if self.detail == Detail::Stand {
+                    self.fan_tip(left, mid, w, color);
+                    self.fan_tip(right, mid, w, color);
+                } else {
+                    self.fan_vein(left, mid, [w, w * 0.65], color);
+                    self.fan_vein(right, mid, [w, w * 0.65], color);
+                    if let Some(old) = previous {
+                        self.fan_vein(
+                            old,
+                            mid,
+                            [w * 0.56, w * 0.43],
+                            mix(self.leaf, self.tip, 0.48),
                         );
-                        self.fan_twig(elbow, end, w * 0.40, shade(self.tip, 0.97));
+                    }
+                    // Tiny forks split the openings asymmetrically at the
+                    // upper edge, forming the recognizable gorgonian lace.
+                    if self.detail >= Detail::Mid || j % 2 == 1 {
+                        let from = add(mul(left, 0.48), mul(mid, 0.52));
+                        let target = node(u - 0.10 / (arms - 1) as f32, (t + 0.12).min(1.));
+                        self.fan_tip(from, target, w * 0.53, shade(self.tip, 0.98));
+                    }
+                    if self.detail >= Detail::Near {
+                        let from = add(mul(right, 0.52), mul(mid, 0.48));
+                        let target = node(u + 0.17 / (arms - 1) as f32, (t + 0.10).min(1.));
+                        self.fan_tip(from, target, w * 0.47, shade(self.tip, 1.05));
                     }
                 }
+                previous = Some(mid);
             }
-            let join = add(mul(middle, 0.55), mul(tip, 0.45));
-            if let Some(old) = previous {
-                self.fan_twig(old, join, 0.0049, mix(self.leaf, self.tip, 0.42));
-            }
-            previous = Some(join);
+        }
+        // Fine terminal branchlets finish the curved fan edge without
+        // covering its open water pockets with a solid sheet.
+        for i in [0, arms - 1] {
+            let u = if i == 0 { -1. } else { 1. };
+            let tip = node(u * 1.025, 0.98);
+            let from = sample(&spokes[i], 0.78);
+            self.fan_tip(
+                from,
+                add(tip, [u * 0.034, -0.022, 0.01 * u]),
+                0.005,
+                self.tip,
+            );
         }
     }
 
-    /// Brain coral's convoluted ridges are welded into the dome itself.
-    /// The lower tiers retain a curved, textured hemispheric silhouette.
     pub(super) fn brain_coral(&mut self) {
         let sides = self.count([10, 14, 18, 24, 32]) as u32;
         let bands = self.count([2, 3, 4, 6, 9]) as u32;
@@ -547,6 +592,56 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sea_fan_compact_lace_preserves_full_folded_outline_and_budget() {
+        for seed in [3, 41, 713, 1239, 39_000] {
+            let mut root = Root::new(Species::SeaFan, [0., -2., 0.], seed);
+            root.height = 0.85;
+            root.water_depth = 1.52;
+            root.yaw = 0.;
+            let compact = get_plant_data(&root, Detail::Stand);
+            assert_eq!(compact.triangle_count(), 44);
+            // The trunk occupies only the short foot. Broad ribs and
+            // bridges meet across the upper half of the folded fan.
+            let p = compact.positions.as_chunks::<3>().0;
+            let bounds = |axis: usize| {
+                let low = p.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+                let high = p.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
+                high - low
+            };
+            assert!(bounds(0) > 0.64 && bounds(1) > 0.64 && bounds(2) > 0.07);
+            let cross_veins = compact
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|tri| {
+                    let [a, b, c] = tri.map(|i| p[i as usize]);
+                    let x = (a[0] - b[0])
+                        .abs()
+                        .max((a[0] - c[0]).abs())
+                        .max((b[0] - c[0]).abs());
+                    let y = a[1].min(b[1]).min(c[1]) - root.position[1];
+                    x > 0.04 && y > 0.30 * root.height
+                })
+                .count();
+            assert!(cross_veins >= 16);
+            let far = get_plant_data(&root, Detail::Far);
+            let mid = get_plant_data(&root, Detail::Mid);
+            let near = get_plant_data(&root, Detail::Near);
+            assert!(far.triangle_count() <= 148);
+            assert!(mid.triangle_count() <= 317);
+            assert!(near.triangle_count() <= 600);
+            assert!(
+                compact.triangle_count() < far.triangle_count()
+                    && far.triangle_count() < mid.triangle_count()
+            );
+            assert!(p.iter().all(|p| p[1] < -0.48));
+            assert!(compact.normals().iter().all(|v| v.is_finite()));
+            assert_eq!(compact, get_plant_data(&root, Detail::Stand));
+        }
+    }
+
     #[test]
     fn affordable_underwater_crowns_keep_curved_ribbons_and_branching_relief() {
         for detail in [Detail::Stand, Detail::Far, Detail::Mid] {

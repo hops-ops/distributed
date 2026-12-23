@@ -447,17 +447,27 @@ impl Painter<'_> {
     /// Sculpt the hand-shaped fig lamina around a folded central rib. The
     /// lobes remain discernible at field distance; nearby leaves add the
     /// intervening smaller lobes and valleys.
-    fn fig_leaf(&mut self, p: Vec3, a: f32, span: f32, tilt: f32, color: Rgb) {
-        let width = span * 0.46;
-        let side = ray(a + TAU * 0.25);
-        let point = |t: f32, w: f32| {
-            add(
-                radial(p, a, span * t, tilt * t - width * w.abs() * 0.19),
-                mul(side, width * w),
+    fn fig_leaf(&mut self, p: Vec3, a: f32, span: f32, tilt: f32, roll: f32, color: Rgb) {
+        let width = span * 0.48;
+        let flat = ray(a + TAU * 0.25);
+        let side = [flat[0] * roll.cos(), roll.sin(), flat[2] * roll.cos()];
+        // The blade arches out of its petiole before the distal lobes
+        // curl down. Rolling the lamina gives the leaf spray volume even
+        // in the side view of a low-spreading orchard crown.
+        let axis = |t: f32| {
+            radial(
+                p,
+                a,
+                span * t,
+                tilt * t + 0.13 * span * (std::f32::consts::PI * t).sin() - 0.10 * span * t.powi(3),
             )
         };
+        let point = |t: f32, w: f32| {
+            let fold = width * w.abs() * (0.14 + 0.18 * t);
+            add(add(axis(t), [0., -fold, 0.]), mul(side, width * w))
+        };
         let ridge = self.point(
-            radial(p, a, span * 0.43, tilt * 0.43 + width * 0.18),
+            add(axis(0.43), [0., width * 0.18, 0.]),
             shade(color, 1.10),
             Organ::Leaf,
             [0.5, 0.43],
@@ -530,7 +540,7 @@ impl Painter<'_> {
             [drift, 0.40, 0.022],
             [drift + 0.018, 0.61, 0.005],
         ];
-        let radii = [0.083, 0.056, 0.046, 0.028];
+        let radii = [0.083, 0.051, 0.035, 0.020];
         for i in 0..3 {
             self.branch_tube(trunk[i], trunk[i + 1], radii[i], radii[i + 1], bark);
         }
@@ -550,32 +560,46 @@ impl Painter<'_> {
         for i in 0..branches {
             let key = i as u32;
             let a = i as f32 * 2.399 + (self.rnd(key + 0x14) - 0.5) * 0.60;
-            let t = 0.15 + 0.83 * self.rnd(key + 0x32);
+            // Lower spreading scaffold branches, middle boughs and an
+            // offset upper crown interleave around the single clear bole.
+            // Their woody joints never depend on the seasonal leaf count.
+            let tier = (i % 3) as f32 * 0.5;
+            let t = 0.10 + 0.65 * tier + 0.18 * self.rnd(key + 0x32);
             let parent = add(mul(trunk[2], 1. - t), mul(trunk[3], t));
-            let knee = radial(parent, a, 0.13 + 0.07 * self.rnd(key + 0x81), 0.14);
+            let knee = radial(
+                parent,
+                a,
+                0.12 + 0.07 * self.rnd(key + 0x81) - 0.025 * tier,
+                0.105 + 0.055 * tier,
+            );
             let tip = radial(
                 [0., 0., 0.],
-                a + 0.13 * (self.rnd(key + 0x41) - 0.5),
-                0.31 + 0.16 * self.rnd(key + 0x51),
-                0.72 + 0.22 * self.rnd(key + 0x53),
+                a + 0.20 * (self.rnd(key + 0x41) - 0.5),
+                0.35 - 0.14 * tier + 0.14 * self.rnd(key + 0x51),
+                0.65 + 0.22 * tier + 0.075 * self.rnd(key + 0x53),
             );
-            let width = 0.024 + 0.009 * self.rnd(key + 0x95);
+            let width = 0.020 + 0.007 * self.rnd(key + 0x95);
             self.branch_tube(parent, knee, width, width * 0.58, bark);
             self.branch_tube(knee, tip, width * 0.58, 0.006, shade(bark, 1.08));
             let forks = self.count([2, 2, 3, 4, 5]);
             for j in 0..forks {
                 let branch_key = (i * 41 + j) as u32;
                 let side = a + if j % 2 == 0 { 0.91 } else { -0.93 };
-                let t = 0.24 + 0.76 * j as f32 / forks as f32;
+                let t = 0.16 + 0.75 * j as f32 / (forks - 1) as f32;
                 let from = add(mul(knee, 1. - t), mul(tip, t));
                 let at = radial(
                     from,
                     side,
-                    0.09 + 0.09 * self.rnd(branch_key + 0x19),
-                    0.025 + 0.085 * self.rnd(branch_key + 0x79),
+                    0.085 + 0.077 * self.rnd(branch_key + 0x19),
+                    -0.012 + 0.095 * self.rnd(branch_key + 0x79),
                 );
-                self.branch_tube(from, at, 0.009, 0.003, bark);
-                let shoot = radial(at, side - 0.66, 0.075, 0.032);
+                self.branch_tube(from, at, 0.0075, 0.0028, bark);
+                let shoot = radial(
+                    at,
+                    side - 0.66,
+                    0.060 + 0.024 * self.rnd(branch_key + 0x34),
+                    0.015 + 0.035 * self.rnd(branch_key + 0x56),
+                );
                 self.stem(at, shoot, 0.0038, bark, Organ::Stem);
                 if cover <= 0.001 && !ready {
                     continue;
@@ -590,22 +614,43 @@ impl Painter<'_> {
                     if self.rnd(leaf_key + 0x4610) >= cover {
                         continue;
                     }
-                    let anchor = if k % 2 == 0 { at } else { shoot };
-                    let az = side + k as f32 * 2.399 + (self.rnd(leaf_key + 0x26) - 0.5) * 0.49;
+                    // Real leaves occupy successive nodes of each
+                    // lateral twig, including the shaded inner foliage.
+                    let anchor = match k % 4 {
+                        0 => add(mul(from, 0.48), mul(at, 0.52)),
+                        1 => add(mul(from, 0.18), mul(at, 0.82)),
+                        2 => at,
+                        _ => add(mul(at, 0.25), mul(shoot, 0.75)),
+                    };
+                    let az = side + k as f32 * 2.399 + (self.rnd(leaf_key + 0x26) - 0.5) * 0.55;
+                    let inner = k % 4 < 2;
+                    let span =
+                        0.070 + 0.039 * self.rnd(leaf_key + 0x74) + if inner { 0.014 } else { 0. };
                     let p = radial(
                         anchor,
                         az,
-                        0.012 + 0.022 * self.rnd(leaf_key + 0x51),
-                        0.001 - 0.02 * self.rnd(leaf_key + 0x57),
+                        0.019 + 0.023 * self.rnd(leaf_key + 0x51),
+                        if inner { -0.018 } else { 0.003 } - 0.017 * self.rnd(leaf_key + 0x57),
                     );
-                    let span = 0.064 + 0.041 * self.rnd(leaf_key + 0x74);
-                    self.stem(anchor, p, 0.0022, bark, Organ::Stem);
+                    let tilt = span
+                        * if inner {
+                            -0.48 + 0.86 * self.rnd(leaf_key + 0x19)
+                        } else {
+                            -0.67 + 1.28 * self.rnd(leaf_key + 0x19)
+                        };
+                    let roll = (self.rnd(leaf_key + 0x109) - 0.5) * 1.2;
+                    self.stem(anchor, p, 0.0022, mix(bark, self.leaf, 0.38), Organ::Stem);
                     self.fig_leaf(
                         p,
                         az,
                         span,
-                        0.025 - 0.055 * self.rnd(leaf_key + 0x19),
-                        mix(self.leaf, self.tip, 0.21 * self.rnd(leaf_key + 0x716)),
+                        tilt,
+                        roll,
+                        mix(
+                            shade(self.leaf, if inner { 0.91 } else { 1. }),
+                            self.tip,
+                            0.16 + 0.25 * self.rnd(leaf_key + 0x716),
+                        ),
                     );
                 }
                 if (!winter || self.root.state.cultivated)
@@ -623,7 +668,12 @@ impl Painter<'_> {
                             continue;
                         }
                         let from = if k == 0 { at } else { shoot };
-                        let pos = radial(from, side + k as f32 * 1.52, 0.025, -0.047);
+                        let pos = radial(
+                            from,
+                            side + k as f32 * 1.52,
+                            0.028 + 0.015 * self.rnd(fruit_key + 0x54),
+                            -0.043 - 0.026 * self.rnd(fruit_key + 0x59),
+                        );
                         self.stem(from, pos, 0.0028, bark, Organ::Stem);
                         let color = mix(
                             self.leaf,
@@ -639,7 +689,7 @@ impl Painter<'_> {
                             &[(-1., 0.), (-0.72, 0.74), (-0.1, 1.), (0.6, 0.48), (1., 0.)];
                         self.hull(
                             pos,
-                            [0.015 * size, 0.022 * size, 0.015 * size],
+                            [0.0125 * size, 0.018 * size, 0.0125 * size],
                             FIG,
                             0,
                             shade(color, 1.07 + 0.17 * self.rnd(fruit_key + 0x49)),
@@ -1424,6 +1474,65 @@ impl Painter<'_> {
                 );
                 self.sphere(p, [0.008, 0.011, 0.008], pigment(0xe2c47c), Organ::Kernel);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orchard_leaf_sprays_fill_multiple_crown_layers_without_growing_the_mesh_budget() {
+        for seed in [3, 713, 879, 4595, 39_000] {
+            let mut root = Root::new(Species::Fig, [1., 0.25, -3.], seed);
+            root.height = 3.4;
+            root.state.cultivated = true;
+            root.state.maturity = 0.82;
+            root.state.season = Season::Summer;
+            let summer = get_plant_data(&root, Detail::Near);
+            assert!((2500..10_000).contains(&summer.triangle_count()));
+            let normals = summer.normals();
+            let leaves: Vec<_> = summer
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(normals.as_chunks::<3>().0)
+                .zip(&summer.organs)
+                .filter(|(_, organ)| **organ == Organ::Leaf)
+                .map(|((&p, &n), _)| ((p[1] - root.position[1]) / root.height, n[1].abs()))
+                .collect();
+            assert!(leaves.len() > 2200);
+            assert!(leaves.iter().filter(|(y, _)| *y < 0.68).count() > leaves.len() / 12);
+            assert!(leaves.iter().filter(|(y, _)| *y > 0.81).count() > leaves.len() / 12);
+            assert!(leaves.iter().filter(|(_, ny)| *ny < 0.82).count() > leaves.len() / 8);
+            let fruit = |mesh: &Mesh| {
+                mesh.positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(&mesh.organs)
+                    .filter_map(|(&point, &organ)| (organ == Organ::Fruit).then_some(point))
+                    .collect::<Vec<_>>()
+            };
+            let ripe = fruit(&summer);
+            assert!(!ripe.is_empty());
+            root.state.season = Season::Winter;
+            let winter = get_plant_data(&root, Detail::Near);
+            assert!(!winter.organs.contains(&Organ::Leaf));
+            assert_eq!(fruit(&winter), ripe);
+            root.state.season = Season::Summer;
+            root.state.fruit = 0.;
+            let picked = get_plant_data(&root, Detail::Near);
+            assert!(!picked.organs.contains(&Organ::Fruit));
+            assert_eq!(
+                picked.organs.iter().filter(|&&o| o == Organ::Leaf).count(),
+                leaves.len()
+            );
+            root.state.recover(0.1, 0.8);
+            let charred = get_plant_data(&root, Detail::Near);
+            assert!(charred.triangle_count() < picked.triangle_count());
         }
     }
 }
