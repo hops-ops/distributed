@@ -2,7 +2,7 @@
 //! Survey the adjoining land and water, independent of the resident room,
 //! selected material, building reference, season or camera position.
 use super::*;
-use game_sim::mobpit::{drainage::survey, ROOM_SIZE};
+use game_sim::mobpit::{boss_room, drainage::survey, hood_of, open_sides, MAX_ROOM, ROOM_SIZE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Treatment {
@@ -226,11 +226,15 @@ pub(super) fn lintel(mesh: &mut Architecture, center: Point, angle: f32, biome: 
 
 /// A square corner consists of four disjoint quadrant meshes. Their
 /// shared edge coordinates and rock profile use the same southwest key.
-fn corner_style(ctx: &PitRoomContext, piece: &WallPiece) -> Span {
-    let owner = (
+fn corner_owner(ctx: &PitRoomContext, piece: &WallPiece) -> (i32, i32) {
+    (
         ctx.x.wrapping_sub(i32::from(piece.x < 0.)),
         ctx.y.wrapping_sub(i32::from(piece.y < 0.)),
-    );
+    )
+}
+
+fn corner_style(ctx: &PitRoomContext, piece: &WallPiece) -> Span {
+    let owner = corner_owner(ctx, piece);
     let seed = grid::mix(ctx.seed, 7229, owner.0, owner.1);
     let (height, moisture, biome) = climate(ctx, owner, [HALF; 2]);
     let water = survey(ctx.seed, owner, HALF, HALF);
@@ -244,6 +248,149 @@ fn corner_style(ctx: &PitRoomContext, piece: &WallPiece) -> Span {
     }
 }
 
+/// A true isolated corner is shared by four open sea approaches. A corner
+/// alongside a wall, near protected combat rooms, or above a dry bank
+/// keeps its existing post, including the joints to its masonry spans.
+fn isolated_skerry(ctx: &PitRoomContext, piece: &WallPiece, style: Span) -> bool {
+    if style.sea < 0.8 {
+        return false;
+    }
+    let (x, y) = corner_owner(ctx, piece);
+    let rooms = [
+        (x, y),
+        (x.wrapping_add(1), y),
+        (x, y.wrapping_add(1)),
+        (x.wrapping_add(1), y.wrapping_add(1)),
+    ];
+    if !rooms
+        .iter()
+        .zip([[17.5, 17.5], [-17.5, 17.5], [17.5, -17.5], [-17.5, -17.5]])
+        .all(|(&cell, [u, v])| {
+            cell.0.unsigned_abs().max(cell.1.unsigned_abs()) <= MAX_ROOM as u32
+                && cell.0.unsigned_abs().saturating_add(cell.1.unsigned_abs()) >= 2
+                && boss_room(ctx.seed, hood_of(cell)) != cell
+                && survey(ctx.seed, cell, u, v).sea >= 0.8
+        })
+    {
+        return false;
+    }
+    // These two opposite owners cover all four incident edges, not
+    // merely the two edges visible from the current room.
+    open_sides(ctx.seed, rooms[0]) & 5 == 5 && open_sides(ctx.seed, rooms[3]) & 10 == 10
+}
+
+/// Broken basalt emerges from the corner's shoal. Each owner constructs
+/// one quarter of a single seeded radial profile, including the two
+/// cardinal section planes, so their edges stitch even at signed cuts.
+fn skerry(mesh: &mut Architecture, piece: &WallPiece, seed: u32) {
+    // Four exterior vertices per quadrant, with a broad foot and angular
+    // facets on the weathered column. The profiles stay inside the exact
+    // 0.8 m square collision footprint, and the highest rock reaches 1.6 m.
+    const D: [[f32; 2]; 4] = [[1., 0.], [1., 0.43], [0.84, 0.89], [0.42, 1.]];
+    let [sx, sz] = [(piece.x as f32).signum(), (piece.y as f32).signum()];
+    let quarter = match (sx > 0., sz > 0.) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
+    };
+    let center = [sx * HALF, sz * HALF];
+    let noise = |key| grid::unit(grid::hash32(seed ^ key));
+    let ray = |index: usize| {
+        let [u, v] = D[index % 4];
+        match index / 4 % 4 {
+            0 => [u, v],
+            1 => [-v, u],
+            2 => [-u, -v],
+            _ => [v, -u],
+        }
+    };
+    let heights = [
+        BASIN.level() - 0.35,
+        -0.45,
+        -0.18,
+        0.27,
+        0.73,
+        1.16,
+        1.43,
+        WALL_HEIGHT,
+    ];
+    let width = [1., 0.98, 0.88, 0.98, 0.90, 0.96, 0.86, 0.88];
+    let ring = |layer: usize| {
+        let mut out = [[center[0], heights[layer], center[1]]; 6];
+        for i in 0..=4 {
+            let index = (quarter * 4 + i) % 16;
+            let [u, v] = ray(index);
+            let bend = (noise(0x2111 + index as u32 * 103) - 0.5) * 0.15;
+            let fracture = noise(0x47a9 + index as u32 * 149 + layer as u32 * 31);
+            let cardinal = index % 4 == 0;
+            let radius = if layer == 0 {
+                1.
+            } else {
+                (width[layer] + bend + (fracture - 0.5) * 0.16)
+                    .clamp(if cardinal { 0.86 } else { 0.69 }, 1.)
+            };
+            let height = if layer == 0 {
+                heights[layer]
+            } else if layer == heights.len() - 1 {
+                // The irregular summit has a continuous high spine and
+                // several fractured exterior points at the collision top.
+                heights[layer]
+                    - if index % 4 == 2 {
+                        0.
+                    } else {
+                        0.04 + fracture * 0.12
+                    }
+            } else {
+                heights[layer] + (fracture - 0.5) * 0.13
+            };
+            out[i + 1] = [
+                center[0] + WALL_THICKNESS * u * radius,
+                height,
+                center[1] + WALL_THICKNESS * v * radius,
+            ];
+        }
+        out
+    };
+    let rock = blend([0.29, 0.34, 0.37], [0.41, 0.38, 0.33], noise(0x458f) * 0.24);
+    let band = [
+        tint(rock, 0.50),
+        [0.17, 0.23, 0.24],
+        tint(rock, 0.72),
+        rock,
+        tint(rock, 0.92),
+        blend(rock, [0.56, 0.56, 0.49], 0.36),
+        tint(rock, 1.12),
+    ];
+    let mut prior = ring(0);
+    for (layer, &pigment) in band.iter().enumerate() {
+        let next = ring(layer + 1);
+        for face in 0..prior.len() {
+            let j = (face + 1) % prior.len();
+            let i = quarter * 4 + face.saturating_sub(1);
+            let shade = 0.79 + 0.34 * noise(0x57fd + i as u32 * 219 + layer as u32 * 57);
+            let color = tint(pigment, shade);
+            let slab = [prior[face], next[face], next[j], prior[j]];
+            // Natural cleavage planes produce irregular, discrete facets.
+            mesh.face_as(&slab[..3], color, Surface::Rock);
+            mesh.face_as(
+                &[slab[0], slab[2], slab[3]],
+                tint(color, 1.06),
+                Surface::Rock,
+            );
+        }
+        prior = next;
+    }
+    for i in 1..5 {
+        let color = blend(
+            tint(rock, 1.20 + 0.14 * noise(0x672a + (quarter * 4 + i) as u32)),
+            [0.60, 0.61, 0.48],
+            0.15,
+        );
+        mesh.face_as(&[prior[0], prior[i + 1], prior[i]], color, Surface::Rock);
+    }
+}
+
 pub(super) fn post(
     ctx: &PitRoomContext,
     piece: &WallPiece,
@@ -254,6 +401,11 @@ pub(super) fn post(
     let palette = Palette::for_region(region(style.biome));
     let frame = WallFrame::new(piece);
     let first = mesh.materials.len();
+    if isolated_skerry(ctx, piece, style) {
+        skerry(mesh, piece, style.seed);
+        finish(first..mesh.materials.len(), style.biome);
+        return;
+    }
     match style.treatment {
         Treatment::Civic => frame.post(mesh, &palette),
         Treatment::Rural => {
@@ -409,6 +561,74 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn isolated_offshore_stacks_keep_one_seeded_summit_across_all_four_owners() {
+        use std::collections::BTreeSet;
+        let quarter_piece = |dx, dy| {
+            let sign = |d| if d == 0 { 1. } else { -1. };
+            wall_pieces(15)
+                .into_iter()
+                .find(|p| p.x.signum() == sign(dx) && p.y.signum() == sign(dy))
+                .unwrap()
+        };
+        let base = |x, y| PitRoomContext {
+            seed: DEFAULT_SEED,
+            x,
+            y,
+        };
+        let candidate = (-15..=-9)
+            .flat_map(|x| (-14..=-7).map(move |y| base(x, y)))
+            .find(|ctx| {
+                let p = quarter_piece(0, 0);
+                isolated_skerry(ctx, &p, corner_style(ctx, &p))
+            })
+            .expect("the broad ocean has at least one genuinely isolated marine corner");
+        let mut seams = Vec::new();
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let ctx = base(candidate.x + dx, candidate.y + dy);
+            let p = quarter_piece(dx, dy);
+            let style = corner_style(&ctx, &p);
+            assert!(isolated_skerry(&ctx, &p, style), "{ctx:?}");
+            let mut mesh = Architecture::default();
+            post(&ctx, &p, &mut mesh, |_, _| {});
+            assert!(mesh.indices.len() < 300);
+            assert!(mesh.materials.iter().all(|s| *s == Surface::Rock));
+            let points = mesh.positions.as_chunks::<3>().0;
+            assert!(points.iter().any(|p| (p[1] - WALL_HEIGHT).abs() < 1e-5));
+            assert!(points.iter().any(|p| p[1] < BASIN.level() - 0.25));
+            assert!(points
+                .iter()
+                .any(|p| p[1] > 1.42 && p[1] < WALL_HEIGHT - 0.03));
+            for &[x, y, z] in points {
+                assert!((x - p.x as f32).abs() <= WALL_THICKNESS * 0.5 + 0.001);
+                assert!((z - p.y as f32).abs() <= WALL_THICKNESS * 0.5 + 0.001);
+                assert!(y.is_finite() && y <= WALL_HEIGHT + 1e-5);
+            }
+            let center = [(p.x as f32).signum() * HALF, (p.y as f32).signum() * HALF];
+            let edge = |axis: usize| {
+                points
+                    .iter()
+                    .filter_map(|p| {
+                        let q = [p[0] - center[0], p[2] - center[1]];
+                        (q[axis].abs() < 1e-5).then_some((
+                            (q[1 - axis] * 10_000.).round() as i32,
+                            (p[1] * 10_000.).round() as i32,
+                        ))
+                    })
+                    .collect::<BTreeSet<_>>()
+            };
+            seams.push((edge(0), edge(1)));
+        }
+        assert_eq!(seams[0].0, seams[1].0);
+        assert_eq!(seams[2].0, seams[3].0);
+        assert_eq!(seams[0].1, seams[2].1);
+        assert_eq!(seams[1].1, seams[3].1);
+        for ctx in [base(0, 0), base(22, -16), base(6, 11)] {
+            let p = quarter_piece(0, 0);
+            assert!(!isolated_skerry(&ctx, &p, corner_style(&ctx, &p)));
         }
     }
 
