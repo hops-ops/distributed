@@ -946,8 +946,14 @@ With `prediction.handoffFrame`, return the pose in the next zone's local
 coordinates. Returning `undefined` holds the avatar still for that passage.
 The default starts from the last drawn pose when available. Set
 `prediction.handoffPose: 'predicted'` to start at the latest simulation
-step even during a long frame. Read `client.predicted()` for the simulation
-pose, including during the crossing. At Welcome the client sends retained
+step even during a long frame. For zones with a common orientation and
+scale, use `prediction.handoffPose: 'interpolated'`. It translates the
+simulation endpoint, continues drawing the current step and corrections
+on the same clock, and interpolates new inputs in transit. Disabling
+`smoothSteps` makes this equivalent to `'predicted'`. Read
+`client.predicted()` for the simulation pose throughout the crossing.
+
+At Welcome the client sends retained
 inputs after the source's `ack_seq`, followed by those sampled in transit,
 before notifying authority listeners. This works across successive
 handoffs without calling `render()`. A new avatar replays the remaining
