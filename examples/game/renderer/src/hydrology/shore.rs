@@ -10,7 +10,7 @@ use distributed_game_world::water::{
 };
 use game_sim::mobpit::{
     drainage::BASIN,
-    living::{self, ice_line as snowline, CurrentSite, IceSite},
+    living::{self, CurrentSite, IceSite},
 };
 use std::collections::HashSet;
 
@@ -30,6 +30,20 @@ const SHORE_LOOKUP: usize = ROOM_HEADERS + SHORE_SLOTS * ROOM_HEADER;
 const SHORE_CELLS: usize = SHORE_SIZE * SHORE_SIZE;
 pub(crate) const PHASE_PERIOD: f32 = 32. * ROOM_SIZE;
 const SHORE_STEP: f32 = 0.1;
+const ICE_BAND: f32 = 0.25;
+
+/// Both smoothstep derivatives are bounded by 1.5. The freezing cover
+/// responds to the line over 0.152 and to at most 0.146 scour over the
+/// 0.26 m seasonal stage. These conservative slopes also cover clamping.
+fn ice_change(old_line: f32, line: f32, old: WaterField, field: WaterField) -> f32 {
+    let stage = old
+        .0
+        .into_iter()
+        .zip(field.0)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f32::max);
+    38. * (line - old_line).abs() + 2.2 * stage
+}
 
 fn cell_bit(i: usize) -> u64 {
     1u64 << ((i % SHORE_SIZE) / 5 + 8 * ((i / SHORE_SIZE) / 5))
@@ -105,7 +119,8 @@ struct RoomShore {
     resident: bool,
     last_step: Option<f32>,
     observed: Option<f64>,
-    snowline: f32,
+    air_snowline: f32,
+    air_altitudes: [f32; 4],
     tile: ShoreTile,
     phases: Vec<[f32; 2]>,
     current: Vec<f32>,
@@ -116,8 +131,60 @@ struct RoomShore {
     support: Vec<u8>,
     thermal: Vec<u8>,
     ice_sites: Vec<IceSite>,
+    coldest: IceSite,
+    ice_reference: (f32, WaterField),
+    ice_band: Vec<(u16, f32)>,
+    ice_checked: usize,
     epoch: u64,
     stagger: f32,
+}
+
+impl RoomShore {
+    /// Rebuild the visual cover on its staggered cadence. Between those
+    /// surveys check only the sites close enough to cross the shared solid
+    /// threshold. The checked prefix never shrinks until the next rebuild,
+    /// so a site that thawed and then refroze is still reconsidered.
+    fn update_ice(&mut self, line: f32, field: WaterField, full: bool, alpha: &mut [u8]) -> bool {
+        let bound = ice_change(self.ice_reference.0, line, self.ice_reference.1, field);
+        if full || bound >= ICE_BAND || !bound.is_finite() {
+            self.ice_reference = (line, field);
+            self.ice_band.clear();
+            self.ice_checked = 0;
+            if self.coldest.cold(line) < 0.17 {
+                self.support.fill(0);
+            } else {
+                for (i, (&site, support)) in
+                    self.ice_sites.iter().zip(&mut self.support).enumerate()
+                {
+                    let cover = site.fraction(line, field.at(sample_uv(i)));
+                    *support = (cover * 255.).round() as u8;
+                    let margin = (cover - living::SOLID_COVER).abs();
+                    if margin <= ICE_BAND {
+                        self.ice_band.push((i as u16, margin));
+                    }
+                }
+                self.ice_band.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+            }
+            return true;
+        }
+        self.ice_checked = self.ice_checked.max(
+            self.ice_band
+                .partition_point(|&(_, limit)| limit <= bound + 1e-5),
+        );
+        for &(i, _) in &self.ice_band[..self.ice_checked] {
+            let i = usize::from(i);
+            let cover = self.ice_sites[i].cover(line, field.at(sample_uv(i)));
+            if self.support[i] != cover {
+                self.support[i] = cover;
+                alpha[i * 4 + 3] = if self.broken & cell_bit(i) != 0 {
+                    0
+                } else {
+                    cover.max(self.thermal[i])
+                };
+            }
+        }
+        false
+    }
 }
 
 pub(crate) struct ShoreAtlas {
@@ -215,13 +282,24 @@ impl ShoreAtlas {
                 .map(|p| p * ROOM_SIZE)
             })
             .collect();
+        let ice_sites: Vec<_> = (0..SHORE_CELLS)
+            .map(|i| IceSite::new(ctx, sample_at(i)))
+            .collect();
+        let coldest = *ice_sites
+            .iter()
+            .max_by(|a, b| a.altitude.total_cmp(&b.altitude))
+            .expect("shore survey");
         self.rooms[slot] = Some(RoomShore {
             ctx: *ctx,
             touched: self.clock,
             resident: true,
             last_step: None,
             observed: None,
-            snowline: 0.564,
+            air_snowline: 0.564,
+            air_altitudes: std::array::from_fn(|i| {
+                let local = [i & 1, i >> 1].map(|v| v as f32 * ROOM_SIZE - HALF);
+                living::altitude(ctx.seed, living::world(ctx, local))
+            }),
             tile,
             phases,
             current,
@@ -233,9 +311,11 @@ impl ShoreAtlas {
             broken: 0,
             support: vec![0; SHORE_CELLS],
             thermal: vec![0; SHORE_CELLS],
-            ice_sites: (0..SHORE_CELLS)
-                .map(|i| IceSite::new(ctx, sample_at(i)))
-                .collect(),
+            ice_sites,
+            coldest,
+            ice_reference: (f32::NAN, WaterField([0.; 4])),
+            ice_band: Vec::new(),
+            ice_checked: 0,
             epoch: u64::MAX,
             stagger: game_sim::grid::unit(distributed_game_world::variation(
                 ctx.seed ^ (ctx.x as u32).rotate_left(7) ^ (ctx.y as u32).rotate_left(19),
@@ -292,14 +372,21 @@ impl ShoreAtlas {
             self.dirty = true;
         }
         let current_epoch = (seconds * 4.).floor() as u64;
-        if room.current_epoch != current_epoch {
+        let quarter_changed = room.current_epoch != current_epoch;
+        let survey_time = current_epoch as f64 * 0.25;
+        if quarter_changed {
             room.current_epoch = current_epoch;
             let start = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 8);
             for (i, site) in room.current_sites.iter().enumerate() {
-                let velocity =
-                    site.velocity(ctx, field, current_epoch as f64 * 0.25, current_at(i));
+                let velocity = site.velocity(ctx, field, survey_time, current_at(i));
                 self.bytes[start + i * 4..start + i * 4 + 4]
                     .copy_from_slice(&pack_current(velocity));
+            }
+            room.air_snowline = living::snowline_height(ctx.seed, survey_time);
+            for (i, &altitude) in room.air_altitudes.iter().enumerate() {
+                let cold = living::cold_at_altitude(ctx.seed, altitude, survey_time);
+                let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 4 + i);
+                self.bytes[offset..offset + 4].copy_from_slice(&cold.to_le_bytes());
             }
             self.dirty = true;
         }
@@ -309,17 +396,15 @@ impl ShoreAtlas {
         let refreshed = room.epoch != epoch;
         if refreshed {
             room.epoch = epoch;
-            room.snowline = snowline(ctx.seed, seconds);
-            for (i, (alpha, site)) in room.support.iter_mut().zip(&room.ice_sites).enumerate() {
-                *alpha = site.cover(room.snowline, field.at(sample_uv(i)));
-            }
-            for i in 0..4 {
-                let local = [i & 1, i >> 1].map(|v| v as f32 * ROOM_SIZE - HALF);
-                let cold = living::cold(ctx.seed, living::world(ctx, local), seconds);
-                let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 4 + i);
-                self.bytes[offset..offset + 4].copy_from_slice(&cold.to_le_bytes());
-            }
         }
+        let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
+        let ice_refreshed = (refreshed || quarter_changed)
+            && room.update_ice(
+                living::ice_line(ctx.seed, survey_time),
+                field,
+                refreshed,
+                &mut self.bytes[start..start + 4 * SHORE_CELLS],
+            );
         if history {
             for (i, sample) in room.tile.samples().enumerate() {
                 let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + i);
@@ -333,14 +418,14 @@ impl ShoreAtlas {
             }
             self.dirty = true;
         }
-        if refreshed || changed != 0 {
+        if ice_refreshed || changed != 0 {
             // Open leads update the GPU's alpha immediately, independent
             // of the slower shore simulation. Thermal ice is retained in
             // a separate byte so thaw/crack changes can also restore it.
             let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
             for (i, (&support, &thermal)) in room.support.iter().zip(&room.thermal).enumerate() {
                 let bit = cell_bit(i);
-                if refreshed || changed & bit != 0 {
+                if ice_refreshed || changed & bit != 0 {
                     self.bytes[start + i * 4 + 3] = if cracks & bit != 0 {
                         0
                     } else {
@@ -419,7 +504,7 @@ impl ShoreAtlas {
                     let runup = ((134. * x + 80. * z) * k - t * 2.12).sin() * group;
                     let uv = sample_uv(i);
                     let frost = if local_temperature {
-                        room.ice_sites[i].cold(room.snowline)
+                        room.ice_sites[i].cold(room.air_snowline)
                     } else {
                         state.frost
                     };
@@ -594,7 +679,7 @@ mod tests {
                 })
                 .collect();
             for seconds in [0., 193.2, 744.7, 1220.1, 1_798_010_000.] {
-                let line = snowline(seed, seconds);
+                let line = living::ice_line(seed, seconds);
                 for &(at, site) in &sites {
                     let expected = (living::ice_cover(&ctx, at, seconds) * 255.).round() as u8;
                     let level =
@@ -607,6 +692,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn load_bearing_threshold_updates_between_staggered_surveys_at_the_live_stage() {
+        use distributed_game_world::ecology::MAX_RISE;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -9,
+            y: -16,
+        };
+        let ground = terrain(&ctx);
+        let sites: Vec<_> = (0..SHORE_CELLS)
+            .map(|i| IceSite::new(&ctx, sample_at(i)))
+            .collect();
+        // Find a real, seasonally marginal channel sample. A centimetre
+        // of rising water should be visible at the next authority quarter,
+        // well before the full four-second survey is due.
+        let (seconds, level, index) = (0..1536)
+            .step_by(16)
+            .find_map(|t| {
+                let seconds = f64::from(t) + 0.5;
+                let before = living::ice_line(ctx.seed, seconds);
+                let after = living::ice_line(ctx.seed, seconds + 0.25);
+                (0..=(MAX_RISE / 0.01) as i32 - 1).find_map(|k| {
+                    let level = BASIN.level() + k as f32 * 0.01;
+                    sites
+                        .iter()
+                        .position(|s| {
+                            s.cover(before, level) >= 128 && s.cover(after, level + 0.01) < 128
+                        })
+                        .map(|i| (seconds, level, i))
+                })
+            })
+            .expect("seasonal flow-sensitive ice in the survey");
+        let mut atlas = ShoreAtlas::new();
+        atlas.register(&ctx, &ground);
+        atlas.rooms[0].as_mut().unwrap().stagger = 0.;
+        atlas.observe(&ctx, WaterField([level; 4]), 0, seconds);
+        let room = atlas.rooms[0].as_ref().unwrap();
+        let epoch = room.epoch;
+        let reference = room.ice_reference;
+        assert!(room.support[index] >= 128);
+        assert_eq!(
+            room.air_snowline,
+            living::snowline_height(ctx.seed, seconds)
+        );
+        assert_eq!(reference.0, living::ice_line(ctx.seed, seconds));
+        assert_ne!(room.air_snowline, reference.0);
+        let start = 4 * (SHORE_LOOKUP + index);
+        assert!(atlas.bytes[start + 3] >= 128);
+
+        atlas.observe(&ctx, WaterField([level + 0.01; 4]), 0, seconds + 0.25);
+        let room = atlas.rooms[0].as_ref().unwrap();
+        assert_eq!(room.epoch, epoch);
+        assert_eq!(room.ice_reference, reference);
+        assert!(room.ice_checked > 0 && room.ice_checked < SHORE_CELLS);
+        assert!(room.support[index] < 128);
+        assert!(atlas.bytes[start + 3] < 128);
+        assert_eq!(
+            room.air_snowline,
+            living::snowline_height(ctx.seed, seconds + 0.25)
+        );
+
+        // The same prefix must continue to be checked if the runoff
+        // recedes before the next full survey, including a threshold that
+        // has already crossed in the opposite direction.
+        atlas.observe(&ctx, WaterField([level; 4]), 0, seconds + 0.5);
+        let room = atlas.rooms[0].as_ref().unwrap();
+        let actual = sites[index].cover(living::ice_line(ctx.seed, seconds + 0.5), level);
+        assert_eq!(room.support[index] >= 128, actual >= 128);
+        assert_eq!(atlas.bytes[start + 3] >= 128, actual >= 128);
     }
     #[test]
     fn cached_shore_initializes_cracks_immediately_and_staggers_resident_ticks() {
