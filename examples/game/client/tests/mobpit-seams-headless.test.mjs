@@ -69,6 +69,8 @@ test('room ecology facts survive cold, active and dormant room lifecycle', { tim
 	try {
 		assert.equal((await fetch(base)).status, 401, 'cell requires the internal secret');
 		assert.equal((await info()).awake, false);
+		assert.deepEqual(await read(), { version: 0, fractures: [], embers: [] }, 'a virgin ecology inbox has an empty view');
+		assert.equal((await info()).awake, false, 'an empty view read keeps the destination cold');
 		const expiry = current() + 40;
 		await exact(fracture(0, expiry));
 		await exact(fracture(0, expiry - 1));

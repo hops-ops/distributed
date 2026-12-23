@@ -30,12 +30,23 @@ fn now_ms() -> u64 {
 }
 
 impl RoomEcologyCell {
-    fn load(&self) -> Result<SeamView> {
+    fn load(&self) -> Result<Option<SeamView>> {
         let sql = self.state.storage().sql();
-        sql.exec(
-            "CREATE TABLE IF NOT EXISTS seam_state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
-            None,
-        )?;
+        // Ordinary room watches often read a destination that has never
+        // received a disturbance. Do not allocate its schema on that read.
+        // The cell repository also uses sqlite_master for schema discovery.
+        let exists = sql
+            .exec(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='seam_state'",
+                None,
+            )?
+            .next::<Value>()
+            .next()
+            .transpose()?
+            .is_some();
+        if !exists {
+            return Ok(None);
+        }
         let row = sql
             .exec("SELECT body FROM seam_state WHERE id=1", None)?
             .next::<Row>()
@@ -43,12 +54,18 @@ impl RoomEcologyCell {
             .transpose()?;
         row.map(|r| serde_json::from_str(&r.body).map_err(|e| Error::RustError(e.to_string())))
             .transpose()
-            .map(|v| v.unwrap_or_default())
     }
 
-    fn save(&self, view: &SeamView) -> Result<()> {
+    fn save(&self, view: &SeamView, initialize: bool) -> Result<()> {
         let body = serde_json::to_string(view).map_err(|e| Error::RustError(e.to_string()))?;
-        self.state.storage().sql().exec(
+        let sql = self.state.storage().sql();
+        if initialize {
+            sql.exec(
+                "CREATE TABLE IF NOT EXISTS seam_state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+                None,
+            )?;
+        }
+        sql.exec(
             "INSERT INTO seam_state (id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
             vec![body.into()]
         )?;
@@ -116,7 +133,7 @@ impl DurableObject for RoomEcologyCell {
         let now = (now_ms() / 1000) as u32;
         match (req.method(), parts.get(2).copied()) {
             (Method::Get, None) => {
-                let mut view = self.load()?;
+                let mut view = self.load()?.unwrap_or_default();
                 view.prune(now);
                 Response::from_json(&view)
             }
@@ -150,10 +167,12 @@ impl DurableObject for RoomEcologyCell {
                 }
                 // No await between read and write. One row is an atomic
                 // SQL statement, covered by the Durable Object output gate.
-                let mut view = self.load()?;
+                let stored = self.load()?;
+                let initialize = stored.is_none();
+                let mut view = stored.unwrap_or_default();
                 let changed = view.apply(input.disturbance, now);
                 if changed {
-                    self.save(&view)?;
+                    self.save(&view, initialize)?;
                 }
                 // Retry a transient push through the same fact outbox.
                 // A replay still pushes the committed view, and the target
