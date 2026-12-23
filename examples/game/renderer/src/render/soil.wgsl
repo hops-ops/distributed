@@ -2,6 +2,11 @@
 // frequencies wrap on the 32-room phase lattice, including negative rooms.
 @group(1) @binding(2) var gravel_map:texture_2d<f32>;
 @group(1) @binding(3) var gravel_sampler:sampler;
+@group(1) @binding(4) var land_colors:texture_2d_array<f32>;
+@group(1) @binding(5) var land_color_sampler:sampler;
+@group(1) @binding(6) var land_shapes:texture_2d_array<f32>;
+@group(1) @binding(7) var land_shape_sampler:sampler;
+var<private> regional_soil:vec4<f32>;
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{return p;}
 
 fn river_mix(s:VertexOut)->vec4<f32>{
@@ -55,7 +60,19 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let eye=normalize(-s.view_position);
     let gleam=pow(clamp(1.-abs(dot(face,eye)),0.,1.),3.);
     let wet_sky=climate.haze.rgb*film*(.08+.54*gleam)*smoothstep(-.04,.015,swash);
-    let inland=earth*(1.09+.13*mottling-.33*wet)*relief;
+    var inland=earth*(1.09+.13*mottling-.33*wet)*relief;
+    if climate.region_stone.w>0. {
+        // The UV domain includes whole room offsets. Use 19 wraps per
+        // room so the authored soil also meets exactly on shared edges.
+        let at=s.uv1*19.+vec2(.43,-.19)*mottling*.13;
+        let dust=textureSample(land_colors,land_color_sampler,at,22);
+        regional_soil=textureSample(land_shapes,land_shape_sampler,at,22);
+        let tint=regional_color(inland,climate.region_earth.rgb,.77);
+        let fleck=clamp(dust.rgb*2.4+vec3(.14),vec3(.42),vec3(1.53));
+        let contact=.78+.22*regional_soil.w;
+        let grain_gain=mix(.91,1.14,dust.a);
+        inland=tint*mix(vec3(1.),fleck*contact*grain_gain,climate.region_stone.w*.65);
+    }
     // Mineral traces from the current and earlier shoreline breaks leave
     // intermittent ochre and grey bands rather than one uniform meniscus.
     // Their elevation follows the measured bank while the debris beds
@@ -79,7 +96,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let shore_material=mix(deposited,stone,weathered*.82);
     let damp=clamp(1.-.38*film-.16*wet,.49,1.);
     let contact=mix(.56,1.,smoothstep(.10,.57,s.color.r));
-    let sand=mix(inland,shore_material*dunes*damp*contact+wet_sky,pale);
+    let beach=regional_color(shore_material,climate.region_earth.rgb,.30);
+    let sand=mix(inland,beach*dunes*damp*contact+wet_sky,pale);
     // The retreating bore pins foam on an exposed bank while the liquid
     // sheet takes its remaining bubbles downstream. Let the stored film
     // and foam fade independently, breaking the metre-scale samples into

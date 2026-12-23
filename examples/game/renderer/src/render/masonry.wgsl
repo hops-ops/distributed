@@ -26,8 +26,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     craft_detail=textureSample(relief_layers,relief_sampler,uv,layer);
     // Damp corners and the foot of a forest wall hold moss. Warm dry
     // faces still show the chisel work underneath it.
-    let base_stone=textureSample(pigment_layers,pigment_sampler,uv,3);
-    let substrate=textureSample(relief_layers,relief_sampler,uv,3);
+    var base_stone=textureSample(pigment_layers,pigment_sampler,uv,3);
+    var substrate=textureSample(relief_layers,relief_sampler,uv,3);
+    if climate.region_stone.w>0. {
+        // Terrain cuts and lava crust retain their hazard markings.
+        let amount=select(climate.region_stone.w,0.,id>=11);
+        albedo=mix(albedo,textureSample(pigment_layers,pigment_sampler,uv,11+layer),amount);
+        craft_detail=mix(craft_detail,textureSample(relief_layers,relief_sampler,uv,11+layer),amount);
+        base_stone=mix(base_stone,textureSample(pigment_layers,pigment_sampler,uv,14),amount);
+        substrate=mix(substrate,textureSample(relief_layers,relief_sampler,uv,14),amount);
+    }
     if id==2 {
         let p=s.local_position;
         let pooling=(1.-smoothstep(.04,.94,p.y))*.32+.14*max(0.,s.local_normal.y);
@@ -59,6 +67,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
     var masonry=s.color.rgb*patina*wear;
+    if climate.region_stone.w>0. && id<11 {
+        var dye=climate.region_stone.rgb;
+        if id==5 { dye=climate.region_timber.rgb; }
+        if id>=6 { dye=climate.region_accent.rgb; }
+        if id==8 { dye=climate.region_canopy.rgb; }
+        masonry=regional_color(masonry,dye,select(.77,.44,id==7 || id==10));
+    }
     if tree_batch() && id==8 {
         // Dapple the small folded sprays in local space. This pattern
         // stays attached to their model when a room changes render origin.

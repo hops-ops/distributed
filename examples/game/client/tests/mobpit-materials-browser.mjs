@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const panel = page => page.locator('#habitat-controls');
@@ -159,6 +160,100 @@ test('a streamed smithy updates its tagged masonry when finishes change and a co
 		const reset = await capture(page);
 		const resetDifference = await redToBlue(page, regional, reset);
 		assert.ok(Math.abs(resetDifference.mean) < 20, 'regional workshop appearance restored: ' + JSON.stringify(resetDifference));
+		assert.deepEqual(errors, []);
+	} finally {
+		await harness.stop();
+	}
+});
+
+/** Strongly contrasted input textiles exercise actual source sampling rather
+ * than replacing texture URLs. Score pixels through the real material pass. */
+async function cloth(page, warm) {
+	const data = await page.evaluate(warm => {
+		const canvas = document.createElement('canvas');
+		canvas.width = 128;
+		canvas.height = 104;
+		const ctx = canvas.getContext('2d');
+		for (let y = 0; y < canvas.height; y += 4) {
+			for (let x = 0; x < canvas.width; x += 4) {
+				const weave = 161 + ((x * 13 + y * 5) % 59);
+				ctx.fillStyle = warm ? 'rgb(' + weave + ',65,36)' : 'rgb(36,85,' + weave + ')';
+				ctx.fillRect(x, y, 4, 4);
+			}
+		}
+		return canvas.toDataURL(warm ? 'image/png' : 'image/jpeg', .94).split(',')[1];
+	}, warm);
+	return { name: warm ? 'rust.png' : 'indigo.jpg', mimeType: warm ? 'image/png' : 'image/jpeg', buffer: Buffer.from(data, 'base64') };
+}
+
+async function groundShot(page) {
+	await page.waitForFunction(() => window.mobpit.feel().world?.epoch > 0 && window.mobpit.renderer.habitatRooms() > 0);
+	await page.evaluate(async roomSize => {
+		document.activeElement?.blur();
+		const g = window.mobpit;
+		const [rx, ry] = g.pit.room().split('.').slice(1).map(Number);
+		const { x, y, z } = g.pit.me().fields;
+		g.setCamera(-1.1, 0.57, 13);
+		g.renderer.setReducedMotion(true);
+		// Align the reference and remounted views on the same patch of
+		// soil regardless of when the actor's first position arrived.
+		g.renderer.setFollow(rx * roomSize + x, z + 1.2, ry * roomSize + y, 2000);
+		for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+	}, PIT_WORLD.roomSize);
+	const { width, height } = page.viewportSize();
+	return page.screenshot({ clip: { x: Math.floor(width / 2) - 117, y: Math.floor(height / 2) - 76, width: 234, height: 152 } });
+}
+
+test('one local image changes a region, recovers on remount and restores the previous materials', { timeout: 90_000 }, async () => {
+	const harness = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(harness, 'webgpu', 'RegionalArtist', 'pit.-18.10', {
+			world: 'habitats', controls: '1', weather: 'clear', hour: '14', season: 'summer'
+		});
+		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+		await openLand(page);
+		const details = panel(page).locator('details.region');
+		await details.locator('summary').click();
+		const input = details.locator('[name=region]');
+		const compare = details.locator('.region-compare');
+		const before = await groundShot(page);
+		async function importImage(warm) {
+			const file = await cloth(page, warm);
+			await input.setInputFiles(file);
+			await page.waitForFunction(name => document.querySelector('.region .concept-filename')?.textContent === name, file.name);
+		}
+		await importImage(true);
+		assert.equal(await details.locator('.region-samples button').count(), 5);
+		await details.getByRole('button', { name: 'Show timber sample' }).click();
+		assert.match(await details.locator('canvas').getAttribute('aria-label'), /^Timber/);
+		const hot = await groundShot(page);
+		await importImage(false);
+		const cool = await groundShot(page);
+		const delta = await redToBlue(page, hot, cool);
+		console.error('Regional material response', delta);
+		assert.ok(delta.mean > 25 && delta.fraction > 0.14, JSON.stringify(delta));
+		await compare.click();
+		const original = await groundShot(page);
+		assert.ok(Math.abs((await redToBlue(page, before, original)).mean) < 16);
+		await compare.click();
+		const status = details.locator('.region-status');
+		await input.setInputFiles({ name: 'missing.png', mimeType: 'image/png', buffer: Buffer.from([1, 2]) });
+		await page.waitForFunction(() => document.querySelector('.region-status').value.includes('PNG'));
+		assert.match(await status.textContent(), /JPEG/);
+		assert.ok(await page.evaluate(() => {
+			try { window.mobpit.renderer.setRegion(new Uint8Array(24), 1); } catch { return true; }
+			return false;
+		}));
+		const kept = await groundShot(page);
+		assert.ok(Math.abs((await redToBlue(page, cool, kept)).mean) < 16);
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+		assert.ok((await redToBlue(page, hot, await groundShot(page))).mean > 25);
+		await details.locator('[name=region-strength]').fill('0');
+		assert.ok(Math.abs((await redToBlue(page, before, await groundShot(page))).mean) < 16);
+		await details.locator('.region-clear').click();
+		assert.equal(await details.locator('.region-studio').isVisible(), false);
+		assert.equal(await input.inputValue(), '');
 		assert.deepEqual(errors, []);
 	} finally {
 		await harness.stop();

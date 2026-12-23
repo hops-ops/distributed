@@ -8,13 +8,16 @@ export type ConceptAsset = {
 
 export type ConceptPreview = { width: number; height: number; rgb: Uint8Array };
 export type GeneratedConcept = ConceptAsset & { preview: ConceptPreview };
+export type RegionMaterial = Omit<GeneratedConcept, 'side'>;
 
 export type ConceptJob =
+	| { kind: 'region'; file: File }
 	| { kind: 'generate'; file: File; material: string; side: number }
 	| { kind: 'rebake'; preview: ConceptPreview; material: string; side: number }
 	| { kind: 'export'; concept: ConceptAsset };
 
 type ConceptSuccess =
+	| { ok: true; kind: 'region'; result: RegionMaterial }
 	| { ok: true; kind: 'generate'; result: GeneratedConcept }
 	| { ok: true; kind: 'export'; glb: Uint8Array };
 
@@ -93,6 +96,12 @@ function runJob(job: ConceptJob, signal?: AbortSignal, transfer: Transferable[] 
 export async function generateConcept(file: File, material = 'auto', signal?: AbortSignal): Promise<GeneratedConcept> {
 	const reply = await runJob({ kind: 'generate', file, material, side: 192 }, signal);
 	return checkedGeneration(reply);
+}
+
+export async function generateRegion(file: File, signal?: AbortSignal): Promise<RegionMaterial> {
+	const reply = await runJob({ kind: 'region', file }, signal);
+	if (reply.kind !== 'region') throw new Error('Unexpected landscape material response');
+	return reply.result;
 }
 
 /** Reuse the bounded local analysis raster. Transfer a copy so the current

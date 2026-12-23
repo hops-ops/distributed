@@ -11,6 +11,7 @@ type BakedConcept = {
 type ConceptGlue = {
 	default(): Promise<unknown>;
 	synthesizeConcept(width: number, height: number, rgb: Uint8Array, material: string, side: number): BakedConcept;
+	synthesizeRegion(width: number, height: number, rgb: Uint8Array): BakedConcept;
 	exportConceptGlb(metadata: string, side: number, packed: Uint8Array): Uint8Array;
 };
 
@@ -27,7 +28,7 @@ async function decode(file: File) {
 	try {
 		if (Math.min(bitmap.width, bitmap.height) < 16 || Math.max(bitmap.width, bitmap.height) > 8192 ||
 			bitmap.width * bitmap.height > 16 * 1024 * 1024 || Math.max(bitmap.width, bitmap.height) > 32 * Math.min(bitmap.width, bitmap.height)) {
-			throw new Error('Choose an image with a clear facade, at least 16 pixels per side and up to 16 megapixels.');
+			throw new Error('Choose an image at least 16 pixels per side and up to 16 megapixels.');
 		}
 		const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
 		const width = Math.max(1, Math.round(bitmap.width * scale));
@@ -55,7 +56,8 @@ async function decode(file: File) {
 self.onmessage = ({ data: job }: MessageEvent<ConceptJob>) => {
 	void (async () => {
 		try {
-			const image = job.kind === 'generate' ? await decode(job.file) : job.kind === 'rebake' ? job.preview : undefined;
+			const image = job.kind === 'generate' || job.kind === 'region' ? await decode(job.file)
+				: job.kind === 'rebake' ? job.preview : undefined;
 			// The renderer package is a normal public build artifact, exactly
 			// as in the WebGPU view. This instance never mounts a renderer.
 			const importGlue = new Function('url', 'return import(url)') as (url: string) => Promise<ConceptGlue>;
@@ -69,11 +71,14 @@ self.onmessage = ({ data: job }: MessageEvent<ConceptJob>) => {
 				return;
 			}
 			if (!image) throw new Error('Missing source image');
-			const baked = wasm.synthesizeConcept(image.width, image.height, image.rgb, job.material, job.side);
+			const baked = job.kind === 'region' ? wasm.synthesizeRegion(image.width, image.height, image.rgb)
+				: wasm.synthesizeConcept(image.width, image.height, image.rgb, job.material, job.side);
 			try {
 				const metadata = baked.metadata();
 				const packed = baked.takePack().slice();
-				const reply: ConceptReply = { ok: true, kind: 'generate', result: { side: job.side, metadata, packed, preview: image } };
+				const result = { metadata, packed, preview: image };
+				const reply: ConceptReply = job.kind === 'region' ? { ok: true, kind: 'region', result }
+					: { ok: true, kind: 'generate', result: { ...result, side: job.side } };
 				self.postMessage(reply, { transfer: [packed.buffer, image.rgb.buffer] });
 			} finally {
 				baked.free();

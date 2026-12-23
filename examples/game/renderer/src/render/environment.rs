@@ -3,8 +3,11 @@ use super::*;
 use crate::{actors, architecture};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
+use distributed_game_three::wgpu;
 use distributed_game_world::horizon;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
+
+const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>() + size_of::<crate::region::Swatches>();
 
 mod storm;
 #[path = "underwater.rs"]
@@ -165,12 +168,8 @@ fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
 
 impl Environment {
     pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
-        let field = GpuBuffer::zeroed(
-            gpu.renderer(),
-            size_of::<atmosphere::Snapshot>() as u64,
-            BufferAccess::Uniform,
-        )
-        .map_err(|e| e.to_string())?;
+        let field = GpuBuffer::zeroed(gpu.renderer(), FIELD_BYTES as u64, BufferAccess::Uniform)
+            .map_err(|e| e.to_string())?;
         let cascades = cascade::CascadeRenderer::new(gpu, &field).await?;
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
@@ -189,6 +188,8 @@ impl Environment {
         .map_err(|e| e.to_string())?;
         let water = water::WaterRenderer::new(gpu, &field, &clouds.atlas, &relief).await?;
         let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
+        let magma = magma::Magma::new(gpu, &field).await?;
+        let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let bank = format!(
             "{}\n{}\n{}",
             include_str!("climate.wgsl"),
@@ -200,13 +201,23 @@ impl Environment {
             .upload_texture(&tile(surface::alluvium(0x4272616e))?)
             .map_err(|e| e.to_string())?;
         ground.properties.vertex_program = Some(Arc::new(
-            ShaderProgram::with_surface(
+            ShaderProgram::with_surface_texture_types(
                 gpu.renderer(),
                 &bank,
                 include_str!("sediment.wgsl"),
                 "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
                 &[&field, &water.shore_buffer],
-                &[(&gravel.view, &gravel.sampler)],
+                &[
+                    (&gravel.view, &gravel.sampler),
+                    (&finishes.pigment.view, &finishes.pigment.sampler),
+                    (&finishes.relief.view, &finishes.relief.sampler),
+                ],
+                &[
+                    wgpu::TextureViewDimension::D2,
+                    wgpu::TextureViewDimension::D2Array,
+                    wgpu::TextureViewDimension::D2Array,
+                ],
+                &[wgpu::TextureSampleType::Float { filterable: true }; 3],
             )
             .await
             .map_err(|e| e.to_string())?,
@@ -254,8 +265,6 @@ impl Environment {
         ));
         let fire = fire::Flames::new(gpu, &field).await?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
-        let magma = magma::Magma::new(gpu, &field).await?;
-        let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let dome = dome(gpu, &field, &clouds.atlas, &relief).await?;
         let rain = rain::Rain::new(gpu, &field).await?;
         let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;
@@ -456,8 +465,10 @@ impl Environment {
             .advance(gpu, self.storm.as_ref(), origin, &self.cycle)?;
         self.underwater
             .advance(gpu, self.submerged, origin, eye, dt)?;
-        let mut bytes = [0; size_of::<atmosphere::Snapshot>()];
-        for (v, dst) in values.iter().flatten().zip(bytes.as_chunks_mut::<4>().0) {
+        let mut bytes = [0; FIELD_BYTES];
+        let region = self.finishes.region.unwrap_or_default();
+        let uniforms = values.iter().chain(&region).flatten();
+        for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
         self.field

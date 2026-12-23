@@ -437,6 +437,29 @@ impl PitRenderer {
             .unwrap_or_default()
     }
 
+    /// Install a complete landscape material set, or return to the baked
+    /// defaults with an empty slice. Geometry and physics are unchanged.
+    #[wasm_bindgen(js_name=setRegion)]
+    pub fn set_region(&self, data: &[u8], strength: f32) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu, environment, ..
+        } = &mut *inner;
+        environment
+            .as_mut()
+            .ok_or("World renderer unavailable")?
+            .finishes
+            .install_region(gpu, data, strength)
+    }
+
+    /// Blending an installed set takes no texture uploads.
+    #[wasm_bindgen(js_name=setRegionStrength)]
+    pub fn set_region_strength(&self, strength: f32) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            env.finishes.set_region_strength(strength);
+        }
+    }
+
     #[wasm_bindgen(js_name=setConcept)]
     pub fn set_concept(&self, metadata: &str, side: u32, packed: &[u8]) -> Result<(), String> {
         let (style, tag) = if metadata.is_empty() {

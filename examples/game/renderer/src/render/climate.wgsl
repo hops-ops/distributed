@@ -13,5 +13,18 @@ struct Climate {
     strike: vec4<f32>, // direction XYZ, return stroke
     optics: vec4<f32>, // flash, rainbow, season, moonlight
     dome: vec4<f32>, // two panorama pages, interpolation, authored formation
+    region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
+    region_earth: vec4<f32>,
+    region_timber: vec4<f32>,
+    region_canopy: vec4<f32>,
+    region_accent: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// Mix pigments at the material stage. This retains the surface lighting,
+// local shade, wet film, season and snow cover from the generated world.
+fn regional_color(source:vec3<f32>, pigment:vec3<f32>, amount:f32)->vec3<f32> {
+    let value=dot(source,vec3(.2126,.7152,.0722));
+    let transfer=mix(vec3(value),source,.19)*pigment;
+    return mix(source,transfer,climate.region_stone.w*amount);
+}

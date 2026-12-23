@@ -91,8 +91,8 @@ pub(crate) fn parse_metadata(metadata: &str) -> Result<ParsedConcept, String> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct ConceptResult {
-    metadata: String,
-    packed: Vec<u8>,
+    pub(crate) metadata: String,
+    pub(crate) packed: Vec<u8>,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]

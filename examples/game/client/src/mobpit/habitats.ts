@@ -1,6 +1,7 @@
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { conceptControls } from './concept-controls.ts';
+import { regionControls, type RegionRenderer } from './region-controls.ts';
 import { finishes } from './finishes.ts';
 import { outlook, type Station } from './outlook.ts';
 import type { ExpeditionInfo } from './expedition.ts';
@@ -30,7 +31,7 @@ function forecast(f: ExpeditionInfo) {
 }
 type Planting = [id: string, title: string, aquatic: boolean, species: number];
 
-export interface HabitatRenderer extends Station {
+export interface HabitatRenderer extends Station, RegionRenderer {
 	setClouds(formation: number): void;
 	setConcept(metadata: string, side: number, packed: Uint8Array): void;
 	worldMode(forecast: number, seasonal: boolean, roots: boolean): void;
@@ -91,6 +92,10 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		</section>
 		<section role="tabpanel" id="land-options" aria-labelledby="land-tab">
 			<label>Planting<select name="plants"><option value="auto">Local climate</option></select></label>
+			<details class="habitat-concept region">
+				<summary>Landscape materials from an image</summary>
+				<div class="concept-panel region-panel"></div>
+			</details>
 			<label>Masonry<select name="finish"><option value="auto">Regional stone</option></select></label>
 			<span class="habitat-note" role="status" id="habitat-finish-status"></span>
 			<details class="habitat-concept concept">
@@ -278,6 +283,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { signal });
 	document.body.append(panel);
 	let renderer: HabitatRenderer | undefined;
+	const region = regionControls(panel.querySelector<HTMLElement>('.region-panel')!, signal);
 	let populated = false;
 	let mode = weather.selectedIndex;
 	let hidden = false;
@@ -343,6 +349,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		roots.checked = false;
 		explore.checked = true;
 		concept.remove(false);
+		region.clear();
 		weather.value = 'live';
 		formation.value = 'auto';
 		sea.value = 'weather';
@@ -395,6 +402,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	return {
 		detach() {
 			library.detach();
+			region.detach();
 			renderer = undefined;
 		},
 		debug(on: boolean) {
@@ -426,6 +434,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 					if (!hidden && params.get('controls') === '1') show(true);
 				}
 				renderer = view;
+				region.attach(view);
 				library.attach(view);
 				const image = concept.active();
 				if (image) view.setConcept(image.metadata, image.side, image.packed);

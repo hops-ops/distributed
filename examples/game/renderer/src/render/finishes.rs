@@ -1,7 +1,9 @@
 //! A single batched surface program per device. The optional full-resolution
 //! material overrides the regional stone, preserving the other crafts.
 use super::*;
+use crate::region;
 use crate::textures;
+use distributed_game_three::three_rs_wasm::texture_gpu::GpuTexture;
 use distributed_game_three::three_rs_wasm::{
     material::{Filter, MeshStandardMaterial, Wrapping},
     math::Vector2,
@@ -13,6 +15,9 @@ use distributed_game_world::caldera::Material as Finish;
 pub(super) struct Finishes {
     pub current: Arc<Material>,
     default: Arc<Material>,
+    pub pigment: GpuTexture,
+    pub relief: GpuTexture,
+    pub region: Option<region::Swatches>,
 }
 
 fn plane(side: u32, data: &[u8], srgb: bool) -> Result<Arc<Texture>, String> {
@@ -48,7 +53,7 @@ impl Finishes {
     pub async fn new(gpu: &GpuApp, field: &GpuBuffer, molten: &GpuBuffer) -> Result<Self, String> {
         let layer = |encoding, bytes| {
             textures::finishes(encoding)
-                .upload(gpu, bytes, wgpu::AddressMode::Repeat)
+                .upload_reserved(gpu, bytes, wgpu::AddressMode::Repeat, region::COUNT)
                 .map_err(|e| e.to_string())
         };
         let pigment = layer(Encoding::Srgb, &textures::ALBEDO)?;
@@ -100,7 +105,49 @@ impl Finishes {
         Ok(Self {
             current: Arc::clone(&default),
             default,
+            pigment,
+            relief,
+            region: None,
         })
+    }
+
+    pub fn install_region(
+        &mut self,
+        gpu: &GpuApp,
+        bytes: &[u8],
+        strength: f32,
+    ) -> Result<(), String> {
+        if bytes.is_empty() {
+            self.region = None;
+            return Ok(());
+        }
+        if !(0.0..=1.).contains(&strength) {
+            return Err("Invalid regional material strength".into());
+        }
+        let patch = region::Region::read(bytes)?;
+        // The two immutable destination layouts are allocated together.
+        // Validate the entire worker message before the first queue write.
+        for (encoding, target, plane) in [
+            (Encoding::Srgb, &self.pigment, patch.pigment),
+            (Encoding::Linear, &self.relief, patch.relief),
+        ] {
+            region::layout(encoding)
+                .replace(gpu, &target.texture, region::FIRST, plane)
+                .map_err(|e| e.to_string())?;
+        }
+        self.region = Some(patch.swatches);
+        self.set_region_strength(strength);
+        Ok(())
+    }
+
+    pub fn set_region_strength(&mut self, strength: f32) {
+        if let Some(colors) = &mut self.region {
+            colors[0][3] = if strength.is_finite() {
+                strength.clamp(0., 1.)
+            } else {
+                0.
+            };
+        }
     }
 
     pub fn apply(
