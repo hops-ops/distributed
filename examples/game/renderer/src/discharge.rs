@@ -24,11 +24,6 @@ impl Flash {
         if strike == 0 || epoch.saturating_sub(strike) > 2 {
             return None;
         }
-        let (x, y) = (room.x, room.y);
-        // The audio guest reads identifiers through f32. Unix seconds alone
-        // lose distinct events to rounding and can silence a neighbouring bolt.
-        let id = 1 + (grid::mix(room.seed ^ strike, 14018, x, y) & 0x00ff_ffff);
-        let [x, y] = living::world(room, tree);
         let when = f64::from(strike);
         // Replication timestamps have whole-second precision. Start the
         // leader on receipt of a live event, while an older observation
@@ -38,7 +33,42 @@ impl Flash {
         } else {
             when
         };
-        Some(Self {
+        Some(Self::contact(room, tree, elevation, strike, time))
+    }
+
+    /// Look ahead one second so the descending leader can be
+    /// visible before the ignition reaches the room's observation stream.
+    pub fn scheduled(
+        room: &PitRoomContext,
+        tree: [f32; 2],
+        elevation: f32,
+        second: u32,
+    ) -> Option<(u32, Self)> {
+        let event = living::orchard_strikes(room, tree, second.saturating_add(1))
+            .into_iter()
+            .flatten()
+            .next_back()?;
+        (second.saturating_sub(event) <= 2).then(|| {
+            (
+                event,
+                Self::contact(room, tree, elevation, event, f64::from(event)),
+            )
+        })
+    }
+
+    fn contact(
+        room: &PitRoomContext,
+        tree: [f32; 2],
+        elevation: f32,
+        strike: u32,
+        time: f64,
+    ) -> Self {
+        let (x, y) = (room.x, room.y);
+        // The audio guest reads identifiers through f32. Unix seconds alone
+        // lose distinct events to rounding and can silence a neighbouring bolt.
+        let id = 1 + (grid::mix(room.seed ^ strike, 14018, x, y) & 0x00ff_ffff);
+        let [x, y] = living::world(room, tree);
+        Self {
             source: Strike {
                 id,
                 time,
@@ -47,7 +77,7 @@ impl Flash {
                 strength: 1.,
             },
             elevation: f64::from(elevation),
-        })
+        }
     }
 
     pub fn visible(
@@ -74,6 +104,28 @@ impl Flash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleeping_rooms_leader_arrives_before_exactly_the_same_authority_strike() {
+        let room = PitRoomContext {
+            seed: 87120,
+            x: -487_055,
+            y: 46874,
+        };
+        let tree = [-7.5, 11.];
+        let stamp = (1_798_012_000..1_798_018_000)
+            .find(|&t| living::orchard_strikes(&room, tree, t).contains(&Some(t)))
+            .unwrap();
+        let (id, flash) = Flash::scheduled(&room, tree, 4.125, stamp - 1).unwrap();
+        let t = f64::from(stamp);
+        let observed = Flash::at_tree(&room, tree, 4.125, stamp, stamp, t + 0.35).unwrap();
+        assert_eq!(id, stamp);
+        assert_eq!(flash.source.id, observed.source.id);
+        assert_eq!(flash.source.ground, observed.source.ground);
+        assert!(Flash::visible([flash].into_iter(), [0.; 2], t - LEADER_TIME * 0.5).is_some());
+        assert!(flash.source.at(t).impact > 0.99);
+        assert!(Flash::scheduled(&room, tree, 4.125, stamp + 3).is_none());
+    }
 
     #[test]
     fn delayed_leaders_keep_their_actual_tree_and_distinct_thunder_ids_across_the_gate() {

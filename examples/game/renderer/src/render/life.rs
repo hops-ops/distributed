@@ -38,6 +38,8 @@ pub(super) struct RoomLife {
     pub trees: String,
     pub strike: u32,
     pub flash: Option<Flash>,
+    flash_epoch: u32,
+    orchard_y: f32,
     pub crops: [f32; 4],
     pub age: f32,
     /// The undamaged forest's seeded cohort, independent of seasonal growth.
@@ -70,6 +72,11 @@ impl RoomLife {
             trees: String::new(),
             strike: 0,
             flash: None,
+            flash_epoch: 0,
+            orchard_y: sites.tree.map_or(0., |tree| {
+                let root = habitat::bearing_tree(ctx, terrain, tree);
+                terrain.surface(tree[0], tree[1]).map_or(0., |s| s.0) + 0.86 * root.height
+            }),
             crops: [1.; 4],
             age: 0.7,
             stand_age: 0.33
@@ -85,18 +92,15 @@ impl RoomLife {
         }
     }
 
-    pub fn observe(
-        &mut self,
-        o: Observation,
-        ctx: &PitRoomContext,
-        terrain: &RoomTerrain,
-        now: f64,
-    ) {
-        if self.strike != o.strike {
-            self.flash = self.sites.tree.and_then(|tree| {
-                let height = terrain.surface(tree[0], tree[1])?.0;
-                Flash::at_tree(ctx, tree, height, o.strike, o.epoch, now)
-            });
+    pub fn observe(&mut self, o: Observation, ctx: &PitRoomContext, now: f64) {
+        // A predicted stepped leader must not restart on confirmation.
+        // An out-of-order snapshot cannot cancel a newer scheduled bolt.
+        if self.strike != o.strike && o.strike > self.flash_epoch {
+            self.flash = self
+                .sites
+                .tree
+                .and_then(|tree| Flash::at_tree(ctx, tree, self.orchard_y, o.strike, o.epoch, now));
+            self.flash_epoch = o.strike;
         }
         self.strike = o.strike;
         let sample = Snapshot {
@@ -146,6 +150,19 @@ impl RoomLife {
         self.cutaway = clock.roots;
         if self.last_tick == quarter {
             return;
+        }
+        if clock.epoch != 0 && self.last_tick / 4 != quarter / 4 {
+            // Resident rooms can be visible across a doorway long before
+            // the player subscribes. Only project the optical event here.
+            let second = (quarter / 4) as u32;
+            let scheduled = self
+                .sites
+                .tree
+                .and_then(|tree| Flash::scheduled(ctx, tree, self.orchard_y, second));
+            if let Some((event, flash)) = scheduled.filter(|(event, _)| *event > self.flash_epoch) {
+                self.flash = Some(flash);
+                self.flash_epoch = event;
+            }
         }
         self.last_tick = quarter;
         self.field = living::water_field(ctx, t);
@@ -343,11 +360,13 @@ impl Clock {
             let [x, y] = living::world(ctx, target);
             let age = (self.preview + 5.).rem_euclid(8.);
             (age < 2.4).then(|| Flash {
-                elevation: f64::from(
+                elevation: f64::from(if room.living.sites.tree.is_some() {
+                    room.living.orchard_y
+                } else {
                     room.terrain
                         .surface(target[0], target[1])
-                        .map_or(0., |p| p.0),
-                ),
+                        .map_or(0., |p| p.0)
+                }),
                 source: Strike {
                     id: ((self.preview + 5.) / 8.) as u32 + 1,
                     time: self.seconds - age,

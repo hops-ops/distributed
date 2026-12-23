@@ -324,26 +324,18 @@ impl Landscape {
             return;
         };
         let c = self.context;
-        let point = living::world(&c, tree);
-        let now = f64::from(self.second);
-        let front = Front::at(c.seed, point, now);
-        let mut latest = (now + front.peak_in() - 20. - 1e-7).ceil();
-        if latest > now {
-            latest -= distributed_game_world::ecology::PERIOD;
-        }
         let cutoff = from.max(self.second.saturating_sub(EMBER_MEMORY));
-        for when in [latest - distributed_game_world::ecology::PERIOD, latest] {
-            if when <= f64::from(cutoff) || when < 1. {
+        for event in living::orchard_strikes(&c, tree, self.second)
+            .into_iter()
+            .flatten()
+        {
+            if event <= cutoff {
                 continue;
             }
-            let event = when as u32;
             if self.strike != 0 && event <= self.strike.saturating_add(STRIKE_PERIOD) {
                 continue;
             }
-            let weather = Front::at(c.seed, point, when);
-            if grid::mix(c.seed ^ weather.id, 14017, c.x, c.y) % 5 >= 2 {
-                continue;
-            }
+            let when = f64::from(event);
             self.strike = event;
             if live && event == self.second {
                 self.ignite(tree, EMBER_LIMIT);

@@ -136,6 +136,29 @@ pub fn year(seed: u32, seconds: f64) -> f32 {
         .rem_euclid(1.) as f32
 }
 
+/// The two most recent dry-front opportunities for a directed orchard
+/// strike. Calculate the signed world contact before rounding the arrival
+/// to an authority second. Only the server decides whether it ignites.
+/// A viewer may ask one second ahead to show the stepped leader while
+/// a neighbouring room is asleep.
+pub fn orchard_strikes(ctx: &PitRoomContext, tree: [f32; 2], through: u32) -> [Option<u32>; 2] {
+    const PERIOD: f64 = distributed_game_world::ecology::PERIOD;
+    let at = world(ctx, tree);
+    let now = f64::from(through);
+    let front = Front::at(ctx.seed, at, now);
+    let mut latest = (now + front.peak_in() - 20. - 1e-7).ceil();
+    if latest > now {
+        latest -= PERIOD;
+    }
+    [latest - PERIOD, latest].map(|event| {
+        if event < 1. {
+            return None;
+        }
+        let weather = Front::at(ctx.seed, at, event);
+        (grid::mix(ctx.seed ^ weather.id, 14017, ctx.x, ctx.y) % 5 < 2).then_some(event as u32)
+    })
+}
+
 /// Altitude in the shared climate lattice. Keep the fractional part
 /// positive west and south of the origin and preserve precision at the rim.
 pub fn altitude(seed: u32, point: [f64; 2]) -> f32 {

@@ -353,7 +353,7 @@ impl PitRenderer {
             }
             let now = inner.clock.seconds;
             if let Some(room) = inner.rooms.get_mut(&(o.rx, o.ry)) {
-                room.living.observe(o, &room.context, &room.terrain, now);
+                room.living.observe(o, &room.context, now);
             }
         }
         // Push only the facing bits of an observed neighbour into the
