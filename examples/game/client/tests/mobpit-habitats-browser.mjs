@@ -14,9 +14,9 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 13);
+		assert.equal(zones.length, 17);
 		assert.equal(new Set(zones).size, zones.length);
-		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent']) {
+		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
 			assert.equal(await cards.evaluateAll((links, site) =>
 				links.some(a => new URL(a.href).searchParams.get('find') === site), landmark), true, landmark);
 		}
