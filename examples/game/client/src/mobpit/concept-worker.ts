@@ -1,4 +1,5 @@
 import type { ConceptJob, ConceptReply } from './concept.ts';
+import { checkConceptImage, checkConceptSize } from './concept-image.ts';
 
 const GLUE = '/mobpit-renderer/mobpit_renderer.js';
 
@@ -16,20 +17,10 @@ type ConceptGlue = {
 };
 
 async function decode(file: File) {
-	// File names and MIME types are advisory. Check the PNG and JPEG
-	// signatures before passing the locally supplied bytes to the decoder.
-	if (file.size > 32 * 1024 * 1024) throw new Error('Choose an image under 32 MiB.');
-	const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-	const png = [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v);
-	const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-	if (!png && !jpeg) throw new Error('Choose a PNG or JPEG concept image.');
-
+	await checkConceptImage(file);
 	const bitmap = await createImageBitmap(file);
 	try {
-		if (Math.min(bitmap.width, bitmap.height) < 16 || Math.max(bitmap.width, bitmap.height) > 8192 ||
-			bitmap.width * bitmap.height > 16 * 1024 * 1024 || Math.max(bitmap.width, bitmap.height) > 32 * Math.min(bitmap.width, bitmap.height)) {
-			throw new Error('Choose an image at least 16 pixels per side and up to 16 megapixels.');
-		}
+		checkConceptSize(bitmap.width, bitmap.height);
 		const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
 		const width = Math.max(1, Math.round(bitmap.width * scale));
 		const height = Math.max(1, Math.round(bitmap.height * scale));
