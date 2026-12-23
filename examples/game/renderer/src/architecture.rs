@@ -10,7 +10,8 @@ use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
-        drainage::BASIN, PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
+        drainage::{offshore_room, BASIN},
+        PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
         DWELLING_FOUNDATION_LOOK, WALL_HEIGHT, WALL_THICKNESS,
     },
 };
@@ -809,6 +810,11 @@ fn assemble(
         };
         ramp_deck(ramp).pave(&mut mesh, stone, &mut rng);
     }
+    // A small corner shoal may be the only solid surface in open sea.
+    // Preserve it for collision without erecting a chain of burning hearths.
+    if offshore_room(ctx.seed, (ctx.x, ctx.y)) {
+        return mesh;
+    }
     // The rare layout with fewer than two obstacles still has corner posts.
     // These small wall-top dishes are outside the traversal area.
     for p in pieces.iter().filter(|p| p.width.max(p.depth) < 1.) {
@@ -969,7 +975,16 @@ mod tests {
 
     #[test]
     fn architecture_is_seeded_finite_and_bounded() {
-        for (x, y) in [(-3, -1), (-1, -2), (0, 0), (3, 4), (1, 1), (-5, 2)] {
+        for (x, y) in [
+            (-3, -1),
+            (-1, -2),
+            (0, 0),
+            (3, 4),
+            (1, 1),
+            (-5, 2),
+            (6, 9),
+            (-11, -12),
+        ] {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
                 x,
@@ -996,7 +1011,11 @@ mod tests {
                 .indices
                 .iter()
                 .all(|i| (*i as usize) < mesh.positions.len() / 3));
-            assert!((2..=4).contains(&mesh.hearths.len()));
+            if offshore_room(ctx.seed, (x, y)) {
+                assert!(mesh.hearths.is_empty());
+            } else {
+                assert!((2..=4).contains(&mesh.hearths.len()));
+            }
         }
     }
 

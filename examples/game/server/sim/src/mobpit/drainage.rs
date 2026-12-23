@@ -56,11 +56,93 @@ pub fn coast(seed: u32, room: (i32, i32)) -> water::coast::Coast {
     })
 }
 
-/// A true continental edge has both an exposed marine shelf and a dry
-/// hinterland. Open stretches of it before computing foundation levels.
-/// Otherwise every tree or brazier reserves a circular island in the surf.
-/// Preserve rock headlands, purpose-built structures and offshore ruins.
-pub(super) fn open_beach(seed: u32, room: (i32, i32), props: &mut Vec<Obstacle>) {
+/// Strong marine exposure extends well below the ordinary river bed.
+/// Keep this independent of generated foundations, which deliberately make
+/// their own survey positions dry.
+const OFFSHORE_EXPOSURE: f32 = 0.8;
+
+fn protected(seed: u32, room: Cell) -> bool {
+    room.0.unsigned_abs().saturating_add(room.1.unsigned_abs()) < 2
+        || boss_room(seed, hood_of(room)) == room
+}
+
+// One bounded, seed-aware cache serves the repeated layout and halo
+// generation passes. Neither travel nor live weather can change this result.
+type OffshoreEntry = Option<((u32, i32, i32), bool)>;
+thread_local! {
+    static OFFSHORE: RefCell<[OffshoreEntry; 256]> = const { RefCell::new([None; 256]) };
+}
+
+/// A wholly marine room can retain its creatures and natural reef without
+/// deliberately raised terrain or land-based construction. The entrance,
+/// boss arena and any room with a surveyed trench retain their original layout.
+pub fn offshore_room(seed: u32, room: Cell) -> bool {
+    let key = (seed, room.0, room.1);
+    let index = (room.0.rem_euclid(16) + 16 * room.1.rem_euclid(16)) as usize;
+    OFFSHORE.with_borrow_mut(|cache| {
+        let slot = &mut cache[index];
+        if let Some((found, offshore)) = *slot {
+            if found == key {
+                return offshore;
+            }
+        }
+        let marine = |x, y| survey(seed, room, x, y).sea >= OFFSHORE_EXPOSURE;
+        let offshore = marine(0., 0.)
+            && !protected(seed, room)
+            && [-16., 0., 16.].into_iter().all(|x| {
+                [-16., 0., 16.]
+                    .into_iter()
+                    .all(|y| (x == 0. && y == 0.) || marine(x, y))
+            })
+            && room_holes(seed, room).is_empty();
+        *slot = Some((key, offshore));
+        offshore
+    })
+}
+
+/// Entire shared marine passages can stay open. Test paired approaches
+/// along the full width, including both sides of the shared physical cut.
+/// A mixed shoreline keeps the ordinary seeded wall treatment.
+pub(super) fn offshore_edge(seed: u32, room: Cell, step: Cell) -> bool {
+    let next = offset(room, step);
+    if protected(seed, room) || protected(seed, next) {
+        return false;
+    }
+    let exposed = |cell: Cell, dir: Cell, lateral: f32| {
+        let axial = arena::HALF - 3.;
+        let x = dir.0 as f32 * axial + dir.1.abs() as f32 * lateral;
+        let y = dir.1 as f32 * axial + dir.0.abs() as f32 * lateral;
+        survey(seed, cell, x, y).sea >= OFFSHORE_EXPOSURE
+    };
+    let back = (-step.0, -step.1);
+    [0., -8., 8., -17., 17.]
+        .into_iter()
+        .all(|lateral| exposed(room, step, lateral) && exposed(next, back, lateral))
+}
+
+fn deeply_submerged(seed: u32, room: Cell, obstacle: &Obstacle) -> bool {
+    let marine = |x: f32, y: f32| {
+        let delta = (owner(x), owner(y));
+        survey(
+            seed,
+            offset(room, delta),
+            x - delta.0 as f32 * ROOM_SIZE,
+            y - delta.1 as f32 * ROOM_SIZE,
+        )
+        .sea >= OFFSHORE_EXPOSURE
+    };
+    let r = obstacle.r + 1.75;
+    marine(obstacle.x, obstacle.y)
+        && RING8
+            .iter()
+            .all(|(dx, dy)| marine(obstacle.x + dx * r, obstacle.y + dy * r))
+}
+
+/// Open sandy strips of a continental edge before reserving terrain under
+/// its buildings. Preserve the original dry headlands and landmarks, but
+/// do not raise artificial islands from an entirely submerged footprint.
+/// The classic pillar pattern retains its original mixed-land layout.
+pub(super) fn open_beach(seed: u32, room: Cell, props: &mut Vec<Obstacle>, classic: bool) {
     let sea = |x, y| survey(seed, room, x, y).sea;
     let mut inland = false;
     let mut exposed = false;
@@ -71,11 +153,15 @@ pub(super) fn open_beach(seed: u32, room: (i32, i32), props: &mut Vec<Obstacle>)
             exposed |= water >= 0.45;
         }
     }
-    if !inland || !exposed {
+    if !exposed {
         return;
     }
+    let remove_deep = !protected(seed, room) && room_holes(seed, room).is_empty();
     props.retain(|o| {
-        if o.look >= 3 || (o.look == 1 && o.r >= 1.6) {
+        if remove_deep && deeply_submerged(seed, room, o) {
+            return false;
+        }
+        if classic || !inland || o.look >= 3 || (o.look == 1 && o.r >= 1.6) {
             return true;
         }
         let r = o.r + 1.75;
@@ -709,11 +795,86 @@ mod tests {
         }));
     }
     #[test]
+    fn entirely_marine_rooms_have_deep_clear_beds_and_coherent_open_edges() {
+        let seed = DEFAULT_SEED;
+        assert!(!offshore_room(seed, (0, 0)));
+        assert!(
+            !offshore_room(seed, (6, 8)),
+            "the mixed shore retains its land layout"
+        );
+        assert!(offshore_room(seed, (6, 9)));
+        assert!(offshore_room(seed, (-11, -12)));
+        for cell in [(6, 9), (-11, -12)] {
+            let layout = pit_room(&PitRoomContext {
+                seed,
+                x: cell.0,
+                y: cell.1,
+            });
+            assert!(!layout.boss && !layout.mobs.is_empty());
+            assert!(
+                layout.obstacles.is_empty()
+                    && layout.ramps.is_empty()
+                    && layout.platforms.is_empty()
+                    && layout.holes.is_empty()
+            );
+            assert!(room_hills(seed, cell).is_empty());
+            let field = room_terrain(seed, cell);
+            for y in [-12., -6., 0., 6., 12.] {
+                for x in [-12., -6., 0., 6., 12.] {
+                    let (h, normal) = field.height_at([x, y]).unwrap();
+                    assert!(
+                        h < BASIN.level() - living::SWIM_DEPTH && collide::walkable(normal),
+                        "{cell:?} ({x},{y}) {h}"
+                    );
+                }
+            }
+            let boss = boss_room(seed, hood_of(cell));
+            assert!(!offshore_room(seed, boss));
+            assert!(!room_ramps(seed, boss).is_empty());
+        }
+        let south = (6, 8);
+        let north = (6, 9);
+        assert!(offshore_edge(seed, south, (0, 1)) && offshore_edge(seed, north, (0, -1)));
+        assert_ne!(open_sides(seed, south) & 4, 0);
+        assert_ne!(open_sides(seed, north) & 8, 0);
+        let a = room_terrain(seed, south);
+        let b = room_terrain(seed, north);
+        for x in [-14., -8., 0., 8., 14.] {
+            for offset in [-1., 0., 1.] {
+                let (h, n) = a.height_at([x, arena::HALF + offset]).unwrap();
+                let (joined, _) = b.height_at([x, -arena::HALF + offset]).unwrap();
+                assert_eq!(h.to_bits(), joined.to_bits(), "lane {x}, overlap {offset}");
+                assert!(
+                    h < BASIN.level() - living::SWIM_DEPTH && collide::walkable(n),
+                    "lane {x}, overlap {offset}: {h}"
+                );
+            }
+        }
+        // A seed or signed corner cache replacement cannot leak between worlds.
+        let expected = offshore_room(seed, (-11, -12));
+        let _ = offshore_room(seed.wrapping_add(1), (-11, -12));
+        let _ = offshore_room(seed, (5, -12));
+        assert_eq!(expected, offshore_room(seed, (-11, -12)));
+        assert!(!offshore_edge(seed, (0, 0), (0, 1)));
+    }
+
+    #[test]
     fn ocean_foundations_keep_dry_footings_inside_irregular_shoals() {
         let mut dry = 0;
         let mut irregular = 0;
         let water = BASIN.level() + distributed_game_world::ecology::MAX_RISE;
-        for cell in [(6, 8), (6, 9), (-7, -12), (-11, -12)] {
+        // The old fixture also covered land pads in pure ocean, which
+        // intentionally no longer exist. The protected ruins and coastal
+        // headlands still need the same precise footing and eroded contour.
+        for cell in [
+            (6, 8),
+            (-7, -12),
+            (8, 6),
+            (6, 11),
+            (-9, -12),
+            (-10, -10),
+            (-13, -12),
+        ] {
             let ground = room_terrain(DEFAULT_SEED, cell);
             for o in room_obstacles(DEFAULT_SEED, cell).1 {
                 let marine = survey(DEFAULT_SEED, cell, o.x, o.y).sea;

@@ -873,10 +873,13 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     } else {
         (h % PATTERNS.len() as u32) as u8
     };
+    if drainage::offshore_room(seed, room) {
+        return (pattern, Vec::new());
+    }
     if pattern == 0 {
         // Only the four outer pillars of this legacy pattern intersect
         // the eight-metre approaches. Leave a clear course in wet ones.
-        let pillars = arena::PILLARS
+        let mut pillars = arena::PILLARS
             .iter()
             .filter_map(|&(x, y, r)| {
                 let in_channel = DOORWAYS.iter().any(|&(_, dir)| {
@@ -886,6 +889,11 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
                 (!in_channel).then_some(Obstacle { x, y, r, look: 0 })
             })
             .collect();
+        if room.0.unsigned_abs().saturating_add(room.1.unsigned_abs()) >= 2
+            && boss_room(seed, hood_of(room)) != room
+        {
+            drainage::open_beach(seed, room, &mut pillars, true);
+        }
         return (0, pillars);
     }
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
@@ -963,7 +971,7 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
         grow_foundations(seed, room, &keep, &flat, &holes, &mut placed);
     }
     if !placed.is_empty() && boss_room(seed, hood_of(room)) != room {
-        drainage::open_beach(seed, room, &mut placed);
+        drainage::open_beach(seed, room, &mut placed, false);
     }
     (pattern, placed)
 }
@@ -1145,6 +1153,9 @@ pub const WALL_THICKNESS: f32 = 0.4;
 /// classic room) and each other. Placed before the room's other
 /// obstacles, which keep clear of them. Pure and deterministic.
 pub fn room_ramps(seed: u32, room: (i32, i32)) -> Vec<Ramp> {
+    if drainage::offshore_room(seed, room) {
+        return Vec::new();
+    }
     let h = grid::mix(seed, SALT_RAMP, room.0, room.1);
     let pattern = if room == (0, 0) {
         0
@@ -1389,7 +1400,8 @@ fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
     let (ex, ey) = (2 * room.0 + step.0, 2 * room.1 + step.1);
     !near_entrance(room)
         && !near_entrance(other)
-        && grid::mix(seed, SALT_EDGE, ex, ey) % 100 < OPEN_PERCENT
+        && (grid::mix(seed, SALT_EDGE, ex, ey) % 100 < OPEN_PERCENT
+            || drainage::offshore_edge(seed, room, step))
         && !trench_ends(room, step.0 != 0)
         && !trench_ends(other, step.0 != 0)
 }
@@ -1407,6 +1419,9 @@ pub fn open_sides(seed: u32, room: (i32, i32)) -> u8 {
 /// stepping stones at floor level to hop across on. Pure and
 /// deterministic.
 pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
+    if drainage::offshore_room(seed, room) {
+        return Vec::new();
+    }
     let h = grid::mix(seed, SALT_PLATFORM, room.0, room.1);
     let holes = room_holes(seed, room);
     let roll = |i: u32| grid::unit(grid::hash32(h ^ i.wrapping_mul(0x9e37_79b9)));
@@ -1497,7 +1512,7 @@ pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
 /// The rolling hills of room `room`: none in the entrance; in seven rooms
 /// in ten, two to five bumps 0.5–1.8 m high and 4–9 m across.
 fn room_hills(seed: u32, room: (i32, i32)) -> Vec<Hill> {
-    if room == (0, 0) {
+    if room == (0, 0) || drainage::offshore_room(seed, room) {
         return Vec::new();
     }
     let h = grid::mix(seed, SALT_HILL, room.0, room.1);
@@ -2389,8 +2404,23 @@ pub fn into_neighbour(step: (i32, i32), s: PitState) -> PitState {
 
 /// Whether `s` is a position a player can be in (the room or a passage).
 pub fn admissible(s: &PitState) -> bool {
+    admissible_with_open(s, 0)
+}
+
+/// As above, with the actual shared edge mask of the receiving room.
+/// Permit a parked or transferred player anywhere in its legal passage,
+/// including an off-center open shore. Corner overlaps still belong to
+/// exactly one side at a time.
+pub fn admissible_with_open(s: &PitState, open: u8) -> bool {
     let lim = arena::HALF - arena::PLAYER_RADIUS + SLACK;
-    let gap = DOOR_HALF - arena::PLAYER_RADIUS + SLACK;
+    let gap = |position: f32, pos, neg| {
+        let bit = if position > 0. { pos } else { neg };
+        if open & bit != 0 {
+            lim
+        } else {
+            DOOR_HALF - arena::PLAYER_RADIUS + SLACK
+        }
+    };
     let far = arena::HALF + PASSAGE + SLACK;
     let (ax, ay) = (s.x.abs(), s.y.abs());
     s.x.is_finite()
@@ -2400,7 +2430,9 @@ pub fn admissible(s: &PitState) -> bool {
         && s.z.is_finite()
         && s.vz.is_finite()
         && (drainage::REEF_FLOOR - SLACK..=4.0).contains(&s.z)
-        && ((ax <= lim && ay <= lim) || (ay <= gap && ax <= far) || (ax <= gap && ay <= far))
+        && ((ax <= lim && ay <= lim)
+            || (ay <= gap(s.x, 1, 2) && ax <= far)
+            || (ax <= gap(s.y, 4, 8) && ay <= far))
 }
 
 // ------------------------------------------------------------ proximity wake
@@ -2835,11 +2867,17 @@ mod tests {
                 });
                 patterns.insert(layout.pattern);
                 assert!(layout.obstacles.len() <= MAX_OBSTACLES);
-                assert!(
-                    (1..=MAX_RAMPS).contains(&layout.ramps.len()),
-                    "pit.{x}.{y}: {} ramps",
-                    layout.ramps.len()
-                );
+                if drainage::offshore_room(DEFAULT_SEED, (x, y)) {
+                    assert!(layout.ramps.is_empty());
+                    assert!(layout.platforms.is_empty());
+                    assert!(layout.obstacles.is_empty());
+                } else {
+                    assert!(
+                        (1..=MAX_RAMPS).contains(&layout.ramps.len()),
+                        "pit.{x}.{y}: {} ramps",
+                        layout.ramps.len()
+                    );
+                }
                 let seen = reachable(&layout.obstacles, &layout.ramps);
                 // Every doorway, spawn point and mob home is reachable.
                 for (px, py) in [(18.5, 0.0), (-18.5, 0.0), (0.0, 18.5), (0.0, -18.5)]
@@ -2947,7 +2985,11 @@ mod tests {
             for x in -8..=8 {
                 let ramps = room_ramps(DEFAULT_SEED, (x, y));
                 assert_eq!(ramps, room_ramps(DEFAULT_SEED, (x, y)));
-                assert!(!ramps.is_empty(), "room ({x}, {y}) has no ramp");
+                if drainage::offshore_room(DEFAULT_SEED, (x, y)) {
+                    assert!(ramps.is_empty());
+                } else {
+                    assert!(!ramps.is_empty(), "room ({x}, {y}) has no ramp");
+                }
                 for r in &ramps {
                     assert!(
                         (RAMP_DEGREES.0..=RAMP_DEGREES.1).contains(&r.degrees),

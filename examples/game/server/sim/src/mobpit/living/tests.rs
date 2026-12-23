@@ -297,6 +297,63 @@ fn a_skiff_and_a_diver_keep_support_through_a_real_deep_gate() {
 }
 
 #[test]
+fn skiffs_and_swimmers_keep_their_off_center_marine_lane_through_handoff() {
+    let a = room(6, 8);
+    let b = room(6, 9);
+    let south = RoomMovement::new(a);
+    let north = RoomMovement::new(b);
+    assert_ne!(south.open() & 4, 0);
+    assert_ne!(north.open() & 8, 0);
+    for mode in [BOAT, SWIM] {
+        let mut moved = false;
+        let mut s = PitState {
+            x: 8.,
+            y: 18.6,
+            z: -0.3,
+            travel: mode,
+            ..Default::default()
+        };
+        for frame in 0..100 {
+            let (ctx, movement) = if moved { (&b, &north) } else { (&a, &south) };
+            let seconds = 1_798_011_322. + f64::from(frame) / 30.;
+            let field = water_field(ctx, seconds);
+            let water = WaterContact::at(ctx, field, seconds, [s.x, s.y], false);
+            if frame == 0 {
+                s.z = water.level + if mode == BOAT { 0.21 } else { -SWIM_DRAFT };
+            }
+            let prior = s;
+            s.ambient = water.encode();
+            s = movement.step(
+                s,
+                PitInput {
+                    my: 127,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(s.travel & MODE, mode, "{s:?}");
+            assert!(super::super::admissible_with_open(&s, movement.open()));
+            assert!(
+                (s.x - prior.x).abs() < 0.3 && s.x > 5.,
+                "the vessel or swimmer stays in its broad lane: {s:?}"
+            );
+            if let Some(step) = crossing(s.x, s.y) {
+                assert_eq!(step, (0, 1));
+                assert!(!moved);
+                let across = into_neighbour(step, s);
+                assert_eq!(across.x.to_bits(), s.x.to_bits());
+                assert!((across.y + super::super::ROOM_SIZE - s.y).abs() < 0.002);
+                s = across;
+                moved = true;
+            }
+            if moved && s.y > -18.75 {
+                break;
+            }
+        }
+        assert!(moved && s.y > -18.75, "{mode}: {s:?}");
+    }
+}
+
+#[test]
 fn interact_has_a_rising_edge_and_ice_overrides_boating() {
     let water = WaterContact {
         level: -0.48,

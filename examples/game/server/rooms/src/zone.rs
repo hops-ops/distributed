@@ -62,7 +62,7 @@ use distributed_game::{
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
-    self as rooms, admissible, borough_of, crossing, hood_of, into_neighbour, pair_shard,
+    self as rooms, admissible_with_open, borough_of, crossing, hood_of, into_neighbour, pair_shard,
     parse_room, pit_room, pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn,
     PitRoomContext, PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn,
     BOSS_TIER, GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
@@ -1367,7 +1367,7 @@ impl MobPit {
                 .height,
             ..MoveState::default()
         };
-        (admissible(&state) && parked.face.is_finite()).then(|| {
+        (admissible_with_open(&state, self.movement.open()) && parked.face.is_finite()).then(|| {
             (
                 rooms::canonicalize(state),
                 parked.hp.clamp(1, PLAYER_HP),
@@ -2379,7 +2379,7 @@ impl Zone for MobPit {
             self.credits.resume(ctx, player, budget);
         }
         let mut at = state
-            .filter(admissible)
+            .filter(|s| admissible_with_open(s, self.movement.open()))
             // Low positions are valid on a submerged bed. Never admit a
             // carried player below the receiving floor or inside a trench.
             .filter(|s| {

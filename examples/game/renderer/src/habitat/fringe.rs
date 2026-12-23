@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn flooded_raised_platforms_have_fringe_outside_the_collision_plane() {
         let mut total = 0;
-        for (x, y) in [(6, 8), (6, 9)] {
+        for (x, y) in [(6, 8), (8, 6), (6, 9)] {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
                 x,
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn islands_have_bounded_seeded_fringe_on_the_real_bank() {
         let mut total = 0;
-        for (x, y) in [(6, 8), (6, 9), (-6, -7), (0, 0)] {
+        for (x, y) in [(6, 8), (6, 9), (8, 6), (6, 11), (-7, -12), (-6, -7), (0, 0)] {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
                 x,
@@ -280,8 +280,11 @@ mod tests {
                 near.triangle_count(),
                 far.triangle_count()
             );
-            if (x, y) == (6, 8) || (x, y) == (6, 9) {
+            if matches!((x, y), (6, 8) | (8, 6)) {
                 assert!(roots.len() >= 10);
+            } else if (x, y) == (6, 9) {
+                assert!(drainage::offshore_room(DEFAULT_SEED, (x, y)));
+                assert!(roots.is_empty());
             }
             total += roots.len();
         }

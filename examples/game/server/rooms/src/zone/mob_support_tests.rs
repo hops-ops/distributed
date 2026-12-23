@@ -233,3 +233,37 @@ fn creatures_keep_current_support_over_live_thirty_hertz_steps() {
         );
     }
 }
+
+#[test]
+fn a_reconnecting_guest_retains_an_off_centre_position_on_an_open_marine_apron() {
+    let clock = ManualClock::new().with_unix_origin_ms(START_MS);
+    let mut room = host(&clock);
+    let claims = TicketClaims::new("mariner", "pit.6.8", u64::MAX, "mariner", Role::Player);
+    room.join(&claims, 0, "").unwrap();
+    let player = *room.zone().players.keys().next().unwrap();
+    let lane = [8., 20.25]; // Before the northward 0.5m transfer threshold.
+    assert_ne!(room.zone().movement.open() & 4, 0);
+    room.zone_mut().place_player(player, lane[0], lane[1]);
+    let saved = room.zone().players[&player].state;
+    assert!(!rooms::admissible(&saved));
+    assert!(rooms::admissible_with_open(
+        &saved,
+        room.zone().movement.open()
+    ));
+    let snapshot = room.hibernate_state().unwrap();
+    let mut restored = host(&clock);
+    restored.restore(&snapshot, "");
+    restored.join(&claims, 0, "").unwrap();
+    let actual = restored.zone().players.values().next().unwrap().state;
+    assert!(
+        (actual.x - lane[0]).abs() < 0.002 && (actual.y - lane[1]).abs() < 0.002,
+        "{actual:?}"
+    );
+    let ground = restored
+        .zone()
+        .movement
+        .ground()
+        .ground_at(lane, GROUND_MASK)
+        .unwrap();
+    assert!((actual.z - ground.height).abs() < 0.002);
+}
