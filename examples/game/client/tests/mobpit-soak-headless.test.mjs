@@ -30,7 +30,7 @@
  * of `celld dev`; needs docker and the aws CLI).
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -258,8 +258,6 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 	} finally {
 		for (const c of clients) c.close();
 		await server.stop();
-		// The aged state is hundreds of MB.
-		if (server.celld !== undefined && process.env.MOBPIT_SOAK_KEEP !== '1') rmSync(server.celld.project, { recursive: true, force: true });
 	}
 });
 
