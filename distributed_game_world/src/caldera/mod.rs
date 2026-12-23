@@ -8,12 +8,14 @@ mod concept;
 mod core;
 mod forms;
 mod patch;
+mod region;
 
 pub use bake::{bake, bake_with_depth, GpuPack, Maps, GPU_PACK_REVISION};
 pub use catalog::{Material, MaterialInfo, CATALOG};
 pub use concept::{analyze_concept, bake_concept, ConceptAnalysis};
 use glam::{Vec2, Vec3};
 pub use patch::{ConceptPatch, Crop};
+pub use region::{analyze_region, bake_region, RegionPalette};
 use std::fmt;
 
 /// Invalid source or bake dimensions and relief settings.
