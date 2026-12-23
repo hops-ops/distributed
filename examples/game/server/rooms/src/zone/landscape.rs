@@ -738,13 +738,22 @@ impl Landscape {
         }
         let point = [state.x, state.y];
         let (owner, local, level) = self.support_water(point);
-        if state.z - level >= SLAM_CLEARANCE + 0.018 || level - bed <= 0.035 {
+        let depth = level - bed;
+        if depth <= 0.035 || bed < game_sim::mobpit::drainage::REEF_FLOOR - 0.01 {
             return false;
         }
         let solid = !self.fractured(point)
             && living::ice_thickness(&owner, local, self.last_ms as f64 * 0.001) > 0.;
-        living::ice_support(bed, level, solid)
-            .is_some_and(|support| state.z - support < SLAM_CLEARANCE)
+        let support = if solid {
+            living::ice_support(bed, level, true)
+        } else {
+            match state.travel & living::MODE {
+                living::SWIM if depth > living::SWIM_DEPTH => Some(level - living::SWIM_DRAFT),
+                living::BOAT if depth >= living::SKIFF_DRAFT => Some(level + 0.21),
+                _ => None,
+            }
+        };
+        support.is_some_and(|support| state.z - support < SLAM_CLEARANCE)
     }
 
     /// Standing on dry ground needs no moving-water update on the wire.
@@ -764,9 +773,12 @@ impl Landscape {
         .encode()
     }
 
-    /// Ground-bound creatures keep clear of a working hearth or garden.
-    /// Starting a fight suppresses that shelter for several seconds.
+    /// Quiet travellers have shelter at working sites and on the water.
+    /// Starting a fight suppresses that refuge for several seconds.
     pub(super) fn exposed(&self, state: MoveState, fighting: bool) -> bool {
+        if fighting {
+            return true;
+        }
         if matches!(
             state.travel & living::MODE,
             living::SWIM | living::DIVE | living::BOAT
@@ -774,7 +786,7 @@ impl Landscape {
             return false;
         }
         let p = [state.x, state.y];
-        fighting || (!self.sites.workshop(p) && self.sites.plot(p).is_none())
+        !self.sites.workshop(p) && self.sites.plot(p).is_none()
     }
 
     pub(super) fn tread(&mut self, state: MoveState, input: PitInput) -> bool {

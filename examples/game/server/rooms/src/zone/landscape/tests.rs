@@ -237,7 +237,8 @@ fn skating_load_breaks_ice_once_and_the_open_lead_survives_a_restart() {
     assert!(WaterContact::decode(tired.ambient(actor)).solid);
     for mode in [living::SWIM, living::DIVE, living::BOAT] {
         actor.travel = mode;
-        assert!(!land.exposed(actor, true));
+        assert!(!land.exposed(actor, false));
+        assert!(land.exposed(actor, true));
         assert!(!land.tread(actor, rush));
     }
 }

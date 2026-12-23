@@ -70,6 +70,69 @@ fn marine_creatures_rehydrate_and_rewind_at_their_actual_waterline() {
 }
 
 #[test]
+fn a_swimmer_can_explore_quietly_but_provoking_a_swimming_mob_is_dangerous() {
+    let clock = ManualClock::new().with_unix_origin_ms(START_MS);
+    let mut room = host(&clock);
+    let claims = TicketClaims::new("swimmer", "pit.6.8", u64::MAX, "swimmer", Role::Player);
+    let client = room.join(&claims, 0, "").unwrap().client;
+    let player = *room.zone().players.keys().next().unwrap();
+    room.zone_mut().place_player(player, 0., 16.8);
+    room.zone_mut().place_mob(1, 0., 18.1);
+    for other in room.zone_mut().mobs.iter_mut().skip(1) {
+        other.state = MobState::Dead;
+        other.respawn_at = u64::MAX;
+    }
+    let initial = room.zone().players[&player].state;
+    let water = rooms::living::WaterContact::decode(room.zone().landscape.ambient(initial));
+    assert!(!water.solid);
+    let state = MoveState {
+        z: water.level - rooms::living::SWIM_DRAFT,
+        travel: rooms::living::SWIM,
+        ..initial
+    };
+    room.zone_mut().players.get_mut(&player).unwrap().state = state;
+    assert_supported(&room.zone().mobs[0], room.zone());
+    assert!(room
+        .zone()
+        .landscape
+        .low_for_slam(room.zone().movement.ground(), state));
+    assert!(!room.zone().landscape.low_for_slam(
+        room.zone().movement.ground(),
+        MoveState {
+            z: state.z + SLAM_CLEARANCE + 0.1,
+            ..state
+        },
+    ));
+
+    let step = |room: &mut ZoneHost<MobPit>, seq, buttons| {
+        let input = PitInput {
+            buttons,
+            ..PitInput::default()
+        };
+        room.push_input(client, seq, seq, &input.to_payload());
+        clock.advance(Duration::from_micros(33_334));
+        room.advance();
+        room.drain_outbound();
+    };
+    step(&mut room, 1, 0);
+    assert_eq!(
+        room.zone().players[&player].state.travel & rooms::living::MODE,
+        rooms::living::SWIM
+    );
+    assert_eq!(room.zone().mobs[0].target, None);
+    let health = room.zone().players[&player].hp;
+    step(&mut room, 2, PitInput::FIRE | PitInput::EXPLORE);
+    assert_eq!(room.zone().mobs[0].target, Some(player));
+    for seq in 3..=45 {
+        step(&mut room, seq, PitInput::EXPLORE);
+    }
+    assert!(
+        room.zone().players[&player].hp < health,
+        "the creature should retaliate against an attacking swimmer"
+    );
+}
+
+#[test]
 fn a_guest_is_supported_before_its_first_destination_tick() {
     let clock = ManualClock::new().with_unix_origin_ms(START_MS);
     let mut room = host(&clock);
