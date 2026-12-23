@@ -14,7 +14,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 17);
+		assert.equal(zones.length, 18);
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
 			assert.equal(await cards.evaluateAll((links, site) =>
@@ -126,7 +126,7 @@ test('habitat batches follow the live player across a room boundary and a render
 test('a wader stays on the bed through two flooded doorways and the whole room between them', { timeout: 65_000 }, async () => {
 	const h = await startBrowserPit();
 	// The forest ford stays shallow over the full seasonal cycle. The old
-	// Flooded Ruins route now crosses a deep shelf where the gait stops.
+	// Squall Reach route now crosses a deep shelf where the gait stops.
 	const route = ['pit.4.20', 'pit.4.21', 'pit.4.22'];
 	try {
 		// Install interception before the SDK opens its observer sockets.
