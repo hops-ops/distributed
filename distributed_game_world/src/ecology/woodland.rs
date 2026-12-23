@@ -121,6 +121,32 @@ impl Woodland {
         changed
     }
 
+    /// A dormant patch can receive a delayed ember from a durable seam.
+    /// Apply the same analytical ageing as snapshot restoration, merging
+    /// only this fuel cell. A late arrival cannot erase a local fire.
+    pub fn age_ember(&mut self, point: [f32; 2], age: f32) -> bool {
+        let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
+            return false;
+        };
+        let base = self.initial[i].fuel;
+        if base <= 0.005 {
+            return false;
+        }
+        let age = age.max(0.);
+        let char = ((age * 0.12).min(1.) - age * 0.004).clamp(0., 1.) * base;
+        let heat = (1. - age / 18.).clamp(0., 1.);
+        let consumed = (char - self.front.char[i]).max(0.).min(self.front.fuel[i]);
+        self.front.char[i] += consumed;
+        self.front.fuel[i] -= consumed;
+        self.front.heat[i] = self.front.heat[i].max(heat);
+        let changed = consumed > 0. || heat > 0.;
+        if changed {
+            self.awake = true;
+            self.encode();
+        }
+        changed
+    }
+
     pub fn douse(&mut self, [x, y]: [f32; 2], radius: f32) {
         let here = self.front.cell_at(x.into(), y.into());
         let extent = GRID as f32 * self.front.config.cell_size as f32;

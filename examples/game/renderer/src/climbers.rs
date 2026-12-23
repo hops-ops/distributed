@@ -337,7 +337,7 @@ pub(crate) fn append_surface_colonies(
                 let t = j as f32 / (rows - 1) as f32;
                 let (position, normal) = if cap {
                     (
-                        wall.point(u, WALL_HEIGHT + 0.002, 0.045 + t * 0.29),
+                        wall.point(u, WALL_HEIGHT + 0.002, 0.06 + t * 0.20),
                         [0., 1., 0.],
                     )
                 } else {
@@ -360,10 +360,10 @@ pub(crate) fn append_surface_colonies(
         for idx in [cols + 1, (rows - 1) * cols + 3, cols + 5] {
             colony.edit(
                 points[idx].position,
-                0.20,
+                0.14 + age.clamp(0., 1.) * 0.05,
                 ColonyEdit::Paint {
                     species: profile,
-                    amount: 0.82 * recovery,
+                    amount: (0.48 + age.clamp(0., 1.) * 0.30) * recovery,
                 },
             );
         }
@@ -500,19 +500,42 @@ mod tests {
             if young.triangle_count() == 0 {
                 continue;
             }
-            found |= mature.triangle_count() > young.triangle_count();
+            let area = |cover: &Cover| {
+                let p = cover.positions.as_chunks::<3>().0;
+                cover
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|&[a, b, c]| {
+                        let [a, b, c] = [p[a as usize], p[b as usize], p[c as usize]];
+                        let ab: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
+                        let ac: [f32; 3] = std::array::from_fn(|i| c[i] - a[i]);
+                        let n = [
+                            ab[1] * ac[2] - ab[2] * ac[1],
+                            ab[2] * ac[0] - ab[0] * ac[2],
+                            ab[0] * ac[1] - ab[1] * ac[0],
+                        ];
+                        n.iter().map(|v| v * v).sum::<f32>().sqrt() * 0.5
+                    })
+                    .sum::<f32>()
+            };
+            found |= area(&mature) > area(&young);
             assert!(mature.maps.iter().all(|&m| m == PlantTexture::Surface));
             let walls: Vec<_> = wall_pieces(layout.open)
                 .iter()
                 .filter_map(Wall::from_piece)
                 .collect();
             for &[x, y, z] in mature.positions.as_chunks::<3>().0 {
-                assert!(walls.iter().any(|w| {
-                    let (along, transverse) = if w.along_x { (x, z) } else { (z, x) };
-                    (transverse - w.face).abs() < 0.38
-                        && (along - w.center).abs() <= w.half_length - 0.65
-                        && (0.0..=WALL_HEIGHT + 0.15).contains(&y)
-                }));
+                assert!(
+                    walls.iter().any(|w| {
+                        let (along, transverse) = if w.along_x { (x, z) } else { (z, x) };
+                        (transverse - w.face).abs() < 0.38
+                            && (along - w.center).abs() <= w.half_length - 0.65
+                            && (0.0..=WALL_HEIGHT + 0.15).contains(&y)
+                    }),
+                    "outlying colony position {x}, {y}, {z}"
+                );
             }
         }
         assert!(found);

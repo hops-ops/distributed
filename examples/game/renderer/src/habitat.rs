@@ -96,6 +96,7 @@ fn reserved(pit: &PitRoomLayout, x: f32, y: f32) -> bool {
             .any(|o| (x - o.x).powi(2) + (y - o.y).powi(2) < (o.r + 0.40).powi(2))
 }
 
+#[cfg(test)]
 pub(crate) fn plants(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -110,8 +111,18 @@ pub(crate) fn plants_in(
     terrain: &RoomTerrain,
     preset: Option<&str>,
 ) -> Vec<Root> {
-    let biome = preset.and_then(botany::habitat).unwrap_or(Biome::Auto);
     let garden = game_sim::mobpit::living::garden(ctx, layout, terrain);
+    plants_with_garden(ctx, layout, terrain, preset, garden)
+}
+
+pub(crate) fn plants_with_garden(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    preset: Option<&str>,
+    garden: Option<game_sim::mobpit::living::GardenSite>,
+) -> Vec<Root> {
+    let biome = preset.and_then(botany::habitat).unwrap_or(Biome::Auto);
     let occupied =
         |x, z| reserved(layout, x, z) || garden.is_some_and(|g| garden_reserved(g, x, z));
     let mut stand = botany::scatter(
