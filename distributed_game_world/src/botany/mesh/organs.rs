@@ -272,7 +272,7 @@ impl Painter<'_> {
         for pair in points.windows(2) {
             self.branch_tube(pair[0], pair[1], 0.012, 0.008, stem);
         }
-        let winter = self.root.state.season == Season::Winter;
+        let winter = self.root.state.season == Season::Winter && !self.root.state.cultivated;
         if growth <= 0.001 || winter {
             return;
         }
@@ -392,10 +392,14 @@ impl Painter<'_> {
                     0.08,
                 );
                 self.branch_tube(from, at, 0.009, 0.004, bark);
-                if winter || cover <= 0.001 {
+                if cover <= 0.001 {
                     continue;
                 }
-                let leaves = self.count([3, 4, 5, 6, 8]);
+                let leaves = if winter {
+                    0
+                } else {
+                    self.count([3, 4, 5, 6, 8])
+                };
                 for k in 0..leaves {
                     let rank = self.rnd((i * 97 + j * 13 + k) as u32 + 0x4610);
                     if rank >= cover {
@@ -419,7 +423,8 @@ impl Painter<'_> {
                         mix(self.leaf, self.tip, 0.19 * self.rnd(k as u32 + 716)),
                     );
                 }
-                if self.root.state.fruit.min(cover) > self.rnd((i * 89 + j) as u32 + 232)
+                if (!winter || self.root.state.cultivated)
+                    && self.root.state.fruit.min(cover) > self.rnd((i * 89 + j) as u32 + 232)
                     && self.root.state.maturity > 0.4
                 {
                     let pos = radial(at, side, 0.036, -0.068);

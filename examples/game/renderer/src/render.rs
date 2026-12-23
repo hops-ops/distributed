@@ -339,6 +339,10 @@ impl PitRenderer {
         }
         // Push only the facing bits of an observed neighbour into the
         // ice mesh. A crack may be owned across a doorway from this floe.
+        let now = inner.clock.seconds as u32;
+        for room in inner.rooms.values_mut() {
+            room.living.age_unobserved(now);
+        }
         let holes: Vec<_> = inner
             .rooms
             .iter()

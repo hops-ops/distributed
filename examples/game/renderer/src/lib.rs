@@ -21,6 +21,9 @@ mod step;
 mod room_window;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod room_memory;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod discharge;
 
 #[cfg(any(target_arch = "wasm32", test))]

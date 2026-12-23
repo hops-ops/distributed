@@ -277,6 +277,7 @@ pub(crate) fn bearing_tree(ctx: &PitRoomContext, terrain: &RoomTerrain, site: [f
     tree.vigor = 0.89;
     tree.exposure = 0.74;
     tree.state.maturity = 0.82;
+    tree.state.cultivated = true;
     tree
 }
 
@@ -496,7 +497,18 @@ pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, char: f32) {
     if root.pebble.is_some() || root.species.info().aquatic() {
         return;
     }
+    // A cultivated plot that has passed the authority's scar threshold
+    // can have a full harvest even while its leaves and bark are recovering.
+    // Keep those edible organs visible, along with the remaining soot.
+    let ready = root.state.cultivated
+        && root.state.fruit >= 1.
+        && !(Scar { char, heat: 0. }).harvest_blocked();
+    let maturity = root.state.maturity;
     root.state.recover(regrowth, char);
+    if ready {
+        root.state.fruit = 1.;
+        root.state.maturity = maturity;
+    }
 }
 
 #[cfg(test)]
@@ -605,6 +617,31 @@ mod tests {
         apply_damage(&mut root, 0.32, 0.94);
         assert_eq!(seed, root.seed);
         assert!(root.state.growth < 0.4 && root.state.char > 0.4);
+    }
+
+    #[test]
+    fn winter_orchard_keeps_harvestable_figs_without_summer_leaves() {
+        use botany::{Detail, Organ, Season};
+        let ctx = PitRoomContext { seed: DEFAULT_SEED, x: 3, y: 4 };
+        let ground = terrain(&ctx);
+        let mut ripe = bearing_tree(&ctx, &ground, [0., 0.]);
+        ripe.state.season = Season::Winter;
+        let winter = botany::get_plant_data(&ripe, Detail::Near);
+        assert!(winter.organs.contains(&Organ::Fruit));
+        assert!(!winter.organs.contains(&Organ::Leaf));
+        let mut recovering = ripe;
+        apply_damage(&mut recovering, 1. - (2. / 7.) * 1.35, 2. / 7.);
+        let recovering = botany::get_plant_data(&recovering, Detail::Near);
+        assert!(recovering.organs.contains(&Organ::Fruit));
+        assert!(!recovering.organs.contains(&Organ::Leaf));
+        ripe.state.fruit = 0.;
+        let picked = botany::get_plant_data(&ripe, Detail::Near);
+        assert!(!picked.organs.contains(&Organ::Fruit));
+        assert!(picked.organs.contains(&Organ::Stem));
+        ripe.state.fruit = 1.;
+        ripe.state.cultivated = false;
+        let wild = botany::get_plant_data(&ripe, Detail::Near);
+        assert!(!wild.organs.contains(&Organ::Fruit));
     }
 
     #[test]

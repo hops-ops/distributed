@@ -3,6 +3,7 @@
 //! authoritative observations. A visual weather override is camera-local.
 use super::*;
 use crate::discharge::Flash;
+use crate::room_memory::Snapshot;
 use distributed_game_world::{
     ecology::{woodland::Scar, Front, WaterField},
     weather::{storm::Strike, vortex::VortexState},
@@ -34,11 +35,15 @@ pub(super) struct RoomLife {
     pub flash: Option<Flash>,
     pub crops: [f32; 4],
     pub age: f32,
+    /// The undamaged forest's seeded cohort, independent of seasonal growth.
+    stand_age: f32,
     pub humidity: f32,
     pub cutaway: bool,
     pub rebuild: bool,
     pub authored: bool,
     last_tick: u64,
+    last_seen: Option<Snapshot>,
+    last_estimate: u32,
     pub(super) scars: habitat::CoverScars,
 }
 
@@ -60,11 +65,15 @@ impl RoomLife {
             flash: None,
             crops: [1.; 4],
             age: 0.7,
+            stand_age: 0.33
+                + 0.62 * game_sim::grid::unit(game_sim::grid::mix(ctx.seed, 1834, ctx.x, ctx.y)),
             humidity: 0.625,
             cutaway: false,
             rebuild: false,
             authored: false,
             last_tick: u64::MAX,
+            last_seen: None,
+            last_estimate: 0,
             scars: habitat::CoverScars::default(),
         }
     }
@@ -83,14 +92,40 @@ impl RoomLife {
             });
         }
         self.strike = o.strike;
-        self.cracks = u64::from(o.cracks_hi) << 32 | u64::from(o.cracks_lo);
-        self.forge = Workshop::decode(o.workshop);
-        let crops = o.crops.to_le_bytes().map(|v| f32::from(v) / 255.);
+        let sample = Snapshot {
+            epoch: o.epoch,
+            cracks: u64::from(o.cracks_hi) << 32 | u64::from(o.cracks_lo),
+            forge: Workshop::decode(o.workshop),
+            crops: o.crops.to_le_bytes().map(|v| f32::from(v) / 255.),
+            trees: o.woodland,
+        };
+        self.last_estimate = o.epoch;
+        self.display(&sample);
+        self.last_seen = sample.transient().then_some(sample);
+    }
+
+    pub fn age_unobserved(&mut self, now: u32) {
+        if now <= self.last_estimate {
+            return;
+        }
+        self.last_estimate = now;
+        if let Some(aged) = self.last_seen.as_ref().and_then(|s| s.at(now)) {
+            self.display(&aged);
+            if !aged.transient() {
+                self.last_seen = None;
+            }
+        }
+    }
+
+    fn display(&mut self, sample: &Snapshot) {
+        self.cracks = sample.cracks;
+        self.forge = sample.forge;
+        let crops = sample.crops;
         let grade = |v: f32| (v * 7.).floor() as i32;
-        let scars = habitat::CoverScars::from_woodland(&o.woodland);
+        let scars = habitat::CoverScars::from_woodland(&sample.trees);
         self.rebuild |= self.crops.map(grade) != crops.map(grade) || self.scars != scars;
         self.scars = scars;
-        self.trees = o.woodland;
+        self.trees.clone_from(&sample.trees);
         self.crops = crops;
     }
 
@@ -108,8 +143,8 @@ impl RoomLife {
         let runoff = living::runoff(ctx.seed, p, t);
         let humidity =
             ((0.24 + runoff.storage * 0.65 + runoff.melt * 0.09).clamp(0., 1.) * 8.).round() / 8.;
-        // Cohorts are born into patches at different times. Keep the seed
-        // and root anchors when a pioneer stand matures into a canopy.
+        // Herbaceous growth and surface colonies retain their local cycle.
+        // Woodland cohort age instead follows the persistent scar below.
         let phase = (t / 480.
             + f64::from(game_sim::grid::unit(game_sim::grid::mix(
                 ctx.seed, 1834, ctx.x, ctx.y,
@@ -126,7 +161,8 @@ impl RoomLife {
 
     pub fn apply(&self, root: &mut Root, season: Season, forest: bool) {
         let scar = self.scars.at([root.position[0], root.position[2]]);
-        habitat::apply_ecology(root, season, forest, self.age, self.humidity, scar);
+        let age = if forest { self.stand_age } else { self.age };
+        habitat::apply_ecology(root, season, forest, age, self.humidity, scar);
     }
 
     pub fn broken(&self, p: [f32; 2]) -> bool {
@@ -378,7 +414,7 @@ impl Clock {
             let site_scar = site
                 .map(|position| Scar::at(&r.trees, living::uv(position)))
                 .unwrap_or_default();
-            if site_scar.char > 0.30 || site_scar.heat > 0.1 {
+            if site_scar.harvest_blocked() {
                 format!("{} recovering", name)
             } else if r.crops[i] < 1. {
                 let seconds = if i == 3 {
@@ -419,6 +455,7 @@ impl Clock {
             "epoch":self.seconds,"wind":front.wind,
             "year":living::year(ctx.seed,self.seconds),
             "vortex":[front.vortex[0]-global[0],front.vortex[1]-global[1]],
+            "dangerRadius":living::VORTEX_HARM_RADIUS,
             "struck":r.strike,"scorched":r.trees.bytes().filter(|b|Scar::decode(*b).char>0.).count()
         }).to_string()
     }

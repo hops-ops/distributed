@@ -42,6 +42,7 @@ export type ExpeditionInfo = {
 	struck: number;
 	broken: number;
 	vortex: XY;
+	dangerRadius: number;
 };
 
 type Scene = {
@@ -69,6 +70,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 	const layer = document.createElement('div');
 	layer.className = 'field-actions';
 	layer.innerHTML = `
+		<div class="field-risk" hidden><span role="status"></span><b aria-hidden="true"></b><svg viewBox="0 0 20 20" aria-label="Escape direction"><path d="M10 1 17 18 10 14 3 18Z"/></svg></div>
 		<div class="field-bearing" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1 17 18 10 14 3 18Z"/></svg><span></span></div>
 		<div class="field-message" role="status" hidden></div>
 		<div class="field-work" hidden>
@@ -90,6 +92,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 	const bearing = layer.querySelector<HTMLElement>('.field-bearing')!;
 	const arrow = bearing.querySelector('svg')!;
 	const destination = bearing.querySelector('span')!;
+	const risk = layer.querySelector<HTMLElement>('.field-risk')!;
+	const warning = risk.querySelector('span')!;
+	const range = risk.querySelector('b')!;
+	const retreat = risk.querySelector('svg')!;
 	const request = params.get('find');
 	let target: Place | undefined = places.find(p => p === request);
 	let turn = target !== undefined;
@@ -205,9 +211,26 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				depth.hidden = info.depth < 0.15 || me.dead;
 				const label = ['Wading', 'Swimming', 'Diving', 'Skiff', 'Ice'][info.mode] ?? 'Water';
 				depth.textContent = label + '  ·  ' + info.depth.toFixed(2) + ' m deep';
+				// The weather and motion controls may hide or relocate the
+				// visible funnel. Only the live front can damage the player.
+				const radius = info.dangerRadius;
+				const distance = Math.hypot(...info.vortex);
+				risk.hidden = me.dead || !(distance < radius + 24);
+				if (!risk.hidden) {
+					const inside = distance < radius;
+					const danger = inside ? 'Inside tornado' : 'Live tornado nearby';
+					risk.classList.toggle('inside', inside);
+					if (warning.textContent !== danger) warning.textContent = danger;
+					range.textContent = Math.round(distance) + ' m · Move away';
+				}
+			}
+			if (!risk.hidden && info) {
+				const [vx, vy] = info.vortex;
+				const angle = Math.atan2(-vx, -vy) - Math.atan2(view.forwardX(), view.forwardY());
+				retreat.style.transform = 'rotate(' + angle + 'rad)';
 			}
 			const point = target && info?.[target];
-			bearing.hidden = !point || me.dead;
+			bearing.hidden = !point || me.dead || !risk.hidden;
 			if (point && target) {
 				const dx = point[0] - me.x;
 				const dy = point[1] - me.y;

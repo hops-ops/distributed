@@ -94,6 +94,7 @@ fn species(guild: Guild, ground_cover: bool, moisture: f32, key: u32) -> Species
 pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
     if root.pebble.is_some()
         || root.species.info().aquatic()
+        || root.state.cultivated
         || (root.species == Species::Fig && root.height > 2.)
     {
         return false;
@@ -101,10 +102,16 @@ pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
     let char = state.char.clamp(0., 1.);
     let heat = state.heat.clamp(0., 1.);
     let recovery = 1. - char;
-    let moisture = (state.moisture.clamp(0., 1.) * 0.57 + root.vigor * 0.43).clamp(0., 1.);
+    // Placement vigor already incorporates the fixed soil moisture and
+    // patch suitability. A rain pulse nourishes this rooted community; it
+    // does not replace dry-site species with a new wet-site guild.
+    let habitat_moisture = root.vigor.clamp(0., 1.);
+    let moisture = (state.moisture.clamp(0., 1.) * 0.57 + habitat_moisture * 0.43).clamp(0., 1.);
     let cohort = (unit(root.seed ^ 0x31981) - 0.5) * 0.27;
-    let age = if char > 0.02 { recovery } else { state.age };
-    let age = (age + cohort).clamp(0., 1.);
+    // Recolonisation advances toward the original seeded age. A nearly
+    // healed stand and a pristine stand share this endpoint, so losing the
+    // last quantized scar never sends a mature crown back to its pioneers.
+    let age = (state.age + cohort).clamp(0., 1.) * recovery;
     let rank = unit(root.seed ^ 0x85402);
     root.state.wetness = moisture;
     root.state.char = char;
@@ -139,8 +146,8 @@ pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
     // Old canopy shade thins competing groundcover. At damp sites some of
     // those crowns return as moss settlements, with no new root positions.
     let thinning = ramp(0.75, 1., age) * if root.undergrowth { 0.54 } else { 0.16 };
-    let open_moss = root.undergrowth && moisture > 0.51 && rank < 0.13 && age < 0.41;
-    let shaded_moss = root.undergrowth && moisture > 0.54 && rank < thinning * 0.40;
+    let open_moss = root.undergrowth && habitat_moisture > 0.51 && rank < 0.13 && age < 0.41;
+    let shaded_moss = root.undergrowth && habitat_moisture > 0.54 && rank < thinning * 0.40;
     if root.surface.is_some() || open_moss || shaded_moss {
         let prior = root.surface;
         let profile = prior.map_or((root.seed % 3) as u8, |s| s.0);
@@ -149,11 +156,7 @@ pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
         root.variant = (root.seed % u32::from(Species::Stonecrop.info().variants)) as u8;
         root.surface = Some((profile, radius));
         root.height = SURFACES[usize::from(profile)].height;
-        root.state.growth = if char > 0.02 {
-            ramp(0.12, 0.45, recovery)
-        } else {
-            0.62 + 0.38 * age
-        };
+        root.state.growth = (0.62 + 0.38 * age) * ramp(0.12, 0.45, recovery);
         root.vigor = 0.44 + 0.55 * moisture;
         return true;
     }
@@ -166,7 +169,12 @@ pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
 
     // Seeded guild transitions alter anatomy and height without disturbing
     // the identity, yaw, slope or survey coordinate of the original root.
-    root.species = species(guild, root.undergrowth, moisture, root.seed ^ 0x7135);
+    root.species = species(
+        guild,
+        root.undergrowth,
+        habitat_moisture,
+        root.seed ^ 0x7135,
+    );
     let info = root.species.info();
     root.variant = (root.seed % u32::from(info.variants)) as u8;
     let variation = 0.82 + 0.36 * unit(root.seed ^ 0x765f);
@@ -178,15 +186,10 @@ pub fn forest_succession(root: &mut Root, state: Succession) -> bool {
     };
     root.state.maturity =
         (0.25 + 0.62 * age + 0.16 * (unit(root.seed ^ 0x43f1) - 0.5)).clamp(0., 1.);
-    let growth = if char > 0.02 {
-        match guild {
-            Guild::Pioneer => ramp(0.12, 0.42, recovery),
-            Guild::Young => ramp(0.22, 0.67, recovery),
-            Guild::Mature => ramp(0.43, 0.98, recovery),
-        }
-    } else {
-        0.68 + 0.32 * age
-    };
+    // A common recovery curve prevents the transition from one guild to
+    // the next from shrinking the fraction of living tissue. The final
+    // value is exactly that of the undamaged cohort.
+    let growth = (0.68 + 0.32 * age) * ramp(0.12, 0.94, recovery);
     root.state.growth *= growth;
     root.state.fruit *= ramp(0.30, 0.77, root.state.maturity);
     root.state.cut_height = info.cut_height.min(root.height * 0.1);
@@ -257,6 +260,52 @@ mod tests {
     }
 
     #[test]
+    fn healing_advances_toward_the_same_seeded_cohort_under_changing_weather() {
+        for age in [0.38, 0.62, 0.92] {
+            let states: Vec<_> = (0..=5)
+                .rev()
+                .map(|char| stand(age, char as f32 / 7., 0.))
+                .collect();
+            for pair in states.windows(2) {
+                let mut compared = 0;
+                for (before, after) in pair[0].iter().zip(&pair[1]) {
+                    // Shaded mature undergrowth can naturally thin, and
+                    // pioneer moss can give way to an established crown.
+                    if before.state.growth == 0.
+                        || after.state.growth == 0.
+                        || before.surface.is_some()
+                        || after.surface.is_some()
+                    {
+                        continue;
+                    }
+                    assert!(after.state.growth + 0.001 >= before.state.growth);
+                    assert!(after.state.maturity + 0.001 >= before.state.maturity);
+                    compared += 1;
+                }
+                assert!(compared > 40);
+            }
+            assert_eq!(states.last().unwrap(), &stand(age, 0., 0.));
+        }
+        let original = Root::new(Species::Meadow, [0.; 3], 917);
+        let [mut dry, mut wet] = [original; 2];
+        for (root, moisture) in [(&mut dry, 0.15), (&mut wet, 0.95)] {
+            assert!(forest_succession(
+                root,
+                Succession {
+                    age: 0.8,
+                    char: 1. / 7.,
+                    heat: 0.,
+                    moisture
+                }
+            ));
+        }
+        assert_eq!(dry.species, wet.species);
+        assert_eq!(dry.state.maturity, wet.state.maturity);
+        assert!(dry.state.wetness < wet.state.wetness);
+        assert!(dry.vigor < wet.vigor);
+    }
+
+    #[test]
     fn old_forest_thins_ground_cover_without_altering_aquatics_or_tree() {
         let younger = stand(0.71, 0., 0.);
         let old = stand(1., 0., 0.);
@@ -266,7 +315,10 @@ mod tests {
                 .count()
         };
         assert!(cover(&old) < cover(&younger));
+        let mut crop = Root::new(Species::Tomato, [0.; 3], 7);
+        crop.state.cultivated = true;
         for mut root in [
+            crop,
             Root::new(Species::WhiteWaterLily, [0.; 3], 7),
             Root::shale([0.; 3], 0.15, 7).unwrap(),
             Root {

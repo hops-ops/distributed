@@ -70,7 +70,8 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			await launch.click();
 			await page.waitForFunction(zone => window.mobpit?.pit?.room() === zone &&
 				window.mobpit.pit.arrival.snapshot()?.status === 'playable', zone, { timeout: 22_000 });
-			await page.locator('.field-bearing').filter({ hasText: bearing }).waitFor();
+			// A real tornado temporarily takes priority over the bearing.
+			await page.locator('.field-bearing').filter({ hasText: bearing }).waitFor({ state: 'attached' });
 			if (site === 'deep') {
 				const deep = await page.evaluate(() => window.mobpit.feel().world.deep);
 				assert.equal(deep.length, 2);

@@ -94,6 +94,7 @@ fn trained(species: Species) -> bool {
 fn crop_state(root: &mut Root, progress: f32, season: Season) {
     let progress = progress.clamp(0., 1.);
     root.state.season = season;
+    root.state.cultivated = true;
     root.state.fruit = progress;
     root.state.maturity = 0.18 + 0.66 * progress;
     root.state.growth = match root.species.info().harvest {
@@ -547,6 +548,41 @@ mod tests {
             for i in 0..3 {
                 let ripe = crops(&site, &terrain, i, 1., Season::Summer);
                 let picked = crops(&site, &terrain, i, 0., Season::Summer);
+                let winter = crops(&site, &terrain, i, 1., Season::Winter);
+                let winter_picked = crops(&site, &terrain, i, 0., Season::Winter);
+                assert_eq!(winter.len(), ripe.len());
+                let cover = |root: &Root| {
+                    if trained(root.species) {
+                        trellised_crop(root, &site, Detail::Near)
+                    } else {
+                        botany::get_plant_data(root, Detail::Near)
+                    }
+                };
+                for (root, picked) in winter.iter().zip(&winter_picked) {
+                    assert_eq!(root.state.season, Season::Winter);
+                    assert!(root.state.cultivated);
+                    assert!(
+                        cover(root).triangle_count() > 0,
+                        "winter crop {:?}",
+                        root.species
+                    );
+                    if root.species.info().harvest == Harvest::Pick {
+                        assert!(
+                            cover(root).organs.contains(&Organ::Fruit),
+                            "winter produce {:?}",
+                            root.species
+                        );
+                        assert!(!cover(picked).organs.contains(&Organ::Fruit));
+                        let mut recovering = *root;
+                        apply_damage(&mut recovering, 1. - (2. / 7.) * 1.35, 2. / 7.);
+                        assert_eq!(recovering.state.fruit, 1.);
+                        assert!(
+                            cover(&recovering).organs.contains(&Organ::Fruit),
+                            "recovering produce {:?}",
+                            root.species
+                        );
+                    }
+                }
                 names.insert(garden_plot_name(&site, i));
                 assert!(!ripe.is_empty());
                 assert_eq!(ripe.len(), picked.len());

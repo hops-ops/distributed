@@ -33,6 +33,43 @@ async function use(page) {
 	await page.waitForFunction(() => (window.mobpit.pit.me().fields.travel & 8) === 0);
 }
 
+test('a local clear sky with reduced motion still warns about the live tornado', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		// The storm moves on the authority clock. Read its actual position
+		// from the first player, then enter the nearest room as another.
+		let x = 0, y = 0;
+		for (let i = 0; i < 4; i++) {
+			const { page, errors } = await visit(h, 'StormScout' + i, 'pit.' + x + '.' + y, {},
+				p => p.emulateMedia({ reducedMotion: 'reduce' }));
+			const at = await page.evaluate(() => {
+				const g = window.mobpit, w = g.feel().world, p = g.pit.me().fields;
+				const risk = document.querySelector('.field-risk');
+				return {
+					x: p.x, y: p.y, vortex: w.vortex, radius: w.dangerRadius, storm: w.storm,
+					visible: !risk.hidden, text: risk.innerText, retreat: risk.querySelector('svg').style.transform
+				};
+			});
+			assert.deepEqual(errors, []);
+			assert.equal(at.storm, null, 'there is no visible local funnel');
+			assert.equal(at.radius, 7);
+			const distance = Math.hypot(...at.vortex);
+			assert.equal(at.visible, distance < at.radius + 24);
+			if (at.visible) {
+				assert.match(at.text, distance < at.radius ? /Inside tornado/ : /Live tornado nearby/);
+				assert.match(at.retreat, /rotate/);
+				return;
+			}
+			x += Math.round((at.x + at.vortex[0] - 4.5) / PIT_WORLD.roomSize);
+			y += Math.round((at.y + at.vortex[1] - 4.5) / PIT_WORLD.roomSize);
+			await page.close();
+		}
+		assert.fail('could not intercept a moving front');
+	} finally {
+		await h.stop();
+	}
+});
+
 test('a skiff enters deep water, its swimmer dives, surfaces and crosses into another flooded room', { timeout: 75_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

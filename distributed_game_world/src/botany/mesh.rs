@@ -1557,7 +1557,7 @@ impl Painter<'_> {
         let woody = self.root.species.info().has(SpeciesInfo::WOODY)
             || recipe == Recipe::Hedge
             || ornamental;
-        let winter = self.root.state.season == Season::Winter;
+        let winter = self.root.state.season == Season::Winter && !self.root.state.cultivated;
         let leaves = !winter || self.root.species.info().has(SpeciesInfo::EVERGREEN);
         let n = self.count([2, 3, 3, 4, 6]);
         let stem_color = if woody {
@@ -2256,6 +2256,10 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
     let dry = (root.state.season.drying()
         * if info.has(SpeciesInfo::EVERGREEN) {
             0.4
+        } else if root.state.cultivated {
+            // Tended beds retain edible foliage through cold weather,
+            // while their surrounding wild stand fully senesces.
+            0.58
         } else {
             0.9
         })

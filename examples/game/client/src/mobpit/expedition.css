@@ -31,6 +31,19 @@
 .field-message { text-align:center; width:100%; order:-1; text-shadow:0 1px 4px #001820,0 0 10px black !important; }
 .field-actions .field-bearing:not([hidden]) { display:flex; align-items:center; gap:7px; }
 .field-actions .field-bearing svg { width:16px; height:16px; fill:#ffd687; }
+.field-actions .field-risk:not([hidden]) {
+	display:flex;
+	align-items:center;
+	gap:8px;
+	padding:7px 14px;
+	border:1px solid #ffd890;
+	border-radius:20px;
+	background:#472807eb;
+	box-shadow:0 3px 13px #00182077;
+}
+.field-actions .field-risk.inside { background:#6a2411f5; border-color:#ffa376; }
+.field-risk b { font-weight:500; font-variant-numeric:tabular-nums; }
+.field-risk svg { width:16px; height:16px; fill:#fff4c9; }
 .field-actions .field-depth:not([hidden]) { color:#a3f2ee; border-color:#92e9ff55; }
 .habitat-hidden .field-actions, body:has(.pit-rooms.chart-open) .field-actions { display:none; }
 #habitat-controls .concept-panel { display:grid; gap:8px; padding-top:8px; }

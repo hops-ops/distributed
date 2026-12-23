@@ -258,6 +258,8 @@ pub struct PlantState {
     /// Residual soot and heat damage on a recovering crown.
     pub char: f32,
     pub season: Season,
+    /// A tended crop follows its supplied harvest state through the year.
+    pub cultivated: bool,
     pub underground: bool,
 }
 impl Default for PlantState {
@@ -271,6 +273,7 @@ impl Default for PlantState {
             drought: 0.,
             char: 0.,
             season: Season::Peak,
+            cultivated: false,
             underground: false,
         }
     }
@@ -393,7 +396,7 @@ impl Root {
         self.height.is_finite()
             && self.height > 0.
             && self.position.iter().all(|v| v.is_finite())
-            && i.present(self.state.season)
+            && (self.state.cultivated || i.present(self.state.season))
             && (i.harvest != Harvest::Lift || self.state.fruit > 0.)
             && (!self.state.underground || i.harvest == Harvest::Lift)
     }
