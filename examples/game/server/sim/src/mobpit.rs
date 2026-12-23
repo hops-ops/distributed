@@ -25,7 +25,10 @@ pub mod drainage;
 mod field_guide;
 pub use field_guide::{field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark};
 pub mod living;
+mod skiff;
 use drainage::BASIN;
+use skiff::boat_swept_blocked;
+pub use skiff::SkiffClearance;
 
 use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, Uphill, HOLE};
 use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
@@ -212,7 +215,7 @@ impl PitState {
 pub struct RoomMovement {
     context: PitRoomContext,
     sites: living::Sites,
-    circles: Vec<(f32, f32, f32)>,
+    solids: SkiffClearance,
     ground: Colliders,
     open: u8,
 }
@@ -225,23 +228,12 @@ impl RoomMovement {
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
-        let circles = layout
-            .obstacles
-            .iter()
-            .map(|o| (o.x, o.y, o.r))
-            .chain(
-                sites
-                    .cylinders()
-                    .chain(sites.ledge())
-                    .map(|([x, y], r, _)| (x, y, r)),
-            )
-            .collect();
         Self {
             context,
             sites,
-            circles,
+            solids: SkiffClearance::new(context, &layout, &sites),
             ground,
-            open: open_sides(context.seed, at),
+            open: layout.open,
         }
     }
 
@@ -268,9 +260,20 @@ impl RoomMovement {
         let water = living::WaterContact::decode(state.ambient);
         let bed = ground(&self.ground, state.x, state.y).0;
         let controls = water.controls(state, input, bed);
-        let next = step_among(state, controls, &self.circles, &self.ground, self.open);
+        let circles = if state.travel & living::MODE == living::BOAT {
+            self.solids.at([state.x, state.y])
+        } else {
+            &self.solids.local
+        };
+        let next = step_among(state, controls, circles, &self.ground, self.open);
         let floor = ground(&self.ground, next.x, next.y).0;
-        water.float(state, input, next, floor)
+        let boarding = state.travel & living::MODE != living::BOAT
+            && state.travel & living::USING == 0
+            && input.buttons & PitInput::INTERACT != 0
+            && !water.solid
+            && water.level - floor >= living::EMBARK_DEPTH;
+        let can_embark = !boarding || self.solids.fits([next.x, next.y]);
+        water.float(state, input, next, floor, can_embark)
     }
 }
 
@@ -474,11 +477,20 @@ pub fn step_among(
     let from = (s.x, s.y);
     let follow_slope =
         on_floor && (s.dash > 0 || next.dash > 0) && s.buf == 0 && !(input.jump() && !s.held);
-    let blocks_move = |to| {
-        swept_blocked(ramps, from, to, s.z)
-            && !(follow_slope && dash_slope_clear(ramps, from, to, s.z))
+    let aboard = s.travel & living::MODE == living::BOAT;
+    let blocks_move = |to: (f32, f32)| {
+        (aboard
+            && boat_swept_blocked(
+                [from.0, from.1],
+                [to.0, to.1],
+                obstacles.iter().copied(),
+                open,
+                true,
+            ))
+            || (swept_blocked(ramps, from, to, s.z)
+                && !(follow_slope && dash_slope_clear(ramps, from, to, s.z)))
     };
-    if (!ramps.is_empty() || ramps.terrain().is_some()) && blocks_move((next.x, next.y)) {
+    if (aboard || !ramps.is_empty() || ramps.terrain().is_some()) && blocks_move((next.x, next.y)) {
         if !blocks_move((next.x, s.y)) {
             (next.y, next.vy) = (s.y, 0.0);
         } else if !blocks_move((s.x, next.y)) {
@@ -494,7 +506,7 @@ pub fn step_among(
         let l = (dx * dx + dy * dy).sqrt();
         if l > 1e-6 {
             let k = SLIDE_SPEED * arena::DT / l;
-            next = walls(
+            let slid = walls(
                 planar,
                 MoveState {
                     x: next.x + dx * k,
@@ -503,6 +515,17 @@ pub fn step_among(
                 },
                 open,
             );
+            if !aboard
+                || !boat_swept_blocked(
+                    [next.x, next.y],
+                    [slid.x, slid.y],
+                    obstacles.iter().copied(),
+                    open,
+                    true,
+                )
+            {
+                next = slid;
+            }
         }
         vz = 0.0;
     }
@@ -1583,8 +1606,8 @@ pub fn obstacle_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
 }
 
 /// Solid terrain and the passage overlap, with the same seeded river and
-/// lake beds on both sides of a handoff. The water table is a constant
-/// elevation. The collision floor follows the submerged bed.
+/// lake beds on both sides of a handoff. Currents and seasonal water levels
+/// change independently of this submerged collision floor.
 pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
     let catchment = drainage::Catchment::new(seed, room);
     let edge = arena::HALF + PASSAGE;

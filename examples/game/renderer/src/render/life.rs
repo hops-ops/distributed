@@ -26,6 +26,7 @@ pub(super) struct Observation {
 
 pub(super) struct RoomLife {
     pub sites: Sites,
+    skiff: game_sim::mobpit::SkiffClearance,
     homes: Vec<[f32; 2]>,
     pub cracks: u64,
     pub field: WaterField,
@@ -49,8 +50,10 @@ pub(super) struct RoomLife {
 
 impl RoomLife {
     pub fn new(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain) -> Self {
+        let sites = Sites::new(ctx, layout, terrain);
         Self {
-            sites: Sites::new(ctx, layout, terrain),
+            sites,
+            skiff: game_sim::mobpit::SkiffClearance::new(*ctx, layout, &sites),
             homes: layout
                 .obstacles
                 .iter()
@@ -371,7 +374,9 @@ impl Clock {
         } else if self.travel == living::BOAT {
             "F  Leave skiff".to_owned()
         } else if depth >= living::EMBARK_DEPTH {
-            if depth > living::DIVE_DEPTH {
+            if !r.skiff.fits(p) {
+                "Move into open water to board"
+            } else if depth > living::DIVE_DEPTH {
                 "X  Dive    F  Board skiff"
             } else {
                 "F  Board skiff"

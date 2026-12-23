@@ -186,6 +186,12 @@ pub const SWIM_DRAFT: f32 = 1.03;
 pub const DIVE_DEPTH: f32 = 1.69;
 pub const EMBARK_DEPTH: f32 = 0.42;
 pub const SKIFF_DRAFT: f32 = 0.24;
+/// Shared dimensions of the rendered clinker skiff. The clearance circle
+/// encloses the complete pitched/rolled hull, gunwales, oarlocks and rudder.
+pub const SKIFF_HALF_LENGTH: f32 = 1.28;
+pub const SKIFF_HALF_WIDTH: f32 = 0.58;
+pub const SKIFF_HULL_DRAFT: f32 = 0.23;
+pub const SKIFF_CLEARANCE_RADIUS: f32 = 1.52;
 pub const FOOT: u8 = 0;
 pub const SWIM: u8 = 1;
 pub const DIVE: u8 = 2;
@@ -347,6 +353,7 @@ impl WaterContact {
         input: PitInput,
         mut next: PitState,
         bed: f32,
+        can_embark: bool,
     ) -> PitState {
         let depth = self.draft(bed);
         let mode = old.travel & MODE;
@@ -355,7 +362,7 @@ impl WaterContact {
         let boat = if mode == BOAT {
             !toggle
         } else {
-            toggle && mode != DIVE && depth >= EMBARK_DEPTH
+            toggle && can_embark && mode != DIVE && depth >= EMBARK_DEPTH
         };
         next.travel = if action { USING } else { 0 };
         let settle = |next: &mut PitState, mode: u8, height: f32| {

@@ -3,9 +3,9 @@
 //! floorboards, benches and the small seat/oar hardware.
 use super::*;
 
-pub const HALF_LENGTH: f32 = 1.28;
-pub const HALF_WIDTH: f32 = 0.58;
-pub const DRAFT: f32 = 0.23;
+pub use game_sim::mobpit::living::{
+    SKIFF_HALF_LENGTH as HALF_LENGTH, SKIFF_HALF_WIDTH as HALF_WIDTH, SKIFF_HULL_DRAFT as DRAFT,
+};
 
 #[derive(Default)]
 struct Hull {
@@ -55,6 +55,10 @@ impl Hull {
         }
     }
     fn geometry(self) -> Result<Arc<BufferGeometry>, String> {
+        debug_assert!(self.positions.as_chunks::<3>().0.iter().all(|p| {
+            p.iter().map(|v| v * v).sum::<f32>()
+                <= game_sim::mobpit::living::SKIFF_CLEARANCE_RADIUS.powi(2)
+        }));
         let mut geom = mesh_from(self.positions, self.uv, self.indices)?;
         set_colors(&mut geom, self.colors)?;
         Ok(Arc::new(geom))

@@ -135,19 +135,133 @@ fn interact_has_a_rising_edge_and_ice_overrides_boating() {
         z: -0.98,
         ..Default::default()
     };
-    let onboard = water.float(s, command, s, -0.98);
+    let crowded = water.float(s, command, s, -0.98, false);
+    assert_eq!(crowded.travel, FOOT | USING);
+    assert_eq!(
+        water.float(crowded, command, crowded, -0.98, true).travel,
+        FOOT | USING
+    );
+    let onboard = water.float(s, command, s, -0.98, true);
     assert_eq!(onboard.travel, BOAT | USING);
-    let held = water.float(onboard, command, onboard, -0.98);
+    let held = water.float(onboard, command, onboard, -0.98, true);
     assert_eq!(held.travel, onboard.travel);
-    let sailing = water.float(held, release, held, -0.79);
+    let sailing = water.float(held, release, held, -0.79, true);
     assert_eq!(sailing.travel, BOAT);
-    let shore = water.float(sailing, command, sailing, -0.79);
+    let shore = water.float(sailing, command, sailing, -0.79, true);
     assert_eq!(shore.travel & MODE, FOOT);
-    let skating = ice.float(s, command, s, -0.98);
+    let skating = ice.float(s, command, s, -0.98, true);
     assert_eq!(skating.travel & MODE, ICE);
     assert!((skating.z - ice.level - 0.018).abs() < 0.001);
-    assert_eq!(water.float(skating, release, skating, -2.1).travel, SWIM);
-    assert_eq!(water.float(s, command, s, -40.).travel & MODE, FOOT);
+    assert_eq!(
+        water.float(skating, release, skating, -2.1, true).travel,
+        SWIM
+    );
+    assert_eq!(water.float(s, command, s, -40., true).travel & MODE, FOOT);
+}
+
+#[test]
+fn skiff_sweep_clears_real_jambs_open_edges_and_obstacles_without_snap() {
+    use crate::mobpit::boat_swept_blocked;
+    let check = |a, b, open, aboard| boat_swept_blocked(a, b, [], open, aboard);
+    // The exact same world-space trajectory expressed on either side of
+    // a closed east/west gateway. The original player-radius lane at 2m
+    // remains valid on foot but can no longer carry the wider craft.
+    for across in [-2., -0.9, 0., 0.9, 2.] {
+        let from = [17.5, across];
+        let to = [20.7, across];
+        let hit = check(from, to, 0, true);
+        assert_eq!(hit, across.abs() > 2.5 - SKIFF_CLEARANCE_RADIUS);
+        assert_eq!(
+            hit,
+            check([from[0] - 40., across], [to[0] - 40., across], 0, true)
+        );
+    }
+    assert!(!check([17.5, 12.], [20.7, 12.], 1, true));
+    assert!(!check([-22.5, 12.], [-19.3, 12.], 2, true));
+    assert!(check([17.5, 19.], [20.7, 19.], 1, true));
+    // Legacy boats already near a jamb can reverse straight out. Boarding
+    // there is forbidden and turning into the stone cannot move the boat.
+    assert!(check([19.5, 2.], [19.5, 2.], 0, false));
+    assert!(!check([19.5, 2.], [18., 2.], 0, true));
+    assert!(check([19.5, 2.], [20.0, 2.], 0, true));
+
+    let rocks = [(0., 0., 0.4)];
+    let sweep = |a, b, aboard| boat_swept_blocked(a, b, rocks, 15, aboard);
+    assert!(sweep([-2.5, 0.], [2.5, 0.], true));
+    assert!(!sweep([-2.5, 2.0], [2.5, 2.0], true));
+    assert!(sweep([-1.0, 0.], [-1.0, 0.], false));
+    assert!(!sweep([-1.0, 0.], [-2.5, 0.], true));
+    assert!(sweep([-1.0, 0.], [-0.5, 0.], true));
+}
+
+#[test]
+fn skiff_movement_can_steer_into_a_gateway_without_sideways_correction() {
+    use crate::mobpit::{step_among, Colliders};
+    let ground = Colliders::new();
+    let step = |s, mx, my, open| {
+        step_among(
+            s,
+            PitInput {
+                mx,
+                my,
+                ..Default::default()
+            },
+            &[],
+            &ground,
+            open,
+        )
+    };
+    let mut state = PitState {
+        x: 16.0,
+        y: 1.8,
+        travel: BOAT,
+        ..Default::default()
+    };
+    for _ in 0..50 {
+        state = step(state, 127, 0, 0);
+        assert!(
+            (state.y - 1.8).abs() < 0.01,
+            "sideways correction {state:?}"
+        );
+        assert!(crossing(state.x, state.y).is_none());
+    }
+    assert!(state.x > 17.5);
+    // Steering along the wall into the actual free lane restores forward
+    // movement. The complete craft fits the signed doorway crossing.
+    for _ in 0..16 {
+        state = step(state, 0, -127, 0);
+        if state.y < 0.35 {
+            break;
+        }
+    }
+    for _ in 0..45 {
+        state = step(state, 127, 0, 0);
+        if crossing(state.x, state.y).is_some() {
+            break;
+        }
+    }
+    assert_eq!(crossing(state.x, state.y), Some((1, 0)), "{state:?}");
+    assert!(state.y.abs() <= 2.5 - SKIFF_CLEARANCE_RADIUS + 0.01);
+    let arrived = into_neighbour((1, 0), state);
+    assert_eq!(arrived.travel, BOAT);
+    assert_eq!(arrived.vx, state.vx);
+    assert_eq!(arrived.y, state.y);
+
+    // A fully open edge retains a broad crossing away from its posts.
+    let mut along = PitState {
+        x: 16.,
+        y: 12.,
+        travel: BOAT,
+        ..Default::default()
+    };
+    for _ in 0..45 {
+        along = step(along, 127, 0, 1);
+        if crossing(along.x, along.y).is_some() {
+            break;
+        }
+    }
+    assert_eq!(crossing(along.x, along.y), Some((1, 0)));
+    assert!((along.y - 12.).abs() < 0.01);
 }
 
 #[test]
