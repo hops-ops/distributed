@@ -120,7 +120,9 @@ mod runner;
 mod state;
 mod timeout;
 
-pub use definition::{SagaAction, SagaCommand, SagaDefinition, SagaStep, MAX_SAGA_FAN_OUT};
+pub use definition::{
+    CompensationFollowUp, SagaAction, SagaCommand, SagaDefinition, SagaStep, MAX_SAGA_FAN_OUT,
+};
 pub use error::SagaError;
 pub use message::{
     SagaMessage, SagaPhase, SagaReply, SagaSignal, META_ATTEMPT, META_COMMAND_ID, META_MEMBER,
