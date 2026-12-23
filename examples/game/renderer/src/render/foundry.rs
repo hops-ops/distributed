@@ -5,13 +5,14 @@ use super::*;
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
 use distributed_game_world::{
     architecture::{
-        foundry::{self, ANVIL, CRUCIBLE, FURNACE_MOUTH, MOLD, ROCKET},
+        foundry::{self, Casting, ANVIL, CRUCIBLE, FURNACE_MOUTH, MOLD, ROCKET},
         Mesh as WorldMesh, Region,
     },
     combustion::{hammer_beat, sample_thermal_color, ThermalMaterial},
 };
 use game_sim::mobpit::living::Workshop;
 
+const STREAM_SEGMENTS: usize = 8;
 const SPARKS: usize = 14;
 const SMOKE: usize = 9;
 
@@ -26,7 +27,7 @@ pub(super) struct Foundry {
     fins: Object3D,
     seam: Object3D,
     furnace: Object3D,
-    stream: Object3D,
+    stream: Vec<Object3D>,
     plume: Object3D,
     sparks: Vec<Object3D>,
     smoke: Vec<Object3D>,
@@ -366,15 +367,19 @@ impl Foundry {
             false,
             4,
         )?;
-        let stream = spawn(
-            gpu,
-            root,
-            geometry(assets.stream)?,
-            Arc::clone(&light),
-            false,
-            false,
-            4,
-        )?;
+        let stream_geometry = geometry(assets.stream)?;
+        let mut stream = Vec::with_capacity(STREAM_SEGMENTS);
+        for _ in 0..STREAM_SEGMENTS {
+            stream.push(spawn(
+                gpu,
+                root,
+                Arc::clone(&stream_geometry),
+                Arc::clone(&light),
+                false,
+                false,
+                4,
+            )?);
+        }
         let plume = spawn(
             gpu,
             rocket,
@@ -489,28 +494,48 @@ impl Foundry {
             self.liquid_fraction += (liquid - self.liquid_fraction) * (dt * 6.).clamp(0., 1.);
         }
         let active = stage > 0 && stage < 5;
-        let pour = if stage == 2 {
-            smooth(0.32, 0.98, t) * (1. - smooth(2.75, 3.30, t))
-        } else {
-            0.
-        };
-        let carry = if stage == 2 {
-            smooth(0., 0.55, t) * (1. - smooth(3.15, f64::from(Workshop::POUR_SECONDS), t))
-        } else {
-            0.
-        };
-        let crucible = vector(CRUCIBLE).lerp(vector(MOLD) + Vector3::new(0., 0.37, -0.18), carry);
-        let tilt = Quaternion::from_rotation_x(0.95 * pour);
+        let cast = Casting::at(
+            if stage == 2 { t } else { 0. },
+            f64::from(Workshop::POUR_SECONDS),
+        );
+        // Set the lip short of the mold's near edge at maximum tilt. It
+        // lowers with the crucible while gravity carries the stream forward.
+        let crucible = Vector3::from_array(cast.crucible());
+        let tilt = Quaternion::from_rotation_x(cast.tilt);
         pose(gpu, self.crucible, crucible, Vector3::ONE, tilt, true)?;
-        simple(
+        let (pool_radius, pool_height) = cast.pool();
+        let index = (self.heat * 12.).round() as usize;
+        let pool_visible = (stage == 1 || stage == 2) && cast.retained > 0.015;
+        let liquid_motion = self.liquid_fraction * (11. * t).sin() * 0.035;
+        pose(
             gpu,
             self.liquid,
-            Vector3::new(0., 0.09 + 0.08 * self.liquid_fraction, 0.),
-            Vector3::new(1., 0.85 + 0.10 * (11. * t).sin(), 1.),
-            (stage == 1 || (stage == 2 && t < 2.85)) && self.liquid_fraction > 0.03,
+            Vector3::new(
+                0.,
+                pool_height,
+                0.06 * cast.tilt.sin() * (1. - cast.retained),
+            ),
+            Vector3::new(
+                pool_radius,
+                0.55 + 0.28 * self.liquid_fraction + liquid_motion,
+                pool_radius,
+            ),
+            tilt.inverse(),
+            pool_visible,
         )?;
-
-        let fill = if stage == 2 { smooth(0.8, 2.7, t) } else { 1. };
+        if pool_visible {
+            // The ingot starts cold and dark, becomes incandescent as it
+            // melts, then drains independently of the thermal liquid fraction.
+            if let NodeKind::Mesh(mesh) = &mut gpu
+                .scene_mut()
+                .get_mut(self.liquid)
+                .map_err(|e| e.to_string())?
+                .kind
+            {
+                mesh.materials[0] = Arc::clone(&self.thermal[index.min(12)]);
+            }
+        }
+        let fill = if stage == 2 { cast.delivered } else { 1. };
         let forging = stage == 3 && t < f64::from(Workshop::FORGE_SECONDS);
         let beat = hammer_beat(t.min(f64::from(Workshop::FORGE_SECONDS)));
         let flatten = if stage == 3 {
@@ -527,10 +552,13 @@ impl Foundry {
             gpu,
             self.billet,
             billet,
-            Vector3::new(fill * (1. + flatten * 0.5), 1. - flatten, fill),
+            Vector3::new(
+                if stage == 2 { 0.98 } else { 1. + flatten * 0.5 },
+                if stage == 2 { fill } else { 1. - flatten },
+                if stage == 2 { 0.98 } else { 1. },
+            ),
             (stage == 2 && fill > 0.02) || stage == 3,
         )?;
-        let index = (self.heat * 12.).round() as usize;
         if let NodeKind::Mesh(mesh) = &mut gpu
             .scene_mut()
             .get_mut(self.billet)
@@ -639,35 +667,74 @@ impl Foundry {
             Vector3::new(0.9, fire_scale, 0.9),
             active,
         )?;
-        let stream_start = crucible + tilt * Vector3::new(0., 0.22, 0.24);
-        let stream_end = vector(MOLD) + Vector3::new(0., 0.02, 0.);
-        let delta = stream_end - stream_start;
-        pose(
-            gpu,
-            self.stream,
-            stream_start,
-            Vector3::new(1., delta.length().max(0.001), 1.),
-            Quaternion::from_rotation_arc(Vector3::Y, delta.normalize_or_zero()),
-            stage == 2 && pour > 0.35 && t < 2.85,
-        )?;
+        let stream_start = Vector3::from_array(cast.spout());
+        let stream_end = Vector3::from_array(cast.mold_contact());
+        let flowing = stage == 2 && cast.flow > 0.014;
+        for (i, &node) in self.stream.iter().enumerate() {
+            if !flowing {
+                gpu.scene_mut()
+                    .get_mut(node)
+                    .map_err(|e| e.to_string())?
+                    .visible = false;
+                continue;
+            }
+            let u0 = i as f64 / STREAM_SEGMENTS as f64;
+            let u1 = (i + 1) as f64 / STREAM_SEGMENTS as f64;
+            let start = Vector3::from_array(Casting::arc(
+                stream_start.to_array(),
+                stream_end.to_array(),
+                u0,
+            ));
+            let end = Vector3::from_array(Casting::arc(
+                stream_start.to_array(),
+                stream_end.to_array(),
+                u1,
+            ));
+            let delta = end - start;
+            let ripple = 1. + 0.11 * (t * 25. - u0 * 7.).sin();
+            let width = (cast.flow.sqrt() * (1. - 0.27 * u0) * ripple).max(0.11);
+            pose(
+                gpu,
+                node,
+                start,
+                Vector3::new(
+                    width,
+                    delta.length() * if i + 1 == STREAM_SEGMENTS { 1. } else { 1.055 },
+                    width,
+                ),
+                Quaternion::from_rotation_arc(Vector3::Y, delta.normalize_or_zero()),
+                true,
+            )?;
+        }
 
         let age = (t - beat.time).max(0.);
         let forge = forging;
         let spark_origin = if forge {
             vector(ANVIL) + Vector3::new(beat.contact, 0.065, 0.)
+        } else if flowing {
+            stream_end
         } else {
             contact
         };
         for (i, &node) in self.sparks.iter().enumerate() {
             let key = game_sim::grid::hash32(self.seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
             let angle = std::f64::consts::TAU * f64::from(game_sim::grid::unit(key));
-            let speed = 0.5 + f64::from(game_sim::grid::unit(game_sim::grid::hash32(key))) * 1.8;
+            let random = f64::from(game_sim::grid::unit(game_sim::grid::hash32(key)));
+            let speed = if flowing {
+                0.12 + random * 0.54
+            } else {
+                0.5 + random * 1.8
+            };
             let age = if forge {
                 age
             } else {
                 (t + i as f64 * 0.031).rem_euclid(0.36)
             };
-            let vy = 1.2 + speed * 0.45;
+            let vy = if flowing {
+                0.44 + speed * 0.52
+            } else {
+                1.2 + speed * 0.45
+            };
             let velocity = Vector3::new(angle.cos() * speed, vy - 4.6 * age, angle.sin() * speed);
             let p = spark_origin
                 + Vector3::new(
@@ -679,9 +746,10 @@ impl Foundry {
                 gpu,
                 node,
                 p,
-                Vector3::new(0.72, 0.14 + speed * 0.085, 0.72),
+                Vector3::new(0.72, 0.14 + speed * 0.085, 0.72) * if flowing { 0.54 } else { 1. },
                 Quaternion::from_rotation_arc(Vector3::Y, velocity.normalize_or_zero()),
-                (forge || welding) && age < 0.42 && (!welding || weld_progress < 1.),
+                ((forge || welding) && age < 0.42 && (!welding || weld_progress < 1.))
+                    || (flowing && age < vy / 2.3 && random < 0.28 + 0.55 * cast.flow),
             )?;
         }
 
@@ -693,6 +761,12 @@ impl Foundry {
             (rocket, palette(0xffa74e), if t < 3.5 { 4. } else { 0. })
         } else if welding_active {
             (contact, palette(0xb9e9ff), 1.6 * flicker)
+        } else if flowing {
+            (
+                stream_end,
+                palette(0xffba56),
+                (0.4 + cast.flow * 1.8) * flicker,
+            )
         } else {
             (
                 vector(FURNACE_MOUTH),

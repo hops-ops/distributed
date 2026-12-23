@@ -1806,7 +1806,7 @@ impl Inner {
             vents: Vec::new(),
             structure: None,
             tree_cover: None,
-            avalanche: crate::fissure::Avalanche::new(&ctx, &layout),
+            avalanche: crate::fissure::Avalanche::new(&ctx, &layout, &ground),
             layout,
             settlement: None,
             placements: Vec::new(),

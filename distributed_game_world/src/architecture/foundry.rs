@@ -9,6 +9,85 @@ pub const ANVIL: Point = [0.39, 0.88, 0.43];
 pub const ROCKET: Point = [0.57, 0.27, -0.48];
 pub const FURNACE_MOUTH: Point = [-0.53, 0.50, -0.08];
 
+/// Normalized mass transfer during the authoritative pour animation. The
+/// crucible retains exactly the mass that has not entered the mold. Flow
+/// is proportional to the derivative of the smooth delivered-mass curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Casting {
+    pub delivered: f64,
+    pub retained: f64,
+    pub flow: f64,
+    pub tilt: f64,
+    pub carry: f64,
+}
+
+impl Casting {
+    pub fn at(seconds: f64, completion: f64) -> Self {
+        let smooth = |a: f64, b: f64| {
+            let u = ((seconds - a) / (b - a)).clamp(0., 1.);
+            u * u * (3. - 2. * u)
+        };
+        let u = ((seconds - 0.72) / 2.).clamp(0., 1.);
+        let delivered = u * u * (3. - 2. * u);
+        Self {
+            delivered,
+            retained: 1. - delivered,
+            flow: 4. * u * (1. - u),
+            tilt: 0.95 * smooth(0.32, 0.98) * (1. - smooth(2.75, 3.3)),
+            carry: smooth(0., 0.55) * (1. - smooth(3.15, completion.max(3.16))),
+        }
+    }
+
+    /// Move the vessel from the furnace to a point just behind the mold.
+    pub fn crucible(self) -> [f64; 3] {
+        let destination = [
+            f64::from(MOLD[0]),
+            f64::from(MOLD[1]) + 0.43,
+            f64::from(MOLD[2]) - 0.40,
+        ];
+        std::array::from_fn(|i| {
+            f64::from(CRUCIBLE[i]) + (destination[i] - f64::from(CRUCIBLE[i])) * self.carry
+        })
+    }
+
+    /// Tip the physical spout toward the mold. These dimensions match the
+    /// authored lip in the crucible mesh.
+    pub fn spout(self) -> [f64; 3] {
+        let mut p = self.crucible();
+        let (sin, cos) = self.tilt.sin_cos();
+        p[1] += 0.213 * cos - 0.251 * sin;
+        p[2] += 0.213 * sin + 0.251 * cos;
+        p
+    }
+
+    pub fn mold_contact(self) -> [f64; 3] {
+        [
+            f64::from(MOLD[0]),
+            f64::from(MOLD[1]) + 0.025 + 0.05 * self.delivered,
+            f64::from(MOLD[2]),
+        ]
+    }
+
+    /// Radius and surface height inside the tapered crucible. A tipped
+    /// vessel exposes a smaller horizontal pool as its contents drain.
+    pub fn pool(self) -> (f64, f64) {
+        let radius = self.retained.sqrt() * (1. - 0.34 * self.tilt.sin());
+        let height = 0.064 + 0.10 * self.retained;
+        (radius, height)
+    }
+
+    /// Quadratic ballistic centreline. The lip supplies horizontal velocity
+    /// and downward momentum, and gravity accelerates the hot metal toward
+    /// the exact contact point. Its height descends monotonically to the mold.
+    pub fn arc(start: [f64; 3], end: [f64; 3], u: f64) -> [f64; 3] {
+        let u = u.clamp(0., 1.);
+        let fall = (start[1] - end[1]).max(0.);
+        let mut p = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * u);
+        p[1] += 0.72 * fall * u * (1. - u);
+        p
+    }
+}
+
 const IRON: Color = [0.19, 0.20, 0.23];
 const STEEL: Color = [0.58, 0.60, 0.63];
 const BRASS: Color = [0.77, 0.46, 0.19];
@@ -628,7 +707,7 @@ pub fn foundry_assets(region: Region, seed: u32) -> FoundryAssets {
     stream.limb_as(
         [0.; 3],
         [0., 1., 0.],
-        [0.022, 0.016],
+        [0.020, 0.020],
         [1., 0.43, 0.05],
         8,
         Surface::Crystal,
@@ -665,6 +744,54 @@ pub fn foundry_assets(region: Region, seed: u32) -> FoundryAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn casting_conserves_mass_and_stops_before_returning_the_crucible() {
+        let mut previous = Casting::at(0., 3.85);
+        assert_eq!(previous.delivered, 0.);
+        for tick in 1..=385 {
+            let t = tick as f64 * 0.01;
+            let next = Casting::at(t, 3.85);
+            assert!((next.retained + next.delivered - 1.).abs() < 1e-12);
+            assert!(next.delivered >= previous.delivered && next.retained <= previous.retained);
+            assert!((0. ..=1.).contains(&next.flow));
+            assert!((0. ..=1.).contains(&next.pool().0));
+            if next.flow > 0. {
+                assert!(next.carry > 0.99 && next.tilt > 0.5);
+                assert!((0. ..1.).contains(&next.retained));
+                let start = next.spout();
+                let impact = next.mold_contact();
+                assert!(start[1] > impact[1] + 0.2 && start[2] < impact[2]);
+                assert!(start[0].hypot(start[2]) < f64::from(RADIUS));
+                assert!(impact[0].hypot(impact[2]) < f64::from(RADIUS));
+            }
+            if t >= 2.72 {
+                assert_eq!(next.delivered, 1.);
+                assert_eq!(next.flow, 0.);
+                assert_eq!(next.pool().0, 0.);
+            }
+            previous = next;
+        }
+        assert_eq!(previous.tilt, 0.);
+        assert!(previous.carry < 1e-10);
+    }
+
+    #[test]
+    fn molten_stream_has_gravity_curvature_and_exact_contact() {
+        let start = [-0.53, 1.15, 0.33];
+        let end = [-0.53, 0.75, 0.43];
+        assert_eq!(Casting::arc(start, end, 0.), start);
+        let contact = Casting::arc(start, end, 1.);
+        assert!(contact.iter().zip(end).all(|(&a, b)| (a - b).abs() < 1e-12));
+        let midpoint = Casting::arc(start, end, 0.5);
+        assert!(midpoint[1] > (start[1] + end[1]) * 0.5);
+        let mut last = start;
+        for i in 1..=32 {
+            let point = Casting::arc(start, end, i as f64 / 32.);
+            assert!(point[1] < last[1] && point[2] > last[2]);
+            last = point;
+        }
+    }
+
     #[test]
     fn forge_and_rocket_hardware_fits_the_reserved_site() {
         let assets = foundry_assets(Region::Steppe, 17);
