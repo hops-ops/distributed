@@ -6,7 +6,7 @@ mod catchment;
 mod runoff;
 pub mod woodland;
 pub use catchment::Catchment;
-pub use runoff::{drainage, Runoff, WaterField, MAX_RISE};
+pub use runoff::{drainage, seasonal_drainage, Runoff, WaterField, MAX_RISE};
 
 /// Visible cultivation state for one plot. The host defines its seed
 /// catalogue and the time to maturity independently of botanical meshes.

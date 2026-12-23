@@ -681,8 +681,12 @@ fn wet_fuel_uses_the_same_local_snow_and_temperature_across_room_ownership() {
             }
             let point = world(&west, a);
             let altitude = altitude(west.seed, point);
-            let cold = cold_at_altitude(west.seed, altitude, seconds);
-            let local = distributed_game_world::ecology::drainage(west.seed, point, seconds, cold);
+            let local = distributed_game_world::ecology::seasonal_drainage(
+                west.seed,
+                point,
+                seconds,
+                |t| cold_at_altitude(west.seed, altitude, t),
+            );
             assert_eq!(first.snow, local.snow);
             assert_eq!(first.melt, local.melt);
             assert_eq!(first, fuel_weather_at_altitude(&west, a, seconds, altitude));

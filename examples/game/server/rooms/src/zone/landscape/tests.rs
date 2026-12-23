@@ -503,8 +503,35 @@ fn skating_load_breaks_ice_once_and_the_open_lead_survives_a_restart() {
 }
 
 #[test]
-fn a_dry_strike_burns_an_orchard_before_the_showers_arrive() {
+fn a_snowbound_orchard_resists_lightning_and_laser_after_the_showers_end() {
     let mut land = patch(-16, 16, START);
+    let p = land.sites.tree.unwrap();
+    let c = land.context;
+    let at = living::world(&c, p);
+    let weather = living::fuel_weather(&c, p, f64::from(START));
+    assert_eq!(Front::at(c.seed, at, f64::from(START)).rain, 0.);
+    assert_eq!(
+        weather.ignition_block(0.09, 0.09),
+        Some(distributed_game_world::ecology::woodland::FuelBlock::SnowCover)
+    );
+    let room = RoomMovement::new(c);
+    let [x, y] = p;
+    let z = floor_at(room.ground(), x, y) + 1.4;
+    land.laser([x - 4., y, z], [x + 2., y, z], &room);
+    assert!(land.woods.visible.is_empty());
+    let strike = living::orchard_strikes(&c, p, START + 3 * 192)[1].unwrap();
+    assert!(strike > START);
+    let mut fresh = patch(c.x, c.y, strike - 1);
+    fresh.history_due = false;
+    fresh.advance_to(u64::from(strike) * 1000);
+    assert_eq!(fresh.strike, strike);
+    assert!(fresh.woods.visible.is_empty());
+    assert!(reopen(&fresh, 10).woods.visible.is_empty());
+}
+
+#[test]
+fn a_dry_strike_burns_an_orchard_before_the_showers_arrive() {
+    let mut land = patch(-88, -94, START);
     let p = land.sites.tree.unwrap();
     land.advance_to(land.last_ms);
     let initial_strike = land.strike;
@@ -549,7 +576,7 @@ fn a_dry_strike_burns_an_orchard_before_the_showers_arrive() {
 
 #[test]
 fn laser_respects_the_resolved_segment_and_quenching_persists_across_sleep() {
-    let mut land = patch(-16, 16, START);
+    let mut land = patch(-88, -94, START);
     let room = RoomMovement::new(land.context);
     let [x, y] = land.sites.tree.unwrap();
     let z = floor_at(room.ground(), x, y) + 1.4;
@@ -944,7 +971,7 @@ fn relay_and_cold_arrival_share_weather_at_the_contact() {
 // Deterministic dry leading-edge event at an actual surveyed orchard. Find
 // it from the shared front schedule, independently of room lifecycle.
 fn upcoming_dry_strike() -> (u32, [f32; 2]) {
-    let survey = patch(-16, 16, START);
+    let survey = patch(-88, -94, START);
     let tree = survey.sites.tree.unwrap();
     let c = survey.context;
     let point = living::world(&c, tree);
@@ -966,7 +993,7 @@ fn upcoming_dry_strike() -> (u32, [f32; 2]) {
 fn a_missed_lightning_strike_leaves_local_char_without_phantom_harm_or_relays() {
     let (event, tree) = upcoming_dry_strike();
     let before = || {
-        let mut land = patch(-16, 16, event - 1);
+        let mut land = patch(-88, -94, event - 1);
         land.history_due = false;
         land
     };
@@ -974,7 +1001,7 @@ fn a_missed_lightning_strike_leaves_local_char_without_phantom_harm_or_relays() 
     land.advance_to(u64::from(event) * 1000);
     assert_eq!(land.strike, event);
     assert!(land.woods.front.sample(tree[0].into(), tree[1].into()).heat > 0.45);
-    let mut cold = patch(-16, 16, event + 10);
+    let mut cold = patch(-88, -94, event + 10);
     cold.advance_to(cold.last_ms);
     let mut lagged = before();
     assert!(lagged.advance_to(u64::from(event + 10) * 1000).is_none());
@@ -999,20 +1026,35 @@ fn a_missed_lightning_strike_leaves_local_char_without_phantom_harm_or_relays() 
 #[test]
 fn a_missed_strike_respects_saved_wet_fuel_and_cannot_restore_doused_flames() {
     let (event, tree) = upcoming_dry_strike();
-    let mut before = patch(-16, 16, event - 1);
+    let mut before = patch(-88, -94, event - 1);
     before.history_due = false;
     before.woods.douse(tree, 5.8);
     let dormant = reopen(&before, 11);
     assert_eq!(dormant.strike, event);
     assert!(dormant.woods.visible.is_empty());
     // The same event cannot be re-ignited by a subsequent reload.
-    let mut active = patch(-16, 16, event - 1);
+    let mut active = patch(-88, -94, event - 1);
     active.history_due = false;
-    active.advance_to(u64::from(event) * 1000);
+    // Douse on the actual strike tick. A one-second catch-up can also
+    // set alight neighbouring fuel beyond the reach of this bucket.
+    let strike_ms = u64::from(event) * 1000;
+    active.advance_to(strike_ms - 250);
+    active.advance_to(strike_ms);
     assert_eq!(active.strike, event);
-    active.woods.douse(tree, 5.8);
-    let saved = active.woods.visible.clone();
+    assert!(
+        active
+            .woods
+            .front
+            .sample(tree[0].into(), tree[1].into())
+            .heat
+            > 0.45
+    );
+    active.douse(tree, 5.8);
+    assert_eq!(reopen(&active, 0).woods.visible, active.woods.visible);
     let restored = reopen(&active, 1);
+    // A distant ember outside the bucket may cool over the elapsed
+    // second. The dormant room must match the same elapsed in memory.
+    active.woods.age_existing(1.);
     assert_eq!(restored.strike, event);
     assert_eq!(
         restored
@@ -1022,7 +1064,7 @@ fn a_missed_strike_respects_saved_wet_fuel_and_cannot_restore_doused_flames() {
             .heat,
         0.
     );
-    assert_eq!(restored.woods.visible, saved);
+    assert_eq!(restored.woods.visible, active.woods.visible);
 }
 
 #[test]
@@ -1177,10 +1219,10 @@ fn an_old_ember_cannot_ignite_previously_soaked_fuel_after_it_drains() {
 #[test]
 fn active_fuel_weather_remains_bounded_at_thirty_hertz() {
     use std::time::Instant;
-    for (x, y, cold) in [(-16, 16, false), (-9, -16, true)] {
+    for (x, y, cold) in [(-88, -94, false), (-9, -16, true)] {
         let survey = patch(x, y, START);
         let c = survey.context;
-        let (start, point) = (START..START + 192)
+        let (start, point) = (START..START + 1536)
             .step_by(12)
             .find_map(|second| {
                 let time = f64::from(second);

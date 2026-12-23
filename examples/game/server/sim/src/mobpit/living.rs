@@ -198,7 +198,7 @@ pub fn altitude(seed: u32, point: [f64; 2]) -> f32 {
     grid::height(seed, (x, y), (u, v))
 }
 
-/// Fraction of meltwater supplied by uplands. Glacier country persists
+/// Fraction of precipitation arriving as snow. Glacier country persists
 /// throughout the summer while marginal lochs freeze seasonally.
 pub fn cold(seed: u32, point: [f64; 2], seconds: f64) -> f32 {
     cold_at_altitude(seed, altitude(seed, point), seconds)

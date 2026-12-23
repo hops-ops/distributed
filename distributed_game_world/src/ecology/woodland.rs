@@ -1,6 +1,6 @@
 //! A fuel map in local horizontal metres. Accounts for rain, rising
 //! water, downwind ignition and the return of vegetation to a burn scar.
-use super::{rain_at, runoff::hydrograph, Front, Runoff, PERIOD, SPEED};
+use super::{runoff::Pack, Front};
 use crate::combustion::{FireFront, FrontConfig, FrontWeather, FuelCell};
 
 pub const GRID: usize = 10;
@@ -33,40 +33,15 @@ pub struct FuelWeather {
 }
 
 impl FuelWeather {
-    /// The front's cross-band offset advances linearly and its lateral
-    /// position is fixed. Eight six-second midpoint samples recover the
-    /// recent liquid input with an exponential drying curve, without a
-    /// weather journal or stepping absent rooms. Melt comes from the same
-    /// local snow hydrograph used by the water simulation.
+    /// Integrate retained liquid exposure over the last 48 seconds.
+    /// The same pack that feeds the upstream reservoirs also shelters fuel.
     pub fn at(front: Front, seconds: f64, cold_at: impl Fn(f64) -> f32) -> Self {
-        let thaw = |f, cold| {
-            if cold > 0. {
-                hydrograph(f, cold)
-            } else {
-                Runoff::default()
-            }
-        };
         let cold = cold_at(seconds).clamp(0., 1.);
-        let runoff = thaw(front, cold);
+        let runoff = Pack::at(front, seconds, cold_at);
         let mut retained = 0.;
         for i in 0..8 {
-            let age = 3. + 6. * i as f64;
-            let phase = (front.phase - age).rem_euclid(PERIOD);
-            let offset = (phase + PERIOD * 0.5).rem_euclid(PERIOD) - PERIOD * 0.5;
-            let cold = cold_at(seconds - age).clamp(0., 1.);
-            let liquid = if (offset * SPEED).abs() < f64::from(front.width) && cold < 1. {
-                rain_at(
-                    1.,
-                    [offset * SPEED, 0.],
-                    [1., 0.],
-                    front.width,
-                    [0., front.lateral],
-                ) * (1. - cold)
-            } else {
-                0.
-            };
-            let melt = thaw(Front { phase, ..front }, cold).melt;
-            retained += (liquid + 0.32 * melt) * 6. * (-DRYING_RATE * age as f32).exp();
+            let age = 3. + 6. * i as f32;
+            retained += (runoff.rain[i] + 0.32 * runoff.releases[i]) * (-DRYING_RATE * age).exp();
         }
         Self {
             rain: front.rain * (1. - cold),
@@ -823,7 +798,11 @@ mod tests {
     #[test]
     fn snow_shields_the_fuel_and_its_melt_wets_the_bed() {
         let (seed, point, peak) = storm();
-        let at = |when| FuelWeather::at(Front::at(seed, point, when), when, |_| 1.);
+        let at = |when| {
+            FuelWeather::at(Front::at(seed, point, when), when, |t| {
+                f32::from((peak - 40. ..peak + 20.).contains(&t))
+            })
+        };
         let snowfall = at(peak - 12.);
         assert!(Front::at(seed, point, peak - 12.).rain > 0.60);
         assert_eq!(snowfall.rain, 0.);

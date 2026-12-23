@@ -69,17 +69,19 @@ pub fn water_field(ctx: &PitRoomContext, seconds: f64) -> WaterField {
 mod tests {
     use super::*;
     use crate::mobpit::{living::cold, DEFAULT_SEED};
-    use distributed_game_world::ecology::{drainage, Front};
+    use distributed_game_world::ecology::{seasonal_drainage, Front};
 
     #[test]
     fn warm_valley_receives_delayed_meltwater_from_a_different_cold_room() {
         let seed = DEFAULT_SEED;
-        let ridge = [-1940., -1980.];
-        let valley = [-1900., -1980.];
-        let upstream = 1_798_011_343.229;
+        let ridge = [-940., -2020.];
+        let valley = [-900., -2020.];
+        let upstream = 1_798_012_618.;
         let arrival = upstream + SPACING / 5.;
-        let local = |p, t| drainage(seed, p, t, cold(seed, p, t));
+        let local = |p, t| seasonal_drainage(seed, p, t, |s| cold(seed, p, s));
         assert!(altitude(seed, ridge) > altitude(seed, valley));
+        assert_eq!(Front::at(seed, ridge, upstream).rain, 0.);
+        assert!(local(ridge, upstream - 128.).snow > local(ridge, upstream).snow);
         assert!(local(ridge, upstream).melt > 0.5);
         assert_eq!(local(valley, arrival).melt, 0.);
         assert_eq!(Front::at(seed, valley, arrival).rain, 0.);

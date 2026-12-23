@@ -1,7 +1,7 @@
 //! Finite upstream routing on a regular terrain survey. A river can cross
 //! sleeping zones. Replaying the delayed local hydrographs at their sources
 //! gives the same result as advancing them there at the time of a storm.
-use super::{drainage, Runoff, MAX_RISE};
+use super::{seasonal_drainage, Runoff, MAX_RISE};
 
 // A pulse reaches four adjacent basins before its remaining flow joins
 // background drainage. The extra cells supply complete outlet slopes.
@@ -87,11 +87,12 @@ impl Catchment {
     }
 
     /// Evaluate the routed water response. The temperature closure receives
-    /// the source altitude and the earlier time that supplied this pulse.
+    /// the source altitude and time of precipitation or thaw, including times
+    /// before the most recent storm at the source.
     pub fn sample(&self, seed: u32, seconds: f64, cold: impl Fn(f32, f64) -> f32) -> Runoff {
         self.route(|s| {
             let departure = seconds - s.delay;
-            drainage(seed, s.point, departure, cold(s.height, departure))
+            seasonal_drainage(seed, s.point, departure, |t| cold(s.height, t))
         })
     }
 
