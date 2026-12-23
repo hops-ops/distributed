@@ -13,3 +13,10 @@ its own version.
 - Enable `graphql` for `client_surface`, which exports a reference
   application surface for one role. Hosts build their own authorized
   surface before generating client bindings.
+
+The toolkit also uses the shared UTC calendar and RFC 3339 parser in
+`time`, role names in `roles`, and bounded validation for commands in
+`validation`. These names are conventions. The host chooses which roles
+and data a verified identity may access. `clock::saga_reply_message` stages
+a reply only for commands carrying a saga session. Commit it with the
+aggregate through the outbox.

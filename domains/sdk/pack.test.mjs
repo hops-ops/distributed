@@ -97,3 +97,27 @@ test('the packed SDK builds a typed Svelte package with public documents and sty
   put('package.json', JSON.stringify(manifest));
   assert.throws(() => run(js, 'npm', 'run', 'build'), /requires a matching/);
 });
+
+test('an installed SDK checks document-only exports and removes stale documents', async t => {
+  const dir = mkdtempSync(join(root, '.pack-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sdk = unpack(root, dir);
+  const js = join(dir, 'web');
+  mkdirSync(js);
+  mkdirSync(join(dir, 'graphql'));
+  const query = join(dir, 'graphql/Tasks.graphql');
+  writeFileSync(query, 'query Tasks { tasks { id } }');
+  writeFileSync(join(js, 'package.json'), JSON.stringify({
+    name: '@sample/documents', type: 'module',
+    exports: { '.': './dist/index.js', './graphql/*.graphql': './dist/graphql/*.graphql' },
+    devDependencies: { [sdk.name]: sdk.version }
+  }));
+  const build = "const sdk = require('@hops-ops/distributed-domain-sdk'); sdk.build({ documentsOnly: true }).then(sdk.checkPackage)";
+  run(js, process.execPath, '-e', build);
+  assert.deepEqual((await import(pathToFileURL(join(js, 'dist/index.js')))).documents, ['Tasks']);
+  writeFileSync(query, 'query Tasks { tasks { name } }');
+  assert.throws(() => run(js, process.execPath, '-e', "require('@hops-ops/distributed-domain-sdk').checkPackage()"), /differs/);
+  rmSync(query);
+  assert.throws(() => run(js, process.execPath, '-e', build), /Missing GraphQL/);
+  assert.throws(() => read(join(js, 'dist/graphql/Tasks.graphql')), /ENOENT/);
+});

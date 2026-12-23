@@ -51,3 +51,14 @@ session, command service, database, navigation or domain data.
 Run `npm ci` and `npm run quality` here. The smoke test packs the SDK,
 builds a sample member from that tarball and checks its own packed exports,
 Svelte component, TypeScript declarations, query and stylesheet.
+
+## Packages with only GraphQL operations
+
+Use `await build({ documentsOnly: true })` when the package exports the
+document list and `./graphql/*.graphql` without views. This mode requires
+at least one document and emits neither Svelte components nor UI bindings.
+Use `await checkPackage()` after either build mode to resolve the public
+exports and compare every installed operation with its source. Pin the
+SDK version in devDependencies and declare cross-domain imports as normal
+npm dependencies. Only the host compiles the selected operations into its
+authorized client.
