@@ -33,6 +33,9 @@ const quickGroups = [
 	// A shallow pool on both sides of the east door once hid a dry sill.
 	{ seed: WORLD.defaultSeed, x: -6, y: -9, reach: 1 },
 	{ seed: WORLD.defaultSeed, x: -3, y: -3, reach: 3 },
+	// This eastbound slope enters a swim while the capsule is still
+	// descending from knee-deep support. Exercise both travel directions.
+	{ seed: 9918772, x: -499, y: 504, reach: 1 },
 	{ seed: 0, x: 0, y: 0, reach: 1 },
 	{ seed: 17, x: -999986, y: 998910, reach: 1 }
 ];
@@ -200,14 +203,17 @@ function traverse(a, b, direction, { x, y, input, finish, label, ticks = 144 }) 
 		assert.ok(ground, `${label}, tick ${tick}: no floor at (${state.x}, ${state.y})`);
 		assert.equal(state.air, 0, `${label}, tick ${tick}: airborne at ${JSON.stringify(state)}`);
 		// Deep water has a different support model. An unforced swimmer
-		// rises to the surface at 3.6 m/s even when a handoff occurs mid-rise.
+		// rises at 3.6 m/s or settles from a bank at 2.3 m/s. A crossing
+		// must preserve the previous vertical position in either direction.
 		const depth = waterline - ground.height;
 		if (state.travel === 1) {
 			assert.ok(depth >= swimDepth - tolerance, label + ': swimming above a bank');
 			const target = waterline - draft;
-			const support = Math.max(ground.height, Math.min(target, before.z + 3.6 / 30));
+			const settled = Math.max(before.z - 2.3 / 30, Math.min(target, before.z + 3.6 / 30));
+			const support = Math.max(ground.height, settled);
 			const error = Math.abs(state.z - support);
-			assert.ok(error < tolerance, `${label}, tick ${tick}: swimming at ${state.z}, expected ${support}`);
+			// Swimming support is quantized vertically at 1/2048 m.
+			assert.ok(error < 0.0005, `${label}, tick ${tick}: swimming at ${state.z}, expected ${support}`);
 			report.swimFrames++;
 			report.maxFloatError = Math.max(report.maxFloatError, error);
 		} else {
