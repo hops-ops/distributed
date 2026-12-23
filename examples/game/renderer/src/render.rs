@@ -41,7 +41,9 @@ mod dive_camera;
 mod environment;
 mod finishes;
 mod fire;
+mod foreground;
 mod foundry;
+use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
 mod magma;
@@ -720,6 +722,18 @@ impl PitRenderer {
         vec![count as f32, rain, snow]
     }
 
+    /// Visible botanical replacements and their actual triangle cost.
+    #[wasm_bindgen(js_name = foregroundStats)]
+    pub fn foreground_stats(&self) -> Vec<u32> {
+        let mut totals = [0u32; 2];
+        for room in self.inner.borrow().rooms.values() {
+            let [plants, triangles] = room.foreground.stats();
+            totals[0] += plants;
+            totals[1] += triangles;
+        }
+        totals.to_vec()
+    }
+
     /// Room-owned vegetation batches, including those outside the current view.
     #[wasm_bindgen(js_name = habitatRooms)]
     pub fn habitat_rooms(&self) -> usize {
@@ -818,6 +832,7 @@ struct Vegetation {
     velocity: [f32; 2],
     previous: Option<[f64; 2]>,
     wind: GpuBuffer,
+    substitutions: close_plants::Mask,
     time: f32,
     material: Arc<Material>,
 }
@@ -825,8 +840,12 @@ struct Vegetation {
 impl Vegetation {
     async fn new(gpu: &GpuApp, field: &GpuBuffer, shore: &GpuBuffer) -> Result<Self, String> {
         use distributed_game_three::{three_rs_wasm::material::MeshStandardMaterial, wgpu};
-        let wind = GpuBuffer::zeroed(gpu.renderer(), 48, BufferAccess::Uniform)
-            .map_err(|err| err.to_string())?;
+        let wind = GpuBuffer::zeroed(
+            gpu.renderer(),
+            (48 + size_of::<close_plants::Mask>()) as u64,
+            BufferAccess::Uniform,
+        )
+        .map_err(|err| err.to_string())?;
         let maps = crate::textures::plants()
             .upload(
                 gpu,
@@ -863,6 +882,7 @@ impl Vegetation {
             velocity: [0.; 2],
             previous: None,
             wind,
+            substitutions: [[0; 4]; close_plants::ROWS],
             time: 0.,
             material: Arc::new(Material::Standard(leaves)),
         })
@@ -913,8 +933,16 @@ impl Vegetation {
             season,
             air.rain,
         ];
-        let mut bytes = [0; 48];
+        let mut bytes = [0; 48 + size_of::<close_plants::Mask>()];
         for (v, dst) in values.iter().zip(bytes.as_chunks_mut::<4>().0) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        for (v, dst) in self
+            .substitutions
+            .as_flattened()
+            .iter()
+            .zip(bytes[48..].as_chunks_mut::<4>().0)
+        {
             dst.copy_from_slice(&v.to_le_bytes());
         }
         self.contact[3] = 0.;
@@ -943,14 +971,14 @@ struct RoomChunk {
     avalanche: Option<crate::fissure::Avalanche>,
     placements: Vec<Root>,
     fields: habitat::FieldPlan,
-    plants: Vec<Root>,
+    foreground: foreground::Foreground,
     drip_sites: Vec<crate::drip_sites::Leaf>,
     plant_revision: u32,
     placement_authored: Option<bool>,
     planting: Option<&'static str>,
     // The latest prepared detail can be one frame ahead of the GPU.
     foliage: Option<(Detail, Season)>,
-    pending_cover: Option<(Arc<BufferGeometry>, Vec<crate::drip_sites::Leaf>)>,
+    pending_cover: Option<foreground::Prepared>,
     cover: Option<Object3D>,
     root: Object3D,
     terrain: RoomTerrain,
@@ -1101,6 +1129,7 @@ impl RoomChunk {
             }
             self.foliage = None;
             self.pending_cover = None;
+            self.foreground.clear(gpu)?;
             self.set_drip_sites(Vec::new());
             return Ok(());
         };
@@ -1202,8 +1231,7 @@ impl RoomChunk {
                     self.layout.biome == 2 && vegetation.preset.is_none(),
                 );
             }
-            self.plants = roots;
-            let mut batch = habitat::grow_cover(&self.plants, detail, &self.context);
+            let (mut batch, catalogue) = habitat::grow_cover(&roots, detail, &self.context);
             self.fields.append(
                 &mut batch,
                 &self.terrain,
@@ -1289,34 +1317,7 @@ impl RoomChunk {
                 );
             }
             if !batch.indices.is_empty() {
-                // Organic surfaces split vertices at UV boundaries. Smooth
-                // their lighting across the split with the generator's welds.
-                let drip_sites = if detail >= Detail::Mid {
-                    crate::drip_sites::survey(&batch)
-                } else {
-                    Vec::new()
-                };
-                let normals = batch.normals();
-                let mut geometry = attribute_mesh(batch.positions, batch.wind, batch.indices)?;
-                geometry.set_attribute(
-                    "normal",
-                    Attribute::F32(
-                        BufferAttribute::new(normals, 3, false).map_err(|e| e.to_string())?,
-                    ),
-                );
-                set_layer_colors(
-                    &mut geometry,
-                    &batch.colors,
-                    batch.maps.into_iter().map(|m| m as u8),
-                )?;
-                geometry.set_attribute(
-                    "uv1",
-                    Attribute::F32(
-                        BufferAttribute::new(batch.texcoords, 2, false)
-                            .map_err(|e| e.to_string())?,
-                    ),
-                );
-                self.pending_cover = Some((Arc::new(geometry), drip_sites));
+                self.pending_cover = Some(foreground::Prepared::new(batch, catalogue, detail)?);
                 // Keep the current plants until the full-detail upload can
                 // use its own frame. Always fill a bare tile immediately.
                 if detail == Detail::Near && self.cover.is_some() && !budget.cold {
@@ -1327,24 +1328,20 @@ impl RoomChunk {
         if let Some(old) = self.cover.take() {
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
-        let Some((geometry, drip_sites)) = self.pending_cover.take() else {
+        self.foreground.clear(gpu)?;
+        let Some(prepared) = self.pending_cover.take() else {
             self.set_drip_sites(Vec::new());
             return Ok(());
         };
-        let handle = gpu
-            .spawn_with_material(
-                self.root,
-                geometry,
-                Arc::clone(&vegetation.material),
-                Default::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        gpu.scene_mut()
-            .get_mut(handle)
-            .map_err(|e| e.to_string())?
-            .receive_shadow = true;
-        self.cover = Some(handle);
-        self.set_drip_sites(drip_sites);
+        self.cover = Some(foreground::spawn(
+            gpu,
+            self.root,
+            prepared.geometry,
+            vegetation,
+        )?);
+        self.set_drip_sites(prepared.sites.clone());
+        self.foreground.install(prepared.catalogue, prepared.sites);
+
         Ok(())
     }
 }
@@ -1881,7 +1878,7 @@ impl Inner {
             settlement: None,
             placements: Vec::new(),
             fields: habitat::FieldPlan::default(),
-            plants: Vec::new(),
+            foreground: foreground::Foreground::default(),
             drip_sites: Vec::new(),
             plant_revision: 0,
             placement_authored: None,
@@ -3094,7 +3091,42 @@ impl Inner {
                 }
             }
         }
-        if self.environment.is_some() {
+        if let Some(env) = &mut self.environment {
+            // Close inspection uses spare streaming frames after whole
+            // rooms, reefs and authoritative cover have been admitted.
+            env.cover.substitutions.fill([0; 4]);
+            let heading = self
+                .first_person
+                .then(|| [self.look_yaw.cos() as f32, self.look_yaw.sin() as f32]);
+            for room in self.rooms.values_mut() {
+                if room.foreground.is_empty() {
+                    continue;
+                }
+                let root = self
+                    .gpu
+                    .scene()
+                    .get(room.root)
+                    .map_err(|e| e.to_string())?
+                    .position;
+                let local = |p: Vector3| {
+                    let v = (p - root).as_vec3();
+                    [v.x, v.y, -v.z]
+                };
+                let view = close_plants::View {
+                    heading,
+                    eye: local(eye),
+                    player: local(self.follow),
+                };
+                if let Some(sites) = room.foreground.update(
+                    &mut self.gpu,
+                    room.root,
+                    &mut env.cover,
+                    view,
+                    &mut budget,
+                )? {
+                    room.set_drip_sites(sites);
+                }
+            }
             cascade::advect_fragments(
                 &mut self.gpu,
                 &mut self.rooms,
@@ -3917,14 +3949,14 @@ fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
 fn set_layer_colors(
     mesh: &mut BufferGeometry,
     colors: &[f32],
-    layers: impl IntoIterator<Item = u8>,
+    layers: impl IntoIterator<Item = impl Into<u32>>,
 ) -> Result<(), String> {
     let count = colors.len() / 3;
     let mut packed = Vec::with_capacity(count * 4);
     let mut tags = layers.into_iter();
     for &[r, g, b] in colors.as_chunks::<3>().0 {
         let tag = tags.next().ok_or("Missing surface role")?;
-        packed.extend([r, g, b, f32::from(tag) + 1.]);
+        packed.extend([r, g, b, tag.into() as f32 + 1.]);
     }
     if tags.next().is_some() || !colors.len().is_multiple_of(3) {
         return Err("Inconsistent material attributes".into());

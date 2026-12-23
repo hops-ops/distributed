@@ -33,6 +33,13 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 					&& game.renderer?.habitatRooms?.() > 0 && game.renderer.triangles() > 0;
 			}, zone, { timeout: 20_000 });
 			assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+			if (zone === 'pit.22.-16') {
+				// The foreground pass follows room streaming and uses the same
+				// native planting. At most four nearby rooms meet at a corner.
+				await page.waitForFunction(() => window.mobpit.renderer.foregroundStats()[0] > 0);
+				const [plants, triangles] = await page.evaluate(() => Array.from(window.mobpit.renderer.foregroundStats()));
+				assert.ok(plants <= 4 * 20 && triangles > 0 && triangles <= 4 * 4800);
+			}
 			await page.goBack();
 			await cards.first().waitFor();
 		}
@@ -51,6 +58,7 @@ test('habitat batches follow the live player across a room boundary and a render
 		const { page } = traveller;
 		await page.waitForFunction(() => window.mobpit.client.render().some((e) => e.fields.name === 'GridGuest' && !e.stale));
 		assert.equal(await guest.page.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
+		assert.deepEqual(await guest.page.evaluate(() => Array.from(window.mobpit.renderer.foregroundStats())), [0, 0]);
 		const check = async () => {
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0 && window.mobpit.renderer.triangles() > 0);
 			// At most four 40 m tiles per axis intersect the 44 m retention radius.
@@ -97,7 +105,7 @@ test('habitat batches follow the live player across a room boundary and a render
 		assert.ok(await page.locator('.webgpu-hud').isVisible());
 		await page.keyboard.press('KeyO');
 		assert.ok(await weather.isVisible());
-		// These colonnades have an unobstructed east-west lane at y = 0.
+		// This marine pair has an open east-west crossing, including the centre lane.
 		const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
 		const deadline = Date.now() + 10_000;
 		while (Math.abs(await y()) > 0.55 && Date.now() < deadline) {

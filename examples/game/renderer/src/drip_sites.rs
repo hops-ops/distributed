@@ -8,6 +8,8 @@ const COUNT: usize = CELLS * CELLS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Leaf {
+    /// One vertex identifies the owning root when its crown is replaced.
+    pub vertex: usize,
     pub points: [[f32; 3]; 3],
     pub wind: [[f32; 2]; 3],
 }
@@ -64,6 +66,7 @@ pub fn survey(mesh: &Mesh) -> Vec<Leaf> {
         .map(|(_, i)| {
             let tri = tris[i];
             Leaf {
+                vertex: tri[0] as usize,
                 points: tri.map(|v| pts[v as usize]),
                 wind: tri.map(|v| wind[v as usize]),
             }

@@ -73,6 +73,7 @@ type PitView = HabitatRenderer & {
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
+	foregroundStats(): Uint32Array;
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
 	triangles(): number;
@@ -975,6 +976,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (now - lastTriangleSample > 250) {
 			lastTriangleSample = now;
 			hud.row('Triangles drawn', String(view.triangles()));
+			if (habitats) {
+				const [plants, triangles] = view.foregroundStats();
+				hud.row('Close foliage', `${plants} plants · ${triangles} triangles`);
+			}
 		}
 		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);
 		hud.row('Ghost gap', ghostGap === undefined ? '—' : `${ghostGap.toFixed(2)} m`);

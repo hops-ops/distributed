@@ -1,6 +1,7 @@
 //! Mob Pit supplies climate and playable-space masks. Geometry stays in room
 //! coordinates and inherits the same floating origin as the collision floor.
 mod fields;
+pub(crate) mod focus;
 mod fringe;
 mod garden;
 #[cfg(target_arch = "wasm32")]
@@ -419,9 +420,17 @@ pub(crate) fn plants_with_garden(
 /// Floating vertices share the ordinary cover batch. The integer portion
 /// of their wind phase identifies the signed room in the shore atlas, and
 /// its fractional portion retains each crown's original animation phase.
-pub(crate) fn grow_cover(roots: &[Root], detail: botany::Detail, ctx: &PitRoomContext) -> Cover {
+pub(crate) fn grow_cover(
+    roots: &[Root],
+    detail: botany::Detail,
+    ctx: &PitRoomContext,
+) -> (Cover, focus::Catalogue) {
+    let mut catalogue = focus::Catalogue::default();
     let slot = ctx.x.rem_euclid(32) + ctx.y.rem_euclid(32) * 32;
-    Cover::grow_detail_with_wind(roots, detail, |root, wind| {
+    let mesh = Cover::grow_detail_with_wind(roots, detail, |root, wind| {
+        if detail == botany::Detail::Near {
+            catalogue.record(ctx, root, wind.len() / 2);
+        }
         if !root.species.info().floating() {
             return;
         }
@@ -429,7 +438,8 @@ pub(crate) fn grow_cover(roots: &[Root], detail: botany::Detail, ctx: &PitRoomCo
             pair[0] = slot as f32 + (pair[0] / std::f32::consts::TAU).rem_euclid(1.).min(0.9998);
             pair[1] = -8. - pair[1].abs();
         }
-    })
+    });
+    (mesh, catalogue)
 }
 
 /// Authority-owned orchard tree, with a tall clear bole and broad fruiting
@@ -1106,7 +1116,7 @@ mod tests {
             let field = distributed_game_world::ecology::WaterField([-0.45, -0.26, -0.31, -0.20]);
             for root in roots {
                 let baseline = Cover::grow_detail(&[root], Detail::Macro);
-                let charted = grow_cover(&[root], Detail::Macro, &ctx);
+                let (charted, _) = grow_cover(&[root], Detail::Macro, &ctx);
                 assert_eq!(baseline.positions, charted.positions);
                 assert_eq!(baseline.indices, charted.indices);
                 for (&[px, _, pz], uv) in charted
