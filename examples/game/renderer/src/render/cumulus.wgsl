@@ -2,17 +2,18 @@
 // AllWeatherJS port in distributed_game_world::weather::clouds (MIT).
 struct SkyFrame {
     conditions:vec4<f32>, // cover, rain, snow, storm
-    drift:vec4<f32>,
+    cover_phase:vec4<f32>, // periodic coverage UV
     sun:vec4<f32>,
     output:vec4<f32>,
     front:vec4<f32>, // relative XZ, half width, strength
     heading:vec4<f32>, // heading XZ, peak rain, lowered cloud base
-    observer:vec4<f32>, // eye altitude, elapsed
+    observer:vec4<f32>, // eye altitude, storm vertical displacement, rotating-deck angle
     vortex:vec4<f32>, // rotating deck XZ, radius, weight
     art:vec4<f32>, // profile, across XZ, spacing
     art_pos:vec4<f32>, // periodic observer across/along, seed, clock
     strata:vec4<f32>, // development, alignment, shelf, cirrus
     aloft:vec4<f32>, // ripples, stratus
+    grain_phase:array<vec4<f32>,6>, // independent wrapped world-space texture cycles
 }
 @group(0) @binding(0) var<uniform> sky:SkyFrame;
 @group(0) @binding(1) var<storage,read_write> panorama:array<u32>;
@@ -155,14 +156,14 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
     if h<=0. || h>=1. {return 0.;}
     let cloud=sky.conditions.x;
     let front=smoothstep(.42,.95,cloud);
-    let adv=p+sky.drift.xyz+vec3(-152.,-271.,44.);
+    let adv=p+vec3(-152.,-271.,44.);
     let column=adv-vec3(0.,438.8,0.)*h+vec3(-51.,6.,32.)*h*h;
-    let uv=(column.xz+vec2(.48,-.41)*column.y)/52428.8+vec2(.247,.685);
+    let uv=(column.xz+vec2(.48,-.41)*column.y)/52428.8+vec2(.247,.685)+sky.cover_phase.xy;
     let clime=textureSampleLevel(clime_map,clime_sampler,uv,0.).rg;
     let weather=clime.r;
     let water=smoothstep(.348,.611,clime.g);
-    let lift=grain(column/4480.+vec3(.23,.36,.83));
-    let cell=grain(column.zxy*vec3(.000147,.000096,.000168)+vec3(.14,.81,.24));
+    let lift=grain(column/4480.+vec3(.23,.36,.83)+sky.grain_phase[0].xyz);
+    let cell=grain(column.zxy*vec3(.000147,.000096,.000168)+vec3(.14,.81,.24)+sky.grain_phase[1].xyz);
     let convection=smoothstep(.29,.72,cell.y+.31*(cell.x-.43));
     let rising=(lift.y-.5)*.792+(weather-.5)*.779+.132*(lift.x-.46)+.358*(cell.y-.493)+.125*(cell.x-.473);
     let heat=1.-.55*sky.conditions.z;
@@ -171,7 +172,7 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
     var q=adv+vec3(-153.,12.,72.)*lift_h;
     q+=91.*vec3(lift.y-.45,.4*(lift.x-.53),.52-lift.y);
     q.y+=32.*(cell.y-.48);
-    let billow=grain(q/1320.+vec3(.74,.132,.57));
+    let billow=grain(q/1320.+vec3(.74,.132,.57)+sky.grain_phase[2].xyz);
     let belly=(1.-.72*front)*(.13*(billow.x-.47)+.042*(billow.y-.48));
     var base=h-.109+belly+.135*(lift.x-.45)+(.115+.14*front)*(billow.y-.5)
         +.077*(billow.x-.468)+.092*(weather-.48)+.089*(convection-.45);
@@ -197,15 +198,15 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
     if mass<-.17{return 0.;}
     if fine {
         let fold=q+(billow.y-.45)*92.*vec3(1.,-.7,.45);
-        let grit=grain((fold.yzx+sky.drift.yzx*.09)/345.+vec3(.26,.205,.05));
-        let fray=grain((fold.zxy+sky.drift.zxy*.19+28.*(grit.y-.48))/94.+vec3(.03,.61,.205));
+        let grit=grain(fold.yzx/345.+vec3(.26,.205,.05)+sky.grain_phase[3].xyz);
+        let fray=grain((fold.zxy+28.*(grit.y-.48))/94.+vec3(.03,.61,.205)+sky.grain_phase[4].xyz);
         let erosion=(grit.x-.49)*.202+.095*(grit.y-.5);
         let shred=fray.x-.503+.64*(fray.y-.5);
         let curls=(erosion*(.64+.79*h)+.09*shred)*(1.+.87*sky.conditions.w*(1.-smoothstep(.15,.43,h)));
         mass+=1.01*curls;
         base+=.49*curls;
         if mass<.115||base<.078 {
-            let fringe=grain((fold+sky.drift.xyz*.092+9.*shred)/34.);
+            let fringe=grain((fold+9.*shred)/34.+sky.grain_phase[5].xyz);
             let edge=(fringe.x-.48)*.061+(fringe.y-.53)*.028;
             mass+=edge*.53;
             base+=.485*edge;
@@ -241,12 +242,12 @@ fn storm_density(p:vec3<f32>,fine:bool)->f32{
         let thread=grain(vec3(cell.y*.039,across*1.8,height*.008)).y;
         return rain*(.04+.12*smoothstep(.22,.77,thread))*smoothstep(1.,18.,height)*(1.-smoothstep(-.15,-.015,h));
     }
-    let adv=vec3(cell.y, height, across*sky.front.z)+vec3(0.,-sky.observer.y*1.4,0.);
+    let adv=vec3(cell.y, height, across*sky.front.z)+vec3(0.,sky.observer.y,0.);
     var q=adv;
     if sky.vortex.w>.001 {
         let rel=p.xz-sky.vortex.xy;
         let k=1.-smoothstep(.12,1.,length(rel)/max(1.,sky.vortex.z));
-        let a=k*k*sky.vortex.w*(1.8-.2*sin(sky.observer.y*.18));
+        let a=k*k*sky.vortex.w*(1.8-.2*sin(sky.observer.z));
         let turn=vec2(rel.x*cos(a)-rel.y*sin(a),rel.x*sin(a)+rel.y*cos(a))-rel;
         q+=vec3(turn.x,0.,turn.y);
     }
@@ -275,12 +276,12 @@ fn range(c:f32,height:f32)->f32{
 }
 fn altitude(t:f32,c:f32)->f32{
     let h=t*(t+84000.*c);
-    return (h/(sqrt(1764000000.+h)+42000.)+select(0.,sky.observer.x,sky.art.x>.5)-307.)/478.;
+    return (h/(sqrt(1764000000.+h)+42000.)+sky.observer.x-307.)/478.;
 }
 fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let cloud=sky.conditions.x;
     if cloud<.09 && sky.front.w<.001 {return vec4(0.);}
-    let observer_height=select(0.,sky.observer.x,sky.art.x>.5);
+    let observer_height=sky.observer.x;
     let start=range(ray.y,max(1.,307.-observer_height));
     // Grazing rays travel much farther through the layer. Stratify in
     // distance and keep each ray's offset fixed across complete sweeps.
@@ -294,8 +295,8 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     var height=.0;
     var rim=.0;
     if sky.front.w>.002 {
-        let low=range(ray.y,8.);
-        let high=range(ray.y,clamp(sky.heading.w,48.,120.)+247.);
+        let low=range(ray.y,max(1.,8.-observer_height));
+        let high=range(ray.y,max(2.,clamp(sky.heading.w,48.,120.)+247.-observer_height));
         let n=i32(clamp(24.+(high-low)*.008,28.,44.));
         let step_size=(high-low)/f32(n);
         for(var j=0;j<n;j++){
@@ -310,7 +311,7 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
             let far=storm_density(p+sun*78.,false);
             let light=exp(-2.4*local-1.9*far);
             let weight=trans*attenuation;
-            let relative_h=smoothstep(30.,295.,h);
+            let relative_h=smoothstep(30.,295.,h+observer_height);
             brightness+=weight*(.065+.82*light+.13*(1.-rho)+.16*relative_h);
             height+=weight*relative_h;
             rim+=weight*(1.-rho)*light;

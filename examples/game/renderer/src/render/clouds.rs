@@ -10,7 +10,7 @@ const HEIGHT: u32 = 192;
 const STRIPS: u32 = 8;
 const PIXELS: u32 = WIDTH * HEIGHT;
 const SECONDS: f32 = 1. / 90.;
-const CAPTURE_VECTORS: usize = 12;
+const CAPTURE_VECTORS: usize = 12 + crate::sky_model::GRAIN_PHASES;
 
 pub(super) const PANORAMA: &str = include_str!("panorama.wgsl");
 
@@ -161,9 +161,12 @@ impl Clouds {
                     w.conditions.snow as f32,
                     w.conditions.storm as f32,
                 ];
-                self.capture[1] = w.flow.extend(w.elapsed).as_vec4().to_array();
                 self.capture[2] = sky.sun.sun.extend(sky.sun.sunset).as_vec4().to_array();
                 self.capture[4..].fill([0.; 4]);
+                let (cover, grain) =
+                    crate::sky_model::background(observer.to_array(), w.flow.to_array(), self.seed);
+                self.capture[1] = cover;
+                self.capture[12..].copy_from_slice(&grain);
                 self.capture[6][0] = observer.y as f32;
                 if let Some(storm) = storm {
                     // Keep the background weather independent of the front.
@@ -182,7 +185,8 @@ impl Clouds {
                         storm.rain,
                         storm.tornado.map_or(70., |t| t.cloud_base as f32),
                     ];
-                    self.capture[6] = [observer.y as f32, storm.elapsed as f32, 0., 0.];
+                    let [advection, angle] = crate::sky_model::storm(storm.elapsed);
+                    self.capture[6] = [observer.y as f32, advection, angle, 0.];
                     if let Some(vortex) = storm.tornado {
                         let deck = vortex.cloud_vortex();
                         self.capture[7] = [

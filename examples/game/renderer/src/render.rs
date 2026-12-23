@@ -168,12 +168,13 @@ impl PitRenderer {
         dt_ms: f64,
     ) {
         let mut inner = self.inner.borrow_mut();
+        // The habitat cycle writes its own scene fog and light from the
+        // current spatial front or local preview during the frame.
+        if inner.environment.is_some() {
+            return;
+        }
         let k = 1.0 - (-dt_ms / 600.0).exp();
-        let desired = if let Some(env) = &inner.environment {
-            env.cycle.haze()
-        } else {
-            palette(color)
-        };
+        let desired = palette(color);
         let shade = palette(tint);
         inner.sky.color = Color(inner.sky.color.0.lerp(desired.0, k));
         inner.sky.tint = Color(inner.sky.tint.0.lerp(shade.0, k));
@@ -2705,10 +2706,15 @@ impl Inner {
                 }
                 env.water.sync_surface(&mut self.gpu, &self.rooms, origin)?;
             }
+            let boss_distance = self
+                .focus
+                .and_then(|(_, x, y)| self.rooms.get(&(x, y)))
+                .map_or(6, |room| room.layout.boss_distance);
             env.advance(
                 &mut self.gpu,
                 dt_ms,
-                self.sky,
+                &mut self.sky,
+                boss_distance,
                 if self.first_person {
                     0.
                 } else {

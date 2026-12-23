@@ -171,6 +171,17 @@ impl SkyCycle {
             .lerp(Vector3::new(0.089, 0.14, 0.265), s.night);
         Color(mist + Vector3::splat(self.flash() * 0.18))
     }
+    pub(super) fn scene_sky(&self, sky: &mut Sky, boss_distance: u8, dt: f32) {
+        let c = self.weather.conditions;
+        let [clear, fade, light] =
+            crate::sky_model::visibility(c.rain, c.snow, c.storm, c.fog, boss_distance);
+        let k = 1. - (-f64::from(dt) / 0.6).exp();
+        sky.color = Color(sky.color.0.lerp(self.haze().0, k));
+        sky.clear_m += (clear - sky.clear_m) * k;
+        sky.fade_m += (fade - sky.fade_m) * k;
+        sky.light += (light - sky.light) * k;
+    }
+
     pub fn write(&self, out: &mut Snapshot) {
         let s = self.sun;
         let c = self.weather.conditions;

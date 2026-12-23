@@ -310,11 +310,16 @@ impl Environment {
         self.submerged = frame;
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "frame context and shared scene sky"
+    )]
     pub fn advance(
         &mut self,
         gpu: &mut GpuApp,
         dt_ms: f64,
-        sky: Sky,
+        sky: &mut Sky,
+        boss_distance: u8,
         distance: f32,
         origin: Vector3,
         listener: Vector3,
@@ -349,6 +354,7 @@ impl Environment {
             };
             self.cycle.sun = weather.clock.light(weather.conditions);
         }
+        self.cycle.scene_sky(sky, boss_distance, dt);
         let c = self.cycle.weather.conditions;
         let instant = c.rain as f32;
         self.air.advance(dt, instant, c.snow as f32);

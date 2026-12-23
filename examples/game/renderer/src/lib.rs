@@ -77,6 +77,8 @@ mod pose;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/reef/model.rs"]
 mod reef_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod sky_model;
 
 #[cfg(target_arch = "wasm32")]
 mod fallback;
