@@ -4013,7 +4013,11 @@ fn mesh_from_terrain(
             .flat_map(|(&[x, _, y], &[r, g, b])| [r, g, b, 1. + coast.exposure([x, y])])
             .collect::<Vec<_>>()
     });
-    let mut geometry = mesh_from(mesh.positions, mesh.uvs, mesh.indices)?;
+    let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
+    geometry.set_attribute(
+        "normal",
+        Attribute::F32(BufferAttribute::new(mesh.normals, 3, false).map_err(|e| e.to_string())?),
+    );
     if let Some(colors) = colors {
         geometry.set_attribute(
             "color",
