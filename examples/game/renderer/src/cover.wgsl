@@ -89,9 +89,10 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     // Exposed tips collect frost while submerged leaves and roots keep
     // their original pigment. A little of the green shows through the snow.
     let exposure=smoothstep(.02,.29,flex)*terrestrial;
-    let frost=breeze.gust.z*exposure*(.51+.49*up);
+    let settled=deposition(s.position);
+    let frost=settled.x*exposure*(.51+.49*up);
     let autumn=(1.-smoothstep(.10,.25,abs(breeze.motion.z-.5)))*.28*terrestrial;
-    let wet=breeze.gust.w*.12;
+    let wet=settled.y*.12;
     // Preserve flower, fruit, aquatic and char cues over the landscape dye.
     var leaf=base.rgb;
     if climate.region_stone.w>0. && terrestrial>.5 && (blade || id==5) {
@@ -99,7 +100,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
         leaf=regional_color(leaf,cue,.60);
     }
     let color=mix(leaf*(1.-wet),leaf*vec3(1.15,.83,.68),autumn);
-    let winter=mix(color,color*vec3(.61,.74,.80),breeze.gust.z*terrestrial);
+    let winter=mix(color,color*vec3(.61,.74,.80),settled.x*terrestrial);
     let tip=select(0.,smoothstep(.38,.98,s.uv1.y),blade);
     let young=mix(vec3(.78,.89,.84),vec3(1.24,1.13,.92),tip);
     let tissue_color=winter*(1.+vein_relief)*mix(vec3(1.),young,select(0.,.64,blade));

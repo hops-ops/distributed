@@ -9,6 +9,7 @@
 @group(1) @binding(8) var land_shape_sampler:sampler;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;
+var<private> soil_weather:vec2<f32>;
 
 // A cell can be part river, part hillside. Centre each irregular patch
 // on the dry fuel point, then join the ash across adjacent cells. Fetch
@@ -70,8 +71,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let bank=shore_sample(s.uv1);
     let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
     let shore=riparian_at(s,height);
-    let wet=max(shore_atmospheric_wetness(s.uv1),max(bank.x*.94,shore*.52));
-    let frost=smoothstep(.22,.92,climate.ground.x+.12*mottling+(grain-.846)*.8);
+    let settled=deposition(s.position);
+    let wet=max(max(shore_atmospheric_wetness(s.uv1),settled.y*.84),max(bank.x*.94,shore*.52));
+    // Exposed shelves lose their thin coat first, leaving wind-carved
+    // drifts in the lee. The wet line follows the current pool elevation.
+    let lee=smoothstep(.51,.97,s.local_normal.y+.13*dot(s.local_normal.xz,vec2(.87,-.49)));
+    let drift=.14*mottling+(grain-.846)*.8+.05*streak;
+    let line=smoothstep(.006,.165,height+drift*.08);
+    var frost=smoothstep(.19,.89,settled.x+drift)*line*(.41+.59*lee);
     let stones=river_mix(s);
     let flecks=smoothstep(.012,.39,stones.z)*(.26+.65*shore)*smoothstep(-1.,.03,mottling+shore)*detail;
     let quartz=mix(vec3(.067,.049,.036),vec3(.55,.48,.34),stones.w);
@@ -149,6 +156,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let grit=clamp((fine-.84)*5.,-1.,1.);
         let streaks=clamp(mottling*.63+(soil-.84)*2.4,-1.,1.);
         let burn=fire_ground(p,grit,streaks)*smoothstep(0.,.11,height);
+        frost*=1.-smoothstep(.03,.35,burn.y);
         let charred=smoothstep(.035,.89,burn.x*(1.+.25*grit+.13*mottling));
         let ash=smoothstep(-.26,.84,streaks-.54*grit+.31*stones.z)*(1.-.68*burn.y);
         let carbon=mix(vec3(.035,.022,.020),vec3(.27,.25,.23),ash*.87);
@@ -160,5 +168,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let coal=burn.y*burn.y*(.022+cracks*cracks*smoothstep(.14,.71,grit)*1.7);
         cinders=vec2(charred,coal*pulse*(1.-wet)*detail);
     }
-    return vec4(mix(ground,vec3(.78,.86,.93)*(.9+.1*relief),frost*.79),1.);
+    soil_weather=vec2(frost,wet);
+    let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)
+        *(.77+.16*relief+.09*drift);
+    return vec4(mix(ground,powder,frost*.92),1.);
 }

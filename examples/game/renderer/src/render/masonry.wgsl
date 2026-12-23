@@ -63,6 +63,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
     if dither<sight_mask(s.uv2,s.uv1.y,s.view_position) {discard;}
+    let deposits=deposition(s.position);
     let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
@@ -87,7 +88,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=pigment*scale*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
     }
     let up=smoothstep(.21,.94,s.local_normal.y);
-    var frost=climate.ground.x*up*select(1.,0.,id==12);
+    var frost=deposits.x*up*select(1.,0.,id==12);
     if id==8 && frost>.0 {
         // Powder rests on the ridges of overlapping sprays. The lower folds
         // shed it, exposing the dark needles even under a heavy snowfall.
@@ -96,6 +97,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let settle=s.local_normal.y+.42*(drift-.5)+.18*(albedo.a-.5);
         frost*=.14+.81*smoothstep(.69,1.04,settle);
     }
-    let rain=climate.haze.w*(.09+.19*up);
+    let rain=deposits.y*(.09+.19*up);
     return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost),1.);
 }

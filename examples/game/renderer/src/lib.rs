@@ -58,6 +58,9 @@ pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 #[cfg(target_arch = "wasm32")]
 #[path = "../audio/src/layout.rs"]
 mod audio_layout;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/environment/deposits.rs"]
+mod deposits;
 #[cfg(any(target_arch = "wasm32", test))]
 mod region;
 #[cfg(target_arch = "wasm32")]

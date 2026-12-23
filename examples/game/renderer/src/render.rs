@@ -2784,7 +2784,10 @@ impl Inner {
                 let current = self.rooms.get(&(origin.1, origin.2));
                 let column = self.clock.submerged(&self.rooms, origin, eye);
                 env.set_underwater(column);
-                env.set_storm(current.and_then(|r| self.clock.storm(r, self.follow, &self.rooms)));
+                env.set_storm(
+                    current.and_then(|r| self.clock.storm(r, self.follow, &self.rooms)),
+                    current.map(|r| r.context),
+                );
                 env.cold = if self.clock.mode == 1 {
                     current.map_or(0., |r| {
                         game_sim::mobpit::living::cold(

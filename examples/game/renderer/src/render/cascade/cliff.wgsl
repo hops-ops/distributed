@@ -14,7 +14,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let q=p.xz+vec2(.54,-.81)*p.y;
     let moss=.66*cliff_noise(q*2.75)+.34*cliff_noise(q*14.);
     let up=max(s.local_normal.y,0.);
-    let frost=max(climate.ground.x,u.custom[0].x);
+    let frost=max(deposition(s.position).x,u.custom[0].x);
     let pool=u.custom[1].xy;
     let wet=max(climate.haze.w,(1.-smoothstep(-.21,1.46,p.y-u.custom[0].y-moss*.27))*.74);
     let foot=1.-smoothstep(.54,3.48,length(p.xz-pool));

@@ -376,7 +376,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     if ice>0.025 {
         let cracks=sea_cells(p*3.2+sea_noise(p*3.2)*0.4);
         let hairline=1.0-smoothstep(0.014,0.055,cracks);
-        let snow=climate.ground.x*sea_noise(p*3.2);
+        let snow=deposition(surface.position).x*sea_noise(p*3.2);
         let frost_color=mix(vec3(0.20,0.40,0.48),vec3(0.73,0.86,0.89),snow+0.23);
         let frozen=mix(frost_color,vec3(0.92,0.99,1.),hairline*0.65)+sky*0.26;
         color=mix(color,frozen*mix(0.34,1.0,daylight),ice);

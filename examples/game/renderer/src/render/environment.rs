@@ -7,8 +7,10 @@ use distributed_game_three::wgpu;
 use distributed_game_world::horizon;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 
-const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>() + size_of::<crate::region::Swatches>();
+const FIELD_BYTES: usize =
+    size_of::<atmosphere::Snapshot>() + size_of::<crate::region::Swatches>() + deposits::SIZE;
 
+mod deposits;
 mod storm;
 #[path = "underwater.rs"]
 mod underwater;
@@ -34,6 +36,7 @@ pub(super) struct Environment {
     pub foundry_fx: foundry::FoundryFx,
     pub finishes: finishes::Finishes,
     field: GpuBuffer,
+    deposits: deposits::Deposits,
     sky: Object3D,
     relief: GpuBuffer,
     pub rain: rain::Rain,
@@ -299,6 +302,7 @@ impl Environment {
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
+            deposits: deposits::Deposits::default(),
             field,
             sky,
             relief,
@@ -339,7 +343,13 @@ impl Environment {
         self.clouds.set_art(index);
     }
 
-    pub fn set_storm(&mut self, frame: Option<StormFrame>) {
+    pub fn set_storm(
+        &mut self,
+        frame: Option<StormFrame>,
+        ctx: Option<game_sim::mobpit::PitRoomContext>,
+    ) {
+        self.deposits
+            .update(ctx.zip(frame.filter(|f| f.live_temperature).map(|f| f.elapsed)));
         if self.storm.is_some() && frame.is_none() {
             self.cycle.mode = u8::MAX;
             self.cycle.weather.direction = 249.;
@@ -474,6 +484,7 @@ impl Environment {
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
+        bytes[FIELD_BYTES - deposits::SIZE..].copy_from_slice(self.deposits.bytes());
         self.field
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())?;
