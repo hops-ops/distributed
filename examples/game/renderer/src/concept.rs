@@ -7,6 +7,7 @@ use distributed_game_world::{
 use serde::Deserialize;
 use serde_json::json;
 
+#[path = "concept/glb.rs"]
 mod glb;
 
 #[cfg(target_arch = "wasm32")]
@@ -189,6 +190,18 @@ pub fn synthesize_concept(
 pub fn export_concept_glb(metadata: &str, side: u32, packed: &[u8]) -> Result<Vec<u8>, String> {
     let concept = parse_metadata(metadata)?;
     glb::export(&concept, side, packed)
+}
+
+/// Export to a custom native footprint while preserving the browser default.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_concept_glb_with_radius(
+    metadata: &str,
+    side: u32,
+    packed: &[u8],
+    radius: f32,
+) -> Result<Vec<u8>, String> {
+    let concept = parse_metadata(metadata)?;
+    glb::export_with_radius(&concept, side, packed, radius)
 }
 
 #[cfg(test)]

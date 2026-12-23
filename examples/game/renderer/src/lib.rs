@@ -81,6 +81,8 @@ mod climbers;
 #[cfg(any(target_arch = "wasm32", test))]
 mod concept;
 #[cfg(any(target_arch = "wasm32", test))]
+mod facade_uv;
+#[cfg(any(target_arch = "wasm32", test))]
 mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;

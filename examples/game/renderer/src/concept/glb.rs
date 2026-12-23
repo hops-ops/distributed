@@ -216,13 +216,25 @@ fn material(role: Surface, concept: &ParsedConcept) -> Value {
 }
 
 pub(super) fn export(concept: &ParsedConcept, side: u32, packed: &[u8]) -> Result<Vec<u8>, String> {
+    export_with_radius(concept, side, packed, EXPORT_RADIUS)
+}
+
+pub(super) fn export_with_radius(
+    concept: &ParsedConcept,
+    side: u32,
+    packed: &[u8],
+    radius: f32,
+) -> Result<Vec<u8>, String> {
+    if !(1.6..=12.).contains(&radius) {
+        return Err("Concept footprint radius must be 1.6–12 metres".into());
+    }
     if !(16..=512).contains(&side) || packed.len() != 12 * side as usize * side as usize {
         return Err("Invalid concept texture pack".into());
     }
     let mut mesh = Mesh::default();
     concept
         .style
-        .emit(&mut mesh, [0.; 3], EXPORT_RADIUS, 0., 0x8f75_2a13);
+        .emit(&mut mesh, [0.; 3], radius, 0., 0x8f75_2a13);
     if mesh.positions.is_empty() {
         return Err("Concept has no building geometry".into());
     }
@@ -237,7 +249,7 @@ pub(super) fn export(concept: &ParsedConcept, side: u32, packed: &[u8]) -> Resul
     }
     let positions = bin.attribute(&mesh.positions, 3, "VEC3", Some((lo, hi)));
     let normal = bin.attribute(&normals(&mesh), 3, "VEC3", None);
-    let uv = bin.attribute(&crate::architecture::facade_uv(&mesh), 2, "VEC2", None);
+    let uv = bin.attribute(&crate::facade_uv::facade_uv(&mesh), 2, "VEC2", None);
     let colors = mesh
         .colors
         .as_chunks::<3>()
@@ -302,7 +314,7 @@ pub(super) fn export(concept: &ParsedConcept, side: u32, packed: &[u8]) -> Resul
         "scene":0,
         "scenes":[{"nodes":[0]}],
         "nodes":[{"name":"Reference building","mesh":0,"extras":{
-            "collisionRadiusMetres":EXPORT_RADIUS,"authoredStoreys":style.storeys,
+            "collisionRadiusMetres":radius,"authoredStoreys":style.storeys,
             "windowBays":style.window_bays,"columns":style.columns,
             "roofRise":style.roof_rise,"wallHeightMetres":style.height,
             "roof":format!("{:?}",style.roof).to_lowercase(),"material":concept.material,
@@ -414,5 +426,24 @@ mod tests {
         );
         assert_eq!(glb, export(&concept, 16, &packed).unwrap());
         assert!(export(&concept, 16, &packed[..5]).is_err());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let custom =
+                crate::concept::export_concept_glb_with_radius(&metadata, 16, &packed, 4.0)
+                    .unwrap();
+            let json_end = 20 + u32::from_le_bytes(custom[12..16].try_into().unwrap()) as usize;
+            let custom: Value = serde_json::from_slice(&custom[20..json_end]).unwrap();
+            assert_eq!(custom["nodes"][0]["extras"]["collisionRadiusMetres"], 4.0);
+            assert!(
+                custom["accessors"][0]["max"][0].as_f64().unwrap()
+                    > position_accessor["max"][0].as_f64().unwrap()
+            );
+            for radius in [f32::NAN, 0., f32::INFINITY, 13.] {
+                assert!(crate::concept::export_concept_glb_with_radius(
+                    &metadata, 16, &packed, radius
+                )
+                .is_err());
+            }
+        }
     }
 }

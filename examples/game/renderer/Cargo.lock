@@ -886,6 +886,7 @@ dependencies = [
  "distributed_game_world",
  "game_sim",
  "glam 0.30.10",
+ "image",
  "serde",
  "serde_json",
  "wasm-bindgen",
