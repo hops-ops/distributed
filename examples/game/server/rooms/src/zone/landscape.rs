@@ -383,9 +383,26 @@ impl Landscape {
             self.history_due = false;
             self.strikes_since(self.second.saturating_sub(EMBER_MEMORY), false, &[]);
         }
-        if ms.saturating_sub(self.last_ms) < 250 {
+        let elapsed = ms.saturating_sub(self.last_ms);
+        if elapsed < 250 {
             return None;
         }
+        if elapsed > 1000 {
+            // Longer gaps use the bounded historical reconstruction.
+            return self.survey_at(ms);
+        }
+        // Replay up to four live steps. A delayed tick must evaluate a
+        // strike against rainfall, snow and water at its original contact
+        // time, then apply the intervening burn and quench steps. The 12 s
+        // relay cooldown permits at most one notice in this interval.
+        let mut notice = None;
+        while self.last_ms < ms {
+            notice = self.survey_at(self.last_ms + 250).or(notice);
+        }
+        notice
+    }
+
+    fn survey_at(&mut self, ms: u64) -> Option<(String, PitMessage)> {
         let gap = ms.saturating_sub(self.last_ms) as f32 * 0.001;
         let previous = self.second;
         let wet = if gap > 1. {
@@ -445,6 +462,33 @@ impl Landscape {
         self.windborne()
     }
 
+    /// A recorded fire destroys the harvest in its own fuel cell. Anchor
+    /// recovery at the event time so a delayed notice cannot restart a
+    /// newer crop or lengthen an already running recovery interval.
+    fn burned_harvest_at(&mut self, index: usize, event: u32) {
+        if self
+            .sites
+            .tree
+            .is_some_and(|tree| Scar::index(living::uv(tree)) == index)
+        {
+            self.fruit = self.fruit.max(event.saturating_add(living::FRUIT_TIME));
+        }
+        if let Some(garden) = self.sites.garden {
+            for (i, harvest) in self.harvest.iter_mut().enumerate() {
+                if Scar::index(living::uv(garden.plot(i))) != index {
+                    continue;
+                }
+                *harvest = (*harvest).max(event.saturating_add(living::REGROW[i]));
+                // A fire interrupts an existing offer, but an offer from
+                // a harvest after that fire belongs to the newer cycle.
+                let offer = &mut self.plantings[i].until;
+                if *offer != 0 && event >= offer.saturating_sub(u32::from(living::SOW_WINDOW)) {
+                    *offer = 0;
+                }
+            }
+        }
+    }
+
     /// The leading edge reaches a tree once per front period. Recover at most
     /// the two recent events which could still leave visible char. The same
     /// whole-second time is used by the active and sleeping paths.
@@ -488,15 +532,7 @@ impl Landscape {
                 .woods
                 .age_strike(tree, self.second.saturating_sub(event) as f32)
             {
-                self.fruit = self.fruit.max(event.saturating_add(living::FRUIT_TIME));
-                if let Some(garden) = self.sites.garden {
-                    let index = Scar::index(living::uv(tree));
-                    for (i, harvest) in self.harvest.iter_mut().enumerate() {
-                        if Scar::index(living::uv(garden.plot(i))) == index {
-                            *harvest = (*harvest).max(event.saturating_add(living::REGROW[i]));
-                        }
-                    }
-                }
+                self.burned_harvest_at(Scar::index(living::uv(tree)), event);
             }
         }
         self.refresh_plantings();
@@ -756,24 +792,23 @@ impl Landscape {
                     })
                     .map(|wet| wet.from)
                     .min();
-                if let Some(when) = quench {
-                    self.woods.age_ember_after_quench(
+                let changed = if let Some(when) = quench {
+                    self.woods
+                        .age_ember_after_quench(point, age as f32, (when - ember.sent) as f32)
+                } else {
+                    let current = living::fuel_weather_at_altitude(
+                        &self.context,
                         point,
-                        age as f32,
-                        (when - ember.sent) as f32,
+                        self.last_ms as f64 * 0.001,
+                        fuel.altitude,
                     );
-                    self.refresh_plantings();
-                    return;
+                    let warm = site.elevation >= f64::from(self.field.at(living::uv(point)))
+                        && self.woods.can_kindle(point, current, site.moisture);
+                    self.woods.age_ember_with_warmth(point, age as f32, warm)
+                };
+                if changed {
+                    self.burned_harvest_at(usize::from(index), ember.sent);
                 }
-                let current = living::fuel_weather_at_altitude(
-                    &self.context,
-                    point,
-                    self.last_ms as f64 * 0.001,
-                    fuel.altitude,
-                );
-                let warm = site.elevation >= f64::from(self.field.at(living::uv(point)))
-                    && self.woods.can_kindle(point, current, site.moisture);
-                self.woods.age_ember_with_warmth(point, age as f32, warm);
                 self.refresh_plantings();
             }
         }

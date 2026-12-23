@@ -990,6 +990,37 @@ fn upcoming_dry_strike() -> (u32, [f32; 2]) {
 }
 
 #[test]
+fn a_live_strike_during_a_short_stall_uses_the_same_water_and_fire_steps() {
+    let (event, tree) = upcoming_dry_strike();
+    let strike = u64::from(event) * 1000;
+    let before = || {
+        let mut land = patch(-88, -94, event - 1);
+        land.history_due = false;
+        land.advance_to(strike - 250);
+        land
+    };
+    let mut steady = before();
+    let mut stalled = before();
+    for offset in [0, 250, 500, 750] {
+        steady.advance_to(strike + offset);
+    }
+    stalled.advance_to(strike + 750);
+    assert_eq!(stalled.strike, event);
+    assert!(
+        steady
+            .woods
+            .front
+            .sample(tree[0].into(), tree[1].into())
+            .heat
+            > 0.45
+    );
+    assert_eq!(stalled.woods.front.heat, steady.woods.front.heat);
+    assert_eq!(stalled.woods.front.fuel, steady.woods.front.fuel);
+    assert_eq!(stalled.woods.front.char, steady.woods.front.char);
+    assert_eq!(stalled.fruit, steady.fruit);
+}
+
+#[test]
 fn a_missed_lightning_strike_leaves_local_char_without_phantom_harm_or_relays() {
     let (event, tree) = upcoming_dry_strike();
     let before = || {
@@ -1035,8 +1066,7 @@ fn a_missed_strike_respects_saved_wet_fuel_and_cannot_restore_doused_flames() {
     // The same event cannot be re-ignited by a subsequent reload.
     let mut active = patch(-88, -94, event - 1);
     active.history_due = false;
-    // Douse on the actual strike tick. A one-second catch-up can also
-    // set alight neighbouring fuel beyond the reach of this bucket.
+    // Douse on the actual strike tick before the next spread step.
     let strike_ms = u64::from(event) * 1000;
     active.advance_to(strike_ms - 250);
     active.advance_to(strike_ms);
@@ -1266,4 +1296,143 @@ fn active_fuel_weather_remains_bounded_at_thirty_hertz() {
             eprintln!("pit.{x}.{y} {label} 300 native landscape advances: p50 {:.3}ms p95 {:.3}ms p99 {:.3}ms", elapsed[150].as_secs_f64() * 1000., elapsed[285].as_secs_f64() * 1000., elapsed[297].as_secs_f64() * 1000.);
         }
     }
+}
+
+#[test]
+fn accepted_delayed_boundary_embers_reset_only_the_affected_harvest() {
+    // These are surveyed, dry, real vegetable and fig sites occupying
+    // separate boundary fuel cells at the event epoch.
+    for (x, y, plot, sx, sy, lane) in [(-12, -1, 0, -13, -1, 2), (-12, 0, 3, -12, 1, 6)] {
+        let span = if plot == 3 {
+            living::FRUIT_TIME
+        } else {
+            living::REGROW[plot]
+        };
+        let event = Ember {
+            x: sx,
+            y: sy,
+            lane,
+            hops: 1,
+            sent: START,
+        };
+        let mut live = patch(x, y, START);
+        live.history_due = false;
+        let point = if plot == 3 {
+            live.sites.tree.unwrap()
+        } else {
+            live.sites.garden.unwrap().plot(plot)
+        };
+        let index = Scar::index(living::uv(point));
+        let original = Scar::at(&live.woods.visible, living::uv(point));
+        assert!(!original.harvest_blocked());
+        live.apply_seams(Vec::new(), vec![event]);
+        assert!(Scar::at(&live.woods.visible, living::uv(point)).heat > 0.45);
+        live.advance_to(u64::from(START + 1) * 1000);
+        assert!(live.growth(plot) < 1.);
+
+        let mut quenched = patch(x, y, START + 2);
+        quenched.douse(point, 5.8);
+        let mut delayed = reopen(&quenched, EMBER_FLIGHT + 1);
+        let before = delayed.harvest;
+        let before_fruit = delayed.fruit;
+        assert_eq!(delayed.growth(plot), 1.);
+        delayed.apply_seams(Vec::new(), vec![event]);
+        let cooled = Scar::at(&delayed.woods.visible, living::uv(point));
+        assert!(cooled.char > 0. && !cooled.harvest_blocked());
+        assert_eq!(cooled.heat, 0.);
+        assert!(
+            delayed.growth(plot) < 1.,
+            "accepted cooled ember leaves a harvestable site in pit.{x}.{y}"
+        );
+        assert_eq!(
+            delayed.fruit,
+            if plot == 3 {
+                START + span
+            } else {
+                before_fruit
+            }
+        );
+        for i in 0..3 {
+            let same_cell = delayed
+                .sites
+                .garden
+                .is_some_and(|g| Scar::index(living::uv(g.plot(i))) == index);
+            assert_eq!(
+                delayed.harvest[i],
+                if same_cell {
+                    before[i].max(START + living::REGROW[i])
+                } else {
+                    before[i]
+                }
+            );
+        }
+        assert_eq!(
+            delayed.action(standing(point), &mut 64),
+            Some("Still growing")
+        );
+        let deadlines = (delayed.harvest, delayed.fruit);
+        delayed.apply_seams(Vec::new(), vec![event]);
+        assert_eq!((delayed.harvest, delayed.fruit), deadlines);
+
+        // A planting or harvest performed after the historical event
+        // must keep its own later cycle, even if the scar arrives now.
+        let mut newer = reopen(&quenched, EMBER_FLIGHT + 1);
+        assert!(newer.action(standing(point), &mut 64).is_some());
+        if plot < 3 {
+            assert_eq!(newer.sow(standing(point), plot, 14), "Seed planted");
+        }
+        let deadline = if plot == 3 {
+            newer.fruit
+        } else {
+            newer.harvest[plot]
+        };
+        let planting = newer.plantings;
+        newer.apply_seams(Vec::new(), vec![event]);
+        assert_eq!(
+            if plot == 3 {
+                newer.fruit
+            } else {
+                newer.harvest[plot]
+            },
+            deadline
+        );
+        assert_eq!(newer.plantings, planting);
+
+        // A dousing interval already in force at the event rejects
+        // ignition and leaves the original mature crops intact.
+        let mut protected = patch(x, y, START - 1);
+        protected.douse(point, 5.8);
+        let mut protected = reopen(&protected, EMBER_FLIGHT + 4);
+        let original = (protected.harvest, protected.fruit);
+        protected.apply_seams(Vec::new(), vec![event]);
+        assert_eq!((protected.harvest, protected.fruit), original);
+    }
+}
+
+#[test]
+fn a_delayed_ember_closes_only_the_older_sowing_window() {
+    let mut land = patch(-12, -1, START - 1);
+    let point = land.sites.garden.unwrap().plot(0);
+    assert!(land.action(standing(point), &mut 64).is_some());
+    let mut quenched = reopen(&land, 3);
+    quenched.douse(point, 5.8);
+    let mut delayed = reopen(&quenched, EMBER_FLIGHT - 1);
+    assert!(delayed.plantings[0].until > delayed.second);
+    let event = Ember {
+        x: -13,
+        y: -1,
+        lane: 2,
+        hops: 1,
+        sent: START,
+    };
+    delayed.apply_seams(Vec::new(), vec![event]);
+    assert_eq!(delayed.plantings[0].until, 0);
+    assert_eq!(delayed.harvest[0], START + living::REGROW[0]);
+
+    let mut newer = reopen(&quenched, EMBER_FLIGHT - 1);
+    newer.harvest[0] = 0;
+    assert!(newer.action(standing(point), &mut 64).is_some());
+    let before = newer.plantings[0];
+    newer.apply_seams(Vec::new(), vec![event]);
+    assert_eq!(newer.plantings[0], before);
 }
