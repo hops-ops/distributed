@@ -6,7 +6,10 @@ import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
-test('a skiff can row three round trips through the open channel', { timeout: 300_000 }, async () => {
+const trips = Number(process.env.MOBPIT_CHANNEL_TRIPS ?? 3);
+assert.ok(Number.isSafeInteger(trips) && trips > 0, 'MOBPIT_CHANNEL_TRIPS must be a positive integer');
+
+test('a skiff can row repeated round trips through the open channel', { timeout: 100_000 * trips }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'Channel', 'pit.6.8', {
@@ -18,12 +21,13 @@ test('a skiff can row three round trips through the open channel', { timeout: 30
 		await page.waitForFunction(() => window.mobpit.renderer.skiffStats().length === 15
 			&& window.mobpit.feel().world?.mode === 3);
 		await page.waitForTimeout(1100);
-		const row = async () => page.evaluate(async half => {
+		const row = () => page.evaluate(async ({ half, trips }) => {
 			const g = window.mobpit;
 			const wasm = await (await import('/mobpit-renderer/mobpit_renderer.js')).default();
 			const mib = () => +(wasm.memory.buffer.byteLength / 1048576).toFixed(2);
 			const rooms = [];
 			const turnMemoryMiB = [];
+			const turnPlantRooms = [];
 			const intervals = [];
 			let direction = 1;
 			let previous;
@@ -32,6 +36,7 @@ test('a skiff can row three round trips through the open channel', { timeout: 30
 			let longestAfterGate = 0;
 			let history = 0;
 			let peakTriangles = 0;
+			let minHp = Infinity;
 			for (;;) {
 				const now = await new Promise(requestAnimationFrame);
 				const room = g.pit.room();
@@ -42,6 +47,7 @@ test('a skiff can row three round trips through the open channel', { timeout: 30
 				if (pose[3] < history || pose[5] >= 1e-5 || pose[6] >= 1e-7 || pose[13] < 0.99)
 					throw new Error('Lost wake, rider alignment or hull clearance in ' + room);
 				history = pose[3];
+				minHp = Math.min(minHp, me.hp);
 				peakTriangles = Math.max(peakTriangles, g.renderer.triangles());
 				if (room !== rooms.at(-1)) {
 					rooms.push(room);
@@ -53,14 +59,15 @@ test('a skiff can row three round trips through the open channel', { timeout: 30
 						longestAfterGate = Math.max(longestAfterGate, now - previous);
 				}
 				previous = now;
-				if (now - progress > 25_000 || rooms.length > 13)
+				if (now - progress > 25_000 || rooms.length > 1 + trips * 4)
 					throw new Error('Lost the channel at ' + JSON.stringify({ rooms, x: me.x, y: me.y }));
 				// Wait for the authority to admit the boat and row well clear
 				// of the door before turning back through the same rooms.
 				const atEnd = direction > 0 ? room === 'pit.6.10' && me.y >= -3 : room === 'pit.6.8' && me.y <= 3;
 				if (atEnd && g.client.predictor.active) {
 					turnMemoryMiB.push(mib());
-					if (turnMemoryMiB.length === 6) break;
+					turnPlantRooms.push(g.renderer.habitatRooms());
+					if (turnMemoryMiB.length === trips * 2) break;
 					direction *= -1;
 					progress = now;
 				}
@@ -70,12 +77,12 @@ test('a skiff can row three round trips through the open channel', { timeout: 30
 			intervals.sort((a, b) => a - b);
 			const quantile = q => +intervals[Math.floor((intervals.length - 1) * q)].toFixed(2);
 			return {
-				rooms, turnMemoryMiB, peakTriangles, samples: intervals.length,
+				rooms, turnMemoryMiB, turnPlantRooms, minHp, peakTriangles, samples: intervals.length,
 				medianMs: quantile(0.5), p95Ms: quantile(0.95), p99Ms: quantile(0.99),
 				maxMs: quantile(1), gateMaxMs: +longestAfterGate.toFixed(2),
 				over17_5ms: intervals.filter(t => t > 17.5).length
 			};
-		}, PIT_WORLD.roomSize / 2);
+		}, { half: PIT_WORLD.roomSize / 2, trips });
 		await page.keyboard.down('KeyW');
 		let result;
 		try {
@@ -85,8 +92,9 @@ test('a skiff can row three round trips through the open channel', { timeout: 30
 		}
 		console.log('channel round trips', JSON.stringify(result));
 		const outAndBack = ['pit.6.9', 'pit.6.10', 'pit.6.9', 'pit.6.8'];
-		assert.deepEqual(result.rooms, ['pit.6.8', ...outAndBack, ...outAndBack, ...outAndBack]);
-		assert.equal(result.turnMemoryMiB.length, 6);
+		assert.deepEqual(result.rooms, ['pit.6.8', ...Array(trips).fill(outAndBack).flat()]);
+		assert.equal(result.turnMemoryMiB.length, trips * 2);
+		assert.ok(result.turnPlantRooms.every(n => n > 0), 'seabed cover missing after rowing into a new room');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

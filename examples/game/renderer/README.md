@@ -336,10 +336,12 @@ real authority sessions.
 
 For a longer water route run `npm run test:webgpu-channel` with the same
 environment. It boards a skiff in Open Channel, steers north two rooms and
-rows back three times. It checks the order of all twelve crossings, player
+rows back three times. Set `MOBPIT_CHANNEL_TRIPS=12` to reproduce the
+longer 48-crossing run. It checks the order of all crossings, player
 survival, hull clearance, wake history and rider alignment throughout. The
 report includes frame intervals, the slowest interval within the first
-second of each crossing, peak drawn triangles and Wasm memory at each turn.
+second after any crossing, minimum health, peak drawn triangles, resident
+plant rooms and Wasm memory at each turn.
 These measurements depend on hardware and are logged separately from the
 gameplay assertions.
 
