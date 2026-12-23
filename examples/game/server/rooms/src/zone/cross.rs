@@ -383,6 +383,7 @@ impl MobPit {
             }
             if m.away.as_ref().is_some_and(|a| a.lent.overdue(tick)) {
                 come_back(m);
+                m.refresh_support(&self.landscape, self.movement.ground());
             }
         }
         for (to, transfer) in beats {
@@ -488,6 +489,7 @@ impl MobPit {
                     ctx.send_zone(&from.zone, &PitMessage::MobRecall { transfer });
                     return;
                 }
+                self.landscape.advance(ctx);
                 let i = slot.unwrap_or_else(|| {
                     let id = EntityId(self.mobs.len() as u32 + 1);
                     self.mobs.push(guest_slot(id));
@@ -506,8 +508,11 @@ impl MobPit {
                 m.tier = tier;
                 m.hp = (hp as i32).clamp(1, max.max(1));
                 (m.x, m.y) = (x, y);
+                m.settle_horizontal(ctx.colliders(), radius);
+                let (x, y) = (m.x, m.y);
                 m.home = (x, y);
                 m.wander = (x, y);
+                m.refresh_support(&self.landscape, self.movement.ground());
                 m.face = (-y).atan2(-x);
                 m.state = MobState::Chase;
                 m.target = target;
@@ -541,6 +546,7 @@ impl MobPit {
                 }
             }
             PitMessage::MobRecall { transfer } => {
+                self.landscape.advance(ctx);
                 for m in &mut self.mobs {
                     if m.visit
                         .as_ref()
@@ -554,13 +560,16 @@ impl MobPit {
                         .is_some_and(|a| a.lent.is(&from.zone, transfer))
                     {
                         come_back(m);
+                        m.refresh_support(&self.landscape, self.movement.ground());
                     }
                 }
             }
             PitMessage::MobHome { transfer, hp } => {
+                self.landscape.advance(ctx);
                 if let Some(m) = self.away_mob(&from.zone, transfer) {
                     come_back(m);
                     m.hp = m.hp.min(hp as i32).max(1);
+                    self.refresh_mob_supports();
                 }
             }
             PitMessage::MobFell { transfer } => {
@@ -810,6 +819,8 @@ fn guest_slot(id: EntityId) -> Mob {
         home: (0.0, 0.0),
         x: 0.0,
         y: 0.0,
+        support: game_sim::mobpit::living::MobSupport::default(),
+        contact: None,
         face: 0.0,
         hp: 0,
         state: MobState::Dead,

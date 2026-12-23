@@ -457,8 +457,136 @@ fn travel_pose(p:vec3<f32>,g:GaitPose,tag:i32,mode:i32)->vec3<f32>{
     return q;
 }
 
+// Mob limbs use their own authored pivots and anatomy. The low scarab
+// paddles on four independent joints; larger guardians tread upright.
+fn mob_water_leg(p:vec3<f32>,g:GaitPose,side:f32,lower:bool,swim:bool)->vec3<f32>{
+    let phase=u.custom[5].x+select(0.,3.14159265,side>0.);
+    let kick=sin(phase);
+    let recover=max(0.,sin(phase+.70));
+    var hip=.19+.16*kick*g.moving;
+    var knee=-.31-.19*recover*g.moving;
+    var spread=-side*(.08+.09*abs(kick)*g.moving);
+    if swim {
+        hip=.29+.40*kick*(.54+.46*g.moving);
+        knee=-.32-.49*recover;
+        spread=-side*(.14+.12*recover);
+    }
+    var q=p;
+    if lower {q=gait_joint(q,gait_knee(g,side),knee,0.,0.);}
+    return gait_joint(q,gait_hip(g,side),hip,side*.075*kick*g.moving,spread);
+}
+fn mob_water_arm(p:vec3<f32>,g:GaitPose,side:f32,lower:bool,swim:bool)->vec3<f32>{
+    let phase=u.custom[5].x+select(0.,3.14159265,side>0.);
+    let push=sin(phase);
+    let recover=max(0.,cos(phase));
+    var pitch=.18+.19*push*g.moving;
+    var roll=-side*(.23+.09*g.moving);
+    var elbow=.24+.15*recover;
+    var sweep=side*.06*push;
+    if swim {
+        pitch=.57+.44*push*(.63+.37*g.moving);
+        roll=-side*(.38+.26*recover);
+        elbow=.27+.53*recover;
+        sweep=-side*(.11+.29*push);
+    }
+    var q=p;
+    if lower {q=gait_joint(q,gait_elbow(g,side),elbow,-side*.16*recover,0.);}
+    q=gait_joint(q,gait_shoulder(g,side),pitch,sweep,roll);
+    let combat=max(smoothstep(.03,.45,gait_attack(g)),smoothstep(.08,.62,g.charge));
+    return mix(q,gait_arm(p,g,side,lower),combat);
+}
+fn mob_water_paw(p:vec3<f32>,g:GaitPose,leg:i32,paw:bool,swim:bool)->vec3<f32>{
+    let front=leg<2;
+    let side=select(-1.,1.,leg==1||leg==3);
+    let paired=leg==1||leg==2;
+    let phase=u.custom[5].x+select(0.,3.14159265,paired)+select(.53,0.,front);
+    let drive=sin(phase);
+    let recovery=max(0.,sin(phase+.84));
+    let x=select(-.50,.52,front);
+    let hip=vec3(x*.79*.5,.34*g.height,side*.69*.82*.5);
+    let ankle=vec3(x*.5,.17*g.height,side*.69*.5);
+    var pitch=.18*drive*g.moving;
+    var fold=-.10-.16*recovery*g.moving;
+    var spread=-side*.10;
+    if swim {
+        pitch=select(-.15,.15,front)+.66*drive*(.55+.45*g.moving);
+        fold=-.16-.60*recovery;
+        spread=-side*(.13+.20*recovery);
+    }
+    var q=p;
+    if paw {q=gait_joint(q,ankle,fold,0.,0.);}
+    return gait_joint(q,hip,pitch,side*.09*drive,spread);
+}
+fn mob_water_body(p:vec3<f32>,g:GaitPose,swim:bool)->vec3<f32>{
+    let phase=u.custom[5].x;
+    let quad=g.tier<1.5;
+    let pivot=vec3(0.,g.height*select(.44,.45,quad),0.);
+    var pitch=-.075-.05*g.moving;
+    var roll=.04*sin(phase)*g.moving;
+    var lift=-.04*g.height;
+    if swim {
+        // Nose-up trim lifts the scarab's low-set eyes above the water.
+        // Guardians lean forward and keep the chin high while sculling.
+        pitch=select(-.12,.095,quad)+.023*sin(phase);
+        roll=select(.035,.027,quad)*cos(phase);
+        lift=g.height*(.014+.016*cos(phase*2.));
+    }
+    let q=gait_joint(p,pivot,pitch-.055*g.charge,0.,roll);
+    return vec3(q.x,q.y*(1.-.045*g.charge)+lift,q.z);
+}
+// Keep the lowest sole on the actual ice support. Mob models have their
+// own broad paws or boot soles and never receive the player's skate mesh.
+fn mob_ice_offset(g:GaitPose)->f32{
+    var bottom=g.height;
+    if g.tier<1.5 {
+        for(var leg=0;leg<4;leg++){
+            let x=select(-.50,.52,leg<2)*.5;
+            let side=select(-1.,1.,leg==1||leg==3);
+            for(var edge=0;edge<2;edge++){
+                let sole=vec3(x+.045*.5+select(-.09,.09,edge==1),0.,side*.69*.5);
+                bottom=min(bottom,mob_water_body(mob_water_paw(sole,g,leg,true,false),g,false).y);
+            }
+        }
+    }else{
+        let radius=gait_radius(g);
+        let span=select(.42,.30,g.tier>2.5&&g.tier<3.5)*radius;
+        for(var i=0;i<2;i++){
+            let side=select(-1.,1.,i==1);
+            for(var edge=0;edge<2;edge++){
+                let sole=vec3(select(-.17,.50,edge==1)*radius,0.,side*span);
+                bottom=min(bottom,mob_water_body(mob_water_leg(sole,g,side,true,false),g,false).y);
+            }
+        }
+    }
+    return clamp(-bottom,-.15*g.height,.15*g.height);
+}
+fn mob_travel_pose(p:vec3<f32>,g:GaitPose,tag:i32,swim:bool)->vec3<f32>{
+    var q=p;
+    if tag>=14&&tag<=21 {
+        let leg=select(tag-14,tag-18,tag>=18);
+        q=mob_water_paw(p,g,leg,tag>=18,swim);
+    }else if tag>=2&&tag<=5 {
+        let side=select(-1.,1.,tag==3||tag==5);
+        q=mob_water_leg(p,g,side,tag>=4,swim);
+    }else if tag>=6&&tag<=9 {
+        let side=select(-1.,1.,tag==7||tag==9);
+        q=mob_water_arm(p,g,side,tag>=8,swim);
+    }else if tag==1&&g.tier>1.5 {
+        let head=smoothstep(.77,.88,p.y/g.height);
+        let chin=select(.02,.14,swim);
+        q=mix(p,gait_joint(p,vec3(0.,g.height*.81,0.),chin,.035*sin(u.custom[5].x),0.),head);
+    }
+    q=mob_water_body(q,g,swim);
+    if !swim {q.y+=mob_ice_offset(g);}
+    return q;
+}
 fn blended_travel(p:vec3<f32>,g:GaitPose,tag:i32,modes:vec4<f32>)->vec3<f32>{
     var q=vec3(0.);
+    if g.mob>.5 {
+        if modes.x>.001 {q+=mob_travel_pose(p,g,tag,true)*modes.x;}
+        if modes.w>.001 {q+=mob_travel_pose(p,g,tag,false)*modes.w;}
+        return q;
+    }
     if modes.x>.001 {q+=travel_pose(p,g,tag,1)*modes.x;}
     if modes.y>.001 {q+=travel_pose(p,g,tag,2)*modes.y;}
     if modes.z>.001 {q+=travel_pose(p,g,tag,3)*modes.z;}
@@ -479,7 +607,7 @@ fn deform(p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         status.z, clamp(status.w / max(0.35, motion.w * 0.36), 0.0, 1.0),
     );
     let tag = i32(round(-uv.x));
-    let modes=clamp(u.custom[4],vec4(0.),vec4(1.))*(1.-g.dead)*(1.-g.mob);
+    let modes=clamp(u.custom[4],vec4(0.),vec4(1.))*(1.-g.dead);
     if tag==22 || tag==23 {
         // A collapsed runner emits no triangles in walking or swimming.
         let anchor=vec3(.04,0.,select(-.145,.145,tag==23))*(g.height/1.8);

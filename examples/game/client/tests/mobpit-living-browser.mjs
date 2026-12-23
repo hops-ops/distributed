@@ -3,7 +3,7 @@
  * authoritative time, so wait for each physical condition before acting. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { PIT_RULES, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 async function visit(h, name, room, options = {}, prepare) {
@@ -65,6 +65,43 @@ test('a local clear sky with reduced motion still warns about the live tornado',
 			await page.close();
 		}
 		assert.fail('could not intercept a moving front');
+	} finally {
+		await h.stop();
+	}
+});
+
+test('the WebGPU frame receives creature draft and travel directly from the room', { timeout: 60_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await visit(h, 'Sounder', 'pit.6.8', { toward: 'north' });
+		// Observe the live replication and Wasm boundaries on the same frame.
+		// The viewing season can change independently of local ice formation.
+		await page.evaluate(() => {
+			const g = window.mobpit, draw = g.renderer.sync.bind(g.renderer), read = g.client.render.bind(g.client);
+			let entities;
+			window.creatureContacts = [];
+			g.client.render = (...args) => (entities = read(...args));
+			g.renderer.sync = (json, dt) => {
+				draw(json, dt);
+				if (window.creatureContacts.length >= 12) return;
+				for (const row of JSON.parse(json)) {
+					if (row.kind !== 'mob' || row.rx !== 6 || row.ry !== 8 || row.held) continue;
+					const e = entities?.find(e => e.key === row.k);
+					if (!e || ![1, 4].includes(e.fields.travel)) continue;
+					window.creatureContacts.push([row.z, row.travel, row.tier, e.fields.z, e.fields.travel, g.feel().world.level]);
+				}
+			};
+		});
+		await page.waitForFunction(() => window.creatureContacts.length >= 6, undefined, { timeout: 8000 });
+		const contacts = await page.evaluate(() => window.creatureContacts);
+		for (const [z, mode, tier, feet, travel, level] of contacts) {
+			assert.equal(mode, travel);
+			assert.equal(z, feet);
+			const draft = mode === 1 ? PIT_RULES.mobHeights[tier] * 0.58 : -0.018;
+			// Neighbouring samples can have different stages in a sloping reach.
+			assert.ok(Math.abs(z + draft - level) < 0.36, JSON.stringify({ z, draft, level }));
+		}
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

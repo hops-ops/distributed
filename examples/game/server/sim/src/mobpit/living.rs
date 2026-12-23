@@ -201,6 +201,58 @@ pub const MODE: u8 = 7;
 pub const USING: u8 = 8;
 const FROZEN: u32 = 1 << 10;
 
+/// The same load-bearing ice surface supports creatures and players.
+pub fn ice_support(bed: f32, level: f32, solid: bool) -> Option<f32> {
+    (solid && level - bed > 0.035).then_some(level + 0.018)
+}
+
+/// Vertical reach of a creature's shockwave. A small allowance follows
+/// changes in ground grade while a body far above or below is out of reach.
+pub fn within_slam_height(base: f32, height: f32, feet: f32) -> bool {
+    feet <= base + height + 0.45 && feet + 1.65 >= base - 0.45
+}
+
+/// A planar creature's vertical support and movement response. The authority
+/// supplies the collision bed, actual water stage and unbroken ice cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MobSupport {
+    pub z: f32,
+    pub travel: u8,
+    pub pace: f32,
+}
+
+impl Default for MobSupport {
+    fn default() -> Self {
+        Self {
+            z: 0.,
+            travel: FOOT,
+            pace: 1.,
+        }
+    }
+}
+
+impl MobSupport {
+    pub fn at(bed: f32, level: f32, solid: bool, height: f32) -> Self {
+        if let Some(z) = ice_support(bed, level, solid) {
+            return Self {
+                z,
+                travel: ICE,
+                pace: 0.82,
+            };
+        }
+        // Wading grades into buoyant support without a step in elevation
+        // or stride speed. Smaller creatures start to paddle in shallower
+        // water than the large armored mobs.
+        let draft = (height * 0.58).max(0.15);
+        let depth = (level - bed).max(0.);
+        Self {
+            z: bed.max(level - draft),
+            travel: if depth > draft { SWIM } else { FOOT },
+            pace: 1. - 0.45 * super::ease(depth / draft),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WaterContact {
     pub level: f32,
@@ -373,8 +425,10 @@ impl WaterContact {
             next.buf = 0;
             next.held = input.jump();
         };
-        if self.solid && depth > 0.035 && next.z <= self.level + 0.04 && next.vz <= 0. {
-            settle(&mut next, ICE, self.level + 0.018);
+        if let Some(ice) = ice_support(bed, self.level, self.solid && depth > 0.035)
+            .filter(|_| next.z <= self.level + 0.04 && next.vz <= 0.)
+        {
+            settle(&mut next, ICE, ice);
         } else if boat && !self.solid && depth >= SKIFF_DRAFT && next.z <= self.level + 0.29 {
             settle(&mut next, BOAT, self.level + 0.21);
         } else if !self.solid && depth > SWIM_DEPTH && next.z <= self.level + 0.22 && next.vz <= 0.

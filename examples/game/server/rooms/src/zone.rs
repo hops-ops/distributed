@@ -200,6 +200,13 @@ pub struct MobView {
     /// hold the home copy after the visitor appears: it draws the visitor
     /// and hides the copy this names.
     pub from: u32,
+    /// Authoritative feet elevation, on land, ice or buoyant water support.
+    #[field_type(rooms::HEIGHT)]
+    #[from(support.z)]
+    pub z: f32,
+    /// Shared travel modes: FOOT, SWIM or ICE.
+    #[from(support.travel)]
+    pub travel: u8,
 }
 
 /// A pillar of the floor (visible everywhere).
@@ -942,6 +949,8 @@ struct Mob {
     home: (f32, f32),
     x: f32,
     y: f32,
+    support: rooms::living::MobSupport,
+    contact: Option<landscape::MobContact>,
     face: f32,
     hp: i32,
     state: MobState,
@@ -962,6 +971,36 @@ struct Mob {
     away: Option<cross::Away>,
     /// Following a player who left through a side ([`cross`]).
     follow: Option<cross::Follow>,
+}
+
+impl Mob {
+    fn refresh_support(&mut self, landscape: &landscape::Landscape, ground: &Colliders) {
+        self.support = landscape.mob_support(
+            ground,
+            [self.x, self.y],
+            mob_height(self.tier),
+            &mut self.contact,
+        );
+    }
+
+    fn settle_horizontal(&mut self, colliders: &Colliders, radius: f32) {
+        let [x, y] = colliders.push_out([self.x, self.y], radius, GROUND_MASK & !LAYER_FLOOR);
+        let lim = movement::HALF - radius;
+        self.x = x.clamp(-lim, lim);
+        self.y = y.clamp(-lim, lim);
+    }
+
+    fn within_melee_height(&self, feet: f32) -> bool {
+        // The sword sweeps across the player's torso, with room for limb
+        // animation and the mob's beveled armor. Feet and water support
+        // are world elevations, so a strike cannot span a water column.
+        feet + 1.45 >= self.support.z - 0.15
+            && feet + 0.30 <= self.support.z + mob_height(self.tier) + 0.15
+    }
+
+    fn within_slam_height(&self, feet: f32) -> bool {
+        rooms::living::within_slam_height(self.support.z, mob_height(self.tier), feet)
+    }
 }
 
 /// The previous doorway record is still accepted from in-flight tickets.
@@ -1208,6 +1247,13 @@ enum Killer {
     },
 }
 
+/// A melee swing with the position at the exact consumed command.
+struct Swing {
+    player: PlayerId,
+    position: [f32; 3],
+    face: f32,
+}
+
 /// A ranged shot to resolve.
 struct Fire {
     player: PlayerId,
@@ -1446,7 +1492,7 @@ impl MobPit {
         ctx.broadcast(&PitEvent::World(self.world.clone()));
     }
 
-    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> Vec<(PlayerId, f32, f32, f32)> {
+    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> Vec<Swing> {
         let tick = ctx.tick();
         let mut swings = Vec::new();
         let mut fires = Vec::new();
@@ -1546,7 +1592,11 @@ impl MobPit {
                     p.swing_cd = SWING_COOLDOWN;
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
-                    swings.push((*id, p.state.x, p.state.y, p.face));
+                    swings.push(Swing {
+                        player: *id,
+                        position: [p.state.x, p.state.y, p.state.z],
+                        face: p.face,
+                    });
                 }
                 // Past a wall line: the neighbour takes the rest.
                 if crossing(p.state.x, p.state.y).is_some() {
@@ -1668,12 +1718,17 @@ impl MobPit {
         }
     }
 
-    fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<(PlayerId, f32, f32, f32)>) {
-        for (player, x, y, face) in swings {
+    fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
+        for Swing {
+            player,
+            position: [x, y, z],
+            face,
+        } in swings
+        {
             let (fx, fy) = (face.cos(), face.sin());
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
-                if m.state == MobState::Dead {
+                if m.state == MobState::Dead || !m.within_melee_height(z) {
                     continue;
                 }
                 let (_, _, _, radius, _) = tier_stats(m.tier);
@@ -1848,15 +1903,25 @@ impl MobPit {
             })
             .map(|(id, p)| (*id, p.state.x, p.state.y))
             .collect();
-        // Who a slam reaches: the ring is on the floor, a jump clears it.
-        let low: Vec<PlayerId> = self
-            .players
+        // Resolve support only when a windup will actually land. A jump
+        // clears the ring relative to the ground or intact ice surface.
+        let slam_lands = self
+            .mobs
             .iter()
-            .filter(|(_, p)| {
-                p.state.z - floor_at(self.movement.ground(), p.state.x, p.state.y) < SLAM_CLEARANCE
-            })
-            .map(|(id, _)| *id)
-            .collect();
+            .any(|m| m.state == MobState::Windup && m.timer <= 1);
+        let low: Vec<(PlayerId, f32)> = if slam_lands {
+            self.players
+                .iter()
+                .filter(|(_, p)| {
+                    p.dead_until.is_none()
+                        && self.landscape.exposed(p.state, p.approach.alert > 0)
+                        && self.landscape.low_for_slam(self.movement.ground(), p.state)
+                })
+                .map(|(id, p)| (*id, p.state.z))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut hits: Vec<(PlayerId, i32)> = Vec::new();
         let difficulty = self.world.hood_tier;
         let boss_down = self.world.boss_down;
@@ -1885,6 +1950,7 @@ impl MobPit {
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
+            let stride = speed * pace * m.support.pace * dt;
             m.difficulty = difficulty;
             m.hp_pct = self.pack.mob_hp_pct;
             match m.state {
@@ -1921,7 +1987,7 @@ impl MobPit {
                         m.wander = (m.home.0 + r * a.cos(), m.home.1 + r * a.sin());
                     } else {
                         let (wx, wy) = m.wander;
-                        m.face = step_toward(&mut m.x, &mut m.y, wx, wy, 1.0 * dt);
+                        m.face = step_toward(&mut m.x, &mut m.y, wx, wy, m.support.pace * dt);
                     }
                 }
                 MobState::Chase => match target_pos(m.target) {
@@ -1932,10 +1998,10 @@ impl MobPit {
                             m.timer = WINDUP_TICKS;
                             m.face = (ty - m.y).atan2(tx - m.x);
                         } else {
-                            m.face = step_toward(&mut m.x, &mut m.y, tx, ty, speed * pace * dt);
+                            m.face = step_toward(&mut m.x, &mut m.y, tx, ty, stride);
                         }
                     }
-                    _ => match cross::follow_step(m, radius, speed * pace * dt, tick) {
+                    _ => match cross::follow_step(m, radius, stride, tick) {
                         cross::Followed::Moving => {}
                         cross::Followed::AtExit => crossing_now.push(i),
                         cross::Followed::GaveUp => {
@@ -1949,7 +2015,9 @@ impl MobPit {
                     if m.timer == 0 {
                         for (id, x, y) in &living {
                             if dist((m.x, m.y), (*x, *y)) <= tele + PLAYER_RADIUS * 0.5
-                                && low.contains(id)
+                                && low
+                                    .iter()
+                                    .any(|(player, z)| player == id && m.within_slam_height(*z))
                             {
                                 hits.push((*id, damage));
                             }
@@ -1966,7 +2034,13 @@ impl MobPit {
                 }
                 MobState::Return => {
                     let (hx, hy) = m.home;
-                    m.face = step_toward(&mut m.x, &mut m.y, hx, hy, speed * 1.3 * dt);
+                    m.face = step_toward(
+                        &mut m.x,
+                        &mut m.y,
+                        hx,
+                        hy,
+                        speed * 1.3 * m.support.pace * dt,
+                    );
                     if m.tier != BOSS_TIER {
                         m.hp = (m.hp + 1).min(max_hp);
                     }
@@ -1980,16 +2054,11 @@ impl MobPit {
                     }
                 }
             }
-            let m = &mut self.mobs[i];
-            [m.x, m.y] = ctx
-                .colliders()
-                .push_out([m.x, m.y], radius, GROUND_MASK & !LAYER_FLOOR);
             // Mobs stay in their room (open sides have no wall to stop them).
-            let lim = movement::HALF - radius;
-            m.x = m.x.clamp(-lim, lim);
-            m.y = m.y.clamp(-lim, lim);
+            self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
         // Light separation so a pack does not stack on one spot.
+        let mut separated = false;
         for i in 0..self.mobs.len() {
             for j in (i + 1)..self.mobs.len() {
                 let (a, b) = (&self.mobs[i], &self.mobs[j]);
@@ -2006,9 +2075,18 @@ impl MobPit {
                     self.mobs[i].y -= ny;
                     self.mobs[j].x += nx;
                     self.mobs[j].y += ny;
+                    separated = true;
                 }
             }
         }
+        // Separation can push a mob through a retaining wall or out of its
+        // room. Restore collision clearance before sampling vertical support.
+        if separated {
+            for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
+                mob.settle_horizontal(ctx.colliders(), tier_stats(mob.tier).3);
+            }
+        }
+        self.refresh_mob_supports();
         for i in crossing_now {
             self.start_crossing(ctx, i);
         }
@@ -2132,6 +2210,8 @@ impl MobPit {
 
 mod cross;
 mod landscape;
+#[cfg(test)]
+mod mob_support_tests;
 mod transfer;
 
 impl Zone for MobPit {
@@ -2169,12 +2249,14 @@ impl Zone for MobPit {
             .enumerate()
             .map(|(i, slot)| {
                 let home = (slot.x, slot.y);
-                Mob {
+                let mut mob = Mob {
                     id: EntityId(i as u32 + 1),
                     tier: slot.tier,
                     home,
                     x: home.0,
                     y: home.1,
+                    support: rooms::living::MobSupport::default(),
+                    contact: None,
                     face: 0.0,
                     hp: pack_hp(slot.tier, 0, &content_pack(ctx.content_version())),
                     state: MobState::Idle,
@@ -2189,7 +2271,9 @@ impl Zone for MobPit {
                     visit: None,
                     away: None,
                     follow: None,
-                }
+                };
+                mob.refresh_support(&landscape, movement.ground());
+                mob
             })
             .collect();
         Self {
@@ -2389,6 +2473,9 @@ impl Zone for MobPit {
         self.measure_tick(ctx.now());
         self.landscape.advance(ctx);
         let swings = self.step_players(ctx);
+        // A tide update or a player's fracture may change support before
+        // this tick's melee and movement. Static contact is cached by point.
+        self.refresh_mob_supports();
         // Shots first, against the history up to the previous tick (what
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
@@ -2405,10 +2492,12 @@ impl Zone for MobPit {
             PitMessage::IceFracture { x, y, cell, until } => {
                 self.landscape.advance(ctx);
                 self.landscape.receive_fracture(from, x, y, cell, until);
+                self.refresh_mob_supports();
             }
             PitMessage::Ember { lane, hops, sent } => {
                 self.landscape.advance(ctx);
                 self.landscape.receive(from, lane, hops, sent);
+                self.refresh_mob_supports();
             }
             other => self.take_next_door(ctx, from, other),
         }
@@ -2420,6 +2509,7 @@ impl Zone for MobPit {
             PitMessage::SeamView { fractures, embers } => {
                 self.landscape.advance(ctx);
                 self.landscape.apply_seams(fractures, embers);
+                self.refresh_mob_supports();
                 return;
             }
             PitMessage::Hood {
@@ -2607,11 +2697,10 @@ impl Zone for MobPit {
     fn record_rewind(&self, frame: &mut RewindFrame) {
         for m in self.mobs.iter().filter(|m| m.state != MobState::Dead) {
             let half = mob_height(m.tier) / 2.0;
-            // Standing on the terrain (mobs keep off ramps and platforms).
-            let base = floor_at(self.movement.ground(), m.x, m.y);
+            // Match the replicated actor's feet, including ice and buoyancy.
             frame.push(Historic::capsule(
                 m.id.get(),
-                [m.x, m.y, base + half],
+                [m.x, m.y, m.support.z + half],
                 half,
                 tier_stats(m.tier).3,
             ));
@@ -2719,6 +2808,7 @@ impl Zone for MobPit {
                 m.state = MobState::Return;
             }
         }
+        self.refresh_mob_supports();
     }
 }
 
@@ -2827,6 +2917,12 @@ pub struct PitStats {
 }
 
 impl MobPit {
+    fn refresh_mob_supports(&mut self) {
+        for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
+            mob.refresh_support(&self.landscape, self.movement.ground());
+        }
+    }
+
     /// Current numbers.
     /// The content pack the room runs.
     pub fn pack(&self) -> &ContentPack {
@@ -2882,6 +2978,7 @@ impl MobPit {
             (m.x, m.y) = (x, y);
             m.home = (x, y);
             m.wander = (x, y);
+            m.refresh_support(&self.landscape, self.movement.ground());
         }
     }
 

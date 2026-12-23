@@ -43,6 +43,16 @@ pub(super) struct Saved {
     pending_seams: Vec<SeamInput>,
 }
 
+/// Static survey retained while an actor is at the same horizontal point.
+/// Most land mobs never need an ice sample at all. A moving wet mob samples
+/// the exact ice site once, then reuses it for combat and the next tick.
+#[derive(Clone, Copy)]
+pub(super) struct MobContact {
+    point: [f32; 2],
+    bed: f32,
+    ice: Option<living::IceSite>,
+}
+
 pub(super) struct Landscape {
     context: PitRoomContext,
     sites: Sites,
@@ -683,6 +693,60 @@ impl Landscape {
         {
             self.ignite(p, EMBER_LIMIT);
         }
+    }
+
+    fn support_water(&self, point: [f32; 2]) -> (PitRoomContext, [f32; 2], f32) {
+        let (owner, local) = living::water_owner(&self.context, point);
+        let field = if (owner.x, owner.y) == (self.context.x, self.context.y) {
+            self.field
+        } else {
+            living::water_field(&owner, self.last_ms as f64 * 0.001)
+        };
+        (owner, local, field.at(living::uv(local)))
+    }
+
+    pub(super) fn mob_support(
+        &self,
+        ground: &Colliders,
+        point: [f32; 2],
+        height: f32,
+        contact: &mut Option<MobContact>,
+    ) -> living::MobSupport {
+        if contact.as_ref().is_none_or(|c| c.point != point) {
+            *contact = Some(MobContact {
+                point,
+                bed: floor_at(ground, point[0], point[1]),
+                ice: None,
+            });
+        }
+        let contact = contact.as_mut().expect("surveyed point");
+        let (owner, local, level) = self.support_water(point);
+        let solid = level - contact.bed > 0.035 && !self.fractured(point) && {
+            let ice = contact
+                .ice
+                .get_or_insert_with(|| living::IceSite::new(&owner, local));
+            let line = living::snowline_height(owner.seed, self.last_ms as f64 * 0.001);
+            ice.fraction(line) >= living::SOLID_COVER
+        };
+        living::MobSupport::at(contact.bed, level, solid, height)
+    }
+
+    /// The slam's jump clearance is measured from the actual support, even
+    /// if the player has just taken off from a plate and is now airborne.
+    pub(super) fn low_for_slam(&self, ground: &Colliders, state: MoveState) -> bool {
+        let bed = floor_at(ground, state.x, state.y);
+        if state.z - bed < SLAM_CLEARANCE {
+            return true;
+        }
+        let point = [state.x, state.y];
+        let (owner, local, level) = self.support_water(point);
+        if state.z - level >= SLAM_CLEARANCE + 0.018 || level - bed <= 0.035 {
+            return false;
+        }
+        let solid = !self.fractured(point)
+            && living::ice_thickness(&owner, local, self.last_ms as f64 * 0.001) > 0.;
+        living::ice_support(bed, level, solid)
+            .is_some_and(|support| state.z - support < SLAM_CLEARANCE)
     }
 
     /// Standing on dry ground needs no moving-water update on the wire.

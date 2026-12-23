@@ -210,6 +210,7 @@ impl Environment {
                 .map_err(|e| e.to_string())?,
         ));
         let mut warning = MeshBasicMaterial::default();
+        warning.properties.vertex_colors = true;
         warning.properties.transparent = true;
         warning.properties.force_single_pass = true;
         warning.properties.side = Side::Double;

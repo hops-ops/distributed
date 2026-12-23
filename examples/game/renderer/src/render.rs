@@ -24,8 +24,8 @@ use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
-    floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
-    DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
+    pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain, DOOR_HALF,
+    ROOM_SIZE, WALL_HEIGHT,
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -2021,14 +2021,9 @@ impl Inner {
                 },
             );
         }
-        let base = if mob {
-            self.rooms
-                .get(&(entity.rx, entity.ry))
-                .map(|r| sample_height(&r.terrain, entity.x, entity.y) as f64)
-                .unwrap_or(0.0)
-        } else {
-            entity.z as f64
-        };
+        // The same support height drives immersion, ice, platforms and hit
+        // capsules on the authority. A terrain sample can be metres below it.
+        let base = f64::from(entity.z);
         let rotation = Quaternion::from_rotation_y(entity.face as f64);
         let position = self.world(
             entity.rx as f64 * ROOM_SIZE as f64 + entity.x as f64,
@@ -2298,24 +2293,35 @@ impl Inner {
                     .visible = winding;
             }
             if winding {
+                let cracks = self
+                    .rooms
+                    .get(&(entity.rx, entity.ry))
+                    .map_or(0, |r| r.living.cracks);
                 let changed = body
                     .slam
                     .as_ref()
-                    .is_none_or(|area| !area.matches(&patch, base));
+                    .is_none_or(|area| !area.matches(&patch, base, cracks));
                 if changed {
-                    let level = self.rooms.get(&(entity.rx, entity.ry)).map_or(
-                        game_sim::mobpit::drainage::BASIN.level(),
-                        |r| {
-                            r.living
-                                .field
-                                .at(game_sim::mobpit::living::uv([entity.x, entity.y]))
+                    let contacts = crate::warning::survey(
+                        &patch,
+                        entity.z,
+                        height as f32,
+                        self.clock.seconds,
+                        |owner, p| {
+                            self.rooms.get(&(owner.x, owner.y)).map_or(
+                                (game_sim::mobpit::drainage::BASIN.level(), false),
+                                |r| {
+                                    (
+                                        r.living.field.at(game_sim::mobpit::living::uv(p)),
+                                        r.living.broken(p),
+                                    )
+                                },
+                            )
                         },
                     );
                     let area = SlamArea {
-                        heights: floor_patch(&patch)
-                            .into_iter()
-                            .map(|h| if h > -100. { h.max(level + 0.025) } else { h })
-                            .collect(),
+                        contacts,
+                        cracks,
                         patch,
                         base,
                         progress: -1.0,
@@ -3678,14 +3684,16 @@ const SLAM_SEGMENTS: u32 = 32;
 
 struct SlamArea {
     patch: FloorPatch,
-    heights: Vec<f32>,
+    contacts: Vec<crate::warning::Contact>,
+    cracks: u64,
     base: f64,
     progress: f64,
 }
 
 impl SlamArea {
-    fn matches(&self, patch: &FloorPatch, base: f64) -> bool {
+    fn matches(&self, patch: &FloorPatch, base: f64, cracks: u64) -> bool {
         self.patch.seed == patch.seed
+            && self.cracks == cracks
             && self.patch.room_x == patch.room_x
             && self.patch.room_y == patch.room_y
             && self.patch.radius == patch.radius
@@ -3701,14 +3709,7 @@ impl SlamArea {
                 1 + (r - 1) * SLAM_SEGMENTS + k % SLAM_SEGMENTS
             }
         };
-        let at = |r, k| {
-            let h = self.heights[index(r, k) as usize];
-            if h < -100.0 {
-                self.heights[0] as f64 - 3.0
-            } else {
-                h as f64
-            }
-        };
+        let at = |r, k| f64::from(self.contacts[index(r, k) as usize].z);
         let height = |ring: f64, k: u32| {
             let r = (ring.floor() as u32).min(SLAM_RINGS - 1);
             let fraction = (ring - r as f64).min(1.0);
@@ -3746,7 +3747,14 @@ impl SlamArea {
             .iter()
             .flat_map(|[x, _, y]| [x / radius, y / radius])
             .collect();
-        mesh_from(vertices, uvs, indices)
+        let mut geometry = mesh_from(vertices, uvs, indices)?;
+        let coverage = self
+            .contacts
+            .iter()
+            .flat_map(|p| [if p.reachable { 1. } else { 0. }; 3])
+            .collect();
+        set_colors(&mut geometry, coverage)?;
+        Ok(geometry)
     }
 }
 

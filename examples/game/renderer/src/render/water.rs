@@ -378,7 +378,9 @@ impl WaterRenderer {
     /// actual movement, or a completed wet landing. No physics is fed
     /// back into the world or the server's authoritative actor.
     pub fn actor(&mut self, room: &RoomChunk, entity: &Drawn, feet: f32, distance: f64) {
-        if entity.dead || (!entity.mine && distance > 18.) {
+        use game_sim::mobpit::living::{DIVE, ICE, MODE, SWIM};
+        let mode = entity.travel & MODE;
+        if entity.dead || matches!(mode, ICE | DIVE) || (!entity.mine && distance > 18.) {
             self.actors.remove(&entity.k);
             return;
         }
@@ -402,17 +404,19 @@ impl WaterRenderer {
                 .insert(entity.k.clone(), ActorContact::default());
         }
         let contact = self.actors.get_mut(&entity.k).expect("tracked actor");
-        let observed = contact.walker.observe(
-            WalkerSample {
-                position,
-                depth,
-                lift: (feet - ground).max(0.),
-                radius,
-                time: self.real_time,
-                priority,
-            },
-            PHASE_PERIOD,
-        );
+        let sample = WalkerSample {
+            position,
+            depth,
+            lift: (feet - ground).max(0.),
+            radius,
+            time: self.real_time,
+            priority,
+        };
+        let observed = if mode == SWIM {
+            contact.walker.stroke(sample, PHASE_PERIOD)
+        } else {
+            contact.walker.observe(sample, PHASE_PERIOD)
+        };
         let swing =
             entity.mine && entity.swing > contact.swing && depth > 0.25 && feet - ground < 0.18;
         contact.swing = entity.swing;
@@ -438,7 +442,7 @@ impl WaterRenderer {
                     id: self.footfall.id.wrapping_add(1).max(1),
                     born: self.real_time,
                     strength: event.strength,
-                    depth,
+                    depth: if mode == SWIM { depth.min(0.3) } else { depth },
                     speed: event.velocity[0].hypot(event.velocity[1]),
                     offset,
                 };

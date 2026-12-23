@@ -118,7 +118,12 @@ impl Motion {
             f64::from(s.room[i]) * f64::from(ROOM_SIZE) + f64::from(s.local[i])
         });
         let first = self.last.is_none();
-        let mode = if s.mob { 0 } else { s.travel & 7 };
+        let mode = s.travel & 7;
+        let mode = if s.mob && !matches!(mode, 1 | 4) {
+            0
+        } else {
+            mode
+        };
         let targets = std::array::from_fn(|i| f32::from(mode == i as u8 + 1));
         if first {
             self.modes = targets;
@@ -153,11 +158,23 @@ impl Motion {
             // Swim and dive stroke rhythm remains continuous while treading
             // water and across room cuts. Skating/rowing settle when idle.
             let active = self.movement;
-            let tempo = (0.75 + 2.7 * active) * self.modes[0]
-                + (1.05 + 4.3 * active) * self.modes[1]
-                + (0.55 + 2.6 * active) * self.modes[2]
-                + (0.32 + 3.15 * active) * self.modes[3];
-            self.stroke = (self.stroke + dt * tempo).rem_euclid(std::f32::consts::TAU);
+            let tempo = if s.mob {
+                // Both scarabs and guardians tread even while stationary.
+                let paddle = if s.tier <= 1 {
+                    2.35 + 4.3 * active
+                } else {
+                    1.65 + 3.1 * active
+                };
+                paddle * self.modes[0] + (0.45 + 3.8 * active) * self.modes[3]
+            } else {
+                (0.75 + 2.7 * active) * self.modes[0]
+                    + (1.05 + 4.3 * active) * self.modes[1]
+                    + (0.55 + 2.6 * active) * self.modes[2]
+                    + (0.32 + 3.15 * active) * self.modes[3]
+            };
+            if !s.mob || !s.reduced_motion {
+                self.stroke = (self.stroke + dt * tempo).rem_euclid(std::f32::consts::TAU);
+            }
             self.rowing.advance(
                 dt,
                 if mode == 3 { s.rowing_speed } else { 0. },
@@ -360,6 +377,110 @@ mod tests {
         }
         assert_eq!(stopped[5][2], pulling[5][2]);
         assert!(stopped[5][3] < 0.001);
+    }
+
+    #[test]
+    fn mobs_tread_in_place_and_blend_between_swimming_ice_and_land() {
+        for (tier, height) in [(1, 0.9), (2, 1.5), (3, 2.), (4, 2.8)] {
+            let mut actor = Motion::new("guardian", 100.);
+            let swim = || Sample {
+                mob: true,
+                tier,
+                height,
+                travel: 1,
+                water: 0.,
+                feet: -0.62 * height,
+                ..step(19.95)
+            };
+            let before = actor.sample(swim(), 16.);
+            assert_eq!(before[4], [1., 0., 0., 0.]);
+            assert!((before[2][3] - 0.62 * height).abs() < 1e-6);
+            let tread = actor.sample(swim(), 100.);
+            assert!(tread[5][0] != before[5][0] && tread[0][2] == 0.);
+            // A continuous cut preserves the same stroke and position phase.
+            let mut next = swim();
+            next.room[0] = 0;
+            next.local[0] = -19.95;
+            let across = actor.sample(next, 33.);
+            assert!(across[0][2] > 0. && across[5][0] != tread[5][0]);
+            let ice = actor.sample(
+                Sample {
+                    travel: 4,
+                    ..swim()
+                },
+                16.,
+            );
+            assert!(ice[4][0] > 0. && ice[4][3] > 0.);
+            let mut settled = ice;
+            for _ in 0..60 {
+                settled = actor.sample(
+                    Sample {
+                        travel: 4,
+                        ..swim()
+                    },
+                    16.,
+                );
+            }
+            assert!(settled[4][3] > 0.99 && settled[4][0] < 0.01);
+            for _ in 0..60 {
+                settled = actor.sample(
+                    Sample {
+                        travel: 0,
+                        ..swim()
+                    },
+                    16.,
+                );
+            }
+            assert!(settled[4].into_iter().all(|weight| weight < 0.01));
+        }
+    }
+
+    #[test]
+    fn mob_strokes_respect_hit_pause_reduced_motion_and_combat() {
+        let mut actor = Motion::new("scarab", 100.);
+        let mob = || Sample {
+            mob: true,
+            tier: 1,
+            height: 0.9,
+            travel: 1,
+            ..step(0.)
+        };
+        let start = actor.sample(mob(), 16.);
+        let held = actor.sample(
+            Sample {
+                held: true,
+                hp: 80.,
+                ..mob()
+            },
+            75.,
+        );
+        assert_eq!(held[5], start[5]);
+        assert!(held[3][0] > 0.5);
+        let reduced = actor.sample(
+            Sample {
+                reduced_motion: true,
+                ..mob()
+            },
+            100.,
+        );
+        assert_eq!(reduced[5][0], start[5][0]);
+        let strike = actor.sample(
+            Sample {
+                swing: 6,
+                charge: 0.9,
+                ..mob()
+            },
+            16.,
+        );
+        assert!(strike[5][0] != reduced[5][0]);
+        assert_eq!(strike[1][2], 0.);
+        assert!(strike[1][3] > 0.);
+        // Mobs never adopt the rider or the player's diving pose.
+        let mut invalid = Motion::new("invalid-travel", 100.);
+        for travel in [2, 3] {
+            let pose = invalid.sample(Sample { travel, ..mob() }, 16.);
+            assert_eq!(pose[4], [0.; 4]);
+        }
     }
 
     #[test]

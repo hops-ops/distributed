@@ -33,6 +33,9 @@ mod outlook;
 mod strike;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod warning;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod terrain_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]

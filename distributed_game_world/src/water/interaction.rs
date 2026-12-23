@@ -112,6 +112,19 @@ pub struct Walker {
     side: bool,
 }
 impl Walker {
+    /// Swimmers displace a shallow layer with alternate arm strokes. Bed
+    /// depth has no bearing on the strength of a stroke or its sediment.
+    /// Share contact history with the last wading step on either bank.
+    pub fn stroke(&mut self, mut sample: WalkerSample, period: f32) -> Option<Impact> {
+        sample.depth = sample.depth.min(0.30);
+        sample.lift = 0.;
+        sample.radius += 0.32;
+        let mut impact = self.observe(sample, period)?;
+        impact.strength *= 0.62;
+        impact.silt = 0.;
+        Some(impact)
+    }
+
     pub fn observe(&mut self, sample: WalkerSample, period: f32) -> Option<Impact> {
         let previous = self.previous.replace(sample)?;
         let elapsed = sample.time - previous.time;
@@ -581,6 +594,36 @@ mod tests {
         assert!(history.events().iter().any(|e| e.strength == 3.));
         assert_eq!(history.events().len(), MAX_IMPACTS);
         assert!(history.push_prioritized(event(3.3, 0.5), Priority::Remote));
+    }
+
+    #[test]
+    fn paddling_crosses_room_boundaries_without_stirring_the_bed() {
+        let strokes = |depth: f32| {
+            let mut swimmer = Walker::default();
+            let mut move_to = |x: f32, time: f32| {
+                swimmer.stroke(
+                    WalkerSample {
+                        position: [x, 2.],
+                        depth,
+                        lift: depth - 1.,
+                        radius: 0.34,
+                        time,
+                        priority: Priority::Local,
+                    },
+                    1280.,
+                )
+            };
+            assert!(move_to(1279.65, 0.).is_none());
+            let left = move_to(0.42, 0.22).unwrap();
+            assert!(move_to(0.42, 0.36).is_none());
+            let right = move_to(1.15, 0.45).unwrap();
+            assert!(left.position[1] > 2.2 && right.position[1] < 1.8);
+            assert!(move_to(70., 0.65).is_none());
+            assert_eq!(left.silt, 0.);
+            assert_eq!(right.silt, 0.);
+            left.strength
+        };
+        assert_eq!(strokes(1.3), strokes(20.));
     }
 
     #[test]

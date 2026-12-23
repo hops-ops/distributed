@@ -1426,7 +1426,7 @@ stage.onFrame((now, dtMs) => {
 		// Off screen (never your own): nothing to place or animate.
 		if (cullOn && !mine && visible) {
 			const f = visual.kind === 'mob' ? mobFields(entity) : playerFields(entity);
-			const lift = visual.kind === 'mob' ? groundAt(entity.zoneId, f.x, f.y) : 'z' in f ? f.z : 0;
+			const lift = f.z ?? (visual.kind === 'mob' ? groundAt(entity.zoneId, f.x, f.y) : 0);
 			const radius = visual.kind === 'mob' ? Math.max(TIERS[visual.tier]?.tele ?? 1, 1.5) : ATTACK_REACH;
 			const out = !frustum.onScreen(at(f.x, f.y, lift + 1), radius);
 			setCulled(visual, out);
@@ -1444,7 +1444,7 @@ stage.onFrame((now, dtMs) => {
 				continue;
 			}
 			const { x, y } = mob;
-			const ground = groundAt(entity.zoneId, x, y);
+			const ground = mob.z ?? groundAt(entity.zoneId, x, y);
 			const height = ground + (visual.tier === 4 ? 1.4 : visual.tier === 3 ? 1 : visual.tier === 2 ? 0.75 : 0.45);
 			visual.edge = Math.max(Math.abs(x), Math.abs(y)) > ROOM_SIZE / 2 - CROSS_MATCH;
 			const slide = visual.slide;

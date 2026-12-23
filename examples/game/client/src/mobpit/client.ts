@@ -631,7 +631,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			.filter((e) => pit.isMob(e) && !e.stale && e.zoneId === zone.zoneId)
 			.map((e) => {
 				const m = pit.mobFields(e);
-				return { id: e.id, m, base: mobFloor(pures, roomContext, m.x, m.y) };
+				return { id: e.id, m, base: m.z ?? mobFloor(pures, roomContext, m.x, m.y) };
 			});
 		let predicted: number | undefined;
 		let point: Vec3 = bounces[bounces.length - 1]!.point;

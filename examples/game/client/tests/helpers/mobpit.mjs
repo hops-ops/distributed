@@ -19,7 +19,8 @@ import { startFleet } from './fleet.mjs';
 // neighbouring room where the water depth can differ from the shooter's.
 export function mobCentreHeight(pit, mob, zone = pit.room()) {
 	const [x, y] = zone.split('.').slice(1).map(Number);
-	return mobFloor(pit.pures, { seed: pit.hello().seed, x, y }, mob.x, mob.y) + (PIT_RULES.mobHeights[mob.tier] ?? 1) / 2;
+	const base = mob.z ?? mobFloor(pit.pures, { seed: pit.hello().seed, x, y }, mob.x, mob.y);
+	return base + (PIT_RULES.mobHeights[mob.tier] ?? 1) / 2;
 }
 
 /** The services' admin secret in the tests (live content rollouts). */

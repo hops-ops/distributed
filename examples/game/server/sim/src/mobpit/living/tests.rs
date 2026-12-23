@@ -347,3 +347,29 @@ fn the_spring_ledge_stops_players_and_lasers_but_leaves_the_plunge_pool_open() {
     }
     assert!((player.x - x).hypot(player.y - y) > 0.2);
 }
+
+#[test]
+fn mobile_creatures_wade_float_and_stand_on_intact_ice() {
+    for height in [0.9, 1.5, 2., 2.8] {
+        let level = -0.42;
+        let draft = height * 0.58;
+        let dry = MobSupport::at(0., level, false, height);
+        assert_eq!(dry, MobSupport::default());
+        let shallow = MobSupport::at(level - draft * 0.5, level, false, height);
+        assert_eq!(shallow.travel, FOOT);
+        assert!((shallow.z - (level - draft * 0.5)).abs() < 1e-6);
+        assert!((shallow.pace - 0.775).abs() < 1e-6);
+        let at_bank = MobSupport::at(level - draft + 0.001, level, false, height);
+        let afloat = MobSupport::at(level - draft - 0.001, level, false, height);
+        assert_eq!(at_bank.travel, FOOT);
+        assert_eq!(afloat.travel, SWIM);
+        assert!((afloat.z - at_bank.z).abs() < 0.002);
+        assert!((afloat.pace - at_bank.pace).abs() < 1e-5);
+        let deep = MobSupport::at(-3.6, level, false, height);
+        assert_eq!(deep, afloat);
+        let frozen = MobSupport::at(-3.6, level, true, height);
+        assert_eq!(frozen.travel, ICE);
+        assert_eq!(frozen.z, level + 0.018);
+        assert!(frozen.pace > deep.pace);
+    }
+}

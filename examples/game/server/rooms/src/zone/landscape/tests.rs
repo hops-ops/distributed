@@ -658,3 +658,46 @@ fn vortex_harm_uses_the_world_point_and_shared_radius() {
         assert_eq!(land.harm(standing(local)), expected);
     }
 }
+
+#[test]
+fn frozen_support_is_shared_by_mobs_and_slam_clearance_and_updates_after_fracture() {
+    use distributed_game::collide::Heightfield;
+    // Use the same cold site as the pressure/fracture fixture, over a bed
+    // where a ground-relative clearance check would mistake ice for a jump.
+    let mut land = patch(-9, -16, START);
+    let point = [4.5, 4.5];
+    let ground = Colliders::new().with_terrain(
+        Heightfield::new([4., 4.], 1., 2, 2, |_, _| -3.),
+        LAYER_FLOOR,
+    );
+    let mut contact = None;
+    let solid = land.mob_support(&ground, point, 1.5, &mut contact);
+    assert_eq!(solid.travel, living::ICE);
+    let mut player = MoveState {
+        z: solid.z,
+        travel: living::ICE,
+        ..standing(point)
+    };
+    assert!(player.z - floor_at(&ground, point[0], point[1]) > SLAM_CLEARANCE);
+    assert!(land.low_for_slam(&ground, player));
+    player.travel = living::FOOT;
+    player.z += SLAM_CLEARANCE + 0.1;
+    assert!(!land.low_for_slam(&ground, player));
+
+    let slot = living::ice_cell(point);
+    land.open_plate(slot, START + CRACK_SECONDS);
+    let broken = land.mob_support(&ground, point, 1.5, &mut contact);
+    assert_eq!(broken.travel, living::SWIM);
+    assert!(broken.z < solid.z - 0.7);
+    player.z = solid.z;
+    assert!(!land.low_for_slam(&ground, player));
+    let restored = reopen(&land, 0);
+    assert_eq!(restored.mob_support(&ground, point, 1.5, &mut None), broken);
+    // The cached physical survey may remain, but the current cover and
+    // fracture state are evaluated from the owner's clock on every support.
+    land.advance_to(u64::from(START + CRACK_SECONDS) * 1000);
+    assert_eq!(
+        land.mob_support(&ground, point, 1.5, &mut contact).travel,
+        living::ICE
+    );
+}

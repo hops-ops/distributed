@@ -355,7 +355,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 			ry: room[1],
 			x: mob.x,
 			y: mob.y,
-			z: 0,
+			z: mob.z,
+			travel: mob.travel,
 			face: mob.face,
 			tier: mob.tier,
 			mine: false,
@@ -780,6 +781,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					const t = easeOutCubic(k);
 					row.x += ((slide.from.rx - row.rx) * ROOM_SIZE + slide.from.x - row.x) * (1 - t);
 					row.y += ((slide.from.ry - row.ry) * ROOM_SIZE + slide.from.y - row.y) * (1 - t);
+					row.z += (slide.from.z - row.z) * (1 - t);
 				}
 			}
 			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp, held: true } : row;
@@ -795,13 +797,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			if (
 				cullOn &&
 				!mine &&
-				view.project(x, row.z + 1, y).length === 0 &&
+				view.project(x, displayed.z + 1, y).length === 0 &&
 				[
 					[radius, 0],
 					[-radius, 0],
 					[0, radius],
 					[0, -radius]
-				].every(([dx, dy]) => view.project(x + dx!, row.z + 1, y + dy!).length === 0)
+				].every(([dx, dy]) => view.project(x + dx!, displayed.z + 1, y + dy!).length === 0)
 			) {
 				culled += 1;
 				continue;

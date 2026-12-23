@@ -17,5 +17,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ink=max(.27*inner,max(outside,marks));
     let tint=mix(vec3(.82,.025,.023),vec3(1.,.2,.05),glow);
     let color=mix(tint,vec3(1.0,.65,.24),front*(.59+charged*.37)+.21*marks);
-    return vec4(color,clamp(.076+.23*r*r*r+wash+.16*glow+.51*front+.67*ink,.05,.96));
+    let contact=smoothstep(.37,.63,s.color.r);
+    return vec4(color,contact*clamp(.076+.23*r*r*r+wash+.16*glow+.51*front+.67*ink,.05,.96));
 }
