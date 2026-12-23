@@ -3,7 +3,7 @@ use super::*;
 use crate::pose::Rowing;
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
 use distributed_game_world::water::{
-    boats::{vessel_pose, HullDisplacement, VesselPose, Wake},
+    boats::{vessel_pose, DriftingWake, HullDisplacement, VesselPose, Wake},
     breaker::{Breaker, BreakerState, SwellFront},
     hydraulics::SwashGrid,
     spectral::{SeaState, Spectrum, SWELL_HEADING},
@@ -244,7 +244,7 @@ pub(super) struct Surf {
     sites: Vec<Strand>,
     states: HashMap<(i32, i32, u8, u8), BreakerState>,
     patches: Vec<Patch>,
-    wakes: Vec<Wake>,
+    wakes: Vec<DriftingWake>,
     boats: HashMap<Object3D, Boat>,
     pub(super) hulls: Vec<HullDisplacement>,
     boat_geometry: Arc<BufferGeometry>,
@@ -933,13 +933,13 @@ impl Surf {
                     if self.wakes.len() >= TRAIL {
                         self.wakes.remove(0);
                     }
-                    self.wakes.push(Wake {
+                    self.wakes.push(DriftingWake::new(Wake {
                         position: point,
                         heading: vessel.heading,
                         born: self.clock,
                         speed,
                         level: sample.level,
-                    });
+                    }));
                     if self.impacts.len() < 8 {
                         self.impacts.push(SurfImpact {
                             room: sample.room,
@@ -952,13 +952,28 @@ impl Surf {
                 }
             }
         }
-        self.wakes.retain(|wake| wake.sample(self.clock).is_some());
         if reduced_motion {
             self.wakes.clear();
         }
-        for wake in &self.wakes {
+        self.wakes.retain_mut(|drift| {
+            let Some(wake) = drift.advance(self.clock, |point| {
+                let s = survey.at(point).filter(|s| s.level - s.bed > 0.035)?;
+                let chunk = rooms.get(&s.room)?;
+                let local = [s.x, s.y];
+                let contact = living::WaterContact::at(
+                    &chunk.context,
+                    chunk.living.field,
+                    seconds,
+                    local,
+                    chunk.living.broken(local),
+                );
+                let [vx, vy] = contact.velocity;
+                (!contact.solid).then_some((contact.level, [vx, -vy]))
+            }) else {
+                return false;
+            };
             let Some(r) = wake.sample(self.clock) else {
-                continue;
+                return false;
             };
             let phase = [
                 (wake.position[0] + 20.).rem_euclid(1280.) as f32,
@@ -996,7 +1011,8 @@ impl Surf {
                 });
                 self.trail.push(&depth);
             }
-        }
+            true
+        });
         self.trail.draw(gpu, self.wakes.len())?;
         Ok(())
     }

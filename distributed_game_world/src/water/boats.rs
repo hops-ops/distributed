@@ -261,6 +261,59 @@ impl Wake {
     }
 }
 
+/// Drift the centre of an expanding wake with the water parcel it was
+/// emitted into. Expensive current queries use a fixed simulation interval.
+/// A render frame only evaluates the short remainder, so the path does
+/// not depend on frame rate, camera movement or the vessel's current pose.
+#[derive(Clone, Copy, Debug)]
+pub struct DriftingWake {
+    origin: Wake,
+    flow: [f32; 2],
+    step: i8,
+}
+
+impl DriftingWake {
+    const STEP: f64 = 0.125;
+
+    pub fn new(origin: Wake) -> Self {
+        Self {
+            origin,
+            flow: [0.; 2],
+            step: -1,
+        }
+    }
+
+    fn at(&self, dt: f64) -> [f64; 2] {
+        std::array::from_fn(|i| self.origin.position[i] + f64::from(self.flow[i]) * dt)
+    }
+
+    /// Return the world-space centre. No contact means the wake grounded,
+    /// froze or left the resident terrain and can be released.
+    pub fn advance(
+        &mut self,
+        now: f64,
+        mut current: impl FnMut([f64; 2]) -> Option<(f32, [f32; 2])>,
+    ) -> Option<Wake> {
+        self.origin.sample(now)?;
+        let age = now - self.origin.born;
+        let step = (age / Self::STEP).floor() as i8;
+        if !age.is_finite() || step < self.step {
+            return None;
+        }
+        while self.step < step {
+            self.origin.position = self.at(Self::STEP);
+            let (level, velocity) = current(self.origin.position)?;
+            self.origin.level = level;
+            self.flow = velocity;
+            self.step += 1;
+        }
+        Some(Wake {
+            position: self.at(age - f64::from(self.step) * Self::STEP),
+            ..self.origin
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn wakes_spread_and_decay_at_the_original_emission_site() {
+    fn wakes_spread_and_decay_independently_of_current() {
         let w = Wake {
             position: [-12., 49.],
             heading: 0.5,
@@ -400,5 +453,37 @@ mod tests {
                 && later.amplitude < early.amplitude
         );
         assert!(w.sample(15.).is_none());
+    }
+
+    #[test]
+    fn wake_advects_across_a_signed_cut_and_expires_at_the_bank() {
+        let wake = Wake {
+            position: [-20.5, 48.],
+            heading: 0.85,
+            born: 100.,
+            speed: 5.,
+            level: -0.47,
+        };
+        let mut coarse = DriftingWake::new(wake);
+        let mut fine = coarse;
+        let current = |[x, _]: [f64; 2]| {
+            (x < -17.).then_some(if x < -20. {
+                (-0.47, [1., 0.])
+            } else {
+                (-0.46, [2., -1.])
+            })
+        };
+        for frame in 0..120 {
+            fine.advance(100. + f64::from(frame) / 120., current)
+                .unwrap();
+        }
+        let a = coarse.advance(101., current).unwrap();
+        let b = fine.advance(101., current).unwrap();
+        assert_eq!(a.position, [-19., 47.5]);
+        assert_eq!(a.level, -0.46);
+        assert_eq!(a.sample(101.), wake.sample(101.));
+        assert_eq!(a.position, b.position);
+        assert!(coarse.advance(103., current).is_none());
+        assert!(fine.advance(106., |_| unreachable!()).is_none());
     }
 }
