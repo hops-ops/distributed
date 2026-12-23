@@ -460,6 +460,28 @@ impl Environment {
         Ok(g)
     }
 
+    /// Fixed visual controls are uniform. Live weather and the travelling
+    /// preview sample every source at its own signed coordinates.
+    pub fn exposure(&self) -> crate::exposure::Source {
+        use crate::exposure::{Sample, Source};
+        if let Some(storm) = &self.storm {
+            if storm.live_temperature {
+                return Source::Live(storm.elapsed);
+            }
+            return Source::Preview {
+                center: storm.front,
+                heading: storm.heading,
+                width: storm.width,
+                speed: 3.5 + storm.wind,
+            };
+        }
+        Source::Fixed(Sample {
+            rain: self.air.rain,
+            snow: self.air.snow,
+            advection: (self.cycle.weather.wind() * 0.082).as_vec2().to_array(),
+        })
+    }
+
     /// See mobpit_audio's wire layout. Keep the listener with the player
     /// across a rebase. Pan relative to the actual orbit/eye orientation.
     pub fn sound_frame(&self, listener: Vector3, right: Vector3) -> Vec<f32> {
@@ -516,7 +538,7 @@ impl Environment {
                 (fire.id & 65535) as f32,
                 (fire.id >> 16) as f32,
                 (fire.intensity as f32 * 0.52).min(1.),
-                strength,
+                fire.wind,
                 source.state.power as f32,
                 fire.distance as f32,
                 pan,
@@ -541,7 +563,7 @@ impl Environment {
         plan: &architecture::SettlementPlan,
     ) -> Result<
         (
-            Vec<FireBowl>,
+            fire::Hearths,
             Object3D,
             Option<super::tree_cover::TreeCover>,
         ),
@@ -560,7 +582,6 @@ impl Environment {
                 &architecture::finish_codes(&structures, layout.biome, &[])[start..],
             );
         }
-        self.magma.room(gpu, root, ctx, layout)?;
         self.rain.register(ctx, layout, &structures);
         let trees = super::tree_cover::TreeCover::new(
             gpu,
@@ -619,7 +640,7 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
-        if !structures.hearths.is_empty() {
+        let flames = if !structures.hearths.is_empty() {
             let geom = fire::geometry(ctx, &structures.hearths)?;
             let fire = gpu
                 .spawn_with_material(
@@ -632,7 +653,17 @@ impl Environment {
             let node = gpu.scene_mut().get_mut(fire).map_err(|e| e.to_string())?;
             node.render_order = 3;
             node.frustum_culled = false;
-        }
-        Ok((structures.hearths, handle, trees))
+            Some(fire)
+        } else {
+            None
+        };
+        Ok((
+            fire::Hearths {
+                bowls: structures.hearths,
+                flames,
+            },
+            handle,
+            trees,
+        ))
     }
 }

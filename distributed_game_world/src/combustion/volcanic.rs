@@ -88,6 +88,78 @@ pub struct LavaVent {
     pub wave: f64,
     pub rim: f64,
 }
+impl LavaState {
+    pub fn vents(&self) -> [LavaVent; 3] {
+        std::array::from_fn(|i| {
+            let a = TAU * i as f64 / 3. + 0.48;
+            let rate = [0.827, 0.691, 0.941][i];
+            let u = (self.flow * rate + i as f64 * 0.343).rem_euclid(1.);
+            LavaVent {
+                position: [a.cos() * 1.42, a.sin() * 1.27],
+                crest: smooth(0.04, 0.437, u) * (1. - smooth(0.462, 0.589, u)),
+                rupture: smooth(0.394, 0.479, u) * (1. - smooth(0.505, 0.65, u)),
+                wave: smooth(0.421, 0.528, u) * (1. - smooth(0.581, 0.974, u)),
+                rim: (u - 0.445) * 2.46,
+            }
+        })
+    }
+
+    /// Advance one vent's thermal mass on a shared lava bed. This is the
+    /// same solver used by LavaFlow, without allocating another noise map,
+    /// plume generator or surface mesh for every exposed fissure.
+    pub fn advance_thermal(
+        &mut self,
+        body: &mut ThermalBody,
+        preset: LavaPreset,
+        seconds: f64,
+        controls: ThermalControls,
+    ) -> Result<(), &'static str> {
+        let dt = seconds - self.time;
+        if !dt.is_finite() || dt < 0. {
+            return Err("lava time must advance");
+        }
+        let n = (dt * 15.).ceil().min(1200.) as usize;
+        for _ in 0..n {
+            let step = dt / n as f64;
+            let model = body.step(step, controls)?;
+            self.flow += step
+                * model.liquid.powf(1.5)
+                * if preset == LavaPreset::Magma {
+                    0.37
+                } else {
+                    0.69
+                }
+                * smooth(0.28, 0.79, model.heat);
+        }
+        let model = body.state;
+        self.time = seconds;
+        self.heat = model.heat;
+        self.liquid = model.liquid;
+        self.crust = model.crust;
+        self.power = smooth(0.26, 0.9, model.heat);
+        let hot = self.power * self.liquid;
+        let pressure = if preset == LavaPreset::Magma {
+            self.vents()
+                .iter()
+                .map(|v| 0.186 * v.crest + 0.814 * v.rupture)
+                .sum::<f64>()
+                * hot
+        } else {
+            0.
+        };
+        self.upwelling = pressure;
+        self.radiance = if preset == LavaPreset::Magma {
+            0.884 + 0.352 * pressure
+        } else {
+            0.982 + 0.067 * (self.flow * 3.1).sin() + 0.036 * (self.flow * 7.61).sin()
+        };
+        self.vapor = controls.cooling
+            * smooth(0.15, 0.43, model.heat)
+            * (1. - smooth(0.81, 0.97, model.heat));
+        Ok(())
+    }
+}
+
 pub struct LavaFlow {
     pub preset: LavaPreset,
     pub quality: Quality,
@@ -214,18 +286,7 @@ impl LavaFlow {
             || self.state.liquid >= 0.005
     }
     pub fn vents(&self) -> [LavaVent; 3] {
-        std::array::from_fn(|i| {
-            let a = TAU * i as f64 / 3. + 0.48;
-            let rate = [0.827, 0.691, 0.941][i];
-            let u = (self.state.flow * rate + i as f64 * 0.343).rem_euclid(1.);
-            LavaVent {
-                position: [a.cos() * 1.42, a.sin() * 1.27],
-                crest: smooth(0.04, 0.437, u) * (1. - smooth(0.462, 0.589, u)),
-                rupture: smooth(0.394, 0.479, u) * (1. - smooth(0.505, 0.65, u)),
-                wave: smooth(0.421, 0.528, u) * (1. - smooth(0.581, 0.974, u)),
-                rim: (u - 0.445) * 2.46,
-            }
-        })
+        self.state.vents()
     }
     fn bed(&self, x: f64, z: f64) -> (f64, f64, f64) {
         let n = &self.noise;
@@ -402,7 +463,6 @@ impl LavaFlow {
         if seconds < self.state.time {
             self.reset();
         }
-        let dt = seconds - self.state.time;
         let controls = ThermalControls {
             power: if self.state.lit {
                 self.intensity.clamp(0., 1.)
@@ -416,44 +476,9 @@ impl LavaFlow {
             },
             oxygen: 1.,
         };
-        let n = (dt * 15.).ceil().min(1200.) as usize;
-        for _ in 0..n {
-            let step = dt / n as f64;
-            let model = self.body.step(step, controls)?;
-            self.state.flow += step
-                * model.liquid.powf(1.5)
-                * if self.preset == LavaPreset::Magma {
-                    0.37
-                } else {
-                    0.69
-                }
-                * smooth(0.28, 0.79, model.heat);
-        }
-        let model = self.body.state;
-        self.state.time = seconds;
-        self.state.heat = model.heat;
-        self.state.liquid = model.liquid;
-        self.state.crust = model.crust;
-        self.state.power = smooth(0.26, 0.9, model.heat);
+        self.state
+            .advance_thermal(&mut self.body, self.preset, seconds, controls)?;
         let hot = self.state.power * self.state.liquid;
-        let pressure = if self.preset == LavaPreset::Magma {
-            self.vents()
-                .iter()
-                .map(|v| 0.186 * v.crest + 0.814 * v.rupture)
-                .sum::<f64>()
-                * hot
-        } else {
-            0.
-        };
-        self.state.upwelling = pressure;
-        self.state.radiance = if self.preset == LavaPreset::Magma {
-            0.884 + 0.352 * pressure
-        } else {
-            0.982 + 0.067 * (self.state.flow * 3.1).sin() + 0.036 * (self.state.flow * 7.61).sin()
-        };
-        self.state.vapor = controls.cooling
-            * smooth(0.15, 0.43, model.heat)
-            * (1. - smooth(0.81, 0.97, model.heat));
         let mut c = self.fire.controls;
         c.intensity = hot.max(self.state.vapor);
         c.sparks = 0.57 * (1. - self.state.vapor);

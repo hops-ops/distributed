@@ -42,6 +42,9 @@ mod warning;
 mod drip_sites;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod exposure;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod terrain_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]

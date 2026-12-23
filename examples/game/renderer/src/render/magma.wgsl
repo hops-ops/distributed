@@ -14,8 +14,9 @@ fn magma_sample(uv:vec2<f32>)->vec4<f32>{
 }
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let cap=magma_sample(uv);
-    let crest=sin(uv.y*46.-lava_flow()*3.+uv.x*4.8);
-    return p+vec3(0.,MAGMA_RELIEF*(.65*cap.z+.35*crest)*cap.y,0.);
+    let crest=sin(uv.y*46.-cut_flow()*3.+uv.x*4.8);
+    let liquid=clamp(cap.y+u.custom[1].y-molten.state.y,0.,1.);
+    return p+vec3(0.,MAGMA_RELIEF*(.65*cap.z+.35*crest)*liquid,0.);
 }
 // Gap between two closest random sites. A dark plate owns every Voronoi
 // interior; the hottest fluid occupies its torn, irregular boundary.
@@ -40,12 +41,12 @@ fn magma_fracture(p:vec2<f32>)->vec2<f32>{
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let q=magma_sample(s.uv);
     let bank=smoothstep(.10,.78,q.x);
-    let liquid=q.y;
-    let cap=q.z;
-    let heat=q.w;
+    let liquid=clamp(q.y+u.custom[1].y-molten.state.y,0.,1.);
+    let cap=clamp(q.z+u.custom[1].z-molten.state.z,0.,1.);
+    let heat=clamp(q.w+u.custom[2].z-molten.cool.w,0.,1.);
     let seed=u.custom[0].z;
     let metres=s.uv*u.custom[0].xy;
-    let flow=lava_flow();
+    let flow=cut_flow();
     // Bound the eddies along the banks. Accumulating a different phase
     // per texel would stretch the crust into streaks after a long session.
     let drag=(.5-bank)*.42*sin(flow*.64+metres.y*.86+seed);
@@ -67,10 +68,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Compress the incandescent core before display. Atmospheric exposure
     // otherwise pushes all three channels into white along the whole seam.
     let core=smoothstep(.25,.86,exposed)*smoothstep(.28,.83,heat)*(.55+.55*grain);
-    let light=1.-exp(-molten.hot.xyz*molten.hot.w*vec3(.30,.079,.012));
+    let light=1.-exp(-molten.hot.xyz*u.custom[2].w*vec3(.30,.079,.012));
     let lava=mix(vec3(.82,.083,.004),light*vec3(.63,.51,.24)+vec3(.72,.30,.017),core)*mix(.78,1.18,grain);
     let radiance=smoothstep(.09,.65,exposed)*smoothstep(.28,.78,heat);
-    let glow=molten.state.y*(.075+.13*grain+fissures*.34)*(.34+.66*heat);
+    let glow=u.custom[1].y*(.075+.13*grain+fissures*.34)*(.34+.66*heat);
     let warm=vec3(1.,.16,.028)*glow*(1.-radiance);
     return vec4(mix(crust+warm,lava,radiance),1.);
 }

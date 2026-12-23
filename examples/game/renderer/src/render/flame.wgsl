@@ -58,7 +58,7 @@ fn sample_fuel(q:vec3<f32>)->vec2<f32>{
 
 // Integrate a thin luminous layer across the change in mixture, including
 // sheets entirely between two view samples. Each slice covers three steps.
-fn flame_volume(point:vec3<f32>,phase:f32,t:f32)->vec4<f32>{
+fn flame_volume(point:vec3<f32>,phase:f32,t:f32,weather:vec4<f32>)->vec4<f32>{
     let step=.86*max(fire.size.x,fire.size.y)*2./fire.shape.w;
     let depth=vec3(u.view[0].z,u.view[1].z,-u.view[2].z)*step;
     var last=vec4(-.25,-1.,0.,.0);
@@ -67,7 +67,7 @@ fn flame_volume(point:vec3<f32>,phase:f32,t:f32)->vec4<f32>{
     for(var i=0;i<=3;i++){
         let p=point+depth*(f32(i)/3.-.5);
         let v=p.y/fire.size.y;
-        let tilt=fire.flow.xy*v*v*.43;
+        let tilt=weather.xy*v*v*.43;
         let xz=(p.xz-tilt)/fire.size.x*1.64;
         if v<-.02 || v>1. || dot(xz,xz)>1.05 {last=vec4(-.25,-1.,0.,.0); continue;}
         let age=(sqrt(.5329+5.*max(.0,v))-.73)*.4;
@@ -108,16 +108,16 @@ fn flame_volume(point:vec3<f32>,phase:f32,t:f32)->vec4<f32>{
         let density=gate*(sheet*(1.29+4.76*flash)+bright)*(1.-chimney*(.719-.339*shallow));
         let heat=clamp(.063+.153*reactive+.171*rich+.215*sheet+.187*corona+.589*flash-.229*v+.371*curl.z-.115*chimney,0.,1.);
         let color=mix(mix(fire.edge.xyz,fire.body.xyz,smoothstep(.05,.52,heat)),fire.core.xyz,smoothstep(.46,.92,heat));
-        let cover=1.-exp(-density*1.83*fire.flow.z);
+        let cover=1.-exp(-density*1.83*fire.flow.z*weather.z);
         emission=mix(emission,color,cover);
         alpha+=cover*(1.-alpha);
     }
     return vec4(1.-exp(-emission/max(alpha,.0001)*.86),alpha);
 }
-fn plume(uv:vec2<f32>,phase:f32,t:f32)->vec4<f32>{
+fn plume(uv:vec2<f32>,phase:f32,t:f32,weather:vec4<f32>)->vec4<f32>{
     let right=vec2(u.view[0].x,-u.view[2].x);
     let p=vec2(uv.x,uv.y*2.-1.)*1.65+vec2(.0,1.);
-    let wind=dot(right,fire.flow.xy);
+    let wind=dot(right,weather.xy);
     let bent=p.x-.38*wind*p.y*p.y;
     let smoke=vortex(vec3(bent*.39,(p.y-t*.67)*.32,phase));
     let width=.20+.19*max(.0,p.y);
@@ -143,17 +143,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let mask=sight_mask(site,max(.35,(s.color.z-.34)/(1.78*.68)),s.view_position);
     if mask>.999 {discard;}
     let phase=fract(s.color.x)*10.;
+    let weather=u.custom[u32(clamp(round(s.uv1.x),0.,15.))];
     let t=climate.field.x*fire.flow.w;
     var flame=vec4(.0);
     if s.color.x<1.{
         let d=length(vec2(s.uv.x,s.uv.y*2.-1.));
-        let intensity=fire.core.w*fire.flow.z*(.43+.039*sin(phase+8.*t));
+        let intensity=weather.z*fire.core.w*fire.flow.z*(.43+.039*sin(phase+8.*t));
         flame=vec4(1.-exp(-fire.body.xyz*.51),exp(-6.8*d*d)*intensity);
     }else if s.color.x>2.{
-        flame=plume(s.uv,phase,t);
-        flame.a*=fire.flow.z;
+        flame=plume(s.uv,phase,t,weather);
+        flame.a*=fire.flow.z*weather.z;
     }else{
-        flame=flame_volume(delta,phase,t);
+        flame=flame_volume(delta,phase,t,weather);
     }
     if flame.a<.002 {discard;}
     return vec4(flame.rgb,flame.a*(1.-mask));

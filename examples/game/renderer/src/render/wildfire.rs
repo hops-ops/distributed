@@ -133,8 +133,6 @@ impl Wildfire {
                 continue;
             }
             let ctx = &room.context;
-            let w = Front::at(ctx.seed, living::world(ctx, [0.; 2]), t);
-            let flow = [w.wind[0], -w.wind[1]];
             for (index, c) in room.living.trees.bytes().enumerate() {
                 let scar = Scar::decode(c);
                 if scar.heat <= 0. {
@@ -150,6 +148,8 @@ impl Wildfire {
                     continue;
                 }
                 let id = grid::mix(ctx.seed, 9973 + index as u32, ctx.x, ctx.y);
+                let w = Front::at(ctx.seed, living::world(ctx, [x, y]), t);
+                let flow = [w.wind[0], -w.wind[1]];
                 let size = 0.88 + grid::unit(id) * 0.27;
                 let width = f64::from((0.57 + scar.heat * 1.05) * size);
                 let rise =
@@ -169,7 +169,11 @@ impl Wildfire {
                 if near.distance(listener) > 44. {
                     continue;
                 }
-                let lobes = avalanche.sample(t, w.wind, w.rain, clock.reduced)?;
+                let point = living::world(ctx, [x, y]);
+                let w = Front::at(ctx.seed, point, t);
+                let flow = [w.wind[0], -w.wind[1]];
+                let rain = w.rain * (1. - living::cold(ctx.seed, point, t));
+                let lobes = avalanche.sample(t, w.wind, rain, clock.reduced)?;
                 // Interleave the dense leading cloud, the rising backwash
                 // and the smaller trailing billows. Do not draw 100 boxes
                 // over the same patch of screen.
@@ -229,6 +233,7 @@ impl Wildfire {
                     at: p.position - Vector3::new(0., p.scale.y * 0.62, 0.),
                     distance: p.distance,
                     intensity: s * 1.7,
+                    wind: (p.flow[0].hypot(p.flow[1]) / 14.).min(1.),
                 });
             }
         }

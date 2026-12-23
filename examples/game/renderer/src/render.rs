@@ -865,7 +865,8 @@ struct RoomChunk {
     settlement: Option<crate::architecture::SettlementPlan>,
     landscape: Option<Object3D>,
     surface: Option<crate::hydrology::Water>,
-    hearths: Vec<FireBowl>,
+    hearths: fire::Hearths,
+    vents: Vec<magma::Cut>,
     structure: Option<Object3D>,
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
@@ -932,7 +933,8 @@ impl RoomChunk {
             if let Some(group) = self.landscape.take() {
                 budget.busy = true;
                 gpu.dispose(group).map_err(|e| e.to_string())?;
-                self.hearths.clear();
+                self.hearths = fire::Hearths::default();
+                self.vents.clear();
                 self.structure = None;
             }
             if distance > 63. {
@@ -959,6 +961,7 @@ impl RoomChunk {
             self.ensure_settlement();
             let plan = self.settlement.as_ref().expect("surveyed settlement");
             let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+            self.vents = env.magma.room(gpu, group, &self.context, &self.layout)?;
             self.tree_cover = tree_cover;
             self.reef = Some(env.reef.room(
                 gpu,
@@ -1779,7 +1782,8 @@ impl Inner {
             context: ctx,
             landscape: None,
             surface: None,
-            hearths: Vec::new(),
+            hearths: fire::Hearths::default(),
+            vents: Vec::new(),
             structure: None,
             tree_cover: None,
             avalanche: crate::fissure::Avalanche::new(&ctx, &layout),
@@ -2760,24 +2764,21 @@ impl Inner {
             )?;
             env.wildfire
                 .advance(&mut self.gpu, &mut self.rooms, self.follow, &self.clock)?;
+            let exposure = env.exposure();
             env.fire.advance(
                 &mut self.gpu,
                 &self.rooms,
                 self.follow,
                 &env.cycle,
+                exposure,
                 &env.wildfire.emitters,
             )?;
-            let volcanic = self
-                .rooms
-                .values()
-                .any(|r| r.avalanche.is_some() && r.landscape.is_some());
             env.magma.advance(
-                &self.gpu,
+                &mut self.gpu,
                 env.time,
                 dt_ms as f32 * 0.001,
-                env.air.rain,
-                env.air.snow,
-                volcanic,
+                exposure,
+                &mut self.rooms,
             )?;
             let eye = self
                 .gpu

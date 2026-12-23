@@ -15,6 +15,13 @@ fn lava_flow()->f32{
     return molten.state.x+dt*molten.motion.y;
 }
 
+// Surface and rising vapor share one thermal mass per cut. Masonry uses
+// the reference channel clock for its distant, low-frequency spill.
+fn cut_flow()->f32{
+    let dt=clamp(climate.field.x-u.custom[2].x,0.,.105);
+    return u.custom[1].x+dt*u.custom[2].y;
+}
+
 fn magma_hash(p:vec2<f32>)->vec2<f32>{
     let q=fract(vec3(p.x,p.y,p.x)*vec3(.1031,.1030,.0973));
     let v=q+dot(q,q.yzx+33.33);

@@ -19,6 +19,13 @@ pub(super) struct Emitter {
     pub at: Vector3,
     pub distance: f64,
     pub intensity: f64,
+    pub wind: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Hearths {
+    pub bowls: Vec<FireBowl>,
+    pub flames: Option<Object3D>,
 }
 
 pub(super) struct Flames {
@@ -41,6 +48,9 @@ pub(super) fn geometry(
     ctx: &PitRoomContext,
     hearths: &[FireBowl],
 ) -> Result<BufferGeometry, String> {
+    if hearths.len() > 16 {
+        return Err("fire batch exceeds material weather slots".into());
+    }
     // Back-to-front, so an opaque rim or log can occlude individual layers.
     // One halo and one particle quad surround each stack of volume slices.
     let mut anchors = Vec::with_capacity(hearths.len() * (SLICES + 2));
@@ -71,6 +81,14 @@ pub(super) fn geometry(
         layer(1., 1.);
     }
     let mut mesh = environment::cards(anchors)?;
+    let sites = (0..hearths.len())
+        .flat_map(|i| std::iter::repeat_n([i as f32, 0.], (SLICES + 2) * 4))
+        .flatten()
+        .collect();
+    mesh.set_attribute(
+        "uv1",
+        Attribute::F32(BufferAttribute::new(sites, 2, false).map_err(|e| e.to_string())?),
+    );
     mesh.set_attribute(
         "normal",
         Attribute::F32(BufferAttribute::new(colors.clone(), 3, false).map_err(|e| e.to_string())?),
@@ -155,6 +173,7 @@ impl Flames {
         rooms: &HashMap<(i32, i32), RoomChunk>,
         listener: Vector3,
         sky: &atmosphere::SkyCycle,
+        exposure: crate::exposure::Source,
         burning: &[Emitter],
     ) -> Result<(), String> {
         let weather = &sky.weather;
@@ -163,7 +182,8 @@ impl Flames {
         let profile = self.source.preset.info();
         let mut controls = FireControls::new(self.source.preset);
         controls.wind = wind.to_array();
-        controls.intensity = 1. - 0.44 * weather.conditions.rain - 0.19 * weather.conditions.snow;
+        // Each chamber applies its own quench and directional shear below.
+        controls.intensity = 1.;
         controls.palette = self.palette.unwrap_or(profile.palette);
         self.source.set(controls).map_err(str::to_owned)?;
         let state = self.source.update(t).map_err(str::to_owned)?;
@@ -205,20 +225,34 @@ impl Flames {
         self.emitters.clear();
         self.emitters.extend_from_slice(burning);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
-        for room in rooms.values().filter(|room| !room.hearths.is_empty()) {
+        for room in rooms.values() {
+            let Some(handle) = room.hearths.flames else {
+                continue;
+            };
             let root = gpu
                 .scene()
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
+            let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+            let NodeKind::Mesh(mesh) = &mut node.kind else {
+                continue;
+            };
+            let slots = &mut Arc::make_mut(&mut mesh.materials[0])
+                .properties_mut()
+                .vertex_uniforms;
             for (
                 slot,
                 &FireBowl {
                     origin: [x, up, z],
                     radius,
                 },
-            ) in room.hearths.iter().enumerate()
+            ) in room.hearths.bowls.iter().enumerate()
             {
+                let sample = exposure.at(&room.context, [x, z]);
+                let [wx, wz] = sample.advection;
+                let strength = sample.strength();
+                slots[slot] = [wx, wz, strength, sample.rain];
                 let at = root
                     + Vector3::new(
                         f64::from(x),
@@ -237,7 +271,10 @@ impl Flames {
                     id,
                     at,
                     distance,
-                    intensity: power * flicker * f64::from((radius * 1.6).clamp(0.3, 1.2)),
+                    intensity: power
+                        * flicker
+                        * f64::from(strength * (radius * 1.6).clamp(0.3, 1.2)),
+                    wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),
                 });
             }
         }

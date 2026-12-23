@@ -5,7 +5,8 @@ mod avalanche;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use avalanche::Avalanche;
 use distributed_game_world::combustion::{
-    sample_thermal_state_color, LavaFlow, LavaPreset, Quality,
+    sample_thermal_state_color, LavaFlow, LavaPreset, LavaState, Quality, ThermalBody,
+    ThermalControls, ThermalInitial, ThermalMaterial,
 };
 use game_sim::{
     grid,
@@ -20,6 +21,87 @@ const SALT: u32 = 0x2fc71;
 pub(crate) const FIELD_WIDTH: usize = 24;
 pub(crate) const FIELD_LENGTH: usize = 80;
 pub(crate) const FIELD_BYTES: usize = FIELD_WIDTH * FIELD_LENGTH * 4;
+
+fn cooling(rain: f32, snow: f32) -> f64 {
+    0.026 + 0.17 * f64::from(rain.clamp(0., 1.)) + 0.045 * f64::from(snow.clamp(0., 1.))
+}
+
+/// A separate thermal mass per cut. The expensive bed and relief atlas
+/// stay shared. Quenching may freeze a channel as its neighbour flows.
+pub(crate) struct CutHeat {
+    body: ThermalBody,
+    state: LavaState,
+    velocity: f32,
+}
+
+impl CutHeat {
+    pub fn new(seed: u32) -> Self {
+        let body = ThermalBody::with_initial(
+            ThermalMaterial::Basalt,
+            seed,
+            ThermalInitial {
+                heat: 0.94,
+                ..Default::default()
+            },
+        )
+        .expect("valid basalt");
+        Self {
+            body,
+            state: LavaState {
+                lit: true,
+                ..Default::default()
+            },
+            velocity: 0.,
+        }
+    }
+
+    pub fn advance(
+        &mut self,
+        dt: f64,
+        rain: f32,
+        snow: f32,
+        reduced: bool,
+    ) -> Result<(), &'static str> {
+        let flow = self.state.flow;
+        self.state.advance_thermal(
+            &mut self.body,
+            LavaPreset::Lava,
+            self.state.time + dt,
+            ThermalControls {
+                power: 1.,
+                cooling: cooling(rain, snow),
+                oxygen: 1.,
+            },
+        )?;
+        if reduced {
+            self.state.flow = flow;
+        }
+        if dt > 0. {
+            self.velocity = ((self.state.flow - flow) / dt) as f32;
+        } else if reduced {
+            self.velocity = 0.;
+        }
+        Ok(())
+    }
+
+    pub fn uniforms(&self, time: f32) -> [[f32; 4]; 2] {
+        let state = self.state;
+        [
+            [
+                state.flow as f32,
+                state.liquid as f32,
+                state.crust as f32,
+                state.vapor as f32,
+            ],
+            [
+                time,
+                self.velocity,
+                state.heat as f32,
+                state.radiance as f32,
+            ],
+        ]
+    }
+}
 
 fn key(ctx: &PitRoomContext, hole: usize) -> u32 {
     grid::mix(ctx.seed, SALT + hole as u32, ctx.x, ctx.y)
@@ -138,8 +220,7 @@ impl MoltenField {
         let flow = self.model.state.flow;
         // Sustained subterranean feed supplies heat even during a storm.
         // Precipitation cools the exposed surface and grows its crust.
-        self.model.cooling =
-            0.026 + 0.17 * f64::from(rain.clamp(0., 1.)) + 0.045 * f64::from(snow.clamp(0., 1.));
+        self.model.cooling = cooling(rain, snow);
         self.model.update(self.model.state.time + seconds)?;
         if reduced {
             self.model.state.flow = flow;
@@ -232,6 +313,26 @@ mod tests {
         assert!(count.iter().all(|&n| n > 0), "{count:?}");
         assert!(LAVA_LEVEL + RELIEF < BASIN.minimum());
         const { assert!(LAVA_LEVEL - RELIEF > FALL_FLOOR) };
+    }
+
+    #[test]
+    fn independent_thermal_masses_match_the_full_channel_under_local_showers() {
+        let mut cut = CutHeat::new(521);
+        let mut dry = CutHeat::new(521);
+        let mut full = MoltenField::new(521);
+        for step in 0..128 {
+            let rain = if step < 108 { 1. } else { 0. };
+            let snow = if step < 32 { 0. } else { 0.7 };
+            let reduced = step >= 120;
+            cut.advance(0.125, rain, snow, reduced).unwrap();
+            dry.advance(0.125, 0., 0., reduced).unwrap();
+            full.advance(0.125, rain, snow, reduced, false).unwrap();
+            assert_eq!(cut.state, full.model.state);
+        }
+        let [wet, current] = cut.uniforms(16.);
+        let [dry, _] = dry.uniforms(16.);
+        assert!(wet[1] < dry[1] && wet[2] > dry[2] && wet[3] > dry[3]);
+        assert_eq!(current[1], 0.);
     }
 
     #[test]

@@ -1,10 +1,17 @@
 //! One molten field and two shared WebGPU programs per device. Streamed room
-//! meshes own only geometry, local phase and dimensions.
+//! meshes keep one small basalt state per channel for local precipitation.
 use super::*;
 use crate::fissure::{self, MoltenField, FIELD_LENGTH, FIELD_WIDTH};
 
 const STEP: f32 = 1. / 12.;
 const IDLE_STEP: f32 = 1.;
+
+pub(super) struct Cut {
+    nodes: [Object3D; 2],
+    center: [f32; 2],
+    heat: fissure::CutHeat,
+    ready: bool,
+}
 
 pub(super) struct Magma {
     material: Arc<Material>,
@@ -13,7 +20,6 @@ pub(super) struct Magma {
     field: GpuBuffer,
     pub(super) params: GpuBuffer,
     elapsed: f32,
-    precipitation: [f32; 2],
     visible: bool,
     reduced: bool,
 }
@@ -61,7 +67,6 @@ impl Magma {
             field,
             params,
             elapsed: 0.,
-            precipitation: [0.; 2],
             visible: false,
             reduced: false,
         };
@@ -93,7 +98,6 @@ impl Magma {
     pub fn set_seed(&mut self, gpu: &GpuApp, seed: u32) -> Result<(), String> {
         self.model = MoltenField::new(seed ^ 43871);
         self.elapsed = 0.;
-        self.precipitation = [0.; 2];
         self.visible = false;
         self.upload(gpu, 0.)
     }
@@ -104,32 +108,64 @@ impl Magma {
 
     pub fn advance(
         &mut self,
-        gpu: &GpuApp,
+        gpu: &mut GpuApp,
         time: f32,
         dt: f32,
-        rain: f32,
-        snow: f32,
-        visible: bool,
+        exposure: crate::exposure::Source,
+        rooms: &mut HashMap<(i32, i32), RoomChunk>,
     ) -> Result<(), String> {
-        let dt = dt.clamp(0., 0.1);
-        self.elapsed += dt;
-        self.precipitation[0] += dt * rain;
-        self.precipitation[1] += dt * snow;
+        let visible = rooms.values().any(|r| !r.vents.is_empty());
+        self.elapsed += dt.clamp(0., 0.1);
         let step = if visible { STEP } else { IDLE_STEP };
-        // When all cuts stream out, continue the thermal clock at one Hz.
-        // No field sampling or GPU transfer until a cut becomes visible.
-        if self.elapsed >= step || (visible && !self.visible) {
-            let [rain, snow] = self.precipitation.map(|v| v / self.elapsed.max(0.00001));
+        // Advect a single unquenched bed as a reference. Each cut sends
+        // its own integrated phase and heat to both surface and vapor.
+        let refresh = self.elapsed >= step || (visible && !self.visible);
+        let elapsed = f64::from(self.elapsed);
+        if refresh {
             self.model
-                .advance(f64::from(self.elapsed), rain, snow, self.reduced, visible)
+                .advance(elapsed, 0., 0., self.reduced, visible)
                 .map_err(str::to_owned)?;
             self.elapsed = 0.;
-            self.precipitation = [0.; 2];
             if visible {
                 self.upload(gpu, time)?;
             }
         }
         self.visible = visible;
+        if visible {
+            for room in rooms.values_mut() {
+                for cut in &mut room.vents {
+                    if !refresh && cut.ready {
+                        continue;
+                    }
+                    let sample = exposure.at(&room.context, cut.center);
+                    cut.heat
+                        .advance(
+                            if refresh { elapsed } else { 0. },
+                            sample.rain,
+                            sample.snow,
+                            self.reduced,
+                        )
+                        .map_err(str::to_owned)?;
+                    let data = cut.heat.uniforms(time);
+                    for handle in cut.nodes {
+                        let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+                        if let NodeKind::Mesh(m) = &mut node.kind {
+                            let slots = &mut Arc::make_mut(&mut m.materials[0])
+                                .properties_mut()
+                                .vertex_uniforms;
+                            slots[1..3].copy_from_slice(&data);
+                            slots[3] = [
+                                sample.advection[0],
+                                sample.advection[1],
+                                sample.rain,
+                                sample.snow,
+                            ];
+                        }
+                    }
+                    cut.ready = true;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -139,7 +175,8 @@ impl Magma {
         root: Object3D,
         ctx: &PitRoomContext,
         layout: &PitRoomLayout,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<Cut>, String> {
+        let mut cuts = Vec::new();
         for index in 0..layout.holes.len() {
             let Some(mesh) = fissure::build(ctx, layout, index) else {
                 continue;
@@ -155,6 +192,7 @@ impl Magma {
                 .map_err(|e| e.to_string())?;
             let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
             node.name = "Molten fissure".into();
+            let surface = handle;
 
             let geometry = environment::cards(mesh.vents)?;
             let mut material = Arc::clone(&self.vapor);
@@ -168,7 +206,15 @@ impl Magma {
             node.name = "Volcanic vapor".into();
             node.render_order = 3;
             node.frustum_culled = false;
+            let h = &layout.holes[index];
+            let seed = game_sim::grid::mix(ctx.seed, 43871 + index as u32, ctx.x, ctx.y);
+            cuts.push(Cut {
+                nodes: [surface, handle],
+                center: [(h.x0 + h.x1) * 0.5, (h.y0 + h.y1) * 0.5],
+                heat: fissure::CutHeat::new(seed),
+                ready: false,
+            });
         }
-        Ok(())
+        Ok(cuts)
     }
 }
