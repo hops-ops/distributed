@@ -65,6 +65,25 @@ impl SwashGrid {
             *m += h * v;
         }
     }
+    /// Move the surveyed equilibrium depth without losing a travelling
+    /// wave's excess volume or manufacturing momentum when the catchment
+    /// draws down. The host retains the baseline separately from the
+    /// transient bore so a changed stage cannot become a phantom wave.
+    pub fn follow_stage(&mut self, baseline: &mut [f32], mut depth_at: impl FnMut(usize) -> f32) {
+        assert_eq!(baseline.len(), self.state.len());
+        for (i, (cell, previous)) in self.state.iter_mut().zip(baseline).enumerate() {
+            let next = depth_at(i).max(0.);
+            let depth = (cell.depth + next - *previous).max(0.);
+            if depth < cell.depth {
+                let fraction = depth / cell.depth.max(0.0001);
+                cell.momentum = cell.momentum.map(|m| m * fraction);
+                cell.foam *= fraction;
+            }
+            cell.depth = depth;
+            *previous = next;
+        }
+    }
+
     pub fn advance(&mut self, dt: f32) {
         let mut left = dt.clamp(0., 1.);
         while left > 1e-6 {
@@ -418,6 +437,22 @@ mod tests {
         sea.advance(0.2);
         assert!((sea.volume() - volume - 0.1).abs() < 1e-4);
         assert!(sea.state.iter().all(|s| s.depth >= 0.));
+    }
+    #[test]
+    fn changing_equilibrium_preserves_bore_excess_and_drains_velocity() {
+        let mut grid = SwashGrid::new(2, 2, 1., vec![0.; 4], 0.4);
+        let mut baseline = [0.4; 4];
+        grid.add_water(0, 0.1, [2., 0.]);
+        let excess = grid.state[0].depth - baseline[0];
+        grid.follow_stage(&mut baseline, |_| 0.65);
+        assert!((grid.state[0].depth - baseline[0] - excess).abs() < 1e-6);
+        assert_eq!(grid.state[1].depth, baseline[1]);
+        let velocity = grid.state[0].momentum[0] / grid.state[0].depth;
+        grid.follow_stage(&mut baseline, |_| 0.08);
+        assert!((grid.state[0].depth - baseline[0] - excess).abs() < 1e-6);
+        assert!((grid.state[0].momentum[0] / grid.state[0].depth - velocity).abs() < 1e-6);
+        grid.follow_stage(&mut baseline, |_| 0.);
+        assert_eq!(grid.state[1].depth, 0.);
     }
     #[test]
     fn delayed_reservoir_conserves_inflight_volume() {

@@ -127,6 +127,11 @@ pub trait PrecipitationHost {
     fn rain_fraction(&self, _position: DVec2) -> f64 {
         1.
     }
+    /// Local fraction of peak snowfall; the default preserves the uniform
+    /// snowfall fixtures used by the original weather port.
+    fn snow_fraction(&self, _position: DVec2) -> f64 {
+        1.
+    }
     fn has_roof(&self) -> bool {
         false
     }
@@ -738,9 +743,12 @@ impl<H: PrecipitationHost> Step<'_, H> {
                         && dt > 0.
                         && p.position.y < bottom
                     {
-                        let local =
-                            snow || self.host.rain_fraction(p.position.xz()) > key_at(p.key, 12);
-                        if local {
+                        let fraction = if snow {
+                            self.host.snow_fraction(p.position.xz())
+                        } else {
+                            self.host.rain_fraction(p.position.xz())
+                        };
+                        if fraction > key_at(p.key, 12) {
                             self.finish_fall(p, snow, dt, full, bottom, sweep)?;
                         }
                     }
@@ -767,10 +775,11 @@ impl<H: PrecipitationHost> Step<'_, H> {
                 continue;
             }
             let fraction = if snow {
-                1.
+                self.host.snow_fraction(p.position.xz())
             } else {
-                self.host.rain_fraction(p.position.xz()).clamp(0., 1.)
-            };
+                self.host.rain_fraction(p.position.xz())
+            }
+            .clamp(0., 1.);
             let local_opacity = if fraction >= 1. {
                 1.
             } else {
@@ -930,6 +939,59 @@ mod tests {
         }
         assert_eq!(field.stats().rain, 0);
         assert!(field.impacts().is_empty());
+    }
+    #[test]
+    fn neighboring_rain_and_snow_bands_have_distinct_contacts() {
+        struct Mixed;
+        impl PrecipitationHost for Mixed {
+            fn rain_fraction(&self, p: DVec2) -> f64 {
+                if p.x < -1. {
+                    1.
+                } else {
+                    0.
+                }
+            }
+            fn snow_fraction(&self, p: DVec2) -> f64 {
+                if p.x > 1. {
+                    1.
+                } else {
+                    0.
+                }
+            }
+        }
+        let mut field = PrecipitationField::new(PrecipitationConfig::default()).unwrap();
+        for _ in 0..240 {
+            field
+                .update(
+                    dvec3(0., 1.65, 0.),
+                    WeatherInput {
+                        rain: 0.8,
+                        snow: 0.8,
+                        season: Season::Winter,
+                        ..Default::default()
+                    },
+                    Some(1. / 60.),
+                    &mut Mixed,
+                )
+                .unwrap();
+        }
+        assert!(field.rain().iter().any(|p| p.alpha > 0.));
+        assert!(field.snow().iter().any(|p| p.alpha > 0.));
+        assert!(field
+            .rain()
+            .iter()
+            .filter(|p| p.alpha > 0.)
+            .all(|p| p.position.x < -1.));
+        assert!(field
+            .snow()
+            .iter()
+            .filter(|p| p.alpha > 0.)
+            .all(|p| p.position.x > 1.));
+        assert!(field.impacts().iter().all(|hit| if hit.snow {
+            hit.position.x > 1.
+        } else {
+            hit.position.x < -1.
+        }));
     }
     struct Sloped {
         edge: f64,

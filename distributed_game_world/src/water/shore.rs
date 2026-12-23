@@ -301,6 +301,58 @@ impl ShoreTile {
             .collect();
         Self { cells }
     }
+    /// Only an intermittently exposed bank needs a historical survey.
+    /// Deep beds and ground beyond the maximum runup initialize directly
+    /// from the ordinary current step.
+    pub fn has_exposed_bank(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|c| (-0.16..=crate::ecology::MAX_RISE + 0.12).contains(&c.ground))
+    }
+
+    /// Recover recent inundation when a streamed tile has no current
+    /// presentation history. The host provides current, six-second-old
+    /// and eighteen-second-old stages relative to the same datum. Infer
+    /// the most recent drying time on the intervening linear segments,
+    /// without replaying hundreds of hydraulic steps at startup.
+    pub fn seed_history(&mut self, mut levels: impl FnMut(usize) -> [f32; 3]) {
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            if c.ground > crate::ecology::MAX_RISE + 0.12 {
+                continue;
+            }
+            let [now, recent, older] = levels(i);
+            let depth = now - c.ground;
+            let previous = recent - c.ground;
+            let early = older - c.ground;
+            let high = now.max(recent).max(older);
+            let age = if depth >= 0. {
+                0.
+            } else if previous > 0. {
+                6. * (-depth / (previous - depth))
+            } else if early > 0. {
+                6. + 12. * (-previous / (early - previous))
+            } else {
+                1000.
+            };
+            let capacity = (c.spill - c.ground).clamp(0., 0.08);
+            let captured = (high - c.ground).clamp(0., capacity);
+            c.held = (captured - age * 0.0006).max(depth.clamp(0., capacity));
+            c.film_age = if c.held > 0.006 { 0. } else { age };
+            c.high_water = high;
+            c.last_depth = depth;
+            let wet = (depth.max(c.held - 0.006) / 0.028).clamp(0., 1.);
+            let previous_overlap = ((high - c.ground) / 0.092).clamp(0., 1.);
+            let overlap = (depth / 0.092).clamp(0., 1.);
+            let pore_capacity = 3.8 + 0.63 * c.grain;
+            c.drain = Drainage {
+                skin: 1.25 * wet.max((-age * 1.68).exp()),
+                pore: pore_capacity * 0.55 * (-age / 6.).exp(),
+                foam: (previous_overlap - overlap).max(0.) * 0.64 * (-age / 2.9).exp(),
+                previous_overlap: overlap,
+            };
+        }
+    }
+
     pub fn advance(
         &mut self,
         dt: f32,
@@ -460,6 +512,33 @@ mod tests {
         assert!(high[1] < flooded_foam * 0.01);
         assert_eq!(high[2], 0.);
         assert_eq!(low[2], 0.);
+    }
+
+    #[test]
+    fn a_streamed_bank_recovers_recent_inundation_without_replaying_steps() {
+        let mut tile = ShoreTile::new(&[0.20; 9], &[0.; 9], 3, 0);
+        assert!(tile.has_exposed_bank());
+        tile.seed_history(|i| {
+            if i == 4 {
+                [0.18, 0.28, 0.16]
+            } else {
+                [0.18, 0.19, 0.16]
+            }
+        });
+        let wet = tile.samples().nth(4).unwrap();
+        let dry = tile.samples().next().unwrap();
+        assert!(wet[0] > 0.70 && wet[1] > 0.25, "{wet:?}");
+        assert!(dry[0] < 0.001 && dry[1] < 0.001);
+        assert_eq!(wet[2], 0.);
+        for _ in 0..400 {
+            tile.advance(0.1, FoamControls::default(), |_| ShoreForcing {
+                level: 0.18,
+                ..Default::default()
+            });
+        }
+        let dry_later = tile.samples().nth(4).unwrap();
+        assert!(dry_later[0] < 0.1 && dry_later[1] < 0.01);
+        assert!(!ShoreTile::new(&[-1.; 9], &[0.; 9], 3, 0).has_exposed_bank());
     }
 
     #[test]
