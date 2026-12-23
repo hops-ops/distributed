@@ -143,8 +143,12 @@ impl PitRenderer {
     pub fn set_follow(&self, x: f64, up: f64, y: f64, dt_ms: f64) {
         let mut inner = self.inner.borrow_mut();
         let at = inner.world(x, up, y);
-        if inner.first_person {
+        // The first sample has no previous camera target. Easing from the
+        // room origin would send the eye through the bed and props during
+        // a cold join or device recovery. Adjacent handoffs keep momentum.
+        if inner.first_person || inner.snap_follow {
             inner.follow = at;
+            inner.snap_follow = false;
         } else {
             let k = 1.0 - (-dt_ms / 120.0).exp();
             inner.follow = inner.follow.lerp(at, k);
@@ -1359,6 +1363,7 @@ struct Inner {
     bodies: HashMap<String, Body>,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
+    snap_follow: bool,
     orbit_yaw: f64,
     orbit_pitch: f64,
     distance: f64,
@@ -1464,6 +1469,7 @@ impl Inner {
             bodies: HashMap::new(),
             focus: None,
             follow: Vector3::ZERO,
+            snap_follow: habitats,
             // Camera sits south of the player, looking toward +game y.
             orbit_yaw: 0.0,
             orbit_pitch: if habitats {
@@ -1498,6 +1504,8 @@ impl Inner {
         // Adjacent rooms share one continuous phase. Distant warps can
         // alias the bounded wave lattice, so discard their local trail.
         if old.is_some_and(|(s, a, b)| seed != s || a.abs_diff(x) > 1 || b.abs_diff(y) > 1) {
+            self.snap_follow = self.environment.is_some();
+            self.dive_boom = None;
             if let Some(grid) = &mut self.grid {
                 grid.clear();
             }

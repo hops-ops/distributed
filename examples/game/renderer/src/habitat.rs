@@ -114,8 +114,8 @@ pub(crate) fn coastal_soil(
                     ((depth + 0.85) / 0.32).clamp(0., 1.) * ((0.19 - depth) / 0.19).clamp(0., 1.);
                 let patch = ((environment.patch - 0.33) / 0.40).clamp(0., 1.);
                 let patch = patch * patch * (3. - 2. * patch);
-                let shade = (0.08 + 0.60 * patch + 0.45 * scour).min(0.85)
-                    * apron * edge * exposure * band;
+                let shade =
+                    (0.08 + 0.60 * patch + 0.45 * scour).min(0.85) * apron * edge * exposure * band;
                 let mineral = match layout.biome {
                     0 => [0.31, 0.32, 0.29],
                     1 => [0.43, 0.31, 0.19],

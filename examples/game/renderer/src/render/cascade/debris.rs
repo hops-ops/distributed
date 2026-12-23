@@ -173,7 +173,12 @@ mod tests {
                 .iter()
                 .zip(&after.positions)
                 .all(|(a, b)| (a - b).abs() < 0.025));
-            let crosses = after.positions.as_chunks::<3>().0.iter().any(|v| v[0] > 20.);
+            let crosses = after
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|v| v[0] > 20.);
             moving += usize::from(crosses);
         }
         assert!(moving > 2);
