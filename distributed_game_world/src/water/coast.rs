@@ -43,7 +43,11 @@ impl TidalApron {
         let turn = (crate::fraction(key ^ 0x1395_cfeb) * 2. - 1.) * 0.72;
         let [x, y] = self.lee;
         let bent = [x - y * turn, y + x * turn];
-        let length = bent[0].hypot(bent[1]);
+        // These components are bounded unit-vector rotations. Use the
+        // identical f32 sequence on native and Wasm, just as in new().
+        // Platform hypot implementations can differ by a final bit that
+        // propagates into the collision floor and its prediction trace.
+        let length = (bent[0] * bent[0] + bent[1] * bent[1]).sqrt();
         self.lee = bent.map(|n| n / length);
         self.shear = crate::fraction(key ^ 0x8f19_2c6b) * 2. - 1.;
         self.island = true;
