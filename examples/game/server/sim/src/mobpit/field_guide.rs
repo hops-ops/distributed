@@ -44,7 +44,7 @@ pub fn volcanic_fissure(
 /// spawn point. The stricter low-water datum and metre-spaced clearance
 /// samples keep the static mark away from seasonal puddles, steep jumps,
 /// holes, solid ledges and offshore spaces outside the room.
-fn dive_site(layout: &PitRoomLayout, bed: &RoomTerrain, sites: &Sites) -> Option<[f32; 2]> {
+pub fn dive_site(layout: &PitRoomLayout, bed: &RoomTerrain, sites: &Sites) -> Option<[f32; 2]> {
     let limit = BASIN.level() - DIVE_DEPTH - 0.2;
     if !bed.heights.iter().any(|&h| h > -100. && h < limit) {
         return None;

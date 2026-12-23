@@ -76,6 +76,114 @@ fn water_is_the_same_on_both_sides_of_a_signed_room_handoff() {
 }
 
 #[test]
+fn channel_launch_and_predicted_seat_stay_clear_through_each_season() {
+    let ctx = room(6, 8);
+    let movement = RoomMovement::new(ctx);
+    let terrain = terrain(&ctx);
+    let p = [4.5; 2];
+    let support = |x, y| movement.solids.support(&terrain, x, y);
+    let mut shifted = false;
+    for tick in 0..384 {
+        let t = 1_798_011_322. + 4. * f64::from(tick);
+        let contact = WaterContact::at(&ctx, water_field(&ctx, t), t, p, false);
+        let water = WaterContact::decode(contact.encode());
+        let expected = movement.solids.launch(p, water.level, support).unwrap();
+        let mut state = PitState {
+            x: p[0],
+            y: p[1],
+            z: support(p[0], p[1]).unwrap(),
+            ambient: water.encode(),
+            ..Default::default()
+        };
+        state = movement.step(
+            state,
+            PitInput {
+                buttons: PitInput::INTERACT,
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.travel & MODE, BOAT, "stage {}, time {t}", water.level);
+        assert!((state.x - expected[0]).hypot(state.y - expected[1]) < 0.001);
+        assert!(keel_clear([state.x, state.y], water.level, support));
+        shifted |= expected != p;
+        for _ in 0..6 {
+            state = movement.step(state, PitInput::default());
+            assert_eq!(
+                state.travel & MODE,
+                BOAT,
+                "stage {}, time {t}, {state:?}, wind {:?}",
+                water.level,
+                water.velocity
+            );
+        }
+    }
+    assert!(shifted);
+}
+
+#[test]
+fn a_glancing_bow_skirts_the_launch_bank_with_a_valid_draft_until_handoff() {
+    let ctx = room(6, 8);
+    let movement = RoomMovement::new(ctx);
+    let map = terrain(&ctx);
+    let support = |x, y| movement.solids.support(&map, x, y);
+    // Sample a year of currents and the gust that previously ejected
+    // the rider beside a spit with a metre of water beneath the seat.
+    for start in (0..32)
+        .map(|i| 1_798_011_322. + 48. * f64::from(i))
+        .chain([1_798_030_655.])
+    {
+        let mut s = PitState {
+            x: 4.5,
+            y: 4.5,
+            z: support(4.5, 4.5).unwrap(),
+            ..Default::default()
+        };
+        for i in 0..165 {
+            let now = start + f64::from(i) / 30.;
+            let contact = WaterContact::at(&ctx, water_field(&ctx, now), now, [s.x, s.y], false);
+            s.ambient = contact.encode();
+            let input = if i < 6 {
+                PitInput {
+                    buttons: if i == 0 { PitInput::INTERACT } else { 0 },
+                    ..Default::default()
+                }
+            } else {
+                let dy = (arena::HALF - s.y).max(2.);
+                let k = 127. / dy.hypot(s.x);
+                PitInput {
+                    mx: (-s.x * k).round() as i8,
+                    my: (dy * k).round() as i8,
+                    ..Default::default()
+                }
+            };
+            let next = movement.step(s, input);
+            assert_eq!(
+                next.travel & MODE,
+                BOAT,
+                "{start} frame {i} from {s:?} to {next:?}"
+            );
+            assert!(keel_clear(
+                [next.x, next.y],
+                WaterContact::decode(s.ambient).level,
+                support
+            ));
+            if i > 0 {
+                assert!((next.x - s.x).hypot(next.y - s.y) < arena::MAX_SPEED * arena::DT + 0.01);
+            }
+            s = next;
+            if crossing(s.x, s.y).is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            crossing(s.x, s.y),
+            Some((0, 1)),
+            "stalled at {start}: {s:?}"
+        );
+    }
+}
+
+#[test]
 fn a_skiff_and_a_diver_keep_support_through_a_real_deep_gate() {
     let a = room(6, 8);
     let b = room(6, 9);
@@ -236,6 +344,7 @@ fn shoals_reject_launch_and_beach_a_vessel_before_the_middle_runs_dry() {
             .map(|g| g.height)
     };
     let mut samples = 0;
+    let mut beside = 0;
     for ix in -34..=34 {
         for iy in -34..=34 {
             let p = [ix as f32 * 0.5, iy as f32 * 0.5];
@@ -262,7 +371,14 @@ fn shoals_reject_launch_and_beach_a_vessel_before_the_middle_runs_dry() {
                     ..Default::default()
                 },
             );
-            assert_ne!(launch.travel & MODE, BOAT);
+            if launch.travel & MODE == BOAT {
+                assert!((launch.x - x).hypot(launch.y - y) < arena::PLAYER_RADIUS);
+                assert!(keel_clear([launch.x, launch.y], water.level, bed));
+                assert!(movement.solids.fits([launch.x, launch.y]));
+                beside += 1;
+            } else {
+                samples += 1;
+            }
             let moored = movement.step(
                 PitState {
                     travel: BOAT,
@@ -272,10 +388,12 @@ fn shoals_reject_launch_and_beach_a_vessel_before_the_middle_runs_dry() {
                 PitInput::default(),
             );
             assert_ne!(moored.travel & MODE, BOAT);
-            samples += 1;
         }
     }
-    assert!(samples > 0);
+    assert!(
+        samples > 0 && beside > 0,
+        "rejected {samples}, seated {beside}"
+    );
 }
 
 #[test]

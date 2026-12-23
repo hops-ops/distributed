@@ -1870,6 +1870,7 @@ impl Inner {
             if self.environment.is_some() && entity.mine && entity.kind == "player" {
                 self.clock.travel = entity.travel & game_sim::mobpit::living::MODE;
                 self.clock.feet = [entity.x, entity.y, entity.z];
+                self.clock.contact = entity.ambient;
                 self.audio_velocity = [entity.vx, entity.vy];
                 entity.k = String::from("controlled");
             }
@@ -2792,12 +2793,6 @@ impl Inner {
                     env.cycle.weather.clock.season = (year * 4.) as u8 % 4;
                     env.cycle.weather.clock.day = 1 + ((year * 365.) as u32 + 90) % 365;
                 }
-                env.water.sync_surface(
-                    &mut self.gpu,
-                    &self.rooms,
-                    origin,
-                    column.is_some_and(|w| w.level > eye.y as f32),
-                )?;
             }
             let boss_distance = self
                 .focus
@@ -2847,7 +2842,16 @@ impl Inner {
                 .map_err(|e| e.to_string())?
                 .position;
             if let Some(origin) = self.focus {
-                let (wave_time, state) = env.water.sea_frame();
+                // The camera column was resolved against the current uploaded
+                // wave frame by Environment::advance. The underside and
+                // skiff probes use that same frame before rendering.
+                env.water.sync_surface(
+                    &mut self.gpu,
+                    &self.rooms,
+                    origin,
+                    env.camera_water_depth(eye) > 0.,
+                )?;
+                let visual = env.water.visual_surface();
                 env.surf.advance(
                     &mut self.gpu,
                     &self.rooms,
@@ -2855,8 +2859,7 @@ impl Inner {
                     eye,
                     self.follow,
                     self.clock.seconds,
-                    wave_time,
-                    state,
+                    &visual,
                     (dt_ms * 0.001) as f32,
                     self.clock.reduced,
                     &self.vessels,
@@ -3148,7 +3151,7 @@ impl Inner {
                             let [dx, dy] = [x, -z].map(|v| ((v + 20.) / 40.).floor() as i32);
                             let room = self.rooms.get(&(rx + dx, ry + dy))?;
                             let local = [x as f32 - dx as f32 * 40., -z as f32 - dy as f32 * 40.];
-                            let (bed, _) = room.terrain.surface(local[0], local[1])?;
+                            let bed = room.living.support(&room.terrain, local[0], local[1])?;
                             let level = room.living.field.at(game_sim::mobpit::living::uv(local));
                             Some((f64::from(bed), f64::from(level)))
                         },

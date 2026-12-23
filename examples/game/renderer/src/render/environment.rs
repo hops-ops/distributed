@@ -416,6 +416,9 @@ impl Environment {
         }));
         self.water
             .advance(gpu, dt, wind, self.air.rain, self.air.frost)?;
+        if let Some(column) = &mut self.submerged {
+            column.update_surface(&self.water.visual_surface());
+        }
         self.hearth
             .advance(dt, wind, self.air.rain + self.air.snow * 0.55);
         let [a, b, c, d, e] = self.hearth.heat();

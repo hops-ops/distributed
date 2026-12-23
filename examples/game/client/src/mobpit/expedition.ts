@@ -23,7 +23,7 @@ export type ExpeditionInfo = {
 	design?: boolean;
 	airborne: number;
 	vent?: XY;
-	deep?: XY;
+	deep?: XY | null;
 	storm?: XY;
 	year: number;
 	smithing: boolean;
@@ -108,7 +108,6 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 	let origin: XY | undefined;
 	let turn = target !== undefined;
 	let info: ExpeditionInfo | undefined;
-	let divePoint: XY | undefined;
 	let previous = '';
 	let refreshed = 0;
 	let lastSample = 0;
@@ -170,10 +169,6 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 			turn = true;
 			announce('House marked · L to change landmark');
 		},
-		setDivePoint(point?: {x: number; y: number}) {
-			divePoint = point && [point.x, point.y];
-			if (info) info.deep = divePoint;
-		},
 		sample() {
 			if (paused?.()) reset();
 			const result = { interact: f || tap, dive: x || hold, dash };
@@ -208,7 +203,6 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					previous = packet;
 				}
 				info = JSON.parse(view.worldInfo()) as ExpeditionInfo;
-				info.deep = divePoint;
 				if (!info.epoch) return;
 				if (markedHome && !info.design) {
 					markedHome = undefined;

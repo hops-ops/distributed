@@ -7,12 +7,12 @@ pub(super) use grid::Grid;
 mod splash;
 use crate::hydrology::{self, Sheet, Water};
 use distributed_game_world::water::{
-    boats::HullDisplacement,
+    boats::{vessel_pose, HullDisplacement},
     interaction::{
         self, HullPose, Impact, Impacts, Priority, Splashes, Walker, WalkerSample, MAX_IMPACTS,
     },
     shore::FoamControls,
-    spectral::{Ocean, SeaState, CELLS},
+    spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, CELLS},
 };
 use fft::GpuOcean;
 use splash::Spray;
@@ -52,6 +52,85 @@ struct Footfall {
     offset: [f32; 2],
 }
 
+/// Geometry sampled from the last successful wave upload. The GPU path
+/// lazily mirrors only displacement when a contact needs it; the CPU fallback
+/// reuses its existing exact bilinear FFT cells. Neither requires readback.
+struct UploadedWaves {
+    time: f32,
+    state: SeaState,
+    gpu: bool,
+    prepared: std::cell::OnceCell<GeometryFrame>,
+}
+
+pub(super) struct VisualSurface<'a> {
+    state: SeaState,
+    frame: Option<&'a UploadedWaves>,
+    spectrum: &'a Spectrum,
+    cells: Option<&'a [Cell]>,
+    shore: &'a ShoreAtlas,
+    contacts: &'a Impacts,
+    real_time: f32,
+    wind: f32,
+}
+
+impl VisualSurface<'_> {
+    pub fn state(&self) -> SeaState {
+        self.state
+    }
+
+    fn spectrum(&self, point: [f32; 2], depth: f32, ice: f32) -> f32 {
+        if let Some(cells) = self.cells {
+            geometry_grid_height(cells, point, depth, ice)
+        } else {
+            self.frame.map_or(0., |frame| {
+                frame
+                    .prepared
+                    .get_or_init(|| self.spectrum.geometry_frame(frame.time, frame.state))
+                    .height(point, depth, ice)
+            })
+        }
+    }
+
+    /// Drawn water height at a physical (periodic) metre coordinate. Use
+    /// uploaded shoreline stage/ice/history, the same smooth shoal, runup
+    /// and contact envelopes as the shader. Hull pressure is excluded to
+    /// avoid feeding the boat's own displacement back into its buoyancy.
+    pub fn height(&self, point: [f32; 2], datum: f32, bed: f32) -> f32 {
+        let shore = self.shore.visual_sample(point);
+        let level = shore.level.unwrap_or(datum);
+        let depth = level - bed;
+        let spectral = self.spectrum(point, depth, shore.ice);
+        let contact = self
+            .contacts
+            .events()
+            .iter()
+            .map(|&event| interaction::ripple(event, point, self.real_time, PHASE_PERIOD))
+            .sum::<f32>();
+        let swash = if depth < 0.23 {
+            let q = point.map(|v| v * std::f32::consts::TAU / PHASE_PERIOD);
+            let t = self.real_time;
+            let group = 0.58 + 0.42 * (q[0] * 35. + q[1] * 21. - t * 0.68).cos();
+            let runup = 0.016 * (t * 0.19 + q[0] * 4. + q[1] * 3.).sin()
+                + shore.rain * 0.021
+                + (q[0] * 134. + q[1] * 80. - t * 2.12).sin()
+                    * group
+                    * (0.038 + 0.044 * self.wind)
+                    * (1. - shore.flow * 0.41);
+            let u = ((depth - 0.04) / 0.19).clamp(0., 1.);
+            runup * (1. - u * u * (3. - 2. * u)) * (1. - shore.ice)
+        } else {
+            0.
+        };
+        let wave = spectral + (contact * (1. - shore.ice) + swash) * (1. - 0.8 * shore.ice);
+        let raised = if shore.held > 0.001 {
+            (depth + wave).max(shore.held)
+        } else {
+            depth + wave
+        };
+        bed + raised
+    }
+}
+
 pub(super) struct WaterRenderer {
     material: Arc<Material>,
     sheet: Option<Object3D>,
@@ -72,6 +151,7 @@ pub(super) struct WaterRenderer {
     real_time: f32,
     step: f32,
     state: SeaState,
+    uploaded: Option<UploadedWaves>,
     profile: Option<SeaState>,
     actors: HashMap<String, ActorContact>,
     footfall: Footfall,
@@ -155,6 +235,7 @@ impl WaterRenderer {
             real_time: 0.,
             step: 1.,
             state: SeaState::HARBOR,
+            uploaded: None,
             profile: None,
             actors: HashMap::new(),
             footfall: Footfall::default(),
@@ -171,6 +252,7 @@ impl WaterRenderer {
             self.seed = ctx.seed;
             self.drawn.clear();
             self.ocean = Ocean::new(ctx.seed);
+            self.uploaded = None;
             self.reseed_gpu = true;
             self.shore = ShoreAtlas::new();
             self.impacts = Impacts::default();
@@ -212,7 +294,8 @@ impl WaterRenderer {
                 ocean.advance(gpu, self.time, elapsed, self.state)
             });
             self.reseed_gpu = false;
-            if !matches!(gpu_result, Some(Ok(()))) {
+            let uploaded_gpu = matches!(gpu_result, Some(Ok(())));
+            if !uploaded_gpu {
                 self.gpu_ocean = None;
                 let cells = self.ocean.update(self.time, elapsed, self.state);
                 let mut bytes = vec![0; CELLS * 32];
@@ -224,6 +307,12 @@ impl WaterRenderer {
                     .write(gpu.renderer(), 0, &bytes)
                     .map_err(|e| e.to_string())?;
             }
+            self.uploaded = Some(UploadedWaves {
+                time: self.time,
+                state: self.state,
+                gpu: uploaded_gpu,
+                prepared: std::cell::OnceCell::new(),
+            });
         }
         if self
             .shore
@@ -506,13 +595,12 @@ impl WaterRenderer {
         }
         // Sample the largest visible crests only when a contact begins.
         // All drops in that local crown share the free-water elevation.
-        let wave = self
-            .ocean
-            .spectrum
-            .probe(event.position[0], event.position[1], self.time, self.state)
-            .height
+        let visual = self.visual_surface();
+        let ice = self.shore.visual_sample(event.position).ice;
+        let wave = visual
+            .spectrum(event.position, depth, ice)
             .clamp(-0.085, 0.085);
-        let level = level + wave * (depth / 0.24).clamp(0., 1.);
+        let level = level + wave;
         self.splashes.emit(event, level, priority);
     }
     pub fn impact(
@@ -546,17 +634,37 @@ impl WaterRenderer {
         }
     }
     pub fn buoyancy(&self, ctx: &PitRoomContext, x: f32, y: f32, heading: f32) -> HullPose {
-        interaction::buoyancy(
-            &self.ocean.spectrum,
-            hydrology::phase(ctx, x, y).map(|p| p * ROOM_SIZE),
-            heading,
-            [1., 0.5, 0.1],
-            self.time,
-            self.state,
-        )
+        let phase = hydrology::phase(ctx, x, y).map(|p| p * ROOM_SIZE);
+        let visual = self.visual_surface();
+        let pose = vessel_pose(phase, heading, 1., 0.5, 0.1, |p| {
+            (visual.spectrum(p, 1., 0.), -0.1)
+        });
+        HullPose {
+            heave: pose.height,
+            pitch: pose.pitch,
+            roll: pose.roll,
+            wet_fraction: pose.submerged,
+        }
     }
-    pub fn sea_frame(&self) -> (f32, SeaState) {
-        (self.time, self.state)
+
+    pub fn visual_surface(&self) -> VisualSurface<'_> {
+        VisualSurface {
+            frame: self.uploaded.as_ref().filter(|frame| frame.gpu),
+            spectrum: &self.ocean.spectrum,
+            cells: self
+                .uploaded
+                .as_ref()
+                .filter(|frame| !frame.gpu)
+                .map(|_| self.ocean.cells()),
+            state: self
+                .uploaded
+                .as_ref()
+                .map_or(self.state, |frame| frame.state),
+            shore: &self.shore,
+            contacts: &self.impacts,
+            real_time: self.real_time,
+            wind: self.state.wind,
+        }
     }
     pub fn gpu_fft_enabled(&self) -> bool {
         self.gpu_ocean.is_some()

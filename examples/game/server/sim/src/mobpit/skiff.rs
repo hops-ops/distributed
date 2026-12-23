@@ -70,6 +70,60 @@ impl SkiffClearance {
         !boat_swept_blocked(p, p, self.at(p).iter().copied(), self.open, false)
     }
 
+    /// Lower the hull beside a wader when the dry lip of a bank just
+    /// touches the bow. Stay within the existing player's footprint and
+    /// sweep the full hull to the seat. Solids can never be sidestepped.
+    /// Prefer the current point, otherwise seat over the deepest clear bed.
+    pub fn launch(
+        &self,
+        from: [f32; 2],
+        level: f32,
+        support: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Option<[f32; 2]> {
+        let wet =
+            |h: f32| h >= super::drainage::REEF_FLOOR - 0.01 && level - h >= living::EMBARK_DEPTH;
+        if !support(from[0], from[1]).is_some_and(wet) || !self.fits(from) {
+            return None;
+        }
+        // A threshold launch can immediately scrape back onto the bank
+        // before the first stroke. Prefer twelve centimetres of clearance
+        // beyond the moving draft when a deeper seat is within reach.
+        if living::keel_clear(from, level - 0.12, &support) {
+            return Some(from);
+        }
+        const R: f32 = arena::PLAYER_RADIUS * 0.70;
+        const D: f32 = R * std::f32::consts::FRAC_1_SQRT_2;
+        let mut best = living::keel_clear(from, level, &support).then_some(from);
+        let mut lowest = best
+            .and_then(|[x, y]| support(x, y))
+            .unwrap_or(f32::INFINITY);
+        for [u, v] in [[R, 0.], [D, D], [0., R], [-D, D]] {
+            for sign in [-1., 1.] {
+                let [x, y] = [from[0] + sign * u, from[1] + sign * v];
+                // Never move a handoff into a different authoritative room.
+                if super::crossing(x, y).is_some() {
+                    continue;
+                }
+                let Some(h) = support(x, y).filter(|&h| h < lowest && wet(h)) else {
+                    continue;
+                };
+                if living::keel_clear([x, y], level, &support)
+                    && !boat_swept_blocked(
+                        from,
+                        [x, y],
+                        self.at([x, y]).iter().copied(),
+                        self.open,
+                        false,
+                    )
+                {
+                    lowest = h;
+                    best = Some([x, y]);
+                }
+            }
+        }
+        best
+    }
+
     pub(super) fn at(&self, [x, y]: [f32; 2]) -> &[Circle] {
         // Include a complete input tick of travel so the sweep cannot
         // cross into a neighbouring solid before collecting its footprint.
@@ -104,6 +158,62 @@ impl SkiffClearance {
                 }
             }
             solids
+        })
+    }
+}
+
+impl super::RoomMovement {
+    /// Remove only motion into the bank. Quantize and re-test the slide,
+    /// including the swept wall and obstacle envelope. A near head-on
+    /// impact in deep water stops at the last floating pose. A grounding
+    /// in wading depth or a receding tide can still beach the craft.
+    pub(super) fn skirt_bank(
+        &self,
+        state: super::PitState,
+        next: super::PitState,
+        level: f32,
+        shoal: [f32; 2],
+    ) -> Option<super::PitState> {
+        let from = [state.x, state.y];
+        let support = |x, y| {
+            self.ground
+                .ground_at([x, y], super::GROUND_MASK)
+                .map(|g| g.height)
+        };
+        if !living::keel_clear(from, level, support) {
+            return None;
+        }
+        let [nx, ny, _] = super::ground(&self.ground, shoal[0], shoal[1]).1;
+        let d = nx * nx + ny * ny;
+        let dx = next.x - state.x;
+        let dy = next.y - state.y;
+        if d > 1e-9 {
+            let along = (dx * ny - dy * nx) / d;
+            let tangent = [ny * along, -nx * along];
+            let solids = self.solids.at(from);
+            for scale in [1., 0.5, 0.25] {
+                let [x, y] = tangent.map(|v| v * scale);
+                let candidate = super::canonicalize(super::PitState {
+                    x: state.x + x,
+                    y: state.y + y,
+                    vx: x / arena::DT,
+                    vy: y / arena::DT,
+                    ..next
+                });
+                let to = [candidate.x, candidate.y];
+                if living::keel_clear(to, level, support)
+                    && !boat_swept_blocked(from, to, solids.iter().copied(), self.open, true)
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+        // No safe tangential movement. Allow the passenger to step out
+        // only near a real landing, never into deep water.
+        (level - support(state.x, state.y)? > living::EMBARK_DEPTH).then_some(super::PitState {
+            vx: 0.,
+            vy: 0.,
+            ..state
         })
     }
 }

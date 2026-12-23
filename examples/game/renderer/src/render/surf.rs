@@ -6,7 +6,7 @@ use distributed_game_world::water::{
     boats::{vessel_pose, DriftingWake, HullDisplacement, VesselPose, Wake},
     breaker::{Breaker, BreakerState, SwellFront},
     hydraulics::SwashGrid,
-    spectral::{SeaState, Spectrum, SWELL_HEADING},
+    spectral::{SeaState, SWELL_HEADING},
 };
 use game_sim::mobpit::{drainage, living};
 mod boat;
@@ -80,7 +80,7 @@ impl Survey<'_> {
         let chunk = self.rooms.get(&room)?;
         let x = (p[0] - f64::from(room.0) * f64::from(ROOM_SIZE)) as f32;
         let y = (-p[1] - f64::from(room.1) * f64::from(ROOM_SIZE)) as f32;
-        let (bed, _) = chunk.terrain.surface(x, y)?;
+        let bed = chunk.living.support(&chunk.terrain, x, y)?;
         let level = chunk.living.field.at(living::uv([x, y]));
         Some(Sample {
             room,
@@ -239,7 +239,6 @@ struct Boat {
 }
 pub(super) struct Surf {
     seed: u32,
-    spectrum: Spectrum,
     front: SwellFront,
     sites: Vec<Strand>,
     states: HashMap<(i32, i32, u8, u8), BreakerState>,
@@ -419,7 +418,6 @@ impl Surf {
         material.roughness = 0.78;
         Ok(Self {
             seed: 0,
-            spectrum: Spectrum::new(0),
             front: SwellFront::new(0),
             sites: Vec::new(),
             states: HashMap::new(),
@@ -568,20 +566,19 @@ impl Surf {
         eye: Vector3,
         listener: Vector3,
         seconds: f64,
-        wave_time: f32,
-        sea: SeaState,
+        visual: &water::VisualSurface<'_>,
         dt: f32,
         reduced_motion: bool,
         vessels: &[VesselFrame],
     ) -> Result<(), String> {
         let dt = dt.clamp(0., 0.1);
+        let sea = visual.state();
         self.clock += f64::from(dt);
         self.impacts.clear();
         self.hulls.clear();
         let shift = world_origin(origin);
         if self.seed != origin.0 {
             self.seed = origin.0;
-            self.spectrum = Spectrum::new(origin.0);
             self.front = SwellFront::new(origin.0);
             self.sites.clear();
             self.states.clear();
@@ -764,16 +761,12 @@ impl Surf {
                 y: s.room.1,
             };
             let phase = crate::hydrology::phase(&ctx, s.x, s.y).map(|q| q * ROOM_SIZE);
-            let wave = self
-                .spectrum
-                .probe(phase[0], phase[1], wave_time, sea)
-                .height
-                * ((s.level - s.bed) / 0.24).clamp(0., 1.);
+            let level = visual.height(phase, s.level, s.bed);
             let breaker = support
                 .iter()
                 .flatten()
                 .fold(0_f32, |h, crest| h.max(crest.height_at(p)));
-            s.level + wave + breaker
+            level + breaker
         };
         for vessel in nearest {
             let at = [vessel.position.x as f32, vessel.position.z as f32];

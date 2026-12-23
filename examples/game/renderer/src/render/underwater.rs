@@ -10,6 +10,9 @@ const VECTORS: usize = 3;
 pub(crate) struct UnderwaterFrame {
     /// Actual water surface height at the camera, including local wave motion.
     pub level: f32,
+    /// Undisturbed authority stage and periodic visual coordinates.
+    pub datum: f32,
+    pub phase: [f32; 2],
     /// Terrain or basin floor immediately below the camera.
     pub bed: f32,
     /// Zero is turbid water, one is clear water.
@@ -19,6 +22,12 @@ pub(crate) struct UnderwaterFrame {
     /// Local flow in rendered horizontal metres per second.
     pub flow: [f32; 2],
     pub reduced_motion: bool,
+}
+
+impl UnderwaterFrame {
+    pub(super) fn update_surface(&mut self, surface: &water::VisualSurface<'_>) {
+        self.level = surface.height(self.phase, self.datum, self.bed);
+    }
 }
 
 pub(super) struct Underwater {

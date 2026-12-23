@@ -23,7 +23,9 @@ use std::cell::RefCell;
 
 pub mod drainage;
 mod field_guide;
-pub use field_guide::{field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark};
+pub use field_guide::{
+    dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
+};
 mod storm_chart;
 pub use storm_chart::{storm_chart, StormChart, StormChartFn, StormPath, StormPoint, StormQuery};
 pub mod living;
@@ -275,15 +277,29 @@ impl RoomMovement {
             && !water.solid
             && water.level - floor >= living::EMBARK_DEPTH;
         let point = [next.x, next.y];
-        let sailing = state.travel & living::MODE == living::BOAT;
-        // A shoal can catch the bow before the player's centre reaches
-        // it. Beach into the same wading or swimming state as an exit.
-        let hull_clear = (!boarding || self.solids.fits(point))
-            && (!(boarding || sailing)
-                || living::keel_clear(point, water.level, |x, y| {
-                    self.ground.ground_at([x, y], GROUND_MASK).map(|g| g.height)
-                }));
-        water.float(state, input, next, floor, hull_clear)
+        let support = |x, y| self.ground.ground_at([x, y], GROUND_MASK).map(|g| g.height);
+        if boarding {
+            let launch = self.solids.launch(point, water.level, support);
+            let mut result = water.float(state, input, next, floor, launch.is_some());
+            // Change the pivot only on a successful mount (never during
+            // a jump, dive, ordinary steering, or a rejected command).
+            if let Some([x, y]) = launch.filter(|_| result.travel & living::MODE == living::BOAT) {
+                result.x = x;
+                result.y = y;
+                result = canonicalize(result);
+            }
+            return result;
+        }
+        if state.travel & living::MODE == living::BOAT {
+            if let Some(hit) = living::shoal(point, water.level, support) {
+                if let Some(slid) = self.skirt_bank(state, next, water.level, hit) {
+                    let bed = ground(&self.ground, slid.x, slid.y).0;
+                    return water.float(state, input, slid, bed, true);
+                }
+                return water.float(state, input, next, floor, false);
+            }
+        }
+        water.float(state, input, next, floor, true)
     }
 }
 

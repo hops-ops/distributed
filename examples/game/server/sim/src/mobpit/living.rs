@@ -256,11 +256,19 @@ pub const SKIFF_CLEARANCE_RADIUS: f32 = 1.52;
 ///
 /// The regular ring spacing is at most one terrain sample. A full tick of
 /// rowing past a transfer line still fits inside the shared terrain apron.
-pub fn keel_clear(
+pub(super) fn keel_clear(
+    p: [f32; 2],
+    level: f32,
+    support: impl FnMut(f32, f32) -> Option<f32>,
+) -> bool {
+    shoal(p, level, support).is_none()
+}
+
+pub(super) fn shoal(
     [x, y]: [f32; 2],
     level: f32,
     mut support: impl FnMut(f32, f32) -> Option<f32>,
-) -> bool {
+) -> Option<[f32; 2]> {
     const HALF: f32 = arena::HALF + super::PASSAGE;
     const QUADRANT: [[f32; 2]; 4] = [
         [1., 0.],
@@ -268,24 +276,28 @@ pub fn keel_clear(
         [std::f32::consts::FRAC_1_SQRT_2; 2],
         [0.382_683_43, 0.923_879_5],
     ];
-    let mut clear = |a: f32, b: f32, radius: f32, draft: f32| {
+    let mut probe = |a: f32, b: f32, radius: f32, draft: f32| {
         // A local prediction can wait at the outermost edge of its
         // overlap after authority has already crossed into the next room.
         let u = (x + a * radius).clamp(-HALF, HALF);
         let v = (y + b * radius).clamp(-HALF, HALF);
-        support(u, v)
-            .is_some_and(|bed| bed >= super::drainage::REEF_FLOOR - 0.01 && level - bed >= draft)
+        (!support(u, v)
+            .is_some_and(|bed| bed >= super::drainage::REEF_FLOOR - 0.01 && level - bed >= draft))
+        .then_some([u, v])
     };
     for (i, [a, b]) in QUADRANT.into_iter().enumerate() {
         for [u, v] in [[a, b], [-b, a], [-a, -b], [b, -a]] {
-            if (i % 2 == 0 && !clear(u, v, SKIFF_HALF_WIDTH, SKIFF_HULL_DRAFT - 0.02))
-                || !clear(u, v, SKIFF_HALF_LENGTH, SKIFF_HULL_DRAFT - 0.13)
-            {
-                return false;
+            if i % 2 == 0 {
+                if let Some(hit) = probe(u, v, SKIFF_HALF_WIDTH, SKIFF_HULL_DRAFT - 0.02) {
+                    return Some(hit);
+                }
+            }
+            if let Some(hit) = probe(u, v, SKIFF_HALF_LENGTH, SKIFF_HULL_DRAFT - 0.13) {
+                return Some(hit);
             }
         }
     }
-    true
+    None
 }
 
 pub const FOOT: u8 = 0;

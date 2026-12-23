@@ -34,6 +34,7 @@ pub(super) struct RoomLife {
     pub sites: Sites,
     pub(super) fuel: std::cell::OnceCell<Box<living::FuelSurvey>>,
     skiff: game_sim::mobpit::SkiffClearance,
+    dive: std::cell::OnceCell<Option<[f32; 2]>>,
     pub cracks: u64,
     pub field: WaterField,
     pub forge: Workshop,
@@ -58,12 +59,17 @@ pub(super) struct RoomLife {
 }
 
 impl RoomLife {
+    pub fn support(&self, terrain: &RoomTerrain, x: f32, y: f32) -> Option<f32> {
+        self.skiff.support(terrain, x, y)
+    }
+
     pub fn new(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain) -> Self {
         let sites = Sites::new(ctx, layout, terrain);
         Self {
             sites,
             fuel: std::cell::OnceCell::new(),
             skiff: game_sim::mobpit::SkiffClearance::new(*ctx, layout, &sites),
+            dive: std::cell::OnceCell::new(),
             cracks: 0,
             field: WaterField([game_sim::mobpit::drainage::BASIN.level(); 4]),
             forge: Workshop::default(),
@@ -238,6 +244,7 @@ pub(super) struct Clock {
     pub reduced: bool,
     pub travel: u8,
     pub feet: [f32; 3],
+    pub contact: u32,
     preview: f64,
     preview_origin: Option<[f64; 2]>,
     storm_at: Option<[f64; 2]>,
@@ -417,7 +424,7 @@ impl Clock {
             eye.x as f32 - dx as f32 * ROOM_SIZE,
             -eye.z as f32 - dy as f32 * ROOM_SIZE,
         ];
-        let bed = room.terrain.surface(p[0], p[1])?.0;
+        let bed = room.living.support(&room.terrain, p[0], p[1])?;
         let ctx = &room.context;
         let contact = living::WaterContact::at(
             ctx,
@@ -433,6 +440,8 @@ impl Clock {
         let water = game_sim::mobpit::drainage::survey(ctx.seed, (ctx.x, ctx.y), p[0], p[1]);
         Some(environment::UnderwaterFrame {
             level: contact.level,
+            datum: contact.level,
+            phase: crate::hydrology::phase(ctx, p[0], p[1]).map(|v| v * ROOM_SIZE),
             bed,
             clarity: (0.54 + 0.41 * water.sea - 0.24 * water.flow).clamp(0.12, 1.),
             temperature: 1. - sky,
@@ -501,8 +510,11 @@ impl Clock {
         let front = Front::at(ctx.seed, global, self.seconds);
         let r = &room.living;
         let sites = &r.sites;
-        let stage = r.field.at(living::uv(p));
-        let bed = room.terrain.surface(x, y).map(|h| h.0);
+        // Boarding uses the same contact as the next predicted step.
+        // The presentation clock can be ahead during a first observation.
+        let contact = (self.contact != 0).then(|| living::WaterContact::decode(self.contact));
+        let stage = contact.map_or_else(|| r.field.at(living::uv(p)), |c| c.level);
+        let bed = r.support(&room.terrain, x, y);
         let depth = bed.map_or(0., |h| (stage - h).max(0.));
         let cold = living::cold(ctx.seed, global, self.seconds);
         let hydro = living::runoff(ctx.seed, global, self.seconds);
@@ -538,7 +550,15 @@ impl Clock {
         } else if self.travel == living::BOAT {
             "F  Leave skiff".to_owned()
         } else if depth >= living::EMBARK_DEPTH {
-            if !r.skiff.fits(p) {
+            if contact.is_none() {
+                ""
+            } else if contact.is_some_and(|c| c.solid) {
+                "Ice at the waterline"
+            } else if r
+                .skiff
+                .launch(p, stage, |u, v| r.support(&room.terrain, u, v))
+                .is_none()
+            {
                 "Move into open water to board"
             } else if depth > living::DIVE_DEPTH {
                 "X  Dive    F  Board skiff"
@@ -608,11 +628,16 @@ impl Clock {
             .as_ref()
             .and_then(cascade::RoomCascade::conditions);
         let home = nearest_home(room, rooms, p, design);
+        // Only survey when a player enters. The static low-water mark
+        // uses the same bed and collision exclusions as the atlas.
+        let dive = r
+            .dive
+            .get_or_init(|| game_sim::mobpit::dive_site(&room.layout, &room.terrain, sites));
         let origin = living::world(ctx, [0.; 2]);
         let storm = self.storm_at.map(|s| [s[0] - origin[0], s[1] - origin[1]]);
         serde_json::json!({
             "action":action,"mode":self.travel,"depth":depth,"submerged":(stage-z-if self.travel==living::DIVE {0.72}else{1.6}).max(0.),
-            "storm":storm,"level":stage,"garden":sites.garden.map(|site|site.center),
+            "storm":storm,"deep":dive,"level":stage,"garden":sites.garden.map(|site|site.center),
             "smithy":sites.smithy, "tree":sites.tree,"orchard":orchard,"fall":fall,"cascade":flow,
             "home":home.as_ref().map(|h|h.point),"homeRoom":home.as_ref().map(|h|h.owner),
             "design":design,"localHome":home.is_some_and(|h|h.owner==[ctx.x,ctx.y]),

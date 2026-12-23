@@ -187,6 +187,16 @@ impl RoomShore {
     }
 }
 
+/// The exact quantized shoreline inputs used by the drawn water surface.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct VisualShore {
+    pub level: Option<f32>,
+    pub held: f32,
+    pub ice: f32,
+    pub rain: f32,
+    pub flow: f32,
+}
+
 pub(crate) struct ShoreAtlas {
     rooms: Vec<Option<RoomShore>>,
     clock: u64,
@@ -225,6 +235,88 @@ impl ShoreAtlas {
         // in place. No data beyond the occupied prefix needs uploading.
         let n = self.rooms.iter().take_while(|room| room.is_some()).count();
         &self.bytes[..4 * (SHORE_LOOKUP + n * SHORE_CELLS)]
+    }
+
+    /// Sample the packed atlas at the same phase, including interpolation
+    /// across signed room edges, as `water/shore.wgsl`.
+    pub(crate) fn visual_sample(&self, point: [f32; 2]) -> VisualShore {
+        let word = |index: usize| {
+            u32::from_le_bytes(self.bytes[4 * index..4 * index + 4].try_into().unwrap())
+        };
+        let float = |index| f32::from_bits(word(index));
+        let slot = |[x, y]: [i32; 2]| {
+            let index = y.rem_euclid(32) as usize * 32 + x.rem_euclid(32) as usize;
+            word(index)
+                .checked_sub(1)
+                .map(|n| n as usize)
+                .filter(|&n| n < SHORE_SLOTS)
+        };
+        let uv = point.map(|v| v / ROOM_SIZE);
+        let room = uv.map(|v| v.floor() as i32);
+        let f = uv.map(|v| v - v.floor());
+        let quad = |n: usize, offset: usize| {
+            WaterField(std::array::from_fn(|i| {
+                float(ROOM_HEADERS + n * ROOM_HEADER + offset + i)
+            }))
+            .at(f)
+        };
+        let owner = slot(room);
+        let level = owner.map(|n| BASIN.level() + quad(n, 0));
+        let p = point.map(|v| v - 0.5);
+        let base = p.map(|v| v.floor() as i32);
+        let fraction = p.map(|v| v - v.floor());
+        let sample = |[x, y]: [i32; 2]| {
+            let [x, y] = [x, y].map(|v| v.rem_euclid((SHORE_SIZE * 32) as i32) as usize);
+            let Some(n) = slot([(x / SHORE_SIZE) as i32, (y / SHORE_SIZE) as i32]) else {
+                return [0.; 3];
+            };
+            let cell = (y % SHORE_SIZE) * SHORE_SIZE + x % SHORE_SIZE;
+            let offset = (SHORE_LOOKUP + n * SHORE_CELLS + cell) * 4;
+            let flow = self.rooms[n].as_ref().map_or(0., |r| r.current[cell]);
+            [
+                f32::from(self.bytes[offset + 2]) * 0.125 / 255.,
+                f32::from(self.bytes[offset + 3]) / 255.,
+                flow,
+            ]
+        };
+        let samples = [
+            sample(base),
+            sample([base[0] + 1, base[1]]),
+            sample([base[0], base[1] + 1]),
+            sample([base[0] + 1, base[1] + 1]),
+        ];
+        let [held, ice, flow] =
+            std::array::from_fn(|i| WaterField(samples.map(|s| s[i])).at(fraction));
+        let width = float(WEATHER + 4);
+        let peak = float(WEATHER + 5);
+        let rain = if width <= 0. {
+            peak
+        } else {
+            let front = [float(WEATHER), float(WEATHER + 1)];
+            let heading = [float(WEATHER + 2), float(WEATHER + 3)];
+            let delta: [f32; 2] = std::array::from_fn(|i| {
+                let d = point[i] - front[i];
+                d - PHASE_PERIOD * (d / PHASE_PERIOD).round()
+            });
+            let across = (delta[0] * heading[0] + delta[1] * heading[1]) / width.max(1.);
+            let along = (-delta[0] * heading[1] + delta[1] * heading[0]).abs();
+            let u = ((across.abs() - 0.16) / 0.84).clamp(0., 1.);
+            let rain = peak
+                * (1. - u * u * (3. - 2. * u))
+                * (0.62 + 0.38 * (along * 0.107 + across * 1.6).cos());
+            if float(WEATHER + 6) > 0.5 {
+                rain * (1. - owner.map_or(0., |n| quad(n, 4)))
+            } else {
+                rain
+            }
+        };
+        VisualShore {
+            level,
+            held,
+            ice,
+            rain,
+            flow,
+        }
     }
 
     pub(crate) fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
@@ -558,6 +650,40 @@ fn pack([film, foam, held, ice]: [f32; 4]) -> [u8; 4] {
 mod tests {
     use super::*;
     use game_sim::mobpit::{terrain, DEFAULT_SEED};
+    #[test]
+    fn visual_shore_samples_uploaded_headers_and_signed_seam() {
+        let mut atlas = ShoreAtlas::new();
+        // Two adjacent signed rooms, meeting at phase 0 / 32. The water
+        // stage is continuous and the shore histories interpolate halfway.
+        for (key, slot, level, held, ice) in [
+            (31, 0, [-0.06, 0.04, -0.06, 0.04], 0.02, 0.2),
+            (0, 1, [0.04, 0.08, 0.04, 0.08], 0.06, 0.8),
+        ] {
+            atlas.bytes[4 * key..4 * key + 4].copy_from_slice(&((slot + 1) as u32).to_le_bytes());
+            for (j, value) in level.into_iter().enumerate() {
+                let at = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + j);
+                atlas.bytes[at..at + 4].copy_from_slice(&(value as f32).to_le_bytes());
+            }
+            for cell in 0..SHORE_CELLS {
+                let at = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + cell);
+                atlas.bytes[at..at + 4].copy_from_slice(&pack([0., 0., held, ice]));
+            }
+        }
+        atlas.bytes[4 * (WEATHER + 5)..4 * (WEATHER + 6)].copy_from_slice(&0.35_f32.to_le_bytes());
+        let a = atlas.visual_sample([0., 20.]);
+        let b = atlas.visual_sample([1280., 20.]);
+        let before = atlas.visual_sample([-0.001, 20.]);
+        assert!((a.level.unwrap() - (BASIN.level() + 0.04)).abs() < 1e-6);
+        assert!((a.level.unwrap() - before.level.unwrap()).abs() < 0.00001);
+        assert!((a.ice - 0.5).abs() < 0.005);
+        assert!((a.held - 0.04).abs() < 0.001);
+        assert_eq!(a.ice, b.ice);
+        assert_eq!(a.held, b.held);
+        assert_eq!(a.rain, 0.35);
+        assert_eq!(a.flow, 0.);
+        assert_eq!(atlas.visual_sample([100., 100.]).level, None);
+    }
+
     #[test]
     fn local_rain_and_manual_override_share_the_signed_phase_header() {
         let center = PitRoomContext {

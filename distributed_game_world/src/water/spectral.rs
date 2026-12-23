@@ -307,6 +307,27 @@ impl Spectrum {
             * Complex::phase(-mode.omega * time.rem_euclid(LOOP))
     }
 
+    /// Mirror only the three cascades and transforms used to position the
+    /// drawn surface. No shading, foam or fourth-band update is needed.
+    /// Hosts can prepare this lazily once per uploaded frame and reuse it
+    /// for every waterline and camera probe without a GPU readback.
+    pub fn geometry_frame(&self, time: f32, state: SeaState) -> GeometryFrame {
+        let mut working = vec![[Complex::default(); 2]; AREA];
+        let mut cells = Vec::with_capacity(3 * AREA);
+        for band in 0..3 {
+            let offset = band * AREA;
+            for (i, value) in working.iter_mut().enumerate() {
+                let [a, b, _, _] = self.evolved(offset + i, time, state);
+                *value = [a, b];
+            }
+            inverse_grid(&mut working);
+            for &[a, b] in &working {
+                cells.push([a.re, a.im * state.chop, b.re * state.chop]);
+            }
+        }
+        GeometryFrame { cells }
+    }
+
     fn evolved(&self, i: usize, time: f32, state: SeaState) -> [Complex; 4] {
         let mode = self.modes[i];
         let j = conjugate(i);
@@ -381,7 +402,7 @@ fn conjugate(i: usize) -> usize {
 }
 
 /// Eight independent real fields are packed in four complex transforms.
-fn inverse_1d(values: &mut [[Complex; 4]; N]) {
+fn inverse_1d<const CHANNELS: usize>(values: &mut [[Complex; CHANNELS]; N]) {
     for i in 0..N {
         let j = i.reverse_bits() >> (usize::BITS - N.ilog2());
         if j > i {
@@ -396,7 +417,7 @@ fn inverse_1d(values: &mut [[Complex; 4]; N]) {
             for start in (0..N).step_by(span) {
                 let low = values[start + j];
                 let high = values[start + j + half].map(|v| v * twiddle);
-                for channel in 0..4 {
+                for channel in 0..CHANNELS {
                     values[start + j][channel] = low[channel] + high[channel];
                     values[start + j + half][channel] = low[channel] - high[channel];
                 }
@@ -406,7 +427,7 @@ fn inverse_1d(values: &mut [[Complex; 4]; N]) {
     }
 }
 
-fn inverse_grid(grid: &mut [[Complex; 4]]) {
+fn inverse_grid<const CHANNELS: usize>(grid: &mut [[Complex; CHANNELS]]) {
     for row in grid.as_chunks_mut::<N>().0 {
         inverse_1d(row);
     }
@@ -430,6 +451,80 @@ pub struct Wave {
     pub xx: f32,
     pub zz: f32,
     pub xz: f32,
+}
+
+// These are the geometric displacement weights in water/surface.wgsl.
+// The shader uses a smaller horizontal displacement and shallow-water ice
+// attenuation, while the standalone offshore probe keeps its full spectrum.
+const GEOMETRY_WEIGHTS: [f32; 3] = [1., 1., 0.4];
+const GEOMETRY_CHOP: f32 = 0.58;
+
+/// Immutable geometry-only mirror of one uploaded spectral grid. The
+/// bilinear lookup and inverse horizontal displacement are shared with the
+/// CPU-rendered fallback.
+pub struct GeometryFrame {
+    cells: Vec<[f32; 3]>,
+}
+
+impl GeometryFrame {
+    pub fn height(&self, point: [f32; 2], depth: f32, ice: f32) -> f32 {
+        drawn_height(point, depth, ice, |p| {
+            geometry_displacement(p, |i, axis| self.cells[i][axis])
+        })
+    }
+}
+
+fn geometry_displacement(point: [f32; 2], cell: impl Fn(usize, usize) -> f32) -> [f32; 3] {
+    let mut sum = [0.; 3];
+    for (band, &weight) in GEOMETRY_WEIGHTS.iter().enumerate() {
+        let scale = N as f32 / LENGTHS[band];
+        let grid = point.map(|v| v.rem_euclid(LENGTHS[band]) * scale);
+        for (axis, value) in sum.iter_mut().enumerate() {
+            *value += weight * bilinear(grid[0], grid[1], |i| cell(band * AREA + i, axis));
+        }
+    }
+    sum
+}
+
+fn drawn_height(
+    point: [f32; 2],
+    depth: f32,
+    ice: f32,
+    mut sample: impl FnMut([f32; 2]) -> [f32; 3],
+) -> f32 {
+    let u = (depth / 0.24).clamp(0., 1.);
+    let ice = ice.clamp(0., 1.);
+    let shoal = u * u * (3. - 2. * u) * (1. - 0.95 * ice);
+    if shoal <= 0. {
+        return 0.;
+    }
+    let mut label = point;
+    let mut wave = sample(label);
+    // Invert the gently displaced drawn grid. This map is much less choppy
+    // than the offshore spectrum and converges with a few fixed-point steps.
+    for _ in 0..3 {
+        let next = [
+            point[0] - wave[1] * GEOMETRY_CHOP * shoal,
+            point[1] - wave[2] * GEOMETRY_CHOP * shoal,
+        ];
+        if (label[0] - next[0]).hypot(label[1] - next[1]) < 0.0001 {
+            break;
+        }
+        label = next;
+        wave = sample(label);
+    }
+    wave[0] * shoal * (1. - 0.8 * ice)
+}
+
+/// Exact bilinear geometry probe when the host already has the CPU fallback
+/// FFT cells. It reuses the existing grid, with no extra spectral update.
+pub fn geometry_grid_height(cells: &[Cell], point: [f32; 2], depth: f32, ice: f32) -> f32 {
+    if cells.len() != CELLS {
+        return 0.;
+    }
+    drawn_height(point, depth, ice, |p| {
+        geometry_displacement(p, |i, axis| cells[i].displacement[axis])
+    })
 }
 
 /// Height, horizontal displacement, coverage history and slopes/roughness.
@@ -548,6 +643,44 @@ fn bilinear(x: f32, z: f32, at: impl Fn(usize) -> f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometric_fft_matches_the_drawn_grid_and_uploaded_phase() {
+        let mut timing = std::time::Duration::ZERO;
+        for seed in [17, 91, 2125] {
+            let mut ocean = Ocean::new(seed);
+            for (time, state) in [
+                (3.4, SeaState::HARBOR),
+                (17.92, SeaState::SQUALL),
+                (289.9, SeaState::WINDSEA),
+            ] {
+                let start = std::time::Instant::now();
+                let visible = ocean.spectrum.geometry_frame(time, state);
+                timing += start.elapsed();
+                ocean.update(time, 1. / 30., state);
+                for i in 0..36 {
+                    let at = [-42.7 + i as f32 * 3.23, 77.5 - i as f32 * 1.71];
+                    for (depth, ice) in [(1.2, 0.), (0.10, 0.), (0.22, 0.4), (0.7, 1.)] {
+                        let exact = geometry_grid_height(ocean.cells(), at, depth, ice);
+                        let mirror = visible.height(at, depth, ice);
+                        assert!(
+                            (exact - mirror).abs() < 0.00001,
+                            "{seed} {time} {at:?}: exact={exact} probe={mirror}"
+                        );
+                        let wrap = visible.height([at[0] + 1280., at[1] - 1280.], depth, ice);
+                        assert!((wrap - mirror).abs() < 0.00015);
+                    }
+                }
+                let p = [91.25, 31.5];
+                let held = visible.height(p, 0.5, 0.);
+                let _later = ocean.spectrum.geometry_frame(time + 0.08, state);
+                assert_eq!(held, visible.height(p, 0.5, 0.));
+                assert_eq!(visible.height(p, -0.03, 0.), 0.);
+            }
+        }
+        eprintln!("Geometry-only FFT mean preparation time: {:?}", timing / 9);
+        assert_eq!(geometry_grid_height(&[], [0., 0.], 1., 0.), 0.);
+    }
 
     #[test]
     fn inverse_fft_matches_direct_fourier_sum() {

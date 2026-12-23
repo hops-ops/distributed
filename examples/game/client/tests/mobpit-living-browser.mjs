@@ -231,6 +231,24 @@ test('a skiff enters deep water, its swimmer dives, surfaces and crosses into an
 		assert.ok(Math.abs(after.z - before.z) < 0.08, 'continuous swimming draft');
 		assert.ok(rows.every(r => !r.air && r.mode === 1), 'no dry frame or jump at the gate');
 		await mode(page, 1);
+		// A normal launch has no find parameter. The new room should
+		// offer its own deep shelf when cycling local landmarks.
+		assert.equal(new URL(page.url()).searchParams.has('find'), false);
+		const mark = await page.evaluate(() => {
+			const pit = window.mobpit.pit;
+			const [x, y] = pit.room().split('.').slice(1).map(Number);
+			const site = pit.pures.fieldGuide({ seed: pit.hello().seed, x, y }).places.find(p => p.kind === 7);
+			return [site.x, site.y];
+		});
+		await page.waitForFunction(([x, y]) => {
+			const site = window.mobpit.feel().world.deep;
+			return site?.[0] === x && site?.[1] === y;
+		}, mark, { timeout: 5000 });
+		const bearing = page.locator('.field-bearing');
+		for (let i = 0; i < 8 && !(await bearing.textContent()).includes('Dive site'); i++) {
+			await page.keyboard.press('KeyL', { delay: 85 });
+		}
+		assert.match(await bearing.textContent(), /Dive site/);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
