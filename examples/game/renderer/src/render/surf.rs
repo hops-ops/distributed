@@ -26,10 +26,15 @@ const PATCH_X: usize = 10;
 const PATCH_Y: usize = 14;
 const CELL: f32 = 0.42;
 const VESSELS: usize = 10;
+const DECK: f64 = 0.21;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VesselFrame {
-    pub id: u32,
+    // A rider's scene handle survives local authority handoffs and
+    // distinguishes a recycled node from its previous occupant.
+    pub rider: Object3D,
+    pub mesh: Object3D,
+    pub controlled: bool,
     pub position: Vector3,
     pub heading: f32,
     pub velocity: [f32; 2],
@@ -220,6 +225,7 @@ struct Boat {
     node: Object3D,
     pose: VesselPose,
     last_emit: f64,
+    boarded: f64,
 }
 pub(super) struct Surf {
     seed: u32,
@@ -228,7 +234,7 @@ pub(super) struct Surf {
     states: HashMap<(i32, i32, u8, u8), BreakerState>,
     patches: Vec<Patch>,
     wakes: Vec<Wake>,
-    boats: HashMap<u32, Boat>,
+    boats: HashMap<Object3D, Boat>,
     boat_geometry: Arc<BufferGeometry>,
     boat_material: Arc<Material>,
     boat_root: Object3D,
@@ -420,8 +426,22 @@ impl Surf {
             impacts: Vec::with_capacity(16),
         })
     }
-    pub fn boat_pose(&self, id: u32) -> Option<VesselPose> {
-        self.boats.get(&id).map(|b| b.pose)
+    pub fn skiff_stats(&self, gpu: &GpuApp, v: &VesselFrame) -> Option<Vec<f64>> {
+        let boat = self.boats.get(&v.rider)?;
+        let scene = gpu.scene();
+        let hull = scene.get(boat.node).ok()?;
+        let rider = scene.get(v.rider).ok()?;
+        let mesh = scene.get(v.mesh).ok()?;
+        let seat = hull.position + hull.quaternion * Vector3::Y * DECK;
+        Some(vec![
+            hull.position.y,
+            f64::from(boat.pose.pitch),
+            f64::from(boat.pose.roll),
+            self.clock - boat.boarded,
+            self.wakes.len() as f64,
+            seat.distance(rider.position),
+            1. - hull.quaternion.dot(mesh.quaternion).abs().min(1.),
+        ])
     }
     pub fn impacts(&self) -> &[SurfImpact] {
         &self.impacts
@@ -665,16 +685,18 @@ impl Surf {
             .filter(|v| (v.position - eye).length() < 68.)
             .collect();
         nearest.sort_by(|a, b| {
-            (a.position - eye)
-                .length_squared()
-                .total_cmp(&(b.position - eye).length_squared())
+            b.controlled.cmp(&a.controlled).then_with(|| {
+                (a.position - eye)
+                    .length_squared()
+                    .total_cmp(&(b.position - eye).length_squared())
+            })
         });
         nearest.truncate(VESSELS);
         let removed: Vec<_> = self
             .boats
             .keys()
             .copied()
-            .filter(|id| !nearest.iter().any(|v| v.id == *id))
+            .filter(|id| !nearest.iter().any(|v| v.rider == *id))
             .collect();
         for id in removed {
             if let Some(boat) = self.boats.remove(&id) {
@@ -718,7 +740,7 @@ impl Surf {
                     )
                 },
             );
-            if !self.boats.contains_key(&vessel.id) {
+            if !self.boats.contains_key(&vessel.rider) {
                 let node = gpu
                     .spawn_with_material(
                         self.boat_root,
@@ -731,15 +753,16 @@ impl Surf {
                 item.cast_shadow = true;
                 item.receive_shadow = true;
                 self.boats.insert(
-                    vessel.id,
+                    vessel.rider,
                     Boat {
                         node,
                         pose,
                         last_emit: -10.,
+                        boarded: self.clock,
                     },
                 );
             }
-            let Some(boat) = self.boats.get_mut(&vessel.id) else {
+            let Some(boat) = self.boats.get_mut(&vessel.rider) else {
                 continue;
             };
             let k = 1. - (-dt * 8.).exp();
@@ -759,6 +782,21 @@ impl Surf {
             node.quaternion = Quaternion::from_rotation_y(-f64::from(vessel.heading))
                 * Quaternion::from_rotation_z(f64::from(boat.pose.pitch))
                 * Quaternion::from_rotation_x(-f64::from(boat.pose.roll));
+            // The nine probes have just resolved this frame's hull. Apply
+            // the same transform to the rider, including the deck offset,
+            // before shadow and colour passes. Using the previous pose
+            // separated the rider from the boat in steep surf and on entry.
+            let attitude = node.quaternion;
+            let seat = node.position + attitude * Vector3::Y * DECK;
+            let scene = gpu.scene_mut();
+            scene
+                .get_mut(vessel.rider)
+                .map_err(|e| e.to_string())?
+                .position = seat;
+            scene
+                .get_mut(vessel.mesh)
+                .map_err(|e| e.to_string())?
+                .quaternion = attitude;
             let speed = vessel.velocity[0].hypot(vessel.velocity[1]);
             if speed > 0.45
                 && boat.pose.submerged > 0.2

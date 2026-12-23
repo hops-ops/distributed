@@ -74,6 +74,7 @@ type PitView = HabitatRenderer & {
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
 	landscapeStats(): Float32Array;
+	skiffStats(): Float64Array;
 	triangles(): number;
 	sync(json: string, dtMs: number): void;
 	render(dtMs: number): void;

@@ -260,6 +260,22 @@ impl PitRenderer {
         vec![pose.heave, pose.pitch, pose.roll, pose.wet_fraction]
     }
 
+    /// Local hull height, pitch, roll, time afloat, live wakes, and
+    /// measured deck attachment errors (metres and quaternion distance).
+    #[wasm_bindgen(js_name = skiffStats)]
+    pub fn skiff_stats(&self) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let Some(env) = &inner.environment else {
+            return Vec::new();
+        };
+        inner
+            .vessels
+            .iter()
+            .find(|v| v.controlled)
+            .and_then(|v| env.surf.skiff_stats(&inner.gpu, v))
+            .unwrap_or_default()
+    }
+
     /// The field guide uses the Rust catalog as its source of truth.
     #[wasm_bindgen(js_name = plantingCatalog)]
     pub fn planting_catalog(&self) -> String {
@@ -1973,8 +1989,8 @@ impl Inner {
         } else {
             entity.z as f64
         };
-        let mut rotation = Quaternion::from_rotation_y(entity.face as f64);
-        let mut position = self.world(
+        let rotation = Quaternion::from_rotation_y(entity.face as f64);
+        let position = self.world(
             entity.rx as f64 * ROOM_SIZE as f64 + entity.x as f64,
             base,
             entity.ry as f64 * ROOM_SIZE as f64 + entity.y as f64,
@@ -1985,6 +2001,10 @@ impl Inner {
             .get(self.camera)
             .map_err(|err| err.to_string())?
             .position;
+        let body = self
+            .bodies
+            .get_mut(&entity.k)
+            .ok_or_else(|| format!("missing body {}", entity.k))?;
         if detailed {
             if let (Some(env), Some(room)) = (
                 &mut self.environment,
@@ -1993,20 +2013,14 @@ impl Inner {
                 if entity.travel & game_sim::mobpit::living::MODE == game_sim::mobpit::living::BOAT
                     && !entity.dead
                 {
-                    let id = entity.k.bytes().fold(2166136261u32, |h, x| {
-                        (h ^ u32::from(x)).wrapping_mul(16777619)
-                    });
                     self.vessels.push(surf::VesselFrame {
-                        id,
+                        rider: body.root,
+                        mesh: body.mesh,
+                        controlled: entity.mine,
                         position,
                         heading: -entity.face,
                         velocity: [entity.vx, -entity.vy],
                     });
-                    if let Some(pose) = env.surf.boat_pose(id) {
-                        position.y = f64::from(pose.height + 0.21);
-                        rotation *= Quaternion::from_rotation_z(f64::from(pose.pitch))
-                            * Quaternion::from_rotation_x(-f64::from(pose.roll));
-                    }
                 } else {
                     env.water
                         .actor(room, &entity, base as f32, position.distance(self.follow));
@@ -2022,10 +2036,6 @@ impl Inner {
                 grid.player(room, &entity);
             }
         }
-        let body = self
-            .bodies
-            .get_mut(&entity.k)
-            .ok_or_else(|| format!("missing body {}", entity.k))?;
         let root = self
             .gpu
             .scene_mut()

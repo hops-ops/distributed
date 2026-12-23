@@ -70,6 +70,61 @@ test('a local clear sky with reduced motion still warns about the live tornado',
 	}
 });
 
+test('the rider stays attached to a pitching skiff through delayed admission and the wake continues', { timeout: 75_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const next = 'pit.6.9';
+		const { page, errors } = await visit(h, 'Skipper', 'pit.6.8', { toward: 'north', sea: 'windsea' },
+			p => delayRoomAdmission(p, next, 400));
+		await action(page, 'Board skiff');
+		await use(page);
+		await mode(page, 3);
+		await page.waitForFunction(() => window.mobpit.renderer.skiffStats().length);
+		await page.evaluate(next => {
+			const g = window.mobpit;
+			window.voyage = [];
+			const read = () => {
+				const p = g.pit.me()?.fields;
+				if (!window.voyage) return;
+				const room = g.pit.room();
+				if (p && room !== next) {
+					// Head for the middle of the aperture, correcting for drift.
+					g.setCamera(Math.atan2(Math.min(-2, p.y - 20), p.x), 1.13, 10.8);
+				}
+				window.voyage.push({ room, waiting: !g.client.predictor.active,
+					mode: (p?.travel ?? 0) & 7, pose: Array.from(g.renderer.skiffStats()) });
+				requestAnimationFrame(read);
+			};
+			read();
+		}, next);
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(to => {
+				const g = window.mobpit;
+				return g.pit.room() === to && g.client.predictor.active && g.pit.me()?.fields.y > -17;
+			}, next, { timeout: 15_000 });
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		const rows = await page.evaluate(() => {
+			const voyage = window.voyage;
+			window.voyage = null;
+			return voyage;
+		});
+		assert.ok(rows.some(r => r.room === next && r.waiting), 'saw the transfer bridge');
+		assert.ok(rows.every(r => r.mode === 3 && r.pose.length === 7 && r.pose.every(Number.isFinite)), 'continuously aboard');
+		assert.ok(rows.every(r => r.pose[5] < 1e-5 && r.pose[6] < 1e-7), 'deck height and tilt match the actual hull');
+		assert.ok(rows.some(r => Math.abs(r.pose[1]) + Math.abs(r.pose[2]) > 0.001), 'the hull tilts');
+		assert.ok(rows.every((r, i) => i === 0 || r.pose[3] >= rows[i - 1].pose[3]), 'hull history survived the handoff');
+		for (const dest of [false, true]) {
+			assert.ok(rows.some(r => (r.room === next) === dest && r.pose[4] > 0), 'wake on both sides');
+		}
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('a skiff enters deep water, its swimmer dives, surfaces and crosses into another flooded room', { timeout: 75_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
