@@ -279,11 +279,11 @@ fn fire_revokes_sowing_without_creating_a_window_or_losing_the_species() {
     let mut hp = 64;
     let read = |land: &Landscape| living::unpack_plantings(land.plantings())[2];
     assert!(land.action(actor, &mut hp).is_some());
-    assert_eq!(land.sow(actor, 2, 10), "Seed planted");
+    assert_eq!(land.sow(actor, 2, 14), "Seed planted");
     assert!(read(&land).sown);
 
     // A burning bed is extinguished through normal dousing, then reopened.
-    // Previously sown species survive even when the young plant was lost.
+    // Preserve first-growth anatomy even after the young plant was lost.
     land.woods.front.heat[index] = 0.8;
     land.woods.encode();
     assert!(Scar::at(&land.woods.visible, living::uv(point)).harvest_blocked());
@@ -291,13 +291,23 @@ fn fire_revokes_sowing_without_creating_a_window_or_losing_the_species() {
     assert_eq!(
         read(&land),
         living::Planting {
-            seed: 10,
+            seed: 14,
+            remaining: 0,
+            sown: true
+        }
+    );
+    let young = reopen(&land, 2);
+    assert_eq!(read(&young), read(&land));
+    assert!(young.growth(2) < 1.);
+    let mut recovered = reopen(&land, living::REGROW[2] + 180);
+    assert_eq!(
+        read(&recovered),
+        living::Planting {
+            seed: 14,
             remaining: 0,
             sown: false
         }
     );
-    let mut recovered = reopen(&land, living::REGROW[2] + 180);
-    assert_eq!(read(&recovered), read(&land));
     assert_eq!(recovered.sow(actor, 2, 4), "Harvest before sowing");
     assert!(recovered.action(actor, &mut hp).is_some());
     assert_eq!(read(&recovered).remaining, living::SOW_WINDOW);
@@ -307,8 +317,52 @@ fn fire_revokes_sowing_without_creating_a_window_or_losing_the_species() {
     assert_eq!(recovered.sow(actor, 2, 4), "Plot recovering from fire");
     assert_eq!(read(&recovered).remaining, 0);
     recovered.douse(point, 5.8);
-    assert_eq!(read(&recovered).seed, 10);
+    assert_eq!(read(&recovered).seed, 14);
     assert_ne!(recovered.sow(actor, 2, 4), "Seed planted");
+}
+
+#[test]
+fn newly_sown_first_growth_survives_hot_recovery_until_the_harvest_gate_opens() {
+    let mut land = patch(-12, 18, START);
+    let point = land.sites.garden.unwrap().plot(0);
+    let index = Scar::index(living::uv(point));
+    let actor = standing(point);
+    let read = |land: &Landscape| living::unpack_plantings(land.plantings())[0];
+    assert!(land.action(actor, &mut 64).is_some());
+    assert_eq!(land.sow(actor, 0, 16), "Seed planted");
+    let initial = land.woods.front.fuel[index];
+    land.woods.front.char[index] = initial * 0.8;
+    land.woods.front.fuel[index] *= 0.2;
+    land.woods.front.heat[index] = 0.6;
+    land.woods.encode();
+    land.refresh_plantings();
+    assert!(read(&land).sown);
+
+    // A returning visitor may arrive after the timer ends, while the
+    // published fire gate still makes the crop unavailable.
+    land.second = land.harvest[0];
+    land.woods.front.heat[index] = 0.;
+    land.woods.encode();
+    land.refresh_plantings();
+    assert!(Scar::at(&land.woods.visible, living::uv(point)).harvest_blocked());
+    assert!(read(&land).sown);
+    assert_eq!(read(&land).remaining, 0);
+    let restored = reopen(&land, 0);
+    assert_eq!(read(&restored), read(&land));
+
+    land.woods.front.char[index] = initial * 0.1;
+    land.woods.front.fuel[index] = initial * 0.9;
+    land.woods.encode();
+    land.refresh_plantings();
+    assert!(!Scar::at(&land.woods.visible, living::uv(point)).harvest_blocked());
+    assert_eq!(
+        read(&land),
+        living::Planting {
+            seed: 16,
+            remaining: 0,
+            sown: false
+        }
+    );
 }
 
 #[test]

@@ -2,7 +2,9 @@
 //! age the last observation with the same bounded recovery as a sleeping
 //! authority. A fresh observation always replaces this visual estimate.
 use distributed_game_world::ecology::woodland::{Firebrand, Scar};
-use game_sim::mobpit::living::{Planting, Workshop, CRACK_SECONDS, FRUIT_TIME, REGROW};
+use game_sim::mobpit::living::{
+    self, GardenSite, Planting, Workshop, CRACK_SECONDS, FRUIT_TIME, REGROW,
+};
 
 /// The room clock has whole-second precision. Flights also carry the
 /// quarter of the second they were sampled in. Anchor each new sample
@@ -53,7 +55,7 @@ impl Snapshot {
         self.cracks != 0 || self.forge.stage != 0 || self.crops != [1.; 4] || !self.trees.is_empty()
     }
 
-    pub fn at(&self, now: u32) -> Option<Self> {
+    pub fn at(&self, now: u32, garden: Option<&GardenSite>) -> Option<Self> {
         let elapsed = now.saturating_sub(self.epoch);
         // The published epoch has one-second resolution. Allow a normal
         // packet interval and a handoff before extrapolating anything.
@@ -78,9 +80,6 @@ impl Snapshot {
         {
             *crop = (*crop + dt / span as f32).min(1.);
         }
-        for (plot, progress) in result.plantings.iter_mut().zip(result.crops) {
-            *plot = plot.after_sleep(elapsed, progress >= 1.);
-        }
         result.trees.clear();
         for cell in self.trees.bytes() {
             result
@@ -89,6 +88,18 @@ impl Snapshot {
         }
         if result.trees.bytes().all(|s| s == b'0') {
             result.trees.clear();
+        }
+        for (index, plot) in result.plantings.iter_mut().enumerate() {
+            // The bed age can reach maturity while its first stems are
+            // still recovering from fire. Use the same scar and centre as
+            // the host before switching to established-vine geometry.
+            let blocked = garden.is_some_and(|site| {
+                Scar::at(&result.trees, living::uv(site.plot(index))).harvest_blocked()
+            });
+            *plot = plot.after_sleep(elapsed, result.crops[index] >= 1. && !blocked);
+            if blocked {
+                plot.remaining = 0;
+            }
         }
         Some(result)
     }
@@ -144,10 +155,10 @@ mod tests {
             ],
             trees: "7".repeat(100),
         };
-        assert!(seen.at(199).is_none() && seen.at(202).is_none());
-        assert!(seen.at(206).unwrap().forge.stage == 5);
-        assert_eq!(seen.at(206).unwrap().plantings[0].remaining, 9);
-        let after = seen.at(218).unwrap();
+        assert!(seen.at(199, None).is_none() && seen.at(202, None).is_none());
+        assert!(seen.at(206, None).unwrap().forge.stage == 5);
+        assert_eq!(seen.at(206, None).unwrap().plantings[0].remaining, 9);
+        let after = seen.at(218, None).unwrap();
         assert_eq!(after.forge.stage, 0);
         assert_eq!(after.crops[1], 0.25);
         assert_eq!(after.plantings[0].remaining, 0);
@@ -156,14 +167,23 @@ mod tests {
         let cooled = Scar::decode(after.trees.as_bytes()[0]);
         assert_eq!(cooled.heat, 0.);
         assert!(cooled.char > 0.8);
-        assert_eq!(seen.at(200 + CRACK_SECONDS).unwrap().cracks, 0);
-        assert_eq!(seen.at(272).unwrap().crops, [1.; 4]);
-        let mature = seen.at(272).unwrap().plantings;
+        assert_eq!(seen.at(200 + CRACK_SECONDS, None).unwrap().cracks, 0);
+        assert_eq!(seen.at(272, None).unwrap().crops, [1.; 4]);
+        let mature = seen.at(272, None).unwrap().plantings;
         assert_eq!(mature.map(|p| p.seed), [17, 28, 0]);
         assert!(!mature[1].sown);
-        assert!(!seen.at(600).unwrap().transient());
+        let garden = GardenSite {
+            center: [2., 2.],
+            east_west: true,
+            seed: 7,
+        };
+        let burned = seen.at(272, Some(&garden)).unwrap();
+        assert_eq!(burned.crops[1], 1.);
+        assert!(burned.plantings[1].sown);
+        assert!(!seen.at(600, Some(&garden)).unwrap().plantings[1].sown);
+        assert!(!seen.at(600, None).unwrap().transient());
         // No feedback from a later estimate into the source packet.
-        assert_eq!(seen.at(218).unwrap().trees, after.trees);
+        assert_eq!(seen.at(218, None).unwrap().trees, after.trees);
         assert_eq!(seen.trees, "7".repeat(100));
     }
 }

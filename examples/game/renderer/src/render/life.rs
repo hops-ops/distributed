@@ -131,7 +131,11 @@ impl RoomLife {
             return;
         }
         self.last_estimate = now;
-        if let Some(aged) = self.last_seen.as_ref().and_then(|s| s.at(now)) {
+        if let Some(aged) = self
+            .last_seen
+            .as_ref()
+            .and_then(|s| s.at(now, self.sites.garden.as_ref()))
+        {
             self.display(&aged);
             if !aged.transient() {
                 self.last_seen = None;

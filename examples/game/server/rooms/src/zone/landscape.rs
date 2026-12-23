@@ -306,13 +306,13 @@ impl Landscape {
                     .until
                     .saturating_sub(self.second)
                     .min(u32::from(living::SOW_WINDOW)) as u8,
-                sown: plot.sown && self.harvest[i] > self.second,
+                sown: plot.sown,
             }
         }))
     }
 
-    /// Fire destroys the fresh seedling and the opportunity to sow.
-    /// Keep the selected species for the crop after recovery.
+    /// A burn closes the sowing offer but preserves first-growth anatomy
+    /// until the chosen crop matures on a recovered plot.
     fn refresh_plantings(&mut self) {
         let Some(garden) = self.sites.garden else {
             self.plantings = [PlotPlanting::default(); 3];
@@ -322,14 +322,17 @@ impl Landscape {
             if plot.until <= self.second {
                 plot.until = 0;
             }
-            if self.harvest[i] <= self.second || plot.seed == 0 {
+            if plot.seed == 0 {
                 plot.sown = false;
             }
-            if (plot.until != 0 || plot.sown)
-                && Scar::at(&self.woods.visible, living::uv(garden.plot(i))).harvest_blocked()
-            {
-                plot.until = 0;
-                plot.sown = false;
+            if plot.until != 0 || plot.sown {
+                let blocked =
+                    Scar::at(&self.woods.visible, living::uv(garden.plot(i))).harvest_blocked();
+                if blocked {
+                    plot.until = 0;
+                } else if self.harvest[i] <= self.second {
+                    plot.sown = false;
+                }
             }
         }
     }
@@ -434,7 +437,6 @@ impl Landscape {
                 if burn.heat > 0.45 {
                     self.harvest[i] = self.second.saturating_add(living::REGROW[i]);
                     self.plantings[i].until = 0;
-                    self.plantings[i].sown = false;
                 }
             }
         }
