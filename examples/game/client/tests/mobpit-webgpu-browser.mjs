@@ -328,7 +328,7 @@ test('pooled effects stay reusable during sustained shooting and repeated render
 				const me = p.me();
 				return { x: me?.fields.x, y: me?.fields.y, zone: p.room(), active: p.client.predictor?.active };
 			});
-		// The seeded colonnades share a clear east-west lane along y=0.
+		// The seeded coastal rooms share a clear east-west lane along y=0.
 		const steerDeadline = Date.now() + 10_000;
 		while (Math.abs((await pos()).y) > 0.55 && Date.now() < steerDeadline) {
 			const current = await pos();
@@ -357,7 +357,7 @@ test('pooled effects stay reusable during sustained shooting and repeated render
 					if (p.zone === target && p.active) break;
 					const now = Date.now();
 					assert.ok(now - started < 45_000, `handoff to ${target}: ${JSON.stringify(p)}`);
-					// Current crosses the colonnade. Steer back toward the
+					// Current crosses the channel. Steer back toward the
 					// original lane while holding forward and firing as usual.
 					const correction = Math.abs(p.y) > 0.5 ? p.y > 0 ? 'KeyS' : 'KeyW' : undefined;
 					if (correction !== steering) {

@@ -126,7 +126,7 @@ test('Mob Pit recovers to WebGL after startup or runtime WebGPU failure', { time
 			try {
 				const principal = await gpuReady(page);
 				const position = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
-				// The seeded colonnades have an open east-west lane at y=0.
+				// The seeded coastal rooms have an open east-west lane at y=0.
 				const deadline = Date.now() + 10_000;
 				while (Math.abs(await position()) > 0.55 && Date.now() < deadline) {
 					const key = (await position()) > 0 ? 'KeyS' : 'KeyW';

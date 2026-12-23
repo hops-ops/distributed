@@ -301,8 +301,9 @@ fn pit_room_args() -> Vec<Vec<u8>> {
     args
 }
 
-/// The storm atlas uses a compact integer field and forecast through clock wraps.
-fn storm_chart_args() -> Vec<Vec<u8>> {
+/// Probe weather and orchard forecasts through clock wraps, a live dry
+/// window, offshore and snowbound rooms, and the signed address limits.
+fn weather_survey_args() -> Vec<Vec<u8>> {
     use game_sim::mobpit::{StormQuery, DEFAULT_SEED};
     let mut args = Vec::new();
     for (x, y) in [
@@ -336,6 +337,17 @@ fn storm_chart_args() -> Vec<Vec<u8>> {
                 .encode_context(),
             );
         }
+    }
+    for (x, y) in [(-88, -94), (-16, 16), (-11, -12), (0, 1)] {
+        args.push(
+            StormQuery {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+                second: 1_798_011_322,
+            }
+            .encode_context(),
+        );
     }
     args.push(
         StormQuery {
@@ -473,8 +485,8 @@ pub fn traces() -> Value {
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
-            pure_trace::<game_sim::mobpit::StormChartFn>(storm_chart_args()),
-            pure_trace::<game_sim::mobpit::living::DryFuelFn>([-88, -1_000_000, 1_000_000].into_iter().map(|x| game_sim::mobpit::StormQuery { seed: game_sim::mobpit::DEFAULT_SEED, x, y: -94, second: 1_798_011_322 }.encode_context()).collect()),
+            pure_trace::<game_sim::mobpit::StormChartFn>(weather_survey_args()),
+            pure_trace::<game_sim::mobpit::living::DryFuelFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),

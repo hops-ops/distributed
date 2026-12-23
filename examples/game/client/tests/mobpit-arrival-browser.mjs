@@ -17,7 +17,7 @@ function assertPlayable(sample, kind, destination) {
 
 async function alignWithDoorway(page) {
 	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
-	// The seeded colonnades share a clear east-west lane along y=0.
+	// The seeded coastal rooms share a clear east-west lane along y=0.
 	// A fixed key pulse can fall entirely between frames on a software GPU.
 	// Hold until the player reaches or crosses the centre, then let braking settle.
 	for (let attempt = 0; attempt < 3; attempt++) {

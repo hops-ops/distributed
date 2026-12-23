@@ -136,18 +136,22 @@ test('adjacent wall and corner post footprints meet without overlapping', () => 
 
 test('one five-room strip for each possible doorway, keyed by seed and signed coordinates', async () => {
 	const { nextRooms } = await import('../src/mobpit/room-preparation.ts');
-	const at = { seed: 186474221, x: 23, y: -6 };
 	const pures = createMobpitPures();
 	await pures.ready;
-	assert.equal(pures.pitRoom(at).open, 0, 'even rooms with four walls have four central doorways');
-	const jobs = nextRooms(at, 2);
-	assert.equal(jobs.length, 20);
-	assert.equal(new Set(jobs.map(({ key }) => key)).size, 20);
-	for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-		const strip = jobs.filter(({ job }) => dx * (job.x - at.x) + dy * (job.y - at.y) === 3);
-		assert.equal(strip.length, 5);
-		assert.equal(strip.filter(j => j.priority() === 0).length, 1);
+	// The same strips are needed on a walled ford, an open coast and
+	// a fully offshore room. All four sides support transfers.
+	for (const [x, y, open] of [[22, -16, 0], [23, -6, 11], [6, 9, 15]]) {
+		const at = { seed: 186474221, x, y };
+		assert.equal(pures.pitRoom(at).open, open);
+		const jobs = nextRooms(at, 2);
+		assert.equal(jobs.length, 20);
+		assert.equal(new Set(jobs.map(({ key }) => key)).size, 20);
+		for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+			const strip = jobs.filter(({ job }) => dx * (job.x - at.x) + dy * (job.y - at.y) === 3);
+			assert.equal(strip.length, 5);
+			assert.equal(strip.filter(j => j.priority() === 0).length, 1);
+		}
+		const other = new Set(nextRooms({ ...at, seed: at.seed + 1 }, 2).map(j => j.key));
+		assert.ok(jobs.every(({ key }) => !other.has(key)));
 	}
-	const other = new Set(nextRooms({ ...at, seed: at.seed + 1 }, 2).map(j => j.key));
-	assert.ok(jobs.every(({ key }) => !other.has(key)));
 });
