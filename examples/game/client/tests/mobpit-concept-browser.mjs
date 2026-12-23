@@ -173,15 +173,32 @@ function validateGlb(bytes, roof = 'spire') {
 	assert.equal(masonry.pbrMetallicRoughness.metallicRoughnessTexture.index, 2);
 }
 
-async function downloaded(page, roof = 'spire') {
+async function downloadBytes(page, roof = 'spire') {
 	assert.ok(await exportButton(page).isVisible());
 	const event = page.waitForEvent('download');
 	await exportButton(page).click();
 	const download = await event;
 	assert.equal(download.suggestedFilename(), `mobpit-${roof}-building.glb`);
-	const bytes = await readFile(await download.path());
+	return readFile(await download.path());
+}
+
+async function downloaded(page, roof = 'spire') {
+	const bytes = await downloadBytes(page, roof);
 	validateGlb(bytes, roof);
 	return bytes;
+}
+
+function glbDocument(bytes) {
+	return JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString('utf8'));
+}
+
+function texturePlanes(bytes) {
+	const doc = glbDocument(bytes);
+	const start = 28 + bytes.readUInt32LE(12);
+	return doc.images.map(image => {
+		const view = doc.bufferViews[image.bufferView];
+		return bytes.subarray(start + view.byteOffset, start + view.byteOffset + view.byteLength);
+	});
 }
 
 test('local reference facade imports, exports a textured GLB, survives remount, and restores', { timeout: 120_000 }, async () => {
@@ -209,15 +226,89 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 		await panel(page).locator('details.concept summary').click();
 		await imported(page, png, 'slate');
 		const first = await downloaded(page);
+		const editor = panel(page).locator('.concept-editor');
+		await editor.waitFor({ state: 'visible' });
+		assert.match(await editor.locator('.concept-confidence').textContent(), /% evidence/);
+		assert.doesNotMatch(await editor.locator('.concept-confidence').textContent(), /Low confidence/);
+		const canvas = editor.locator('canvas');
+		assert.deepEqual(await canvas.evaluate(el => [el.width, el.height]), [220, 180]);
+		const withGuides = await canvas.evaluate(el => el.toDataURL());
+		await editor.getByLabel('Measured evidence').uncheck();
+		assert.notEqual(await canvas.evaluate(el => el.toDataURL()), withGuides);
+		await editor.getByLabel('Measured evidence').check();
+		assert.equal(await canvas.evaluate(el => el.toDataURL()), withGuides);
+		const capture = process.env.MOBPIT_CONCEPT_SCREENSHOT;
+		if (capture) {
+			await page.setViewportSize({ width: 1440, height: 950 });
+			await editor.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: capture + '-desktop.png' });
+			await page.setViewportSize({ width: 390, height: 844 });
+			await editor.scrollIntoViewIfNeeded();
+			assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+			await page.screenshot({ path: capture + '-mobile.png' });
+			await page.setViewportSize({ width: 1280, height: 720 });
+		}
+		const beforeDraft = (await calls(page)).length;
+		const roof = editor.getByRole('combobox', { name: 'Roof', exact: true });
+		await roof.focus();
+		await roof.selectOption('dome');
+		assert.ok(await roof.evaluate(el => document.activeElement === el), 'refinement retains keyboard focus');
+		await roof.press('Tab');
+		assert.ok(await editor.getByLabel('Storeys', { exact: true }).evaluate(el => document.activeElement === el));
+		await editor.getByLabel('Storeys', { exact: true }).selectOption('3');
+		await editor.getByLabel('Window bays', { exact: true }).selectOption('4');
+		await editor.getByLabel('Columns', { exact: true }).selectOption('1');
+		assert.equal((await calls(page)).length, beforeDraft, 'draft edits leave the active asset in place');
+		await editor.getByRole('button', { name: 'Update building' }).click();
+		const adjusted = (await calls(page)).at(-1).style;
+		assert.deepEqual([adjusted.roof, adjusted.storeys, adjusted.windowBays, adjusted.columns], ['dome', 3, 4, 1]);
+		const refined = await downloadBytes(page, 'dome');
+		const extras = glbDocument(refined).nodes[0].extras;
+		assert.deepEqual([extras.roof, extras.authoredStoreys, extras.windowBays, extras.columns], ['dome', 3, 4, 1]);
+		for (const [i, plane] of texturePlanes(first).entries()) assert.ok(plane.equals(texturePlanes(refined)[i]), 'refinement retains the actual material maps');
 
 		const beforeRemount = (await calls(page)).length;
 		await page.evaluate(() => window.mobpit.remountRenderer());
 		await page.waitForFunction(n => window.conceptCalls.slice(n).some(c => c.method === 'setConcept' && c.tag === 'slate'), beforeRemount);
 		await applied(page, 'concept');
-		const second = await downloaded(page);
-		assert.ok(first.equals(second), 'export must retain the active material and geometry across remount');
+		const second = await downloadBytes(page, 'dome');
+		assert.ok(refined.equals(second), 'export must retain the adjusted material and geometry across remount');
+		await editor.getByRole('button', { name: 'Reset inferred values' }).click();
+		assert.ok(first.equals(await downloaded(page)), 'reset restores the original inferred asset');
 		assert.equal(slateRequests, 1, 'catalog fetch must remain suspended while the reference is active');
 		assert.ok((await calls(page)).slice(beforeRemount).every(c => c.method !== 'setFinish'));
+
+		const beforeError = (await calls(page)).length;
+		await input(page).setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('invalid') });
+		await page.waitForFunction(() => document.querySelector('.concept-report').textContent.includes('Previous building kept'));
+		assert.equal((await calls(page)).length, beforeError);
+		assert.equal(await canvas.evaluate(el => el.toDataURL()), withGuides);
+		assert.ok(first.equals(await downloaded(page)), 'failed import preserves the last good asset');
+		await page.evaluate((base64) => {
+			const file = new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], 'cancel.png', { type: 'image/png' });
+			const transfer = new DataTransfer(); transfer.items.add(file);
+			const source = document.querySelector('[name=concept]');
+			source.files = transfer.files;
+			source.dispatchEvent(new Event('change', { bubbles: true }));
+			document.querySelector('.concept-cancel').click();
+		}, png.buffer.toString('base64'));
+		assert.match(await report(page).textContent(), /cancelled/);
+		await page.waitForTimeout(200);
+		assert.equal((await calls(page)).length, beforeError);
+
+		const plain = await page.evaluate(() => {
+			const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+			const ctx = canvas.getContext('2d'); ctx.fillStyle = '#a99d82'; ctx.fillRect(0, 0, 64, 64);
+			return canvas.toDataURL('image/png').split(',')[1];
+		});
+		await input(page).setInputFiles({ name: 'blank.png', mimeType: 'image/png', buffer: Buffer.from(plain, 'base64') });
+		await page.waitForFunction(() => document.querySelector('.concept-confidence').textContent.includes('Low confidence'));
+		assert.equal((await calls(page)).length, beforeError, 'low-confidence draft requires explicit confirmation');
+		assert.match(await editor.locator('.concept-state').textContent(), /previous building remains active/);
+		assert.ok(first.equals(await downloaded(page)), 'pending draft does not change active GLB');
+		await editor.getByRole('button', { name: 'Apply building' }).click();
+		assert.equal((await calls(page)).length, beforeError + 1);
+		assert.match(await editor.locator('.concept-state').textContent(), /Building active/);
 
 		await panel(page).locator('.concept-remove').click();
 		await applied(page, 'slate');

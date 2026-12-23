@@ -1,14 +1,17 @@
 /** Decode and generate a concept locally in a dedicated worker. The image is
  * never sent to a service, and a new import can cancel the previous bake. */
-export type GeneratedConcept = {
+export type ConceptAsset = {
 	side: number;
 	metadata: string;
 	packed: Uint8Array;
 };
 
+export type ConceptPreview = { width: number; height: number; rgb: Uint8Array };
+export type GeneratedConcept = ConceptAsset & { preview: ConceptPreview };
+
 export type ConceptJob =
 	| { kind: 'generate'; file: File; material: string; side: number }
-	| { kind: 'export'; concept: GeneratedConcept };
+	| { kind: 'export'; concept: ConceptAsset };
 
 type ConceptSuccess =
 	| { ok: true; kind: 'generate'; result: GeneratedConcept }
@@ -89,22 +92,50 @@ function runJob(job: ConceptJob, signal?: AbortSignal, transfer: Transferable[] 
 export async function generateConcept(file: File, material = 'auto', signal?: AbortSignal): Promise<GeneratedConcept> {
 	const reply = await runJob({ kind: 'generate', file, material, side: 192 }, signal);
 	if (reply.kind !== 'generate') throw new Error('Unexpected concept response');
-	const { side, packed, metadata } = reply.result;
+	const { side, packed, metadata, preview } = reply.result;
 	if (packed.byteLength !== 12 * side ** 2 || typeof metadata !== 'string') {
 		throw new Error('Incomplete concept material');
 	}
+	if (!preview || preview.width < 1 || preview.height < 1 || preview.width > 512 || preview.height > 512 ||
+		preview.rgb.byteLength !== preview.width * preview.height * 3) throw new Error('Incomplete facade preview');
 	return reply.result;
 }
 
 /** Generate a self-contained building file on demand. The copy transfers
  * to the worker so the active material remains available across remounts. */
-export async function exportConcept(concept: GeneratedConcept, signal?: AbortSignal): Promise<Uint8Array> {
+export async function exportConcept(concept: ConceptAsset, signal?: AbortSignal): Promise<Uint8Array> {
 	const packed = concept.packed.slice();
-	const reply = await runJob({ kind: 'export', concept: { ...concept, packed } }, signal, [packed.buffer]);
+	const reply = await runJob({ kind: 'export', concept: { metadata: concept.metadata, side: concept.side, packed } }, signal, [packed.buffer]);
 	if (reply.kind !== 'export' || reply.glb.byteLength < 20) throw new Error('Incomplete building export');
 	const glb = reply.glb;
 	const header = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
 	if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(4, true) !== 2 ||
 		header.getUint32(8, true) !== glb.byteLength) throw new Error('Invalid building export');
 	return glb;
+}
+
+export const conceptRoofs = ['gabled', 'hipped', 'terraced', 'dome', 'spire'] as const;
+const roofRise: Record<ConceptMetadata['style']['roof'], number> = {
+	gabled: 0.32, hipped: 0.25, terraced: 0.1, dome: 0.36, spire: 0.8
+};
+export type FacadeChoices = Pick<ConceptMetadata['style'], 'roof' | 'storeys' | 'windowBays' | 'columns'>;
+
+/** Use the original evidence, colors and material bake on each refinement. */
+export function refineConcept(base: ConceptAsset, choice: FacadeChoices): ConceptAsset {
+	const data = JSON.parse(base.metadata) as ConceptMetadata;
+	const native = data.style;
+	const same = (Object.keys(choice) as (keyof FacadeChoices)[]).every(key => choice[key] === native[key]);
+	if (same) return base;
+	if (!conceptRoofs.includes(choice.roof) || !Number.isInteger(choice.storeys) || choice.storeys < 1 || choice.storeys > 4 ||
+		!Number.isInteger(choice.windowBays) || choice.windowBays < 1 || choice.windowBays > 6 ||
+		!Number.isInteger(choice.columns) || choice.columns < 0 || choice.columns > 6) throw new Error('Facade choices are outside their supported bounds.');
+	data.style = { ...native, ...choice,
+		height: choice.storeys === native.storeys ? native.height : choice.storeys * 2.52,
+		roofRise: choice.roof === native.roof ? native.roofRise : roofRise[choice.roof]
+	};
+	const roof = choice.roof === 'dome' ? 'domed' : choice.roof === 'spire' ? 'spired' : choice.roof;
+	data.summary = `${choice.storeys}-storey ${roof} facade with ${choice.windowBays} window ${choice.windowBays === 1 ? 'bay' : 'bays'}` +
+		(choice.columns ? ` and ${choice.columns} ${choice.columns === 1 ? 'column' : 'columns'}` : '') +
+		`, using ${data.materialName}. Manually refined.`;
+	return { metadata: JSON.stringify(data), side: base.side, packed: base.packed };
 }

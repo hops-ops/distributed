@@ -1,6 +1,6 @@
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
 import { HabitatSound } from './habitat-sound.ts';
-import { exportConcept, generateConcept, type GeneratedConcept, type ConceptMetadata } from './concept.ts';
+import { conceptControls } from './concept-controls.ts';
 import { finishes } from './finishes.ts';
 import { outlook, type Station } from './outlook.ts';
 import type { ExpeditionInfo } from './expedition.ts';
@@ -99,6 +99,22 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 					<span class="habitat-note">Choose a front view to shape the roofs, windows and materials. Your image stays on this device.</span>
 					<input type="file" name="concept" aria-label="Choose a facade image" accept="image/jpeg,image/png">
 					<output class="concept-report" role="status"></output>
+					<button class="concept-cancel" type="button" hidden>Cancel import</button>
+					<div class="concept-editor" hidden>
+						<div class="concept-source"><span class="concept-filename"></span><span class="concept-confidence"></span></div>
+						<figure class="concept-preview">
+							<canvas role="img" aria-label="Reference facade"></canvas>
+							<figcaption><label><input type="checkbox" name="concept-guides" checked> Measured evidence</label><span><i></i>Roof <i></i>Sample <i></i>Bays</span></figcaption>
+						</figure>
+						<div class="concept-choices">
+							<label>Roof<select name="concept-roof" aria-label="Roof"></select></label>
+							<label>Storeys<select name="concept-storeys" aria-label="Storeys"></select></label>
+							<label>Window bays<select name="concept-bays" aria-label="Window bays"></select></label>
+							<label>Columns<select name="concept-columns" aria-label="Columns"></select></label>
+						</div>
+						<small class="concept-state" role="status"></small>
+						<div class="concept-actions"><button class="concept-apply" type="button">Apply building</button><button class="concept-inferred" type="button">Reset inferred values</button></div>
+					</div>
 					<button class="concept-export" type="button" hidden>Export building (.glb)</button>
 					<button class="concept-remove" type="button" hidden>Restore regional buildings</button>
 				</div>
@@ -206,104 +222,17 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 	roots.checked = params.get('roots') === '1';
 	const explore = panel.querySelector<HTMLInputElement>('[name=explore]')!;
 	explore.checked = params.get('explore') !== '0';
-	const source = panel.querySelector<HTMLInputElement>('[name=concept]')!;
-	const report = panel.querySelector<HTMLOutputElement>('.concept-report')!;
-	const clear = panel.querySelector<HTMLButtonElement>('.concept-remove')!;
-	const exportBuilding = panel.querySelector<HTMLButtonElement>('.concept-export')!;
-	let image: GeneratedConcept | undefined;
-	let job: AbortController | undefined;
-	let exporting: AbortController | undefined;
-	const stopExport = () => {
-		exporting?.abort();
-		exporting = undefined;
-		exportBuilding.disabled = false;
-	};
-	exportBuilding.onclick = async () => {
-		const reference = image;
-		if (!reference || exporting) return;
-		const running = new AbortController();
-		exporting = running;
-		exportBuilding.disabled = true;
-		report.value = 'Preparing building GLB…';
-		try {
-			const bytes = await exportConcept(reference, running.signal);
-			if (running.signal.aborted || exporting !== running || image !== reference) return;
-			const data = JSON.parse(reference.metadata) as ConceptMetadata;
-			const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: 'model/gltf-binary' }));
-			const link = document.createElement('a');
-			link.href = url;
-			link.download = 'mobpit-' + data.style.roof + '-building.glb';
-			document.body.append(link);
-			link.click();
-			link.remove();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
-			report.value = data.summary + ' Building exported.';
-		} catch (error) {
-			if (!running.signal.aborted) report.value = error instanceof Error ? error.message : 'Building export failed.';
-		} finally {
-			if (exporting === running) {
-				exporting = undefined;
-				exportBuilding.disabled = false;
-			}
+	const concept = conceptControls(panel, finish, signal, (asset, hadActive) => {
+		library.suspend();
+		try { renderer?.setConcept(asset.metadata, asset.side, asset.packed); }
+		catch (error) {
+			if (!hadActive) library.resume();
+			throw error;
 		}
-	};
-	const removeImage = (reapply = true) => {
-		job?.abort();
-		job = undefined;
-		stopExport();
-		if (image) {
-			// Clear the authored geometry before a regular material is
-			// applied. The catalog resumes its independently selected recipe.
-			renderer?.setConcept('', 0, new Uint8Array());
-			image = undefined;
-			library.resume(reapply);
-		}
-		source.value = '';
-		report.value = '';
-		clear.hidden = true;
-		exportBuilding.hidden = true;
-	};
-	clear.onclick = () => removeImage();
-	// The capture listener runs before the catalog's own input handler.
-	// Selecting ordinary masonry cancels a pending import or clears an
-	// active concept, then lets the requested catalog material take over.
-	finish.addEventListener('input', () => {
-		if (image || job) removeImage(false);
-	}, { capture: true, signal });
-	source.addEventListener('change', async () => {
-		const file = source.files?.[0];
-		if (!file) return;
-		job?.abort();
-		stopExport();
-		const running = new AbortController();
-		job = running;
-		report.value = 'Reading the facade and baking materials…';
-		clear.hidden = false;
-		try {
-			const result = await generateConcept(file, finish.value, running.signal);
-			if (running.signal.aborted || job !== running) return;
-			const data = JSON.parse(result.metadata) as ConceptMetadata;
-			// Stop catalog traffic before atomically replacing geometry and
-			// material; this also persists through a device remount.
-			library.suspend();
-			try {
-				renderer?.setConcept(result.metadata, result.side, result.packed);
-			} catch (error) {
-				if (!image) library.resume();
-				throw error;
-			}
-			image = result;
-			exportBuilding.hidden = false;
-			report.value = data.summary;
-		} catch (error) {
-			if (!running.signal.aborted) {
-				report.value = error instanceof Error ? error.message : 'This image could not be processed.';
-			}
-		} finally {
-			if (job === running) job = undefined;
-		}
-	}, { signal });
-	signal.addEventListener('abort', () => { job?.abort(); stopExport(); }, { once:true });
+	}, reapply => {
+		renderer?.setConcept('', 0, new Uint8Array());
+		library.resume(reapply);
+	});
 	const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 	const hour = Number(params.get('hour') ?? '17.95');
 	options(season, seasons, params.get('season'), 'live');
@@ -390,7 +319,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 		season.value = 'live';
 		roots.checked = false;
 		explore.checked = true;
-		removeImage(false);
+		concept.remove(false);
 		weather.value = 'live';
 		formation.value = 'auto';
 		sea.value = 'weather';
@@ -409,13 +338,14 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 		remember();
 	};
 	panel.addEventListener('input', (event) => {
-		if (event.target === chart.input || event.target === audio || event.target === volume || event.target === finish || event.target === source) return;
+		if (event.target === chart.input || event.target === audio || event.target === volume || event.target === finish || (event.target instanceof Element && event.target.closest('.concept-panel'))) return;
 		if (event.target === sun) rate.value = '0';
 		apply();
 	});
 	panel.addEventListener('change', (event) => {
+		if (event.target instanceof Element && event.target.closest('.concept-panel')) return;
 		if (event.target instanceof HTMLSelectElement) event.target.blur();
-		if (event.target !== chart.input && event.target !== volume && event.target !== audio && event.target !== source) remember();
+		if (event.target !== chart.input && event.target !== volume && event.target !== audio) remember();
 	});
 	panel.addEventListener('keydown', (e) => {
 		if (e.key === 'Tab') return;
@@ -474,6 +404,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 				}
 				renderer = view;
 				library.attach(view);
+				const image = concept.active();
 				if (image) view.setConcept(image.metadata, image.side, image.packed);
 				apply();
 			}

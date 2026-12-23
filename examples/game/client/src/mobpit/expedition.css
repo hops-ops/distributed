@@ -50,11 +50,34 @@
 #habitat-controls .concept-panel input[type=file] {
 	width:100%; max-width:100%; font:inherit; color:#dbcba4; cursor:pointer;
 }
-#habitat-controls .concept-panel input::file-selector-button, #habitat-controls .concept-remove, #habitat-controls .concept-export {
+#habitat-controls .concept-panel input::file-selector-button, #habitat-controls .concept-panel button {
 	font:inherit; color:#ffe5ad; background:#15363a; border:1px solid #49605c;
 	border-radius:5px; cursor:pointer; padding:5px 8px;
 }
 #habitat-controls .concept-panel output { font-size:12px; white-space:normal; color:#bee4da; }
+#habitat-controls .concept-editor:not([hidden]) { display:grid; gap:8px; }
+#habitat-controls .concept-source { display:flex; align-items:baseline; justify-content:space-between; gap:5px; font-size:11px; color:#c3dfd5; }
+#habitat-controls .concept-filename { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#habitat-controls .concept-confidence { color:#9de6bb; white-space:nowrap; font-weight:600; }
+#habitat-controls .concept-confidence.low { color:#ffd58f; }
+#habitat-controls .concept-preview { margin:0; border-radius:6px; overflow:hidden; border:1px solid #76959460; background:#091c23; }
+#habitat-controls .concept-preview canvas { display:block; width:100%; max-height:154px; object-fit:contain; background:#08191e; }
+#habitat-controls .concept-preview figcaption { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px; padding:5px 7px; color:#dde8e1; font-size:10px; }
+#habitat-controls .concept-preview label { display:flex; align-items:center; gap:5px; margin:0; flex:0 0 auto; color:#e0e9db; cursor:pointer; }
+#habitat-controls .concept-preview figcaption span { display:flex; gap:4px; align-items:center; }
+#habitat-controls .concept-preview figcaption i { width:7px; height:7px; border-radius:2px; background:#ffce73; display:inline-block; }
+#habitat-controls .concept-preview figcaption i:nth-of-type(2) { background:#4df7d8; }
+#habitat-controls .concept-preview figcaption i:nth-of-type(3) { background:#fff4da; }
+#habitat-controls .concept-choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 9px; }
+#habitat-controls .concept-choices label { display:block; margin:0; font-size:11px; }
+#habitat-controls .concept-choices select { margin-top:3px; font-size:12px; min-height:30px; }
+#habitat-controls .concept-state { font-size:11px; color:#a6dbc6; line-height:1.4; }
+#habitat-controls .concept-state[data-pending=true] { color:#ffd58f; }
+#habitat-controls .concept-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+#habitat-controls .concept-panel .concept-apply:not(:disabled) { background:#3b6053; border-color:#9ad9b5; color:#fff4d4; }
+#habitat-controls .concept-panel button:disabled { opacity:.48; cursor:default; text-decoration:none; }
+#habitat-controls .concept-panel :is(button,select,input):focus-visible { outline:2px solid #ffda8c; outline-offset:2px; }
+
 @media(max-width:740px) {
 	.field-actions { bottom:110px; }
 	.field-actions > :not([hidden]) { font-size:12px; }
