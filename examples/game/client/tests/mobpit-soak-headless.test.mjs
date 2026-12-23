@@ -11,7 +11,8 @@
  * `MAX_JOIN_MS` (logged: the restart cost) and drop at most
  * `MAX_DROPPED` of its ticks with a late p99 under `MAX_LATE_P99_MS`. It
  * logs each join attempt through socket open, first message and prediction,
- * plus store growth during play (objects per room-hour). Finally
+ * plus the longest silence on the player's socket and store growth
+ * during play (objects per room-hour). Finally
  * one player walks through consecutive rooms in that same store. Each
  * crossing reports admission, first delta, replay count and outcome.
  *
@@ -111,6 +112,33 @@ async function sustainedCrossings(pit) {
 	}
 }
 
+// A server can meet its tick budget while clients wait for delivery. Record
+// silence on the first player socket, including the edges of the play window.
+// This measures the client's view, including pauses of its own event loop.
+function watchDelivery(socket, start) {
+	let previous = start;
+	let longest = 0;
+	let offset = 0;
+	let messages = 0;
+	function sample(now) {
+		if (now - previous > longest) {
+			longest = now - previous;
+			offset = previous - start;
+		}
+		previous = now;
+	}
+	function onMessage() {
+		sample(performance.now());
+		messages++;
+	}
+	socket.addEventListener('message', onMessage);
+	return end => {
+		socket.removeEventListener('message', onMessage);
+		sample(end);
+		return { messages, longest, offset, open: socket.readyState === WebSocket.OPEN };
+	};
+}
+
 test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set MOBPIT_SOAK=1', timeout: 1_800_000 }, async () => {
 	assert.ok(Number.isSafeInteger(CROSSINGS) && CROSSINGS >= 2, 'MOBPIT_SOAK_CROSSINGS must be at least 2');
 	const server = FLEET > 0
@@ -150,9 +178,11 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 			const started = performance.now();
 			const elapsed = () => Math.round(performance.now() - started);
 			const timing = { zone, attempt: attempts };
+			let playerSocket;
 			function socket(url) {
 				const ws = new WebSocket(url);
-				if (timing.createdMs === undefined) {
+				if (!playerSocket) {
+					playerSocket = ws;
 					timing.createdMs = elapsed();
 					ws.addEventListener('open', () => { timing.openMs = elapsed(); }, { once: true });
 					ws.addEventListener('message', () => { timing.firstMessageMs = elapsed(); }, { once: true });
@@ -163,7 +193,7 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 				const pit = await enter(zone, name, wake, socket);
 				timing.predictedMs = elapsed();
 				console.log('admission', JSON.stringify(timing));
-				return { pit, ms: Date.now() - t0, attempts };
+				return { pit, ms: Date.now() - t0, attempts, playerSocket };
 			} catch (error) {
 				console.log('failed admission', JSON.stringify({ ...timing, failedMs: elapsed() }));
 				if (Date.now() - t0 > MAX_JOIN_MS) throw error;
@@ -223,8 +253,12 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 		await sleep(3000);
 		const before = await Promise.all(playZones.map(info));
 		const storedBefore = FLEET > 0 ? undefined : storeObjects(server.celld.project);
+		const start = performance.now();
+		const delivery = joined.map(j => watchDelivery(j.playerSocket, start));
 		const t0 = Date.now();
 		await Promise.all(players.map((pit, k) => wander(pit, t0 + PLAY_S * 1000, k)));
+		const end = performance.now();
+		const received = delivery.map(finish => finish(end));
 		const after = await Promise.all(playZones.map(info));
 		const seconds = (Date.now() - t0) / 1000;
 		if (typeof storedBefore === 'number') {
@@ -235,7 +269,7 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 			const dropped = after[k].droppedTicks - before[k].droppedTicks;
 			const ticks = after[k].hz * seconds;
 			return {
-				zone, dropped, share: dropped / ticks,
+				zone, dropped, share: dropped / ticks, delivery: received[k],
 				lateP99: after[k].lateMs.p99, workP99: after[k].workMs.p99,
 				same: after[k].activation === before[k].activation
 			};
@@ -244,6 +278,8 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 			// A timer can stay fixed for a whole synchronous worker turn.
 			const work = r.workP99 > 0 ? r.workP99.toFixed(1) + ' ms' : 'below clock resolution';
 			console.log(`${r.zone}: dropped ${r.dropped} (${(r.share * 100).toFixed(2)} %) · late p99 ${r.lateP99.toFixed(1)} ms · tick work p99 ${work}`);
+			const { messages, longest, offset, open } = r.delivery;
+			console.log(`${r.zone}: ${messages} player socket messages · longest silence ${longest.toFixed(1)} ms at +${(offset / 1000).toFixed(2)} s · socket ${open ? 'open' : 'closed'}`);
 		}
 		// Keep this outside the steady-room measurement. Disable proximity
 		// wake so doors lead to real cold admissions after the restart.
