@@ -186,20 +186,23 @@ pub fn synthesize_concept(
 
 /// Export the generated concept using the same architecture mesh grammar.
 /// The active material pack is embedded in a self-contained GLB.
+#[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportConceptGlb))]
 pub fn export_concept_glb(metadata: &str, side: u32, packed: &[u8]) -> Result<Vec<u8>, String> {
     let concept = parse_metadata(metadata)?;
-    glb::export(&concept, side, packed)
+    glb::export_with_radius(&concept, side, packed, EXPORT_RADIUS).map(|(bytes, _)| bytes)
 }
 
-/// Export to a custom native footprint while preserving the browser default.
+pub(crate) use glb::EXPORT_RADIUS;
+
+/// Export to a custom native footprint and return measured geometry metadata.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_concept_glb_with_radius(
     metadata: &str,
     side: u32,
     packed: &[u8],
     radius: f32,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, glb::ExportDimensions), String> {
     let concept = parse_metadata(metadata)?;
     glb::export_with_radius(&concept, side, packed, radius)
 }

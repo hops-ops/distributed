@@ -106,6 +106,17 @@ impl BuildingStyle {
         }
     }
 
+    /// Wall height and completed storeys fitted to the reserved radius.
+    /// A positive finite radius is required, as for `emit`.
+    pub fn fitted_wall(self, radius: f32) -> Option<(f32, u8)> {
+        if !radius.is_finite() || radius <= 0. {
+            return None;
+        }
+        let height = self.height.clamp(1.50, radius * 2.5 + 2.);
+        let floors = self.storeys.min((height / 1.45).floor() as u8).max(1);
+        Some((height, floors))
+    }
+
     /// Emit a furnished facade with its door facing the supplied rotation
     /// from the positive Z axis. Geometry is scaled to the reserved site.
     pub fn emit(self, mesh: &mut Mesh, origin: Point, radius: f32, facing: f32, seed: u32) {
@@ -763,8 +774,9 @@ fn residential(
         tint(style.wall, 1.10),
     );
     let y = 0.25;
-    let height = style.height.clamp(1.50, radius * 2.5 + 2.);
-    let floors = style.storeys.min((height / 1.45).floor() as u8).max(1);
+    let (height, floors) = style
+        .fitted_wall(radius)
+        .expect("validated building radius");
     let floor_height = height / floors as f32;
     for floor in 0..floors {
         let base = y + floor as f32 * floor_height;

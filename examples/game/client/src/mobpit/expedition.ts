@@ -18,6 +18,10 @@ export type ExpeditionInfo = {
 	fall?: XY;
 	cascade?: [flow: number, frozen: number];
 	home?: XY;
+	homeRoom?: XY;
+	localHome?: boolean;
+	design?: boolean;
+	airborne: number;
 	vent?: XY;
 	deep?: XY;
 	storm?: XY;
@@ -100,6 +104,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 	const retreat = risk.querySelector('svg')!;
 	const request = params.get('find');
 	let target: Place | undefined = places.find(p => p === request);
+	let markedHome: { origin: XY; at: XY } | undefined;
+	let origin: XY | undefined;
 	let turn = target !== undefined;
 	let info: ExpeditionInfo | undefined;
 	let divePoint: XY | undefined;
@@ -120,6 +126,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 		until = performance.now() + 2200;
 	}
 	function next() {
+		markedHome = undefined;
 		const options = places.filter(p => info?.[p]);
 		if (!options.length) return announce('No landmarks in this room');
 		const i = target === undefined ? -1 : options.indexOf(target);
@@ -154,6 +161,15 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 
 	return {
 		announce,
+		markHome() {
+			if (!origin || !info?.design || !info.home) return;
+			// Preserve the chosen building through room handoffs even if
+			// a different house is nearer on the other side of a door.
+			markedHome = { origin, at: info.home };
+			target = 'home';
+			turn = true;
+			announce('House marked · L to change landmark');
+		},
 		setDivePoint(point?: {x: number; y: number}) {
 			divePoint = point && [point.x, point.y];
 			if (info) info.deep = divePoint;
@@ -169,7 +185,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 			if (me === undefined) return;
 			const id = me.rx + '.' + me.ry;
 			if (id !== current) {
-				if (current) target = undefined;
+				if (current && !markedHome) target = undefined;
+				origin = [me.rx, me.ry];
 				current = id;
 				previous = '';
 				lastSample = 0;
@@ -193,6 +210,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				info = JSON.parse(view.worldInfo()) as ExpeditionInfo;
 				info.deep = divePoint;
 				if (!info.epoch) return;
+				if (markedHome && !info.design) {
+					markedHome = undefined;
+					target = undefined;
+				}
 				if (now >= until) message.hidden = true;
 				const action = info.action ?? '';
 				work.hidden = !info.smithing || !info.stage || me.dead;
@@ -232,7 +253,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				const angle = Math.atan2(-vx, -vy) - Math.atan2(view.forwardX(), view.forwardY());
 				retreat.style.transform = 'rotate(' + angle + 'rad)';
 			}
-			const point = target && info?.[target];
+			const point = markedHome ? [
+				(markedHome.origin[0] - me.rx) * PIT_WORLD.roomSize + markedHome.at[0],
+				(markedHome.origin[1] - me.ry) * PIT_WORLD.roomSize + markedHome.at[1]
+			] : target && info?.[target];
 			bearing.hidden = !point || me.dead || !risk.hidden;
 			if (point && target) {
 				const dx = point[0] - me.x;
@@ -244,7 +268,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					const working = target === 'smithy' && distance <= 2.8;
 					const azimuth = Math.atan2(-dy, -dx) + (working ? 0.76 : 0);
 					if (target === 'storm') view.setCamera(azimuth, 1.45, 17.5);
-					else if (target === 'home') view.setCamera(azimuth, 1.21, distance < 10 ? 7.7 : 11.8);
+					// Frame the roof as well as the wall when an authored
+					// tower is almost on top of the character.
+					else if (target === 'home' && info.design) view.setCamera(azimuth, 1.405, Math.max(8.8, Math.min(20, 23 - distance * 0.82)));
+					else if (target === 'home') view.setCamera(azimuth, 1.31, distance < 10 ? 8.7 : 11.8);
 					else if (target === 'fall') view.setCamera(azimuth, 1.26, distance < 12 ? 6.8 : 10.2);
 					else if (target === 'deep') view.setCamera(azimuth, 0.96, 6.4);
 					else view.setCamera(azimuth, working ? 1.08 : 1.20, working ? 6 : Math.min(12, 6.4 + distance * 0.30));
@@ -252,7 +279,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				}
 				const angle = Math.atan2(dx, dy) - Math.atan2(view.forwardX(), view.forwardY());
 				arrow.style.transform = 'rotate(' + angle + 'rad)';
-				destination.textContent = landmark(target, info) + '  ·  ' + Math.round(distance) + ' m';
+				const name = markedHome ? 'Your design' : landmark(target, info);
+				destination.textContent = name + '  ·  ' + Math.round(distance) + ' m';
 			}
 		}
 	};

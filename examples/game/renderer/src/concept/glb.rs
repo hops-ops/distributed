@@ -2,11 +2,24 @@
 //! Export is demand-driven and uses the existing CPU mesh and texture pack.
 use super::ParsedConcept;
 use distributed_game_world::architecture::{Mesh, Point, Surface};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 /// The representative export owns the same collision-sized circle as a
 /// medium building site. Its local metre dimensions and pivot are explicit.
-pub(super) const EXPORT_RADIUS: f32 = 2.4;
+pub(crate) const EXPORT_RADIUS: f32 = 2.4;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExportDimensions {
+    collision_radius_metres: f32,
+    authored_wall_height_metres: f32,
+    wall_height_metres: f32,
+    authored_storeys: u8,
+    built_storeys: u8,
+    bounds_metres: [[f32; 3]; 2],
+    dimensions_metres: [f32; 3],
+}
 const SURFACES: [Surface; 9] = [
     Surface::Masonry,
     Surface::Rock,
@@ -215,8 +228,9 @@ fn material(role: Surface, concept: &ParsedConcept) -> Value {
     value
 }
 
+#[cfg(test)]
 pub(super) fn export(concept: &ParsedConcept, side: u32, packed: &[u8]) -> Result<Vec<u8>, String> {
-    export_with_radius(concept, side, packed, EXPORT_RADIUS)
+    export_with_radius(concept, side, packed, EXPORT_RADIUS).map(|(bytes, _)| bytes)
 }
 
 pub(super) fn export_with_radius(
@@ -224,7 +238,7 @@ pub(super) fn export_with_radius(
     side: u32,
     packed: &[u8],
     radius: f32,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, ExportDimensions), String> {
     if !(1.6..=12.).contains(&radius) {
         return Err("Concept footprint radius must be 1.6–12 metres".into());
     }
@@ -309,16 +323,29 @@ pub(super) fn export_with_radius(
     }
     bin.align();
     let style = concept.style;
+    let (height, floors) = style
+        .fitted_wall(radius)
+        .ok_or("Invalid footprint radius")?;
+    let dimensions = ExportDimensions {
+        collision_radius_metres: radius,
+        authored_wall_height_metres: style.height,
+        wall_height_metres: height,
+        authored_storeys: style.storeys,
+        built_storeys: floors,
+        bounds_metres: [lo, hi],
+        dimensions_metres: std::array::from_fn(|i| hi[i] - lo[i]),
+    };
+    let mut extras = serde_json::to_value(dimensions).map_err(|e| e.to_string())?;
+    extras["windowBays"] = json!(style.window_bays);
+    extras["columns"] = json!(style.columns);
+    extras["roofRise"] = json!(style.roof_rise);
+    extras["roof"] = json!(format!("{:?}", style.roof).to_lowercase());
+    extras["material"] = json!(concept.material);
     let document = json!({
         "asset":{"version":"2.0","generator":"Distributed procedural architecture"},
         "scene":0,
         "scenes":[{"nodes":[0]}],
-        "nodes":[{"name":"Reference building","mesh":0,"extras":{
-            "collisionRadiusMetres":radius,"authoredStoreys":style.storeys,
-            "windowBays":style.window_bays,"columns":style.columns,
-            "roofRise":style.roof_rise,"wallHeightMetres":style.height,
-            "roof":format!("{:?}",style.roof).to_lowercase(),"material":concept.material,
-        }}],
+        "nodes":[{"name":"Reference building","mesh":0,"extras":extras}],
         "meshes":[{"name":"Generated facade and roof","primitives":primitives}],
         "buffers":[{"byteLength":bin.bytes.len()}],
         "bufferViews":bin.views,
@@ -343,13 +370,54 @@ pub(super) fn export_with_radius(
     glb.extend_from_slice(&(bin.bytes.len() as u32).to_le_bytes());
     glb.extend_from_slice(b"BIN\0");
     glb.extend(bin.bytes);
-    Ok(glb)
+    Ok((glb, dimensions))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::concept::{parse_metadata, synthesize_concept};
+
+    #[test]
+    fn measured_wall_height_and_bounds_match_the_fitted_asset() {
+        let mut result =
+            synthesize_concept(32, 32, &vec![148; 32 * 32 * 3], "plaster", 16).unwrap();
+        let mut data: Value = serde_json::from_str(&result.metadata()).unwrap();
+        data["style"]["height"] = json!(12.);
+        data["style"]["storeys"] = json!(4);
+        data["style"]["roof"] = json!("gabled");
+        data["style"]["roofRise"] = json!(0.55);
+        let concept = parse_metadata(&data.to_string()).unwrap();
+        let packed = result.take_pack();
+        for radius in [1.6, 2.4, 4.5] {
+            let (bytes, geometry) = export_with_radius(&concept, 16, &packed, radius).unwrap();
+            let end = 20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let glb: Value = serde_json::from_slice(&bytes[20..end]).unwrap();
+            let extras = &glb["nodes"][0]["extras"];
+            assert_eq!(extras["authoredWallHeightMetres"], 12.);
+            assert_eq!(extras["wallHeightMetres"], (radius * 2.5 + 2.).min(12.));
+            assert_eq!(extras["builtStoreys"], 4);
+            for (bound, key) in [(0, "min"), (1, "max")] {
+                for axis in 0..3 {
+                    let a = extras["boundsMetres"][bound][axis].as_f64().unwrap() as f32;
+                    let b = glb["accessors"][0][key][axis].as_f64().unwrap() as f32;
+                    assert_eq!(a, b);
+                }
+            }
+            for axis in 0..3 {
+                assert_eq!(
+                    geometry.dimensions_metres[axis],
+                    extras["dimensionsMetres"][axis].as_f64().unwrap() as f32
+                );
+            }
+            assert!(geometry.bounds_metres[1][1] > geometry.wall_height_metres);
+        }
+        data["style"]["roofRise"] = json!(0.15);
+        let low = parse_metadata(&data.to_string()).unwrap();
+        let (_, low) = export_with_radius(&low, 16, &packed, 2.4).unwrap();
+        let (_, steep) = export_with_radius(&concept, 16, &packed, 2.4).unwrap();
+        assert!(steep.bounds_metres[1][1] > low.bounds_metres[1][1] + 0.5);
+    }
 
     #[test]
     fn glb_has_aligned_mesh_accessors_and_embedded_pbr_images() {
@@ -428,12 +496,16 @@ mod tests {
         assert!(export(&concept, 16, &packed[..5]).is_err());
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let custom =
+            let (custom, dimensions) =
                 crate::concept::export_concept_glb_with_radius(&metadata, 16, &packed, 4.0)
                     .unwrap();
             let json_end = 20 + u32::from_le_bytes(custom[12..16].try_into().unwrap()) as usize;
             let custom: Value = serde_json::from_slice(&custom[20..json_end]).unwrap();
             assert_eq!(custom["nodes"][0]["extras"]["collisionRadiusMetres"], 4.0);
+            assert_eq!(
+                serde_json::to_value(dimensions).unwrap()["boundsMetres"],
+                custom["nodes"][0]["extras"]["boundsMetres"]
+            );
             assert!(
                 custom["accessors"][0]["max"][0].as_f64().unwrap()
                     > position_accessor["max"][0].as_f64().unwrap()

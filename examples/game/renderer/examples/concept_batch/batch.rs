@@ -1,4 +1,4 @@
-use crate::concept::{export_concept_glb, export_concept_glb_with_radius, synthesize_concept};
+use crate::concept::{export_concept_glb_with_radius, synthesize_concept, EXPORT_RADIUS};
 use distributed_game_world::caldera::Material;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
 use serde_json::{json, Value};
@@ -10,15 +10,14 @@ use std::{
     process::ExitCode,
 };
 
-const DEFAULT_RADIUS: f32 = 2.4;
 const DEFAULT_RESOLUTION: u32 = 192;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_INPUT_SIDE: u32 = 8192;
 const ANALYSIS_SIDE: u32 = 512;
 const USAGE: &str = "concept_batch --out NEW_DIRECTORY [--radius METRES] [--resolution PIXELS]\n\
-    [--material auto|RECIPE] IMAGE [IMAGE ...]\n\
-    PNG, JPEG and WebP. Radius 1.6–12 (default 2.4); resolution 16–512 (default 192).\n\
+    [--material auto|RECIPE] [--roof-rise RATIO] IMAGE [IMAGE ...]\n\
+    PNG, JPEG and WebP. Radius 1.6–12 (default 2.4); resolution 16–512 (default 192). Roof rise 0.03–1.50, inferred by default.\n\
     Exit 0 for all successful, 1 for rejected items, 2 for command/manifest errors.";
 
 #[derive(Debug)]
@@ -27,14 +26,16 @@ struct Options {
     radius: f32,
     resolution: u32,
     material: String,
+    roof_rise: Option<f32>,
     images: Vec<PathBuf>,
 }
 
 fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, String> {
     let mut out = None;
-    let mut radius = DEFAULT_RADIUS;
+    let mut radius = EXPORT_RADIUS;
     let mut resolution = DEFAULT_RESOLUTION;
     let mut material = "auto".to_owned();
+    let mut roof_rise = None;
     let mut images = Vec::new();
     let mut args = args.into_iter();
     let mut positional = false;
@@ -52,7 +53,7 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
                 }
                 out = Some(PathBuf::from(args.next().ok_or("Missing --out directory")?));
             }
-            Some(flag @ ("--radius" | "--resolution" | "--material")) => {
+            Some(flag @ ("--radius" | "--resolution" | "--material" | "--roof-rise")) => {
                 let value = args
                     .next()
                     .and_then(|v| v.into_string().ok())
@@ -61,6 +62,9 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
                     "--radius" => radius = value.parse().map_err(|_| "Invalid radius")?,
                     "--resolution" => {
                         resolution = value.parse().map_err(|_| "Invalid resolution")?
+                    }
+                    "--roof-rise" => {
+                        roof_rise = Some(value.parse().map_err(|_| "Invalid roof rise")?)
                     }
                     _ => material = value,
                 }
@@ -71,6 +75,9 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
     }
     if !(1.6..=12.).contains(&radius) || !(16..=512).contains(&resolution) {
         return Err("Radius or resolution is outside the supported range".into());
+    }
+    if roof_rise.is_some_and(|rise| !(0.03..=1.50).contains(&rise)) {
+        return Err("Roof rise must be 0.03–1.50".into());
     }
     if material != "auto" && Material::from_key(&material).is_none() {
         return Err(format!("Unknown material recipe {material}"));
@@ -83,6 +90,7 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
         radius,
         resolution,
         material,
+        roof_rise,
         images,
     }))
 }
@@ -185,19 +193,24 @@ fn model(options: &Options, index: usize, source: &Path) -> Result<Value, String
         &options.material,
         options.resolution,
     )?;
-    let metadata = baked.metadata();
+    let analysis: Value = serde_json::from_str(&baked.metadata()).map_err(|e| e.to_string())?;
+    let mut authored = analysis.clone();
+    if let Some(rise) = options.roof_rise {
+        authored["style"]["roofRise"] = json!(rise);
+    }
     let packed = baked.take_pack();
-    let mesh = if options.radius == DEFAULT_RADIUS {
-        export_concept_glb(&metadata, options.resolution, &packed)?
-    } else {
-        export_concept_glb_with_radius(&metadata, options.resolution, &packed, options.radius)?
-    };
+    let (mesh, geometry) = export_concept_glb_with_radius(
+        &authored.to_string(),
+        options.resolution,
+        &packed,
+        options.radius,
+    )?;
     let name = filename(index, source);
-    let analysis: Value = serde_json::from_str(&metadata).map_err(|e| e.to_string())?;
     write_new(&options.out.join(&name), &mesh)?;
     Ok(
         json!({"input":source.to_string_lossy(), "status":"exported", "glb":name,
-        "sourceSize":original, "bytes":mesh.len(), "analysis":analysis}),
+        "sourceSize":original, "bytes":mesh.len(), "analysis":analysis,
+        "authoredStyle": authored["style"], "geometry":geometry}),
     )
 }
 
@@ -223,7 +236,7 @@ fn run(options: &Options) -> Result<usize, String> {
         }
     }
     let manifest = json!({"schemaVersion":1, "footprintRadiusMetres":options.radius,
-        "textureResolution":options.resolution, "material":options.material,
+        "textureResolution":options.resolution, "material":options.material, "roofRiseOverride":options.roof_rise,
         "exported":models.len()-rejected, "rejected":rejected, "models":models});
     let mut bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
@@ -360,6 +373,7 @@ mod tests {
             radius: 4.,
             resolution: 32,
             material: "auto".into(),
+            roof_rise: Some(0.30),
             images: vec![input, bad, same_stem],
         };
         assert_eq!(run(&opts).unwrap(), 1);
@@ -376,6 +390,25 @@ mod tests {
         assert_eq!(b["roof"], "terraced");
         assert_eq!(a["windowBays"], 3);
         assert_eq!(a["collisionRadiusMetres"], 4.);
+        assert_eq!(a["roofRise"], 0.30_f32);
+        assert_eq!(
+            manifest["models"][0]["authoredStyle"]["roofRise"],
+            a["roofRise"]
+        );
+        for key in [
+            "authoredWallHeightMetres",
+            "wallHeightMetres",
+            "authoredStoreys",
+            "builtStoreys",
+            "boundsMetres",
+            "dimensionsMetres",
+        ] {
+            assert_eq!(manifest["models"][0]["geometry"][key], a[key]);
+        }
+        assert_ne!(
+            manifest["models"][0]["analysis"]["style"]["roofRise"],
+            a["roofRise"]
+        );
         assert_ne!(
             first["accessors"][0]["max"][1],
             second["accessors"][0]["max"][1]
@@ -420,6 +453,7 @@ mod tests {
         for args in [
             vec!["--out", "out", "--resolution", "999", "input.png"],
             vec!["--out", "out", "--radius", "NaN", "input.png"],
+            vec!["--out", "out", "--roof-rise", "1.51", "input.png"],
             vec!["--out", "out", "--material", "unknown", "input.png"],
             vec!["--out", "out"],
             vec!["input.png"],

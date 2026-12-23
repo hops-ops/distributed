@@ -11,6 +11,7 @@ export type GeneratedConcept = ConceptAsset & { preview: ConceptPreview };
 
 export type ConceptJob =
 	| { kind: 'generate'; file: File; material: string; side: number }
+	| { kind: 'rebake'; preview: ConceptPreview; material: string; side: number }
 	| { kind: 'export'; concept: ConceptAsset };
 
 type ConceptSuccess =
@@ -91,6 +92,18 @@ function runJob(job: ConceptJob, signal?: AbortSignal, transfer: Transferable[] 
  * material from the sampled wall. Every Caldera tag is also accepted. */
 export async function generateConcept(file: File, material = 'auto', signal?: AbortSignal): Promise<GeneratedConcept> {
 	const reply = await runJob({ kind: 'generate', file, material, side: 192 }, signal);
+	return checkedGeneration(reply);
+}
+
+/** Reuse the bounded local analysis raster. Transfer a copy so the current
+ * preview and successful material are available while a new recipe bakes. */
+export async function rebakeConcept(preview: ConceptPreview, material: string, signal?: AbortSignal): Promise<GeneratedConcept> {
+	const rgb = preview.rgb.slice();
+	const reply = await runJob({ kind: 'rebake', preview: { ...preview, rgb }, material, side: 192 }, signal, [rgb.buffer]);
+	return checkedGeneration(reply);
+}
+
+function checkedGeneration(reply: ConceptSuccess): GeneratedConcept {
 	if (reply.kind !== 'generate') throw new Error('Unexpected concept response');
 	const { side, packed, metadata, preview } = reply.result;
 	if (packed.byteLength !== 12 * side ** 2 || typeof metadata !== 'string') {
@@ -115,10 +128,10 @@ export async function exportConcept(concept: ConceptAsset, signal?: AbortSignal)
 }
 
 export const conceptRoofs = ['gabled', 'hipped', 'terraced', 'dome', 'spire'] as const;
-const roofRise: Record<ConceptMetadata['style']['roof'], number> = {
+export const defaultRoofRise: Record<ConceptMetadata['style']['roof'], number> = {
 	gabled: 0.32, hipped: 0.25, terraced: 0.1, dome: 0.36, spire: 0.8
 };
-export type FacadeChoices = Pick<ConceptMetadata['style'], 'roof' | 'storeys' | 'windowBays' | 'columns'>;
+export type FacadeChoices = Pick<ConceptMetadata['style'], 'roof' | 'storeys' | 'windowBays' | 'columns' | 'roofRise'>;
 
 /** Use the original evidence, colors and material bake on each refinement. */
 export function refineConcept(base: ConceptAsset, choice: FacadeChoices): ConceptAsset {
@@ -128,10 +141,10 @@ export function refineConcept(base: ConceptAsset, choice: FacadeChoices): Concep
 	if (same) return base;
 	if (!conceptRoofs.includes(choice.roof) || !Number.isInteger(choice.storeys) || choice.storeys < 1 || choice.storeys > 4 ||
 		!Number.isInteger(choice.windowBays) || choice.windowBays < 1 || choice.windowBays > 6 ||
-		!Number.isInteger(choice.columns) || choice.columns < 0 || choice.columns > 6) throw new Error('Facade choices are outside their supported bounds.');
+		!Number.isInteger(choice.columns) || choice.columns < 0 || choice.columns > 6 ||
+		!Number.isFinite(choice.roofRise) || choice.roofRise < 0.03 - 1e-7 || choice.roofRise > 1.50) throw new Error('Facade choices are outside their supported bounds.');
 	data.style = { ...native, ...choice,
-		height: choice.storeys === native.storeys ? native.height : choice.storeys * 2.52,
-		roofRise: choice.roof === native.roof ? native.roofRise : roofRise[choice.roof]
+		height: choice.storeys === native.storeys ? native.height : choice.storeys * 2.52
 	};
 	const roof = choice.roof === 'dome' ? 'domed' : choice.roof === 'spire' ? 'spired' : choice.roof;
 	data.summary = `${choice.storeys}-storey ${roof} facade with ${choice.windowBays} window ${choice.windowBays === 1 ? 'bay' : 'bays'}` +

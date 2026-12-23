@@ -52,7 +52,7 @@ function options(select: HTMLSelectElement, choices: string[], wanted: string | 
 	select.value = wanted && choices.includes(wanted) ? wanted : fallback;
 }
 
-export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
+export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void) {
 	const heading = habitatHeading(signal);
 	const { compass, button, clock } = heading;
 	const panel = document.createElement('section');
@@ -112,7 +112,10 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 							<label>Window bays<select name="concept-bays" aria-label="Window bays"></select></label>
 							<label>Columns<select name="concept-columns" aria-label="Columns"></select></label>
 						</div>
+						<div class="concept-roof-rise"><label for="concept-rise">Roof rise <output></output></label><input id="concept-rise" name="concept-rise" type="range" min="0.03" max="1.5" step="0.01" aria-label="Roof rise"></div>
+						<label class="concept-material">Facade material<select name="concept-material" aria-label="Facade material"></select></label>
 						<small class="concept-state" role="status"></small>
+						<div class="concept-site" hidden></div>
 						<div class="concept-actions"><button class="concept-apply" type="button">Apply building</button><button class="concept-inferred" type="button">Reset inferred values</button></div>
 					</div>
 					<button class="concept-export" type="button" hidden>Export building (.glb)</button>
@@ -234,6 +237,26 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 		library.resume(reapply);
 	});
 	const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+	const site = panel.querySelector<HTMLElement>('.concept-site')!;
+	const foundation = document.createElement('span');
+	const mark = document.createElement('button');
+	mark.type = 'button';
+	mark.textContent = 'Mark house';
+	mark.onclick = () => {
+		markHome();
+		show(false);
+	};
+	site.append(foundation, mark);
+	function locateDesign(info?: ExpeditionInfo) {
+		site.hidden = !concept.active() || !info?.design;
+		if (site.hidden || !info) return;
+		const room = info.homeRoom;
+		const text = info.localHome ? 'Your design is built in this room.'
+			: room ? 'No suitable site here. Your design is in room ' + room.join(', ') + '.'
+				: 'No dry foundation in view. Explore nearby settlements to see your design.';
+		if (text !== foundation.textContent) foundation.textContent = text;
+		mark.hidden = !info.home;
+	}
 	const hour = Number(params.get('hour') ?? '17.95');
 	options(season, seasons, params.get('season'), 'live');
 	options(weather, modes, params.get('weather'), 'live');
@@ -415,6 +438,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal) {
 				display(now);
 			}
 			const phase = mode === 0 ? live : weather.value === 'front' ? 0 : phases.indexOf(modes[mode]);
+			if (!panel.hidden && !sections[1].hidden) locateDesign(info);
 			if (info?.epoch && !panel.hidden && !sections[0].hidden && info !== lastInfo) {
 				const text = forecast(info);
 				chart.update(view, info.epoch);

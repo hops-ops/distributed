@@ -441,7 +441,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
-	const field = habitats && !host ? habitatHud(params, inputEvents.signal) : undefined;
+	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome()) : undefined;
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {

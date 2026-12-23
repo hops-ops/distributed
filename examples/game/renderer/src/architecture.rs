@@ -514,6 +514,21 @@ pub(crate) struct SettlementPlan {
     pub(crate) authored: bool,
 }
 
+impl SettlementPlan {
+    /// Use the final recipes, including a house adapted to a dry secondary
+    /// site. The original obstacle kind alone cannot identify these houses.
+    pub(crate) fn homes<'a>(
+        &'a self,
+        layout: &'a PitRoomLayout,
+    ) -> impl Iterator<Item = [f32; 2]> + 'a {
+        self.recipes
+            .iter()
+            .zip(&layout.obstacles)
+            .filter(|(recipe, _)| **recipe == Recipe::House)
+            .map(|(_, obstacle)| [obstacle.x, obstacle.y])
+    }
+}
+
 pub(crate) fn settlement_plan(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -1075,6 +1090,14 @@ mod tests {
             let plan = settlement_plan(&ctx, &layout, &ground, &sites, authored);
             let (recipes, roads) = settlement(&ctx, &layout, &ground, authored);
             assert_eq!(plan.recipes, recipes);
+            let homes: Vec<_> = plan.homes(&layout).collect();
+            assert!(!homes.is_empty());
+            for (recipe, obstacle) in recipes.iter().zip(&layout.obstacles) {
+                assert_eq!(
+                    homes.contains(&[obstacle.x, obstacle.y]),
+                    *recipe == Recipe::House
+                );
+            }
             assert_eq!(plan.roads.approaches, roads.approaches);
             for y in -40..40 {
                 for x in -40..40 {

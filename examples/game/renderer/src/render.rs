@@ -401,7 +401,16 @@ impl PitRenderer {
         inner
             .focus
             .and_then(|(_, x, y)| inner.rooms.get(&(x, y)))
-            .map_or_else(|| "{}".to_owned(), |r| inner.clock.info(r))
+            .map_or_else(
+                || "{}".to_owned(),
+                |r| {
+                    let design = inner
+                        .environment
+                        .as_ref()
+                        .is_some_and(|e| e.style.is_some());
+                    inner.clock.info(r, &inner.rooms, design)
+                },
+            )
     }
 
     /// Current water surfaces, sampled ice and known landmarks for the map.

@@ -71,8 +71,19 @@
 #habitat-controls .concept-choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 9px; }
 #habitat-controls .concept-choices label { display:block; margin:0; font-size:11px; }
 #habitat-controls .concept-choices select { margin-top:3px; font-size:12px; min-height:30px; }
+#habitat-controls .concept-roof-rise label { display:block; margin:0; font-size:11px; }
+#habitat-controls .concept-roof-rise output { float:right; font-size:11px; color:#a6dbc6; }
+#habitat-controls .concept-roof-rise input { margin:5px 0 0; height:14px; }
+#habitat-controls .concept-material { display:block; margin:0; font-size:11px; }
+#habitat-controls .concept-material select { margin-top:3px; min-height:30px; font-size:12px; }
 #habitat-controls .concept-state { font-size:11px; color:#a6dbc6; line-height:1.4; }
 #habitat-controls .concept-state[data-pending=true] { color:#ffd58f; }
+#habitat-controls .concept-site:not([hidden]) {
+	display:flex; align-items:center; justify-content:space-between; gap:8px;
+	padding:8px; background:#142f2d; border-radius:6px; color:#d6f3e7;
+	font-size:11px; line-height:1.4;
+}
+#habitat-controls .concept-site button { flex:none; min-height:32px; color:#ffeac0; }
 #habitat-controls .concept-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
 #habitat-controls .concept-panel .concept-apply:not(:disabled) { background:#3b6053; border-color:#9ad9b5; color:#fff4d4; }
 #habitat-controls .concept-panel button:disabled { opacity:.48; cursor:default; text-decoration:none; }

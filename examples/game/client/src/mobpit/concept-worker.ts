@@ -55,7 +55,7 @@ async function decode(file: File) {
 self.onmessage = ({ data: job }: MessageEvent<ConceptJob>) => {
 	void (async () => {
 		try {
-			const image = job.kind === 'generate' ? await decode(job.file) : undefined;
+			const image = job.kind === 'generate' ? await decode(job.file) : job.kind === 'rebake' ? job.preview : undefined;
 			// The renderer package is a normal public build artifact, exactly
 			// as in the WebGPU view. This instance never mounts a renderer.
 			const importGlue = new Function('url', 'return import(url)') as (url: string) => Promise<ConceptGlue>;

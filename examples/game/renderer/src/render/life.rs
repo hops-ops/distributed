@@ -34,7 +34,6 @@ pub(super) struct RoomLife {
     pub sites: Sites,
     pub(super) fuel: std::cell::OnceCell<Box<living::FuelSurvey>>,
     skiff: game_sim::mobpit::SkiffClearance,
-    homes: Vec<[f32; 2]>,
     pub cracks: u64,
     pub field: WaterField,
     pub forge: Workshop,
@@ -65,12 +64,6 @@ impl RoomLife {
             sites,
             fuel: std::cell::OnceCell::new(),
             skiff: game_sim::mobpit::SkiffClearance::new(*ctx, layout, &sites),
-            homes: layout
-                .obstacles
-                .iter()
-                .filter(|o| o.look == 4)
-                .map(|o| [o.x, o.y])
-                .collect(),
             cracks: 0,
             field: WaterField([game_sim::mobpit::drainage::BASIN.level(); 4]),
             forge: Workshop::default(),
@@ -449,8 +442,58 @@ impl Clock {
     }
 }
 
+struct House {
+    point: [f32; 2],
+    owner: [i32; 2],
+    distance: f32,
+}
+
+/// Prefer the player's own room. If it has no dry foundation, point
+/// towards a nearby instance of the active design in a streamed room.
+/// Subtract integer room indices before converting to local metres.
+fn nearest_home(
+    room: &RoomChunk,
+    rooms: &HashMap<(i32, i32), RoomChunk>,
+    [x, y]: [f32; 2],
+    authored: bool,
+) -> Option<House> {
+    let here = [room.context.x, room.context.y];
+    let mut nearest: Option<House> = None;
+    for (&(rx, ry), other) in rooms {
+        let owner = [rx, ry];
+        if owner != here && (!authored || other.landscape.is_none()) {
+            continue;
+        }
+        let Some(plan) = other.settlement.as_ref().filter(|s| s.authored == authored) else {
+            continue;
+        };
+        for [u, v] in plan.homes(&other.layout) {
+            let point = [
+                u + (rx - here[0]) as f32 * ROOM_SIZE,
+                v + (ry - here[1]) as f32 * ROOM_SIZE,
+            ];
+            let distance = (point[0] - x).powi(2) + (point[1] - y).powi(2);
+            if nearest.as_ref().is_none_or(|old| {
+                (owner != here, distance, owner) < (old.owner != here, old.distance, old.owner)
+            }) {
+                nearest = Some(House {
+                    point,
+                    owner,
+                    distance,
+                });
+            }
+        }
+    }
+    nearest
+}
+
 impl Clock {
-    pub fn info(&self, room: &RoomChunk) -> String {
+    pub fn info(
+        &self,
+        room: &RoomChunk,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        design: bool,
+    ) -> String {
         let ctx = &room.context;
         let [x, y, z] = self.feet;
         let p = [x, y];
@@ -564,14 +607,15 @@ impl Clock {
             .waterfall
             .as_ref()
             .and_then(cascade::RoomCascade::conditions);
-        let range = |p: &[f32; 2]| (p[0] - x).powi(2) + (p[1] - y).powi(2);
-        let home = r.homes.iter().min_by(|a, b| range(a).total_cmp(&range(b)));
+        let home = nearest_home(room, rooms, p, design);
         let origin = living::world(ctx, [0.; 2]);
         let storm = self.storm_at.map(|s| [s[0] - origin[0], s[1] - origin[1]]);
         serde_json::json!({
             "action":action,"mode":self.travel,"depth":depth,"submerged":(stage-z-if self.travel==living::DIVE {0.72}else{1.6}).max(0.),
             "storm":storm,"level":stage,"garden":sites.garden.map(|site|site.center),
-            "smithy":sites.smithy, "tree":sites.tree,"orchard":orchard,"fall":fall,"cascade":flow,"home":home,
+            "smithy":sites.smithy, "tree":sites.tree,"orchard":orchard,"fall":fall,"cascade":flow,
+            "home":home.as_ref().map(|h|h.point),"homeRoom":home.as_ref().map(|h|h.owner),
+            "design":design,"localHome":home.is_some_and(|h|h.owner==[ctx.x,ctx.y]),
             "plots":r.crops,"broken":r.cracks.count_ones(),"heat":r.forge.heat,
             "smithing":sites.workshop(p),"elapsed":r.forge.elapsed,
             "vent":room.avalanche.as_ref().map(|v|v.center),

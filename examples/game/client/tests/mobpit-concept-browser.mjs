@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const panel = page => page.locator('#habitat-controls');
@@ -255,24 +256,45 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 		assert.ok(await roof.evaluate(el => document.activeElement === el), 'refinement retains keyboard focus');
 		await roof.press('Tab');
 		assert.ok(await editor.getByLabel('Storeys', { exact: true }).evaluate(el => document.activeElement === el));
-		await editor.getByLabel('Storeys', { exact: true }).selectOption('3');
+		await editor.getByLabel('Storeys', { exact: true }).selectOption('4');
 		await editor.getByLabel('Window bays', { exact: true }).selectOption('4');
 		await editor.getByLabel('Columns', { exact: true }).selectOption('1');
+		await editor.getByRole('slider', { name: 'Roof rise' }).evaluate(el => {
+			el.value = '0.47';
+			el.dispatchEvent(new Event('input', { bubbles: true }));
+		});
 		assert.equal((await calls(page)).length, beforeDraft, 'draft edits leave the active asset in place');
 		await editor.getByRole('button', { name: 'Update building' }).click();
 		const adjusted = (await calls(page)).at(-1).style;
-		assert.deepEqual([adjusted.roof, adjusted.storeys, adjusted.windowBays, adjusted.columns], ['dome', 3, 4, 1]);
+		assert.deepEqual([adjusted.roof, adjusted.storeys, adjusted.windowBays, adjusted.columns], ['dome', 4, 4, 1]);
+		assert.ok(Math.abs(adjusted.roofRise - 0.47) < 1e-6);
 		const refined = await downloadBytes(page, 'dome');
 		const extras = glbDocument(refined).nodes[0].extras;
-		assert.deepEqual([extras.roof, extras.authoredStoreys, extras.windowBays, extras.columns], ['dome', 3, 4, 1]);
+		assert.deepEqual([extras.roof, extras.authoredStoreys, extras.windowBays, extras.columns], ['dome', 4, 4, 1]);
+		assert.ok(Math.abs(extras.authoredWallHeightMetres - 10.08) < 1e-5);
+		assert.equal(extras.wallHeightMetres, 8);
+		assert.equal(extras.builtStoreys, 4);
+		assert.ok(Math.abs(extras.roofRise - 0.47) < 1e-6);
+		assert.deepEqual(extras.boundsMetres.map(point => point.map(Math.fround)), [glbDocument(refined).accessors[0].min, glbDocument(refined).accessors[0].max].map(point => point.map(Math.fround)));
 		for (const [i, plane] of texturePlanes(first).entries()) assert.ok(plane.equals(texturePlanes(refined)[i]), 'refinement retains the actual material maps');
+
+		// An independent recipe rebakes the same cached raster and retains the
+		// manually authored shape and selected ordinary masonry.
+		await editor.getByLabel('Facade material', { exact: true }).selectOption('oxide');
+		await editor.getByRole('button', { name: 'Update building' }).click();
+		await page.waitForFunction(() => window.conceptCalls.at(-1)?.tag === 'oxide');
+		assert.deepEqual((await calls(page)).at(-1).style, adjusted);
+		assert.equal(await finish(page).inputValue(), 'slate');
+		const rebaked = await downloadBytes(page, 'dome');
+		assert.ok(texturePlanes(rebaked).some((plane, i) => !plane.equals(texturePlanes(refined)[i])));
+		assert.deepEqual(glbDocument(rebaked).nodes[0].extras.boundsMetres, extras.boundsMetres);
 
 		const beforeRemount = (await calls(page)).length;
 		await page.evaluate(() => window.mobpit.remountRenderer());
-		await page.waitForFunction(n => window.conceptCalls.slice(n).some(c => c.method === 'setConcept' && c.tag === 'slate'), beforeRemount);
+		await page.waitForFunction(n => window.conceptCalls.slice(n).some(c => c.method === 'setConcept' && c.tag === 'oxide'), beforeRemount);
 		await applied(page, 'concept');
 		const second = await downloadBytes(page, 'dome');
-		assert.ok(refined.equals(second), 'export must retain the adjusted material and geometry across remount');
+		assert.ok(rebaked.equals(second), 'export must retain the adjusted material and geometry across remount');
 		await editor.getByRole('button', { name: 'Reset inferred values' }).click();
 		assert.ok(first.equals(await downloaded(page)), 'reset restores the original inferred asset');
 		assert.equal(slateRequests, 1, 'catalog fetch must remain suspended while the reference is active');
@@ -359,9 +381,47 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 		assert.equal(gable.style.windowBays, 3);
 		assert.ok(gable.style.windowColor[2] > gable.style.windowColor[0] * 2);
 		await downloaded(page, 'gabled');
+		const site = panel(page).locator('.concept-site');
+		await site.waitFor({ state: 'visible' });
+		assert.match(await site.textContent(), /in this room/);
+		await site.getByRole('button', { name: 'Mark house' }).click();
+		await page.waitForFunction(() => document.querySelector('.field-bearing').textContent.includes('Your design'));
+		assert.equal(await panel(page).isVisible(), false);
+		await page.keyboard.press('KeyB');
+		await panel(page).getByRole('tab', { name: 'Land' }).click();
 		await panel(page).locator('.concept-remove').click();
 		await applied(page, 'auto');
+		await page.waitForFunction(() => !window.mobpit.feel().world.design);
+		assert.equal(await site.isVisible(), false);
 		assert.deepEqual(errors, []);
+
+		// In this flooded room the reference has no local foundation.
+		// Verify that a dry room's house is actually expressed in the
+		// observer's coordinates before the HUD marks it.
+		await page.close();
+		const islands = await openPit(h, 'webgpu', 'CoastalAuthor', 'pit.-11.-12', {
+			world: 'habitats', controls: '1', weather: 'clear', hour: '14'
+		});
+		const coast = islands.page;
+		await panel(coast).getByRole('tab', { name: 'Land' }).click();
+		await panel(coast).locator('details.concept summary').click();
+		await input(coast).setInputFiles(png);
+		await applied(coast, 'concept');
+		await coast.waitForFunction(() => {
+			const w = window.mobpit.feel().world;
+			const site = document.querySelector('.concept-site');
+			return w.design && w.home && w.homeRoom && site && !site.hidden
+				&& site.textContent.includes(w.homeRoom.join(', ')) && !site.querySelector('button').hidden;
+		});
+		const { home, homeRoom, localHome } = await coast.evaluate(() => window.mobpit.feel().world);
+		assert.equal(localHome, false);
+		assert.equal(homeRoom[0], -11 + Math.round(home[0] / PIT_WORLD.roomSize));
+		assert.equal(homeRoom[1], -12 + Math.round(home[1] / PIT_WORLD.roomSize));
+		const location = panel(coast).locator('.concept-site');
+		assert.ok((await location.textContent()).includes(homeRoom.join(', ')));
+		await location.getByRole('button', { name: 'Mark house' }).click();
+		await coast.waitForFunction(() => document.querySelector('.field-bearing').textContent.includes('Your design'));
+		assert.deepEqual(islands.errors, []);
 	} finally {
 		await h.stop();
 	}
