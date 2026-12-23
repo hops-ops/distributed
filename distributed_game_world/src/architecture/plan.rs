@@ -8,6 +8,8 @@ pub enum ObjectKind {
     Boulder,
     Tree,
     Crystal,
+    /// A dwelling-sized, authoritative foundation already surveyed by the caller.
+    Foundation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +144,7 @@ fn plan_surveyed(
             ObjectKind::Boulder => Recipe::Boulder,
             ObjectKind::Tree => Recipe::Tree,
             ObjectKind::Crystal => Recipe::Crystal,
+            ObjectKind::Foundation => Recipe::House,
         })
         .collect();
     let mut candidates: Vec<_> = sites
@@ -151,8 +154,7 @@ fn plan_surveyed(
             let near = site.center[0].hypot(site.center[1]);
             let survey = surveys.get(i);
             let eligible = survey.is_none_or(|s| s.dry_fraction >= 0.40)
-                && site.kind != ObjectKind::Crystal
-                && site.kind != ObjectKind::Tree
+                && matches!(site.kind, ObjectKind::Column | ObjectKind::Boulder)
                 && site.radius >= 0.78;
             let score =
                 site.radius.min(2.0) * 2.4 - (near - 10.).abs() * 0.20 + noise(seed, i) * 0.8;
@@ -285,15 +287,20 @@ pub fn plan_settlement(
         return plan(seed, region, sites);
     }
     let mut recipes = plan_surveyed(seed, region, sites, surveys);
+    let dry_ratio = surveys
+        .iter()
+        .filter(|s| s.dry_fraction >= 0.89 && s.access_fraction >= 0.5)
+        .count() as f32
+        / surveys.len().max(1) as f32;
+    let homes = recipes.iter().filter(|&&r| r == Recipe::House).count();
     let civil_sites = |i: usize| {
         let survey = surveys[i];
         let site = sites[i];
-        site.kind != ObjectKind::Crystal
-            && site.kind != ObjectKind::Tree
-            && site.radius >= 0.76
-            && survey.dry_fraction >= 0.78
-            && survey.access_fraction >= 0.5
-            && survey.slope <= 0.54
+        matches!(site.kind, ObjectKind::Column | ObjectKind::Boulder)
+            && site.radius >= 1.00
+            && survey.slope <= 0.42
+            && survey.dry_fraction >= 0.89
+            && survey.access_fraction >= 0.625
             && matches!(
                 recipes[i],
                 Recipe::Column | Recipe::Boulder | Recipe::Pavilion
@@ -305,60 +312,73 @@ pub fn plan_settlement(
             Recipe::Pagoda | Recipe::Watchtower | Recipe::Sunspire | Recipe::Pavilion
         )
     });
-    let mut suitable = (0..sites.len())
+    let eligible = (0..sites.len())
         .filter(|&i| civil_sites(i))
         .filter(|&i| Some(i) != focal)
+        .collect::<Vec<_>>();
+    let mut suitable = eligible
+        .iter()
+        .copied()
         .map(|i| {
             let survey = surveys[i];
-            let cluster = focal.map_or(0., |j| distance(sites[i], sites[j]));
-            let score = sites[i].radius.min(2.2) * 1.2 + (1. - survey.slope) * 1.7
-                - (survey.water_distance - 4.).abs().min(16.) * 0.10
+            let cluster = recipes
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| **r == Recipe::House)
+                .map(|(j, _)| distance(sites[i], sites[j]))
+                .min_by(f32::total_cmp)
+                .or_else(|| focal.map(|j| distance(sites[i], sites[j])))
+                .unwrap_or(0.);
+            let neighbors = eligible
+                .iter()
+                .filter(|&&j| j != i)
+                .map(|&j| (1. - distance(sites[i], sites[j]) / 14.).max(0.))
+                .sum::<f32>();
+            let score = sites[i].radius.min(3.5) * 1.3 + (1. - survey.slope) * 2.2
+                - (survey.water_distance - 4.).abs().min(16.) * 0.07
                 - survey.gate_distance * 0.08
-                + survey.access_fraction
-                - cluster * 0.10
-                + noise(seed ^ 73, i) * 0.8;
+                + survey.access_fraction * 1.35
+                - cluster * 0.13
+                + neighbors * 0.9
+                + noise(seed ^ 73, i) * 0.6;
             (i, score)
         })
         .collect::<Vec<_>>();
     suitable.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    // Settlement density follows usable land as well as the reserved site's
-    // pattern. Alpine and forest villages leave broader gaps in their canopy.
-    let dry_ratio = surveys
-        .iter()
-        .filter(|s| s.dry_fraction >= 0.78 && s.access_fraction >= 0.5)
-        .count() as f32
-        / surveys.len().max(1) as f32;
-    let density = match region {
-        Region::Highlands => 0.36,
-        Region::Forest => 0.31,
-        Region::Meadow => 0.68,
-        Region::Steppe => 0.75,
-    };
-    let count = ((suitable.len() as f32 * density * dry_ratio).round() as usize)
-        .max(usize::from(suitable.len() >= 2 && dry_ratio >= 0.55))
-        .min(7);
-    for (j, (i, _)) in suitable.into_iter().take(count).enumerate() {
-        recipes[i] = if j == 0 && sites[i].radius >= 2.1 {
-            Recipe::Guildhall
-        } else if j == 1 && count >= 2 {
-            Recipe::Market
-        } else if j == 2 && count >= 5 && noise(seed, 112) > 0.48 {
-            Recipe::Colonnade
-        } else {
-            Recipe::House
-        };
+    // Homes are already allocated at a believable size. Modest existing
+    // circles host open market stalls or sheltered colonnades instead of
+    // shrinking a dwelling to fit them. A few large ordinary boulders can
+    // support civic halls while the natural cover and main temple remain.
+    let stall_limit = match region {
+        Region::Meadow | Region::Steppe => 3,
+        _ => 2,
+    }
+    .min(homes + 1);
+    let mut stalls = 0;
+    let mut hall = false;
+    for (i, _) in suitable {
+        let radius = sites[i].radius;
+        if radius >= 2.25 && !hall {
+            recipes[i] = Recipe::Guildhall;
+            hall = true;
+        } else if radius >= 2.25 {
+            recipes[i] = Recipe::House;
+        } else if dry_ratio >= 0.45 && stalls < stall_limit {
+            recipes[i] = if stalls == 1 && radius >= 1.45 {
+                Recipe::Colonnade
+            } else {
+                Recipe::Market
+            };
+            stalls += 1;
+        }
     }
     for (i, recipe) in recipes.iter_mut().enumerate() {
-        if *recipe == Recipe::Pavilion && Some(i) != focal {
-            if surveys[i].dry_fraction < 0.78 || surveys[i].access_fraction < 0.4 {
-                *recipe = Recipe::RuinedArch;
-            } else if sites[i].radius >= 1.05
-                && surveys[i].slope < 0.45
-                && surveys[i].access_fraction >= 0.5
-            {
-                *recipe = Recipe::House;
-            }
+        if *recipe == Recipe::Pavilion
+            && Some(i) != focal
+            && (surveys[i].dry_fraction < 0.78 || surveys[i].access_fraction < 0.4)
+        {
+            *recipe = Recipe::RuinedArch;
         }
     }
     recipes
@@ -409,6 +429,37 @@ mod tests {
         assert!(recipes.iter().filter(|&&r| r == Recipe::Altar).count() >= 2);
         let all_wet = plan_settlement(17, Region::Meadow, &sites, &vec![wet; sites.len()]);
         assert!(all_wet.iter().all(|r| !r.building()));
+    }
+
+    #[test]
+    fn dry_groves_reserve_real_dwellings_and_keep_the_canopy() {
+        let mut sites = (0..24)
+            .map(|i| ObjectSite {
+                center: [(i % 6) as f32 * 4. - 10., (i / 6) as f32 * 4. - 6.],
+                radius: 0.79,
+                kind: ObjectKind::Tree,
+            })
+            .collect::<Vec<_>>();
+        let dry = SiteSurvey {
+            elevation: 0.2,
+            slope: 0.12,
+            water_distance: 5.,
+            gate_distance: 10.,
+            dry_fraction: 1.,
+            access_fraction: 1.,
+        };
+        let unallocated = plan_settlement(19, Region::Forest, &sites, &vec![dry; sites.len()]);
+        assert!(!unallocated.contains(&Recipe::House));
+        for i in [0, 9, 22] {
+            sites[i].kind = ObjectKind::Foundation;
+            sites[i].radius = 2.55;
+        }
+        let recipes = plan_settlement(19, Region::Forest, &sites, &vec![dry; sites.len()]);
+        assert_eq!(recipes.iter().filter(|&&r| r == Recipe::House).count(), 3);
+        assert!(recipes.iter().filter(|&&r| r == Recipe::Tree).count() >= 15);
+        for i in [0, 9, 22] {
+            assert_eq!(recipes[i], Recipe::House);
+        }
     }
 
     #[test]

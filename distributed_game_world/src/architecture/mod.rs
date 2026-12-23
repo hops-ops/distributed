@@ -517,6 +517,29 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_dwelling_frontages_and_market_stands_have_human_scale() {
+        for (radius, min_width) in [(2.25, 2.90), (3.20, 4.15)] {
+            let mut house = Mesh::default();
+            Recipe::House.emit_facing(&mut house, [0.; 3], radius, Region::Meadow, 73, Some(0.));
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            for &[x, y, _] in house.positions.as_chunks::<3>().0 {
+                if (y - 2.4).abs() < 0.01 {
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+            assert!(hi - lo >= min_width, "facade: {} m", hi - lo);
+        }
+        let mut stall = Mesh::default();
+        Recipe::Market.emit(&mut stall, [0.; 3], 1.2, Region::Meadow, 73);
+        validate(&stall);
+        assert!(stall.materials.contains(&Surface::Fabric));
+        assert!(stall.materials.contains(&Surface::Timber));
+        assert!(!stall.materials.contains(&Surface::Crystal));
+    }
+
+    #[test]
     fn representative_assets_distinguish_authored_surface_roles() {
         use Surface::*;
         for (recipe, expected) in [

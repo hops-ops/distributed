@@ -176,12 +176,20 @@ fn add_cordon(mesh: &mut Mesh, roots: &[Root]) {
     // Main woody cordon follows the guide even when foliage is sparse.
     for pair in roots.windows(2) {
         if len(sub(pair[1].position, pair[0].position)) < 0.38 {
+            let herbaceous = matches!(
+                pair[0].species,
+                Species::Tomato | Species::Bean | Species::Cucumber
+            );
             stick(
                 mesh,
                 pair[0].position,
                 pair[1].position,
-                0.012,
-                pigment(0x64452e),
+                if herbaceous { 0.008 } else { 0.012 },
+                super::mix(
+                    pigment(if herbaceous { 0x52773d } else { 0x64452e }),
+                    pigment(0x292019),
+                    pair[0].state.char,
+                ),
                 PlantTexture::Stem,
             );
         }
@@ -544,7 +552,8 @@ impl Colony {
             };
             root.vigor = cell.cover * (1. - cell.wear);
             root.state.growth = cell.cover;
-            root.state.drought = 1. - cell.moisture;
+            let thirst = SURFACES[usize::from(profile)].thirst;
+            root.state.drought = 1. - ramp(thirst * 0.50, thirst + 0.13, cell.moisture);
             let mut patch = Mesh::default();
             surface_patch(&mut patch, &root, profile, radius, detail);
             // `surface_patch` makes a local horizontal mat. Lift it into the
@@ -580,6 +589,11 @@ pub(crate) fn surface_patch(
     }
     let color = super::mix(pigment(p.low), pigment(p.high), root.vigor);
     let color = super::mix(color, pigment(p.dry), root.state.drought.clamp(0., 1.));
+    let color = super::mix(
+        color,
+        pigment(0x312720),
+        root.state.char.clamp(0., 1.) * 0.86,
+    );
     let r = radius * growth.sqrt();
     let base = add(root.position, [0., 0.015, 0.]);
     let center = mesh.point(

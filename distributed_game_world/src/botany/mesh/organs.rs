@@ -262,11 +262,107 @@ impl Painter<'_> {
         }
     }
 
+    /// A runner trained to a pole has lateral leaves and hanging fruit at
+    /// real nodes on a continuous main stem. Metre-sized produce remains
+    /// consistent when a gardener picks fruit or moves the support's guide.
+    pub(super) fn trained_crop(&mut self, points: &[Vec3]) {
+        let species = self.root.species;
+        let growth = self.root.state.growth.clamp(0., 1.);
+        let stem = mix(self.leaf, pigment(0x51472d).map(f32::sqrt), 0.23);
+        for pair in points.windows(2) {
+            self.branch_tube(pair[0], pair[1], 0.012, 0.008, stem);
+        }
+        let winter = self.root.state.season == Season::Winter;
+        if growth <= 0.001 || winter {
+            return;
+        }
+        for (i, &node) in points.iter().enumerate().skip(1) {
+            let rank = self.rnd(i as u32 + 0x629);
+            if rank >= growth {
+                continue;
+            }
+            let a = i as f32 * 2.399;
+            let petiole = radial(node, a, 0.062, 0.028);
+            self.stem(node, petiole, 0.005, stem, Organ::Stem);
+            let color = mix(self.leaf, self.tip, i as f32 / points.len() as f32 * 0.54);
+            match species {
+                Species::Bean => {
+                    // Beans have three distinct leaflets on one petiole.
+                    for (azimuth, length, width) in
+                        [(-0.96, 0.15, 0.051), (0., 0.20, 0.065), (0.96, 0.15, 0.051)]
+                    {
+                        self.basic_leaf(petiole, a + azimuth, length, 0.022, width, color);
+                    }
+                }
+                Species::Tomato => {
+                    self.compound_leaf(petiole, a, 0.29, 0.035, 0.10, color);
+                }
+                _ => {
+                    self.lamina(petiole, a, [0.24, 0.031, 0.12], color, Margin::Lobed);
+                }
+            }
+            if !i.is_multiple_of(2) {
+                continue;
+            }
+            let ripe = self.root.state.fruit > self.rnd(i as u32 + 0x8e)
+                && self.root.state.maturity > 0.42;
+            let at = radial(node, a + 0.95, 0.09, -0.045);
+            if ripe {
+                self.stem(node, at, 0.004, stem, Organ::Stem);
+                if species == Species::Bean {
+                    const POD: &[(f32, f32)] = &[
+                        (-1., 0.),
+                        (-0.73, 0.75),
+                        (-0.25, 0.91),
+                        (0.34, 1.),
+                        (0.84, 0.69),
+                        (1., 0.),
+                    ];
+                    self.hull(
+                        add(at, [0., -0.083, 0.]),
+                        [0.015, 0.083, 0.019],
+                        POD,
+                        0,
+                        shade(self.leaf, 1.12),
+                        Organ::Fruit,
+                    );
+                } else {
+                    let color = mix(
+                        self.leaf,
+                        self.accent,
+                        ramp(0.42, 0.82, self.root.state.maturity),
+                    );
+                    self.edible_fruit(at, color);
+                }
+            } else if self.root.state.bloom(i as f32 / points.len() as f32) > 0.12 {
+                self.stem(node, at, 0.003, stem, Organ::Stem);
+                self.bloom(
+                    at,
+                    0.031,
+                    if species == Species::Bean { 3 } else { 5 },
+                    0.5,
+                    self.accent,
+                    shade(self.accent, 0.60),
+                );
+            }
+        }
+    }
+
     /// A mature fig trained as an open, spreading fruit tree. The clear bole
     /// keeps the lowest canopy above the orchard's traversal space while
     /// several asymmetric limbs support actual leaf fans and hanging fruit.
     pub(super) fn fig_tree(&mut self) {
-        let bark = mix(pigment(0x806c53).map(f32::sqrt), self.leaf, 0.14);
+        let scar = self.root.state.char.clamp(0., 1.);
+        let bark = mix(
+            mix(pigment(0x806c53).map(f32::sqrt), self.leaf, 0.14),
+            pigment(0x2c2520).map(f32::sqrt),
+            scar * 0.90,
+        );
+        let cover = if scar > 0. {
+            self.root.state.growth.clamp(0., 1.)
+        } else {
+            1.
+        };
         let crown = [0.025, 0.58, -0.018];
         self.branch_tube([0., -0.015, 0.], [0.012, 0.29, 0.], 0.075, 0.058, bark);
         self.branch_tube([0.012, 0.29, 0.], crown, 0.058, 0.038, bark);
@@ -296,11 +392,15 @@ impl Painter<'_> {
                     0.08,
                 );
                 self.branch_tube(from, at, 0.009, 0.004, bark);
-                if winter {
+                if winter || cover <= 0.001 {
                     continue;
                 }
                 let leaves = self.count([3, 4, 5, 6, 8]);
                 for k in 0..leaves {
+                    let rank = self.rnd((i * 97 + j * 13 + k) as u32 + 0x4610);
+                    if rank >= cover {
+                        continue;
+                    }
                     let az = side + k as f32 * 2.399;
                     let p = radial(
                         at,
@@ -319,7 +419,7 @@ impl Painter<'_> {
                         mix(self.leaf, self.tip, 0.19 * self.rnd(k as u32 + 716)),
                     );
                 }
-                if self.root.state.fruit > self.rnd((i * 89 + j) as u32 + 232)
+                if self.root.state.fruit.min(cover) > self.rnd((i * 89 + j) as u32 + 232)
                     && self.root.state.maturity > 0.4
                 {
                     let pos = radial(at, side, 0.036, -0.068);

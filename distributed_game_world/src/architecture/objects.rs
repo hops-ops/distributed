@@ -4,6 +4,71 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
     let stone = tint(palette.stone, rng.range(0.84, 1.09));
     let angle = rng.range(0., TAU);
     let shadow = tint(stone, 0.55);
+    if rng.sample() < 0.48 {
+        // Square piers have a broad, chamfered plinth and a lintel-like
+        // capital. Their eroded profile breaks up rows of round columns.
+        let sides = 4;
+        mesh.lathe_tagged(
+            origin,
+            &[
+                (-0.10, r * 0.98, shadow, Surface::Masonry),
+                (0.20, r * 0.98, stone, Surface::Masonry),
+                (0.33, r * 0.80, tint(stone, 1.10), Surface::Masonry),
+                (0.48, r * 0.76, stone, Surface::Masonry),
+                (0.56, r * 0.64, shadow, Surface::Masonry),
+                (0.70, r * 0.64, stone, Surface::Masonry),
+                (1.84, r * 0.64, tint(stone, 0.95), Surface::Masonry),
+                (1.95, r * 0.74, stone, Surface::Masonry),
+                (2.08, r * 0.79, tint(stone, 1.10), Surface::Masonry),
+                (2.16, r * 0.83, shadow, Surface::Masonry),
+                (2.31, r * 0.91, stone, Surface::Masonry),
+                (2.40, r * 0.79, tint(stone, 1.13), Surface::Masonry),
+            ],
+            sides,
+            angle,
+            0.,
+        );
+        // Square-pier relief follows the face rather than projecting
+        // past its original circle.
+        let axis = angle + TAU / 8.;
+        let face_radius = r * 0.64 * std::f32::consts::FRAC_1_SQRT_2;
+        for i in 0..4 {
+            let a = axis + i as f32 * TAU / 4.;
+            let (s, c) = a.sin_cos();
+            let at = |u: f32, h: f32, relief: f32| {
+                add(
+                    origin,
+                    [
+                        (face_radius + relief) * c - u * s,
+                        h,
+                        (face_radius + relief) * s + u * c,
+                    ],
+                )
+            };
+            let w = r * 0.14;
+            mesh.face_as(
+                &[
+                    at(w, 0.89, 0.008),
+                    at(-w, 0.89, 0.008),
+                    at(-w, 1.68, 0.008),
+                    at(w, 1.68, 0.008),
+                ],
+                tint(stone, 0.64),
+                Surface::Masonry,
+            );
+            mesh.face_as(
+                &[
+                    at(0., 1.07, 0.012),
+                    at(-w * 0.58, 1.28, 0.012),
+                    at(0., 1.49, 0.012),
+                    at(w * 0.58, 1.28, 0.012),
+                ],
+                blend(palette.moss, stone, 0.46),
+                Surface::Masonry,
+            );
+        }
+        return;
+    }
     let pedestal = [
         (-0.04, r * 0.98, stone, Surface::Masonry),
         (0.14, r * 0.98, stone, Surface::Masonry),

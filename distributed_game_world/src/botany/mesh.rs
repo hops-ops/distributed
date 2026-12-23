@@ -207,7 +207,11 @@ impl Mesh {
                             } else {
                                 Detail::Stand
                             }
-                        } else if dense && fine < 0.27 || ornamental && fine < 0.065 {
+                        } else if matches!(recipe, Recipe::Butterbur | Recipe::Broadleaf)
+                            && fine < 0.18
+                            || dense && fine < 0.27
+                            || ornamental && fine < 0.065
+                        {
                             Detail::Near
                         } else if dense || fine < 0.48 {
                             Detail::Mid
@@ -256,6 +260,49 @@ impl Mesh {
 pub fn get_plant_data(root: &Root, detail: Detail) -> Mesh {
     let mut mesh = Mesh::default();
     generate(&mut mesh, root, detail);
+    mesh
+}
+
+/// Cultivated vines use real metre-scale stems, leaves and produce along
+/// their installed support. The guide begins at the surveyed bed crown.
+pub fn trellis_crop_mesh(root: &Root, path: &super::SupportPath, detail: Detail) -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut vine = *root;
+    vine.yaw = 0.;
+    vine.height = 1.;
+    if !vine.visible()
+        || !matches!(
+            vine.species,
+            Species::Bean | Species::Tomato | Species::Cucumber
+        )
+    {
+        return mesh;
+    }
+    let info = vine.species.info();
+    let lift = |color| pigment(color).map(|v| v * 0.26 + v.sqrt() * 0.74);
+    let char = vine.state.char.clamp(0., 1.);
+    let soot = pigment(0x2c2520);
+    let green = mix(lift(info.green), soot, char * 0.84);
+    let gold = mix(lift(info.gold), soot, char * 0.84);
+    let color = mix(green, gold, ramp(0.70, 1., vine.state.maturity) * 0.32);
+    let points = path
+        .sample(0.20)
+        .into_iter()
+        .map(|p| sub(p, vine.position))
+        .collect::<Vec<_>>();
+    let mut painter = Painter {
+        mesh: &mut mesh,
+        root: &vine,
+        detail,
+        h: 1.,
+        stretch: 1.,
+        leaf: color,
+        tip: shade(color, 1.10),
+        accent: lift(info.accent),
+        phase: vine.position[0] * 0.72 + vine.position[2] * 0.61,
+        flexibility: 0.022,
+    };
+    painter.trained_crop(&points);
     mesh
 }
 
@@ -374,7 +421,15 @@ impl Painter<'_> {
         } else {
             self.flexibility
         };
-        let flex = y.max(0.) * flexible;
+        // The mature orchard bole does not sway like a metre-high herb.
+        // Its fine leaves still respond to the same local wind field.
+        let compliance =
+            if self.root.species == Species::Fig && self.root.height > 2. && organ == Organ::Stem {
+                0.08
+            } else {
+                1.
+            };
+        let flex = y.max(0.) * flexible * compliance;
         let map = match organ {
             Organ::Leaf | Organ::UpperLeaf => match info.recipe {
                 Recipe::Pad | Recipe::Butterbur => PlantTexture::Pad,
@@ -810,6 +865,41 @@ impl Painter<'_> {
                 .tri(center, first + ((i + 1) % n) as u32, first + i as u32);
         }
     }
+    /// Rounded Petasites foliage, with a shallow basal sinus and radial
+    /// ribs. Preserve its distinctive broad blade even at field detail.
+    fn butterbur_leaf(&mut self, p: Vec3, angle: f32, radius: f32, color: Rgb) {
+        let n = self.count([8, 10, 12, 16, 22]);
+        let center = self.point(
+            add(p, [0., radius * 0.08, 0.]),
+            shade(color, 0.77),
+            Organ::Leaf,
+            [0.5, 0.5],
+        );
+        let first = (self.mesh.positions.len() / 3) as u32;
+        for i in 0..n {
+            let t = i as f32 * TAU / n as f32;
+            let sinus = 1. - 0.25 * ramp(0.68, 1., -t.cos());
+            let edge = (0.92 + 0.055 * (t * 7.).cos() + 0.025 * (t * 3.).sin()) * sinus;
+            let offset = add(
+                mul(ray(angle), t.cos() * radius * edge * 1.04),
+                mul(ray(angle + TAU * 0.25), t.sin() * radius * edge),
+            );
+            self.point(
+                add(
+                    add(p, offset),
+                    [0., radius * (0.04 * (t * 5.).sin() - 0.10), 0.],
+                ),
+                shade(color, 0.84 + 0.22 * (t * 3.).sin().abs()),
+                Organ::Leaf,
+                disk_uv(t, edge),
+            );
+        }
+        for i in 0..n {
+            self.mesh
+                .tri(center, first + ((i + 1) % n) as u32, first + i as u32);
+        }
+    }
+
     fn tuft(&mut self, wide: f32, tall: f32, spread: f32) {
         let narrow = matches!(
             self.root.species.info().recipe,
@@ -1417,7 +1507,7 @@ impl Painter<'_> {
                         0.47 + 0.39 * self.rnd(j as u32 + 331),
                     );
                     self.stem([0., 0., 0.], top, 0.019, self.leaf, Organ::Stem);
-                    self.fan(top, a, [0.50, 1.07], 5, self.leaf, Organ::Leaf);
+                    self.butterbur_leaf(top, a, 0.46, self.leaf);
                 }
             }
             Recipe::StrapFern => self.tuft(0.13, 0.97, 0.72),
@@ -2133,7 +2223,12 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
         info.recipe,
         Recipe::Grass | Recipe::Straw | Recipe::Rosette | Recipe::Clove | Recipe::Dandelion
     ) || info.has(SpeciesInfo::BASAL);
-    let stage = if grazable {
+    let established_tree = root.species == Species::Fig && root.height > 2.;
+    let stage = if established_tree {
+        // Growth represents replacement foliage on the established trunk
+        // and permanent branches.
+        1.
+    } else if grazable {
         cut + (1. - cut) * growth
     } else {
         growth

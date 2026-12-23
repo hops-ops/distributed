@@ -266,6 +266,14 @@ fn roof_form(line: &[[usize; 2]], bounds: Rect) -> (RoofForm, usize) {
     (form, eave)
 }
 
+/// Recognise saturated, readable glazing in the facade crop, including
+/// cooler stained glass. The dark muntin/trim mask still outlines panes.
+fn colored_glass(p: Color, wall: Color) -> bool {
+    let hi = p.iter().copied().fold(0., f32::max);
+    let lo = p.iter().copied().fold(1., f32::min);
+    hi - lo > 0.22 && luma(p) > 0.24 && color_distance(p, wall) > 0.21
+}
+
 fn components(r: &Raster, area: Rect, wall: Color) -> Vec<Rect> {
     let mut mask = vec![false; r.width * r.height];
     let wall_luma = luma(wall);
@@ -273,9 +281,7 @@ fn components(r: &Raster, area: Rect, wall: Color) -> Vec<Rect> {
         for x in area.x0..area.x1 {
             let p = r.get(x, y);
             let dark = luma(p) < wall_luma * 0.69 && color_distance(p, wall) > 0.12;
-            let lit =
-                p[0] > 0.65 && p[1] > 0.27 && p[2] < p[0] * 0.65 && color_distance(p, wall) > 0.23;
-            mask[y * r.width + x] = dark || lit;
+            mask[y * r.width + x] = dark || colored_glass(p, wall);
         }
     }
     let mut features = Vec::new();
@@ -547,7 +553,7 @@ pub fn analyze_concept(width: u32, height: u32, rgb: &[u8]) -> Result<ConceptAna
         windows
             .iter()
             .flat_map(|w| r.colors(*w))
-            .filter(|p| p[0] > 0.65 && p[1] > 0.27 && p[2] < p[0] * 0.65),
+            .filter(|&p| colored_glass(p, wall) && luma(p) > 0.32),
     );
     let window_color = if luma(glow) > 0.20 {
         glow
@@ -838,6 +844,49 @@ mod tests {
                 .count()
         };
         assert!(glass(&tower) > glass(&one_bay));
+    }
+
+    #[test]
+    fn cool_glazing_and_frontal_gables_reach_the_generated_geometry() {
+        use crate::architecture::{Mesh, Surface};
+        let (w, h, mut rgb) = facade_fixture(RoofForm::Gabled, [191, 165, 123]);
+        for color in rgb.as_chunks_mut::<3>().0 {
+            if color[0] > 210 && color[1] > 140 && color[2] < 85 {
+                color.copy_from_slice(&[36, 132, 211]);
+            }
+        }
+        let analysis = analyze_concept(w, h, &rgb).unwrap();
+        assert_eq!(analysis.style.roof, RoofForm::Gabled);
+        assert_eq!(analysis.style.window_bays, 3);
+        assert!(analysis.style.window_color[2] > analysis.style.window_color[0] * 2.);
+        let mut mesh = Mesh::default();
+        analysis.style.emit(&mut mesh, [0.; 3], 2.4, 0., 17);
+        let eave = 0.25 + analysis.style.height;
+        let mut ridge = Vec::new();
+        let mut front_glass = 0;
+        let half_floor = analysis.style.height / f32::from(analysis.style.storeys);
+        let frontage = analysis.style.frontage;
+        let depth = (2.4 - 0.08) * 0.88 / (frontage * frontage + 1.).sqrt();
+        for ((p, &role), color) in mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(&mesh.materials)
+            .zip(mesh.colors.as_chunks::<3>().0)
+        {
+            if role == Surface::Roof && p[1] > eave + 0.60 {
+                ridge.push(*p);
+            }
+            if role == Surface::Crystal && p[2] > depth && p[1] < 0.25 + half_floor {
+                front_glass += 1;
+                assert!(color[2] > color[0] * 2.);
+            }
+        }
+        assert!(ridge.iter().all(|p| p[0].abs() < depth * 0.13));
+        assert!(ridge.iter().any(|p| p[2] > depth * 0.7));
+        // Three observed windows, four panes each, four vertices per pane.
+        assert_eq!(front_glass, 3 * 4 * 4);
     }
 
     #[test]
