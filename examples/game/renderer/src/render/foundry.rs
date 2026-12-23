@@ -16,6 +16,7 @@ const SPARKS: usize = 14;
 const SMOKE: usize = 9;
 
 pub(super) struct Foundry {
+    pub(super) foundation: Object3D,
     crucible: Object3D,
     liquid: Object3D,
     billet: Object3D,
@@ -273,7 +274,7 @@ impl Foundry {
         let metal = lit(0.46, 0.38);
         let light = glow(1.);
         let thermal = thermal_palette();
-        spawn(
+        let foundation = spawn(
             gpu,
             root,
             structure_geometry(assets.foundation, layout.biome)?,
@@ -417,6 +418,7 @@ impl Foundry {
         }));
         gpu.scene_mut().add(root, lamp).map_err(|e| e.to_string())?;
         let mut foundry = Self {
+            foundation,
             crucible,
             liquid,
             billet,

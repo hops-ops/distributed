@@ -149,7 +149,14 @@ impl Finishes {
             mat.properties.vertex_uniforms[0][2] = f32::from(concept);
             Arc::new(Material::Standard(mat))
         };
-        for handle in rooms.values().filter_map(|room| room.structure) {
+        // The workshop's fixed foundation uses the same tagged surface
+        // program as the settlement. Update both batches together; its
+        // separately animated steel tools keep their own thermal materials.
+        for handle in rooms.values().flat_map(|room| {
+            room.structure
+                .into_iter()
+                .chain(room.foundry.as_ref().map(|foundry| foundry.foundation))
+        }) {
             let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 mesh.materials[0] = Arc::clone(&next);

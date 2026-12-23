@@ -539,14 +539,16 @@ pub(crate) fn settlement_plan(
     let surveys = site_surveys(terrain, &sites);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let mut recipes = plan_settlement(seed, region(layout.biome), &sites, &surveys);
-    // On otherwise sparse sites, a supplied facade can occupy a single
-    // eligible existing foundation. Prefer ordinary cover and secondary
-    // buildings so the regional landmark and canopy remain visible.
+    // Preview the facade on one existing solid site when there is no
+    // residential foundation nearby. Keep the original collision radius,
+    // regional canopy, crystals and hearths; use ordinary cover or a
+    // secondary building on dry accessible ground.
     if authored_style && !recipes.contains(&Recipe::House) {
         let eligible = |i: usize, site: &ObjectSite| {
-            site.radius >= 0.65
+            site.radius >= 0.8
                 && surveys[i].dry_fraction >= 0.78
                 && surveys[i].slope < 0.5
+                && !matches!(site.kind, ObjectKind::Tree | ObjectKind::Crystal)
                 && !matches!(recipes[i], Recipe::Crystal | Recipe::Altar)
         };
         let mut candidates = sites
@@ -561,7 +563,6 @@ pub(crate) fn settlement_plan(
                     | Recipe::Colonnade
                     | Recipe::Guildhall
                     | Recipe::Market => 4.,
-                    Recipe::Tree => 0.,
                     _ => 1.,
                 };
                 (i, preference + s.radius.min(3.5))
@@ -1278,6 +1279,75 @@ mod tests {
             authored >= 18,
             "Only {authored} sampled rooms support supplied facades"
         );
+    }
+
+    #[test]
+    fn concept_previews_use_existing_clear_solid_sites_and_preserve_trees() {
+        let mut promoted = 0;
+        let mut trees = 0;
+        for y in -4..=0 {
+            for x in -3..=1 {
+                let ctx = PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                };
+                let layout = pit_room(&ctx);
+                let ground = terrain(&ctx);
+                let (regional, _) = settlement(&ctx, &layout, &ground, false);
+                let (authored, roads) = settlement(&ctx, &layout, &ground, true);
+                let mut changes = 0;
+                for (i, obstacle) in layout.obstacles.iter().enumerate() {
+                    if obstacle.look == 2 {
+                        trees += 1;
+                        assert_eq!(regional[i], authored[i]);
+                    }
+                    if regional[i] == authored[i] {
+                        continue;
+                    }
+                    changes += 1;
+                    promoted += 1;
+                    assert_eq!(authored[i], Recipe::House);
+                    assert!(matches!(obstacle.look, 0 | 1));
+                    assert!(!matches!(regional[i], Recipe::Altar | Recipe::Crystal));
+                    assert!(obstacle.r >= 0.8);
+                    let mut style = BuildingStyle::regional(
+                        region(layout.biome),
+                        obstacle.r,
+                        &mut Random::new(99),
+                    );
+                    style.height = 8.;
+                    style.frontage = 2.4;
+                    style.columns = 6;
+                    let origin = [
+                        obstacle.x,
+                        height(&ground, obstacle.x, obstacle.y),
+                        obstacle.y,
+                    ];
+                    let mut mesh = Architecture::default();
+                    style.emit(
+                        &mut mesh,
+                        origin,
+                        obstacle.r,
+                        roads.approaches[i].unwrap_or(0.),
+                        99,
+                    );
+                    assert_eq!(mesh.placements[0].center, [obstacle.x, obstacle.y]);
+                    assert_eq!(mesh.placements[0].radius, obstacle.r);
+                    assert!(mesh
+                        .positions
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .filter(|p| p[1] <= origin[1] + game_sim::mobpit::OBSTACLE_HEIGHT)
+                        .all(
+                            |p| (p[0] - obstacle.x).hypot(p[2] - obstacle.y) <= obstacle.r + 0.015
+                        ));
+                }
+                assert!(changes <= usize::from(!regional.contains(&Recipe::House)));
+            }
+        }
+        assert!(promoted > 0 && trees > 0);
     }
 
     #[test]
