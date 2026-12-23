@@ -25,6 +25,44 @@ fn standing([x, y]: [f32; 2]) -> MoveState {
     }
 }
 
+#[test]
+fn flame_harm_only_reaches_dry_nearby_grounded_travellers() {
+    let mut land = patch(-16, 16, START);
+    let time = f64::from(land.second);
+    let fuel = land
+        .fuel_sites
+        .sites
+        .iter()
+        .copied()
+        .find(|site| {
+            let p = living::world(&land.context, site.point);
+            let vortex = Front::at(land.context.seed, p, time).vortex;
+            (p[0] - vortex[0]).hypot(p[1] - vortex[1]) > 12.
+                && land
+                    .fuel_sites
+                    .exposed(site.point, site.elevation, land.field, 1.)
+        })
+        .expect("dry fuel away from a vortex");
+    assert!(land.woods.kindle(fuel.point, 1.));
+    let state = MoveState {
+        z: fuel.elevation,
+        ..standing(fuel.point)
+    };
+    assert_eq!(land.harm(state), 4);
+    for travel in [living::SWIM, living::DIVE, living::BOAT, living::ICE] {
+        assert_eq!(land.harm(MoveState { travel, ..state }), 0);
+    }
+    assert_eq!(
+        land.harm(MoveState {
+            z: fuel.elevation + 4.,
+            ..state
+        }),
+        0
+    );
+    land.field = WaterField([fuel.elevation + 0.05; 4]);
+    assert_eq!(land.harm(state), 0);
+}
+
 fn reopen(land: &Landscape, gap: u32) -> Landscape {
     let body = serde_json::to_vec(&land.snapshot()).unwrap();
     let mut restored = patch(land.context.x, land.context.y, land.second + gap);
@@ -801,7 +839,8 @@ fn active_fuel_weather_remains_bounded_at_thirty_hertz() {
             .find_map(|second| {
                 let time = f64::from(second);
                 let field = living::water_field(&c, time);
-                survey.fuel_sites.iter().find_map(|&(point, altitude)| {
+                survey.fuel_sites.sites.iter().find_map(|fuel| {
+                    let (point, altitude) = (fuel.point, fuel.altitude);
                     let site = survey.woods.front.sample(point[0].into(), point[1].into());
                     let chill = living::cold_at_altitude(c.seed, altitude, time);
                     if (cold && chill < 0.65)

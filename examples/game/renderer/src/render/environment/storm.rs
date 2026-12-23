@@ -191,14 +191,6 @@ async fn batch(
         ShaderProgram::new(gpu.renderer(), source, buffers).await
     }
     .map_err(|e| e.to_string())?;
-    let mut mat = MeshBasicMaterial::default();
-    let p = &mut mat.properties;
-    p.transparent = true;
-    p.depth_write = false;
-    p.force_single_pass = true;
-    p.side = Side::Double;
-    p.fog = false;
-    p.vertex_program = Some(Arc::new(shader));
     let mesh = if capacity == 1 {
         volume_grid()?
     } else {
@@ -206,20 +198,7 @@ async fn batch(
         mesh.instance_count = Some(capacity);
         mesh
     };
-    let root = gpu.insert_group();
-    let node = gpu
-        .spawn_with_material(
-            root,
-            Arc::new(mesh),
-            Arc::new(Material::Basic(mat)),
-            Default::default(),
-        )
-        .map_err(|e| e.to_string())?;
-    let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-    item.frustum_culled = false;
-    item.visible = false;
-    item.render_order = order;
-    Ok(node)
+    transparent_mesh(gpu, shader, mesh, order)
 }
 
 impl Tornado {

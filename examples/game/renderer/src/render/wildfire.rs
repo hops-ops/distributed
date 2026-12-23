@@ -5,6 +5,8 @@ use super::*;
 use distributed_game_world::ecology::{woodland::Scar, Front};
 use game_sim::{grid, mobpit::living};
 
+mod firebrands;
+
 const BURNS: usize = 18;
 const CLOUDS: usize = 11;
 const TOTAL: usize = BURNS + CLOUDS;
@@ -21,6 +23,7 @@ struct Parcel {
 
 pub(super) struct Wildfire {
     slots: Vec<Object3D>,
+    trails: firebrands::Trails,
     params: GpuBuffer,
     burns: Vec<Parcel>,
     ash: Vec<Parcel>,
@@ -28,33 +31,17 @@ pub(super) struct Wildfire {
     visible: usize,
 }
 
-fn burn_point(room: &RoomChunk, index: usize) -> ([f32; 2], bool) {
-    let [x, y] = Scar::centre(index).map(|u| (u - 0.5) * ROOM_SIZE);
-    let belongs = |p| Scar::index(living::uv(p)) == index;
-    let sites = room.living.sites;
-    if let Some(p) = sites.tree.filter(|p| belongs(*p)) {
-        return (p, true);
-    }
-    if let Some(garden) = sites.garden {
-        if let Some(p) = (0..3).map(|i| garden.plot(i)).find(|p| belongs(*p)) {
-            return (p, false);
-        }
-    }
-    // Prefer a visible stem over empty ground. A deterministic order keeps
-    // the source in place across frames and changes of foliage detail.
-    if let Some(root) = room
-        .plants
-        .iter()
-        .filter(|r| {
-            !r.species.info().aquatic()
-                && r.pebble.is_none()
-                && belongs([r.position[0], r.position[2]])
-        })
-        .min_by_key(|r| (r.undergrowth, r.seed))
-    {
-        return ([root.position[0], root.position[2]], !root.undergrowth);
-    }
-    ([x, y], false)
+pub(super) fn burn_point(room: &RoomChunk, index: usize) -> Option<([f32; 2], bool)> {
+    let fuel = room.living.fuel.get_or_init(|| {
+        Box::new(living::FuelSurvey::new(
+            &room.context,
+            &room.layout,
+            room.living.sites,
+            |x, y| room.terrain.surface(x, y).map(|p| p.0),
+        ))
+    });
+    let site = fuel.sites.get(index)?;
+    (site.cover > 0.).then_some((site.point, site.tree))
 }
 
 impl Wildfire {
@@ -97,6 +84,7 @@ impl Wildfire {
         }
         Ok(Self {
             slots,
+            trails: firebrands::Trails::new(gpu, climate).await?,
             params,
             burns: Vec::new(),
             ash: Vec::new(),
@@ -112,6 +100,7 @@ impl Wildfire {
         listener: Vector3,
         clock: &life::Clock,
     ) -> Result<(), String> {
+        self.trails.advance(gpu, rooms, listener, clock)?;
         self.burns.clear();
         self.ash.clear();
         self.emitters.clear();
@@ -138,10 +127,15 @@ impl Wildfire {
                 if scar.heat <= 0. {
                     continue;
                 }
-                let ([x, y], tree) = burn_point(room, index);
+                let Some(([x, y], tree)) = burn_point(room, index) else {
+                    continue;
+                };
                 let Some((ground, _)) = room.terrain.surface(x, y) else {
                     continue;
                 };
+                if ground <= room.living.field.at(living::uv([x, y])) {
+                    continue;
+                }
                 let foot = origin + Vector3::new(x.into(), ground.into(), -f64::from(y));
                 let distance = foot.distance(listener);
                 if distance > 52. {

@@ -230,6 +230,8 @@ pub fn ice_center(index: usize) -> [f32; 2] {
 
 mod falls;
 pub use falls::FallSite;
+mod fuel;
+pub use fuel::{FuelSite, FuelSurvey};
 mod ice;
 pub use ice::{
     ice_cover, ice_line, ice_thickness, snowline_height, thickness_for_cover, IceSite, SOLID_COVER,

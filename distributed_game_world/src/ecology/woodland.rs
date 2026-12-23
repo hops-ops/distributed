@@ -101,6 +101,9 @@ impl FuelWeather {
 /// transports, with no quotes or escape characters. Empty means pristine.
 const ALPHABET: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
 
+mod flights;
+pub use flights::Firebrand;
+
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Scar {
     pub heat: f32,
@@ -183,6 +186,7 @@ pub struct Woodland {
     pub front: FireFront,
     initial: Vec<FuelCell>,
     awake: bool,
+    burn_clock: f32,
     pub visible: String,
 }
 
@@ -196,7 +200,7 @@ impl Woodland {
                 seed,
                 cell_size: f64::from(extent) / GRID as f64,
                 radiation: 0.36,
-                ember_capacity: 24,
+                ember_capacity: flights::LOCAL_LIMIT,
                 ember_rate: 2.8,
                 ember_range: 2.8,
                 ember_lifetime: 1.45,
@@ -213,6 +217,7 @@ impl Woodland {
             front,
             initial,
             awake: false,
+            burn_clock: 1.,
             visible: String::new(),
         }
     }
@@ -396,9 +401,11 @@ impl Woodland {
         // quenching act immediately, even in a coarse survey.
         let exposure = (1. / front.config.cell_size.sqrt()).min(1.);
         let wet = f64::from(rains.iter().sum::<f32>() / CELLS as f32);
+        let rate = exposure + (1. - exposure) * wet;
+        self.burn_clock = rate as f32;
         front
             .step_spatial(
-                f64::from(dt) * (exposure + (1. - exposure) * wet),
+                f64::from(dt) * rate,
                 FrontWeather {
                     wind: Some(wind.map(f64::from)),
                     rain: wet,

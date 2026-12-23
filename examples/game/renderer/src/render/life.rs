@@ -3,7 +3,7 @@
 //! authoritative observations. A visual weather override is camera-local.
 use super::*;
 use crate::discharge::Flash;
-use crate::room_memory::Snapshot;
+use crate::room_memory::{Flights, Snapshot};
 use crate::storm_contact::{self, Contact, ContactGrid, ContactHistory};
 use distributed_game_world::{
     ecology::{woodland::Scar, Front, WaterField},
@@ -26,10 +26,13 @@ pub(super) struct Observation {
     workshop: u32,
     crops: u32,
     woodland: String,
+    #[serde(default)]
+    airborne: String,
 }
 
 pub(super) struct RoomLife {
     pub sites: Sites,
+    pub(super) fuel: std::cell::OnceCell<Box<living::FuelSurvey>>,
     skiff: game_sim::mobpit::SkiffClearance,
     homes: Vec<[f32; 2]>,
     pub cracks: u64,
@@ -38,6 +41,7 @@ pub(super) struct RoomLife {
     pub trees: String,
     pub strike: u32,
     pub flash: Option<Flash>,
+    pub airborne: Flights,
     flash_epoch: u32,
     orchard_y: f32,
     pub crops: [f32; 4],
@@ -59,6 +63,7 @@ impl RoomLife {
         let sites = Sites::new(ctx, layout, terrain);
         Self {
             sites,
+            fuel: std::cell::OnceCell::new(),
             skiff: game_sim::mobpit::SkiffClearance::new(*ctx, layout, &sites),
             homes: layout
                 .obstacles
@@ -72,6 +77,7 @@ impl RoomLife {
             trees: String::new(),
             strike: 0,
             flash: None,
+            airborne: Flights::default(),
             flash_epoch: 0,
             orchard_y: sites.tree.map_or(0., |tree| {
                 let root = habitat::bearing_tree(ctx, terrain, tree);
@@ -103,6 +109,7 @@ impl RoomLife {
             self.flash_epoch = o.strike;
         }
         self.strike = o.strike;
+        self.airborne.observe(o.epoch, &o.airborne, now);
         let sample = Snapshot {
             epoch: o.epoch,
             cracks: u64::from(o.cracks_hi) << 32 | u64::from(o.cracks_lo),
@@ -575,7 +582,8 @@ impl Clock {
             "year":living::year(ctx.seed,self.seconds),
             "vortex":[front.vortex[0]-global[0],front.vortex[1]-global[1]],
             "dangerRadius":living::VORTEX_HARM_RADIUS,
-            "struck":r.strike,"scorched":r.trees.bytes().filter(|b|Scar::decode(*b).char>0.).count()
+            "struck":r.strike,"scorched":r.trees.bytes().filter(|b|Scar::decode(*b).char>0.).count(),
+            "airborne":r.airborne.live(self.seconds).count()
         }).to_string()
     }
 }

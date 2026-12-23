@@ -288,6 +288,8 @@ pub struct PitView {
     pub tick_max_ms: f32,
     /// Mobs killed in this room (kept across hibernation).
     pub kills: u32,
+    /// Active firebrand paths, empty when no embers are in flight.
+    pub airborne: String,
 }
 
 /// A player's durable progress (from the cell on join, after each settlement).
@@ -2883,6 +2885,7 @@ impl Project<PitView> for MobPit {
                 cracks_lo: self.landscape.cracks as u32,
                 cracks_hi: (self.landscape.cracks >> 32) as u32,
                 woodland: self.landscape.woods.visible.clone(),
+                airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),
                 committed: self.committed,

@@ -181,8 +181,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					if (!isPit(row) || row.stale) continue;
 					const at = parseRoom(row.zoneId);
 					if (!at) continue;
-					const { epoch, strike, cracksLo, cracksHi, crops, workshop, woodland } = pitFields(row);
-					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, workshop, woodland });
+					const { epoch, strike, cracksLo, cracksHi, crops, workshop, woodland, airborne } = pitFields(row);
+					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, workshop, woodland, airborne });
 				}
 				const packet = JSON.stringify(frames);
 				if (packet !== previous || now - refreshed > 1250) {

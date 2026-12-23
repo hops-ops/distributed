@@ -97,6 +97,38 @@ async fn dome(
     Ok(Arc::new(Material::Basic(mat)))
 }
 
+/// A reusable transparent pass with GPU-driven vertex positions. The
+/// original card geometry has no meaningful world-space culling bounds.
+pub(super) fn transparent_mesh(
+    gpu: &mut GpuApp,
+    shader: ShaderProgram,
+    mesh: BufferGeometry,
+    order: i32,
+) -> Result<Object3D, String> {
+    let mut mat = MeshBasicMaterial::default();
+    let p = &mut mat.properties;
+    p.transparent = true;
+    p.depth_write = false;
+    p.force_single_pass = true;
+    p.side = Side::Double;
+    p.fog = false;
+    p.vertex_program = Some(Arc::new(shader));
+    let root = gpu.insert_group();
+    let node = gpu
+        .spawn_with_material(
+            root,
+            Arc::new(mesh),
+            Arc::new(Material::Basic(mat)),
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+    item.frustum_culled = false;
+    item.visible = false;
+    item.render_order = order;
+    Ok(node)
+}
+
 // Vertices in a particle share an anchor. Their UVs are billboard corners.
 // The shader positions the corners relative to the current view.
 pub(super) fn cards(anchors: impl IntoIterator<Item = [f32; 3]>) -> Result<BufferGeometry, String> {
