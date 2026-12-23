@@ -46,7 +46,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let miter=1./max(.46,dot(joined,side));
     // A metre-scale core with an angular ionization halo remains visible at
     // the real 420–2010 m lightning distances without screen-space anchoring.
-    let width=(.34+distance(at,u.camera.xyz)*.0055)
+    let distance_to_eye=distance(at,u.camera.xyz);
+    let directed=discharge.event.w<0.;
+    let width=select(.34+distance_to_eye*.0055,.10+distance_to_eye*.0035,directed)
         *mix(.36,1.,sqrt(line.profile.x))*pow(.76,line.profile.y);
     return at+joined*uv.x*width*miter;
 }
@@ -91,12 +93,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let arrival=mix(line.a.w,line.b.w,s.uv.y);
     let age=discharge.event.y;
     let ray=normalize(s.position-u.camera.xyz);
-    let visible=mountain_visibility(ray,distance(s.position,u.camera.xyz));
+    let directed=discharge.event.w<0.;
+    let visible=select(mountain_visibility(ray,distance(s.position,u.camera.xyz)),1.,directed);
     let cloud=cloud_sample(ray);
     // The root starts inside the actual cloud layer. The below-cloud path
     // remains sharp while cloud-embedded branches are scattered and muted.
     let height=mix(line.a.y,line.b.y,s.uv.y);
-    let in_cloud=smoothstep(255.,discharge.event.z+20.,height)*cloud.a;
+    let cloud_bottom=select(255.,discharge.event.z*.74,directed);
+    let in_cloud=smoothstep(cloud_bottom,discharge.event.z+20.,height)*cloud.a;
     let extinction=(1.-.70*in_cloud)*(.84+.16*smoothstep(0.,.4,ray.y));
     let order=line.profile.y;
     let power=line.profile.x*pow(.64,order);

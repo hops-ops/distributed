@@ -1,31 +1,14 @@
 // Four independently phased spectral cascades and the room shore history.
-struct SeaCell { displacement: vec4<f32>, shading: vec4<f32> };
-@group(1) @binding(2) var<storage,read> spectrum_grid: array<SeaCell>;
 @group(1) @binding(3) var<storage,read> contact_grid: array<vec4<f32>>;
 @group(1) @binding(4) var<storage,read> cloud_pages:array<u32>;
-const SEA_TAU: f32 = 6.28318530718;
-const SEA_PERIODS = array<f32,4>(80.0,20.0,5.0,1.25);
-fn sea_cell(band:u32, i:vec2<i32>)->SeaCell {
-    let p=((i%32)+32)%32;
-    return spectrum_grid[band*1024u+u32(p.x+p.y*32)];
-}
-fn sea_mix(a:SeaCell,b:SeaCell,t:f32)->SeaCell {
-    return SeaCell(mix(a.displacement,b.displacement,t),mix(a.shading,b.shading,t));
-}
-fn sea_band(p:vec2<f32>,band:u32)->SeaCell {
-    let pos=p*32.0/SEA_PERIODS[band];
-    let i=vec2<i32>(floor(pos));let f=fract(pos);
-    return sea_mix(sea_mix(sea_cell(band,i),sea_cell(band,i+vec2(1,0)),f.x),
-                   sea_mix(sea_cell(band,i+vec2(0,1)),sea_cell(band,i+vec2(1,1)),f.x),f.y);
-}
 fn sea_delta(p:vec2<f32>,q:vec2<f32>)->vec2<f32> {
     let d=p-q;return d-1280.0*round(d/1280.0);
 }
-fn sea_runup(p:vec2<f32>,flow:f32)->f32 {
+fn sea_runup(p:vec2<f32>,flow:f32,rain:f32)->f32 {
     let t=contact_grid[0].x;
     let q=p*SEA_TAU/1280.0;
     let group=0.58+0.42*cos(dot(q,vec2(35.,21.))-t*0.68);
-    return 0.016*sin(t*0.19+dot(q,vec2(4.,3.)))+climate.field.z*0.021+
+    return 0.016*sin(t*0.19+dot(q,vec2(4.,3.)))+rain*0.021+
         sin(dot(q,vec2(134.,80.))-t*2.12)*group*(0.038+0.044*contact_grid[0].z)*(1.0-flow*0.41);
 }
 // Height, slope-x/z and suspended sediment from a bounded contact history.
@@ -59,8 +42,9 @@ fn sea_phase(position: vec3<f32>) -> vec2<f32> {
     return u.custom[0].xy + position.xz / u.custom[0].z;
 }
 fn deform(position: vec3<f32>, normal: vec3<f32>, weather: vec2<f32>) -> vec3<f32> {
-    let depth=position.y;
     let uv=sea_phase(position);
+    let stage=water_stage(uv);
+    let depth=position.y+stage.x;
     let p=uv*40.0;
     let a=sea_band(p,0u).displacement;
     let b=sea_band(p,1u).displacement;
@@ -70,13 +54,14 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, weather: vec2<f32>) -> vec3<f3
     let shoal=smoothstep(0.0,0.24,depth)*(1.0-ice*0.95);
     let horizontal=shoal*0.58*(a.yz+b.yz+c.yz*0.4);
     let crest=(a.x+b.x+0.4*c.x)*shoal+sea_contacts(p).x*(1.0-ice);
-    let swash=sea_runup(p,0.0)*(1.0-smoothstep(0.04,0.23,depth));
-    let raised_depth=select(depth+crest+swash,history.z,history.z>0.001 && depth+crest+swash<history.z);
+    let swash=sea_runup(p,weather.y,shore_rain(uv))*(1.0-smoothstep(0.04,0.23,depth))*(1.0-ice);
+    let wave=(crest+swash)*(1.0-ice*0.8);
+    let raised_depth=select(depth+wave,history.z,history.z>0.001 && depth+wave<history.z);
     // The mesh is always at the free surface. Only advancing swash
     // or retained water may climb onto a bank above that elevation.
-    let displacement=max(crest+swash,raised_depth-depth);
+    let displacement=raised_depth-depth;
 
-    return vec3(position.x+horizontal.x,climate.ground.w+displacement*(1.0-ice*0.8),position.z+horizontal.y);
+    return vec3(position.x+horizontal.x,climate.ground.w+stage.x+displacement,position.z+horizontal.y);
 }
 
 // Periodic value noise, so both the near-field detail and the sky remain
@@ -103,8 +88,9 @@ fn sea_sky(ray:vec3<f32>,sun:vec3<f32>,moon:vec3<f32>,daylight:f32,night:f32)->v
     let deep_sky=mix(vec3(0.018,0.027,0.075),vec3(0.055,0.24,0.52),daylight);
     let air=mix(horizon*1.38,deep_sky,smoothstep(0.0,0.72,up));
     let sd=max(dot(ray,sun),0.0);
+    let beam=clamp(climate.solar.w,0.,1.);
     var color=cloudy(ray,air);
-    color+=climate.solar.rgb*(pow(sd,22.)*0.14+pow(sd,240.)*1.2)*(0.35+0.65*daylight);
+    color+=climate.solar.rgb*(pow(sd,22.)*.14*(.25+.75*beam)+pow(sd,240.)*1.2*beam)*(0.35+0.65*daylight);
     color+=vec3(0.36,0.49,0.88)*pow(max(dot(ray,moon),0.0),1400.)*night*1.2;
     return ranges(ray,color);
 }
@@ -152,11 +138,57 @@ fn sea_cells(p:vec2<f32>)->f32 {
     }}
     return second-first;
 }
+// Water-to-air Fresnel power. The critical angle is evaluated with the
+// inverse refractive index of the above-water branch; TIR retains all light.
+fn sea_exit_transmission(cosine:f32)->f32 {
+    let c=clamp(cosine,0.,1.);
+    let eta=1.333;
+    let sin2=eta*eta*(1.-c*c);
+    if sin2>=1. {return 0.;}
+    let t=sqrt(max(0.,1.-sin2));
+    let rs=(eta*c-t)/max(.0001,eta*c+t);
+    let rp=(c-eta*t)/max(.0001,c+eta*t);
+    return 1.-.5*(rs*rs+rp*rp);
+}
+// A short reflected ray beneath the interface can hit the actual reef or
+// nearby masonry in the retained scene. Unresolved rays retain the deeper
+// water's color, while resolved ones lose red over their submerged path.
+fn sea_under_reflection(v:vec3<f32>,ray:vec3<f32>,fallback:vec3<f32>,detail:f32)->vec3<f32>{
+    if detail<.05 || ray.y>-.01 {return fallback;}
+    let dir=(u.view*vec4(ray,0.)).xyz;
+    var near=.025;var far=.11;
+    for(var i=0;i<13;i++){
+        let q=v+dir*far;
+        if q.z>-.10 {break;}
+        let uv=water_screen(q);
+        if any(uv<vec2(0.)) || any(uv>vec2(1.)) {break;}
+        let gap=-q.z-viewport_read_depth(uv);
+        if gap>0. {
+            if gap>.22+far*.35 {break;}
+            for(var j=0;j<3;j++){
+                let mid=(near+far)*.5;
+                let point=v+dir*mid;
+                if -point.z>viewport_read_depth(water_screen(point)){far=mid;}else{near=mid;}
+            }
+            let point=v+dir*far;
+            let pos=water_screen(point);
+            let miss=-point.z-viewport_read_depth(pos);
+            let confidence=(1.-smoothstep(.05,.22+far*.025,abs(miss)))*water_edge(pos)*detail;
+            let transmission=exp(-far*vec3(.53,.17,.11));
+            let color=viewport_read_color(pos)*transmission+fallback*(1.-transmission);
+            return mix(fallback,color,confidence*.72);
+        }
+        near=far;
+        far=far*1.31+.071;
+    }
+    return fallback;
+}
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let p=surface.uv*40.;let t=contact_grid[0].x;
-    let signed_depth=surface.color.r;let sea=surface.color.g;let flow=surface.color.b;
+    let stage=water_stage(surface.uv);
+    let signed_depth=surface.color.r+stage.x;let sea=surface.color.g;let flow=surface.color.b;
     let history=shore_sample(surface.uv);
-    let ice=clamp(history.w,0.,1.);let rain=clamp(climate.field.z,0.,1.);
+    let ice=clamp(history.w,0.,1.);let rain=clamp(shore_rain(surface.uv),0.,1.);
     let wind=clamp(climate.field.y,0.,1.);let daylight=clamp(climate.field.w,0.,1.);
     let eye=normalize(u.camera.xyz-surface.position);
     let distance=length(surface.view_position);
@@ -164,20 +196,67 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let a=sea_band(p,0u);let b=sea_band(p,1u);let c=sea_band(p,2u);let d=sea_band(p,3u);
     let contact=sea_contacts(p);
     let liquid=1.0-ice;
-    let swash=sea_runup(p,flow)*(1.0-smoothstep(0.04,0.23,signed_depth));
+    let swash=sea_runup(p,flow,rain)*(1.0-smoothstep(0.04,0.23,signed_depth));
     let wave_height=(a.displacement.x+b.displacement.x+0.40*c.displacement.x)*smoothstep(0.,0.24,signed_depth);
-    let depth=max(signed_depth+(wave_height+swash+contact.x)*liquid,history.z-max(0.,-signed_depth));
+    let wave=(wave_height*(1.-ice*.95)+(swash+contact.x)*liquid)*(1.-ice*.8);
+    let depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
     let wade=max(0.0,depth);
-    let flowphase=p*SEA_TAU/40.;
+    // A displaced corner may move laterally across a steep bank. Use
+    // the retained bed depth as a second optical shoreline so the sheet
+    // feathers into the actual receiver, including the reserved high-water
+    // contour, rather than drawing a hard intersecting triangle.
+    let receiver_depth=viewport_read_depth(water_screen(surface.view_position));
+    let gap=receiver_depth+surface.view_position.z;
+    let receiver=surface.view_position*(receiver_depth/max(.001,-surface.view_position.z));
+    let bed_gap=dot(u.view[1].xyz,surface.view_position-receiver);
+    let receiver_fade=smoothstep(0.,.036,max(bed_gap,gap*.025));
+    let clipped_edge=smoothstep(-.38,-.32,surface.color.r);
+    let downhill=water_downhill(surface.uv,stage.yz);
+    let current=downhill*(.42+.58*flow)*550.;
+    let drift=current/max(1.,length(current));
+    let flowphase=(p-drift*t*1.18)*SEA_TAU/40.;
     let stream=vec2(cos(dot(flowphase,vec2(11.,7.))-t*2.9),sin(dot(flowphase,vec2(-5.,17.))+t*2.3));
     let slope=(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*0.75)*liquid;
     let fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;
     var ripples=vec3(0.);
     if rain>0.025 && detail>.05 {ripples=sea_rain(p*3.2,t,rain)*detail*liquid;}
-    let normal_local=slope+ripples.xy*.146+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid;
+    let normal_local=slope-downhill+ripples.xy*.146+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid;
     // Rooms are reflected about z when they enter the Y-up render world.
     let n=normalize(vec3(-normal_local.x,1.,normal_local.y));
     let sun=normalize(climate.sun.xyz);let moon=normalize(climate.moon.xyz);
+    if (climate.edge.w>.001 || u.camera.y<surface.position.y-.003) && eye.y<.02 {
+        // Snell's window transmits the sky only inside the exit cone. A
+        // three-sample roughness average softens its moving wave facets.
+        let air_ray=refract(-eye,-n,1.333);
+        let facing=max(0.,-dot(eye,n));
+        let transmitted=.22*sea_exit_transmission(facing-.035)+.56*sea_exit_transmission(facing)+.22*sea_exit_transmission(facing+.035);
+        var sky_ray=normalize(vec3(-eye.x,.035,-eye.z));
+        if dot(air_ray,air_ray)>.00001 {sky_ray=normalize(air_ray);}
+        let sky=sea_sky(sky_ray,sun,moon,daylight,climate.moon.w);
+        let at=water_screen(surface.view_position);
+        // Read along the refracted outgoing direction and reject a sample
+        // on a nearer submerged object, or one beyond the actual viewport.
+        let air_view=(u.view*vec4(sky_ray,0.)).xyz;
+        let outgoing=surface.view_position+air_view*min(5.,2.+distance*.23);
+        var looking_out=sky;
+        if outgoing.z<-.065 {
+            let warped=water_screen(outgoing);
+            let depth=viewport_read_depth(warped);
+            let valid=water_edge(warped)*smoothstep(.018,.35,depth+surface.view_position.z);
+            looking_out=mix(sky,viewport_read_color(warped),.69*valid*water_edge(at));
+        }
+        let shimmer=sea_noise(p*1.76+vec2(t*.12,-t*.09))*.19+.91;
+        let haze=mix(vec3(.028,.17,.24),vec3(.10,.38,.42),.24+.71*daylight);
+        let underside=haze*shimmer;
+        let mirror_ray=reflect(-eye,-n);
+        let mirrored=sea_under_reflection(surface.view_position,mirror_ray,underside,detail);
+        let glint=pow(max(0.,dot(sky_ray,sun)),42.)*climate.solar.w;
+        let caustic=sea_noise(p*4.3+vec2(t*.13,-t*.09));
+        let glow=vec3(.015,.095,.13)*(.30+.70*caustic)*daylight;
+        let underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
+        let lit_ice=mix(underwater,vec3(.23,.42,.47)*(.32+.68*daylight),ice);
+        return vec4(max(lit_ice,vec3(0.)),smoothstep(0.,.035,wade)*clipped_edge*base.a);
+    }
     let f=sea_fresnel(dot(eye,n));
     let reflected=reflect(-eye,n);
     let refracted=refract(-eye,n,1.0/1.333);
@@ -192,11 +271,15 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let plume=contact.w*(0.5+0.6*sea_noise(p*6.4-t*0.12));
     body=mix(body,vec3(0.37,0.53,0.34)*lit,.36*(1.-exp(-plume)));
     let sun_ray=refract(-sun,n,1./1.333);
-    let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t);
+    let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t)*(.7+.3*sea_noise(p*.8+vec2(t*.08,-t*.06)));
     let jacobian=a.shading.z*b.shading.z*c.shading.z;
     let concentration=clamp(1.0/max(0.22,jacobian),0.0,3.6);
     let caustic=(focus*0.44+0.14*(concentration-1.0))*exp(-wade*2.4)*smoothstep(0.,0.023,wade)*detail*liquid;
-    body+=climate.solar.rgb*vec3(0.46,0.92,0.67)*max(0.,caustic)*daylight;
+    // Tight caustic folds require directional sunlight. The diffuse sky
+    // still lights the submerged bed, but an opaque storm canopy cannot
+    // produce equally bright focused patterns.
+    let direct=clamp(climate.solar.w,0.,1.);
+    body+=climate.solar.rgb*vec3(0.46,0.92,0.67)*max(0.,caustic)*daylight*(.08+.92*direct);
     let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
     let sky=water_reflection(surface.view_position,reflected,backdrop,detail*liquid);
     var color=mix(body,sky,.085+.915*f);
@@ -208,7 +291,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let nh=max(0.,dot(n,halfvector));let a2=rough*rough;
     let lobe=a2/(3.14159*pow(max(0.0001,nh*nh*(a2-1.)+1.),2.));
     let spec=clamp(lobe*f*dot(n,sun),0.,1.1)*(0.55+0.45*detail);
-    color+=climate.solar.rgb*spec*daylight*liquid;
+    color+=climate.solar.rgb*spec*direct*liquid;
     let moon_half=normalize(eye+moon);
     color+=vec3(0.45,0.59,1.)*pow(max(0.,dot(n,moon_half)),120.)*climate.moon.w*0.32*liquid;
     // A fluctuating trail below each nearby lantern follows the wave
@@ -251,6 +334,6 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let frozen=mix(frost_color,vec3(0.92,0.99,1.),hairline*0.65)+sky*0.26;
         color=mix(color,frozen*mix(0.34,1.0,daylight),ice);
     }
-    let film=smoothstep(0.,0.017,wade);
+    let film=smoothstep(0.,0.035,wade)*receiver_fade*clipped_edge;
     return vec4(max(color,vec3(0.)),film*base.a);
 }

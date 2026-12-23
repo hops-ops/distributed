@@ -8,8 +8,14 @@ var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
-fn craft(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
-fn use_finish(id:i32)->bool{return id<4 && u.custom[0].x>.5;}
+fn raw_craft(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
+fn craft(s:VertexOut)->i32{
+    let id=raw_craft(s);
+    return select(id,id-13,id>=13);
+}
+fn use_finish(s:VertexOut,id:i32)->bool{
+    return id<4 && u.custom[0].x>.5 && (u.custom[0].z<.5 || raw_craft(s)>=13);
+}
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let id=craft(s);
@@ -52,10 +58,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
     var masonry=s.color.rgb*patina*wear;
-    if use_finish(id) {
+    if use_finish(s,id) {
         let pigment=base.rgb/max(s.color.rgb,vec3(.015));
         let relief=base.a/s.color.a;
-        masonry=pigment*(.83+.38*s.color.rgb)*1.28*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
+        let scale=select((.83+.38*s.color.rgb)*1.28,.86+.17*s.color.rgb,u.custom[0].z>.5);
+        masonry=pigment*scale*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
     }
     let up=smoothstep(.21,.94,s.local_normal.y);
     var frost=climate.ground.x*up*select(1.,0.,id==12);

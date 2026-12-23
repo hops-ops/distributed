@@ -11,11 +11,13 @@ fn river_mix(s:VertexOut)->vec4<f32>{
     let layer=select(gravel,chips.yxzw,chips.z>gravel.z*1.54+.12);
     return layer;
 }
-fn riparian(s:VertexOut)->f32{
+fn riparian_at(s:VertexOut,h:f32)->f32{
     // Dry mineral deposits extend higher on vertical cut banks.
     let steep=1.-smoothstep(.64,.98,s.local_normal.y);
-    let h=s.position.y-climate.ground.w;
     return 1.-smoothstep(.024,.213+.152*steep,h);
+}
+fn riparian(s:VertexOut)->f32{
+    return riparian_at(s,s.position.y-climate.ground.w-water_stage(s.uv1).x);
 }
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
@@ -27,8 +29,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let streak=sin(dot(p,vec2(.785398,1.570796)))+sin(dot(p,vec2(.942478,-.471239)));
     let mottling=clamp((warp-.86)*5.+.25*streak,-1.,1.);
     let bank=shore_sample(s.uv1);
-    let shore=riparian(s);
-    let wet=max(climate.haze.w,max(bank.x*.94,shore*.52));
+    let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
+    let shore=riparian_at(s,height);
+    let wet=max(shore_atmospheric_wetness(s.uv1),max(bank.x*.94,shore*.52));
     let frost=smoothstep(.22,.92,climate.ground.x+.12*mottling+(grain-.846)*.8);
     let stones=river_mix(s);
     let flecks=smoothstep(.012,.39,stones.z)*(.26+.65*shore)*smoothstep(-1.,.03,mottling+shore)*detail;
@@ -39,7 +42,15 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let relief=clamp(1.+detail*(grain-.857)*2.75,.56,1.29);
     let earth=mix(pigment*mix(1.,occlusion,.55*detail),quartz,flecks);
     let sand=earth*(1.09+.13*mottling-.33*wet)*relief;
-    let foam=clamp(.67*bank.y+.39*bank.z,0.,1.)*bank.w;
+    // The retreating bore pins foam on an exposed bank while the liquid
+    // sheet takes its remaining bubbles downstream. Let the stored film
+    // and foam fade independently, breaking the metre-scale samples into
+    // irregular fine patches instead of a solid white band.
+    let exposed=smoothstep(-.015,.026,height);
+    let bubbles=smoothstep(.86,.96,fine+.04*bank.y+.035*mottling);
+    let stranded=bank.y*exposed*(.12+.88*bubbles)*.44;
+    let frozen=clamp(.67*bank.y+.39*bank.z,0.,1.);
+    let foam=mix(stranded,frozen,bank.w);
     let ground=mix(sand,vec3(.82,.94,.92),foam);
     return vec4(mix(ground,vec3(.78,.86,.93)*(.9+.1*relief),frost*.79),base.a);
 }

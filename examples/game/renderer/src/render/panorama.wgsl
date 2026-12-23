@@ -26,9 +26,10 @@ fn cloudy(ray:vec3<f32>,clear_sky:vec3<f32>)->vec3<f32>{
     let mu=max(0.,dot(climate.sun.xyz,ray));
     let forward=pow(mu,16.);
     let sun=mix(vec3(1.,.964,.881),vec3(1.,.588,.29),sunset);
-    let bottom=mix(vec3(.347,.481,.673),vec3(.433,.262,.342),sunset);
+    let rotary=smoothstep(3.5,4.,climate.dome.w);
+    let bottom=mix(mix(vec3(.347,.481,.673),vec3(.433,.262,.342),sunset),vec3(.18,.27,.40),rotary*.73);
     var cloud=mix(bottom,sun,clamp(.09+.78*shade+.18*top,.0,1.));
-    cloud*=1.-.41*rain-.24*storm;
+    cloud*=1.-.41*rain-.24*storm-.22*rotary;
     let rim=.29*forward+.51*pow(mu,76.)+.45*pow(mu,410.);
     cloud+=sun*rim*(1.-rain)*(.19+shade+field.b);
     let lunar=pow(max(0.,dot(ray,climate.moon.xyz)),21.);

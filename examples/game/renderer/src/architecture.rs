@@ -2,18 +2,24 @@
 //! collision footprints and trees spread their branches above head height.
 use crate::wall_layout::{wall_pieces, WallPiece};
 use distributed_game_world::architecture::{
-    add, blend, gateway, plan, rock_cut, tint, Color, FireBowl, Mesh as Architecture, ObjectKind,
-    ObjectSite, Palette, PavedDeck, Point, Random, Region, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
+    add, blend, gateway, plan_settlement, rock_cut, tint, BuildingStyle, Color, FireBowl,
+    Mesh as Architecture, ObjectKind, ObjectSite, Palette, PavedDeck, Point, Random, Recipe,
+    Region, SiteSurvey, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
 };
 use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
         drainage::BASIN, PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
-        WALL_HEIGHT, WALL_THICKNESS,
+        DWELLING_FOUNDATION_LOOK, WALL_HEIGHT, WALL_THICKNESS,
     },
 };
 use std::f32::consts::FRAC_PI_2;
+
+mod roads;
+pub(crate) mod tree_cover;
+const AUTHORED_MASONRY: u8 = 13;
+pub(crate) use roads::RoadNetwork;
 
 fn region(biome: u8) -> Region {
     match biome {
@@ -347,18 +353,52 @@ pub(crate) fn build(
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
 ) -> Architecture {
-    assemble(ctx, layout, terrain, |_, _| {})
+    assemble(ctx, layout, terrain, None, None, |_, _| {})
 }
 
 /// Keep both halves of an arch in the lower owner's stone, even when the
 /// wall behind each jamb belongs to a different region.
+#[cfg(test)]
 pub(crate) fn build_finished(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
 ) -> (Architecture, Vec<u8>) {
+    build_styled(ctx, layout, terrain, None)
+}
+
+#[cfg(test)]
+pub(crate) fn build_styled(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    style: Option<&BuildingStyle>,
+) -> (Architecture, Vec<u8>) {
+    finish_parts(ctx, layout, terrain, style, None)
+}
+
+/// Separate the renewable crowns from the permanent built surfaces while
+/// retaining the same settlement survey, site keys and collision footprints.
+pub(crate) fn build_living(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    style: Option<&BuildingStyle>,
+) -> (Architecture, Vec<u8>, Architecture) {
+    let mut trees = Architecture::default();
+    let (mesh, tags) = finish_parts(ctx, layout, terrain, style, Some(&mut trees));
+    (mesh, tags, trees)
+}
+
+fn finish_parts(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    style: Option<&BuildingStyle>,
+    trees: Option<&mut Architecture>,
+) -> (Architecture, Vec<u8>) {
     let mut overrides = Vec::new();
-    let mesh = assemble(ctx, layout, terrain, |range, stone| {
+    let mesh = assemble(ctx, layout, terrain, style, trees, |range, stone| {
         if stone != layout.biome {
             overrides.push((range, stone));
         }
@@ -367,18 +407,178 @@ pub(crate) fn build_finished(
     for (range, stone) in overrides {
         for code in &mut tags[range] {
             if *code < 4 {
-                *code = stone.min(3);
+                *code = if stone >= AUTHORED_MASONRY {
+                    stone
+                } else {
+                    stone.min(3)
+                };
             }
         }
     }
     (mesh, tags)
 }
 
+/// Survey an entire site's reserved circle, including shoreline access.
+/// Heights and slopes come from the same field that players stand on.
+fn site_surveys(terrain: &RoomTerrain, sites: &[ObjectSite]) -> Vec<SiteSurvey> {
+    let wet = terrain
+        .heights
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &h)| {
+            (h > -100. && h < BASIN.level()).then_some([
+                terrain.min_x + (i % usize::from(terrain.nx)) as f32 * terrain.cell,
+                terrain.min_y + (i / usize::from(terrain.nx)) as f32 * terrain.cell,
+            ])
+        })
+        .collect::<Vec<_>>();
+    sites
+        .iter()
+        .map(|site| {
+            let [x, z] = site.center;
+            let (elevation, _) = terrain.surface(x, z).unwrap_or_default();
+            let mut dry = 0.;
+            let mut access = 0.;
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            for i in 0..9 {
+                let a = std::f32::consts::TAU * i as f32 / 8.;
+                let r = if i == 8 { 0. } else { site.radius };
+                if i < 8 {
+                    let r = site.radius + 1.8;
+                    if terrain
+                        .surface(x + r * a.cos(), z + r * a.sin())
+                        .is_some_and(|(h, slope)| {
+                            h > BASIN.level() + 0.09 && slope[0].hypot(slope[1]) < 0.65
+                        })
+                    {
+                        access += 1.;
+                    }
+                }
+                if let Some((h, _)) = terrain.surface(x + r * a.cos(), z + r * a.sin()) {
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                    if h > BASIN.level() + 0.06 {
+                        dry += 1.;
+                    }
+                }
+            }
+            let water_distance = wet
+                .iter()
+                .map(|p| (p[0] - x).hypot(p[1] - z))
+                .fold(24., f32::min);
+            let gate_distance = [(HALF, 0.), (-HALF, 0.), (0., HALF), (0., -HALF)]
+                .into_iter()
+                .map(|(u, v)| (u - x).hypot(v - z))
+                .fold(50., f32::min);
+            SiteSurvey {
+                elevation,
+                slope: ((hi - lo) / (2. * site.radius)).max(0.),
+                water_distance,
+                gate_distance,
+                dry_fraction: dry / 9.,
+                access_fraction: access / 8.,
+            }
+        })
+        .collect()
+}
+
+fn settlement(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    authored_style: bool,
+) -> (Vec<Recipe>, RoadNetwork) {
+    let sites: Vec<_> = layout
+        .obstacles
+        .iter()
+        .map(|o| ObjectSite {
+            center: [o.x, o.y],
+            radius: o.r,
+            kind: match o.look {
+                1 => ObjectKind::Boulder,
+                2 => ObjectKind::Tree,
+                3 => ObjectKind::Crystal,
+                DWELLING_FOUNDATION_LOOK => ObjectKind::Foundation,
+                _ => ObjectKind::Column,
+            },
+        })
+        .collect();
+    let surveys = site_surveys(terrain, &sites);
+    let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
+    let mut recipes = plan_settlement(seed, region(layout.biome), &sites, &surveys);
+    // On otherwise sparse sites, a supplied facade can occupy a single
+    // eligible existing foundation. Prefer ordinary cover and secondary
+    // buildings so the regional landmark and canopy remain visible.
+    if authored_style && !recipes.contains(&Recipe::House) {
+        let eligible = |i: usize, site: &ObjectSite| {
+            site.radius >= 0.65
+                && surveys[i].dry_fraction >= 0.78
+                && surveys[i].slope < 0.5
+                && !matches!(recipes[i], Recipe::Crystal | Recipe::Altar)
+        };
+        let mut candidates = sites
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| eligible(*i, s))
+            .map(|(i, s)| {
+                let preference = match recipes[i] {
+                    Recipe::Column
+                    | Recipe::Boulder
+                    | Recipe::Pavilion
+                    | Recipe::Colonnade
+                    | Recipe::Guildhall
+                    | Recipe::Market => 4.,
+                    Recipe::Tree => 0.,
+                    _ => 1.,
+                };
+                (i, preference + s.radius.min(3.5))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        if let Some(&(i, _)) = candidates.first() {
+            recipes[i] = Recipe::House;
+        }
+    }
+    let living = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
+    let garden = living.garden.map(|garden| {
+        let [x, z] = garden.center;
+        let [w, d] = if garden.east_west {
+            [2.6, 1.8]
+        } else {
+            [1.8, 2.6]
+        };
+        ([x - w, z - d], [x + w, z + d])
+    });
+    let roads = RoadNetwork::plan(
+        layout,
+        terrain,
+        &recipes,
+        garden,
+        living.smithy,
+        living.tree,
+    );
+    (recipes, roads)
+}
+
+/// Road footprint for the habitat renderer to suppress vegetation.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn road_network(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    authored_style: bool,
+) -> RoadNetwork {
+    settlement(ctx, layout, terrain, authored_style).1
+}
+
 fn assemble(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
-    mut record_gate: impl FnMut(std::ops::Range<usize>, u8),
+    style: Option<&BuildingStyle>,
+    mut trees: Option<&mut Architecture>,
+    mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
 ) -> Architecture {
     let mut mesh = Architecture::default();
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
@@ -393,26 +593,29 @@ fn assemble(
         }
     }
     let visual_region = region(layout.biome);
-    let sites: Vec<_> = layout
-        .obstacles
-        .iter()
-        .map(|o| ObjectSite {
-            center: [o.x, o.y],
-            radius: o.r,
-            kind: match o.look {
-                1 => ObjectKind::Boulder,
-                2 => ObjectKind::Tree,
-                3 => ObjectKind::Crystal,
-                _ => ObjectKind::Column,
-            },
-        })
-        .collect();
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
-    let recipes = plan(seed, visual_region, &sites);
+    let (recipes, roads) = settlement(ctx, layout, terrain, style.is_some());
+    roads.pave(&mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout.obstacles.iter().zip(recipes).enumerate() {
         let origin = [o.x, height(terrain, o.x, o.y), o.y];
         let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
-        recipe.emit(&mut mesh, origin, o.r, visual_region, key);
+        let facing = roads.approaches[i];
+        if recipe == Recipe::Tree {
+            if let Some(trees) = trees.as_deref_mut() {
+                recipe.emit_facing(trees, origin, o.r, visual_region, key, facing);
+                continue;
+            }
+        }
+        if let Some(style) = style.filter(|_| recipe == Recipe::House) {
+            let first = mesh.materials.len();
+            style.emit(&mut mesh, origin, o.r, facing.unwrap_or(0.), key);
+            record_finish(
+                first..mesh.materials.len(),
+                AUTHORED_MASONRY + layout.biome.min(3),
+            );
+        } else {
+            recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
+        }
     }
     for edge in [1, 2, 4, 8] {
         if layout.open & edge != 0 {
@@ -428,7 +631,7 @@ fn assemble(
                 WALL_THICKNESS,
                 region(biome),
             );
-            record_gate(first..mesh.materials.len(), biome);
+            record_finish(first..mesh.materials.len(), biome);
         }
     }
     for platform in &layout.platforms {
@@ -475,6 +678,8 @@ fn assemble(
 /// Layer codes used by masonry.wgsl. The four regional stones lead the
 /// array, then a separate material for each craft. Both cuts use basalt.
 /// The extra two codes identify which walls should pick up heat from below.
+/// Authored building masonry receives 13..16, preserving its regional
+/// substrate while a concept-only PBR finish is active.
 pub(crate) fn finish_codes(
     mesh: &Architecture,
     biome: u8,
@@ -813,6 +1018,210 @@ mod tests {
                 height,
             };
             check(platform_deck(&platform), bounds, &|_, _| height);
+        }
+    }
+
+    #[test]
+    fn concept_material_marks_only_the_authored_building_masonry() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -3,
+            y: -1,
+        };
+        let layout = pit_room(&ctx);
+        let ground = terrain(&ctx);
+        let style = BuildingStyle::regional(region(layout.biome), 1.45, &mut Random::new(17));
+        let (mesh, tags) = build_styled(&ctx, &layout, &ground, Some(&style));
+        let tag = AUTHORED_MASONRY + layout.biome;
+        assert!(tags.contains(&tag));
+        assert!(tags.contains(&layout.biome));
+        for (i, &code) in tags.iter().enumerate() {
+            if code >= AUTHORED_MASONRY {
+                assert_eq!(code, tag);
+                assert_eq!(mesh.materials[i], Surface::Masonry);
+                assert!(mesh
+                    .placements
+                    .iter()
+                    .any(|placement| placement.vertices.contains(&i)));
+            }
+        }
+    }
+
+    #[test]
+    fn image_evidence_reconstructs_actual_home_geometry_and_reset() {
+        use crate::concept::{parse_metadata, synthesize_concept};
+        let (w, h) = (220, 180);
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let mut color = if y >= 160 {
+                    [103, 117, 82]
+                } else {
+                    [156, 185, 205]
+                };
+                if (70..150).contains(&x) {
+                    if y as f32 >= 8. + (x as f32 - 110.).abs() / 40. * 67. && y < 75 {
+                        color = [47, 69, 85];
+                    }
+                    if (75..160).contains(&y) {
+                        color = [197, 174, 138];
+                        if (77..83).contains(&x) || (137..143).contains(&x) {
+                            color = [98, 77, 53];
+                        }
+                        for a in [94, 122] {
+                            for b in [91, 126] {
+                                if (a..a + 12).contains(&x) && (b..b + 20).contains(&y) {
+                                    color = [56, 43, 30];
+                                }
+                            }
+                        }
+                    }
+                }
+                rgb.extend(color);
+            }
+        }
+        let generated = synthesize_concept(w as u32, h as u32, &rgb, "auto", 16).unwrap();
+        let style = parse_metadata(&generated.metadata()).unwrap().style;
+        assert_eq!(
+            style.roof,
+            distributed_game_world::architecture::RoofForm::Spire
+        );
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 7,
+            y: 3,
+        };
+        let layout = pit_room(&ctx);
+        let ground = terrain(&ctx);
+        let (base, tags, trees) = build_living(&ctx, &layout, &ground, None);
+        let (authored, authored_tags, authored_trees) =
+            build_living(&ctx, &layout, &ground, Some(&style));
+        let (_, roads) = settlement(&ctx, &layout, &ground, true);
+        let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
+        for (i, o) in layout
+            .obstacles
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.look == DWELLING_FOUNDATION_LOOK)
+        {
+            let mut expected = Architecture::default();
+            let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
+            let origin = [o.x, height(&ground, o.x, o.y), o.y];
+            style.emit(
+                &mut expected,
+                origin,
+                o.r,
+                roads.approaches[i].unwrap_or(0.),
+                key,
+            );
+            let find = |mesh: &Architecture| {
+                mesh.placements
+                    .iter()
+                    .find(|p| p.center == [o.x, o.y])
+                    .unwrap()
+                    .vertices
+                    .clone()
+            };
+            let old = find(&base);
+            let new = find(&authored);
+            assert_eq!(
+                &authored.positions[new.start * 3..new.end * 3],
+                &expected.positions
+            );
+            assert_eq!(
+                &authored.colors[new.start * 3..new.end * 3],
+                &expected.colors
+            );
+            assert_eq!(&authored.materials[new.clone()], &expected.materials);
+            assert!(authored_tags[new.clone()].contains(&(AUTHORED_MASONRY + layout.biome)));
+            let peak = |mesh: &Architecture, r: std::ops::Range<usize>| {
+                mesh.positions[r.start * 3..r.end * 3]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|p| p[1])
+                    .fold(0., f32::max)
+            };
+            assert!(peak(&authored, new) > peak(&base, old) + 1.5);
+        }
+        assert_eq!(trees.positions, authored_trees.positions);
+        let (reset, reset_tags, reset_trees) = build_living(&ctx, &layout, &ground, None);
+        assert_eq!(base.positions, reset.positions);
+        assert_eq!(base.colors, reset.colors);
+        assert_eq!(tags, reset_tags);
+        assert_eq!(trees.positions, reset_trees.positions);
+    }
+
+    #[test]
+    fn surveyed_rooms_develop_a_varied_settlement_and_authored_facades() {
+        let mut civil = [false; 4];
+        let mut authored = 0;
+        for y in -4..=0 {
+            for x in -3..=1 {
+                let ctx = PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                };
+                let layout = pit_room(&ctx);
+                let ground = terrain(&ctx);
+                let (recipes, _) = settlement(&ctx, &layout, &ground, false);
+                for recipe in recipes {
+                    match recipe {
+                        Recipe::House => civil[0] = true,
+                        Recipe::Market => civil[1] = true,
+                        Recipe::Guildhall => civil[2] = true,
+                        Recipe::Colonnade => civil[3] = true,
+                        _ => {}
+                    }
+                }
+                let (custom, _) = settlement(&ctx, &layout, &ground, true);
+                if custom.contains(&Recipe::House) {
+                    authored += 1;
+                }
+            }
+        }
+        assert!(
+            civil[0] && civil[1],
+            "Missing ordinary homes or market buildings: {civil:?}"
+        );
+        assert!(
+            civil[2] || civil[3],
+            "Missing larger civic architecture: {civil:?}"
+        );
+        assert!(
+            authored >= 18,
+            "Only {authored} sampled rooms support supplied facades"
+        );
+    }
+
+    #[test]
+    fn dry_forest_clearings_and_meadow_towns_have_connected_homes() {
+        for (x, y, homes, trees) in [(-17, 10, 2, 10), (7, 3, 2, 10), (-18, 10, 2, 0)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let ground = terrain(&ctx);
+            let (recipes, roads) = settlement(&ctx, &layout, &ground, false);
+            let mut inhabited = 0;
+            for (i, o) in layout.obstacles.iter().enumerate() {
+                if o.look == DWELLING_FOUNDATION_LOOK {
+                    assert_eq!(recipes[i], Recipe::House);
+                    assert!(o.r >= 2.25);
+                    if roads.approaches[i].is_some() {
+                        inhabited += 1;
+                    }
+                }
+                if recipes[i] == Recipe::House {
+                    assert!(o.r >= 2.25);
+                }
+            }
+            assert!(inhabited >= homes, "{x},{y}: {recipes:?}");
+            assert!(recipes.iter().filter(|r| **r == Recipe::Tree).count() >= trees);
+            assert_eq!(recipes.len(), layout.obstacles.len());
         }
     }
 

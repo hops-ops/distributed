@@ -98,6 +98,7 @@ impl Lightning {
         origin: Vector3,
         listener: Vector3,
         eye: Vector3,
+        storm: Option<&environment::StormFrame>,
     ) -> Result<Vector3, String> {
         let stroke = cycle.weather.stroke;
         if !cycle.weather.flashes || stroke.source.id == 0 {
@@ -107,13 +108,18 @@ impl Lightning {
             }
             return Ok(Vector3::ZERO);
         }
+        let ground = storm.map(|storm| storm.strike_ground_y);
         if self
             .channel
             .as_ref()
-            .is_none_or(|c| c.source.id != stroke.source.id || c.source.time != stroke.source.time)
+            .is_none_or(|c| !c.matches(stroke.source, ground))
         {
-            let channel =
-                Channel::new(stroke.source, listener + origin, SEED).map_err(|e| e.to_string())?;
+            let channel = if let Some(storm) = storm {
+                Channel::directed(stroke.source, storm.strike_ground_y, SEED)
+            } else {
+                Channel::new(stroke.source, listener + origin, SEED)
+            }
+            .map_err(|e| e.to_string())?;
             channel.write(&mut self.bytes);
             self.segments
                 .write(gpu.renderer(), 0, &self.bytes)
@@ -159,9 +165,13 @@ impl Lightning {
                 stroke.afterglow,
                 stroke.impact,
                 channel.segments.len() as f64,
-                cycle.weather.elapsed - channel.source.time,
+                storm.map_or(cycle.weather.elapsed, |s| s.elapsed) - stroke.source.time,
                 channel.source.cloud.y,
-                channel.source.strength,
+                if channel.directed {
+                    -channel.source.strength
+                } else {
+                    channel.source.strength
+                },
             ];
             let mut bytes = [0u8; FRAME_BYTES];
             for (value, dst) in values.iter().zip(bytes.as_chunks_mut::<4>().0) {

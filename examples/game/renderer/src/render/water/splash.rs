@@ -82,20 +82,27 @@ impl Spray {
             let Some(room) = rooms.get(&key) else {
                 continue;
             };
-            let ground = sample_height(
-                &room.terrain,
+            let local = [
                 x - offset[0] as f32 * ROOM_SIZE,
                 z - offset[1] as f32 * ROOM_SIZE,
-            );
+            ];
+            let Some((ground, _)) = room.terrain.surface(local[0], local[1]) else {
+                continue;
+            };
+            let level = room.living.field.at(game_sim::mobpit::living::uv(local));
             let ring = p.kind == SplashKind::Ring;
             // A droplet may arc onto the shore, but its reentry ring
             // appears only where it actually intersects the water.
-            if p.height + p.radius < ground || (ring && hydrology::water_depth(ground) <= 0.015) {
+            if (ring && level - ground <= 0.015) || (!ring && p.height + p.radius < ground) {
                 continue;
             }
             let [vx, vy, vz] = p.velocity;
             let kind = if ring { 1. } else { 0. };
-            let y = p.height + if ring { 0.023 } else { 0.012 };
+            let y = if ring {
+                level + 0.023
+            } else {
+                p.height + 0.012
+            };
             let speed = (vx * vx + vy * vy + vz * vz).sqrt();
             let length = if ring {
                 0.

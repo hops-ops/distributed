@@ -1,0 +1,466 @@
+//! Rendering-side interpretation of the replicated room ecology. The
+//! periodic fields run on one corrected world clock, interactions are
+//! authoritative observations. A visual weather override is camera-local.
+use super::*;
+use crate::discharge::Flash;
+use distributed_game_world::{
+    ecology::{woodland::Scar, Front, WaterField},
+    weather::{storm::Strike, vortex::VortexState},
+};
+use game_sim::mobpit::living::{self, Sites, Workshop};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Observation {
+    pub rx: i32,
+    pub ry: i32,
+    pub epoch: u32,
+    strike: u32,
+    cracks_lo: u32,
+    cracks_hi: u32,
+    workshop: u32,
+    crops: u32,
+    woodland: String,
+}
+
+pub(super) struct RoomLife {
+    pub sites: Sites,
+    homes: Vec<[f32; 2]>,
+    pub cracks: u64,
+    pub field: WaterField,
+    pub forge: Workshop,
+    pub trees: String,
+    pub strike: u32,
+    pub flash: Option<Flash>,
+    pub crops: [f32; 4],
+    pub age: f32,
+    pub humidity: f32,
+    pub cutaway: bool,
+    pub rebuild: bool,
+    pub authored: bool,
+    last_tick: u64,
+    pub(super) scars: habitat::CoverScars,
+}
+
+impl RoomLife {
+    pub fn new(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain) -> Self {
+        Self {
+            sites: Sites::new(ctx, layout, terrain),
+            homes: layout
+                .obstacles
+                .iter()
+                .filter(|o| o.look == 4)
+                .map(|o| [o.x, o.y])
+                .collect(),
+            cracks: 0,
+            field: WaterField([game_sim::mobpit::drainage::BASIN.level(); 4]),
+            forge: Workshop::default(),
+            trees: String::new(),
+            strike: 0,
+            flash: None,
+            crops: [1.; 4],
+            age: 0.7,
+            humidity: 0.625,
+            cutaway: false,
+            rebuild: false,
+            authored: false,
+            last_tick: u64::MAX,
+            scars: habitat::CoverScars::default(),
+        }
+    }
+
+    pub fn observe(
+        &mut self,
+        o: Observation,
+        ctx: &PitRoomContext,
+        terrain: &RoomTerrain,
+        now: f64,
+    ) {
+        if self.strike != o.strike {
+            self.flash = self.sites.tree.and_then(|tree| {
+                let height = terrain.surface(tree[0], tree[1])?.0;
+                Flash::at_tree(ctx, tree, height, o.strike, o.epoch, now)
+            });
+        }
+        self.strike = o.strike;
+        self.cracks = u64::from(o.cracks_hi) << 32 | u64::from(o.cracks_lo);
+        self.forge = Workshop::decode(o.workshop);
+        let crops = o.crops.to_le_bytes().map(|v| f32::from(v) / 255.);
+        let grade = |v: f32| (v * 7.).floor() as i32;
+        let scars = habitat::CoverScars::from_woodland(&o.woodland);
+        self.rebuild |= self.crops.map(grade) != crops.map(grade) || self.scars != scars;
+        self.scars = scars;
+        self.trees = o.woodland;
+        self.crops = crops;
+    }
+
+    pub fn tick(&mut self, ctx: &PitRoomContext, clock: &Clock) {
+        let t = clock.seconds;
+        let quarter = (4. * t) as u64;
+        self.rebuild |= self.cutaway != clock.roots;
+        self.cutaway = clock.roots;
+        if self.last_tick == quarter {
+            return;
+        }
+        self.last_tick = quarter;
+        self.field = living::water_field(ctx, t);
+        let p = living::world(ctx, [0.; 2]);
+        let runoff = living::runoff(ctx.seed, p, t);
+        let humidity =
+            ((0.24 + runoff.storage * 0.65 + runoff.melt * 0.09).clamp(0., 1.) * 8.).round() / 8.;
+        // Cohorts are born into patches at different times. Keep the seed
+        // and root anchors when a pioneer stand matures into a canopy.
+        let phase = (t / 480.
+            + f64::from(game_sim::grid::unit(game_sim::grid::mix(
+                ctx.seed, 1834, ctx.x, ctx.y,
+            ))))
+        .rem_euclid(1.);
+        let age =
+            ((0.64 - 0.31 * (phase * std::f64::consts::TAU).cos()) * 10.).round() as f32 / 10.;
+        // Use the same quantized environment whenever a scar changes, so
+        // an unrelated plant's guild and anatomy don't jump on fire updates.
+        self.rebuild |= self.age != age || self.humidity != humidity;
+        self.age = age;
+        self.humidity = humidity;
+    }
+
+    pub fn apply(&self, root: &mut Root, season: Season, forest: bool) {
+        let scar = self.scars.at([root.position[0], root.position[2]]);
+        habitat::apply_ecology(root, season, forest, self.age, self.humidity, scar);
+    }
+
+    pub fn broken(&self, p: [f32; 2]) -> bool {
+        self.cracks & (1u64 << living::ice_cell(p)) != 0
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Clock {
+    pub seconds: f64,
+    pub mode: u8,
+    pub seasonal: bool,
+    pub roots: bool,
+    pub reduced: bool,
+    pub travel: u8,
+    pub feet: [f32; 3],
+    preview: f64,
+    preview_origin: Option<[f64; 2]>,
+    storm_at: Option<[f64; 2]>,
+    target: f64,
+    epoch: u32,
+}
+
+impl Clock {
+    pub fn observe(&mut self, epoch: u32) {
+        if epoch != 0 && epoch != self.epoch {
+            self.epoch = epoch;
+            self.target = f64::from(epoch);
+            if (self.seconds - self.target).abs() > 2. {
+                self.seconds = self.target;
+            }
+        }
+    }
+    pub fn advance(&mut self, ms: f64) {
+        let dt = ms.clamp(0., 500.) * 0.001;
+        self.preview += dt;
+        self.target += dt;
+        self.seconds += dt + (self.target - self.seconds - dt).clamp(-dt * 0.25, dt * 0.25);
+    }
+    pub fn configure(&mut self, mode: u8, seasonal: bool, roots: bool) {
+        if self.mode != mode {
+            self.preview = 0.;
+            self.preview_origin = None;
+            self.storm_at = None;
+        }
+        self.mode = mode;
+        self.seasonal = seasonal;
+        self.roots = roots;
+    }
+    pub fn storm(
+        &mut self,
+        room: &RoomChunk,
+        listener: Vector3,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+    ) -> Option<environment::StormFrame> {
+        if self.mode == 0 {
+            return None;
+        }
+        let ctx = &room.context;
+        let local = [listener.x as f32, -listener.z as f32];
+        let observer = living::world(ctx, local);
+        let seen = Front::at(ctx.seed, observer, self.seconds);
+        let preview = self.mode == 2;
+        let flip = |p: [f64; 2]| [p[0], -p[1]];
+        let mut center = flip(seen.centre);
+        let mut heading = flip(seen.heading);
+        let mut vortex = flip(seen.vortex);
+        let mut strength = seen.strength;
+        let mut wind = seen.wind[0].hypot(seen.wind[1]);
+        if preview {
+            // A local demonstration moves past its starting point, even
+            // when the observer overtakes it through the next room.
+            let p = self
+                .preview_origin
+                .get_or_insert_with(|| living::world(ctx, [0.; 2]));
+            let event = self.preview.rem_euclid(44.);
+            heading = [0.960, -0.28];
+            center = [
+                p[0] + (event - 21.) * 4.,
+                -p[1] - 21. - (event - 21.) * 1.16,
+            ];
+            vortex = [center[0], center[1] + (event * 0.56).cos() * 4.];
+            strength = 1.;
+            wind = 14.;
+        }
+        let range = (observer[0] - vortex[0]).hypot(observer[1] + vortex[1]);
+        let tornado = (range < 142. && !self.reduced).then(|| VortexState {
+            center: vortex.into(),
+            ground_y: 0.,
+            wind: 54.,
+            radius: 9.8,
+            moisture: 0.86,
+            time: self.seconds.rem_euclid(8192.),
+            cloud_base: 63.,
+            lean: [6.3, -3.4].into(),
+            sway: 1.7,
+            phase: f64::from(seen.id % 19),
+            dust: 0.67,
+            tip: 0.,
+        });
+        self.storm_at = tornado.map(|_| [vortex[0], -vortex[1]]);
+        let flash = if preview {
+            let target = room.living.sites.tree.unwrap_or([6., 8.]);
+            let [x, y] = living::world(ctx, target);
+            let age = (self.preview + 5.).rem_euclid(8.);
+            (age < 2.4).then(|| Flash {
+                elevation: f64::from(
+                    room.terrain
+                        .surface(target[0], target[1])
+                        .map_or(0., |p| p.0),
+                ),
+                source: Strike {
+                    id: ((self.preview + 5.) / 8.) as u32 + 1,
+                    time: self.seconds - age,
+                    ground: [x, -y].into(),
+                    cloud: [x - 17., 72., -y + 9.].into(),
+                    strength: 1.,
+                },
+            })
+        } else {
+            Flash::visible(
+                rooms
+                    .values()
+                    .filter(|r| r.landscape.is_some())
+                    .filter_map(|r| r.living.flash),
+                observer,
+                self.seconds,
+            )
+        };
+        Some(environment::StormFrame {
+            front: center,
+            live_temperature: !preview,
+            heading,
+            width: seen.width,
+            strength,
+            rain: 1.,
+            wind: wind.min(18.),
+            tornado,
+            strike: flash.map(|f| f.source),
+            strike_ground_y: flash.map_or(0., |f| f.elevation),
+            elapsed: self.seconds,
+        })
+    }
+
+    pub fn submerged(
+        &self,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        origin: (u32, i32, i32),
+        eye: Vector3,
+    ) -> Option<environment::UnderwaterFrame> {
+        if eye.y > 0.22 {
+            return None;
+        }
+        let [dx, dy] = [eye.x, -eye.z].map(|n| ((n + 20.) / 40.).floor() as i32);
+        let room = rooms.get(&(origin.1 + dx, origin.2 + dy))?;
+        let p = [
+            eye.x as f32 - dx as f32 * ROOM_SIZE,
+            -eye.z as f32 - dy as f32 * ROOM_SIZE,
+        ];
+        let bed = room.terrain.surface(p[0], p[1])?.0;
+        let ctx = &room.context;
+        let contact = living::WaterContact::at(
+            ctx,
+            room.living.field,
+            self.seconds,
+            p,
+            room.living.broken(p),
+        );
+        if bed >= contact.level || (eye.y as f32) < bed - 0.25 {
+            return None;
+        }
+        let sky = living::cold(ctx.seed, living::world(ctx, p), self.seconds);
+        let water = game_sim::mobpit::drainage::survey(ctx.seed, (ctx.x, ctx.y), p[0], p[1]);
+        Some(environment::UnderwaterFrame {
+            level: contact.level,
+            bed,
+            clarity: (0.54 + 0.41 * water.sea - 0.24 * water.flow).clamp(0.12, 1.),
+            temperature: 1. - sky,
+            flow: [contact.velocity[0], -contact.velocity[1]],
+            reduced_motion: self.reduced,
+        })
+    }
+}
+
+impl Clock {
+    pub fn info(&self, room: &RoomChunk) -> String {
+        let ctx = &room.context;
+        let [x, y, z] = self.feet;
+        let p = [x, y];
+        let global = living::world(ctx, p);
+        let front = Front::at(ctx.seed, global, self.seconds);
+        let r = &room.living;
+        let sites = &r.sites;
+        let stage = r.field.at(living::uv(p));
+        let bed = room.terrain.surface(x, y).map(|h| h.0);
+        let depth = bed.map_or(0., |h| (stage - h).max(0.));
+        let cold = living::cold(ctx.seed, global, self.seconds);
+        let hydro = living::runoff(ctx.seed, global, self.seconds);
+        let scar = Scar::at(&r.trees, living::uv(p));
+        let plot = sites.plot(p);
+        let is_tree = sites.tree.is_some_and(|q| (q[0] - x).hypot(q[1] - y) < 2.);
+        let action = if self.travel == living::DIVE {
+            "Release X to surface".to_owned()
+        } else if self.travel == living::ICE {
+            "E  Break the ice".to_owned()
+        } else if self.travel == living::BOAT {
+            "F  Leave skiff".to_owned()
+        } else if depth >= living::EMBARK_DEPTH {
+            if depth > living::DIVE_DEPTH {
+                "X  Dive    F  Board skiff"
+            } else {
+                "F  Board skiff"
+            }
+            .to_owned()
+        } else if Scar::can_douse(&r.trees, living::uv(p), living::DOUSE_REACH / ROOM_SIZE) {
+            "F  Douse fire".to_owned()
+        } else if sites.workshop(p) {
+            match r.forge.stage {
+                0 => "F  Light furnace",
+                1 if r.forge.liquid < 0.45 => "Melting steel",
+                1 => "F  Pour steel",
+                2 if r.forge.liquid > 0.2 => "Billet cooling",
+                2 => "F  Forge fins",
+                3 if r.forge.elapsed < 1.0 => "Forging fins",
+                3 => "F  Weld seams",
+                4 if r.forge.elapsed < 1.0 => "Welding seams",
+                4 => "F  Launch rocket",
+                _ => "Launch pad cooling",
+            }
+            .to_owned()
+        } else if let Some(i) = if is_tree { Some(3) } else { plot } {
+            let name = sites
+                .garden
+                .filter(|_| i != 3)
+                .map_or("figs", |g| habitat::garden_plot_name(&g, i));
+            let site = if is_tree {
+                sites.tree
+            } else {
+                sites.garden.map(|g| g.plot(i))
+            };
+            let site_scar = site
+                .map(|position| Scar::at(&r.trees, living::uv(position)))
+                .unwrap_or_default();
+            if site_scar.char > 0.30 || site_scar.heat > 0.1 {
+                format!("{} recovering", name)
+            } else if r.crops[i] < 1. {
+                let seconds = if i == 3 {
+                    living::FRUIT_TIME
+                } else {
+                    living::REGROW[i]
+                };
+                format!(
+                    "{} growing · {:.0}s",
+                    name,
+                    (1. - r.crops[i]) * seconds as f32
+                )
+            } else {
+                format!("F  Harvest {name}")
+            }
+        } else {
+            String::new()
+        };
+        let fall = room.waterfall.as_ref().and_then(cascade::RoomCascade::site);
+        let flow = room
+            .waterfall
+            .as_ref()
+            .and_then(cascade::RoomCascade::conditions);
+        let range = |p: &[f32; 2]| (p[0] - x).powi(2) + (p[1] - y).powi(2);
+        let home = r.homes.iter().min_by(|a, b| range(a).total_cmp(&range(b)));
+        let origin = living::world(ctx, [0.; 2]);
+        let storm = self.storm_at.map(|s| [s[0] - origin[0], s[1] - origin[1]]);
+        serde_json::json!({
+            "action":action,"mode":self.travel,"depth":depth,"submerged":(stage-z-if self.travel==living::DIVE {0.72}else{1.6}).max(0.),
+            "storm":storm,"level":stage,"garden":sites.garden.map(|site|site.center),
+            "smithy":sites.smithy, "tree":sites.tree,"fall":fall,"cascade":flow,"home":home,
+            "plots":r.crops,"broken":r.cracks.count_ones(),"heat":r.forge.heat,
+            "smithing":sites.workshop(p),"elapsed":r.forge.elapsed,
+            "vent":room.avalanche.as_ref().map(|v|v.center),
+            "metal":r.forge.liquid,"stage":r.forge.stage,"fire":scar.heat,
+            "storms":self.mode,"rain":front.rain,"next":front.peak_in(),"snow":hydro.snow,
+            "melt":hydro.melt,"overflow":hydro.overflow,"cold":cold,
+            "epoch":self.seconds,"wind":front.wind,
+            "year":living::year(ctx.seed,self.seconds),
+            "vortex":[front.vortex[0]-global[0],front.vortex[1]-global[1]],
+            "struck":r.strike,"scorched":r.trees.bytes().filter(|b|Scar::decode(*b).char>0.).count()
+        }).to_string()
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ChartTile {
+    x: i32,
+    y: i32,
+    levels: [f32; 4],
+    ice: String,
+    tree: Option<[f32; 2]>,
+    garden: Option<[f32; 2]>,
+    smithy: Option<[f32; 2]>,
+    fall: Option<[f32; 2]>,
+    vent: Option<[f32; 2]>,
+}
+
+impl Clock {
+    /// A background map refresh uses only the active terrain window. It
+    /// neither wakes neighbours nor resubmits their 3D surface meshes.
+    pub fn chart(&self, rooms: &HashMap<(i32, i32), RoomChunk>) -> String {
+        let mut tiles = Vec::with_capacity(rooms.len());
+        for (&(x, y), room) in rooms {
+            let life = &room.living;
+            let ice = (0..living::ICE_RES.pow(2))
+                .map(|i| {
+                    let p = living::ice_center(i);
+                    let solid = !life.broken(p)
+                        && living::ice_thickness(&room.context, p, self.seconds) > 0.;
+                    if solid {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect();
+            tiles.push(ChartTile {
+                x,
+                y,
+                levels: life.field.0,
+                ice,
+                tree: life.sites.tree,
+                garden: life.sites.garden.map(|g| g.center),
+                smithy: life.sites.smithy,
+                fall: room.waterfall.as_ref().and_then(cascade::RoomCascade::site),
+                vent: room.avalanche.as_ref().map(|v| v.center),
+            });
+        }
+        tiles.sort_unstable_by_key(|r| (r.x, r.y));
+        serde_json::to_string(&tiles).expect("finite chart survey")
+    }
+}

@@ -54,7 +54,7 @@ pub(super) struct WaterRenderer {
     drawn: Vec<(i32, i32)>,
     visible: Vec<(i32, i32)>,
     pub shore_buffer: GpuBuffer,
-    wave_buffer: GpuBuffer,
+    pub(super) wave_buffer: GpuBuffer,
     impact_buffer: GpuBuffer,
     ocean: Ocean,
     gpu_ocean: Option<GpuOcean>,
@@ -96,12 +96,13 @@ impl WaterRenderer {
         )
         .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             clouds::PANORAMA,
             environment::ranges(5),
             SHORE_SHADER,
             include_str!("water/optics.wgsl"),
+            include_str!("water/spectrum.wgsl"),
             include_str!("water/surface.wgsl")
         );
         let program = ShaderProgram::with_projection(
@@ -364,8 +365,10 @@ impl WaterRenderer {
             self.actors.remove(&entity.k);
             return;
         }
+        let level_at = |x, y| room.living.field.at(game_sim::mobpit::living::uv([x, y]));
         let ground = sample_height(&room.terrain, entity.x, entity.y);
-        let depth = hydrology::water_depth(ground);
+        let level = level_at(entity.x, entity.y);
+        let depth = if ground < -100. { -3. } else { level - ground };
         let position = hydrology::phase(&room.context, entity.x, entity.y).map(|p| p * ROOM_SIZE);
         let priority = if entity.mine {
             Priority::Local
@@ -401,14 +404,18 @@ impl WaterRenderer {
             // An alternating foot can be on the bank while the other is
             // submerged. Centre the disturbance on its wet support.
             let offset = interaction::delta(event.position, position, PHASE_PERIOD);
-            let foot_depth = hydrology::water_depth(sample_height(
-                &room.terrain,
-                entity.x + offset[0],
-                entity.y + offset[1],
-            ));
-            if foot_depth < 0.018 {
-                event.position = position;
-            }
+            let [x, y] = [entity.x + offset[0], entity.y + offset[1]];
+            let support = room
+                .terrain
+                .surface(x, y)
+                .map(|(bed, _)| (level_at(x, y), bed));
+            let (impact_level, impact_depth) = match support {
+                Some((surface, bed)) if surface - bed >= 0.018 => (surface, surface - bed),
+                _ => {
+                    event.position = position;
+                    (level, depth)
+                }
+            };
             if entity.mine {
                 self.footfall = Footfall {
                     id: self.footfall.id.wrapping_add(1).max(1),
@@ -419,12 +426,16 @@ impl WaterRenderer {
                     offset,
                 };
             }
-            self.contact(event, priority, depth);
+            self.contact(event, priority, impact_depth, impact_level);
         }
         if swing {
             let direction = [entity.face.cos(), entity.face.sin()];
             let [x, y] = [entity.x + direction[0] * 0.9, entity.y + direction[1] * 0.9];
-            let depth = hydrology::water_depth(sample_height(&room.terrain, x, y));
+            let level = level_at(x, y);
+            let depth = room
+                .terrain
+                .surface(x, y)
+                .map_or(-3., |(bed, _)| level - bed);
             if x.abs() < HALF && y.abs() < HALF && depth > 0.04 {
                 self.contact(
                     Impact {
@@ -437,6 +448,7 @@ impl WaterRenderer {
                     },
                     Priority::Strike,
                     depth,
+                    level,
                 );
             }
         }
@@ -458,7 +470,7 @@ impl WaterRenderer {
         ]
     }
 
-    fn contact(&mut self, mut event: Impact, priority: Priority, depth: f32) {
+    fn contact(&mut self, mut event: Impact, priority: Priority, depth: f32, level: f32) {
         if depth <= 0.015 {
             return;
         }
@@ -476,11 +488,19 @@ impl WaterRenderer {
             .probe(event.position[0], event.position[1], self.time, self.state)
             .height
             .clamp(-0.085, 0.085);
-        let level = game_sim::mobpit::drainage::BASIN.level() + wave * (depth / 0.24).clamp(0., 1.);
+        let level = level + wave * (depth / 0.24).clamp(0., 1.);
         self.splashes.emit(event, level, priority);
     }
-    pub fn impact(&mut self, ctx: &PitRoomContext, x: f32, y: f32, ground: f32, strength: f32) {
-        let depth = hydrology::water_depth(ground);
+    pub fn impact(
+        &mut self,
+        ctx: &PitRoomContext,
+        x: f32,
+        y: f32,
+        ground: f32,
+        level: f32,
+        strength: f32,
+    ) {
+        let depth = if ground < -100. { -3. } else { level - ground };
         self.contact(
             Impact {
                 position: hydrology::phase(ctx, x, y).map(|p| p * ROOM_SIZE),
@@ -492,6 +512,7 @@ impl WaterRenderer {
             },
             Priority::Strike,
             depth,
+            level,
         );
     }
     pub fn set_reduced_motion(&mut self, reduced: bool) {
@@ -509,6 +530,9 @@ impl WaterRenderer {
             self.time,
             self.state,
         )
+    }
+    pub fn sea_frame(&self) -> (f32, SeaState) {
+        (self.time, self.state)
     }
     pub fn gpu_fft_enabled(&self) -> bool {
         self.gpu_ocean.is_some()

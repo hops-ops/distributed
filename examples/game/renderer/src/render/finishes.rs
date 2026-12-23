@@ -105,6 +105,31 @@ impl Finishes {
         side: u32,
         data: &[u8],
     ) -> Result<(), String> {
+        self.apply_mode(gpu, rooms, tag, side, data, false)
+    }
+
+    /// The concept material is used only on authored civil building faces.
+    /// Ordinary catalog selections still apply to every regional stone.
+    pub fn apply_concept(
+        &mut self,
+        gpu: &mut GpuApp,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        tag: &str,
+        side: u32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        self.apply_mode(gpu, rooms, tag, side, data, true)
+    }
+
+    fn apply_mode(
+        &mut self,
+        gpu: &mut GpuApp,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        tag: &str,
+        side: u32,
+        data: &[u8],
+        concept: bool,
+    ) -> Result<(), String> {
         let next = if tag == "auto" {
             if Arc::ptr_eq(&self.current, &self.default) {
                 return Ok(());
@@ -121,6 +146,7 @@ impl Finishes {
             maps(&mut mat, side, data)?;
             mat.properties.vertex_uniforms[0][0] = 1.;
             mat.properties.vertex_uniforms[0][1] = f32::from(finish.info().kind == "Metal");
+            mat.properties.vertex_uniforms[0][2] = f32::from(concept);
             Arc::new(Material::Standard(mat))
         };
         for handle in rooms.values().filter_map(|room| room.structure) {

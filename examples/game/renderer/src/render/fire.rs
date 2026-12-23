@@ -155,6 +155,7 @@ impl Flames {
         rooms: &HashMap<(i32, i32), RoomChunk>,
         listener: Vector3,
         sky: &atmosphere::SkyCycle,
+        burning: &[Emitter],
     ) -> Result<(), String> {
         let weather = &sky.weather;
         let t = weather.elapsed;
@@ -202,6 +203,7 @@ impl Flames {
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())?;
         self.emitters.clear();
+        self.emitters.extend_from_slice(burning);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values().filter(|room| !room.hearths.is_empty()) {
             let root = gpu

@@ -156,7 +156,13 @@ impl Water {
 }
 
 pub(crate) fn build_with_shore(ctx: &PitRoomContext, terrain: &RoomTerrain) -> Water {
-    build_inner(ctx, terrain, -0.10)
+    // Include the high-water envelope and the maximum breaking bore.
+    // No per-frame retriangulation is needed as the shoreline advances.
+    build_inner(
+        ctx,
+        terrain,
+        -0.12 - distributed_game_world::ecology::MAX_RISE,
+    )
 }
 
 pub(crate) fn build_surface(ctx: &PitRoomContext, terrain: &RoomTerrain) -> Water {

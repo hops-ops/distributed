@@ -2,35 +2,112 @@
 //! resident room until focus changes, then recover old tiles by exact key.
 //! Only the GPU copy is quantized. Drainage and ice integrate in f32.
 use super::{phase, shore_field, PitRoomContext, RoomTerrain, HALF, ROOM_SIZE};
+use distributed_game_world::ecology::WaterField;
 use distributed_game_world::water::{
     interaction::Impacts,
     shore::{FoamControls, ShoreForcing, ShoreTile},
     spectral::SeaState,
 };
+use game_sim::mobpit::{
+    drainage::BASIN,
+    living::{self, snowline_height as snowline, IceSite},
+};
 use std::collections::HashSet;
 
 const SHORE_SIZE: usize = 40;
 const SHORE_SLOTS: usize = 49;
-const SHORE_LOOKUP: usize = 32 * 32;
+// A signed rise for each corner of each resident room follows the phase
+// table. The shader interpolates the exact same four values as the host.
+const INDEX: usize = 32 * 32;
+const WEATHER: usize = INDEX;
+const ROOM_HEADERS: usize = WEATHER + 8;
+const ROOM_HEADER: usize = 8;
+const SHORE_LOOKUP: usize = ROOM_HEADERS + SHORE_SLOTS * ROOM_HEADER;
 const SHORE_CELLS: usize = SHORE_SIZE * SHORE_SIZE;
 pub(crate) const PHASE_PERIOD: f32 = 32. * ROOM_SIZE;
 const SHORE_STEP: f32 = 0.1;
+
+fn cell_bit(i: usize) -> u64 {
+    1u64 << ((i % SHORE_SIZE) / 5 + 8 * ((i / SHORE_SIZE) / 5))
+}
+fn sample_at(i: usize) -> [f32; 2] {
+    [i % SHORE_SIZE, i / SHORE_SIZE].map(|v| (v as f32 + 0.5) - HALF)
+}
+fn sample_uv(i: usize) -> [f32; 2] {
+    [i % SHORE_SIZE, i / SHORE_SIZE].map(|v| (v as f32 + 0.5) / SHORE_SIZE as f32)
+}
+
+/// A live or intentionally previewed moving band in the same signed game
+/// XY metre frame as the catchment. Static manual weather has no band.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShoreWeather {
+    pub front: [f64; 2],
+    pub heading: [f64; 2],
+    pub width: f32,
+    pub peak: f32,
+    pub live_temperature: bool,
+}
+impl ShoreWeather {
+    fn header(self) -> [f32; 8] {
+        [
+            (self.front[0] + 20.).rem_euclid(f64::from(PHASE_PERIOD)) as f32,
+            (self.front[1] + 20.).rem_euclid(f64::from(PHASE_PERIOD)) as f32,
+            self.heading[0] as f32,
+            self.heading[1] as f32,
+            self.width,
+            self.peak,
+            if self.live_temperature { 1. } else { 0. },
+            0.,
+        ]
+    }
+    fn grid(self, ctx: &PitRoomContext) -> [f32; 9] {
+        std::array::from_fn(|i| {
+            let local = [i % 3, i / 3].map(|v| v as f32 * HALF - HALF);
+            distributed_game_world::ecology::rain_at(
+                self.peak,
+                self.front,
+                self.heading,
+                self.width,
+                living::world(ctx, local),
+            )
+        })
+    }
+}
+fn rain_grid(grid: &[f32; 9], uv: [f32; 2]) -> f32 {
+    let [x, y] = uv.map(|v| v * 2.);
+    let ix = (x.floor() as usize).min(1);
+    let iy = (y.floor() as usize).min(1);
+    let [u, v] = [x - ix as f32, y - iy as f32];
+    let q = iy * 3 + ix;
+    (grid[q] * (1. - u) + grid[q + 1] * u) * (1. - v)
+        + (grid[q + 3] * (1. - u) + grid[q + 4] * u) * v
+}
 
 struct RoomShore {
     ctx: PitRoomContext,
     touched: u64,
     resident: bool,
     last_step: Option<f32>,
+    observed: Option<f64>,
+    snowline: f32,
     tile: ShoreTile,
     phases: Vec<[f32; 2]>,
     current: Vec<f32>,
+    level: WaterField,
+    broken: u64,
+    support: Vec<u8>,
+    thermal: Vec<u8>,
+    ice_sites: Vec<IceSite>,
+    epoch: u64,
+    stagger: f32,
 }
 
 pub(crate) struct ShoreAtlas {
     rooms: Vec<Option<RoomShore>>,
     clock: u64,
     pub(crate) bytes: Vec<u8>,
-    accumulator: f32,
+    dirty: bool,
+    weather: Option<ShoreWeather>,
 }
 
 impl ShoreAtlas {
@@ -39,7 +116,8 @@ impl ShoreAtlas {
             rooms: (0..SHORE_SLOTS).map(|_| None).collect(),
             clock: 0,
             bytes: vec![0; 4 * (SHORE_LOOKUP + SHORE_SLOTS * SHORE_CELLS)],
-            accumulator: SHORE_STEP,
+            dirty: true,
+            weather: None,
         }
     }
     fn key(ctx: &PitRoomContext) -> usize {
@@ -96,6 +174,10 @@ impl ShoreAtlas {
             self.bytes[i..i + 4].fill(0);
         }
         self.bytes[4 * key..4 * key + 4].copy_from_slice(&(slot as u32 + 1).to_le_bytes());
+        let header = ROOM_HEADERS + slot * ROOM_HEADER;
+        self.bytes[4 * header..4 * (header + ROOM_HEADER)].fill(0);
+        let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
+        self.bytes[start..start + 4 * SHORE_CELLS].fill(0);
         let (bed, current) = shore_field(ctx, terrain, SHORE_SIZE);
         let tile = ShoreTile::new(
             &bed,
@@ -120,39 +202,168 @@ impl ShoreAtlas {
             touched: self.clock,
             resident: true,
             last_step: None,
+            observed: None,
+            snowline: 0.564,
             tile,
             phases,
             current,
+            level: WaterField([0.; 4]),
+            broken: 0,
+            support: vec![0; SHORE_CELLS],
+            thermal: vec![0; SHORE_CELLS],
+            ice_sites: (0..SHORE_CELLS)
+                .map(|i| IceSite::new(ctx, sample_at(i)))
+                .collect(),
+            epoch: u64::MAX,
+            stagger: game_sim::grid::unit(distributed_game_world::variation(
+                ctx.seed ^ (ctx.x as u32).rotate_left(7) ^ (ctx.y as u32).rotate_left(19),
+            )),
         });
-        self.accumulator = SHORE_STEP;
+        self.dirty = true;
     }
+    pub(crate) fn set_weather(&mut self, weather: Option<ShoreWeather>) {
+        self.weather = weather;
+    }
+    pub(crate) fn observe(
+        &mut self,
+        ctx: &PitRoomContext,
+        field: WaterField,
+        cracks: u64,
+        seconds: f64,
+    ) {
+        let key = Self::key(ctx);
+        let index = 4 * key;
+        let number = u32::from_le_bytes(self.bytes[index..index + 4].try_into().unwrap());
+        let Some(slot) = number.checked_sub(1).map(|i| i as usize) else {
+            return;
+        };
+        let Some(room) = self.rooms[slot].as_mut().filter(|r| r.ctx == *ctx) else {
+            return;
+        };
+        let changed = room.broken ^ cracks;
+        room.broken = cracks;
+        let level = WaterField(field.0.map(|l| l - BASIN.level()));
+        let history = room
+            .observed
+            .replace(seconds)
+            .is_none_or(|last| (seconds - last).abs() > 24.)
+            && room.tile.has_exposed_bank();
+        if history {
+            let prior = [6., 18.].map(|age| {
+                WaterField(
+                    living::water_field(ctx, seconds - age)
+                        .0
+                        .map(|l| l - BASIN.level()),
+                )
+            });
+            room.tile.seed_history(|i| {
+                let uv = sample_uv(i);
+                [level.at(uv), prior[0].at(uv), prior[1].at(uv)]
+            });
+        }
+        if room.level != level {
+            room.level = level;
+            for (i, value) in room.level.0.iter().enumerate() {
+                let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + i);
+                self.bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            self.dirty = true;
+        }
+        // The initial sample is immediate. Thereafter each room gets a
+        // deterministic phase within the same four-second weather cadence.
+        let epoch = ((seconds + f64::from(room.stagger) * 4.) / 4.) as u64;
+        let refreshed = room.epoch != epoch;
+        if refreshed {
+            room.epoch = epoch;
+            room.snowline = snowline(ctx.seed, seconds);
+            for (alpha, site) in room.support.iter_mut().zip(&room.ice_sites) {
+                *alpha = site.cover(room.snowline);
+            }
+            for i in 0..4 {
+                let local = [i & 1, i >> 1].map(|v| v as f32 * ROOM_SIZE - HALF);
+                let cold = living::cold(ctx.seed, living::world(ctx, local), seconds);
+                let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 4 + i);
+                self.bytes[offset..offset + 4].copy_from_slice(&cold.to_le_bytes());
+            }
+        }
+        if history {
+            for (i, sample) in room.tile.samples().enumerate() {
+                let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + i);
+                let mut packed = pack(sample);
+                packed[3] = if cracks & cell_bit(i) != 0 {
+                    0
+                } else {
+                    room.support[i].max(room.thermal[i])
+                };
+                self.bytes[start..start + 4].copy_from_slice(&packed);
+            }
+            self.dirty = true;
+        }
+        if refreshed || changed != 0 {
+            // Open leads update the GPU's alpha immediately, independent
+            // of the slower shore simulation. Thermal ice is retained in
+            // a separate byte so thaw/crack changes can also restore it.
+            let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
+            for (i, (&support, &thermal)) in room.support.iter().zip(&room.thermal).enumerate() {
+                let bit = cell_bit(i);
+                if refreshed || changed & bit != 0 {
+                    self.bytes[start + i * 4 + 3] = if cracks & bit != 0 {
+                        0
+                    } else {
+                        support.max(thermal)
+                    };
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
     pub(crate) fn advance(
         &mut self,
-        dt: f32,
+        _dt: f32,
         time: f32,
         state: SeaState,
         controls: FoamControls,
         impacts: &Impacts,
     ) -> bool {
-        self.accumulator += dt;
-        if self.accumulator < SHORE_STEP {
-            return false;
+        // Resident rooms each target 10 Hz, but with independent phase
+        // offsets. An ordinary 60 Hz frame advances approximately one
+        // sixth of the resident shore tiles, instead of all 25 in a burst.
+        let mut dirty = std::mem::take(&mut self.dirty);
+        let header = self.weather.map_or(
+            [0., 0., 0., 0., 0., state.rain, 0., 0.],
+            ShoreWeather::header,
+        );
+        for (i, value) in header.iter().enumerate() {
+            let offset = 4 * (WEATHER + i);
+            let value = value.to_le_bytes();
+            if self.bytes[offset..offset + 4] != value {
+                self.bytes[offset..offset + 4].copy_from_slice(&value);
+                dirty = true;
+            }
         }
-        // Cap catch-up at two steps: streaming never stalls a frame to replay
-        // an unobserved interval, and a cached room's film remains persistent.
-        let steps = (self.accumulator / SHORE_STEP).floor().clamp(1., 2.) as usize;
-        self.accumulator %= SHORE_STEP;
         for (slot, room) in self.rooms.iter_mut().enumerate() {
             let Some(room) = room else {
                 continue;
             };
-            // Unseen history keeps draining, at a lower tick rate. Never
-            // apply a local impact to a distant alias of the wrapped field.
-            if !room.resident && room.last_step.is_some_and(|last| time - last < 0.8) {
-                continue;
-            }
+            let interval = if room.resident { SHORE_STEP } else { 0.8 };
+            let (steps, end) = match room.last_step {
+                None => (1, time - interval * room.stagger),
+                Some(last) => {
+                    let due = ((time - last + 1e-5) / interval).floor() as usize;
+                    if due == 0 {
+                        continue;
+                    }
+                    (due.min(2), last + due as f32 * interval)
+                }
+            };
+            dirty = true;
+            // Nine front samples per room/tick capture the lateral cells
+            // without a transcendental rain evaluation for all 1600 sites.
+            let rain = self.weather.map(|weather| weather.grid(&room.ctx));
+            let local_temperature = self.weather.is_some_and(|weather| weather.live_temperature);
             for step in 0..steps {
-                let t = time - (steps - 1 - step) as f32 * SHORE_STEP;
+                let t = end - (steps - 1 - step) as f32 * interval;
                 let delta = room
                     .last_step
                     .replace(t)
@@ -172,16 +383,26 @@ impl ShoreAtlas {
                     let k = std::f32::consts::TAU / PHASE_PERIOD;
                     let group = 0.58 + 0.42 * ((35. * x + 21. * z) * k - t * 0.68).cos();
                     let runup = ((134. * x + 80. * z) * k - t * 2.12).sin() * group;
+                    let uv = sample_uv(i);
+                    let frost = if local_temperature {
+                        room.ice_sites[i].cold(room.snowline)
+                    } else {
+                        state.frost
+                    };
+                    let liquid_rain = rain.as_ref().map_or(state.rain, |grid| {
+                        rain_grid(grid, uv) * if local_temperature { 1. - frost } else { 1. }
+                    });
                     let tide =
-                        0.016 * (t * 0.19 + (4. * x + 3. * z) * k).sin() + state.rain * 0.021;
-                    let level =
-                        tide + runup * (0.038 + 0.044 * state.wind) * (1. - room.current[i] * 0.41);
+                        0.016 * (t * 0.19 + (4. * x + 3. * z) * k).sin() + liquid_rain * 0.021;
+                    let level = room.level.at(uv)
+                        + tide
+                        + runup * (0.038 + 0.044 * state.wind) * (1. - room.current[i] * 0.41);
                     ShoreForcing {
                         level,
                         foam: state.foam * (0.48 + 0.52 * runup.abs()),
                         wind: state.wind,
-                        rain: state.rain,
-                        frost: state.frost,
+                        rain: liquid_rain,
+                        frost,
                         impact: if has_contact {
                             impacts.local_force([x, z], t, PHASE_PERIOD)
                         } else {
@@ -190,12 +411,21 @@ impl ShoreAtlas {
                     }
                 });
             }
-            for (i, sample) in room.tile.samples().enumerate() {
+            for (i, mut sample) in room.tile.samples().enumerate() {
+                let bit = cell_bit(i);
+                room.thermal[i] = (sample[3].min(0.28) * 255. + 0.5) as u8;
+                sample[3] = 0.;
                 let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + i);
-                self.bytes[start..start + 4].copy_from_slice(&pack(sample));
+                let mut packed = pack(sample);
+                packed[3] = if room.broken & bit != 0 {
+                    0
+                } else {
+                    room.thermal[i].max(room.support[i])
+                };
+                self.bytes[start..start + 4].copy_from_slice(&packed);
             }
         }
-        true
+        dirty
     }
 }
 
@@ -209,6 +439,57 @@ fn pack([film, foam, held, ice]: [f32; 4]) -> [u8; 4] {
 mod tests {
     use super::*;
     use game_sim::mobpit::{terrain, DEFAULT_SEED};
+    #[test]
+    fn local_rain_and_manual_override_share_the_signed_phase_header() {
+        let center = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: 0,
+        };
+        let weather = ShoreWeather {
+            front: [-40., 0.],
+            heading: [1., 0.],
+            width: 98.,
+            peak: 0.94,
+            live_temperature: true,
+        };
+        let grid = weather.grid(&center);
+        assert!(rain_grid(&grid, [0.5, 0.5]) > 0.9);
+        let dry = weather.grid(&PitRoomContext { x: 3, ..center });
+        assert_eq!(rain_grid(&dry, [0.5, 0.5]), 0.);
+        let neighbor = weather.grid(&PitRoomContext { x: 0, ..center });
+        assert!((rain_grid(&grid, [1., 0.5]) - rain_grid(&neighbor, [0., 0.5])).abs() < 1e-6);
+
+        let mut atlas = ShoreAtlas::new();
+        atlas.set_weather(Some(weather));
+        assert!(atlas.advance(
+            0.,
+            0.,
+            SeaState::HARBOR,
+            FoamControls::default(),
+            &Impacts::default()
+        ));
+        let read = |bytes: &[u8], i: usize| {
+            f32::from_le_bytes(
+                bytes[(WEATHER + i) * 4..(WEATHER + i + 1) * 4]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(read(&atlas.bytes, 0), 1260.);
+        assert_eq!(read(&atlas.bytes, 4), weather.width);
+        assert_eq!(read(&atlas.bytes, 5), weather.peak);
+        assert_eq!(read(&atlas.bytes, 6), 1.);
+        atlas.set_weather(None);
+        let state = SeaState {
+            rain: 0.45,
+            ..SeaState::HARBOR
+        };
+        assert!(atlas.advance(0., 0., state, FoamControls::default(), &Impacts::default()));
+        assert_eq!(read(&atlas.bytes, 4), 0.);
+        assert_eq!(read(&atlas.bytes, 5), 0.45);
+    }
+
     #[test]
     fn a_visible_shore_survives_a_loop_larger_than_the_history() {
         let mut atlas = ShoreAtlas::new();
@@ -261,6 +542,110 @@ mod tests {
         atlas.retain_residents(&HashSet::from([(warp.x, warp.y)]));
         atlas.register(&warp, &ground);
         assert!(atlas.rooms[0].as_ref().is_some_and(|r| r.ctx == warp));
+    }
+    #[test]
+    fn cached_ice_site_matches_authority_after_season_and_signed_room_changes() {
+        for (seed, x, y) in [
+            (DEFAULT_SEED, -9, -12),
+            (DEFAULT_SEED, 6, 8),
+            (43, 12345, -6789),
+            (u32::MAX, -17, 31),
+        ] {
+            let ctx = PitRoomContext { seed, x, y };
+            let sites: Vec<_> = (0..SHORE_CELLS)
+                .step_by(11)
+                .map(|i| {
+                    let at = sample_at(i);
+                    (at, IceSite::new(&ctx, at))
+                })
+                .collect();
+            for seconds in [0., 193.2, 744.7, 1220.1, 1_798_010_000.] {
+                let line = snowline(seed, seconds);
+                for &(at, site) in &sites {
+                    let expected = (living::ice_cover(&ctx, at, seconds) * 255.).round() as u8;
+                    assert_eq!(site.cover(line), expected, "{ctx:?} at {at:?} on {seconds}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn cached_shore_initializes_cracks_immediately_and_staggers_resident_ticks() {
+        let centre = (-48..=48)
+            .flat_map(|y| {
+                (-48..=48).map(move |x| PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                })
+            })
+            .find(|ctx| living::ice_cover(ctx, [0., 0.], 100.) > 0.25)
+            .expect("the survey contains a cold room in winter");
+        let ground = terrain(&centre);
+        let mut atlas = ShoreAtlas::new();
+        for y in -2..=2 {
+            for x in -2..=2 {
+                atlas.register(
+                    &PitRoomContext {
+                        x: centre.x + x,
+                        y: centre.y + y,
+                        ..centre
+                    },
+                    &ground,
+                );
+            }
+        }
+        let field = living::water_field(&centre, 100.);
+        atlas.observe(&centre, field, 0, 100.);
+        let slot = u32::from_le_bytes(
+            atlas.bytes[4 * ShoreAtlas::key(&centre)..4 * ShoreAtlas::key(&centre) + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize
+            - 1;
+        let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
+        let support = atlas.rooms[slot].as_ref().unwrap().support.clone();
+        let frozen = support
+            .iter()
+            .position(|&ice| ice > 0)
+            .expect("surveyed cold room contains ice");
+        assert_eq!(atlas.bytes[start + frozen * 4 + 3], support[frozen]);
+        let impacts = Impacts::default();
+        let controls = FoamControls::default();
+        atlas.advance(0., 0., SeaState::HARBOR, controls, &impacts);
+        let before = atlas.bytes[start + frozen * 4 + 3];
+        let bit = cell_bit(frozen);
+        let previous = atlas.rooms[slot].as_ref().unwrap().last_step;
+        atlas.observe(&centre, field, bit, 100.);
+        assert!(atlas.advance(0., 0., SeaState::HARBOR, controls, &impacts));
+        assert_eq!(atlas.rooms[slot].as_ref().unwrap().last_step, previous);
+        assert_eq!(atlas.bytes[start + frozen * 4 + 3], 0);
+        atlas.observe(&centre, field, 0, 100.);
+        assert_eq!(atlas.bytes[start + frozen * 4 + 3], before);
+        let mut total = 0;
+        let mut maximum = 0;
+        for frame in 1..=60 {
+            let previous: Vec<_> = atlas.rooms.iter().flatten().map(|r| r.last_step).collect();
+            atlas.advance(
+                1. / 60.,
+                frame as f32 / 60.,
+                SeaState::HARBOR,
+                controls,
+                &impacts,
+            );
+            let changed = atlas
+                .rooms
+                .iter()
+                .flatten()
+                .zip(previous)
+                .filter(|(room, last)| room.last_step != *last)
+                .count();
+            total += changed;
+            maximum = maximum.max(changed);
+        }
+        // Each room gets ten simulation samples per second. A frame never
+        // recreates the previous synchronized 25-room burst.
+        assert!((245..=255).contains(&total), "{total} room updates");
+        assert!(maximum <= 12, "{maximum} rooms updated on one frame");
     }
     #[test]
     fn film_quantization_resolves_half_a_millimetre() {

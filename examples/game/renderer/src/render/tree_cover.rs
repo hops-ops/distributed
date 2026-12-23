@@ -1,0 +1,126 @@
+//! One renewable tree draw per streamed room. The masonry and tree trunks
+//! retain their established footprints while crown sprays lose and regain
+//! their true triangles, including their shadows and rain interception.
+use super::*;
+use crate::{
+    architecture::{self, tree_cover::TreeCoverModel},
+    habitat::CoverScars,
+};
+use distributed_game_world::architecture::Mesh as Architecture;
+
+pub(super) struct TreeCover {
+    node: Object3D,
+    model: TreeCoverModel,
+    base: Arc<BufferGeometry>,
+    revision: Vec<u8>,
+}
+
+fn geometry(mesh: Architecture) -> Result<Arc<BufferGeometry>, String> {
+    let uv = architecture::facade_uv(&mesh);
+    let tags = architecture::finish_codes(&mesh, 0, &[]);
+    let mut centers = vec![0.; mesh.positions.len() / 3 * 2];
+    let mut radiance = vec![0.; centers.len()];
+    for tree in &mesh.placements {
+        for i in tree.vertices.clone() {
+            centers[i * 2..i * 2 + 2].copy_from_slice(&tree.center);
+            radiance[i * 2 + 1] = tree.radius;
+        }
+    }
+    let mut geom = mesh_from(mesh.positions, uv, mesh.indices)?;
+    geom.set_attribute(
+        "uv1",
+        Attribute::F32(BufferAttribute::new(radiance, 2, false).map_err(|e| e.to_string())?),
+    );
+    geom.set_attribute(
+        "uv2",
+        Attribute::F32(BufferAttribute::new(centers, 2, false).map_err(|e| e.to_string())?),
+    );
+    set_layer_colors(&mut geom, &mesh.colors, tags)?;
+    Ok(Arc::new(geom))
+}
+
+fn staged_geometry(
+    base: &BufferGeometry,
+    mesh: Architecture,
+) -> Result<Arc<BufferGeometry>, String> {
+    let tags = architecture::finish_codes(&mesh, 0, &[]);
+    // A scar only removes complete sprays and changes pigment. Reuse the
+    // precomputed normals, texture charts and bounds of the live canopy.
+    let mut geom = base.clone();
+    geom.set_index(Some(mesh.indices));
+    set_layer_colors(&mut geom, &mesh.colors, tags)?;
+    Ok(Arc::new(geom))
+}
+
+impl TreeCover {
+    pub fn new(
+        gpu: &mut GpuApp,
+        group: Object3D,
+        ctx: &PitRoomContext,
+        source: Architecture,
+        scars: &CoverScars,
+        material: Arc<Material>,
+        rain: &mut rain::Rain,
+    ) -> Result<Option<Self>, String> {
+        let model = TreeCoverModel::new(source);
+        if model.empty() {
+            return Ok(None);
+        }
+        let revision = model.revision(scars);
+        let damaged = revision.iter().any(|&grade| grade != 0);
+        let healthy = model.mesh(&vec![0; revision.len()]);
+        if !damaged {
+            rain.tree_roofs(ctx, &healthy);
+        }
+        let base = geometry(healthy)?;
+        let draw_geometry = if damaged {
+            let mesh = model.mesh(&revision);
+            rain.tree_roofs(ctx, &mesh);
+            staged_geometry(&base, mesh)?
+        } else {
+            Arc::clone(&base)
+        };
+        let node = gpu
+            .spawn_with_material(group, draw_geometry, material, Default::default())
+            .map_err(|e| e.to_string())?;
+        let draw = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+        draw.cast_shadow = true;
+        draw.receive_shadow = true;
+        Ok(Some(Self {
+            node,
+            model,
+            base,
+            revision,
+        }))
+    }
+
+    pub fn needs_update(&self, scars: &CoverScars) -> bool {
+        !self.model.matches_revision(scars, &self.revision)
+    }
+
+    pub fn update(
+        &mut self,
+        gpu: &mut GpuApp,
+        ctx: &PitRoomContext,
+        scars: &CoverScars,
+        rain: &mut rain::Rain,
+    ) -> Result<(), String> {
+        let revision = self.model.revision(scars);
+        let mesh = self.model.mesh(&revision);
+        rain.tree_roofs(ctx, &mesh);
+        let geometry = if revision.iter().any(|&grade| grade != 0) {
+            staged_geometry(&self.base, mesh)?
+        } else {
+            Arc::clone(&self.base)
+        };
+        let draw = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        if let NodeKind::Mesh(mesh) = &mut draw.kind {
+            mesh.geometry = geometry;
+            self.revision = revision;
+        }
+        Ok(())
+    }
+}

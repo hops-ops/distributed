@@ -1,0 +1,851 @@
+//! Streamed surveyed shore breakers, short run-up sheets and small craft.
+use super::*;
+use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
+use distributed_game_world::water::{
+    boats::{vessel_pose, VesselPose, Wake},
+    breaker::{Breaker, BreakerState},
+    hydraulics::SwashGrid,
+    spectral::{SeaState, Spectrum},
+};
+use game_sim::mobpit::{drainage, living};
+mod boat;
+
+type RoomKey = (i32, i32);
+
+const CRESTS: usize = 12;
+const TRAIL: usize = 112;
+const WAKE_SECTORS: usize = 16;
+const WAKE_BYTES: usize = (12 + WAKE_SECTORS * 2) * 4;
+const SPRAY: usize = 42;
+const PATCHES: usize = 4;
+const PATCH_X: usize = 10;
+const PATCH_Y: usize = 14;
+const CELL: f32 = 0.42;
+const VESSELS: usize = 10;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VesselFrame {
+    pub id: u32,
+    pub position: Vector3,
+    pub heading: f32,
+    pub velocity: [f32; 2],
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SurfImpact {
+    pub room: RoomKey,
+    pub x: f32,
+    pub y: f32,
+    pub bed: f32,
+    pub strength: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    room: RoomKey,
+    x: f32,
+    y: f32,
+    level: f32,
+    bed: f32,
+}
+struct Survey<'a> {
+    rooms: &'a HashMap<RoomKey, RoomChunk>,
+    seconds: f64,
+}
+fn owner(p: f64) -> i32 {
+    (p / f64::from(ROOM_SIZE) + 0.5).floor() as i32
+}
+fn world_origin((_, x, y): (u32, i32, i32)) -> Vector3 {
+    Vector3::new(
+        f64::from(x) * f64::from(ROOM_SIZE),
+        0.,
+        -f64::from(y) * f64::from(ROOM_SIZE),
+    )
+}
+impl Survey<'_> {
+    fn at(&mut self, p: [f64; 2]) -> Option<Sample> {
+        let room = (owner(p[0]), owner(-p[1]));
+        let chunk = self.rooms.get(&room)?;
+        let x = (p[0] - f64::from(room.0) * f64::from(ROOM_SIZE)) as f32;
+        let y = (-p[1] - f64::from(room.1) * f64::from(ROOM_SIZE)) as f32;
+        let (bed, _) = chunk.terrain.surface(x, y)?;
+        let level = chunk.living.field.at(living::uv([x, y]));
+        Some(Sample {
+            room,
+            x,
+            y,
+            level,
+            bed,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Site {
+    key: (i32, i32, u8, u8),
+    point: [f64; 2],
+    direction: [f32; 2],
+    depth: f32,
+    grade: f32,
+    exposure: f32,
+    length: f32,
+    phase: f32,
+    seed: f32,
+}
+// The folded lip has an overhang, but the slower hull responds to its
+// broad supporting ridge. Share each visible crest's moving center,
+// curved face, span and height with the nine-point buoyancy fit.
+#[derive(Clone, Copy)]
+struct CrestSupport {
+    center: [f32; 2],
+    direction: [f32; 2],
+    width: f32,
+    length: f32,
+    height: f32,
+    seed: f32,
+}
+impl CrestSupport {
+    fn height_at(self, at: [f32; 2]) -> f32 {
+        let d = [at[0] - self.center[0], at[1] - self.center[1]];
+        let along = (-d[0] * self.direction[1] + d[1] * self.direction[0]) / self.length;
+        if along.abs() >= 1. {
+            return 0.;
+        }
+        let smooth = |x: f32| {
+            let x = x.clamp(0., 1.);
+            x * x * (3. - 2. * x)
+        };
+        let end = 1. - smooth((along.abs() - 0.58) / 0.42);
+        let bend = (along * 3.7 + self.seed * std::f32::consts::TAU).sin() * 0.14;
+        let cross = (d[0] * self.direction[0] + d[1] * self.direction[1]) / self.width - bend;
+        let face = smooth((cross + 1.) / 1.) * (1. - smooth(cross / 0.85));
+        self.height * end * face * 0.78
+    }
+}
+
+struct Patch {
+    site: Site,
+    bed: Vec<f32>,
+    initial: Vec<f32>,
+    grid: SwashGrid,
+    last: f64,
+}
+impl Patch {
+    fn point(site: &Site, x: usize, y: usize) -> [f64; 2] {
+        let a = (x as f64 - (PATCH_X - 1) as f64 * 0.5) * f64::from(CELL);
+        let b = (y as f64 - 4.) * f64::from(CELL);
+        [
+            site.point[0] + a * f64::from(-site.direction[1]) + b * f64::from(site.direction[0]),
+            site.point[1] + a * f64::from(site.direction[0]) + b * f64::from(site.direction[1]),
+        ]
+    }
+    fn new(site: Site, survey: &mut Survey<'_>, level: f32, clock: f64) -> Self {
+        let (bed, initial): (Vec<_>, Vec<_>) = (0..PATCH_Y)
+            .flat_map(|y| (0..PATCH_X).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                survey.at(Self::point(&site, x, y)).map_or_else(
+                    || {
+                        let bed = level - site.depth + (y as f32 - 4.) * CELL * site.grade;
+                        (bed, (level - bed).max(0.))
+                    },
+                    |s| (s.bed, (s.level - s.bed).max(0.)),
+                )
+            })
+            .unzip();
+        let mut grid = SwashGrid::new(PATCH_X, PATCH_Y, CELL, bed.clone(), level);
+        for (cell, &depth) in grid.state.iter_mut().zip(&initial) {
+            cell.depth = depth;
+        }
+        grid.foam_lifetime = 3.8;
+        grid.infiltration = 0.006;
+        Self {
+            site,
+            bed,
+            initial,
+            grid,
+            last: clock,
+        }
+    }
+    fn follow_stage(&mut self, survey: &mut Survey<'_>) {
+        let site = &self.site;
+        let bed = &self.bed;
+        self.grid.follow_stage(&mut self.initial, |i| {
+            survey
+                .at(Self::point(site, i % PATCH_X, i / PATCH_X))
+                .map_or(0., |sample| (sample.level - bed[i]).max(0.))
+        });
+    }
+    fn collapse(&mut self, height: f32, clock: f64) {
+        for x in 1..PATCH_X - 1 {
+            let taper = (1. - (2. * x as f32 / (PATCH_X - 1) as f32 - 1.).abs()).sqrt();
+            let i = 3 * PATCH_X + x;
+            self.grid.add_water(
+                i,
+                height * CELL * CELL * 0.72 * taper,
+                [0., 0.85 + height.sqrt() * 1.1],
+            );
+            self.grid.state[i].foam += height * 0.54 * taper;
+        }
+        self.last = clock;
+    }
+}
+struct Boat {
+    node: Object3D,
+    pose: VesselPose,
+    last_emit: f64,
+}
+pub(super) struct Surf {
+    seed: u32,
+    spectrum: Spectrum,
+    sites: Vec<Site>,
+    states: HashMap<(i32, i32, u8, u8), BreakerState>,
+    patches: Vec<Patch>,
+    wakes: Vec<Wake>,
+    boats: HashMap<u32, Boat>,
+    boat_geometry: Arc<BufferGeometry>,
+    boat_material: Arc<Material>,
+    boat_root: Object3D,
+    crest: Batch,
+    spray: Batch,
+    swash: Batch,
+    trail: Batch,
+    last_origin: Option<(u32, i32, i32)>,
+    clock: f64,
+    refresh: f64,
+    swash_clock: f32,
+    impacts: Vec<SurfImpact>,
+}
+struct Batch {
+    node: Object3D,
+    buffer: GpuBuffer,
+    bytes: Vec<u8>,
+}
+fn grid(x: usize, y: usize) -> Result<BufferGeometry, String> {
+    let mut positions = Vec::with_capacity(x * y * 3);
+    let mut uv = Vec::with_capacity(x * y * 2);
+    let mut indices = Vec::with_capacity((x - 1) * (y - 1) * 6);
+    for j in 0..y {
+        for i in 0..x {
+            positions.extend([0., 0., 0.]);
+            uv.extend([i as f32 / (x - 1) as f32, j as f32 / (y - 1) as f32]);
+            if i + 1 < x && j + 1 < y {
+                let a = (j * x + i) as u32;
+                let b = a + x as u32;
+                indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+            }
+        }
+    }
+    attribute_mesh(positions, uv, indices)
+}
+impl Batch {
+    async fn new(
+        gpu: &mut GpuApp,
+        bindings: &[&GpuBuffer],
+        mut geometry: BufferGeometry,
+        shader: &str,
+        capacity: usize,
+        bytes: usize,
+        order: i32,
+    ) -> Result<Self, String> {
+        let buffer = GpuBuffer::zeroed(
+            gpu.renderer(),
+            (capacity * bytes) as u64,
+            BufferAccess::Read,
+        )
+        .map_err(|e| e.to_string())?;
+        let source = format!("{}\n{}", include_str!("climate.wgsl"), shader);
+        let mut resources = bindings.to_vec();
+        resources.push(&buffer);
+        let shader = ShaderProgram::new(gpu.renderer(), &source, &resources)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut mat = MeshBasicMaterial::default();
+        let p = &mut mat.properties;
+        p.transparent = true;
+        p.depth_write = false;
+        p.side = Side::Double;
+        p.force_single_pass = true;
+        p.fog = true;
+        p.vertex_program = Some(Arc::new(shader));
+        geometry.instance_count = Some(capacity as u32);
+        let root = gpu.insert_group();
+        let node = gpu
+            .spawn_with_material(
+                root,
+                Arc::new(geometry),
+                Arc::new(Material::Basic(mat)),
+                Default::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+        item.frustum_culled = false;
+        item.visible = false;
+        item.render_order = order;
+        Ok(Self {
+            node,
+            buffer,
+            bytes: Vec::with_capacity(capacity * bytes),
+        })
+    }
+    fn push(&mut self, data: &[f32]) {
+        for v in data {
+            self.bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    fn draw(&mut self, gpu: &mut GpuApp, count: usize) -> Result<(), String> {
+        if count > 0 {
+            self.buffer
+                .write(gpu.renderer(), 0, &self.bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        let item = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        item.visible = count > 0;
+        item.instance_count = Some(count as u32);
+        self.bytes.clear();
+        Ok(())
+    }
+}
+impl Surf {
+    pub async fn new(
+        gpu: &mut GpuApp,
+        climate: &GpuBuffer,
+        spectrum: &GpuBuffer,
+        shore: &GpuBuffer,
+    ) -> Result<Self, String> {
+        let crest = Batch::new(
+            gpu,
+            &[climate],
+            grid(25, 29)?,
+            &format!(
+                "{}\n{}",
+                include_str!("surf/crest-common.wgsl"),
+                include_str!("surf/crest.wgsl")
+            ),
+            CRESTS,
+            80,
+            1,
+        )
+        .await?;
+        let spray = Batch::new(
+            gpu,
+            &[climate],
+            environment::cards([[0., 0., 0.]])?,
+            &format!(
+                "{}\n{}",
+                include_str!("surf/crest-common.wgsl"),
+                include_str!("surf/spray.wgsl")
+            ),
+            CRESTS * SPRAY,
+            80,
+            5,
+        )
+        .await?;
+        let swash = Batch::new(
+            gpu,
+            &[climate],
+            grid(PATCH_X, PATCH_Y)?,
+            include_str!("surf/swash.wgsl"),
+            PATCHES,
+            PATCH_X * PATCH_Y * 32,
+            1,
+        )
+        .await?;
+        let trail = Batch::new(
+            gpu,
+            &[climate, shore, spectrum],
+            grid(45, 5)?,
+            &format!(
+                "{}\n{}\n{}",
+                super::water::SHORE_SHADER,
+                include_str!("water/spectrum.wgsl"),
+                include_str!("surf/wake.wgsl")
+            ),
+            TRAIL,
+            WAKE_BYTES,
+            1,
+        )
+        .await?;
+        let mut material = MeshStandardMaterial::default();
+        material.properties.vertex_colors = true;
+        material.properties.side = Side::Double;
+        material.roughness = 0.78;
+        Ok(Self {
+            seed: 0,
+            spectrum: Spectrum::new(0),
+            sites: Vec::new(),
+            states: HashMap::new(),
+            patches: Vec::new(),
+            wakes: Vec::with_capacity(TRAIL),
+            boats: HashMap::new(),
+            boat_geometry: boat::geometry()?,
+            boat_material: Arc::new(Material::Standard(material)),
+            boat_root: gpu.insert_group(),
+            crest,
+            spray,
+            swash,
+            trail,
+            last_origin: None,
+            clock: 0.,
+            refresh: 0.,
+            swash_clock: 0.,
+            impacts: Vec::with_capacity(16),
+        })
+    }
+    pub fn boat_pose(&self, id: u32) -> Option<VesselPose> {
+        self.boats.get(&id).map(|b| b.pose)
+    }
+    pub fn impacts(&self) -> &[SurfImpact] {
+        &self.impacts
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared per-frame sea clock, world survey and vessel inputs"
+    )]
+    pub fn advance(
+        &mut self,
+        gpu: &mut GpuApp,
+        rooms: &HashMap<RoomKey, RoomChunk>,
+        origin: (u32, i32, i32),
+        eye: Vector3,
+        listener: Vector3,
+        seconds: f64,
+        wave_time: f32,
+        sea: SeaState,
+        dt: f32,
+        reduced_motion: bool,
+        vessels: &[VesselFrame],
+    ) -> Result<(), String> {
+        let dt = dt.clamp(0., 0.1);
+        self.clock += f64::from(dt);
+        self.impacts.clear();
+        let shift = world_origin(origin);
+        if self.seed != origin.0 {
+            self.seed = origin.0;
+            self.spectrum = Spectrum::new(origin.0);
+            self.sites.clear();
+            self.states.clear();
+            self.patches.clear();
+            self.wakes.clear();
+            self.last_origin = None;
+        }
+        if self.last_origin != Some(origin) || self.clock >= self.refresh {
+            let mut survey = Survey { rooms, seconds };
+            self.sites = sites(&mut survey, origin, eye + shift, listener + shift, sea);
+            self.states
+                .retain(|k, _| self.sites.iter().any(|site| site.key == *k));
+            self.last_origin = Some(origin);
+            self.refresh = self.clock + 1.4;
+        }
+        let mut survey = Survey { rooms, seconds };
+        self.patches.retain(|p| {
+            self.clock - p.last < 5.5
+                && (p.site.point[0] - shift.x - eye.x).hypot(p.site.point[1] - shift.z - eye.z)
+                    < 55.
+        });
+        let mut count = 0;
+        let mut support = [None; CRESTS];
+        for site in &self.sites {
+            let Some(sample) = survey.at(site.point) else {
+                continue;
+            };
+            let Some(model) = Breaker::new(
+                (sample.level - sample.bed).max(0.),
+                site.grade,
+                site.exposure,
+                sea,
+                site.phase,
+            ) else {
+                continue;
+            };
+            let state = model.sample(wave_time);
+            let before = self.states.insert(site.key, state);
+            if before.is_some_and(|old| state.has_collapsed(old)) && !reduced_motion {
+                let patch =
+                    if let Some(i) = self.patches.iter().position(|p| p.site.key == site.key) {
+                        Some(i)
+                    } else if self.patches.len() < PATCHES {
+                        self.patches
+                            .push(Patch::new(*site, &mut survey, sample.level, self.clock));
+                        Some(self.patches.len() - 1)
+                    } else {
+                        None
+                    };
+                if let Some(i) = patch {
+                    self.patches[i].collapse(model.height, self.clock);
+                }
+                if self.impacts.len() < 6 {
+                    self.impacts.push(SurfImpact {
+                        room: sample.room,
+                        x: sample.x,
+                        y: sample.y,
+                        bed: sample.bed,
+                        strength: (model.height * 1.6).clamp(0.12, 1.2),
+                    });
+                }
+            }
+            let alpha = (state.height / model.height.max(0.001)).min(1.);
+            let moving = [
+                site.point[0] + f64::from(site.direction[0] * state.offset),
+                site.point[1] + f64::from(site.direction[1] * state.offset),
+            ];
+            let base = survey.at(moving).unwrap_or(sample);
+            let ctx = PitRoomContext {
+                seed: origin.0,
+                x: base.room.0,
+                y: base.room.1,
+            };
+            let phase = crate::hydrology::phase(&ctx, base.x, base.y).map(|q| q * ROOM_SIZE);
+            // Match the local displaced sea underneath the moving tube.
+            // One synchronous spectral probe supplies a compact tangent
+            // plane, avoiding a detached crest above the surrounding wave.
+            let wave = self.spectrum.probe(phase[0], phase[1], wave_time, sea);
+            let shoal = ((base.level - base.bed) / 0.24).clamp(0., 1.);
+            let cross =
+                (wave.slope_x * site.direction[0] - wave.slope_z * site.direction[1]) * shoal;
+            let along =
+                (-wave.slope_x * site.direction[1] - wave.slope_z * site.direction[0]) * shoal;
+            let values = [
+                (site.point[0] - shift.x) as f32,
+                base.level,
+                (site.point[1] - shift.z) as f32,
+                model.half_width,
+                site.direction[0],
+                site.direction[1],
+                site.length,
+                state.height,
+                state.offset,
+                state.curl,
+                state.foam,
+                state.phase,
+                alpha,
+                site.seed,
+                model.period,
+                model.height,
+                wave.height * shoal,
+                cross.clamp(-0.16, 0.16),
+                along.clamp(-0.16, 0.16),
+                0.,
+            ];
+            self.crest.push(&values);
+            self.spray.push(&values);
+            if !vessels.is_empty() {
+                support[count] = Some(CrestSupport {
+                    center: [(moving[0] - shift.x) as f32, (moving[1] - shift.z) as f32],
+                    direction: site.direction,
+                    width: model.half_width,
+                    length: site.length,
+                    height: state.height,
+                    seed: site.seed,
+                });
+            }
+            count += 1;
+        }
+        self.crest.draw(gpu, count)?;
+        self.spray
+            .draw(gpu, if reduced_motion { 0 } else { count * SPRAY })?;
+        self.swash_clock += dt;
+        if self.swash_clock >= 1. / 14. {
+            let elapsed = self.swash_clock.min(0.15);
+            self.swash_clock = 0.;
+            for patch in &mut self.patches {
+                patch.follow_stage(&mut survey);
+                patch.grid.advance(elapsed);
+            }
+        }
+        for patch in &self.patches {
+            for (i, cell) in patch.grid.state.iter().enumerate() {
+                let point = Patch::point(&patch.site, i % PATCH_X, i / PATCH_X);
+                let excess = (cell.depth - patch.initial[i]).max(0.);
+                let opacity = (excess * 4. + cell.foam * 1.8).clamp(0., 0.88);
+                self.swash.push(&[
+                    (point[0] - shift.x) as f32,
+                    patch.bed[i] + cell.depth + 0.012,
+                    (point[1] - shift.z) as f32,
+                    opacity,
+                    cell.foam,
+                    cell.depth,
+                    cell.wetness,
+                    0.,
+                ]);
+            }
+        }
+        self.swash.draw(gpu, self.patches.len())?;
+        let mut nearest: Vec<_> = vessels
+            .iter()
+            .filter(|v| (v.position - eye).length() < 68.)
+            .collect();
+        nearest.sort_by(|a, b| {
+            (a.position - eye)
+                .length_squared()
+                .total_cmp(&(b.position - eye).length_squared())
+        });
+        nearest.truncate(VESSELS);
+        let removed: Vec<_> = self
+            .boats
+            .keys()
+            .copied()
+            .filter(|id| !nearest.iter().any(|v| v.id == *id))
+            .collect();
+        for id in removed {
+            if let Some(boat) = self.boats.remove(&id) {
+                gpu.dispose(boat.node).map_err(|e| e.to_string())?;
+            }
+        }
+        for vessel in nearest {
+            let at = [vessel.position.x as f32, vessel.position.z as f32];
+            let pose = vessel_pose(
+                at,
+                vessel.heading,
+                boat::HALF_LENGTH * 0.82,
+                boat::HALF_WIDTH * 0.78,
+                boat::DRAFT,
+                |p| {
+                    let world = [shift.x + f64::from(p[0]), shift.z + f64::from(p[1])];
+                    survey.at(world).map_or(
+                        (
+                            vessel.position.y as f32 - 0.1,
+                            vessel.position.y as f32 - 0.8,
+                        ),
+                        |s| {
+                            let ctx = PitRoomContext {
+                                seed: origin.0,
+                                x: s.room.0,
+                                y: s.room.1,
+                            };
+                            let phase =
+                                crate::hydrology::phase(&ctx, s.x, s.y).map(|q| q * ROOM_SIZE);
+                            let wave = self
+                                .spectrum
+                                .probe(phase[0], phase[1], wave_time, sea)
+                                .height
+                                * ((s.level - s.bed) / 0.24).clamp(0., 1.);
+                            let breaker = support
+                                .iter()
+                                .flatten()
+                                .fold(0_f32, |h, crest| h.max(crest.height_at(p)));
+                            (s.level + wave + breaker, s.bed)
+                        },
+                    )
+                },
+            );
+            if !self.boats.contains_key(&vessel.id) {
+                let node = gpu
+                    .spawn_with_material(
+                        self.boat_root,
+                        Arc::clone(&self.boat_geometry),
+                        Arc::clone(&self.boat_material),
+                        Default::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+                item.cast_shadow = true;
+                item.receive_shadow = true;
+                self.boats.insert(
+                    vessel.id,
+                    Boat {
+                        node,
+                        pose,
+                        last_emit: -10.,
+                    },
+                );
+            }
+            let Some(boat) = self.boats.get_mut(&vessel.id) else {
+                continue;
+            };
+            let k = 1. - (-dt * 8.).exp();
+            boat.pose.height += (pose.height - boat.pose.height) * k;
+            boat.pose.pitch += (pose.pitch - boat.pose.pitch) * k;
+            boat.pose.roll += (pose.roll - boat.pose.roll) * k;
+            boat.pose.submerged = pose.submerged;
+            let node = gpu
+                .scene_mut()
+                .get_mut(boat.node)
+                .map_err(|e| e.to_string())?;
+            node.position = Vector3::new(
+                vessel.position.x,
+                f64::from(boat.pose.height),
+                vessel.position.z,
+            );
+            node.quaternion = Quaternion::from_rotation_y(-f64::from(vessel.heading))
+                * Quaternion::from_rotation_z(f64::from(boat.pose.pitch))
+                * Quaternion::from_rotation_x(-f64::from(boat.pose.roll));
+            let speed = vessel.velocity[0].hypot(vessel.velocity[1]);
+            if speed > 0.45
+                && boat.pose.submerged > 0.2
+                && self.clock - boat.last_emit > 0.22
+                && !reduced_motion
+            {
+                let (s, c) = vessel.heading.sin_cos();
+                let point = [
+                    shift.x + vessel.position.x - f64::from(c) * 0.93,
+                    shift.z + vessel.position.z - f64::from(s) * 0.93,
+                ];
+                if let Some(sample) = survey.at(point).filter(|s| s.level - s.bed > 0.035) {
+                    boat.last_emit = self.clock;
+                    if self.wakes.len() >= TRAIL {
+                        self.wakes.remove(0);
+                    }
+                    self.wakes.push(Wake {
+                        position: point,
+                        heading: vessel.heading,
+                        born: self.clock,
+                        speed,
+                        level: sample.level,
+                    });
+                    if self.impacts.len() < 8 {
+                        self.impacts.push(SurfImpact {
+                            room: sample.room,
+                            x: sample.x,
+                            y: sample.y,
+                            bed: sample.bed,
+                            strength: (speed * 0.18).clamp(0.12, 0.85),
+                        });
+                    }
+                }
+            }
+        }
+        self.wakes.retain(|wake| wake.sample(self.clock).is_some());
+        if reduced_motion {
+            self.wakes.clear();
+        }
+        for wake in &self.wakes {
+            let Some(r) = wake.sample(self.clock) else {
+                continue;
+            };
+            let phase = [
+                (wake.position[0] + 20.).rem_euclid(1280.) as f32,
+                (-wake.position[1] + 20.).rem_euclid(1280.) as f32,
+            ];
+            let header = [
+                (wake.position[0] - shift.x) as f32,
+                wake.level,
+                (wake.position[1] - shift.z) as f32,
+                r.radius,
+                wake.heading,
+                r.wavelength,
+                r.amplitude,
+                r.foam,
+                phase[0],
+                phase[1],
+                0.,
+                0.,
+            ];
+            self.trail.push(&header);
+            // Resolve the wet footprint on both edges of the strip. The
+            // GPU interpolates these depths and samples the live surface
+            // for every vertex, including vertices spanning a room cut.
+            for sector in 0..WAKE_SECTORS {
+                let angle =
+                    sector as f32 * std::f32::consts::TAU / WAKE_SECTORS as f32 + wake.heading;
+                let (sin, cos) = angle.sin_cos();
+                let depth = [-0.5, 0.5].map(|side| {
+                    let radius = (r.radius + side * r.wavelength).max(0.07);
+                    let point = [
+                        wake.position[0] + f64::from(cos * radius),
+                        wake.position[1] + f64::from(sin * radius),
+                    ];
+                    survey.at(point).map_or(-3., |s| s.level - s.bed)
+                });
+                self.trail.push(&depth);
+            }
+        }
+        self.trail.draw(gpu, self.wakes.len())?;
+        Ok(())
+    }
+}
+
+fn sites(
+    survey: &mut Survey<'_>,
+    origin: (u32, i32, i32),
+    eye: Vector3,
+    listener: Vector3,
+    sea: SeaState,
+) -> Vec<Site> {
+    let mut choices = Vec::new();
+    for (&key, room) in survey.rooms {
+        let center = [
+            f64::from(key.0) * f64::from(ROOM_SIZE),
+            -f64::from(key.1) * f64::from(ROOM_SIZE),
+        ];
+        if (center[0] - listener.x).hypot(center[1] - listener.z) > 75. {
+            continue;
+        }
+        const N: usize = 12;
+        for j in 0..N {
+            for i in 0..N {
+                let local = [
+                    -HALF + (i as f32 + 0.5) * ROOM_SIZE / N as f32,
+                    -HALF + (j as f32 + 0.5) * ROOM_SIZE / N as f32,
+                ];
+                let point = [
+                    center[0] + f64::from(local[0]),
+                    center[1] - f64::from(local[1]),
+                ];
+                let distance = (point[0] - eye.x)
+                    .hypot(point[1] - eye.z)
+                    .min((point[0] - listener.x).hypot(point[1] - listener.z));
+                if distance > 45. {
+                    continue;
+                }
+                let Some(sample) = survey.at(point) else {
+                    continue;
+                };
+                let depth = sample.level - sample.bed;
+                if !(0.25..=1.85).contains(&depth) {
+                    continue;
+                }
+                let d = 0.7;
+                let h = |x, y| room.terrain.surface(x, y).map_or(sample.bed, |(h, _)| h);
+                let gx = (h(local[0] + d, local[1]) - h(local[0] - d, local[1])) / (2. * d);
+                let gz = -(h(local[0], local[1] + d) - h(local[0], local[1] - d)) / (2. * d);
+                let grade = gx.hypot(gz);
+                if grade < 0.035 {
+                    continue;
+                }
+                let water = drainage::survey(origin.0, key, local[0], local[1]);
+                let exposure = water.sea.max(0.055 + 0.18 * sea.wind).clamp(0., 1.);
+                if !room.living.broken(local)
+                    && living::ice_thickness(&room.context, local, survey.seconds) > 0.03
+                {
+                    continue;
+                }
+                let seed = game_sim::grid::unit(distributed_game_world::variation(
+                    (key.0 as u32).wrapping_mul(0x9e3779b9)
+                        ^ (key.1 as u32).rotate_left(17)
+                        ^ (i as u32).wrapping_mul(7919)
+                        ^ j as u32,
+                ));
+                let site = Site {
+                    key: (key.0, key.1, i as u8, j as u8),
+                    point,
+                    direction: [gx / grade, gz / grade],
+                    depth,
+                    grade,
+                    exposure,
+                    length: 2.2 + exposure * 1.2,
+                    phase: seed,
+                    seed,
+                };
+                if Breaker::new(site.depth, site.grade, site.exposure, sea, site.phase).is_none() {
+                    continue;
+                }
+                choices.push((distance / (0.6 + f64::from(exposure)), site));
+            }
+        }
+    }
+    choices.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.key.cmp(&b.1.key)));
+    let mut selected: Vec<Site> = Vec::with_capacity(CRESTS);
+    for (_, site) in choices {
+        if selected.iter().all(|other| {
+            (site.point[0] - other.point[0]).hypot(site.point[1] - other.point[1]) > 4.6
+        }) {
+            selected.push(site);
+        }
+        if selected.len() == CRESTS {
+            break;
+        }
+    }
+    selected
+}

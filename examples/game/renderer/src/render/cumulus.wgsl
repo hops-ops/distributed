@@ -5,6 +5,14 @@ struct SkyFrame {
     drift:vec4<f32>,
     sun:vec4<f32>,
     output:vec4<f32>,
+    front:vec4<f32>, // relative XZ, half width, strength
+    heading:vec4<f32>, // heading XZ, peak rain, lowered cloud base
+    observer:vec4<f32>, // eye altitude, elapsed
+    vortex:vec4<f32>, // rotating deck XZ, radius, weight
+    art:vec4<f32>, // profile, across XZ, spacing
+    art_pos:vec4<f32>, // periodic observer across/along, seed, clock
+    strata:vec4<f32>, // development, alignment, shelf, cirrus
+    aloft:vec4<f32>, // ripples, stratus
 }
 @group(0) @binding(0) var<uniform> sky:SkyFrame;
 @group(0) @binding(1) var<storage,read_write> panorama:array<u32>;
@@ -26,7 +34,124 @@ fn grain(pos:vec3<f32>)->vec2<f32>{
     return mix(layer(p.xy,floor(z)),layer(p.xy,floor(z)+1.),fract(z));
 }
 
+fn authored_hash(p:vec2<f32>)->f32{
+    let wrapped=p-floor(p/64.)*64.;
+    var q=fract((wrapped.xyx+sky.art_pos.z*319.)*vec3(.1031,.1030,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+fn ellipse(p:vec2<f32>,r:vec2<f32>)->f32{
+    let q=p/r;
+    return dot(q,q);
+}
+// The layered cloudscape's base condensation and seeded grain are retained.
+// A bounded macro profile gives the chosen formation a readable silhouette,
+// while separate fine erosion preserves natural, volumetric cloud lobes.
+fn authored_density(p:vec3<f32>,h:f32,fine:bool)->f32{
+    if h<=0. || h>=1. {return 0.;}
+    let axis=sky.art.yz;
+    let local=vec2(dot(p.xz,axis),dot(p.xz,vec2(axis.y,-axis.x)))/sky.art.w+sky.art_pos.xy;
+    let mode=i32(sky.art.x);
+    let periodic=local-floor(local/64.)*64.;
+    let field_warp=(grain(vec3(periodic*.125,.31+sky.art_pos.z))-.5)*select(.32,.09,mode==3);
+    let warped=periodic+field_warp;
+    let q=warped-floor(warped/64.)*64.;
+    let cell=floor(q);
+    let seed=authored_hash(cell);
+    let jitter=(vec2(authored_hash(cell+vec2(17.,41.)),authored_hash(cell+vec2(49.,11.)))-.5)*.17;
+    let coarse=grain(vec3(q*.25,h*.72+sky.art_pos.z));
+    let lobes=grain(vec3(q*1.25,h*1.57)+vec3(.17,.57,.31));
+    let puffs=grain(vec3(q*2.5,h*3.12)+vec3(.56,.18,.73));
+    let turbulence=(coarse-.5)*.072+(lobes-.5)*.071;
+    var r=fract(q)-.5-jitter+turbulence*select(1.,.35,mode==2);
+    let ragged=.62*(lobes.x-.5)+.34*(lobes.y-.5)+.31*(coarse.y-.5)+.32*(puffs.x-.5);
+    let base=.11+.044*(coarse.x-.5)+.085*ragged;
+    var mass=0.;
+    if mode==1 {
+        // Individual cumulus congestus turrets rise into wide, sheared
+        // anvils with a distinct flatter ice cap and a rounded feeder base.
+        let development=sky.strata.x;
+        let top=.57+.38*seed;
+        let u=clamp((h-base)/max(.15,top-base),0.,1.);
+        let tilt=vec2(.052*sin(6.2*seed),.09)*u*u;
+        let size=.70+.40*authored_hash(cell+vec2(12.,29.));
+        let bulge=.025*sin(h*17.+seed*11.)+.037*(lobes.y-.5)+.027*(puffs.x-.5);
+        let radius=vec2(.11+.115*u+bulge,.13+.11*u+bulge)*(0.77+.23*development)*size;
+        let rising=1.-smoothstep(.37,1.24,ellipse(r-tilt,radius)+ragged*.85);
+        let tower=rising*smoothstep(base-.035,base+.065,h)*(1.-smoothstep(top-.12,top+.018,h));
+        let tier=top-.055+.032*(coarse.y-.5);
+        let cap_h=(h-tier)/(.062+.038*seed);
+        let cap_r=ellipse(r-vec2(.03,.064),vec2(.24+.06*seed,.34-.025*(1.-seed))*size);
+        let cap=(1.-smoothstep(.38,1.29,cap_r+cap_h*cap_h+ragged*.66))*(.32+.74*sky.strata.z);
+        let feeder=(1.-smoothstep(.35,1.12,ellipse(r+vec2(.075,-.045),vec2(.15,.21))))*exp(-pow((h-.22)/.16,2.))*.46;
+        mass=max(tower,max(cap,feeder));
+        mass*=smoothstep(.12,.28,seed+.06*coarse.y);
+    } else if mode==2 {
+        // Stacked stationary-wave lenses. Their soft, streamlined edges
+        // remain smooth as the finer cloud grain drifts through the banks.
+        let center=r+vec2(.044*sin(seed*12.56),.029*cos(seed*14.));
+        let height=.20+.14*(seed-.5);
+        let breadth=.74+.32*authored_hash(cell+vec2(23.,37.));
+        for(var i=0;i<4;i++){
+            let k=f32(i);
+            if (i>=2 && seed<.42) || (i==3 && seed<.72) {continue;}
+            let mid=height+k*(.167+.034*seed);
+            let width=vec2(.22-.023*k,.37-.035*k)*(0.83+.17*sky.aloft.x)*breadth;
+            let shape=ellipse(center+vec2(.019*k,-.019*k),width)+pow((h-mid)/(.068+.020*seed-.007*k),2.);
+            mass=max(mass,(1.-smoothstep(.33,1.15,shape+ragged*.26))*(.92-.10*k)*(.83+.17*sky.aloft.y));
+        }
+        mass*=smoothstep(.13,.29,seed);
+    } else if mode==3 {
+        // Condensed boundary-layer streets aligned with the prevailing
+        // wind, broken into soft puffs so parallel gaps remain legible.
+        let row=floor(q.x);
+        let row_seed=authored_hash(vec2(row,5.));
+        let along=q.y+row_seed;
+        let puff=floor(along);
+        let pick=authored_hash(vec2(row,puff));
+        let cross=fract(q.x)-.5+(.092-.055*sky.strata.y)*sin(q.y*1.5707963+row_seed*6.283);
+        r=vec2(cross+(coarse.x-.5)*.075,fract(along)-.5+(pick-.5)*.15);
+        let top=.22+.29*pick*sky.strata.x+.11*coarse.y;
+        let u=clamp((h-base)/max(.09,top-base),0.,1.);
+        let broad=.66+.42*authored_hash(vec2(row,puff+19.));
+        let shape=ellipse(r-vec2((lobes.y-.5)*.065*u,0.),vec2(mix(.28,.198,sky.strata.y)+.07*u,.32-.08*u)*broad);
+        let bounds=smoothstep(base-.035,base+.035,h)*(1.-smoothstep(top-.10,top+.035,h));
+        mass=(1.-smoothstep(.48,1.36,shape+ragged*.53))*bounds;
+        mass*=smoothstep(.08,.23,pick)*(.64+.36*smoothstep(.14,.74,pick));
+    } else {
+        // Synoptic spiral: a clear eye, curved cloud bands and a higher
+        // convective ring. The seeded cell rotates slowly in place while
+        // the entire pattern follows world-space wind advection.
+        let distance_to_eye=length(r);
+        let angle=atan2(r.y,r.x);
+        let arm=angle*3.+distance_to_eye*28.-sky.art_pos.w*.07516506+seed*6.283;
+        let wave=.5+.5*cos(arm+.72*ragged);
+        let ribbon=smoothstep(.37,.85,wave+.17*ragged+.10*(coarse.x-.5));
+        let ring=smoothstep(.07,.16,distance_to_eye)*(1.-smoothstep(.35,.46,distance_to_eye));
+        let center=.28+.24*ribbon+.06*sin(arm+.9);
+        let thickness=.19+.14*sky.strata.z*ribbon;
+        let deck=(1.-smoothstep(.28,1.,abs(h-center)/thickness))*ring;
+        let eye_wall=exp(-pow((distance_to_eye-.18)/.068,2.))*exp(-pow((h-.57)/.24,2.));
+        mass=max(deck*(.10+.90*ribbon),eye_wall*.66);
+        mass*=1.-smoothstep(.36,.49,distance_to_eye);
+        mass*=smoothstep(.08,.25,seed)*(.61+.39*coarse.y);
+    }
+    // Density decays across the painted macro volumes. Keep only modest
+    // erosion on lenticular lenses; towers and streets have puffier edges.
+    let veil=exp(-pow((h-.87)/.055,2.))*smoothstep(.56,.86,coarse.y+.18*lobes.y)*sky.strata.w*.35;
+    mass=max(mass,veil);
+    let erosion=select(.43,.16,mode==2);
+    mass+=ragged*erosion*smoothstep(.02,.21,mass);
+    if fine && mass>.02 {
+        let grit=grain(vec3(q*4.,h*5.1)+vec3(.31,.17,.58));
+        mass+=((grit.x-.5)*.24+(grit.y-.5)*.15)*select(1.,.42,mode==2);
+        mass*=mix(.67,1.15,smoothstep(.22,.73,puffs.y));
+    }
+    return smoothstep(.055,.61,mass)*(1.-smoothstep(.92,1.,h));
+}
+
 fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
+    if sky.art.x>.5 {return authored_density(p,h,fine);}
     if h<=0. || h>=1. {return 0.;}
     let cloud=sky.conditions.x;
     let front=smoothstep(.42,.95,cloud);
@@ -89,6 +214,59 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
     return smoothstep(-.02,.177,mass)*smoothstep(-.033,.088,base)*(1.-smoothstep(.9,1.,h));
 }
 
+// Low, world-anchored shelf, turbulent updrafts and shower curtains.
+// The surface field uses the same along/across rain footprint as ecology.
+fn storm_cell(p:vec2<f32>)->vec2<f32>{
+    let rel=p-sky.front.xy;
+    return vec2(dot(rel,sky.heading.xy)/max(1.,sky.front.z),dot(rel,vec2(-sky.heading.y,sky.heading.x)));
+}
+fn storm_rain(cell:vec2<f32>)->f32{
+    return sky.heading.z*(1.-smoothstep(.16,1.,abs(cell.x)))*(.62+.38*cos(abs(cell.y)*.107+cell.x*1.6));
+}
+fn storm_density(p:vec3<f32>,fine:bool)->f32{
+    let cell=storm_cell(p.xz);
+    let base=clamp(sky.heading.w,48.,120.);
+    let height=p.y+sky.observer.x;
+    let h=(height-base)/225.;
+    // The leading roll projects over the rain. The upper anvil leans along
+    // the travel direction, while individual feeder cells stay distinct.
+    let across=cell.x-.26*max(h,0.);
+    let width=1.05+.8*smoothstep(.22,.84,h);
+    let margin=1.-smoothstep(width*.66,width*1.3,abs(across));
+    if margin<=.001 || h>1.11 {return 0.;}
+    if h<-.025 {
+        // Smooth, broken curtains: correlate the visible showers with the
+        // resolved precipitation footprint and advect fine streaks aloft.
+        let rain=storm_rain(cell);
+        let thread=grain(vec3(cell.y*.039,across*1.8,height*.008)).y;
+        return rain*(.04+.12*smoothstep(.22,.77,thread))*smoothstep(1.,18.,height)*(1.-smoothstep(-.15,-.015,h));
+    }
+    let adv=vec3(cell.y, height, across*sky.front.z)+vec3(0.,-sky.observer.y*1.4,0.);
+    var q=adv;
+    if sky.vortex.w>.001 {
+        let rel=p.xz-sky.vortex.xy;
+        let k=1.-smoothstep(.12,1.,length(rel)/max(1.,sky.vortex.z));
+        let a=k*k*sky.vortex.w*(1.8-.2*sin(sky.observer.y*.18));
+        let turn=vec2(rel.x*cos(a)-rel.y*sin(a),rel.x*sin(a)+rel.y*cos(a))-rel;
+        q+=vec3(turn.x,0.,turn.y);
+    }
+    let lift=grain(q/168.+vec3(.13,.37,.73));
+    let billow=grain(q/62.+vec3(.04,.52,.31));
+    let feeder=smoothstep(.27,.72,lift.y+.28*(lift.x-.45));
+    let roll=exp(-pow((h-.14-.08*(billow.y-.5))/.24,2.));
+    let tower=smoothstep(-.06,.18,h)*(1.-smoothstep(.29+.42*feeder,.58+.45*feeder,h));
+    let cap=exp(-pow((h-.76)/.11,2.))*smoothstep(.24,.68,lift.y);
+    let edge=.50*billow.x+.29*billow.y+.21*lift.x;
+    var mass=max(roll*.72,tower*feeder*.98+cap*.42)*margin;
+    mass+=(edge-.50)*.63;
+    if fine {
+        let detail=grain(q/15.+vec3(.72,.15,.31));
+        mass+=(detail.x-.5)*.17+(detail.y-.5)*.095;
+    }
+    let lift_base=smoothstep(-.045,.055,h+.065*(billow.x-.5));
+    return smoothstep(.07,.58,mass)*lift_base*sky.front.w;
+}
+
 // Intersection with a 307–785 m layer. Stable form for shallow rays.
 fn range(c:f32,height:f32)->f32{
     let b=c*42000.;
@@ -97,24 +275,51 @@ fn range(c:f32,height:f32)->f32{
 }
 fn altitude(t:f32,c:f32)->f32{
     let h=t*(t+84000.*c);
-    return (h/(sqrt(1764000000.+h)+42000.)-307.)/478.;
+    return (h/(sqrt(1764000000.+h)+42000.)+select(0.,sky.observer.x,sky.art.x>.5)-307.)/478.;
 }
 fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let cloud=sky.conditions.x;
-    if cloud<.09 {return vec4(0.);}
-    let start=range(ray.y,307.);
+    if cloud<.09 && sky.front.w<.001 {return vec4(0.);}
+    let observer_height=select(0.,sky.observer.x,sky.art.x>.5);
+    let start=range(ray.y,max(1.,307.-observer_height));
     // Grazing rays travel much farther through the layer. Stratify in
     // distance and keep each ray's offset fixed across complete sweeps.
-    let span=range(ray.y,785.)-start;
-    let steps=i32(clamp(24.+.009*span,28.,52.));
+    let span=range(ray.y,max(2.,785.-observer_height))-start;
+    let steps=i32(select(clamp(24.+.009*span,28.,52.),clamp(39.+.009*span,40.,68.),sky.art.x>.5));
     let delta=span/f32(steps);
     let sun=normalize(vec3(sky.sun.x,max(.16,sky.sun.y),sky.sun.z));
-    let sigma=.045*(1.+.21*smoothstep(.43,.93,cloud));
+    let sigma=select(.045,.034,sky.art.x>.5)*(1.+.21*smoothstep(.43,.93,cloud));
     var trans=1.;
     var brightness=.0;
     var height=.0;
     var rim=.0;
+    if sky.front.w>.002 {
+        let low=range(ray.y,8.);
+        let high=range(ray.y,clamp(sky.heading.w,48.,120.)+247.);
+        let n=i32(clamp(24.+(high-low)*.008,28.,44.));
+        let step_size=(high-low)/f32(n);
+        for(var j=0;j<n;j++){
+            let t=low+(f32(j)+offset)*step_size;
+            let curved=t*(t+84000.*ray.y);
+            let h=curved/(sqrt(1764000000.+curved)+42000.);
+            let p=vec3(ray.x*t,h,ray.z*t);
+            let rho=storm_density(p,true);
+            if rho<.002 {continue;}
+            let attenuation=1.-exp(-rho*step_size*.062);
+            let local=storm_density(p+sun*28.,false);
+            let far=storm_density(p+sun*78.,false);
+            let light=exp(-2.4*local-1.9*far);
+            let weight=trans*attenuation;
+            let relative_h=smoothstep(30.,295.,h);
+            brightness+=weight*(.065+.82*light+.13*(1.-rho)+.16*relative_h);
+            height+=weight*relative_h;
+            rim+=weight*(1.-rho)*light;
+            trans*=1.-attenuation;
+            if trans<.018 {break;}
+        }
+    }
     for(var k=0;k<steps;k++){
+        if trans<.018 {break;}
         let t=start+(f32(k)+offset)*delta;
         let h=altitude(t,ray.y);
         let p=ray*t;
@@ -144,5 +349,9 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>){
     let l=sqrt(max(.0,1.-y*y));
     let ray=vec3(sin(angle)*l,y,-cos(angle)*l);
     let offset=fract(52.9829189*fract(dot(vec2<f32>(f32(x),f32(id.y)),vec2(.06711056,.00583715))));
-    panorama[u32(sky.output.y)+id.y*u32(sky.output.z)+x]=pack4x8unorm(trace(ray,.04+.92*offset));
+    var bits=x*1664525u+id.y*1013904223u+0x9e3779b9u;
+    bits=(bits^(bits>>16u))*0x7feb352du;
+    bits=(bits^(bits>>15u))*0x846ca68bu;
+    let jitter=f32((bits^(bits>>16u))>>8u)/16777216.;
+    panorama[u32(sky.output.y)+id.y*u32(sky.output.z)+x]=pack4x8unorm(trace(ray,select(.04+.92*offset,.14+.72*jitter,sky.art.x>.5)));
 }

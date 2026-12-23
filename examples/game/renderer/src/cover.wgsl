@@ -65,7 +65,11 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let radius=clamp(distance/max(1.,climate.edge.z),.32,1.);
     let center=length(s.view_position.xy*vec2(1.2,.82))/radius;
     let cut=between*(1.-smoothstep(.56,1.03,center));
-    if max(fade,cut)>fract(52.9829189*fract(dot(s.clip.xy,vec2(.06711056,.00583715)))) { discard; }
+    // A diver can swim into soft reef growth. Keep the immediate eye
+    // clear in first-person view while the surrounding reef stays visible.
+    let dive_eye=climate.edge.w>.015 && climate.edge.z<.25;
+    let clearance=select(0.,1.-smoothstep(.28,.82,distance),dive_eye && (id==3 || s.uv.y<0.));
+    if max(max(fade,cut),clearance)>fract(52.9829189*fract(dot(s.clip.xy,vec2(.06711056,.00583715)))) { discard; }
     let up=abs(s.local_normal.y);
     // Exposed tips collect frost while submerged leaves and roots keep
     // their original pigment. A little of the green shows through the snow.

@@ -3,7 +3,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     let rock=river_mix(s);
     let bank=shore_sample(s.uv1);
     let shore=riparian(s);
-    let wet=max(shore*.57,max(climate.haze.w,bank.x));
+    let wet=max(shore*.57,max(shore_atmospheric_wetness(s.uv1),bank.x));
     let detail=1.-smoothstep(6.,24.,length(s.view_position));
     let n=textureSample(normal_map,normal_sampler,s.uv1.yx*27.+vec2(.35,.07)).yx*2.-1.;
     let facets=(rock.xy*2.-1.)*smoothstep(.03,.21,rock.z);

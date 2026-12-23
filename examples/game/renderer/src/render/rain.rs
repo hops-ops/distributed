@@ -4,8 +4,9 @@
 use super::*;
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_world::{
-    architecture::Mesh as Architecture,
+    architecture::{Mesh as Architecture, Surface},
     botany::{Organ, Recipe},
+    ecology::WaterField,
     weather::{
         precipitation::{
             PrecipitationConfig, PrecipitationField, PrecipitationHost, Quality, RainSegment,
@@ -14,7 +15,7 @@ use distributed_game_world::{
         runoff::{Drop, Runoff, RunoffConfig, RunoffControls, RunoffHost},
     },
 };
-use game_sim::mobpit::{drainage::BASIN, Platform};
+use game_sim::mobpit::{living, Platform};
 
 const ROOF_CELL: f64 = 0.25;
 const ROOF_MARGIN: f64 = 1.;
@@ -36,8 +37,10 @@ fn center(key: RoomKey) -> Vector2 {
     Vector2::new(f64::from(key.0), f64::from(key.1)) * f64::from(ROOM_SIZE)
 }
 fn key(p: Vector2) -> RoomKey {
-    let cell = p / f64::from(ROOM_SIZE);
-    (cell.x.round() as i32, cell.y.round() as i32)
+    // Match the canonical physical owner, including ties on signed
+    // room boundaries; ties belong to the positive side of the cut.
+    let cell = p / f64::from(ROOM_SIZE) + Vector2::splat(0.5);
+    (cell.x.floor() as i32, cell.y.floor() as i32)
 }
 fn local(p: Vector3, key: RoomKey) -> Vector3 {
     let c = center(key);
@@ -61,6 +64,7 @@ struct RoofSample {
     height: f32,
     cover: f32,
 }
+#[derive(Clone)]
 struct RoofGrid {
     cells: Vec<RoofSample>,
 }
@@ -179,8 +183,11 @@ fn ground_in(
         return -50.;
     };
     let q = p - center(room);
-    let height =
-        terrain_height(&chunk.terrain, q).map_or(-50., |h| h.max(f64::from(BASIN.level())));
+    let level = chunk.living.field.at(living::uv([q.x as f32, q.y as f32]));
+    // Both the precipitation field and roof/leaf runoff strike the
+    // current catchment surface. A receding lake exposes the real bed
+    // again; holes continue to reject water contacts entirely.
+    let height = terrain_height(&chunk.terrain, q).map_or(-50., |h| h.max(f64::from(level)));
     shapes.map_or(height, |s| s.ground(q, height))
 }
 
@@ -239,7 +246,6 @@ impl Patch {
 fn roofs(structures: &Architecture) -> (RoofGrid, Vec<Patch>) {
     let mut grid = RoofGrid::empty();
     let positions = structures.positions.as_chunks::<3>().0;
-    let colors = structures.colors.as_chunks::<3>().0;
     let mut candidates = Vec::new();
     for ids in structures.indices.as_chunks::<3>().0 {
         let p = ids.map(|i| point(positions[i as usize]));
@@ -249,8 +255,7 @@ fn roofs(structures: &Architecture) -> (RoofGrid, Vec<Patch>) {
         if area < 0.0001 || normal.y.abs() < 1e-5 || p.iter().all(|p| p.y < 0.12) {
             continue;
         }
-        let [r, g, b] = colors[ids[0] as usize];
-        let foliage = g > r * 1.16 && g > b * 1.12;
+        let foliage = structures.materials[ids[0] as usize] == Surface::Foliage;
         grid.triangle(p, if foliage { 0.55 } else { 1. });
         let vertical = normal.y.abs() / (area * 2.);
         if (0.035..=9.).contains(&area)
@@ -294,7 +299,7 @@ fn plant_patches(room: &RoomChunk, listener: Vector3, roof: &RoofGrid) -> Vec<Pa
         .plants
         .iter()
         .filter(|root| {
-            root.height >= 0.24
+            root.height * root.state.growth >= 0.24
                 && root.water_depth <= 0.08
                 && root.surface.is_none()
                 && matches!(
@@ -373,23 +378,22 @@ fn plant_patches(room: &RoomChunk, listener: Vector3, roof: &RoofGrid) -> Vec<Pa
 struct SurfacePool {
     solver: Runoff,
     patches: Vec<Patch>,
-    plant_count: usize,
-    planting: Option<&'static str>,
+    plant_revision: u32,
     leaf_center: Vector3,
 }
 struct Tile {
     seed: u32,
     roof: RoofGrid,
+    static_roof: RoofGrid,
     shapes: GroundShapes,
     roof_patches: Vec<Patch>,
+    static_patches: Vec<Patch>,
     pool: Option<SurfacePool>,
 }
 impl Tile {
     fn ensure_pool(&mut self, room: &RoomChunk, listener: Vector3) -> Result<(), String> {
         let changed = self.pool.as_ref().is_none_or(|p| {
-            p.plant_count != room.plants.len()
-                || p.planting != room.planting
-                || p.leaf_center.distance(listener) > 10.
+            p.plant_revision != room.plant_revision || p.leaf_center.distance(listener) > 10.
         });
         if !changed {
             return Ok(());
@@ -407,8 +411,7 @@ impl Tile {
         self.pool = Some(SurfacePool {
             solver,
             patches,
-            plant_count: room.plants.len(),
-            planting: room.planting,
+            plant_revision: room.plant_revision,
             leaf_center: listener,
         });
         Ok(())
@@ -507,6 +510,17 @@ fn roof_at(tiles: &HashMap<RoomKey, Tile>, p: Vector2) -> Option<RoofSample> {
     result
 }
 
+fn precipitation_cold(temperature: &[(RoomKey, WaterField)], p: Vector2) -> f64 {
+    let k = key(p);
+    temperature
+        .iter()
+        .find(|(room, _)| *room == k)
+        .map_or(0., |(_, field)| {
+            let local = p - center(k);
+            f64::from(field.at(living::uv([local.x as f32, local.y as f32])))
+        })
+}
+
 struct FieldHost<'a> {
     rooms: &'a HashMap<RoomKey, RoomChunk>,
     tiles: &'a mut HashMap<RoomKey, Tile>,
@@ -515,8 +529,35 @@ struct FieldHost<'a> {
     wind: f64,
     hits: &'a mut Vec<DripHit>,
     error: Option<String>,
+    storm: Option<environment::StormFrame>,
+    temperature: &'a [(RoomKey, WaterField)],
+    rain_scale: f64,
+    snow_scale: f64,
+}
+impl FieldHost<'_> {
+    fn fraction(&self, p: Vector2, snow: bool) -> f64 {
+        self.storm.map_or(1., |storm| {
+            let band = f64::from(storm.rain_at([p.x, -p.y]) / storm.rain.max(0.0001));
+            if !storm.live_temperature {
+                return if snow { 1. } else { band };
+            }
+            let cold = precipitation_cold(self.temperature, p);
+            let (local, scale) = if snow {
+                (cold, self.snow_scale)
+            } else {
+                (1. - cold, self.rain_scale)
+            };
+            (band * local / scale.max(0.0001)).clamp(0., 1.)
+        })
+    }
 }
 impl PrecipitationHost for FieldHost<'_> {
+    fn rain_fraction(&self, p: Vector2) -> f64 {
+        self.fraction(p, false)
+    }
+    fn snow_fraction(&self, p: Vector2) -> f64 {
+        self.fraction(p, true)
+    }
     fn ground(&mut self, p: Vector2) -> Option<f64> {
         let k = key(p);
         Some(ground_in(
@@ -616,6 +657,7 @@ pub(super) struct Rain {
     pub drips: f32,
     pub gutter: f32,
     field: PrecipitationField,
+    storm: Option<environment::StormFrame>,
     tiles: HashMap<RoomKey, Tile>,
     hits: Vec<DripHit>,
     node: Object3D,
@@ -680,12 +722,17 @@ impl Rain {
             drips: 0.,
             gutter: 0.,
             field,
+            storm: None,
             tiles: HashMap::new(),
             hits: Vec::with_capacity(SPLASH_CAPACITY),
             node,
             buffer,
             bytes: Vec::with_capacity(GPU_CAPACITY * RECORD_BYTES),
         })
+    }
+
+    pub fn set_storm(&mut self, storm: Option<environment::StormFrame>) {
+        self.storm = storm;
     }
 
     pub fn register(
@@ -695,24 +742,58 @@ impl Rain {
         structures: &Architecture,
     ) {
         let key = (ctx.x, ctx.y);
-        if self
-            .tiles
-            .get(&key)
-            .is_some_and(|tile| tile.seed == ctx.seed)
-        {
-            return;
-        }
         let (roof, roof_patches) = roofs(structures);
         self.tiles.insert(
             key,
             Tile {
                 seed: ctx.seed,
+                static_roof: roof.clone(),
                 roof,
                 shapes: GroundShapes::from_layout(layout),
+                static_patches: roof_patches.clone(),
                 roof_patches,
                 pool: None,
             },
         );
+    }
+
+    /// On an actual tree-scar transition rasterize only the living tree
+    /// batch. The permanent roofs remain cached, and the same merged sample
+    /// supplies both falling rain contacts and exposed drainage channels.
+    pub(super) fn tree_roofs(&mut self, ctx: &PitRoomContext, trees: &Architecture) {
+        let Some(tile) = self.tiles.get_mut(&(ctx.x, ctx.y)) else {
+            return;
+        };
+        let (tree_roof, tree_patches) = roofs(trees);
+        tile.roof = tile.static_roof.clone();
+        for (roof, canopy) in tile.roof.cells.iter_mut().zip(tree_roof.cells) {
+            if canopy.height > roof.height {
+                *roof = canopy;
+            }
+        }
+        let mut candidates = tile.static_patches.clone();
+        candidates.extend(tree_patches);
+        candidates.sort_by(|a, b| b.area.total_cmp(&a.area));
+        tile.roof_patches.clear();
+        for patch in candidates {
+            let mid = patch.midpoint();
+            let visible = tile
+                .roof
+                .sample(xz(mid))
+                .is_some_and(|sample| f64::from(sample.height) <= mid.y + 0.30);
+            if visible
+                && tile
+                    .roof_patches
+                    .iter()
+                    .all(|old| xz(old.midpoint()).distance(xz(mid)) > 1.2)
+            {
+                tile.roof_patches.push(patch);
+                if tile.roof_patches.len() == ROOF_PATCHES {
+                    break;
+                }
+            }
+        }
+        tile.pool = None;
     }
 
     pub fn advance(
@@ -739,8 +820,62 @@ impl Rain {
         self.tiles
             .retain(|k, t| rooms.get(k).is_some_and(|room| room.context.seed == t.seed));
         let c = sky.weather.conditions;
-        let rain = c.rain;
-        let snow = c.snow;
+        let peak = self.storm.map_or(c.rain, |storm| {
+            // Only activate the peak budget when the camera's falling
+            // volume intersects the approaching front.
+            let near = [eye, listener].into_iter().any(|p| {
+                let across = (p.x - storm.front[0]) * storm.heading[0]
+                    + (-p.z - storm.front[1]) * storm.heading[1];
+                across.abs() < f64::from(storm.width) + 28.
+            });
+            if near {
+                f64::from(storm.rain)
+            } else {
+                0.
+            }
+        });
+        // Temperature is evaluated on the same four signed terrain corners
+        // as the shore shader. Only rooms touching the active falling
+        // volume are needed, keeping per-particle admission inexpensive.
+        let temperature: Vec<_> = self
+            .storm
+            .filter(|storm| storm.live_temperature)
+            .map_or_else(Vec::new, |storm| {
+                rooms
+                    .iter()
+                    .filter(|(&k, _)| {
+                        distance_room(xz(eye), k) < 30. || distance_room(xz(listener), k) < 30.
+                    })
+                    .map(|(&k, room)| {
+                        let corners = std::array::from_fn(|i| {
+                            let local = [i & 1, i >> 1].map(|v| v as f32 * ROOM_SIZE - HALF);
+                            living::cold(
+                                room.context.seed,
+                                living::world(&room.context, local),
+                                storm.elapsed,
+                            )
+                        });
+                        (k, WaterField(corners))
+                    })
+                    .collect()
+            });
+        let (rain_scale, snow_scale) = if temperature.is_empty() {
+            (1., 0.)
+        } else {
+            let (min, max) = temperature
+                .iter()
+                .flat_map(|(_, f)| f.0)
+                .fold((1_f32, 0_f32), |(low, high), value| {
+                    (low.min(value), high.max(value))
+                });
+            (f64::from(1. - min), f64::from(max))
+        };
+        let rain = peak * rain_scale;
+        let snow = if self.storm.is_some_and(|storm| storm.live_temperature) {
+            peak * snow_scale
+        } else {
+            c.snow
+        };
         let dt = f64::from(dt.clamp(0., 0.1));
         let smooth = (1. - (-dt * 5.).exp()) as f32;
         let mut cover = 0.;
@@ -771,11 +906,19 @@ impl Rain {
         });
         active.truncate(ACTIVE_ROOMS);
         let time = sky.weather.elapsed * 2.;
+        let wind = sky.weather.wind();
+        // The front moves in rendered XZ. The precipitation and chart
+        // solvers retain game room XY, whose second axis is reflected.
+        let wind = if self.storm.is_some() {
+            Vector2::new(wind.x, -wind.y)
+        } else {
+            wind
+        };
         let wind_force = 0.07 + 0.26 * (c.speed / 13.5).clamp(0.1, 1.);
-        let runoff_controls = RunoffControls {
+        let mut runoff_controls = RunoffControls {
             rain: rain * 0.72,
             water: sky.weather.deposits.leaf_water,
-            wind: sky.weather.wind(),
+            wind,
         };
         let mut drip_target = 0.;
         let mut gutter_target = 0.;
@@ -784,13 +927,23 @@ impl Rain {
                 continue;
             };
             let Some(room) = rooms.get(&k) else { continue };
-            if rain > 0.018 {
+            let source_rain = self.storm.map_or(rain, |storm| {
+                let p = center(k);
+                let band = f64::from(storm.rain_at([p.x, -p.y]));
+                if storm.live_temperature {
+                    band * (1. - precipitation_cold(&temperature, p))
+                } else {
+                    band
+                }
+            });
+            runoff_controls.rain = source_rain * 0.72;
+            if source_rain > 0.018 {
                 tile.ensure_pool(room, local(listener, k))?;
             }
             let Some(pool) = tile.pool.as_mut() else {
                 continue;
             };
-            if rain <= 0.018 && pool.solver.drops().is_empty() {
+            if source_rain <= 0.018 && pool.solver.drops().is_empty() {
                 continue;
             }
             let mut host = PatchHost {
@@ -847,7 +1000,7 @@ impl Rain {
             };
             let weather = WeatherInput {
                 time: Some(sky.weather.elapsed),
-                wind: sky.weather.wind(),
+                wind,
                 wind_strength: (c.speed / 14.).clamp(0., 2.),
                 rain,
                 snow,
@@ -862,6 +1015,10 @@ impl Rain {
                 wind: wind_force,
                 hits: &mut self.hits,
                 error: None,
+                storm: self.storm,
+                temperature: &temperature,
+                rain_scale,
+                snow_scale,
             };
             self.field
                 .update(field_eye, weather, Some(dt), &mut host)

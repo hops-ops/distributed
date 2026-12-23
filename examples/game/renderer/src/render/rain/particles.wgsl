@@ -103,5 +103,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         opacity*=edge*(.32+.68*max(glint,rim));
         opacity*=1.-smoothstep(7.,17.,distance);
     }
+    // The transparent atmospheric cards are drawn after the free surface.
+    // Extinguish unrefracted falling streaks inside the water column while
+    // retaining the small contacts on the actual interface.
+    if kind<1.5 || kind>3.5 {
+        opacity*=1.-smoothstep(.02,.20,climate.edge.w);
+    }
     return vec4(color,clamp(opacity,0.,.96));
 }

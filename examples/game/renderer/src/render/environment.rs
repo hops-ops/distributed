@@ -6,6 +6,12 @@ use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
 use distributed_game_world::horizon;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 
+mod storm;
+#[path = "underwater.rs"]
+mod underwater;
+pub(crate) use storm::StormFrame;
+pub(crate) use underwater::UnderwaterFrame;
+
 pub(super) struct Environment {
     actors: HashMap<(bool, u8, u32, usize), Arc<BufferGeometry>>,
     pub sword: Arc<BufferGeometry>,
@@ -15,15 +21,26 @@ pub(super) struct Environment {
     pub armor: Arc<Material>,
     pub warning: Arc<Material>,
     pub water: water::WaterRenderer,
+    pub cascades: cascade::CascadeRenderer,
+    pub reef: reef::ReefRenderer,
+    pub style: Option<distributed_game_world::architecture::BuildingStyle>,
+    pub cold: f32,
     pub fire: fire::Flames,
+    pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
+    pub foundry_fx: foundry::FoundryFx,
     pub finishes: finishes::Finishes,
     field: GpuBuffer,
     sky: Object3D,
     relief: GpuBuffer,
     pub rain: rain::Rain,
+    pub surf: super::surf::Surf,
     lightning: lightning::Lightning,
     clouds: clouds::Clouds,
+    tornado: storm::Tornado,
+    storm: Option<StormFrame>,
+    underwater: underwater::Underwater,
+    submerged: Option<UnderwaterFrame>,
     hearth: Hearth,
     pub weather: u8,
     pub air: Atmosphere,
@@ -123,6 +140,7 @@ impl Environment {
         )
         .map_err(|e| e.to_string())?;
         let cover = Vegetation::new(gpu, &field).await?;
+        let cascades = cascade::CascadeRenderer::new(gpu, &field).await?;
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
@@ -202,11 +220,16 @@ impl Environment {
                 .map_err(|e| e.to_string())?,
         ));
         let fire = fire::Flames::new(gpu, &field).await?;
+        let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let dome = dome(gpu, &field, &clouds.atlas, &relief).await?;
         let rain = rain::Rain::new(gpu, &field).await?;
         let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;
+        let tornado = storm::Tornado::new(gpu, &field).await?;
+        let underwater = underwater::Underwater::new(gpu, &field).await?;
+        let surf =
+            super::surf::Surf::new(gpu, &field, &water.wave_buffer, &water.shore_buffer).await?;
         let root = gpu.insert_group();
         let sky = gpu
             .spawn_with_material(root, sphere_geometry(32)?, dome, Default::default())
@@ -226,6 +249,11 @@ impl Environment {
         light.position = Vector3::new(-53., 58., -36.);
         Ok(Self {
             actors: HashMap::new(),
+            foundry_fx: foundry::FoundryFx::new(gpu).await?,
+            cascades,
+            reef: reef::ReefRenderer::new(gpu, &field).await?,
+            style: None,
+            cold: 0.,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -233,13 +261,19 @@ impl Environment {
             sky,
             relief,
             rain,
+            surf,
             lightning,
             clouds,
+            tornado,
+            storm: None,
+            underwater,
+            submerged: None,
             ground: Arc::new(Material::Standard(ground)),
             armor: Arc::new(Material::Standard(armor)),
             warning: Arc::new(Material::Basic(warning)),
             water,
             fire,
+            wildfire,
             magma,
             finishes,
             hearth: Hearth::default(),
@@ -252,10 +286,28 @@ impl Environment {
     }
 
     pub fn set_seed(&mut self, gpu: &GpuApp, seed: u32) -> Result<(), String> {
+        self.clouds.set_seed(seed);
         self.magma.set_seed(gpu, seed)?;
         self.relief
             .write(gpu.renderer(), 0, &horizon::relief(seed))
             .map_err(|e| e.to_string())
+    }
+
+    pub fn set_clouds(&mut self, index: u8) {
+        self.clouds.set_art(index);
+    }
+
+    pub fn set_storm(&mut self, frame: Option<StormFrame>) {
+        if self.storm.is_some() && frame.is_none() {
+            self.cycle.mode = u8::MAX;
+            self.cycle.weather.direction = 249.;
+        }
+        self.storm = frame;
+        self.rain.set_storm(frame);
+    }
+
+    pub fn set_underwater(&mut self, frame: Option<UnderwaterFrame>) {
+        self.submerged = frame;
     }
 
     pub fn advance(
@@ -270,6 +322,33 @@ impl Environment {
         let dt = dt_ms.clamp(0., 100.) as f32 * 0.001;
         self.time += dt;
         self.cycle.step(self.weather, dt);
+        if let Some(storm) = &self.storm {
+            let position = [listener.x + origin.x, listener.z + origin.z];
+            let rain = f64::from(storm.rain_at(position));
+            let proximity = storm.proximity(position);
+            let strength = f64::from(storm.strength) * proximity;
+            let weather = &mut self.cycle.weather;
+            weather.direction = storm.heading[0].atan2(-storm.heading[1]).to_degrees();
+            weather.customize(
+                distributed_game_world::weather::forecast::Conditions {
+                    clouds: 0.42 + 0.52 * strength,
+                    rain: rain * (1. - f64::from(self.cold)),
+                    snow: rain * f64::from(self.cold),
+                    speed: 3.5 + f64::from(storm.wind) * proximity,
+                    fog: 0.015 + 0.10 * rain + 0.035 * strength,
+                    storm: strength,
+                },
+                true,
+            );
+            weather.stroke = if weather.flashes {
+                storm
+                    .strike
+                    .map_or(Default::default(), |strike| strike.at(storm.elapsed))
+            } else {
+                Default::default()
+            };
+            self.cycle.sun = weather.clock.light(weather.conditions);
+        }
         let c = self.cycle.weather.conditions;
         let instant = c.rain as f32;
         self.air.advance(dt, instant, c.snow as f32);
@@ -278,6 +357,15 @@ impl Environment {
         let wind = (c.speed as f32 / 13.5).clamp(0.1, 1.);
         let wave_speed = 0.24 + 0.60 * wind;
         self.wave_phase += dt * wave_speed;
+        self.water.shore.set_weather(self.storm.map(|storm| {
+            crate::hydrology::shore::ShoreWeather {
+                front: [storm.front[0], -storm.front[1]],
+                heading: [storm.heading[0], -storm.heading[1]],
+                width: storm.width,
+                peak: storm.rain,
+                live_temperature: storm.live_temperature,
+            }
+        }));
         self.water
             .advance(gpu, dt, wind, self.air.rain, self.air.frost)?;
         self.hearth
@@ -311,13 +399,24 @@ impl Environment {
             .get(gpu.camera_node())
             .map_err(|e| e.to_string())?
             .position;
-        let direction = self
-            .lightning
-            .advance(gpu, &self.cycle, origin, listener, eye)?;
+        // The underwater compositor and wave underside share the camera's
+        // actual position against the surveyed free surface.
+        values[2][3] = self
+            .submerged
+            .map_or(-1., |water| (water.level - eye.y as f32).clamp(-1., 4.));
+        let direction =
+            self.lightning
+                .advance(gpu, &self.cycle, origin, listener, eye, self.storm.as_ref())?;
         values[10][..3].copy_from_slice(&direction.as_vec3().to_array());
         // Keep the illuminated cloud translucent around the white-hot channel.
         values[11][0] *= 0.38;
-        values[12] = self.clouds.advance(gpu, &self.cycle, dt)?;
+        values[12] =
+            self.clouds
+                .advance(gpu, &self.cycle, dt, self.storm.as_ref(), origin + eye)?;
+        self.tornado
+            .advance(gpu, self.storm.as_ref(), origin, &self.cycle)?;
+        self.underwater
+            .advance(gpu, self.submerged, origin, eye, dt)?;
         let mut bytes = [0; size_of::<atmosphere::Snapshot>()];
         for (v, dst) in values.iter().flatten().zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
@@ -381,7 +480,11 @@ impl Environment {
         if strike.id > 0 {
             let ground = self.lightning.ground_from_listener;
             let distance = ground.length();
-            let delay = strike.time + distance / 343. - weather.elapsed;
+            let elapsed = self
+                .storm
+                .as_ref()
+                .map_or(weather.elapsed, |storm| storm.elapsed);
+            let delay = strike.time + distance / 343. - elapsed;
             let pan = right.dot(ground.normalize_or_zero());
             frame[10..15].copy_from_slice(&[
                 strike.id as f32,
@@ -424,10 +527,35 @@ impl Environment {
         ctx: &PitRoomContext,
         layout: &PitRoomLayout,
         terrain: &RoomTerrain,
-    ) -> Result<(Vec<FireBowl>, Object3D), String> {
-        let (structures, tags) = architecture::build_finished(ctx, layout, terrain);
+        scars: &crate::habitat::CoverScars,
+    ) -> Result<
+        (
+            Vec<FireBowl>,
+            Object3D,
+            Option<super::tree_cover::TreeCover>,
+        ),
+        String,
+    > {
+        let (mut structures, mut tags, trees) =
+            architecture::build_living(ctx, layout, terrain, self.style.as_ref());
+        if let Some(site) = game_sim::mobpit::living::garden(ctx, layout, terrain) {
+            crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
+            let start = tags.len();
+            tags.extend_from_slice(
+                &architecture::finish_codes(&structures, layout.biome, &[])[start..],
+            );
+        }
         self.magma.room(gpu, root, ctx, layout)?;
         self.rain.register(ctx, layout, &structures);
+        let trees = super::tree_cover::TreeCover::new(
+            gpu,
+            root,
+            ctx,
+            trees,
+            scars,
+            self.finishes.rock(),
+            &mut self.rain,
+        )?;
         let mut radiance: Vec<f32> = structures
             .positions
             .as_chunks::<3>()
@@ -490,6 +618,6 @@ impl Environment {
             node.render_order = 3;
             node.frustum_culled = false;
         }
-        Ok((structures.hearths, handle))
+        Ok((structures.hearths, handle, trees))
     }
 }

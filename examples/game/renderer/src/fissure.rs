@@ -1,6 +1,9 @@
 //! Fitted volcanic surfaces for the simulation's existing lethal cuts.
 //! Lava uses its own authored channel coordinates, while the host retains
 //! the original rectangular, metre-scale physics footprint.
+mod avalanche;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use avalanche::Avalanche;
 use distributed_game_world::combustion::{
     sample_thermal_state_color, LavaFlow, LavaPreset, Quality,
 };

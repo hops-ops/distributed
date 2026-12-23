@@ -40,6 +40,8 @@ pub(crate) enum Segment {
     FrontRightPaw,
     RearLeftPaw,
     RearRightPaw,
+    LeftSkate,
+    RightSkate,
 }
 
 impl Default for Actor {
@@ -362,6 +364,52 @@ fn adventurer(accent: u32) -> Actor {
             ARMOR,
             BRASS,
         );
+        // Removable steel runners lock underneath the reinforced boot.
+        // Their dedicated joint tags collapse the geometry off the ice.
+        a.part(if side < 0. {
+            Segment::LeftSkate
+        } else {
+            Segment::RightSkate
+        });
+        let runner = [
+            [-0.118, -0.017],
+            [-0.095, -0.048],
+            [0.163, -0.052],
+            [0.205, -0.032],
+            [0.209, -0.010],
+        ];
+        for k in [-1., 1.] {
+            let points: Vec<_> = runner.iter().map(|p| [p[0], p[1], z + k * 0.009]).collect();
+            a.finished_face(
+                &points,
+                0xb8d8dd,
+                if k > 0. { 1.06 } else { 0.82 },
+                Finish::Steel,
+            );
+        }
+        for pair in runner.windows(2) {
+            a.finished_face(
+                &[
+                    [pair[0][0], pair[0][1], z - 0.009],
+                    [pair[1][0], pair[1][1], z - 0.009],
+                    [pair[1][0], pair[1][1], z + 0.009],
+                    [pair[0][0], pair[0][1], z + 0.009],
+                ],
+                0x8fa9b4,
+                1.,
+                Finish::Steel,
+            );
+        }
+        for x in [-0.066, 0.116] {
+            a.loft(
+                &[
+                    ([x, -0.032, z], [0.023, 0.018]),
+                    ([x, 0.011, z], [0.036, 0.048]),
+                ],
+                5,
+                DARK,
+            );
+        }
     }
 
     // A fitted doublet underneath the breastplate. Overlapping waist lames
@@ -1550,6 +1598,23 @@ mod tests {
         }
     }
     #[test]
+    fn adventurer_has_two_jointed_steel_skate_runners() {
+        let actor = build(false, 0, GOLD);
+        for part in [Segment::LeftSkate, Segment::RightSkate] {
+            let tagged: Vec<_> = actor
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(actor.uv.as_chunks::<2>().0)
+                .filter(|(_, uv)| uv[0] == -(part as u8 as f32))
+                .collect();
+            assert!(tagged
+                .iter()
+                .any(|(p, uv)| p[1] < -0.04 && uv[1] == Finish::Steel as u8 as f32));
+        }
+    }
+    #[test]
     fn all_actors_have_foot_origins_and_bounded_geometry() {
         for (mob, tier, height) in [
             (false, 0, 1.8),
@@ -1587,7 +1652,9 @@ mod tests {
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), p| {
+                .zip(a.uv.as_chunks::<2>().0)
+                .filter(|(_, uv)| uv[0] > -(Segment::LeftSkate as u8 as f32))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), (p, _)| {
                     (min.min(p[1]), max.max(p[1]))
                 });
             assert!(low.abs() < 1e-6);

@@ -21,6 +21,9 @@ mod step;
 mod room_window;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod discharge;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod strike;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -52,14 +55,22 @@ mod habitat;
 mod actors;
 #[cfg(any(target_arch = "wasm32", test))]
 mod architecture;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/cascade/model.rs"]
+mod cascade_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod climbers;
+#[cfg(any(target_arch = "wasm32", test))]
+mod concept;
 #[cfg(any(target_arch = "wasm32", test))]
 mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;
 #[cfg(any(target_arch = "wasm32", test))]
 mod pose;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/reef/model.rs"]
+mod reef_model;
 
 #[cfg(target_arch = "wasm32")]
 mod fallback;

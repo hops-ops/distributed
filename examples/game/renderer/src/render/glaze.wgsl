@@ -2,7 +2,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     let id=craft(s);
     let moisture=climate.haze.w*(.46+.54*max(0.,s.local_normal.y));
-    if use_finish(id) {
+    if use_finish(s,id) {
         result.metalness=input.metalness*.84;
         result.roughness=max(.16,input.roughness-moisture*.34);
     } else {
@@ -22,6 +22,13 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         let sun=pow(max(0.,dot(R,climate.sun.xyz)),24.);
         let sheen=select(.13,.24,id==10);
         result.emissive+=s.color.rgb*(sheen*(.58+.72*fresnel)+.48*sun*climate.sun.w);
+    }
+    // Amber panes keep the building readable as the solar disc sets.
+    // Mineral crystals have a cooler spectrum and receive only sky sheen.
+    if id==10 && s.color.r>s.color.b*1.85 && s.color.r>s.color.g*1.24 {
+        let dusk=1.-smoothstep(.09,.64,climate.sun.w);
+        let pane=.8+.2*smoothstep(-.9,.8,sin(dot(s.local_position.xz,vec2(5.1,-3.2))));
+        result.emissive+=vec3(1.31,.404,.092)*pane*(.18+1.16*dusk);
     }
     if id==12 {
         let h=max(.0,s.local_position.y-LAVA_LEVEL);

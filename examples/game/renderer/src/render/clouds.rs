@@ -3,12 +3,14 @@
 //! a third in strips. No frame reads a partially computed map.
 use super::*;
 use distributed_game_three::three_rs_wasm::{compute::ComputeKernel, material::Wrapping};
+use distributed_game_world::weather::clouds::{Cloudscape, CloudscapeSpec};
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 192;
 const STRIPS: u32 = 8;
 const PIXELS: u32 = WIDTH * HEIGHT;
 const SECONDS: f32 = 1. / 90.;
+const CAPTURE_VECTORS: usize = 12;
 
 pub(super) const PANORAMA: &str = include_str!("panorama.wgsl");
 
@@ -22,12 +24,41 @@ pub(super) struct Clouds {
     target: u32,
     clock: f32,
     ready: bool,
-    capture: [[f32; 4]; 4],
+    capture: [[f32; 4]; CAPTURE_VECTORS],
+    art: u8,
+    page_art: [f32; 3],
+    seed: u32,
+}
+
+/// Art-directed families share the numerical cloudscape's development,
+/// spacing and alignment controls. They modify the painted volume only;
+/// the world front continues to determine surface weather and discharges.
+fn cloudscape(index: u8, seed: u32) -> Option<(CloudscapeSpec, f32)> {
+    let (spacing, development, streets, shelf, cirrus, ripples, stratus, cover) = match index {
+        1 => (640., 0.96, 0.15, 0.36, 0.20, 0.10, 0.04, 0.65),
+        2 => (762., 0.27, 0.70, 0.19, 0.15, 0.91, 0.68, 0.62),
+        3 => (360., 0.46, 0.96, 0.00, 0.16, 0.15, 0.00, 0.58),
+        4 => (1360., 0.72, 0.42, 0.86, 0.32, 0.29, 0.48, 0.76),
+        _ => return None,
+    };
+    let angle = game_sim::grid::unit(distributed_game_world::variation(seed ^ 0xc10d_51a9));
+    let spec = CloudscapeSpec {
+        bearing: 159. + f64::from(angle) * 72.,
+        spacing,
+        development,
+        streets,
+        shelf,
+        cirrus,
+        ripples,
+        stratus,
+        ..CloudscapeSpec::default()
+    };
+    Some((spec, cover))
 }
 
 // WebGPU adapter accepts 2D sampled textures. A one-texel wrap skirt on
 // each layer supplies the trilinear lookup across tile boundaries.
-fn atlas() -> Result<Texture, String> {
+pub(super) fn atlas() -> Result<Texture, String> {
     let source = include_bytes!(concat!(env!("OUT_DIR"), "/cumulus.rg"));
     let mut bytes = Vec::with_capacity(400 * 300 * 4);
     for y in 0..300 {
@@ -62,8 +93,12 @@ impl Clouds {
         let output =
             GpuBuffer::zeroed(renderer, u64::from(3 * PIXELS * 4), BufferAccess::ReadWrite)
                 .map_err(|e| e.to_string())?;
-        let params =
-            GpuBuffer::zeroed(renderer, 64, BufferAccess::Uniform).map_err(|e| e.to_string())?;
+        let params = GpuBuffer::zeroed(
+            renderer,
+            (CAPTURE_VECTORS * 16) as u64,
+            BufferAccess::Uniform,
+        )
+        .map_err(|e| e.to_string())?;
         let grain = renderer
             .upload_texture(&Arc::new(atlas()?))
             .map_err(|e| e.to_string())?;
@@ -93,7 +128,18 @@ impl Clouds {
             clock: 0.,
             ready: false,
             capture: Default::default(),
+            art: 0,
+            page_art: [0.; 3],
+            seed: game_sim::mobpit::DEFAULT_SEED,
         })
+    }
+
+    pub fn set_art(&mut self, index: u8) {
+        self.art = if index <= 4 { index } else { 0 };
+    }
+
+    pub fn set_seed(&mut self, seed: u32) {
+        self.seed = seed;
     }
 
     pub fn advance(
@@ -101,6 +147,8 @@ impl Clouds {
         gpu: &GpuApp,
         sky: &atmosphere::SkyCycle,
         dt: f32,
+        storm: Option<&environment::StormFrame>,
+        observer: Vector3,
     ) -> Result<[f32; 4], String> {
         self.clock += dt;
         let w = &sky.weather;
@@ -115,6 +163,68 @@ impl Clouds {
                 ];
                 self.capture[1] = w.flow.extend(w.elapsed).as_vec4().to_array();
                 self.capture[2] = sky.sun.sun.extend(sky.sun.sunset).as_vec4().to_array();
+                self.capture[4..].fill([0.; 4]);
+                self.capture[6][0] = observer.y as f32;
+                if let Some(storm) = storm {
+                    // Keep the background weather independent of the front.
+                    // The lower pass samples the authored moving shelf in
+                    // absolute storm coordinates, relative to this capture.
+                    self.capture[0] = [0.43, 0., 0., 0.];
+                    self.capture[4] = [
+                        (storm.front[0] - observer.x) as f32,
+                        (storm.front[1] - observer.z) as f32,
+                        storm.width,
+                        storm.strength,
+                    ];
+                    self.capture[5] = [
+                        storm.heading[0] as f32,
+                        storm.heading[1] as f32,
+                        storm.rain,
+                        storm.tornado.map_or(70., |t| t.cloud_base as f32),
+                    ];
+                    self.capture[6] = [observer.y as f32, storm.elapsed as f32, 0., 0.];
+                    if let Some(vortex) = storm.tornado {
+                        let deck = vortex.cloud_vortex();
+                        self.capture[7] = [
+                            (deck.center.x - observer.x) as f32,
+                            (deck.center.y - observer.z) as f32,
+                            (deck.radius * 0.55) as f32,
+                            deck.weight as f32,
+                        ];
+                    }
+                }
+                if let Some((spec, cover)) = cloudscape(self.art, self.seed) {
+                    if let Some(c) = Cloudscape::new(spec, w.flow) {
+                        let horizontal = [observer.x + w.flow.x, observer.z + w.flow.z];
+                        // Project in f64 before wrapping each lane. The macro
+                        // grid and noise repeat over 64 cells in that basis.
+                        let across = horizontal[0] * c.axis.x + horizontal[1] * c.axis.y;
+                        let along = horizontal[0] * c.axis.y - horizontal[1] * c.axis.x;
+                        let seed = game_sim::grid::unit(distributed_game_world::variation(
+                            self.seed ^ 0x934b_7712,
+                        ));
+                        self.capture[0][0] = self.capture[0][0].max(cover);
+                        self.capture[8] = [
+                            f32::from(self.art),
+                            c.axis.x as f32,
+                            c.axis.y as f32,
+                            c.spacing as f32,
+                        ];
+                        self.capture[9] = [
+                            (across / c.spacing).rem_euclid(64.) as f32,
+                            (along / c.spacing).rem_euclid(64.) as f32,
+                            seed,
+                            w.elapsed.rem_euclid(4096.) as f32,
+                        ];
+                        self.capture[10] = [
+                            c.development as f32,
+                            c.streets as f32,
+                            c.shelf as f32,
+                            c.cirrus as f32,
+                        ];
+                        self.capture[11] = [c.ripples as f32, c.stratus as f32, 0., 0.];
+                    }
+                }
             }
             self.capture[3] = [
                 (self.stripe * WIDTH / STRIPS) as f32,
@@ -122,7 +232,7 @@ impl Clouds {
                 WIDTH as f32,
                 HEIGHT as f32,
             ];
-            let mut bytes = [0u8; 64];
+            let mut bytes = [0u8; CAPTURE_VECTORS * 16];
             for (v, b) in self
                 .capture
                 .iter()
@@ -143,6 +253,7 @@ impl Clouds {
                 self.stripe = 0;
                 self.previous = self.current;
                 self.current = self.target;
+                self.page_art[self.current as usize] = self.capture[8][0];
                 self.target = (self.target + 1) % 3;
                 self.ready = true;
             }
@@ -152,7 +263,9 @@ impl Clouds {
             (self.previous * PIXELS) as f32,
             (self.current * PIXELS) as f32,
             blend,
-            sky.weather.flow.y as f32,
+            self.page_art[self.previous as usize]
+                + (self.page_art[self.current as usize] - self.page_art[self.previous as usize])
+                    * blend,
         ])
     }
 }
