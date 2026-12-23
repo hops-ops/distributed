@@ -209,6 +209,36 @@ impl Woodland {
         }
     }
 
+    /// Keep wet firebreaks out of the player-facing scar stream.
+    /// The snapshot only needs the cells that departed from equilibrium.
+    pub fn wet_cells(&self) -> Vec<(u8, u8)> {
+        self.front
+            .moisture
+            .iter()
+            .zip(&self.initial)
+            .enumerate()
+            .filter_map(|(i, (&moisture, base))| {
+                ((moisture - base.moisture).abs() > 0.02)
+                    .then_some((i as u8, (moisture * 255.).round() as u8))
+            })
+            .collect()
+    }
+
+    pub fn restore_wet_cells(&mut self, cells: &[(u8, u8)], gap: f32) {
+        let decay = (-0.06 * gap.max(0.)).exp();
+        if decay < 0.01 {
+            return;
+        }
+        for &(i, q) in cells.iter().take(CELLS) {
+            let Some(base) = self.initial.get(usize::from(i)) else {
+                continue;
+            };
+            self.front.moisture[usize::from(i)] =
+                base.moisture + (f32::from(q) / 255. - base.moisture) * decay;
+            self.awake = true;
+        }
+    }
+
     /// Rehydrate after sleeping. No wall-clock catch-up loop or retroactive
     /// neighbour messages. Unattended flames burn out and the scar heals.
     pub fn restore(&mut self, encoded: &str, gap: f32) {

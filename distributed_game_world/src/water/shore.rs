@@ -309,24 +309,24 @@ impl ShoreTile {
     ) {
         for (i, c) in self.cells.iter_mut().enumerate() {
             // No need to simulate banks that are well above any runup.
-            if c.ground > 0.24 {
+            if c.ground > crate::ecology::MAX_RISE + 0.12 {
                 continue;
             }
             let input = forcing(i);
             let level = input.level;
             let depth = level - c.ground;
-            // Permanent basins contain the regional water table. Positive
-            // runup fills depressions and leaves surplus water at the spill.
-            let extra = (level - c.ground.max(0.)).max(0.);
-            let capacity = (c.spill - c.ground.max(0.)).clamp(0., 0.08);
-            if level >= c.spill {
-                c.held = extra.min(0.08);
+            // Connected basins follow their actual water table, including
+            // a drawdown below the nominal datum. Only the surveyed
+            // depression capacity retains a pool after the front retreats.
+            let capacity = (c.spill - c.ground).clamp(0., 0.08);
+            let captured = depth.clamp(0., capacity);
+            let remaining = (c.held - 0.0006 * settings.absorption.max(0.) * dt).max(0.);
+            c.held = (remaining.max(captured) + input.rain * dt * 0.0006).min(capacity);
+            let wet_depth = if c.held > 0.006 {
+                depth.max(c.held - 0.006)
             } else {
-                c.held =
-                    (c.held - 0.0006 * settings.absorption.max(0.) * dt).max(extra.min(capacity));
-            }
-            c.held = (c.held + input.rain * dt * 0.0006).min(capacity.max(extra));
-            let wet_depth = depth.max((-c.ground).max(0.) + c.held - 0.006);
+                depth
+            };
             if wet_depth > 0. || (depth > -0.008 && input.rain > 0.2) {
                 c.film_age = 0.;
                 c.high_water = c.high_water.max(level).max(c.ground);
@@ -431,6 +431,52 @@ mod tests {
             s.advance(0.0625, -0.15, 0., 0., 0., settings);
         }
         assert!(s.foam < old * 0.01 && s.skin < 0.01);
+    }
+    #[test]
+    fn changing_stage_wets_the_high_bank_and_drains_an_open_low_bank() {
+        let controls = FoamControls::default();
+        // 0.30m bank is inside the +0.26m flood and +0.12m bore envelope.
+        let mut high = ShoreTile::new(&[0.30; 9], &[0.; 9], 3, 0);
+        let mut low = ShoreTile::new(&[-0.02; 9], &[0.; 9], 3, 0);
+        let force = |level| ShoreForcing {
+            level,
+            foam: 0.7,
+            ..Default::default()
+        };
+        high.advance(0.1, controls, |_| force(0.36));
+        low.advance(0.1, controls, |_| force(0.01));
+        assert!(high.samples().nth(4).unwrap()[0] > 0.9);
+        assert!(low.samples().nth(4).unwrap()[0] > 0.9);
+        high.advance(0.1, controls, |_| force(0.18));
+        let flooded_foam = high.samples().nth(4).unwrap()[1];
+        assert!(flooded_foam > 0.1);
+        for _ in 0..400 {
+            high.advance(0.1, controls, |_| force(0.18));
+            low.advance(0.1, controls, |_| force(-0.04));
+        }
+        let high = high.samples().nth(4).unwrap();
+        let low = low.samples().nth(4).unwrap();
+        assert!(high[0] < 0.1 && low[0] < 0.2, "{high:?} {low:?}");
+        assert!(high[1] < flooded_foam * 0.01);
+        assert_eq!(high[2], 0.);
+        assert_eq!(low[2], 0.);
+    }
+
+    #[test]
+    fn only_closed_depressions_hold_depth_after_a_drawdown() {
+        let mut ground = [0.04; 9];
+        ground[4] = -0.03;
+        let mut tile = ShoreTile::new(&ground, &[0.; 9], 3, 3);
+        let controls = FoamControls::default();
+        let force = |level| ShoreForcing {
+            level,
+            ..Default::default()
+        };
+        tile.advance(0.1, controls, |_| force(0.05));
+        tile.advance(0.1, controls, |_| force(-0.04));
+        let centre = tile.samples().nth(4).unwrap()[2];
+        assert!((0.069..0.071).contains(&centre));
+        assert_eq!(tile.samples().next().unwrap()[2], 0.);
     }
     #[test]
     fn column_freezes_fractures_and_melts() {
