@@ -4,7 +4,7 @@ use super::*;
 use distributed_game_world::{
     combustion::{FuelCell, ThermalBody, ThermalControls, ThermalMaterial},
     ecology::{
-        woodland::{Scar, Woodland, GRID, SATURATION},
+        woodland::{Scar, Woodland, CELLS, GRID},
         Front, WaterField,
     },
     water::shore::IceColumn,
@@ -66,6 +66,9 @@ pub(super) struct Landscape {
     loads: [f32; PLATES],
     thaw: [u32; PLATES],
     pub woods: Woodland,
+    /// Static actual fuel positions and climate altitudes, including the
+    /// tree and garden anchors within their survey cells.
+    fuel_sites: [([f32; 2], f32); CELLS],
     pub forge: Workshop,
     metal: ThermalBody,
     pub strike: u32,
@@ -87,6 +90,7 @@ impl Landscape {
         let height = |x, y| movement.ground().terrain()?.height_at([x, y]).map(|p| p.0);
         let sites = movement.sites();
         let seed = grid::mix(context.seed, 14006, context.x, context.y);
+        let mut fuel_sites = [([0.; 2], 0.); CELLS];
         let woods = Woodland::new(seed, ROOM_SIZE, |[x, y]| {
             let id = Scar::index(living::uv([x, y]));
             let anchor = sites
@@ -100,6 +104,10 @@ impl Landscape {
                 )
                 .find(|&p| Scar::index(living::uv(p)) == id);
             let [u, v] = anchor.unwrap_or([x, y]);
+            fuel_sites[id] = (
+                [u, v],
+                living::altitude(context.seed, living::world(&context, [u, v])),
+            );
             let h = height(u, v).unwrap_or(-100.);
             let s = grid::noise(
                 context.seed,
@@ -117,7 +125,7 @@ impl Landscape {
                 } else {
                     0.46 + s * 0.14
                 },
-                moisture: if fertile { 0.17 } else { 0.09 },
+                moisture: living::fuel_moisture(layout.biome),
                 char_threshold: 0.37,
             }
         });
@@ -136,6 +144,7 @@ impl Landscape {
             loads: [0.; PLATES],
             thaw: [0; PLATES],
             woods,
+            fuel_sites,
             forge: Workshop::default(),
             metal: ThermalBody::new(ThermalMaterial::Steel, seed),
             strike: 0,
@@ -276,18 +285,15 @@ impl Landscape {
         self.strikes_since(previous, gap <= 1., &wet);
         let field = self.field;
         let c = &self.context;
-        self.woods.step_spatial(
+        let fuel_sites = &self.fuel_sites;
+        self.woods.step_weather_spatial(
             dt,
             self.weather.wind,
             |uv| {
-                Front::at(
-                    c.seed,
-                    living::world(c, uv.map(|v| (v - 0.5) * ROOM_SIZE)),
-                    time,
-                )
-                .rain
+                let (point, altitude) = fuel_sites[Scar::index(uv)];
+                living::fuel_weather_at_altitude(c, point, time, altitude)
             },
-            |uv| field.at(uv),
+            |uv| field.at(living::uv(fuel_sites[Scar::index(uv)].0)),
         );
         if let Some([x, y]) = self.sites.tree {
             if self.woods.front.sample(x.into(), y.into()).heat > 0.45 {
@@ -348,10 +354,9 @@ impl Landscape {
                 .woods
                 .moisture_since(tree, wet, event.saturating_sub(from) as f32);
             let field = living::water_field(&c, when);
-            if weather.rain > 0.60
-                || moisture > SATURATION
-                || site.elevation < f64::from(field.at(living::uv(tree)))
-                || site.fuel <= 0.005
+            let conditions = living::fuel_weather(&c, tree, when);
+            if site.elevation < f64::from(field.at(living::uv(tree)))
+                || !self.woods.can_kindle(tree, conditions, moisture)
             {
                 continue;
             }
@@ -439,14 +444,9 @@ impl Landscape {
 
     fn ignite(&mut self, point: [f32; 2], hops: u8) -> bool {
         let site = self.woods.front.sample(point[0].into(), point[1].into());
-        let weather = Front::at(
-            self.context.seed,
-            living::world(&self.context, point),
-            self.last_ms as f64 * 0.001,
-        );
-        if weather.rain > 0.60
-            || site.elevation < self.field.at(living::uv(point)) as f64
-            || !self.woods.kindle(point, 1.)
+        let weather = living::fuel_weather(&self.context, point, self.last_ms as f64 * 0.001);
+        if site.elevation < self.field.at(living::uv(point)) as f64
+            || !self.woods.kindle_weather(point, 1., weather)
         {
             return false;
         }
@@ -489,7 +489,12 @@ impl Landscape {
                     f64::from(self.second),
                 );
                 let speed = dx as f32 * weather.wind[0] + dy as f32 * weather.wind[1];
-                if weather.rain <= 0.36 && speed >= 1.5 && speed * heat > score {
+                let cold = living::cold(
+                    self.context.seed,
+                    living::world(&self.context, contact),
+                    f64::from(self.second),
+                );
+                if weather.rain * (1. - cold) <= 0.36 && speed >= 1.5 && speed * heat > score {
                     let to = (self.context.x + dx, self.context.y + dy);
                     if to.0.abs() > rooms::MAX_ROOM || to.1.abs() > rooms::MAX_ROOM {
                         continue;
@@ -567,7 +572,12 @@ impl Landscape {
             living::world(&self.context, contact),
             time,
         );
-        if weather.rain > 0.36 {
+        let cold = living::cold(
+            self.context.seed,
+            living::world(&self.context, contact),
+            time,
+        );
+        if weather.rain * (1. - cold) > 0.36 {
             return;
         }
         let age = self.second.saturating_sub(ember.sent);
@@ -577,14 +587,17 @@ impl Landscape {
             // Historical arrival: determine inundation and the storm at the
             // time of ignition. Reconstruct its local char but don't relay
             // expired fire through additional, unobserved rooms.
-            let weather = Front::at(self.context.seed, living::world(&self.context, point), time);
+            let weather = living::fuel_weather(&self.context, point, time);
             let field = living::water_field(&self.context, time);
             let site = self.woods.front.sample(point[0].into(), point[1].into());
-            if weather.rain <= 0.6
-                && site.moisture <= SATURATION
-                && site.elevation >= f64::from(field.at(living::uv(point)))
+            if site.elevation >= f64::from(field.at(living::uv(point)))
+                && self.woods.can_kindle(point, weather, site.moisture)
             {
-                self.woods.age_ember(point, age as f32);
+                let current =
+                    living::fuel_weather(&self.context, point, self.last_ms as f64 * 0.001);
+                let warm = site.elevation >= f64::from(self.field.at(living::uv(point)))
+                    && self.woods.can_kindle(point, current, site.moisture);
+                self.woods.age_ember_with_warmth(point, age as f32, warm);
             }
         }
     }

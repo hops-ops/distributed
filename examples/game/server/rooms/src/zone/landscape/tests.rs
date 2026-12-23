@@ -444,11 +444,11 @@ fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
                 .find(|lane| {
                     let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
                     let contact = Front::at(c.seed, living::world(&c, [-20., y]), t);
-                    let ingress = Front::at(c.seed, living::world(&c, [-18., y]), t);
+                    let ingress = living::fuel_weather(&c, [-18., y], t);
                     let site = target.woods.front.sample(-18., y.into());
-                    contact.rain <= 0.36
-                        && ingress.rain <= 0.60
-                        && site.fuel > 0.005
+                    contact.rain * (1. - living::cold(c.seed, living::world(&c, [-20., y]), t))
+                        <= 0.36
+                        && target.woods.can_kindle([-18., y], ingress, site.moisture)
                         && site.elevation >= f64::from(field.at(living::uv([-18., y])))
                 })
                 .map(|lane| (sent, lane as u8))
@@ -477,32 +477,33 @@ fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
 }
 
 #[test]
-fn ignition_uses_the_tree_rain_instead_of_the_room_centre() {
-    let base = START - START % 192;
-    let survey = patch(-12, 14, base);
+fn ignition_uses_the_tree_fuel_weather_instead_of_the_room_centre() {
+    let start = START - START % 192;
+    let survey = patch(-12, 14, start);
     let ctx = survey.context;
     let point = survey.sites.tree.unwrap();
+    let base = living::fuel_moisture(pit_room(&ctx).biome);
+    let permissible = |point, time| {
+        living::fuel_weather(&ctx, point, time)
+            .ignition_block(base, base)
+            .is_none()
+    };
+    let site = survey.woods.front.sample(point[0].into(), point[1].into());
     for allowed in [true, false] {
         let phase = (0..192)
             .find(|phase| {
-                let t = f64::from(base + phase);
-                let rain = Front::at(ctx.seed, living::world(&ctx, point), t).rain;
-                let centre = Front::at(ctx.seed, living::world(&ctx, [0.; 2]), t).rain;
-                (rain <= 0.60) == allowed && (centre <= 0.60) != allowed
+                let time = f64::from(start + phase);
+                permissible(point, time) == allowed
+                    && permissible([0.; 2], time) != allowed
+                    && site.elevation
+                        >= f64::from(living::water_field(&ctx, time).at(living::uv(point)))
             })
-            .expect("the rain threshold crosses the tree and room centre at distinct times");
-        let mut land = patch(-12, 14, base + phase);
-        let point = land.sites.tree.unwrap();
-        let rain = Front::at(
-            land.context.seed,
-            living::world(&land.context, point),
-            f64::from(land.second),
-        )
-        .rain;
-        let centre = land.weather.rain;
-        assert_eq!(rain <= 0.60, allowed);
-        assert_ne!(centre <= 0.60, allowed);
-        assert_eq!(land.ignite(point, EMBER_LIMIT), allowed);
+            .expect("fuel weather differs between tree and room centre");
+        let mut land = patch(-12, 14, start + phase);
+        let actual = land.sites.tree.unwrap();
+        assert_eq!(permissible(actual, f64::from(land.second)), allowed);
+        assert_ne!(permissible([0.; 2], f64::from(land.second)), allowed);
+        assert_eq!(land.ignite(actual, EMBER_LIMIT), allowed);
     }
 }
 
@@ -563,11 +564,14 @@ fn upcoming_dry_strike() -> (u32, [f32; 2]) {
     let tree = survey.sites.tree.unwrap();
     let c = survey.context;
     let point = living::world(&c, tree);
+    let moisture = living::fuel_moisture(pit_room(&c).biome);
     let event = (START..START + 192 * 10)
         .find(|&s| {
             let f = Front::at(c.seed, point, f64::from(s));
             (19. ..=20.).contains(&f.peak_in())
-                && f.rain <= 0.60
+                && living::fuel_weather(&c, tree, f64::from(s))
+                    .ignition_block(moisture, moisture)
+                    .is_none()
                 && grid::mix(c.seed ^ f.id, 14017, c.x, c.y) % 5 < 2
         })
         .expect("a dry scheduled strike");
@@ -700,4 +704,139 @@ fn frozen_support_is_shared_by_mobs_and_slam_clearance_and_updates_after_fractur
         land.mob_support(&ground, point, 1.5, &mut contact).travel,
         living::ICE
     );
+}
+
+#[test]
+fn a_pristine_tree_retains_recent_rain_without_running_a_dormant_room() {
+    use distributed_game_world::ecology::woodland::FuelBlock;
+    let survey = patch(-12, 14, START);
+    let point = survey.sites.tree.unwrap();
+    let c = survey.context;
+    let biome = pit_room(&c).biome;
+    let base = living::fuel_moisture(biome);
+    let site = survey.woods.front.sample(point[0].into(), point[1].into());
+    let weather = |second| living::fuel_weather(&c, point, f64::from(second));
+    let soaked = (START..START + 192)
+        .find(|&second| {
+            let sample = weather(second);
+            sample.rain < 0.015
+                && sample.ignition_block(base, base) == Some(FuelBlock::WetFuel)
+                && site.elevation
+                    >= f64::from(living::water_field(&c, f64::from(second)).at(living::uv(point)))
+        })
+        .expect("dry air above a recently wetted tree");
+    let dry = (soaked + 1..soaked + 100)
+        .find(|&second| weather(second).ignition_block(base, base).is_none())
+        .expect("fuel dries between fronts");
+    let mut wet = patch(c.x, c.y, soaked);
+    let room = RoomMovement::new(c);
+    let [x, y] = point;
+    let z = floor_at(room.ground(), x, y) + 1.4;
+    let laser = |land: &mut Landscape| land.laser([x - 4., y, z], [x + 2., y, z], &room);
+    laser(&mut wet);
+    assert!(wet.woods.visible.is_empty());
+    assert!(
+        wet.woods.wet_cells().is_empty(),
+        "a rejected ignition needs no stored weather"
+    );
+    let mut restored = reopen(&wet, dry - soaked);
+    let mut untouched = patch(c.x, c.y, dry);
+    for land in [&mut restored, &mut untouched] {
+        laser(land);
+        assert!(land.woods.front.sample(x.into(), y.into()).heat > 0.5);
+    }
+}
+
+#[test]
+fn an_old_ember_cannot_ignite_previously_soaked_fuel_after_it_drains() {
+    use distributed_game_world::ecology::woodland::FuelBlock;
+    let survey = patch(5, -17, START);
+    let c = survey.context;
+    let base = living::fuel_moisture(pit_room(&c).biome);
+    let (sent, lane) = (START..START + 192)
+        .find_map(|sent| {
+            let time = f64::from(sent);
+            let field = living::water_field(&c, time);
+            (0..GRID)
+                .find(|lane| {
+                    let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
+                    let site = survey.woods.front.sample(-18., y.into());
+                    let fuel = living::fuel_weather(&c, [-18., y], time);
+                    let crossing = living::fuel_weather(&c, [-20., y], time);
+                    let later = living::fuel_weather(&c, [-18., y], time + 65.);
+                    crossing.rain <= 0.36
+                        && fuel.rain < 0.015
+                        && fuel.ignition_block(base, base) == Some(FuelBlock::WetFuel)
+                        && later.ignition_block(base, base).is_none()
+                        && site.fuel > 0.005
+                        && site.elevation >= f64::from(field.at(living::uv([-18., y])))
+                })
+                .map(|lane| (sent, lane as u8))
+        })
+        .expect("a wet seam fuel bed under dry air");
+    let event = Ember {
+        x: 4,
+        y: -17,
+        lane,
+        hops: 1,
+        sent,
+    };
+    for gap in [0, 65] {
+        let mut land = patch(c.x, c.y, sent + gap);
+        land.apply_seams(Vec::new(), vec![event]);
+        assert!(land.woods.visible.is_empty());
+        assert!(land.woods.wet_cells().is_empty());
+        assert_eq!(land.seen_embers, vec![event]);
+    }
+}
+
+#[test]
+fn active_fuel_weather_remains_bounded_at_thirty_hertz() {
+    use std::time::Instant;
+    for (x, y, cold) in [(-16, 16, false), (-9, -16, true)] {
+        let survey = patch(x, y, START);
+        let c = survey.context;
+        let (start, point) = (START..START + 192)
+            .step_by(12)
+            .find_map(|second| {
+                let time = f64::from(second);
+                let field = living::water_field(&c, time);
+                survey.fuel_sites.iter().find_map(|&(point, altitude)| {
+                    let site = survey.woods.front.sample(point[0].into(), point[1].into());
+                    let chill = living::cold_at_altitude(c.seed, altitude, time);
+                    if (cold && chill < 0.65)
+                        || (!cold && chill > 0.05)
+                        || site.elevation < f64::from(field.at(living::uv(point)))
+                    {
+                        return None;
+                    }
+                    let weather = living::fuel_weather_at_altitude(&c, point, time, altitude);
+                    survey
+                        .woods
+                        .can_kindle(point, weather, site.moisture)
+                        .then_some((second, point))
+                })
+            })
+            .expect("real exposed fuel in each climate");
+        let mut idle = patch(x, y, start);
+        let mut active = patch(x, y, start);
+        for land in [&mut idle, &mut active] {
+            land.history_due = false;
+        }
+        assert!(active.ignite(point, EMBER_LIMIT));
+        let mut timings = [Vec::with_capacity(300), Vec::with_capacity(300)];
+        for i in 1..=300 {
+            let ms = u64::from(start) * 1000 + i * 1000 / 30;
+            for (land, elapsed) in [&mut idle, &mut active].into_iter().zip(&mut timings) {
+                let begin = Instant::now();
+                land.advance_to(ms);
+                elapsed.push(begin.elapsed());
+            }
+        }
+        assert!(active.woods.front.stats.fuel_consumed > 0. || !active.woods.visible.is_empty());
+        for (label, elapsed) in ["unignited", "active"].into_iter().zip(timings.iter_mut()) {
+            elapsed.sort_unstable();
+            eprintln!("pit.{x}.{y} {label} 300 native landscape advances: p50 {:.3}ms p95 {:.3}ms p99 {:.3}ms", elapsed[150].as_secs_f64() * 1000., elapsed[285].as_secs_f64() * 1000., elapsed[297].as_secs_f64() * 1000.);
+        }
+    }
 }

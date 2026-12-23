@@ -1,7 +1,7 @@
 //! One terrain-guided drainage network is sampled on the corners of the
 //! room grid. Cache only pure results. Different load orders, resets or
 //! evictions do not change the answer on either side of a handoff.
-use super::{altitude, snowline, PitRoomContext, WaterField, BASIN, ROOM_SIZE};
+use super::{altitude, cold_at_altitude, PitRoomContext, WaterField, BASIN, ROOM_SIZE};
 use distributed_game_world::ecology::{Catchment, Runoff};
 use std::cell::RefCell;
 
@@ -41,7 +41,7 @@ fn sample(seed: u32, x: i32, y: i32, seconds: f64) -> Runoff {
         if seconds != basin.last.0 {
             let value = basin
                 .terrain
-                .sample(seed, seconds, |a, t| snowline(seed, a, t));
+                .sample(seed, seconds, |a, t| cold_at_altitude(seed, a, t));
             basin.last = (seconds, value);
         }
         basin.last.1

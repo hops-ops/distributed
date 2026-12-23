@@ -151,11 +151,43 @@ pub fn altitude(seed: u32, point: [f64; 2]) -> f32 {
 /// Fraction of meltwater supplied by uplands. Glacier country persists
 /// throughout the summer while marginal lochs freeze seasonally.
 pub fn cold(seed: u32, point: [f64; 2], seconds: f64) -> f32 {
-    snowline(seed, altitude(seed, point), seconds)
+    cold_at_altitude(seed, altitude(seed, point), seconds)
 }
 
-fn snowline(seed: u32, altitude: f32, seconds: f64) -> f32 {
+pub fn cold_at_altitude(seed: u32, altitude: f32, seconds: f64) -> f32 {
     super::ease((altitude - snowline_height(seed, seconds)) / 0.152)
+}
+
+/// Equilibrium moisture of the biome's fuel, before precipitation or dousing.
+pub fn fuel_moisture(biome: u8) -> f32 {
+    if biome == 2 || biome == 3 {
+        0.17
+    } else {
+        0.09
+    }
+}
+
+/// Local weather of a fuel bed for player prompts and authoritative ignition.
+pub fn fuel_weather(
+    ctx: &PitRoomContext,
+    point: [f32; 2],
+    seconds: f64,
+) -> distributed_game_world::ecology::woodland::FuelWeather {
+    fuel_weather_at_altitude(ctx, point, seconds, altitude(ctx.seed, world(ctx, point)))
+}
+
+/// Survey static altitude once for resident active fuel cells. The front,
+/// seasonal temperature and retained precipitation still follow the clock.
+pub fn fuel_weather_at_altitude(
+    ctx: &PitRoomContext,
+    point: [f32; 2],
+    seconds: f64,
+    altitude: f32,
+) -> distributed_game_world::ecology::woodland::FuelWeather {
+    let front = Front::at(ctx.seed, world(ctx, point), seconds);
+    distributed_game_world::ecology::woodland::FuelWeather::at(front, seconds, |time| {
+        cold_at_altitude(ctx.seed, altitude, time)
+    })
 }
 
 /// Eight by eight load-bearing ice cells per room. Breaks are a persistent

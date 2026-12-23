@@ -1,5 +1,6 @@
 //! A fuel map in local horizontal metres. Accounts for rain, rising
 //! water, downwind ignition and the return of vegetation to a burn scar.
+use super::{rain_at, runoff::hydrograph, Front, Runoff, PERIOD, SPEED};
 use crate::combustion::{FireFront, FrontConfig, FrontWeather, FuelCell};
 
 pub const GRID: usize = 10;
@@ -9,6 +10,92 @@ pub const CELLS: usize = GRID * GRID;
 /// for about 11–13 seconds in a dry forest.
 pub const SATURATION: f32 = 0.74;
 const DRYING_RATE: f32 = 0.03;
+/// Settled snow shields the fuel beneath it. A burning cell melts away
+/// part of that cover, while a cold, freshly covered cell cannot kindle.
+const SNOW_SHIELD: f32 = 0.52;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FuelBlock {
+    SnowCover,
+    Rain,
+    WetFuel,
+}
+
+/// Local weather of a fuel bed, independent of whether a room has been
+/// visited. Rain is liquid precipitation, snow the settled local pack,
+/// melt the local runoff pulse, and wetness the retained liquid exposure.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FuelWeather {
+    pub rain: f32,
+    pub snow: f32,
+    pub melt: f32,
+    pub wetness: f32,
+}
+
+impl FuelWeather {
+    /// The front's cross-band offset advances linearly and its lateral
+    /// position is fixed. Eight six-second midpoint samples recover the
+    /// recent liquid input with an exponential drying curve, without a
+    /// weather journal or stepping absent rooms. Melt comes from the same
+    /// local snow hydrograph used by the water simulation.
+    pub fn at(front: Front, seconds: f64, cold_at: impl Fn(f64) -> f32) -> Self {
+        let thaw = |f, cold| {
+            if cold > 0. {
+                hydrograph(f, cold)
+            } else {
+                Runoff::default()
+            }
+        };
+        let cold = cold_at(seconds).clamp(0., 1.);
+        let runoff = thaw(front, cold);
+        let mut retained = 0.;
+        for i in 0..8 {
+            let age = 3. + 6. * i as f64;
+            let phase = (front.phase - age).rem_euclid(PERIOD);
+            let offset = (phase + PERIOD * 0.5).rem_euclid(PERIOD) - PERIOD * 0.5;
+            let cold = cold_at(seconds - age).clamp(0., 1.);
+            let liquid = if (offset * SPEED).abs() < f64::from(front.width) && cold < 1. {
+                rain_at(
+                    1.,
+                    [offset * SPEED, 0.],
+                    [1., 0.],
+                    front.width,
+                    [0., front.lateral],
+                ) * (1. - cold)
+            } else {
+                0.
+            };
+            let melt = thaw(Front { phase, ..front }, cold).melt;
+            retained += (liquid + 0.32 * melt) * 6. * (-DRYING_RATE * age as f32).exp();
+        }
+        Self {
+            rain: front.rain * (1. - cold),
+            snow: runoff.snow,
+            melt: runoff.melt,
+            wetness: (1. - (-0.20 * retained).exp()).max(0.78 * runoff.melt),
+        }
+    }
+
+    fn liquid(self) -> f32 {
+        (self.rain + 0.20 * self.melt).clamp(0., 1.)
+    }
+
+    fn moisture_floor(self, base: f32) -> f32 {
+        base + (1. - base) * self.wetness.clamp(0., 1.)
+    }
+
+    pub fn ignition_block(self, base: f32, current: f32) -> Option<FuelBlock> {
+        if self.snow >= SNOW_SHIELD {
+            Some(FuelBlock::SnowCover)
+        } else if self.rain > 0.60 {
+            Some(FuelBlock::Rain)
+        } else if current.max(self.moisture_floor(base)) > SATURATION {
+            Some(FuelBlock::WetFuel)
+        } else {
+            None
+        }
+    }
+}
 
 /// Six bits of visible state per cell. Preserve exact bytes through string
 /// transports, with no quotes or escape characters. Empty means pristine.
@@ -130,13 +217,42 @@ impl Woodland {
         }
     }
 
-    pub fn kindle(&mut self, [x, y]: [f32; 2], strength: f32) -> bool {
-        if self.front.sample(x.into(), y.into()).moisture > SATURATION {
+    pub fn kindle(&mut self, point: [f32; 2], strength: f32) -> bool {
+        self.kindle_weather(point, strength, FuelWeather::default())
+    }
+
+    /// Test the historical or live site against the same fuel-bed conditions.
+    /// A rejected ignition in pristine woodland does not start a simulation.
+    pub fn can_kindle(&self, point: [f32; 2], weather: FuelWeather, moisture: f32) -> bool {
+        let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
+            return false;
+        };
+        self.front.fuel[i] > 0.005
+            && weather
+                .ignition_block(self.initial[i].moisture, moisture)
+                .is_none()
+    }
+
+    pub fn kindle_weather(&mut self, point: [f32; 2], strength: f32, weather: FuelWeather) -> bool {
+        let [x, y] = point;
+        let Some(i) = self.front.cell_at(x.into(), y.into()) else {
+            return false;
+        };
+        if !self.can_kindle(point, weather, self.front.moisture[i]) {
             return false;
         }
+        let base = self.initial[i];
+        self.front.moisture[i] = self.front.moisture[i].max(weather.moisture_floor(base.moisture));
+        let snow = weather.snow.clamp(0., 1.);
+        self.front.fuel_rate[i] = base.fuel_rate * (1. - 0.55 * snow);
         let changed = self
             .front
-            .ignite(x.into(), y.into(), 0., strength.into())
+            .ignite(
+                x.into(),
+                y.into(),
+                0.,
+                f64::from(strength * (1. - 0.35 * snow)),
+            )
             .is_ok_and(|n| n > 0);
         self.awake |= changed;
         if changed {
@@ -149,7 +265,11 @@ impl Woodland {
     /// Apply the same analytical ageing as snapshot restoration, merging
     /// only this fuel cell. A late arrival cannot erase a local fire.
     pub fn age_ember(&mut self, point: [f32; 2], age: f32) -> bool {
-        self.age_disturbance(point, age, true)
+        self.age_ember_with_warmth(point, age, true)
+    }
+
+    pub fn age_ember_with_warmth(&mut self, point: [f32; 2], age: f32, warm: bool) -> bool {
+        self.age_disturbance(point, age, warm)
     }
 
     /// A missed lightning strike leaves a local scar, never a newly active fire.
@@ -210,34 +330,66 @@ impl Woodland {
         rain_at: impl Fn([f32; 2]) -> f32,
         stage: impl Fn([f32; 2]) -> f32,
     ) {
+        self.step_weather_spatial(
+            dt,
+            wind,
+            |uv| FuelWeather {
+                rain: rain_at(uv).clamp(0., 1.),
+                ..FuelWeather::default()
+            },
+            stage,
+        );
+    }
+
+    pub fn step_weather_spatial(
+        &mut self,
+        dt: f32,
+        wind: [f32; 2],
+        weather_at: impl Fn([f32; 2]) -> FuelWeather,
+        stage: impl Fn([f32; 2]) -> f32,
+    ) {
         if !self.awake {
             return;
         }
-        let rains: [f32; CELLS] = std::array::from_fn(|i| rain_at(Scar::centre(i)).clamp(0., 1.));
+        let weather: [FuelWeather; CELLS] = std::array::from_fn(|i| {
+            if self.initial[i].fuel > 0.005 {
+                weather_at(Scar::centre(i))
+            } else {
+                FuelWeather::default()
+            }
+        });
+        let rains = weather.map(FuelWeather::liquid);
+        let mut floors = [0.; CELLS];
         let front = &mut self.front;
         let dt = dt.clamp(0., 1.);
         let decay = (-dt * DRYING_RATE).exp();
         for (i, base) in self.initial.iter().enumerate() {
             let rain = rains[i];
             let standing = stage(Scar::centre(i)) > base.elevation as f32 + 0.01;
-            if standing && front.heat[i] > 0. {
-                front.heat[i] = 0.;
-                front.moisture[i] = 1.;
-            }
-            // Use the same drying curve during play and sleep. A wet strip
-            // must stop new embers and heat from its neighbours as well as
-            // quench its current flame.
-            front.moisture[i] = base.moisture + (front.moisture[i] - base.moisture) * decay;
-            let soaked = standing || front.moisture[i] > SATURATION;
-            if soaked {
+            // Recent weather establishes an analytical moisture floor; a
+            // local dousing may remain wetter and drains with the same curve.
+            floors[i] = if standing && base.fuel > 0.005 {
+                1.
+            } else {
+                weather[i].moisture_floor(base.moisture)
+            };
+            front.moisture[i] =
+                (base.moisture + (front.moisture[i] - base.moisture) * decay).max(floors[i]);
+            let snow = weather[i].snow.clamp(0., 1.) * (1. - 0.78 * front.heat[i]);
+            let shielded = standing || front.moisture[i] > SATURATION || snow >= SNOW_SHIELD;
+            if shielded {
                 front.heat[i] = 0.;
             }
             if front.heat[i] < 0.05 && front.char[i] > 0. {
-                let growth = (dt * (0.004 + 0.013 * rain)).min(front.char[i]);
+                let growth = (dt * (0.004 + 0.013 * rain) * (1. - 0.60 * snow)).min(front.char[i]);
                 front.fuel[i] = (front.fuel[i] + growth).min(base.fuel);
                 front.char[i] -= growth;
             }
-            front.fuel_rate[i] = if soaked { 0. } else { base.fuel_rate };
+            front.fuel_rate[i] = if shielded {
+                0.
+            } else {
+                base.fuel_rate * (1. - 0.55 * snow)
+            };
         }
         // One grid step spans several metres. Scale exposure time so a
         // player can still outrun the head of a fire on foot. Rain and
@@ -260,8 +412,8 @@ impl Woodland {
             && front
                 .moisture
                 .iter()
-                .zip(&self.initial)
-                .all(|(m, cell)| *m <= cell.moisture + 0.02)
+                .zip(floors)
+                .all(|(m, floor)| *m <= floor + 0.02)
             && front.char.iter().all(|x| *x <= 0.001)
         {
             self.awake = false;
@@ -372,6 +524,123 @@ mod tests {
             moisture: 0.08,
             ..Default::default()
         })
+    }
+
+    fn storm() -> (u32, [f64; 2], f64) {
+        let seed = 42;
+        // Choose a strong lane of the actual repeating front.
+        (0..40)
+            .find_map(|i| {
+                let point = [f64::from(i) * 14., 20.];
+                let start = 1000.;
+                let peak = start + Front::at(seed, point, start).peak_in();
+                (Front::at(seed, point, peak).rain > 0.89).then_some((seed, point, peak))
+            })
+            .expect("strong front lane")
+    }
+
+    #[test]
+    fn liquid_weather_leaves_a_reconstructible_wet_bed_after_the_shower() {
+        let (seed, point, peak) = storm();
+        let at = |when| FuelWeather::at(Front::at(seed, point, when), when, |_| 0.);
+        let before = at(peak - 60.);
+        assert_eq!(before.ignition_block(0.17, 0.17), None);
+        let rain = at(peak);
+        assert_eq!(rain.ignition_block(0.17, 0.17), Some(FuelBlock::Rain));
+        let trailing = at(peak + 32.);
+        assert_eq!(trailing.rain, 0.);
+        assert_eq!(
+            trailing.ignition_block(0.17, 0.17),
+            Some(FuelBlock::WetFuel)
+        );
+        let recovered = at(peak + 78.);
+        assert_eq!(recovered.ignition_block(0.17, 0.17), None);
+        assert!(trailing.wetness > rain.wetness * 0.85);
+
+        let mut woods = forest();
+        assert!(!woods.kindle_weather([2., -2.], 1., trailing));
+        assert!(woods.visible.is_empty());
+        assert!(
+            !woods.awake,
+            "weather alone must not activate pristine woodland"
+        );
+        let queries = std::cell::Cell::new(0);
+        woods.step_weather_spatial(
+            0.25,
+            [3., 0.],
+            |_| {
+                queries.set(queries.get() + 1);
+                rain
+            },
+            |_| -1.,
+        );
+        assert_eq!(queries.get(), 0);
+        assert!(woods.kindle_weather([2., -2.], 1., recovered));
+    }
+
+    #[test]
+    fn snow_shields_the_fuel_and_its_melt_wets_the_bed() {
+        let (seed, point, peak) = storm();
+        let at = |when| FuelWeather::at(Front::at(seed, point, when), when, |_| 1.);
+        let snowfall = at(peak - 12.);
+        assert!(Front::at(seed, point, peak - 12.).rain > 0.60);
+        assert_eq!(snowfall.rain, 0.);
+        assert!(snowfall.snow < SNOW_SHIELD);
+        assert_eq!(snowfall.ignition_block(0.08, 0.08), None);
+        let covered = (0..32)
+            .map(|i| at(peak + f64::from(i)))
+            .find(|w| w.snow >= SNOW_SHIELD)
+            .unwrap();
+        assert_eq!(
+            covered.ignition_block(0.08, 0.08),
+            Some(FuelBlock::SnowCover)
+        );
+        let melting = (24..90)
+            .map(|i| at(peak + f64::from(i)))
+            .find(|w| {
+                w.snow < SNOW_SHIELD
+                    && w.melt > 0.3
+                    && w.ignition_block(0.08, 0.08) == Some(FuelBlock::WetFuel)
+            })
+            .expect("thaw water after the pack thins");
+        assert!(melting.wetness > 0.71);
+        let mut woods = forest();
+        assert!(!woods.kindle_weather([2., -2.], 1., covered));
+        assert!(!woods.kindle_weather([2., -2.], 1., melting));
+        assert!(woods.kindle_weather([2., -2.], 1., snowfall));
+    }
+
+    #[test]
+    fn a_thin_cold_snowfall_slows_an_existing_fire_without_liquid_quench() {
+        let mut rain = forest();
+        let mut snow = forest();
+        for woods in [&mut rain, &mut snow] {
+            assert!(woods.kindle([-6., -2.], 1.));
+        }
+        for _ in 0..24 {
+            rain.step_weather_spatial(
+                0.25,
+                [3., 0.],
+                |_| FuelWeather {
+                    rain: 1.,
+                    wetness: 0.9,
+                    ..Default::default()
+                },
+                |_| -1.,
+            );
+            snow.step_weather_spatial(
+                0.25,
+                [3., 0.],
+                |_| FuelWeather {
+                    snow: 0.28,
+                    ..Default::default()
+                },
+                |_| -1.,
+            );
+        }
+        assert_eq!(rain.front.stats.active, 0);
+        assert!(snow.front.stats.fuel_consumed > 0.1);
+        assert!(snow.front.stats.active > 0);
     }
 
     #[test]

@@ -373,3 +373,38 @@ fn mobile_creatures_wade_float_and_stand_on_intact_ice() {
         assert!(frozen.pace > deep.pace);
     }
 }
+
+#[test]
+fn wet_fuel_uses_the_same_local_snow_and_temperature_across_room_ownership() {
+    let west = room(-15, -18);
+    let east = room(-14, -18);
+    let mut snow = 0_f32;
+    for t in (1_798_011_252..1_798_011_444).step_by(6) {
+        let seconds = f64::from(t);
+        for y in [-19., 0., 19.] {
+            let a = [20.2, y];
+            let b = [-19.8, y];
+            let first = fuel_weather(&west, a, seconds);
+            let second = fuel_weather(&east, b, seconds);
+            // Construct the same global site through either room's apron.
+            for (a, b) in [
+                (first.rain, second.rain),
+                (first.snow, second.snow),
+                (first.melt, second.melt),
+                (first.wetness, second.wetness),
+            ] {
+                assert!((a - b).abs() < 1e-5);
+                assert!((0. ..=1.).contains(&a));
+            }
+            let point = world(&west, a);
+            let altitude = altitude(west.seed, point);
+            let cold = cold_at_altitude(west.seed, altitude, seconds);
+            let local = distributed_game_world::ecology::drainage(west.seed, point, seconds, cold);
+            assert_eq!(first.snow, local.snow);
+            assert_eq!(first.melt, local.melt);
+            assert_eq!(first, fuel_weather_at_altitude(&west, a, seconds, altitude));
+            snow = snow.max(first.snow);
+        }
+    }
+    assert!(snow > 0.1);
+}

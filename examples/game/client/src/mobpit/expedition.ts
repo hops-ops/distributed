@@ -13,6 +13,7 @@ export type ExpeditionInfo = {
 	mode: number;
 	garden?: XY;
 	tree?: XY;
+	orchard?: string;
 	smithy?: XY;
 	fall?: XY;
 	cascade?: [flow: number, frozen: number];
@@ -58,6 +59,7 @@ const title = { ...destinationName, storm: 'Tornado' };
 type Place = typeof places[number];
 
 function landmark(place: Place, info: ExpeditionInfo): string {
+	if (place === 'tree' && info.orchard) return title.tree + ' · ' + info.orchard;
 	if (place !== 'fall' || !info.cascade) return title[place];
 	const [flow, frozen] = info.cascade;
 	if (frozen > 0.7) return 'Frozen falls';
@@ -205,6 +207,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				}
 				use.hidden = !action || me.dead || info.mode === 2;
 				use.textContent = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
+				if (target !== 'tree' && info.orchard && action.includes('figs')) use.textContent += ' · ' + info.orchard;
 				use.disabled = !use.textContent.startsWith('F ') && info.mode !== 4;
 				dive.hidden = info.depth <= PIT_WORLD.diveDepthMm / 1000 || me.dead || info.mode === 3 || info.mode === 4;
 				dive.textContent = info.mode === 2 ? 'Release X to surface' : 'X  Hold to dive';

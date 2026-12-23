@@ -438,6 +438,28 @@ impl Clock {
         let scar = Scar::at(&r.trees, living::uv(p));
         let plot = sites.plot(p);
         let is_tree = sites.tree.is_some_and(|q| (q[0] - x).hypot(q[1] - y) < 2.);
+        // Show the authority's published damage first. The exposure hint
+        // describes local weather. Private fuel mass and water applied by
+        // other players are deliberately excluded from this forecast.
+        let orchard = sites.tree.map(|point| {
+            use distributed_game_world::ecology::woodland::FuelBlock;
+            let scar = Scar::at(&r.trees, living::uv(point));
+            if scar.heat > 0.18 {
+                return "burning";
+            }
+            if scar.harvest_blocked() {
+                return "regrowing";
+            }
+            let moisture = living::fuel_moisture(room.layout.biome);
+            match living::fuel_weather(ctx, point, self.seconds).ignition_block(moisture, moisture)
+            {
+                Some(FuelBlock::SnowCover) => "snow cover",
+                Some(FuelBlock::Rain) => "heavy rain",
+                Some(FuelBlock::WetFuel) => "wet bark",
+                None if scar.char > 0. => "scorched bark",
+                None => "low moisture",
+            }
+        });
         let action = if self.travel == living::DIVE {
             "Release X to surface".to_owned()
         } else if self.travel == living::ICE {
@@ -521,7 +543,7 @@ impl Clock {
         serde_json::json!({
             "action":action,"mode":self.travel,"depth":depth,"submerged":(stage-z-if self.travel==living::DIVE {0.72}else{1.6}).max(0.),
             "storm":storm,"level":stage,"garden":sites.garden.map(|site|site.center),
-            "smithy":sites.smithy, "tree":sites.tree,"fall":fall,"cascade":flow,"home":home,
+            "smithy":sites.smithy, "tree":sites.tree,"orchard":orchard,"fall":fall,"cascade":flow,"home":home,
             "plots":r.crops,"broken":r.cracks.count_ones(),"heat":r.forge.heat,
             "smithing":sites.workshop(p),"elapsed":r.forge.elapsed,
             "vent":room.avalanche.as_ref().map(|v|v.center),

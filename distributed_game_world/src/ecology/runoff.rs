@@ -93,7 +93,7 @@ fn response(index: usize) -> Vec<Runoff> {
     out
 }
 
-fn hydrograph(front: Front, cold: f32) -> Runoff {
+pub(super) fn hydrograph(front: Front, cold: f32) -> Runoff {
     static TABLE: [OnceLock<Vec<Runoff>>; 2 * CELLS] = [const { OnceLock::new() }; 2 * CELLS];
     let phase = front.phase * 2.;
     let r = (front.lateral.abs() * 0.107).rem_euclid(std::f64::consts::TAU)
