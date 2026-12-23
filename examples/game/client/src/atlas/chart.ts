@@ -266,6 +266,7 @@ export function worldChart(canvas: HTMLCanvasElement, select: (room: Selection) 
 	});
 	return {
 		change, zoom,
+		sampleFuel: tiles.sampleFuel.bind(tiles),
 		show(site?: Destination) { filter = site; redraw(); },
 		storms(on: boolean) {
 			if (on === storms) return;

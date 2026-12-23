@@ -267,3 +267,14 @@ html:has(.journey[open]) { overflow: hidden; }
 	.journey-launch p { margin: 0 0 6px; font-size: 11px; }
 	.journey-launch a { padding: 8px 14px; }
 }
+
+.journey-fuel { margin-top: 13px; }
+.journey .journey-fuel button { width: 100%; justify-content: flex-start; gap: 8px; color: #ffe1a5; border-color: #ad8553; }
+.journey .journey-fuel button svg { width: 18px; height: 18px; }
+.journey .journey-fuel button:disabled { opacity: .64; cursor: default; }
+.journey .journey-fuel-status { margin-top: 7px; font-size: 12px; color: #f2d4a5; }
+.journey .journey-fuel-status:empty { display: none; }
+@media (max-width: 746px), (max-height: 680px) {
+	.journey-fuel { margin-top: 8px; }
+	.journey .journey-fuel button { width: auto; min-height: 33px; font-size: 12px; }
+}

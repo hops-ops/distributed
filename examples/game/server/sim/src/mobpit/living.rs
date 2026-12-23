@@ -257,7 +257,9 @@ pub fn ice_center(index: usize) -> [f32; 2] {
 
 mod falls;
 pub use falls::FallSite;
+mod dry_fuel;
 mod fuel;
+pub use dry_fuel::{dry_fuel, DryFuel, DryFuelFn};
 pub use fuel::{FuelSite, FuelSurvey};
 mod ice;
 pub use ice::{

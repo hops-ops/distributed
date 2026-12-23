@@ -1,12 +1,16 @@
 import { createMobpitPures } from '#mobpit';
 import { MAP_TILE_SIZE, chartRoom, rasterTopography } from './map-topography.ts';
-import type { MapWork, MapReply, StormWork, StormReply } from './map-tiles.ts';
+import type { MapWork, MapReply, StormWork, StormReply, FuelWork, FuelReply } from './map-tiles.ts';
 
 const pures = createMobpitPures();
-self.onmessage = ({ data: work }: MessageEvent<MapWork | StormWork>) => {
+self.onmessage = ({ data: work }: MessageEvent<MapWork | StormWork | FuelWork>) => {
 	void pures.ready.then(() => {
 		if (work.kind === 'storm') {
 			self.postMessage({ ...work, chart: pures.stormChart(work.job) } satisfies StormReply);
+			return;
+		}
+		if (work.kind === 'fuel') {
+			self.postMessage({ ...work, result: pures.dryFuel(work.job) } satisfies FuelReply);
 			return;
 		}
 		const { job } = work;

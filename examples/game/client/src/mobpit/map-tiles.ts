@@ -1,4 +1,4 @@
-import { PIT_WORLD, createMobpitPures, type MobpitPures, type PitRoomContext, type StormChart, type StormQuery } from '#mobpit';
+import { PIT_WORLD, createMobpitPures, type MobpitPures, type PitRoomContext, type StormChart, type StormQuery, type DryFuel } from '#mobpit';
 import { MAP_TILE_SIZE, chartRoom, rasterTopography, surveyPoint, surveyableRoom, type RoomGuide } from './map-topography.ts';
 import { landmarks, owner, rasterKey, roomKey, waterReading, type Burn, type Landmark, type RoomSurvey } from './map-survey.ts';
 
@@ -18,6 +18,8 @@ export type MapReply = ({ kind: 'base'; job: PitRoomContext } & BaseTile) | {
 };
 export type StormWork = { kind: 'storm'; job: StormQuery };
 export type StormReply = StormWork & { chart: StormChart };
+export type FuelWork = { kind: 'fuel'; job: StormQuery };
+export type FuelReply = FuelWork & { result: DryFuel };
 type Tile = { canvas: HTMLCanvasElement; bed: BaseTile['bed']; biome: number; guide?: RoomGuide; live?: { canvas: HTMLCanvasElement; signature: string } };
 type AtlasOptions = { changed(): void; failed(): void };
 
@@ -42,16 +44,21 @@ export class TerrainMap {
 	private timer?: ReturnType<typeof setTimeout>;
 	private disposed = false;
 	private forecast?: (reply: StormReply) => void;
+	private fuel?: (reply?: FuelReply) => void;
 	private readonly atlas?: AtlasOptions;
 	constructor(pures: MobpitPures | undefined, atlas?: AtlasOptions) {
 		this.atlas = atlas;
 		this.pures = pures;
 		try {
 			this.worker = new Worker(new URL('./map-worker.ts', import.meta.url), { type: 'module' });
-			this.worker.onmessage = ({ data }: MessageEvent<MapReply | StormReply>) => {
+			this.worker.onmessage = ({ data }: MessageEvent<MapReply | StormReply | FuelReply>) => {
 				if (data.kind === 'storm') {
 					const deliver = this.forecast;
 					this.forecast = undefined;
+					if (!this.disposed) deliver?.(data);
+				} else if (data.kind === 'fuel') {
+					const deliver = this.fuel;
+					this.fuel = undefined;
 					if (!this.disposed) deliver?.(data);
 				} else this.complete(data);
 			};
@@ -65,13 +72,22 @@ export class TerrainMap {
 	/** The weather lens reuses the terrain worker. Bound the queue to one
 	 * sample during rapid pans and keep transient data out of the tile cache. */
 	sampleStorm(job: StormQuery, deliver: (reply: StormReply) => void): boolean {
-		if (this.disposed || this.forecast) return false;
+		if (this.disposed || this.forecast || this.fuel) return false;
 		if (this.worker) {
 			this.forecast = deliver;
 			this.worker.postMessage({ kind: 'storm', job } satisfies StormWork);
 		} else if (this.pures?.loaded()) {
 			deliver({ kind: 'storm', job, chart: this.pures.stormChart(job) });
 		} else return false;
+		return true;
+	}
+
+	/** One explicit search on the worker, sharing the transient forecast slot.
+	 * Never block map interaction with a multi-room search on the main thread. */
+	sampleFuel(job: StormQuery, deliver: (reply?: FuelReply) => void): boolean {
+		if (this.disposed || this.forecast || this.fuel || !this.worker) return false;
+		this.fuel = deliver;
+		this.worker.postMessage({ kind: 'fuel', job } satisfies FuelWork);
 		return true;
 	}
 
@@ -225,6 +241,9 @@ export class TerrainMap {
 	}
 	private workerFailed(): void {
 		this.forecast = undefined;
+		const cancelled = this.fuel;
+		this.fuel = undefined;
+		if (!this.disposed) cancelled?.();
 		this.worker?.terminate();
 		this.worker = undefined;
 		if (this.disposed) return;
@@ -274,6 +293,7 @@ export class TerrainMap {
 	dispose(): void {
 		this.disposed = true;
 		this.forecast = undefined;
+		this.fuel = undefined;
 		this.worker?.terminate();
 		if (this.timer !== undefined) clearTimeout(this.timer);
 		this.tiles.clear();

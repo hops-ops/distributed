@@ -181,3 +181,51 @@ test('the atlas can still survey the chosen room when workers are blocked', { ti
 		await h.stop();
 	}
 });
+
+
+test('dry fuel forecast selects a live orchard and preserves ordinary map navigation when none is available', { timeout: 35_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const page = await h.browser.newPage({ viewport: { width: 390, height: 844 } });
+		const errors = [], sessions = [];
+		page.on('pageerror', error => errors.push(error.message));
+		page.on('websocket', socket => { if (socket.url().includes('/zones/')) sessions.push(socket.url()); });
+		const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
+		await pures.ready;
+		const query = { seed: PIT_WORLD.defaultSeed, x: -88, y: -94, second: 1_798_011_322 };
+		const expected = pures.dryFuel(query);
+		assert.ok(expected.found && expected.drySeconds > 0);
+		await page.clock.setFixedTime(new Date(query.second * 1000));
+		await page.goto(h.url + '/#map/-88/-94/tree');
+		const dialog = page.getByRole('dialog');
+		const search = dialog.getByRole('button', { name: 'Find dry fuel' });
+		await search.click();
+		const result = dialog.locator('.journey-fuel-status');
+		await result.filter({ hasText: 'Forecast suggests dry fuel' }).waitFor();
+		assert.match(await result.innerText(), /Check for fresh burns when you arrive/);
+		const input = dialog.getByRole('textbox', { name: /Room coordinates/ });
+		assert.equal(await input.inputValue(), `${expected.x}, ${expected.y}`);
+		const launch = dialog.getByRole('link');
+		const target = new URL(await launch.getAttribute('href'), h.url);
+		assert.equal(target.searchParams.get('zone'), `pit.${expected.x}.${expected.y}`);
+		assert.equal(target.searchParams.get('find'), 'tree');
+		assert.equal(target.searchParams.get('weather'), 'live');
+		assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
+
+		// At the wire epoch limit there can be no positive forecast window.
+		// Use the real pure, and leave the manually selected room available.
+		const expired = { ...query, second: 0xffffffff };
+		assert.equal(pures.dryFuel(expired).found, false);
+		await page.clock.setFixedTime(new Date(expired.second * 1000));
+		await input.fill('-88, -94');
+		await dialog.getByRole('button', { name: 'Go', exact: true }).click();
+		await search.click();
+		await result.filter({ hasText: 'No dry orchard in this area' }).waitFor();
+		assert.equal(await input.inputValue(), '-88, -94');
+		assert.equal(new URL(await launch.getAttribute('href'), h.url).searchParams.get('zone'), 'pit.-88.-94');
+		assert.deepEqual(errors, []);
+		assert.deepEqual(sessions, []);
+	} finally {
+		await h.stop();
+	}
+});

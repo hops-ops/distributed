@@ -687,6 +687,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<PitRoomFn>()
         .pure::<FieldGuideFn>()
         .pure::<StormChartFn>()
+        .pure::<rooms::living::DryFuelFn>()
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
         .pure::<RoomTerrainFn>()

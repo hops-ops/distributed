@@ -474,6 +474,7 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::StormChartFn>(storm_chart_args()),
+            pure_trace::<game_sim::mobpit::living::DryFuelFn>([-88, -1_000_000, 1_000_000].into_iter().map(|x| game_sim::mobpit::StormQuery { seed: game_sim::mobpit::DEFAULT_SEED, x, y: -94, second: 1_798_011_322 }.encode_context()).collect()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),

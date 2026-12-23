@@ -64,6 +64,10 @@ export function openAtlas() {
 					<small>Set a bearing</small>
 					<div class="journey-sites"></div>
 					<p class="journey-hint"></p>
+					<div class="journey-fuel">
+						<button type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c3 5 1 7 4 10 1-2 2-4 2-6 6 8 4 16-6 16-9 0-11-8-6-14 0 4 2 5 3 5 0-4 3-7 3-11Z"/></svg>Find dry fuel</button>
+						<p role="status" class="journey-fuel-status"></p>
+					</div>
 				</div>
 				<div class="journey-weather" hidden>
 					<small>Live forecast</small>
@@ -96,6 +100,16 @@ export function openAtlas() {
 	const layers = node<HTMLButtonElement>('.journey-storms');
 	const weather = node('.journey-weather'), report = node('.journey-reading'), distance = node('.journey-distance');
 	const watch = node<HTMLButtonElement>('.journey-watch');
+	const fuel = node<HTMLButtonElement>('.journey-fuel button');
+	const fuelStatus = node('.journey-fuel-status');
+	let search = 0;
+	let expiry: ReturnType<typeof setTimeout> | undefined;
+	function clearFuel() {
+		search++;
+		if (expiry !== undefined) clearTimeout(expiry);
+		expiry = undefined;
+		fuelStatus.textContent = '';
+	}
 	const note = node('.journey-launch p'), tip = node('#journey-tip');
 	const baseNote = note.textContent, baseTip = tip.textContent;
 	let observing = false;
@@ -132,6 +146,7 @@ export function openAtlas() {
 			: 'Choose a lookout off the projected path. Storms keep moving as you enter.';
 	}
 	function showStorms(on: boolean) {
+		clearFuel();
 		observing = on;
 		layers.setAttribute('aria-pressed', String(on));
 		dialog.classList.toggle('tracking', on);
@@ -153,7 +168,44 @@ export function openAtlas() {
 		choose(vantage);
 		canvas.focus({ preventScroll: true });
 	};
+	fuel.onclick = () => {
+		clearFuel();
+		const request = search;
+		const job = { seed: W.defaultSeed, x: selected.x, y: selected.y, second: Math.floor(Date.now() / 1000) };
+		fuel.disabled = true;
+		fuelStatus.textContent = 'Surveying nearby orchards…';
+		const accepted = chart.sampleFuel(job, reply => {
+			fuel.disabled = false;
+			if (!dialog.open || request !== search || observing) return;
+			if (!reply) {
+				fuelStatus.textContent = 'Dry fuel survey unavailable. Try reopening the map.';
+				return;
+			}
+			const result = reply.result;
+			if (!result.found) {
+				fuelStatus.textContent = 'No dry orchard in this area. Try another room or wait for the weather to change.';
+				return;
+			}
+			const remaining = Math.max(0, result.drySeconds - Math.max(0, Math.floor(Date.now() / 1000) - reply.job.second));
+			if (!remaining) {
+				fuelStatus.textContent = 'The forecast has expired. Search again.';
+				return;
+			}
+			choose({ x: result.x, y: result.y, site: 'tree' });
+			fuelStatus.textContent = `Forecast suggests dry fuel for about ${remaining} s. ${result.edge ? 'Fuel across a downwind edge. ' : ''}Check for fresh burns when you arrive.`;
+			expiry = setTimeout(() => {
+				fuelStatus.textContent = 'Forecast expired. Search again or check the live orchard on arrival.';
+			}, remaining * 1000);
+			canvas.focus({ preventScroll: true });
+		});
+		if (!accepted) {
+			fuel.disabled = false;
+			fuelStatus.textContent = 'Dry fuel survey unavailable. Try again in a moment.';
+		}
+	};
+
 	function choose(room: Selection) {
+		clearFuel();
 		selected = room;
 		current = undefined;
 		input.setCustomValidity('');
@@ -236,6 +288,7 @@ export function openAtlas() {
 		if (event.target === dialog) dialog.close();
 	});
 	dialog.addEventListener('close', () => {
+		clearFuel();
 		chart.dispose();
 		dialog.remove();
 		history.replaceState(history.state, '', location.pathname + location.search);
