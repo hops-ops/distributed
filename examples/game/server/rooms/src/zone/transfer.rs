@@ -1,7 +1,9 @@
 //! Rolling room upgrades can overlap tickets from before environmental
 //! movement. Decode complete records only. A legacy state acquires the local
 //! current when its first input is simulated, just like a fresh spawn.
-use super::{Doorway, GameRecord, InputCreditState, MoveState, PlayerCombat, PlayerHandoff};
+use super::{
+    Approach, Doorway, GameRecord, InputCreditState, MoveState, PlayerCombat, PlayerHandoff,
+};
 use distributed_game::codec::from_bytes;
 
 #[derive(Clone, Copy, Default, GameRecord)]
@@ -48,18 +50,37 @@ struct LegacyPlayer {
     combat: PlayerCombat,
 }
 
+#[derive(GameRecord)]
+struct PriorPlayer {
+    doorway: Doorway,
+    combat: PlayerCombat,
+}
+
 pub(super) fn decode(
     carried: &[u8],
 ) -> (
     Option<MoveState>,
     Option<InputCreditState>,
     Option<PlayerCombat>,
+    Approach,
 ) {
     if let Ok(p) = from_bytes::<PlayerHandoff>(carried) {
         return (
             Some(p.doorway.state),
             Some(p.doorway.credits),
             Some(p.combat.validated()),
+            Approach {
+                alert: p.approach.alert.min(super::ALERT_TICKS),
+                ..p.approach
+            },
+        );
+    }
+    if let Ok(p) = from_bytes::<PriorPlayer>(carried) {
+        return (
+            Some(p.doorway.state),
+            Some(p.doorway.credits),
+            Some(p.combat.validated()),
+            Approach::default(),
         );
     }
     if let Ok(p) = from_bytes::<LegacyPlayer>(carried) {
@@ -67,24 +88,58 @@ pub(super) fn decode(
             Some(p.doorway.state.into()),
             Some(p.doorway.credits),
             Some(p.combat.validated()),
+            Approach::default(),
         );
     }
     if let Ok(p) = from_bytes::<Doorway>(carried) {
-        return (Some(p.state), Some(p.credits), None);
+        return (Some(p.state), Some(p.credits), None, Approach::default());
     }
     if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
-        return (Some(p.state.into()), Some(p.credits), None);
+        return (
+            Some(p.state.into()),
+            Some(p.credits),
+            None,
+            Approach::default(),
+        );
     }
     let state = from_bytes::<MoveState>(carried)
         .ok()
         .or_else(|| from_bytes::<LegacyState>(carried).ok().map(Into::into));
-    (state, None, None)
+    (state, None, None, Approach::default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use distributed_game::{codec::to_bytes, InputCredits, PlayerId};
+    #[test]
+    fn quiet_exploration_cannot_cancel_aggro_by_crossing_a_gate() {
+        let mut approach = Approach {
+            exploring: true,
+            ..Default::default()
+        };
+        assert!(!approach.attracts());
+        approach.provoke();
+        for _ in 0..23 {
+            approach.step();
+        }
+        let payload = PlayerHandoff {
+            doorway: Doorway {
+                state: MoveState::default(),
+                credits: InputCredits::new(4).snapshot(PlayerId(1)),
+            },
+            combat: PlayerCombat::fresh(34, 0.3),
+            approach,
+        };
+        let mut arrived = decode(&to_bytes(&payload)).3;
+        for _ in 23..super::super::ALERT_TICKS {
+            assert!(arrived.attracts());
+            arrived.step();
+        }
+        assert!(!arrived.attracts());
+        assert!(Approach::default().attracts());
+    }
+
     #[test]
     fn old_wire_motion_rehydrates_without_losing_credits_or_hit_points() {
         let state = LegacyState {
@@ -100,7 +155,7 @@ mod tests {
             doorway: LegacyDoor { state, credits },
             combat: PlayerCombat::fresh(29, 0.7),
         };
-        let (s, credit, hp) = decode(&to_bytes(&payload));
+        let (s, credit, hp, _) = decode(&to_bytes(&payload));
         assert_eq!(s.unwrap(), MoveState::from(state));
         assert!(credit.is_some());
         assert_eq!(hp.unwrap().hp, 29);

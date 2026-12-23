@@ -86,7 +86,7 @@ fn unpack_input(input: &[f64]) -> PitInput {
     PitInput {
         mx: i8_of(input[0]),
         my: i8_of(input[1]),
-        buttons: u8_of(input[2]),
+        buttons: u16_of(input[2]),
         yaw: finite(input[3]),
         pitch: finite(input[4]),
         shot: u16_of(input[5]),

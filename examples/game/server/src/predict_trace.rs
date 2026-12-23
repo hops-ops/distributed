@@ -144,7 +144,7 @@ fn pit_frames(frames: Vec<Vec<u8>>, seed: u32) -> Vec<Vec<u8>> {
             PitInput {
                 mx: f[0] as i8,
                 my: f[1] as i8,
-                buttons: f[2],
+                buttons: f[2].into(),
                 yaw: (unit(&mut rng) - 0.5) * 6.2,
                 pitch: unit(&mut rng) * 3.0 - 1.5,
                 shot: rng.next() as u16,

@@ -670,7 +670,7 @@ pub fn game_surface() -> GameSurface {
 }
 
 /// Input bit: attack (bit 0 is the Arena's dash).
-pub const BUTTON_ATTACK: u8 = PitInput::ATTACK;
+pub const BUTTON_ATTACK: u16 = PitInput::ATTACK;
 /// Melee reach (m, from the player's centre to the mob's edge).
 pub const ATTACK_RANGE: f32 = 2.2;
 /// Cosine of the half cone angle (60°).
@@ -1013,6 +1013,29 @@ impl PlayerCombat {
 struct PlayerHandoff {
     doorway: Doorway,
     combat: PlayerCombat,
+    approach: Approach,
+}
+
+/// Only the player can request quiet exploration. An accepted attack
+/// overrides it for five seconds, even across a room change.
+const ALERT_TICKS: u8 = 150;
+
+#[derive(Clone, Copy, Default, GameRecord)]
+struct Approach {
+    exploring: bool,
+    alert: u8,
+}
+
+impl Approach {
+    fn step(&mut self) {
+        self.alert = self.alert.saturating_sub(1);
+    }
+    fn provoke(&mut self) {
+        self.alert = ALERT_TICKS;
+    }
+    fn attracts(self) -> bool {
+        !self.exploring || self.alert > 0
+    }
 }
 
 struct Player {
@@ -1030,8 +1053,7 @@ struct Player {
     /// Ranged cooldown (ticks) and bow animation frames.
     fire_cd: u8,
     shot_anim: u8,
-    /// A player who attacks near a workstation stays a valid target.
-    provoked_until: u64,
+    approach: Approach,
     /// Handed to a neighbouring room: no more steps here.
     leaving: bool,
     /// Told it must reload at the entrance (it runs older content).
@@ -1417,16 +1439,18 @@ impl MobPit {
                     p.state = spawn_state(*id, self.movement.ground());
                     p.hp = PLAYER_HP;
                     p.dead_until = None;
-                    p.provoked_until = 0;
+                    p.approach.alert = 0;
                 }
                 continue;
             }
             if p.leaving {
                 continue;
             }
+            p.approach.step();
             while let Some(input) = self.credits.take_next(ctx, *id) {
                 let client_tick = input.client_tick;
                 let input = input.input;
+                p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
                 let action = input.buttons & PitInput::INTERACT != 0
                     && p.state.travel & rooms::living::USING == 0;
@@ -1456,7 +1480,7 @@ impl MobPit {
                 }
                 if input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
-                    p.provoked_until = tick.saturating_add(5 * 30);
+                    p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
                     fires.push(Fire {
                         player: *id,
@@ -1484,7 +1508,7 @@ impl MobPit {
                 }
                 if input.attack() && p.swing_cd == 0 {
                     p.swing_cd = SWING_COOLDOWN;
-                    p.provoked_until = tick.saturating_add(5 * 30);
+                    p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
                     swings.push((*id, p.state.x, p.state.y, p.face));
                 }
@@ -1557,6 +1581,7 @@ impl MobPit {
                     credits: self.credits.snapshot(player),
                 },
                 combat: PlayerCombat::carried(p),
+                approach: p.approach,
             };
             if held && !p.told_stale {
                 p.told_stale = true;
@@ -1766,7 +1791,9 @@ impl MobPit {
             .players
             .iter()
             .filter(|(_, p)| {
-                p.dead_until.is_none() && self.landscape.exposed(p.state, tick < p.provoked_until)
+                p.dead_until.is_none()
+                    && p.approach.attracts()
+                    && self.landscape.exposed(p.state, p.approach.alert > 0)
             })
             .map(|(id, p)| (*id, p.state.x, p.state.y))
             .collect();
@@ -2018,7 +2045,7 @@ impl MobPit {
                 regen: combat.regen,
                 fire_cd: combat.fire_cd,
                 shot_anim: combat.shot_anim,
-                provoked_until: 0,
+                approach: Approach::default(),
                 leaving: false,
                 told_stale: false,
             },
@@ -2200,7 +2227,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let (state, credits, combat) = transfer::decode(&carried);
+        let (state, credits, combat, approach) = transfer::decode(&carried);
         if let Some(budget) = credits {
             self.credits.resume(ctx, player, budget);
         }
@@ -2233,6 +2260,9 @@ impl Zone for MobPit {
             self.parked.retain(|p| p.principal != principal);
         }
         self.admit(ctx, player, at, combat);
+        if let Some(player) = self.players.get_mut(&player) {
+            player.approach = approach;
+        }
     }
 
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {

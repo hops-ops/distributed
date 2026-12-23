@@ -800,7 +800,7 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
     let d = ((mx - me.x).powi(2) + (my - me.y).powi(2)).sqrt();
     // Aim at the mob's middle from the eye.
     let pitch = ((0.45 - mobpit_rooms::EYE_HEIGHT) / d).atan();
-    let shot = |n: u16, flags: u8| PitInput {
+    let shot = |n: u16, flags: u16| PitInput {
         buttons: PitInput::FIRE | flags,
         yaw,
         pitch,
@@ -809,7 +809,7 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
         ..PitInput::default()
     };
     let mut verdicts = Vec::new();
-    for (seq, flags) in [(1u32, 0u8), (2, PitInput::NO_COMP)] {
+    for (seq, flags) in [(1u32, 0u16), (2, PitInput::NO_COMP)] {
         room.push_input(
             client,
             seq,

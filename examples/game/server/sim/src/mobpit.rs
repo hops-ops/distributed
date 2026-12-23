@@ -35,7 +35,7 @@ use crate::grid;
 /// no-compensation and aim bits next to dash, then the aim — the yaw (the
 /// facing in the room's plane, radians from +x) and pitch (up positive) the
 /// player looks along — and, for a ranged shot, its id and the view delay
-/// behind `client_tick` the shooter was rendering (lag compensation). 11
+/// behind `client_tick` the shooter was rendering (lag compensation). 12
 /// bytes per command frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, GameInput)]
 pub struct PitInput {
@@ -50,8 +50,9 @@ pub struct PitInput {
     /// without lag compensation) | [`PitInput::AIM`] (face the aim: first
     /// person) | [`PitInput::INTERACT`] (use or embark) |
     /// [`PitInput::DIVE`] (hold to descend).
-    #[buttons(dash, attack, jump, fire, no_comp, aim, interact, dive)]
-    pub buttons: u8,
+    /// The exploration flag defers monster aggression until an attack.
+    #[buttons(dash, attack, jump, fire, no_comp, aim, interact, dive, explore)]
+    pub buttons: u16,
     /// Aim yaw (radians from +x in the room's plane).
     #[quant(centered = 3.2, bits = 16)]
     pub yaw: f32,
@@ -70,7 +71,7 @@ impl PitInput {
         MoveInput {
             mx: self.mx,
             my: self.my,
-            buttons: self.buttons & MoveInput::DASH,
+            buttons: (self.buttons & Self::DASH) as u8,
         }
     }
 
@@ -2709,7 +2710,7 @@ mod tests {
         (ramp, ramp_colliders(&[ramp]))
     }
 
-    fn on_ramps(s: PitState, mx: i8, my: i8, buttons: u8, ramps: &Colliders) -> PitState {
+    fn on_ramps(s: PitState, mx: i8, my: i8, buttons: u16, ramps: &Colliders) -> PitState {
         step_among(
             s,
             PitInput {
@@ -3258,7 +3259,7 @@ mod tests {
                 let buttons = if jump {
                     PitInput::JUMP
                 } else if dash && jumped && s.z > 0.5 {
-                    arena::BUTTON_DASH
+                    PitInput::DASH
                 } else {
                     0
                 };
@@ -3510,7 +3511,7 @@ mod tests {
             &s,
             &PitInput {
                 mx: 127,
-                buttons: arena::BUTTON_DASH,
+                buttons: PitInput::DASH,
                 ..PitInput::default()
             },
             &context,
@@ -3546,7 +3547,7 @@ mod tests {
         let start = PitState::default();
         let dash = PitInput {
             mx: 127,
-            buttons: arena::BUTTON_DASH,
+            buttons: PitInput::DASH,
             ..PitInput::default()
         };
         // The plain bank can be climbed at dash speed, but a discrete
@@ -3572,7 +3573,7 @@ mod tests {
         let mut flat = PitState::default();
         let mut empty = flat;
         for frame in 0..arena::DASH_FRAMES {
-            let buttons = if frame == 0 { arena::BUTTON_DASH } else { 0 };
+            let buttons = if frame == 0 { PitInput::DASH } else { 0 };
             flat = on_ramps(flat, 127, 0, buttons, &terrain);
             empty = on_ramps(empty, 127, 0, buttons, &Colliders::new());
             assert_eq!(flat, empty);
