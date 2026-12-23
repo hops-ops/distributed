@@ -1144,20 +1144,40 @@ impl RoomChunk {
                 let ctx = &self.context;
                 let seed = game_sim::grid::mix(ctx.seed, 0x5ea11, ctx.x, ctx.y);
                 let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
+                let mut exposed_bank = |[x, z]: [f32; 2]| {
+                    if habitat::reserved(&self.layout, x, z)
+                        || roads.covers([x, z])
+                        || self.fields.contains([x, z], 0.3)
+                    {
+                        return None;
+                    }
+                    self.terrain.surface(x, z)
+                };
                 coast.append_wrack(
                     &mut batch,
                     seed,
                     game_sim::mobpit::drainage::BASIN.level(),
                     detail,
-                    |[x, z]| {
-                        if habitat::reserved(&self.layout, x, z)
-                            || roads.covers([x, z])
-                            || self.fields.contains([x, z], 0.3)
-                        {
-                            return None;
-                        }
-                        self.terrain.surface(x, z)
-                    },
+                    &mut exposed_bank,
+                );
+                coast.append_outcrops(
+                    &mut batch,
+                    seed ^ 0x3ea89,
+                    game_sim::mobpit::drainage::BASIN.level(),
+                    self.layout.biome,
+                    detail,
+                    self.layout.obstacles.iter().map(|o| {
+                        (
+                            [o.x, o.y],
+                            o.r,
+                            game_sim::mobpit::drainage::foundation_apron(
+                                ctx.seed,
+                                (ctx.x, ctx.y),
+                                [o.x, o.y],
+                            ),
+                        )
+                    }),
+                    exposed_bank,
                 );
             }
             habitat::append_ash(

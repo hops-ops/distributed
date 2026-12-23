@@ -97,6 +97,8 @@ impl TidalApron {
 }
 
 #[cfg(feature = "presentation")]
+mod outcrops;
+#[cfg(feature = "presentation")]
 mod wrack;
 
 /// Exposure to the open sea near the intertidal zone. Positions are metres
