@@ -15,7 +15,7 @@ mod support;
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
 pub use mesh::{
-    get_plant_data, get_plant_map, kelp_mesh, trellis_crop_mesh, Mesh, Organ, PlantMap,
+    get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, Mesh, Organ, PlantMap,
     PlantTexture,
 };
 pub use planting::{

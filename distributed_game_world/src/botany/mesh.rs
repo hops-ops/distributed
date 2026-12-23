@@ -6,7 +6,9 @@ use super::{
 };
 use std::f32::consts::TAU;
 
+mod marine;
 mod organs;
+pub use marine::reef_crust;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -586,7 +588,7 @@ impl Painter<'_> {
     /// A shallow, scalloped coral plate with a real rim and under-surface.
     /// Branches connect to this skin, instead of forming transparent fans.
     fn coral_plate(&mut self, center: Vec3, radius: f32, color: Rgb, key: u32) {
-        let sides = self.count([8, 10, 12, 16, 22]) as u32;
+        let sides = self.count([6, 10, 12, 16, 22]) as u32;
         let middle = self.point(
             add(center, [0., 0.025, 0.]),
             shade(color, 1.03),
@@ -627,7 +629,9 @@ impl Painter<'_> {
             let b = first + ((i + 1) % sides) * 2;
             self.mesh.tri(middle, a, b);
             self.mesh.quad(a, a + 1, b + 1, b);
-            self.mesh.tri(bottom, b + 1, a + 1);
+            if self.detail > Detail::Stand {
+                self.mesh.tri(bottom, b + 1, a + 1);
+            }
         }
     }
 
@@ -1530,7 +1534,7 @@ impl Painter<'_> {
                     }
                 }
                 Recipe::Umbel => {
-                    let n = self.count([3, 4, 5, 7, 10]);
+                    let n = self.count([2, 4, 5, 7, 10]);
                     for k in 0..n {
                         let a = k as f32 * TAU / n as f32;
                         let p = radial(top, a, 0.19, 0.065 + 0.03 * self.rnd(k as u32 + 197));
@@ -2066,30 +2070,52 @@ impl Painter<'_> {
                 }
             }
             Recipe::TableCoral => {
-                let stem = [0.026, 0.52, -0.018];
+                // Two unequal, overlapping tables on a low branching
+                // buttress. Even the distant silhouette has both plates.
+                let base = [0.025, 0.14, -0.018];
                 self.coral_limb(
                     [0., 0., 0.],
-                    stem,
-                    [0.10, 0.066],
+                    base,
+                    [0.10, 0.065],
                     shade(self.leaf, 0.81),
                     false,
                 );
-                let tiers = self.count([1, 1, 2, 2, 3]);
-                for i in 0..tiers {
-                    let t = i as f32 / tiers as f32;
-                    let a = i as f32 * 2.399;
-                    let center = radial(stem, a, 0.11 * t, 0.23 + 0.15 * t);
-                    let radius = 0.47 - 0.17 * t;
-                    self.coral_limb(stem, center, [0.047, 0.025], self.leaf, false);
-                    for j in 0..self.count([3, 3, 4, 5, 6]) {
-                        let angle = j as f32 * TAU / self.count([3, 3, 4, 5, 6]) as f32;
-                        let p = radial(center, angle, radius * 0.63, -0.035);
-                        self.coral_limb(stem, p, [0.031, 0.012], self.leaf, false);
+                let axis = self.rnd(0x57) * TAU;
+                for (i, (reach, rise, radius)) in [(0.14, 0.55, 0.40), (0.30, 0.31, 0.29)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let a = axis + i as f32 * 2.5;
+                    let center = radial(base, a, reach, rise);
+                    let joint = radial(base, a + 0.44, reach * 0.47, rise * 0.47);
+                    if self.detail > Detail::Stand {
+                        self.coral_limb(base, joint, [0.055, 0.040], self.leaf, false);
+                        self.coral_limb(
+                            joint,
+                            center,
+                            [0.040, 0.019],
+                            shade(self.leaf, 1.03),
+                            false,
+                        );
+                        let supports = self.count([0, 2, 3, 4, 5]);
+                        for j in 0..supports {
+                            let az = a + j as f32 * TAU / supports as f32;
+                            let p = radial(center, az, radius * 0.65, -0.031);
+                            self.coral_limb(
+                                joint,
+                                p,
+                                [0.022, 0.008],
+                                shade(self.leaf, 1.05),
+                                false,
+                            );
+                        }
+                    } else {
+                        self.coral_limb(base, center, [0.051, 0.018], self.leaf, false);
                     }
                     self.coral_plate(
                         center,
                         radius,
-                        mix(self.leaf, self.tip, 0.35 * t),
+                        mix(self.leaf, self.tip, 0.20 + 0.18 * i as f32),
                         i as u32 + 0x61,
                     );
                 }
@@ -2115,6 +2141,15 @@ impl Painter<'_> {
                         0.74 + 0.18 * a.cos() + 0.04 * self.rnd(key + 0x25),
                         drift * 0.84,
                     ];
+                    if self.detail == Detail::Stand {
+                        self.coral_limb(joint, tip, [0.024, 0.0045], self.leaf, true);
+                        let tie = add(mul(joint, 0.42), mul(tip, 0.58));
+                        if let Some(prior) = previous {
+                            self.coral_limb(prior, tie, [0.008, 0.008], self.tip, false);
+                        }
+                        previous = Some(tie);
+                        continue;
+                    }
                     self.coral_limb(joint, knee, [0.031, 0.018], self.leaf, false);
                     self.coral_limb(knee, tip, [0.018, 0.0045], self.tip, true);
                     for side in [-1., 1.] {
@@ -2181,7 +2216,9 @@ impl Painter<'_> {
                             mix(self.leaf, self.tip, 0.52),
                             true,
                         );
-                        if self.detail >= Detail::Mid || species == Species::RedOgo {
+                        if self.detail >= Detail::Mid
+                            || (self.detail >= Detail::Far && species == Species::RedOgo)
+                        {
                             let from = add(mul(knee, 0.42), mul(tip, 0.58));
                             let end = radial(
                                 from,
@@ -2200,73 +2237,9 @@ impl Painter<'_> {
                     }
                 }
             }
-            Recipe::Sponge => {
-                let n = self.count([2, 3, 4, 5, 7]);
-                for j in 0..n {
-                    let center = radial(
-                        [0., 0., 0.],
-                        j as f32 * 2.399,
-                        0.43,
-                        0.29 + 0.15 * self.rnd(j as u32 + 11),
-                    );
-                    self.sphere(center, [0.47, 0.40, 0.45], self.leaf, Organ::Tissue);
-                    if self.detail >= Detail::Mid {
-                        self.fan(
-                            add(center, [0., 0.41, 0.]),
-                            j as f32,
-                            [0.095, 1.],
-                            0,
-                            shade(self.leaf, 0.17),
-                            Organ::Tissue,
-                        );
-                    }
-                }
-            }
-            Recipe::Anemone => {
-                self.sphere(
-                    [0., 0.18, 0.],
-                    [0.37, 0.18, 0.37],
-                    shade(self.leaf, 0.69),
-                    Organ::Tissue,
-                );
-                let n = self.count([4, 6, 8, 12, 18]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    let from = radial([0., 0.28, 0.], a, 0.13, 0.);
-                    let mid = radial([0., 0., 0.], a, 0.32, 0.57);
-                    let tip = radial([0., 0., 0.], a, 0.45, 0.71 + 0.23 * self.rnd(j as u32 + 65));
-                    self.stem(from, mid, 0.09, self.leaf, Organ::Tissue);
-                    self.stem(
-                        mid,
-                        tip,
-                        0.067,
-                        mix(self.leaf, self.tip, 0.5),
-                        Organ::Tissue,
-                    );
-                    self.sphere(tip, [0.12, 0.16, 0.12], self.tip, Organ::Tissue);
-                }
-            }
-            Recipe::BrainCoral => {
-                self.sphere([0., 0.33, 0.], [0.91, 0.64, 0.72], self.leaf, Organ::Tissue);
-                let n = self.count([4, 5, 7, 11, 17]);
-                for j in 0..n {
-                    let a = j as f32 * TAU / n as f32;
-                    let seg = self.count([2, 3, 4, 7, 11]);
-                    let point = |k: usize| {
-                        let t = k as f32 / seg as f32;
-                        let lat = TAU * 0.25 * t;
-                        let theta = a + 0.19 * (TAU * 2. * t + a).sin();
-                        [
-                            theta.cos() * 0.92 * lat.cos(),
-                            0.34 + 0.64 * lat.sin(),
-                            theta.sin() * 0.73 * lat.cos(),
-                        ]
-                    };
-                    for k in 0..seg {
-                        self.stem(point(k), point(k + 1), 0.035, self.tip, Organ::Tissue);
-                    }
-                }
-            }
+            Recipe::Sponge => self.cushion_sponge(),
+            Recipe::Anemone => self.anemone(),
+            Recipe::BrainCoral => self.brain_coral(),
             Recipe::SeaStar => {
                 let center = self.point([0., 0.72, 0.], self.tip, Organ::Tissue, [0.5, 0.5]);
                 let n = 5;
@@ -2695,7 +2668,14 @@ mod tests {
             let plate = painted(Species::TableCoral, detail, |painter| {
                 painter.coral_plate([0., 0.6, 0.], 0.46, painter.leaf, 723);
             });
-            assert_eq!(plate.triangle_count(), 4 * detail.pick([8, 10, 12, 16, 22]));
+            assert_eq!(
+                plate.triangle_count(),
+                if detail == Detail::Stand {
+                    18
+                } else {
+                    4 * detail.pick([6, 10, 12, 16, 22])
+                }
+            );
             for [a, b] in plate.positions.as_chunks::<3>().0[2..].as_chunks::<2>().0 {
                 assert_eq!([a[0], a[2]], [b[0], b[2]]);
                 assert!(a[1] > b[1] + 0.02);

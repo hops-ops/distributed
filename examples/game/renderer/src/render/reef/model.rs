@@ -341,7 +341,7 @@ pub(super) fn schools(
 /// Marine flora forms layered islands across the actual shelf, leaving
 /// porous sand tongues between colonies. A per-island budget preserves the
 /// same spatial coverage on fully submerged rooms and narrow channels.
-pub(super) const REEF_TRIANGLES: usize = 34_000;
+pub(super) const REEF_TRIANGLES: usize = 39_000;
 pub(super) const REEF_FAR_TRIANGLES: usize = 10_000;
 
 #[derive(Clone, Copy)]
@@ -350,6 +350,7 @@ struct ReefPatch {
     key: u32,
     warm: bool,
     density: f32,
+    hero: bool,
 }
 
 fn patches(
@@ -405,6 +406,8 @@ fn patches(
                 key,
                 warm,
                 density,
+                hero: unit(key ^ 0x7715) + density * 0.28 + if schooling { 0.13 } else { 0. }
+                    > 0.88,
             });
         }
     }
@@ -481,6 +484,8 @@ fn specimen(
     }
     let species = if index == 0 {
         choices[0]
+    } else if index == 1 && patch.hero && patch.warm {
+        [BrainCoral, TableCoral, SeaAnemone, SeaFan][theme]
     } else {
         choices[1 + (seed as usize % (choices.len() - 1))]
     };
@@ -518,7 +523,11 @@ fn specimen(
         let accent = botany::pigment(info.accent).map(f32::sqrt);
         for color in mesh.colors.as_chunks_mut::<3>().0 {
             for (v, a) in color.iter_mut().zip(accent) {
-                *v = (*v + 0.12 * a) * 1.10;
+                *v = if species == BrainCoral {
+                    (*v + 0.035 * a) * 1.03
+                } else {
+                    (*v + 0.12 * a) * 1.10
+                };
             }
         }
     }
@@ -529,6 +538,7 @@ fn specimen(
 /// their original individual triangle budgets.
 pub(super) struct GardenPlan {
     patches: Vec<ReefPatch>,
+    near_weight: usize,
 }
 
 impl GardenPlan {
@@ -538,8 +548,11 @@ impl GardenPlan {
         terrain: &RoomTerrain,
         schools: &[School],
     ) -> Self {
+        let patches = patches(ctx, layout, terrain, schools);
+        let near_weight = patches.iter().map(|p| if p.hero { 5 } else { 2 }).sum();
         Self {
-            patches: patches(ctx, layout, terrain, schools),
+            patches,
+            near_weight,
         }
     }
 
@@ -548,7 +561,7 @@ impl GardenPlan {
     }
 
     pub fn chunk(&self) -> usize {
-        self.patches.len().div_ceil(8).clamp(1, 24)
+        self.patches.len().div_ceil(10).clamp(1, 24)
     }
 
     pub fn build(&self, layout: &PitRoomLayout, terrain: &RoomTerrain, budget: usize) -> Mesh {
@@ -589,13 +602,70 @@ impl GardenBuild {
         if self.complete(plan) {
             return;
         }
-        let share = (self.budget / plan.patches.len()).max(32);
+        let near = self.budget > REEF_FAR_TRIANGLES;
         let end = self.next.saturating_add(count).min(plan.patches.len());
         for &patch in &plan.patches[self.next..end] {
-            append_patch(&mut self.mesh, patch, share, self.budget, layout, terrain);
+            let share = if near {
+                self.budget * if patch.hero { 5 } else { 2 } / plan.near_weight
+            } else {
+                self.budget / plan.patches.len()
+            };
+            append_patch(
+                &mut self.mesh,
+                patch,
+                share,
+                self.budget,
+                layout,
+                terrain,
+                near,
+            );
         }
         self.next = end;
     }
+}
+
+/// The encrusting base is common to both LODs and hugs actual surveyed soil.
+/// Refuse a larger buttress at a narrow, sloping bank or submerged obstacle.
+fn buttress(
+    patch: ReefPatch,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    center: [f32; 2],
+    radius: f32,
+    key: u32,
+    detail: Detail,
+) -> Option<(Mesh, [f32; 3])> {
+    let (radius, depth) = [radius, radius * 0.63]
+        .into_iter()
+        .filter(|&r| clear(layout, center, r))
+        .find_map(|r| {
+            sheltered_depth(terrain, center, r)
+                .filter(|&d| d > 0.34)
+                .map(|d| (r, d))
+        })?;
+    let rise = (0.07 + 0.10 * unit(key ^ 0x815))
+        .min(depth * 0.30)
+        .min(radius * 0.22);
+    botany::reef_crust(center, radius, rise, key, patch.warm, detail, |p| {
+        terrain.surface(p[0], p[1]).map(|s| s.0)
+    })
+}
+
+// The first slots occupy the interior of the buttress. Later slots expand
+// toward the adjoining exposed sand, without moving any far-tier specimen.
+fn specimen_point(patch: ReefPatch, index: usize, seed: u32) -> [f32; 2] {
+    let r = if index == 0 {
+        0.
+    } else {
+        (0.36 + 1.12 * (index as f32 / 15.).sqrt())
+            * (0.88 + 0.20 * unit(seed ^ 47))
+            * (0.80 + 0.33 * patch.density)
+    };
+    offset(
+        patch.center,
+        index as f32 * 2.399 + unit(patch.key ^ 0x7792) * TAU,
+        r,
+    )
 }
 
 fn append_patch(
@@ -605,14 +675,66 @@ fn append_patch(
     budget: usize,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
+    near: bool,
 ) {
     let start = mesh.triangle_count();
-    let count = if share < 320 {
-        7
-    } else if share < 600 {
-        11
+    let mut anchor = None;
+    let radius = 0.64 + 0.40 * patch.density + 0.16 * unit(patch.key ^ 0xab71);
+    let level = if near {
+        if patch.hero {
+            Detail::Mid
+        } else {
+            Detail::Far
+        }
     } else {
-        16
+        Detail::Stand
+    };
+    if let Some((crust, top)) = buttress(
+        patch,
+        layout,
+        terrain,
+        patch.center,
+        radius,
+        patch.key,
+        level,
+    ) {
+        if crust.triangle_count() <= share
+            && mesh.triangle_count() + crust.triangle_count() <= budget
+        {
+            mesh.append(crust);
+            anchor = Some(top);
+        }
+    }
+    if near && share >= 180 {
+        // Small neighboring encrustations are broad and low, revealing the
+        // bed between real colony feet instead of isolated floating objects.
+        for i in 0..if patch.hero { 2 } else { 1 } {
+            let key = patch.key ^ ((i + 1) as u32).wrapping_mul(0x871a87);
+            let center = offset(
+                patch.center,
+                unit(key) * TAU,
+                0.91 + 0.26 * unit(key ^ 0x85),
+            );
+            let radius = 0.21 + 0.24 * unit(key ^ 0x56);
+            if let Some((rubble, _)) =
+                buttress(patch, layout, terrain, center, radius, key, Detail::Stand)
+            {
+                if mesh.triangle_count() - start + rubble.triangle_count() <= share / 4
+                    && mesh.triangle_count() + rubble.triangle_count() <= budget
+                {
+                    mesh.append(rubble);
+                }
+            }
+        }
+    }
+    let count = if near {
+        if patch.hero {
+            12
+        } else {
+            8
+        }
+    } else {
+        5
     };
     for i in 0..count {
         let remaining = share.saturating_sub(mesh.triangle_count() - start);
@@ -620,48 +742,47 @@ fn append_patch(
             break;
         }
         let seed = patch.key ^ ((i + 1) as u32).wrapping_mul(0x9e3779b9);
-        let r = if i == 0 {
-            0.
-        } else {
-            (0.30 + 1.20 * (i as f32 / (count - 1) as f32).sqrt())
-                * (0.85 + 0.22 * unit(seed ^ 47))
-                * (0.8 + 0.33 * patch.density)
-        };
-        let p = offset(patch.center, i as f32 * 2.399, r);
+        let p = specimen_point(patch, i, seed);
         if !clear(layout, p, 0.13) {
             continue;
         }
         let Some((bed, _)) = terrain.surface(p[0], p[1]) else {
             continue;
         };
-        let depth = DATUM - bed;
+        let position = if i == 0 {
+            anchor.unwrap_or([p[0], bed, p[1]])
+        } else {
+            [p[0], bed, p[1]]
+        };
+        let depth = DATUM - position[1];
         if depth < 0.29 {
             continue;
         }
-        let position = [p[0], bed, p[1]];
-        let mut detail = if i == 0 && share >= 700 {
-            Detail::Near
-        } else if i == 0 || i % 4 == 0 || share > 720 {
-            Detail::Mid
-        } else {
+        let wanted = if near {
+            if patch.hero && i == 0 && remaining >= 440 {
+                Detail::Near
+            } else if i < 2 && remaining >= 175 {
+                Detail::Mid
+            } else if remaining >= 58 {
+                Detail::Far
+            } else {
+                Detail::Stand
+            }
+        } else if remaining >= 135 {
             Detail::Far
-        };
-        let mut plant = specimen(patch, i, depth, position, seed, detail);
-        if i == 0 && plant.triangle_count() > remaining {
-            detail = Detail::Far;
-            plant = specimen(patch, i, depth, position, seed, detail);
-        }
-        if plant.triangle_count() > remaining && detail > Detail::Stand {
-            plant = specimen(patch, i, depth, position, seed, Detail::Stand);
-        }
-        let cost = plant.triangle_count();
-        let allowance = if i == 0 {
-            remaining + share / 3
         } else {
-            remaining
+            Detail::Stand
         };
-        if cost <= allowance && mesh.triangle_count() + cost <= budget {
-            mesh.append(plant);
+        for level in [Detail::Near, Detail::Mid, Detail::Far, Detail::Stand]
+            .into_iter()
+            .filter(|&d| d <= wanted)
+        {
+            let plant = specimen(patch, i, depth, position, seed, level);
+            let cost = plant.triangle_count();
+            if cost <= remaining && mesh.triangle_count() + cost <= budget {
+                mesh.append(plant);
+                break;
+            }
         }
     }
 }
@@ -1144,6 +1265,74 @@ mod tests {
         assert_eq!(progress.mesh.texcoords, full.texcoords);
         assert_eq!(progress.mesh.wind, full.wind);
         assert_eq!(progress.mesh.maps, full.maps);
+    }
+
+    #[test]
+    fn reef_buttresses_are_visible_at_both_lods_and_hero_shares_stay_bounded() {
+        for (x, y) in [(-11, -12), (-7, -12), (6, 8)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let terrain = terrain(&ctx);
+            let schools = schools(&ctx, &layout, &terrain);
+            let plan = GardenPlan::new(&ctx, &layout, &terrain, &schools);
+            let mut bases = 0;
+            let mut heroes = 0;
+            let mut area = 0.;
+            for &patch in &plan.patches {
+                let radius = 0.64 + 0.40 * patch.density + 0.16 * unit(patch.key ^ 0xab71);
+                let near = buttress(
+                    patch,
+                    &layout,
+                    &terrain,
+                    patch.center,
+                    radius,
+                    patch.key,
+                    Detail::Mid,
+                );
+                let far = buttress(
+                    patch,
+                    &layout,
+                    &terrain,
+                    patch.center,
+                    radius,
+                    patch.key,
+                    Detail::Stand,
+                );
+                assert_eq!(near.as_ref().map(|v| v.1), far.as_ref().map(|v| v.1));
+                if let Some((mesh, top)) = near {
+                    bases += 1;
+                    heroes += usize::from(patch.hero);
+                    for p in mesh.positions.as_chunks::<3>().0 {
+                        let (floor, _) = terrain.surface(p[0], p[2]).unwrap();
+                        assert!(p[1] >= floor && p[1] <= floor + 0.171 && p[1] < DATUM);
+                    }
+                    let p = mesh.positions.as_chunks::<3>().0;
+                    for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                        let [a, b, c] = [p[a as usize], p[b as usize], p[c as usize]];
+                        area += ((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]))
+                            .abs()
+                            * 0.5;
+                    }
+                    let (bed, _) = terrain.surface(top[0], top[2]).unwrap();
+                    assert!(top[1] > bed);
+                }
+            }
+            let start = std::time::Instant::now();
+            let near = plan.build(&layout, &terrain, REEF_TRIANGLES);
+            let elapsed = start.elapsed();
+            let far = plan.build(&layout, &terrain, REEF_FAR_TRIANGLES);
+            eprintln!("pit.{x}.{y}: {bases}/{} buttresses, {heroes} hero bases, {area:.1} m2, near/far {}/{}, near build {elapsed:?}",plan.patches.len(),near.triangle_count(),far.triangle_count());
+            assert!(bases >= 8 && heroes > 0 && area > 3.);
+            assert!(
+                near.triangle_count() <= REEF_TRIANGLES
+                    && far.triangle_count() <= REEF_FAR_TRIANGLES
+            );
+            assert!(near.triangle_count() > far.triangle_count());
+        }
     }
 
     #[test]
