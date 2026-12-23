@@ -867,6 +867,7 @@ struct RoomChunk {
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
     placements: Vec<Root>,
+    fields: habitat::FieldPlan,
     plants: Vec<Root>,
     plant_revision: u32,
     placement_authored: Option<bool>,
@@ -1029,19 +1030,32 @@ impl RoomChunk {
                 let sites = self.living.sites;
                 let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
                 let ledges = sites.ledge().collect::<Vec<_>>();
+                self.fields = habitat::FieldPlan::survey(
+                    &self.context,
+                    &self.layout,
+                    &self.terrain,
+                    &sites,
+                    roads,
+                    vegetation.preset,
+                );
+                let surrounding = if habitat::field_profile(vegetation.preset).is_some() {
+                    None
+                } else {
+                    vegetation.preset
+                };
                 self.placements = habitat::plants_with_garden(
                     &self.context,
                     &self.layout,
                     &self.terrain,
-                    vegetation.preset,
+                    surrounding,
                     sites.garden,
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
-                    if vegetation.preset.is_none()
-                        && r.pebble.is_none()
-                        && !r.species.info().aquatic()
-                    {
+                    if self.fields.contains([x, y], 0.45) {
+                        return false;
+                    }
+                    if surrounding.is_none() && r.pebble.is_none() && !r.species.info().aquatic() {
                         if let Some(coast) = &self.coast {
                             let salt = coast.exposure([x, y]);
                             let h = -crate::hydrology::water_depth(r.position[1]);
@@ -1096,6 +1110,13 @@ impl RoomChunk {
                 self.plant_revision = self.plant_revision.wrapping_add(1);
             }
             let mut batch = habitat::grow_cover(&self.plants, detail, &self.context);
+            self.fields.append(
+                &mut batch,
+                &self.terrain,
+                detail,
+                season,
+                &self.living.scars,
+            );
             if let Some(coast) = &self.coast {
                 let ctx = &self.context;
                 let seed = game_sim::grid::mix(ctx.seed, 0x5ea11, ctx.x, ctx.y);
@@ -1106,7 +1127,10 @@ impl RoomChunk {
                     game_sim::mobpit::drainage::BASIN.level(),
                     detail,
                     |[x, z]| {
-                        if habitat::reserved(&self.layout, x, z) || roads.covers([x, z]) {
+                        if habitat::reserved(&self.layout, x, z)
+                            || roads.covers([x, z])
+                            || self.fields.contains([x, z], 0.3)
+                        {
                             return None;
                         }
                         self.terrain.surface(x, z)
@@ -1733,6 +1757,7 @@ impl Inner {
             layout,
             settlement: None,
             placements: Vec::new(),
+            fields: habitat::FieldPlan::default(),
             plants: Vec::new(),
             plant_revision: 0,
             placement_authored: None,

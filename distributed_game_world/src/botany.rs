@@ -19,8 +19,8 @@ pub use mesh::{
     PlantTexture,
 };
 pub use planting::{
-    bed_plan, cell_seed, habitat, habitats, lagoon_plan, scatter, Biome, FieldPattern,
-    HabitatSample, Obstacle, ObstacleMask, Placement, SiteSample, Sowing, TrackProfile,
+    bed_plan, cell_seed, field_rows, habitat, habitats, lagoon_plan, scatter, Biome, FieldPattern,
+    FieldRows, HabitatSample, Obstacle, ObstacleMask, Placement, SiteSample, Sowing, TrackProfile,
 };
 pub use succession::{forest_succession, Succession};
 pub use support::{
@@ -684,6 +684,44 @@ mod tests {
             .filter(|p| p.water_depth < 0.)
             .all(|p| !p.species.info().submerged() && !p.species.info().floating()));
     }
+    #[test]
+    fn cultivated_parcel_rows_are_bounded_grouped_and_keep_the_walking_lane() {
+        for profile in BIOMES.iter().filter(|p| {
+            !p.rows.is_empty() || matches!(p.id, "medieval" | "albLentils" | "coverCrop")
+        }) {
+            let parcel = field_rows(profile, 912, 7., 4.5);
+            let same = field_rows(profile, 912, 7., 4.5);
+            assert_eq!(parcel.rows, same.rows);
+            assert_eq!(parcel.roots, same.roots);
+            assert!((2..=10).contains(&parcel.rows.len()));
+            assert!((8..=144).contains(&parcel.roots.len()));
+            assert!(
+                parcel.roots.iter().all(|r| {
+                    let [along, _, across] = r.position;
+                    along.abs() < 3.5
+                        && across.abs() < 2.25
+                        && parcel.rows.iter().any(|row| (row - across).abs() < 0.075)
+                        && profile.members.iter().any(|(s, _)| *s == r.species)
+                }),
+                "{}",
+                profile.id
+            );
+            if parcel.rows.len() >= 4 {
+                let lane = parcel
+                    .rows
+                    .windows(2)
+                    .map(|p| p[1] - p[0])
+                    .fold(0_f32, f32::max);
+                let smallest = parcel
+                    .rows
+                    .windows(2)
+                    .map(|p| p[1] - p[0])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(lane >= smallest + 0.73);
+            }
+        }
+    }
+
     #[test]
     fn named_biomes_and_beds_have_real_catalog_members() {
         for id in habitats() {

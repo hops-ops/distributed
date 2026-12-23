@@ -114,7 +114,10 @@ mod tests {
         for i in -499..=500 {
             let signal = i as f32 * 0.001;
             let graded = foreshore(signal);
-            assert!(graded > previous && graded <= signal, "{signal} -> {graded}");
+            assert!(
+                graded > previous && graded <= signal,
+                "{signal} -> {graded}"
+            );
             if !(-0.14..0.245).contains(&signal) {
                 assert_eq!(graded, signal);
             }

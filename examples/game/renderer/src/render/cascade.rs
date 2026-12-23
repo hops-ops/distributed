@@ -17,7 +17,6 @@ pub(crate) fn static_cliff(
     (rock.positions, rock.colors, rock.indices)
 }
 
-
 pub(super) struct CascadeRenderer {
     curtain: Arc<Material>,
     pool: Arc<Material>,

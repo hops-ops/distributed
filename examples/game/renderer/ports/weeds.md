@@ -18,7 +18,7 @@ The reusable implementation is in `distributed_game_world/src/botany.rs` and its
 | `surface-map.js`, `tissue.js`, `reef-skin.js`, texture generators | `get_plant_map` produces all thirteen named semantic RGBA8 channel sets, seeded and caller-owned. |
 | `contacts.js`, `contact-node.js`, `surface.js` | `ContactController`, `ObstacleMask`, stable actor order, motion trails, teleport reset, obstacle clearance and taper. Mob Pit's shared WGSL cover shader bends foliage around the player's swept path. |
 
-All geometry is regenerated from a seed. The WebGPU cover batch consumes native position, color, normal, material, wind and triangle buffers. The Babylon habitat fallback uploads the native meshes with simplified materials. The Mob Pit adapter samples the original playable terrain, water and obstacle layout, preserving portals and lanes. The WebGPU World panel exposes the 42 named planting presets and an automatic regional setting. Automatic regions include dry field margins, mountain pasture, flowering meadow, primeval understory, wetland, surface pond plants and marine reefs where open seawater occurs. Terrestrial roots occupy dry terrain, and rooted underwater forms are height-limited to the water column. Native moss and lichen appear on damp ground and propagate through sampled masonry face and cap cells, following the actual wall normals. Trees are independent regional scenery recipes in the architecture module, with branching limbs, fine leaf sprays, varied pigments and open conifer boughs.
+All geometry is regenerated from a seed. The WebGPU cover batch consumes native position, color, normal, material, wind and triangle buffers. The Babylon habitat fallback uploads the native meshes with simplified materials. The Mob Pit adapter samples the original playable terrain, water and obstacle layout, preserving portals and lanes. The WebGPU World panel exposes the 42 named planting presets and an automatic regional setting. Automatic regions include dry field margins, mountain pasture, flowering meadow, primeval understory, wetland, surface pond plants and marine reefs where open seawater occurs. Terrestrial roots occupy dry terrain, and rooted underwater forms are height-limited to the water column. Native moss and lichen appear on damp ground and propagate through sampled masonry face and cap cells, following the actual wall normals. Regional trees use independent architecture recipes with branching limbs, fine leaf sprays, varied pigments and open conifer boughs. The surveyed orchard fig uses the native botanical fruit tree recipe.
 
 ## Organ materials and climbing plants
 
@@ -26,11 +26,13 @@ Leaf, tissue, pad, reef, surface, stem, fruit and fern layers each have a
 32² linear map. The baked mip chains total 43,680 bytes. The renderer reads
 a layer tag, local UVs and wind attributes from the same plant batch.
 Wrapped surfaces split UVs at the seam and weld the duplicate normals.
-A narrow cutaway keeps tall foreground leaves off the player at low angles.
+A camera-local clearance fade keeps tall foreground leaves off the player at
+low angles and clears nearby flexible submerged foliage at eye height.
 
 The room adapter trains ivy, Boston ivy and Virginia creepers along actual
 forest and damp meadow walls. It samples the ground at the stem and leaves
-doors, obstacles and holes clear. A continuous woody path survives density
+doors, obstacles and holes clear. Coastal rock spans have their own attached
+lichen and weathering. A continuous woody path survives density
 changes. The foliage allocation covers up to three sites and 5,000 triangles
 per near room or 1,800 at middle distance. Winter removes the deciduous
 colonies. Far rooms omit all three. Separate moss and lichen colonies use a
@@ -46,24 +48,57 @@ and different leaf arrangements. Tomato, pepper, cucumber, pumpkin, fig,
 strawberry and berry clusters have individually shaped fruit bodies. Wrapped
 organs preserve split UV seams with welded normals.
 
-Mob Pit's authority surveys dry, cleared garden pads. Three repeated crop plots
-use the same site and identity for harvesting as the renderer. Species vary by
-site across storage roots, fruiting plants and leafy or head crops. Raised soil
-and shallow furrows follow the terrain. Low timber edges, flowering borders,
-clipped hedges and slender stakes or trellises punctuate the beds. Picked produce
-ripens in place. A lifted soil section exposes actual root and tuber organs when
-inspection is active. Harvests and fire damage modify growth, reproductive age
-and soot through the original roots so regeneration leaves the planting identity
-intact. The woodland adapter resolves seeded ecological cohorts at the original
-crown positions. Immediately after fire, a few charred stems remain. Pioneer
-herbs, grasses and moss establish next, followed by scrub and youthful ferns.
-Mature damp stands favor shade-tolerant ferns and broadleaf understory. Older
-canopy cohorts thin lower groundcover without relocating their neighbors.
+## Playable cultivation and recovery
 
-Climbing beans, tomatoes and cucumbers follow metre-scale stem guides on their
-installed stakes and rails. Leaflets, lobed blades, flowers and hanging produce
-are fixed to these guides. Scorched canes remain visible while leaves and fruit
-recover. Every plot follows the same authority scar sample as its harvest prompt.
+On dry, fertile sites the world can add a grain, clover or cover-crop field
+within 13 m of a kitchen garden. The renderer surveys slope, high water and
+footpaths before fitting each parcel. A half-metre margin keeps the furrows
+away from roads, player spawns, springs and working garden beds. In **B** →
+**Land**, the twelve vegetable bed plans and seven arable profiles request
+up to three parcels per room. Fields share the cover draw, including
+seasonal stubble and persistent fire scars. Their rows are scenery. Look for
+the low timber frames and an **F** prompt to identify harvestable beds.
+
+Mob Pit's authority surveys dry, cleared garden pads and an orchard tree.
+Three repeated crop plots use the same surveyed sites for harvesting and
+rendering. Storage roots, fruiting plants and leaf or head crops vary by seed.
+Raised soil, shallow furrows, low timber edges, flowering borders, clipped
+hedges and slender trellises follow the terrain. Climbers such as beans,
+tomatoes and cucumbers attach their foliage and fruit to metre-scale stem
+guides. Scorched canes remain while their leaves recover.
+
+Find gardens and fig trees from the world atlas or cycle local landmarks with
+**L**. Approach a ripe plot or orchard and press **F** or the on-screen harvest
+button. A harvest heals up to 18 HP immediately. The nearest plot within 2.35 m
+is selected, and figs can be picked within 2 m of their tree. Harvest state
+is shared among players. The three plot timers are 46, 72 and 36 seconds in plot
+order, and figs return after 65 seconds. Snapshots retain these timers through
+room sleep. Picked produce visibly grows back at its original roots.
+
+Open **B**, choose the Land tab and enable **Show a cutaway of garden roots**
+to inspect lifted soil sections with actual storage organs and roots. The World
+panel also offers all planting presets, seasonal appearance and hearth styles.
+Healthy cultivated plants retain edible foliage or fruit in winter. Orchard
+branches lose their leaves while ripe figs remain visible. Winter dormancy
+still shapes wild specimens. Season and planting previews affect the local
+view while crop readiness and fire spread follow the shared simulation.
+
+Press **R** or click to fire a laser. A resolved hit on the orchard or dry
+land can ignite the fuel map.
+Lightning and windborne embers also start and spread fire. Press **F** at an
+active fire edge to douse it and wet the ground. Rain and inundation quench
+fire, and wet soil limits later ignition. Burned plots and the orchard reset
+regrowth while hot. The authority and harvest prompt use the same published
+scar threshold, and ready cultivated fruit remains visible through residual
+soot after that threshold clears.
+
+Woodland succession follows stable, seeded original cohorts. A few scorched
+stems survive a severe burn. Pioneer herbs, grasses and moss establish first,
+followed by scrub and youthful ferns. Recovery advances toward the original
+stand age as the scar heals. Mature damp stands favor shade-tolerant ferns and
+broadleaf understory, and older cohorts thin their lower groundcover. The
+surveyed soil determines the guild's moisture preference. Live rain nourishes
+the same community and preserves its root positions.
 
 The room renderer caches its original root survey across growth, seasonal and
 fire updates. Exact heat readings remain available to flame effects. Foliage
@@ -74,7 +109,6 @@ crown indices and soot pigment during recovery. The surviving canopy casts real
 shadows and supplies the tree portion of the cached rain interception grid.
 Wall creepers retain their attached stems, stone colonies recolonize their
 original surfaces, and thin ash patches reveal scorched dry earth between crowns.
-
 
 Marine gardens survey the actual shelf in stable independent cells. Large
 layered table corals, branching sea fans, brain corals, sponges, colorful algae
@@ -89,15 +123,16 @@ when the eye passes through flexible foliage or coral branches.
 
 ## Reference examples and verification
 
-Visual references inspected from the source were the [hayfield](https://maxliebscher.github.io/WeedsJS/plants.html?site=hayfield), [primeval woodland](https://maxliebscher.github.io/WeedsJS/plants.html?site=primeval), [lagoon](https://maxliebscher.github.io/WeedsJS/plants.html?site=lagoon), [coral garden](https://maxliebscher.github.io/WeedsJS/plants.html?site=coralGarden), the [climbers](https://maxliebscher.github.io/WeedsJS/climbers.html) and [moss](https://maxliebscher.github.io/WeedsJS/moss.html). The native tests check all catalog entries and every tier for finite seeded geometry, all biome presets and bed plans, signed hash fixtures sampled directly from upstream `seed.js`, root identity after masking, submerged canopy clearance, harvest/regrowth, connected-surface colony propagation, guides and hedge profiles, contact ordering/trails and material-map channel generation. Mob Pit tests verify adjacent terrain color seams, rooted geometry, repeatable placement, aquatic exclusions and bounded batch size.
+Visual references inspected from the source were the [hayfield](https://maxliebscher.github.io/WeedsJS/plants.html?site=hayfield), [primeval woodland](https://maxliebscher.github.io/WeedsJS/plants.html?site=primeval), [lagoon](https://maxliebscher.github.io/WeedsJS/plants.html?site=lagoon), [coral garden](https://maxliebscher.github.io/WeedsJS/plants.html?site=coralGarden), the [climbers](https://maxliebscher.github.io/WeedsJS/climbers.html) and [moss](https://maxliebscher.github.io/WeedsJS/moss.html). The native tests check all catalog entries and every tier for finite seeded geometry, all biome presets and bed plans, signed hash fixtures sampled directly from upstream `seed.js`, root identity after masking, submerged canopy clearance, harvest and regrowth, connected-surface colony propagation, guides and hedge profiles, contact ordering and trails, and material-map channel generation. Mob Pit tests verify adjacent terrain color seams, rooted geometry, repeatable placement, aquatic exclusions and bounded batch size. Garden tests cover winter produce and trellises across 31 seeds, root inspection, and fruit visibility in recovering plots. Authority tests cover shared harvest timers, sleep and the published scar gate. Succession tests follow the quantized burn bands to their seeded end state and check wet and dry weather on the same cohort.
 
 ## Native adaptations
 
-Native recipes preserve botanical families, ecology, organ distinctions and profile metadata through independently generated mesh topology, stand silhouettes and texture pixels. Native fields use deterministic room strata, mixed-detail batches and organ-level primitives. Live Mob Pit weather and actor contact drive GPU deformation, and precipitation uses selected real leaf triangles for runoff. Garden beds, harvest, regrowth and colony painting are reusable host APIs used by the room adapter. The upstream authoring labs, tile-instance streamer and GLB editor are separate applications.
+Native recipes preserve botanical families, ecology, organ distinctions and profile metadata through independently generated mesh topology, stand silhouettes and texture pixels. Native fields use deterministic room strata, mixed-detail batches and organ-level primitives. Live Mob Pit weather and actor contact drive GPU deformation, and precipitation uses selected real leaf triangles for runoff. Walking through vegetation bends nearby foliage along the player’s swept path. The room adapter uses the native harvest, growth and damage state for planted crops and burn scars. Direct mowing (`PlantState::mow`), individual organ picking (`Root::pick`), hedge shaping and colony painting, wear or scraping are reusable authoring APIs. The upstream interactive mowing, drag-contact, climber and moss labs, tile-instance streamer, and local GLB-model editor remain separate applications. The live game exposes harvesting, fire damage and dousing, root inspection and automatic surface growth through its own room controls.
 
 ```bash
 cargo test -p distributed_game_world --lib botany::
 cargo test --manifest-path examples/game/renderer/Cargo.toml --lib habitat
 cargo test --manifest-path examples/game/renderer/Cargo.toml --lib climbers
 cargo test --manifest-path examples/game/renderer/Cargo.toml --lib architecture::tree_cover
+cargo test --manifest-path examples/game/server/Cargo.toml -p mobpit_rooms --lib landscape
 ```

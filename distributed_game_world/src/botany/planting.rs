@@ -434,6 +434,94 @@ pub fn bed_plan(id: &str, seed: u32, length: Option<f32>, density: f32) -> Optio
     }
     Some(roots)
 }
+/// A bounded rectangular cultivation sample in local metres. Rows and
+/// roots share the same along/across coordinates, with a central walking
+/// lane where the parcel is wide enough for two bands.
+#[derive(Clone, Debug, Default)]
+pub struct FieldRows {
+    pub rows: Vec<f32>,
+    pub roots: Vec<Root>,
+}
+
+/// Repeat the named bed's species sections, or sow grouped arable species
+/// from the profile's weighted members. Hosts survey the actual terrain and
+/// transform these local rows into their chosen dry parcel.
+pub fn field_rows(profile: &BiomeInfo, seed: u32, length: f32, width: f32) -> FieldRows {
+    if profile.water || !length.is_finite() || !width.is_finite() || length < 2. || width < 1.5 {
+        return FieldRows::default();
+    }
+    let length = length.min(8.);
+    let width = width.min(5.5);
+    let pitch = if profile.rows.is_empty() {
+        profile.pitch.clamp(0.40, 0.65)
+    } else {
+        profile.pitch.clamp(0.48, 1.05)
+    };
+    let span = width - 0.52;
+    let lane = if span >= 3. * pitch + 0.74 { 0.74 } else { 0. };
+    let mut count = ((span - lane) / pitch).floor() as usize + 1;
+    if lane > 0. && !count.is_multiple_of(2) {
+        count -= 1;
+    }
+    let count = count.clamp(2, 10);
+    let mut field = FieldRows::default();
+    let pattern = FieldPattern {
+        seed,
+        extent: length.max(width) * 0.5,
+        gaps: 0.20,
+        ripening: 0.48,
+        lodging: 0.12,
+        ..FieldPattern::default()
+    };
+    let planted = length - 0.76;
+    for row in 0..count {
+        let index = row as f32 - (count as f32 - 1.) * 0.5;
+        let across = index * pitch + index.signum() * lane * 0.5;
+        field.rows.push(across);
+        let key = cell_seed(seed, row as i32, 715);
+        let arable = [
+            choose(profile.members, unit(key ^ 0x91a)),
+            choose(profile.members, unit(key ^ 0x72c)),
+        ];
+        let species = if profile.rows.is_empty() {
+            &arable[..]
+        } else {
+            profile.rows[(row + seed as usize % profile.rows.len()) % profile.rows.len()]
+        };
+        let section = planted / species.len() as f32;
+        let cap = (144 / count / species.len()).max(1);
+        for (group, &species) in species.iter().enumerate() {
+            let info = species.info();
+            let advance = if profile.rows.is_empty() {
+                info.pitch.clamp(0.24, 0.70)
+            } else {
+                info.pitch.clamp(0.28, 0.78)
+            };
+            let slots = ((section / advance).round() as usize).clamp(1, cap);
+            for i in 0..slots {
+                let id = cell_seed(key ^ (group as u32).wrapping_mul(0x791), i as i32, 37);
+                let along = -planted * 0.5
+                    + section
+                        * (group as f32
+                            + (i as f32 + 0.41 + 0.18 * unit(id ^ 0x51)) / slots as f32);
+                let micro = pattern.sample(along, across);
+                if unit(id ^ 21) > 0.82 + 0.16 * micro.density {
+                    continue;
+                }
+                let jitter = (unit(id ^ 0x42) - 0.5) * pitch * 0.13;
+                let mut root = Root::new(species, [along, 0., across + jitter], id);
+                root.height *= (0.87 + 0.20 * unit(id ^ 15)) * micro.height;
+                root.state.maturity =
+                    (profile.maturity + micro.maturity_offset * 0.45).clamp(0.25, 0.98);
+                root.vigor = 0.65 + 0.30 * micro.fertility;
+                root.yaw = micro.bearing + unit(id ^ 32) * 0.65;
+                field.roots.push(root);
+            }
+        }
+    }
+    field
+}
+
 pub fn lagoon_plan(
     id: &str,
     placement: Placement,
