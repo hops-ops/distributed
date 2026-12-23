@@ -611,7 +611,7 @@ impl Parcel {
                     continue;
                 }
             } else {
-                apply_damage(&mut root, (1. - scar.char * 1.35).max(0.), scar.char);
+                apply_damage(&mut root, (1. - scar.char * 1.35).max(0.), scar);
             }
             let leafy = matches!(
                 root.species.info().recipe,

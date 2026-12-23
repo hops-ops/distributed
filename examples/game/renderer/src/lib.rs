@@ -39,6 +39,9 @@ mod storm_contact;
 mod warning;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod drip_sites;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod terrain_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]

@@ -5,7 +5,6 @@ use super::*;
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_world::{
     architecture::{Mesh as Architecture, Surface},
-    botany::{Organ, Recipe},
     ecology::WaterField,
     weather::{
         precipitation::{
@@ -298,84 +297,35 @@ fn roofs(structures: &Architecture) -> (RoofGrid, Vec<Patch>) {
 }
 
 fn plant_patches(room: &RoomChunk, listener: Vector3, roof: &RoofGrid) -> Vec<Patch> {
-    let mut candidates: Vec<_> = room
-        .plants
+    let mut choices = room
+        .drip_sites
         .iter()
-        .filter(|root| {
-            root.height * root.state.growth >= 0.24
-                && root.water_depth <= 0.08
-                && root.surface.is_none()
-                && matches!(
-                    root.species.info().recipe,
-                    Recipe::Broadleaf
-                        | Recipe::Butterbur
-                        | Recipe::Fern
-                        | Recipe::StrapFern
-                        | Recipe::Rosette
-                        | Recipe::Cabbage
-                        | Recipe::Fruit
-                        | Recipe::Rose
-                        | Recipe::Vine
-                        | Recipe::Maize
-                        | Recipe::Sunflower
-                        | Recipe::Iris
-                        | Recipe::Pad
-                )
+        .filter_map(|leaf| {
+            let [x, y, z] = leaf.center();
+            let p = point([x, y, z]);
+            let distance = p.distance_squared(listener);
+            if distance > 14. * 14. || y <= room.living.field.at(living::uv([x, z])) + 0.02 {
+                return None;
+            }
+            let shaded = roof
+                .sample(xz(p))
+                .is_some_and(|s| f64::from(s.height) > p.y + 0.2);
+            Some((distance, leaf, shaded))
         })
-        .collect();
-    candidates.sort_by(|a, b| {
-        point(a.position)
-            .distance(listener)
-            .total_cmp(&point(b.position).distance(listener))
-            .then(a.seed.cmp(&b.seed))
-    });
-    let mut patches = Vec::new();
-    for root in candidates.into_iter().take(LEAF_PATCHES * 2) {
-        if point(root.position).distance(listener) > 14. {
-            continue;
-        }
-        let mesh = botany::get_plant_data(root, Detail::Near);
-        let positions = mesh.positions.as_chunks::<3>().0;
-        let wind = mesh.wind.as_chunks::<2>().0;
-        let best = mesh
-            .indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter_map(|ids| {
-                if !ids
-                    .iter()
-                    .all(|&i| matches!(mesh.organs[i as usize], Organ::Leaf | Organ::UpperLeaf))
-                {
-                    return None;
-                }
-                let p = ids.map(|i| point(positions[i as usize]));
-                let n = (p[1] - p[0]).cross(p[2] - p[0]);
-                let area = n.length() * 0.5;
-                (area > 0.0009 && n.y.abs() > 0.25 * area * 2.).then_some((ids, p, area))
-            })
-            .max_by(|a, b| a.2.total_cmp(&b.2));
-        if let Some((ids, points, _)) = best {
-            let mid = (points[0] + points[1] + points[2]) / 3.;
-            let exposure = roof
-                .sample(xz(mid))
-                .is_some_and(|s| f64::from(s.height) > mid.y + 0.2);
-            patches.push(Patch::new(
-                points,
-                ids.map(|i| wind[i as usize]),
+        .collect::<Vec<_>>();
+    choices.sort_by(|a, b| a.0.total_cmp(&b.0));
+    choices
+        .into_iter()
+        .take(LEAF_PATCHES)
+        .map(|(_, leaf, shaded)| {
+            Patch::new(
+                leaf.points.map(point),
+                leaf.wind,
                 true,
-                if exposure {
-                    0.16
-                } else {
-                    f64::from(root.exposure)
-                },
-            ));
-        }
-        if patches.len() == LEAF_PATCHES {
-            break;
-        }
-    }
-    patches
+                if shaded { 0.16 } else { 0.9 },
+            )
+        })
+        .collect()
 }
 
 struct SurfacePool {

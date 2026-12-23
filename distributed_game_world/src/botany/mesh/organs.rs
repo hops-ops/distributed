@@ -268,44 +268,48 @@ impl Painter<'_> {
     pub(super) fn trained_crop(&mut self, points: &[Vec3]) {
         let species = self.root.species;
         let growth = self.root.state.growth.clamp(0., 1.);
+        let ready = self.root.state.cultivated && self.root.state.fruit >= 1.;
         let stem = mix(self.leaf, pigment(0x51472d).map(f32::sqrt), 0.23);
         for pair in points.windows(2) {
             self.branch_tube(pair[0], pair[1], 0.012, 0.008, stem);
         }
         let winter = self.root.state.season == Season::Winter && !self.root.state.cultivated;
-        if growth <= 0.001 || winter {
+        if (growth <= 0.001 && !ready) || winter {
             return;
         }
         for (i, &node) in points.iter().enumerate().skip(1) {
             let rank = self.rnd(i as u32 + 0x629);
-            if rank >= growth {
-                continue;
-            }
+            let leaf = rank < growth;
             let a = i as f32 * 2.399;
-            let petiole = radial(node, a, 0.062, 0.028);
-            self.stem(node, petiole, 0.005, stem, Organ::Stem);
-            let color = mix(self.leaf, self.tip, i as f32 / points.len() as f32 * 0.54);
-            match species {
-                Species::Bean => {
-                    // Beans have three distinct leaflets on one petiole.
-                    for (azimuth, length, width) in
-                        [(-0.96, 0.15, 0.051), (0., 0.20, 0.065), (0.96, 0.15, 0.051)]
-                    {
-                        self.basic_leaf(petiole, a + azimuth, length, 0.022, width, color);
+            if leaf {
+                let petiole = radial(node, a, 0.062, 0.028);
+                self.stem(node, petiole, 0.005, stem, Organ::Stem);
+                let color = mix(self.leaf, self.tip, i as f32 / points.len() as f32 * 0.54);
+                match species {
+                    Species::Bean => {
+                        // Beans have three distinct leaflets on one petiole.
+                        for (azimuth, length, width) in
+                            [(-0.96, 0.15, 0.051), (0., 0.20, 0.065), (0.96, 0.15, 0.051)]
+                        {
+                            self.basic_leaf(petiole, a + azimuth, length, 0.022, width, color);
+                        }
+                    }
+                    Species::Tomato => {
+                        self.compound_leaf(petiole, a, 0.29, 0.035, 0.10, color);
+                    }
+                    _ => {
+                        self.lamina(petiole, a, [0.24, 0.031, 0.12], color, Margin::Lobed);
                     }
                 }
-                Species::Tomato => {
-                    self.compound_leaf(petiole, a, 0.29, 0.035, 0.10, color);
-                }
-                _ => {
-                    self.lamina(petiole, a, [0.24, 0.031, 0.12], color, Margin::Lobed);
-                }
             }
-            if !i.is_multiple_of(2) {
+            if !i.is_multiple_of(2) || (!leaf && !ready) {
                 continue;
             }
-            let ripe = self.root.state.fruit > self.rnd(i as u32 + 0x8e)
-                && self.root.state.maturity > 0.42;
+            // Ready cultivated produce stays attached to the surviving
+            // trained cane even while the adjacent leaf has not recovered.
+            let ripe = ready
+                || (self.root.state.fruit > self.rnd(i as u32 + 0x8e)
+                    && self.root.state.maturity > 0.42);
             let at = radial(node, a + 0.95, 0.09, -0.045);
             if ripe {
                 self.stem(node, at, 0.004, stem, Organ::Stem);
@@ -330,7 +334,11 @@ impl Painter<'_> {
                     let color = mix(
                         self.leaf,
                         self.accent,
-                        ramp(0.42, 0.82, self.root.state.maturity),
+                        if ready {
+                            1.
+                        } else {
+                            ramp(0.42, 0.82, self.root.state.maturity)
+                        },
                     );
                     self.edible_fruit(at, color);
                 }
@@ -363,6 +371,12 @@ impl Painter<'_> {
         } else {
             1.
         };
+        let ready = self.root.state.cultivated && self.root.state.fruit >= 1.;
+        let fruit = if ready {
+            1.
+        } else {
+            self.root.state.fruit.min(cover)
+        };
         let crown = [0.025, 0.58, -0.018];
         self.branch_tube([0., -0.015, 0.], [0.012, 0.29, 0.], 0.075, 0.058, bark);
         self.branch_tube([0.012, 0.29, 0.], crown, 0.058, 0.038, bark);
@@ -392,7 +406,7 @@ impl Painter<'_> {
                     0.08,
                 );
                 self.branch_tube(from, at, 0.009, 0.004, bark);
-                if cover <= 0.001 {
+                if cover <= 0.001 && !ready {
                     continue;
                 }
                 let leaves = if winter {
@@ -424,15 +438,19 @@ impl Painter<'_> {
                     );
                 }
                 if (!winter || self.root.state.cultivated)
-                    && self.root.state.fruit.min(cover) > self.rnd((i * 89 + j) as u32 + 232)
-                    && self.root.state.maturity > 0.4
+                    && fruit > self.rnd((i * 89 + j) as u32 + 232)
+                    && (ready || self.root.state.maturity > 0.4)
                 {
                     let pos = radial(at, side, 0.036, -0.068);
                     self.stem(at, pos, 0.003, bark, Organ::Stem);
                     let color = mix(
                         self.leaf,
                         self.accent,
-                        ramp(0.4, 0.8, self.root.state.maturity),
+                        if ready {
+                            1.
+                        } else {
+                            ramp(0.4, 0.8, self.root.state.maturity)
+                        },
                     );
                     // The fruit of a mature tree remains the size of a fig,
                     // independent of the larger supporting crown.

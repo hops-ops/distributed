@@ -3,6 +3,8 @@
 mod fields;
 mod fringe;
 mod garden;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use garden::append_garden;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use fields::{profile as field_profile, FieldPlan};
 #[cfg(target_arch = "wasm32")]
@@ -458,6 +460,30 @@ impl CoverScars {
         scars
     }
 
+    /// Cultivated sites use the exact published harvest gate. Its last
+    /// residual heat band matters even when ordinary foliage can skip it.
+    /// Do not invalidate every distant crown for this small heat change.
+    pub(crate) fn with_harvest_sites(
+        mut self,
+        symbols: &str,
+        sites: game_sim::mobpit::living::Sites,
+    ) -> Self {
+        let positions = sites.tree.into_iter().chain(
+            sites
+                .garden
+                .into_iter()
+                .flat_map(|g| (0..3).map(move |i| g.plot(i))),
+        );
+        for p in positions {
+            let uv = game_sim::mobpit::living::uv(p);
+            let scar = Scar::at(symbols, uv);
+            if scar.heat <= 0.18 && scar.harvest_blocked() && scar.char <= 0.30 {
+                self.0[Scar::index(uv)] = scar.encode();
+            }
+        }
+        self
+    }
+
     pub(crate) fn pristine(&self) -> bool {
         *self == Self::default()
     }
@@ -619,11 +645,11 @@ pub(crate) fn apply_ecology(
         root.state.char = scar.char;
         return;
     }
-    apply_damage(root, (1. - scar.char * 1.35).max(0.), scar.char);
+    apply_damage(root, (1. - scar.char * 1.35).max(0.), scar);
 }
 
 /// Sample damage onto the original seeded stand before building cover.
-pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, char: f32) {
+pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, scar: Scar) {
     if root.pebble.is_some()
         || root.strand == Some(botany::Strand::Driftwood)
         || root.species.info().aquatic()
@@ -633,11 +659,16 @@ pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, char: f32) {
     // A cultivated plot that has passed the authority's scar threshold
     // can have a full harvest even while its leaves and bark are recovering.
     // Keep those edible organs visible, along with the remaining soot.
-    let ready = root.state.cultivated
-        && root.state.fruit >= 1.
-        && !(Scar { char, heat: 0. }).harvest_blocked();
+    let ready = root.state.cultivated && root.state.fruit >= 1. && !scar.harvest_blocked();
     let maturity = root.state.maturity;
-    root.state.recover(regrowth, char);
+    // A faint ember can still make a plot unavailable. Retain the visible
+    // cane and foliage, but keep the produce from appearing fully ripe.
+    let regrowth = if root.state.cultivated && scar.heat > 0.1 {
+        regrowth.min(0.82)
+    } else {
+        regrowth
+    };
+    root.state.recover(regrowth, scar.char);
     if ready {
         root.state.fruit = 1.;
         root.state.maturity = maturity;
@@ -690,6 +721,48 @@ mod tests {
         // stays pristine. No chart-space or render-space sign change.
         assert_eq!(scars[3].at([2., 2.]), Scar { heat: 1., char: 1. });
         assert_eq!(scars[3].at([-2., 2.]), Scar::default());
+    }
+
+    #[test]
+    fn cultivated_scar_keeps_the_exact_residual_heat_gate_without_unrelated_rebuilds() {
+        use game_sim::mobpit::living::Sites;
+        let tree = [8., -3.];
+        let places = Sites {
+            tree: Some(tree),
+            ..Sites::default()
+        };
+        let scar = Scar {
+            char: 0.,
+            heat: 1. / 7.,
+        };
+        let mut packet = [b'0'; CELLS];
+        packet[Scar::index(game_sim::mobpit::living::uv(tree))] = scar.encode();
+        let symbols = std::str::from_utf8(&packet).unwrap();
+        let common = CoverScars::from_woodland(symbols);
+        assert!(common.pristine());
+        let cultivation = common.with_harvest_sites(symbols, places);
+        assert_eq!(cultivation.at(tree), scar);
+        let mut ripe = Root::new(Species::Fig, [tree[0], 0., tree[1]], 4595);
+        ripe.state.cultivated = true;
+        ripe.state.maturity = 0.85;
+        ripe.height = 3.4;
+        let mut hot = ripe;
+        apply_damage(&mut hot, 1., cultivation.at(tree));
+        assert!(hot.state.fruit < 1.);
+        assert!(hot.state.growth < ripe.state.growth);
+        let mut recovering = ripe;
+        let cooled = Scar {
+            char: 2. / 7.,
+            heat: 0.,
+        };
+        apply_damage(&mut recovering, 1. - cooled.char * 1.35, cooled);
+        assert_eq!(recovering.state.fruit, 1.);
+        assert!(recovering.state.growth < 0.62);
+        let canopy = botany::get_plant_data(&recovering, botany::Detail::Stand);
+        assert!(canopy.organs.contains(&botany::Organ::Fruit));
+        recovering.state.fruit = 0.;
+        let cleared = botany::get_plant_data(&recovering, botany::Detail::Stand);
+        assert!(!cleared.organs.contains(&botany::Organ::Fruit));
     }
 
     #[test]
@@ -747,7 +820,14 @@ mod tests {
         assert_eq!(root.position[1], ground.surface(0., 0.).unwrap().0);
         assert_eq!(root, bearing_tree(&ctx, &ground, [0., 0.]));
         let seed = root.seed;
-        apply_damage(&mut root, 0.32, 0.94);
+        apply_damage(
+            &mut root,
+            0.32,
+            Scar {
+                char: 0.94,
+                heat: 0.,
+            },
+        );
         assert_eq!(seed, root.seed);
         assert!(root.state.growth < 0.4 && root.state.char > 0.4);
     }
@@ -767,7 +847,14 @@ mod tests {
         assert!(winter.organs.contains(&Organ::Fruit));
         assert!(!winter.organs.contains(&Organ::Leaf));
         let mut recovering = ripe;
-        apply_damage(&mut recovering, 1. - (2. / 7.) * 1.35, 2. / 7.);
+        apply_damage(
+            &mut recovering,
+            1. - (2. / 7.) * 1.35,
+            Scar {
+                char: 2. / 7.,
+                heat: 0.,
+            },
+        );
         let recovering = botany::get_plant_data(&recovering, Detail::Near);
         assert!(recovering.organs.contains(&Organ::Fruit));
         assert!(!recovering.organs.contains(&Organ::Leaf));

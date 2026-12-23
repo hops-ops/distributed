@@ -872,12 +872,13 @@ struct RoomChunk {
     placements: Vec<Root>,
     fields: habitat::FieldPlan,
     plants: Vec<Root>,
+    drip_sites: Vec<crate::drip_sites::Leaf>,
     plant_revision: u32,
     placement_authored: Option<bool>,
     planting: Option<&'static str>,
     // The latest prepared detail can be one frame ahead of the GPU.
     foliage: Option<(Detail, Season)>,
-    pending_cover: Option<Arc<BufferGeometry>>,
+    pending_cover: Option<(Arc<BufferGeometry>, Vec<crate::drip_sites::Leaf>)>,
     cover: Option<Object3D>,
     root: Object3D,
     terrain: RoomTerrain,
@@ -885,6 +886,13 @@ struct RoomChunk {
 }
 
 impl RoomChunk {
+    fn set_drip_sites(&mut self, sites: Vec<crate::drip_sites::Leaf>) {
+        if self.drip_sites != sites {
+            self.drip_sites = sites;
+            self.plant_revision = self.plant_revision.wrapping_add(1);
+        }
+    }
+
     fn ensure_settlement(&mut self) {
         let authored = self.living.authored;
         if self
@@ -1019,6 +1027,7 @@ impl RoomChunk {
             }
             self.foliage = None;
             self.pending_cover = None;
+            self.set_drip_sites(Vec::new());
             return Ok(());
         };
         let growth = self.living.rebuild && self.pending_cover.is_none();
@@ -1119,10 +1128,7 @@ impl RoomChunk {
                     self.layout.biome == 2 && vegetation.preset.is_none(),
                 );
             }
-            if self.plants != roots {
-                self.plants = roots;
-                self.plant_revision = self.plant_revision.wrapping_add(1);
-            }
+            self.plants = roots;
             let mut batch = habitat::grow_cover(&self.plants, detail, &self.context);
             self.fields.append(
                 &mut batch,
@@ -1188,12 +1194,19 @@ impl RoomChunk {
                     &self.terrain,
                     detail,
                     season,
+                    self.living.age,
+                    self.living.humidity,
                     &self.living.scars,
                 );
             }
             if !batch.indices.is_empty() {
                 // Organic surfaces split vertices at UV boundaries. Smooth
                 // their lighting across the split with the generator's welds.
+                let drip_sites = if detail >= Detail::Mid {
+                    crate::drip_sites::survey(&batch)
+                } else {
+                    Vec::new()
+                };
                 let normals = batch.normals();
                 let mut geometry = attribute_mesh(batch.positions, batch.wind, batch.indices)?;
                 geometry.set_attribute(
@@ -1214,7 +1227,7 @@ impl RoomChunk {
                             .map_err(|e| e.to_string())?,
                     ),
                 );
-                self.pending_cover = Some(Arc::new(geometry));
+                self.pending_cover = Some((Arc::new(geometry), drip_sites));
                 // Keep the current plants until the full-detail upload can
                 // use its own frame. Always fill a bare tile immediately.
                 if detail == Detail::Near && self.cover.is_some() && !budget.cold {
@@ -1225,7 +1238,8 @@ impl RoomChunk {
         if let Some(old) = self.cover.take() {
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
-        let Some(geometry) = self.pending_cover.take() else {
+        let Some((geometry, drip_sites)) = self.pending_cover.take() else {
+            self.set_drip_sites(Vec::new());
             return Ok(());
         };
         let handle = gpu
@@ -1241,6 +1255,7 @@ impl RoomChunk {
             .map_err(|e| e.to_string())?
             .receive_shadow = true;
         self.cover = Some(handle);
+        self.set_drip_sites(drip_sites);
         Ok(())
     }
 }
@@ -1773,6 +1788,7 @@ impl Inner {
             placements: Vec::new(),
             fields: habitat::FieldPlan::default(),
             plants: Vec::new(),
+            drip_sites: Vec::new(),
             plant_revision: 0,
             placement_authored: None,
             planting: None,

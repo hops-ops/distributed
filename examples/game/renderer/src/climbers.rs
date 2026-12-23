@@ -7,7 +7,7 @@ use crate::{
 };
 use distributed_game_world::botany::{
     pigment, train_climber, trained_climber_mesh, Colony as SurfaceColony, ColonyEdit, Detail,
-    Organ, Season, Species, SupportPath, SurfacePoint,
+    Organ, Root, Season, Species, SupportPath, SurfacePoint,
 };
 use game_sim::{
     arena::HALF,
@@ -73,6 +73,7 @@ struct Colony {
     species: Species,
     seed: u32,
     rank: f32,
+    moisture: f32,
 }
 
 fn chance(seed: u32, salt: u32) -> f32 {
@@ -146,6 +147,7 @@ fn colonies(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain)
             species,
             seed: key,
             rank,
+            moisture,
         });
     }
     out.sort_unstable_by(|a, b| b.rank.total_cmp(&a.rank).then(a.seed.cmp(&b.seed)));
@@ -153,6 +155,45 @@ fn colonies(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain)
 }
 
 impl Colony {
+    fn roots(
+        &self,
+        path: &SupportPath,
+        season: Season,
+        age: f32,
+        humidity: f32,
+        scar: distributed_game_world::ecology::woodland::Scar,
+    ) -> Vec<Root> {
+        // The perennial cordon grows to a seeded extent on its own wall.
+        // Seasonal leaf flush advances along it, while winter and fire
+        // retain the same anchored timber rather than moving the colony.
+        let extent = if chance(self.seed, 0x927) > 0.44 {
+            1.
+        } else {
+            0.66 + 0.28 * chance(self.seed, 0xc35)
+        };
+        let mut roots = train_climber(self.species, path, self.seed, extent, |_| false);
+        let count = roots.len().saturating_sub(1).max(1) as f32;
+        let recovery = (1. - scar.char * 1.35).max(0.);
+        let wetness = (self.moisture * 0.55 + humidity * 0.45).clamp(0., 1.);
+        let dormant = season == Season::Winter && self.species != Species::Ivy;
+        let evergreen = if season == Season::Winter { 0.79 } else { 1. };
+        let end = (0.60 + 0.40 * age) * (0.45 + 0.55 * recovery);
+        for (i, root) in roots.iter_mut().enumerate() {
+            let t = i as f32 / count;
+            let flush = ((end - t + 0.24) * 4.).clamp(0., 1.);
+            root.state.growth = if dormant {
+                0.
+            } else {
+                flush * evergreen * (0.78 + 0.22 * wetness)
+            };
+            root.state.maturity = 0.40 + 0.35 * age;
+            root.state.wetness = wetness;
+            root.state.recover(recovery, scar.char);
+            root.vigor = 0.48 + 0.48 * wetness;
+        }
+        roots
+    }
+
     fn guide(&self) -> SupportPath {
         let w = &self.wall;
         let x = self.along;
@@ -205,6 +246,10 @@ fn seasonal_color(mesh: &mut Cover, species: Species, season: Season) {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "surveyed walls and current vegetation climate"
+)]
 pub(crate) fn append(
     mesh: &mut Cover,
     ctx: &PitRoomContext,
@@ -212,6 +257,8 @@ pub(crate) fn append(
     terrain: &RoomTerrain,
     detail: Detail,
     season: Season,
+    age: f32,
+    humidity: f32,
     scars: &CoverScars,
 ) {
     let (level, budget) = match detail {
@@ -225,9 +272,6 @@ pub(crate) fn append(
     for colony in colonies(ctx, layout, terrain) {
         if count == max_colonies {
             break;
-        }
-        if season == Season::Winter && colony.species != Species::Ivy {
-            continue;
         }
         let path = colony.guide();
         if path.points.iter().any(|&[x, _, z]| !clear(layout, x, z))
@@ -243,14 +287,9 @@ pub(crate) fn append(
         // Keep the same ranked sites on approach. A dense first plant
         // should not evict a different one when the near tier loads.
         let share = (budget - added) / (max_colonies - count);
-        let mut roots = train_climber(colony.species, &path, colony.seed, 1., |_| false);
-        if let Some(root) = roots.first() {
-            let scar = scars.at([root.position[0], root.position[2]]);
-            let recovery = (1. - scar.char * 1.35).max(0.);
-            for root in &mut roots {
-                root.state.recover(recovery, scar.char);
-            }
-        }
+        let [x, _, z] = path.points[0];
+        let scar = scars.at([x, z]);
+        let roots = colony.roots(&path, season, age, humidity, scar);
         let mut patch = trained_climber_mesh(&roots, level, share);
         seasonal_color(&mut patch, colony.species, season);
         added += patch.triangle_count();
@@ -317,12 +356,16 @@ pub(crate) fn append_surface_colonies(
         if recovery <= 0.01 {
             continue;
         }
-        let wetness = (0.52 * moisture + 0.48 * humidity + 0.12 * wall.shade()).clamp(0., 1.);
-        let profile = if wetness > 0.54 {
+        // Species is established by the permanent substrate and shade,
+        // while weather changes the moisture of that same living surface.
+        let niche =
+            (0.76 * moisture + 0.20 * wall.shade() + 0.04 * chance(key, 0x57)).clamp(0., 1.);
+        let profile = if niche > 0.49 {
             (key % 3) as u8
         } else {
             (3 + key % 3) as u8
         };
+        let wetness = (0.52 * moisture + 0.48 * humidity + 0.12 * wall.shade()).clamp(0., 1.);
         let cap = ground > 0.76 || chance(key, 77) < 0.38;
         let cols = 7;
         let rows = if cap { 3 } else { 4 };
@@ -361,6 +404,9 @@ pub(crate) fn append_surface_colonies(
             }
         }
         let mut colony = SurfaceColony::from_mesh(&points, &indices);
+        for cell in &mut colony.cells {
+            cell.species = profile;
+        }
         // Begin on a few joint pockets, then propagate into the attached
         // neighbors. Reconstructing this age is independent of camera LOD.
         for idx in [cols + 1, (rows - 1) * cols + 3, cols + 5] {
@@ -373,19 +419,34 @@ pub(crate) fn append_surface_colonies(
                 },
             );
         }
-        let humidity = if season == Season::Winter {
-            wetness * 0.83
-        } else {
-            wetness
-        };
+        // Reconstruct perennial coverage from the local niche and age.
+        // A single shower changes pigment, not the colony's occupied cells.
+        let substrate = (0.42 + 0.45 * niche + 0.08 * wall.shade()).clamp(0., 1.);
         let iterations = ((5. + 28. * age.clamp(0., 1.)) * recovery).round() as usize;
         for _ in 0..iterations {
-            colony.advance(0.65, humidity);
+            colony.advance(0.65, substrate);
+        }
+        for cell in &mut colony.cells {
+            cell.moisture = if season == Season::Winter {
+                wetness * 0.83
+            } else {
+                wetness
+            };
         }
         let share = remaining.min(budget / limit + budget / 6);
         let mut patch = colony.mesh(level, key);
         if patch.triangle_count() > share {
             patch = colony.mesh(Detail::Stand, key);
+        }
+        if cap && season == Season::Winter {
+            // Frost collects on the sky-facing mat. Vertical sheltered
+            // patches preserve their living winter color beneath the rim.
+            let frost = 0.10 + 0.18 * humidity;
+            for color in patch.colors.as_chunks_mut::<3>().0 {
+                for (v, pale) in color.iter_mut().zip([0.75, 0.82, 0.86]) {
+                    *v += (pale - *v) * frost;
+                }
+            }
         }
         let cost = patch.triangle_count();
         if cost <= remaining {
@@ -416,6 +477,8 @@ mod tests {
             ground,
             detail,
             season,
+            0.9,
+            0.8,
             &CoverScars::default(),
         );
         cover
@@ -470,8 +533,58 @@ mod tests {
     }
 
     #[test]
+    fn seasonal_vines_keep_their_cordon_and_flush_on_seeded_nodes() {
+        use distributed_game_world::ecology::woodland::Scar;
+        for species in [Species::Ivy, Species::VirginiaCreeper, Species::BostonIvy] {
+            let colony = Colony {
+                wall: Wall {
+                    along_x: true,
+                    center: 10.,
+                    half_length: 6.,
+                    face: 19.6,
+                },
+                along: 9.,
+                ground: 0.1,
+                species,
+                seed: 8432,
+                rank: 1.,
+                moisture: 0.73,
+            };
+            let path = colony.guide();
+            let young = colony.roots(&path, Season::Spring, 0.1, 0.5, Scar::default());
+            let mature = colony.roots(&path, Season::Summer, 1., 0.8, Scar::default());
+            let winter = colony.roots(&path, Season::Winter, 1., 0.8, Scar::default());
+            let hot = colony.roots(&path, Season::Summer, 1., 0.8, Scar { char: 1., heat: 1. });
+            let positions = |roots: &[Root]| {
+                roots
+                    .iter()
+                    .map(|r| (r.position, r.seed))
+                    .collect::<Vec<_>>()
+            };
+            assert!(!young.is_empty());
+            assert_eq!(positions(&young), positions(&mature));
+            assert_eq!(positions(&mature), positions(&winter));
+            assert_eq!(positions(&mature), positions(&hot));
+            let growth = |roots: &[Root]| roots.iter().map(|r| r.state.growth).sum::<f32>();
+            assert!(growth(&young) < growth(&mature));
+            let winter_mesh = trained_climber_mesh(&winter, Detail::Far, 5000);
+            assert!(winter_mesh.organs.contains(&Organ::Stem));
+            assert!(trained_climber_mesh(&hot, Detail::Far, 5000)
+                .organs
+                .iter()
+                .all(|o| *o == Organ::Stem));
+            if species == Species::Ivy {
+                assert!(winter_mesh.organs.contains(&Organ::Leaf));
+            } else {
+                assert!(winter_mesh.organs.iter().all(|o| *o == Organ::Stem));
+            }
+        }
+    }
+
+    #[test]
     fn surface_colonies_follow_real_stone_and_grow_in_seed_order() {
         let mut found = false;
+        let mut weather_tint = false;
         for (x, y) in [(0, 0), (-1, -2), (1, 0), (3, 4), (-3, -1)] {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
@@ -480,7 +593,7 @@ mod tests {
             };
             let layout = pit_room(&ctx);
             let ground = terrain(&ctx);
-            let build = |age, scars: &CoverScars| {
+            let build = |age, humidity, scars: &CoverScars| {
                 let mut cover = Cover::default();
                 append_surface_colonies(
                     &mut cover,
@@ -489,18 +602,22 @@ mod tests {
                     &ground,
                     Detail::Near,
                     Season::Summer,
-                    0.9,
+                    humidity,
                     age,
                     scars,
                 );
                 cover
             };
             let clear = CoverScars::default();
-            let young = build(0., &clear);
-            let mature = build(1., &clear);
-            assert_eq!(mature, build(1., &clear));
+            let young = build(0., 0.9, &clear);
+            let mature = build(1., 0.9, &clear);
+            assert_eq!(mature, build(1., 0.9, &clear));
+            let dry = build(1., 0.05, &clear);
+            assert_eq!(mature.positions, dry.positions);
+            assert_eq!(mature.indices, dry.indices);
+            weather_tint |= mature.colors != dry.colors;
             let burnt = CoverScars::from_woodland(&"_".repeat(100));
-            assert_eq!(build(1., &burnt), Cover::default());
+            assert_eq!(build(1., 0.9, &burnt), Cover::default());
             assert!(mature.triangle_count() <= 2500);
 
             if young.triangle_count() == 0 {
@@ -546,6 +663,7 @@ mod tests {
             }
         }
         assert!(found);
+        assert!(weather_tint);
     }
 
     #[test]

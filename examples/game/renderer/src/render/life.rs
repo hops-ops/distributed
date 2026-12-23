@@ -129,7 +129,8 @@ impl RoomLife {
         self.forge = sample.forge;
         let crops = sample.crops;
         let grade = |v: f32| (v * 7.).floor() as i32;
-        let scars = habitat::CoverScars::from_woodland(&sample.trees);
+        let scars = habitat::CoverScars::from_woodland(&sample.trees)
+            .with_harvest_sites(&sample.trees, self.sites);
         self.rebuild |= self.crops.map(grade) != crops.map(grade) || self.scars != scars;
         self.scars = scars;
         self.trees.clone_from(&sample.trees);

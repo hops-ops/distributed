@@ -292,7 +292,7 @@ pub(crate) fn append_garden(
         let scar = scars.at(site.plot(index));
         let recovery = (1. - scar.char * 1.35).max(0.);
         for root in &mut roots {
-            apply_damage(root, recovery, scar.char);
+            apply_damage(root, recovery, scar);
         }
         for (i, root) in roots.iter().enumerate() {
             let level = match detail {
@@ -376,7 +376,7 @@ pub(crate) fn append_garden(
             root.height = root.height.min(0.48);
             root.state.season = season;
             let scar = scars.at([p[0], p[2]]);
-            apply_damage(&mut root, (1. - scar.char * 1.35).max(0.), scar.char);
+            apply_damage(&mut root, (1. - scar.char * 1.35).max(0.), scar);
             mesh.append(botany::get_plant_data(
                 &root,
                 if detail == Detail::Near {
@@ -528,6 +528,46 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn ready_cucumbers_survive_sparse_leaf_recovery_on_the_shared_canes() {
+        use distributed_game_world::ecology::woodland::Scar;
+        let terrain = RoomTerrain {
+            min_x: -20.,
+            min_y: -20.,
+            cell: 0.5,
+            nx: 81,
+            ny: 81,
+            heights: vec![0.; 81 * 81],
+        };
+        let site = GardenSite {
+            center: [7., -8.],
+            east_west: true,
+            seed: 39000,
+        };
+        let plot = 1;
+        assert_eq!(plot_species(&site, plot), Species::Cucumber);
+        let scar = Scar {
+            char: 2. / 7.,
+            heat: 0.,
+        };
+        assert!(!scar.harvest_blocked());
+        let mut roots = crops(&site, &terrain, plot, 1., Season::Winter);
+        assert_eq!(
+            roots.iter().map(|r| r.seed).collect::<Vec<_>>(),
+            [994578516, 2702224312, 4123342143]
+        );
+        for root in &mut roots {
+            apply_damage(root, 1. - scar.char * 1.35, scar);
+            assert!(root.state.growth < 0.62);
+            let ready = trellised_crop(root, &site, Detail::Near);
+            assert!(ready.organs.contains(&Organ::Fruit));
+            root.state.fruit = 0.;
+            let picked = trellised_crop(root, &site, Detail::Near);
+            assert!(!picked.organs.contains(&Organ::Fruit));
+            assert!(picked.organs.contains(&Organ::Stem));
+        }
+    }
+
+    #[test]
     fn diverse_plots_keep_crowns_stable_through_harvest_and_show_storage_cutaways() {
         let terrain = RoomTerrain {
             min_x: -20.,
@@ -574,7 +614,14 @@ mod tests {
                         );
                         assert!(!cover(picked).organs.contains(&Organ::Fruit));
                         let mut recovering = *root;
-                        apply_damage(&mut recovering, 1. - (2. / 7.) * 1.35, 2. / 7.);
+                        apply_damage(
+                            &mut recovering,
+                            1. - (2. / 7.) * 1.35,
+                            distributed_game_world::ecology::woodland::Scar {
+                                char: 2. / 7.,
+                                heat: 0.,
+                            },
+                        );
                         assert_eq!(recovering.state.fruit, 1.);
                         assert!(
                             cover(&recovering).organs.contains(&Organ::Fruit),
