@@ -113,6 +113,52 @@ impl Layers {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy)]
+struct ArrayTarget {
+    size: [u32; 2],
+    count: u32,
+    encoding: Option<Encoding>,
+    mip_levels: u32,
+    samples: u32,
+    is_2d: bool,
+    copy_dst: bool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl Layers {
+    fn capacity(self, reserved: u32, device_limit: u32) -> Result<u32, InvalidLayers> {
+        let count = self.count.checked_add(reserved).ok_or(InvalidLayers)?;
+        if count > device_limit.min(256) {
+            return Err(InvalidLayers);
+        }
+        Ok(count)
+    }
+
+    /// Perform all fallible checks before issuing any writes.
+    fn validate_target(
+        self,
+        target: ArrayTarget,
+        first: u32,
+        pixels: &[u8],
+    ) -> Result<(), InvalidLayers> {
+        self.validate(pixels)?;
+        if target.size != [self.side; 2]
+            || target.encoding != Some(self.encoding)
+            || target.mip_levels != self.side.ilog2() + 1
+            || target.samples != 1
+            || !target.is_2d
+            || !target.copy_dst
+            || first
+                .checked_add(self.count)
+                .is_none_or(|end| end > target.count)
+        {
+            return Err(InvalidLayers);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Layers {
     /// Upload a validated, complete mip chain to the mounted renderer. One
@@ -124,12 +170,24 @@ impl Layers {
         pixels: &[u8],
         address: wgpu::AddressMode,
     ) -> Result<three_rs_wasm::texture_gpu::GpuTexture, InvalidLayers> {
+        self.upload_reserved(gpu, pixels, address, 0)
+    }
+
+    /// As with [`Self::upload`], initialize a complete chain of the supplied
+    /// layers, leaving extra capacity at the tail for later replacements.
+    pub fn upload_reserved(
+        self,
+        gpu: &crate::gpu::GpuApp,
+        pixels: &[u8],
+        address: wgpu::AddressMode,
+        reserved: u32,
+    ) -> Result<three_rs_wasm::texture_gpu::GpuTexture, InvalidLayers> {
         self.validate(pixels)?;
         let renderer = gpu.renderer();
         let device = &renderer.device;
         let limits = device.limits();
+        let count = self.capacity(reserved, limits.max_texture_array_layers)?;
         if self.side > limits.max_texture_dimension_2d
-            || self.count > limits.max_texture_array_layers
             || !matches!(
                 address,
                 wgpu::AddressMode::Repeat
@@ -144,42 +202,16 @@ impl Layers {
             size: wgpu::Extent3d {
                 width: self.side,
                 height: self.side,
-                depth_or_array_layers: self.count,
+                depth_or_array_layers: count,
             },
             mip_level_count: self.side.ilog2() + 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: match self.encoding {
-                Encoding::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
-                Encoding::Linear => wgpu::TextureFormat::Rgba8Unorm,
-            },
+            format: self.format(),
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let mut start = 0;
-        for (mip, size) in self.sizes().enumerate() {
-            let end = start + self.bytes(size)?;
-            renderer.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: mip as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &pixels[start..end],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(size * 4),
-                    rows_per_image: Some(size),
-                },
-                wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: self.count,
-                },
-            );
-            start = end;
-        }
+        self.write_mips(&renderer.queue, &texture, 0, pixels);
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -198,6 +230,74 @@ impl Layers {
             view,
             sampler,
         })
+    }
+
+    /// Replace precisely this layout's layers, starting at `first`, in
+    /// every mip level of an existing compatible texture on this renderer.
+    pub fn replace(
+        self,
+        gpu: &crate::gpu::GpuApp,
+        texture: &wgpu::Texture,
+        first: u32,
+        pixels: &[u8],
+    ) -> Result<(), InvalidLayers> {
+        let target = ArrayTarget {
+            size: [texture.width(), texture.height()],
+            count: texture.depth_or_array_layers(),
+            encoding: match texture.format() {
+                wgpu::TextureFormat::Rgba8Unorm => Some(Encoding::Linear),
+                wgpu::TextureFormat::Rgba8UnormSrgb => Some(Encoding::Srgb),
+                _ => None,
+            },
+            mip_levels: texture.mip_level_count(),
+            samples: texture.sample_count(),
+            is_2d: texture.dimension() == wgpu::TextureDimension::D2,
+            copy_dst: texture.usage().contains(wgpu::TextureUsages::COPY_DST),
+        };
+        self.validate_target(target, first, pixels)?;
+        self.write_mips(&gpu.renderer().queue, texture, first, pixels);
+        Ok(())
+    }
+
+    fn format(self) -> wgpu::TextureFormat {
+        match self.encoding {
+            Encoding::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Encoding::Linear => wgpu::TextureFormat::Rgba8Unorm,
+        }
+    }
+
+    /// Called only with a complete, validated mip chain and layer range.
+    /// Validation has checked each size and the total, so no fallible
+    /// arithmetic or slice bounds remain after the first queue write.
+    fn write_mips(self, queue: &wgpu::Queue, texture: &wgpu::Texture, first: u32, pixels: &[u8]) {
+        let mut start = 0;
+        for (mip, size) in self.sizes().enumerate() {
+            let end = start + self.bytes(size).expect("validated mip byte count");
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: mip as u32,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: first,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels[start..end],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size * 4),
+                    rows_per_image: Some(size),
+                },
+                wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: self.count,
+                },
+            );
+            start = end;
+        }
     }
 }
 
@@ -231,5 +331,105 @@ mod tests {
         }
         let single = Layers::new(1, 1, Encoding::Linear).unwrap();
         assert_eq!(single.bake(vec![7; 4]), Ok(vec![7; 4]));
+    }
+
+    #[test]
+    fn reserved_capacity_is_checked_before_texture_allocation() {
+        let layers = Layers::new(4, 2, Encoding::Linear).unwrap();
+        assert_eq!(layers.capacity(0, 256), Ok(2));
+        assert_eq!(layers.capacity(5, 16), Ok(7));
+        assert_eq!(layers.capacity(254, 512), Ok(256));
+        assert_eq!(layers.capacity(255, 512), Err(InvalidLayers));
+        assert_eq!(layers.capacity(15, 16), Err(InvalidLayers));
+        assert_eq!(layers.capacity(0, 1), Err(InvalidLayers));
+        assert_eq!(layers.capacity(u32::MAX, u32::MAX), Err(InvalidLayers));
+    }
+
+    #[test]
+    fn replacement_preflights_every_dimension_and_the_complete_layer_range() {
+        let layers = Layers::new(4, 2, Encoding::Srgb).unwrap();
+        let pixels = layers.bake(vec![128; 128]).unwrap();
+        let target = ArrayTarget {
+            size: [4, 4],
+            count: 5,
+            encoding: Some(Encoding::Srgb),
+            mip_levels: 3,
+            samples: 1,
+            is_2d: true,
+            copy_dst: true,
+        };
+
+        for first in 0..=3 {
+            assert_eq!(layers.validate_target(target, first, &pixels), Ok(()));
+        }
+        assert_eq!(
+            layers.validate_target(target, 4, &pixels),
+            Err(InvalidLayers)
+        );
+        assert_eq!(
+            layers.validate_target(
+                ArrayTarget {
+                    count: u32::MAX,
+                    ..target
+                },
+                u32::MAX,
+                &pixels
+            ),
+            Err(InvalidLayers)
+        );
+        for invalid in [
+            ArrayTarget {
+                size: [4, 8],
+                ..target
+            },
+            ArrayTarget {
+                size: [2, 4],
+                ..target
+            },
+            ArrayTarget { count: 1, ..target },
+            ArrayTarget {
+                encoding: Some(Encoding::Linear),
+                ..target
+            },
+            ArrayTarget {
+                encoding: None,
+                ..target
+            },
+            ArrayTarget {
+                mip_levels: 2,
+                ..target
+            },
+            ArrayTarget {
+                mip_levels: 4,
+                ..target
+            },
+            ArrayTarget {
+                samples: 4,
+                ..target
+            },
+            ArrayTarget {
+                is_2d: false,
+                ..target
+            },
+            ArrayTarget {
+                copy_dst: false,
+                ..target
+            },
+        ] {
+            assert_eq!(
+                layers.validate_target(invalid, 0, &pixels),
+                Err(InvalidLayers)
+            );
+        }
+        assert_eq!(
+            layers.validate_target(target, 0, &pixels[..pixels.len() - 1]),
+            Err(InvalidLayers)
+        );
+        let mut trailing = pixels;
+        trailing.push(128);
+        assert_eq!(
+            layers.validate_target(target, 0, &trailing),
+            Err(InvalidLayers)
+        );
     }
 }
