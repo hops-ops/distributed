@@ -64,6 +64,9 @@ mod region;
 mod render;
 #[cfg(any(target_arch = "wasm32", test))]
 mod textures;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/water/contact.rs"]
+mod water_contact;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use glam::DVec3 as Vector3;

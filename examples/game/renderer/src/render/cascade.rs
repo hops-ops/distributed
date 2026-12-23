@@ -370,7 +370,7 @@ impl RoomCascade {
                 |p| {
                     let (owner, local) = living::water_owner(&self.ctx, p);
                     let room = rooms.get(&(owner.x, owner.y))?;
-                    let (bed, _) = room.terrain.surface(local[0], local[1])?;
+                    let bed = room.living.support(&room.terrain, local[0], local[1])?;
                     let field = room.living.field;
                     let contact = living::WaterContact::at(
                         &owner,

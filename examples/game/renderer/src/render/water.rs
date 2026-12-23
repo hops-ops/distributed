@@ -1,6 +1,8 @@
 //! One spectral ocean and a bounded cache of room-local shoreline histories.
 //! The collision simulation still owns every floor and actor position.
 use super::*;
+mod contact;
+use contact::GroundWater;
 mod fft;
 mod grid;
 pub(super) use grid::Grid;
@@ -476,10 +478,13 @@ impl WaterRenderer {
             self.actors.remove(&entity.k);
             return;
         }
-        let level_at = |x, y| room.living.field.at(game_sim::mobpit::living::uv([x, y]));
-        let ground = sample_height(&room.terrain, entity.x, entity.y);
-        let level = level_at(entity.x, entity.y);
-        let depth = if ground < -100. { -3. } else { level - ground };
+        let water_at = |x, y| GroundWater {
+            level: room.living.field.at(game_sim::mobpit::living::uv([x, y])),
+            bed: room.living.support(&room.terrain, x, y),
+        };
+        let center = water_at(entity.x, entity.y);
+        let depth = center.depth();
+        let lift = center.lift(feet);
         let position = hydrology::phase(&room.context, entity.x, entity.y).map(|p| p * ROOM_SIZE);
         let priority = if entity.mine {
             Priority::Local
@@ -499,7 +504,7 @@ impl WaterRenderer {
         let sample = WalkerSample {
             position,
             depth,
-            lift: (feet - ground).max(0.),
+            lift,
             radius,
             time: self.real_time,
             priority,
@@ -509,46 +514,42 @@ impl WaterRenderer {
         } else {
             contact.walker.observe(sample, PHASE_PERIOD)
         };
-        let swing =
-            entity.mine && entity.swing > contact.swing && depth > 0.25 && feet - ground < 0.18;
+        let swing = entity.mine && entity.swing > contact.swing && depth > 0.25 && lift < 0.18;
         contact.swing = entity.swing;
         contact.seen = self.real_time;
         if let Some(mut event) = observed {
             // An alternating foot can be on the bank while the other is
             // submerged. Centre the disturbance on its wet support.
-            let offset = interaction::delta(event.position, position, PHASE_PERIOD);
+            let mut offset = interaction::delta(event.position, position, PHASE_PERIOD);
             let [x, y] = [entity.x + offset[0], entity.y + offset[1]];
-            let support = room
-                .terrain
-                .surface(x, y)
-                .map(|(bed, _)| (level_at(x, y), bed));
-            let (impact_level, impact_depth) = match support {
-                Some((surface, bed)) if surface - bed >= 0.018 => (surface, surface - bed),
-                _ => {
-                    event.position = position;
-                    (level, depth)
-                }
-            };
+            let mut impact = water_at(x, y);
+            if impact.depth() < 0.018 {
+                event.position = position;
+                offset = [0.; 2];
+                impact = center;
+            }
+            let impact_depth = impact.depth();
             if entity.mine {
                 self.footfall = Footfall {
                     id: self.footfall.id.wrapping_add(1).max(1),
                     born: self.real_time,
                     strength: event.strength,
-                    depth: if mode == SWIM { depth.min(0.3) } else { depth },
+                    depth: if mode == SWIM {
+                        impact_depth.min(0.3)
+                    } else {
+                        impact_depth
+                    },
                     speed: event.velocity[0].hypot(event.velocity[1]),
                     offset,
                 };
             }
-            self.contact(event, priority, impact_depth, impact_level);
+            self.contact(event, priority, impact_depth, impact.level);
         }
         if swing {
             let direction = [entity.face.cos(), entity.face.sin()];
             let [x, y] = [entity.x + direction[0] * 0.9, entity.y + direction[1] * 0.9];
-            let level = level_at(x, y);
-            let depth = room
-                .terrain
-                .surface(x, y)
-                .map_or(-3., |(bed, _)| level - bed);
+            let support = water_at(x, y);
+            let depth = support.depth();
             if x.abs() < HALF && y.abs() < HALF && depth > 0.04 {
                 self.contact(
                     Impact {
@@ -561,7 +562,7 @@ impl WaterRenderer {
                     },
                     Priority::Strike,
                     depth,
-                    level,
+                    support.level,
                 );
             }
         }

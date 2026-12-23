@@ -2544,15 +2544,12 @@ impl Inner {
                         let x = (first[0] - f64::from(rx) * f64::from(ROOM_SIZE)) as f32;
                         let y = (first[1] - f64::from(ry) * f64::from(ROOM_SIZE)) as f32;
                         let level = room.living.field.at(game_sim::mobpit::living::uv([x, y]));
-                        if first[2] <= f64::from(level) + 0.14 {
-                            env.water.impact(
-                                &room.context,
-                                x,
-                                y,
-                                sample_height(&room.terrain, x, y),
-                                level,
-                                1.65,
-                            );
+                        if let Some(bed) = room
+                            .living
+                            .support(&room.terrain, x, y)
+                            .filter(|h| *h < level && first[2] <= f64::from(level) + 0.14)
+                        {
+                            env.water.impact(&room.context, x, y, bed, level, 1.65);
                         }
                     }
                 }
