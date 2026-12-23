@@ -102,6 +102,11 @@ pub struct VortexState {
     pub tip: f64,
 }
 
+/// Stable column bend phase derived from the complete vortex seed.
+pub fn seed_phase(seed: u32) -> f64 {
+    f64::from(seed.wrapping_mul(0x9e37_79b9)) / 4294967296. * TAU
+}
+
 impl Vortex {
     pub fn new(config: VortexConfig) -> Result<Self, VortexError> {
         let path = &config.path;
@@ -133,7 +138,7 @@ impl Vortex {
         {
             return Err(VortexError::InvalidColumn);
         }
-        let phase = f64::from(config.seed.wrapping_mul(0x9e37_79b9)) / 4294967296. * TAU;
+        let phase = seed_phase(config.seed);
         Ok(Self { config, phase })
     }
 
@@ -362,10 +367,32 @@ pub fn debris_at(
     now: &VortexState,
     ground_at: Option<&dyn Fn(DVec2) -> f64>,
 ) -> Option<Debris> {
+    debris_sample(vortex.config.seed, index, time, now, |birth| {
+        if let Some(ground) = ground_at {
+            vortex.at_ground(birth, ground)
+        } else {
+            vortex.at(birth)
+        }
+    })
+}
+
+/// Seeded debris in an instantaneous host-supplied vortex. The birth life
+/// parameters are held for this short flight while the column moves.
+pub fn debris_at_state(seed: u32, index: u32, now: &VortexState) -> Option<Debris> {
+    debris_sample(seed, index, now.time, now, |_| Some(*now))
+}
+
+fn debris_sample(
+    seed: u32,
+    index: u32,
+    time: f64,
+    now: &VortexState,
+    birth: impl FnOnce(f64) -> Option<VortexState>,
+) -> Option<Debris> {
     if !time.is_finite() {
         return None;
     }
-    let id = vortex.config.seed.wrapping_mul(7919).wrapping_add(index);
+    let id = seed.wrapping_mul(7919).wrapping_add(index);
     let life = 3.2 + 4.6 * random(id, 1);
     let clock = time / life + random(id, 2);
     let cycle = clock.floor();
@@ -377,11 +404,7 @@ pub fn debris_at(
             k,
         )
     };
-    let start = if let Some(ground) = ground_at {
-        vortex.at_ground(time - age, ground)?
-    } else {
-        vortex.at(time - age)?
-    };
+    let start = birth(time - age)?;
     if roll(3) >= start.dust {
         return None;
     }
@@ -455,6 +478,37 @@ mod tests {
             ..VortexConfig::default()
         }
     }
+    #[test]
+    fn snapshot_debris_matches_a_constant_track_and_uses_the_full_seed() {
+        let seed = 0xd590_4af5;
+        let vortex = Vortex::new(VortexConfig {
+            seed,
+            path: vec![TrackKey {
+                time: 0.,
+                center: dvec2(-40_000_000., 40_000_000.),
+            }],
+            life: vec![LifeKey {
+                time: 0.,
+                wind: 54.,
+                radius: 9.8,
+                moisture: 0.86,
+            }],
+            cloud_base: 63.,
+            ..VortexConfig::default()
+        })
+        .unwrap();
+        let t = 1_798_011_000.25;
+        let state = vortex.at(t).unwrap();
+        let mut varied = false;
+        for i in 0..360 {
+            let snapshot = debris_at_state(seed, i, &state);
+            assert_eq!(snapshot, debris_at(&vortex, i, t, &state, None));
+            varied |= snapshot != debris_at_state(seed ^ 0x8000_0000, i, &state);
+        }
+        assert!(varied);
+        assert_ne!(seed_phase(seed), seed_phase(seed ^ 0x8000_0000));
+    }
+
     #[test]
     fn vortex_matches_reference_and_is_independent_of_time_order() {
         let v = Vortex::new(shape()).unwrap();

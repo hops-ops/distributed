@@ -21,8 +21,8 @@ fn column(h:f32)->vec4<f32>{
     let bow=s*(.35+.65*s);
     let swing=vortex.bend.z*s*(1.35-.5*s);
     let center=vortex.foot.xz+vortex.bend.xy*bow+swing*vec2(
-        sin(3.1*s+.37*vortex.foot.w+vortex.bend.w),
-        sin(2.6*s-.29*vortex.foot.w+1.7*vortex.bend.w+1.2));
+        sin(3.1*s+vortex.motion.x),
+        sin(2.6*s+vortex.motion.y));
     let radius=vortex.form.y*(1.+1.1*s);
     let wind=vortex.form.x*(1.-.22*s);
     let angle=9.81*max(0.,span-h)/vortex.form.z/max(.000001,wind*wind);
@@ -36,13 +36,24 @@ fn turn(rel:vec2<f32>,h:f32,rate:f32,age:f32,seed:f32,scale:f32)->vec2<f32>{
     return grain(p)*.68+grain(p*3.1+.37)*.32;
 }
 fn swirl(rel:vec2<f32>,h:f32,rate:f32,scale:f32)->vec2<f32>{
-    let t=vortex.foot.w/4.6;
-    let f=fract(t);
-    let g=fract(t+.5);
+    let f=vortex.foot.w;
+    let g=fract(f+.5);
     let w=1.-abs(2.*f-1.);
-    let a=turn(rel,h,rate,(f-.5)*4.6,floor(t)*3.7,scale);
-    let b=turn(rel,h,rate,(g-.5)*4.6,floor(t+.5)*3.7+51.3,scale);
+    let a=turn(rel,h,rate,(f-.5)*4.6,vortex.motion.z,scale);
+    let b=turn(rel,h,rate,(g-.5)*4.6,vortex.motion.w,scale);
     return (mix(b,a,w)-.5)*inverseSqrt(w*w+(1.-w)*(1.-w))+.5;
+}
+fn contact_texel(p:vec2<u32>)->vec2<f32>{
+    let i=p.y*5u+p.x;
+    let packed=vortex.ground[i/2u];
+    return select(packed.xy,packed.zw,i%2u==1u);
+}
+fn ground_at(p:vec2<f32>)->vec2<f32>{
+    let uv=clamp((p-vortex.foot.xz)/max(1.,vortex.contact.x)+2.,vec2(0.),vec2(4.));
+    let i=min(vec2<u32>(floor(uv)),vec2(3u));
+    let f=uv-vec2<f32>(i);
+    return mix(mix(contact_texel(i),contact_texel(i+vec2(1u,0u)),f.x),
+               mix(contact_texel(i+vec2(0u,1u)),contact_texel(i+vec2(1u,1u)),f.x),f.y);
 }
 fn chord(rel:vec2<f32>,toward:vec2<f32>,radius:f32)->f32{
     let b=dot(rel,toward);
@@ -59,10 +70,10 @@ fn march(ray:vec3<f32>,offset:f32)->VolumeHit{
     var start=.12;
     var stop=1200.;
     if abs(ray.y)>.00001 {
-        let a=(vortex.foot.y-eye.y)/ray.y;
+        let a=(vortex.foot.y+vortex.contact.y-eye.y)/ray.y;
         let b=(vortex.foot.y+span*1.18-eye.y)/ray.y;
         start=max(start,min(a,b)); stop=min(stop,max(a,b));
-    } else if eye.y<vortex.foot.y || eye.y>vortex.foot.y+span*1.18 {return VolumeHit(vec4(0.),0.);}
+    } else if eye.y<vortex.foot.y+vortex.contact.y || eye.y>vortex.foot.y+span*1.18 {return VolumeHit(vec4(0.),0.);}
     let side=eye.xz-vortex.foot.xz;
     let aa=dot(ray.xz,ray.xz);
     let bb=dot(side,ray.xz);
@@ -94,9 +105,14 @@ fn march(ray:vec3<f32>,offset:f32)->VolumeHit{
         let s=h/span;
         let soft=R*(.16+.5*smoothstep(.45,1.,s));
         let dust_top=R*(1.5+1.1*vortex.form.w);
-        let dust_ring=R*(1.05+.62*h/R);
-        let skirt=R*(1.6+3.4*exp(-h/(R*.3)));
-        let outer_dust=select(0.,max(dust_ring*1.75,skirt),h<dust_top*1.7 && vortex.form.w>.001);
+        var contact=vec2(0.,vortex.contact.w);
+        if h<dust_top*1.7+vortex.contact.z {contact=ground_at(point.xz);}
+        let above=point.y-vortex.foot.y-contact.x;
+        let dust_h=max(0.,above);
+        let ground_mask=smoothstep(-.12,.07,above);
+        let dust_ring=R*(1.05+.62*dust_h/R);
+        let skirt=R*(1.6+3.4*exp(-dust_h/(R*.3)));
+        let outer_dust=select(0.,max(dust_ring*1.75,skirt),dust_h<dust_top*1.7 && vortex.form.w>.001);
         let lid=R*6.5*smoothstep(.62,.9,s);
         let gap=r-max(max(axis.w+soft,lid),outer_dust);
         var stride=max(fine,gap*.55);
@@ -106,7 +122,7 @@ fn march(ray:vec3<f32>,offset:f32)->VolumeHit{
             let n=swirl(rel,h,rate,.0105*pow(38./R,.8));
             let ragged=n.x*.62+n.y*.38;
             let body=smoothstep(0.,soft,axis.w-r+soft*(1.9*ragged-.75))*step(.01,axis.w);
-            let wide=grain(vec3(rel.x,h*1.4,rel.y)*(.0036*pow(38./R,.8))+vec3(vortex.foot.w*.002,0.,.4));
+            let wide=grain(vec3(rel.x,h*1.4,rel.y)*(.0036*pow(38./R,.8))+vec3(vortex.bend.w,0.,.4));
             let outer=r/(R*6.5);
             let hang=smoothstep(.68+.24*outer,.98,s+.5*(wide.y-.5)+.2*(ragged-.5));
             let wall=hang*(1.-smoothstep(.2,.95,outer+.7*(wide.x-.5)))*smoothstep(.3,.62,wide.x*.6+ragged*.4+.1);
@@ -115,13 +131,13 @@ fn march(ray:vec3<f32>,offset:f32)->VolumeHit{
             if outer_dust>0. {
                 let g=r/dust_ring;
                 let ring=exp(-5.2*(g-.95)*(g-.95))+.4*(1.-smoothstep(.4,1.1,g));
-                let lift=exp(-1.5*(h/dust_top)*(h/dust_top));
-                let low=exp(-h/(R*.16))*(1.-smoothstep(.35,1.,r/skirt));
+                let lift=exp(-1.5*(dust_h/dust_top)*(dust_h/dust_top));
+                let low=exp(-dust_h/(R*.16))*(1.-smoothstep(.35,1.,r/skirt));
                 dust=(ring*lift+.8*low)*smoothstep(.39,.68,ragged+.12*lift)*vortex.form.w;
             }
             let hollow=mix(1.,smoothstep(.5,.95,r/max(1.,axis.w)+.5*(ragged-.5)),within);
-            let kc=cloud*.075*38./R*hollow;
-            let kd=dust*.085*38./R*hollow;
+            let kc=cloud*.075*38./R*hollow*ground_mask;
+            let kd=dust*.085*38./R*hollow*ground_mask;
             let k=kc+kd;
             if k>.00002 {
                 let through=chord(rel,sun_flat,max(1.,axis.w))*sun_slant;
@@ -136,7 +152,8 @@ fn march(ray:vec3<f32>,offset:f32)->VolumeHit{
                 let spark=vec3(.53,.70,1.)*vortex.flash.w*(.3+1.3*ragged)/(1.+pow(flash_distance/62.,2.));
                 let bright=warm*direct*phase*(.18+.72*vortex.sun.w)+spark;
                 let white=sky+bright*.8;
-                let earth=dust_colour*(sky*2.5+bright);
+                let surface_tint=mix(dust_colour,vec3(.62,.75,.80),contact.y);
+                let earth=surface_tint*(sky*2.5+bright);
                 let col=(white*kc+earth*kd)/k;
                 let take=1.-exp(-k*fine);
                 light+=col*(clear*take);reach+=clear*take*t;clear*=1.-take;

@@ -4,9 +4,13 @@
 use super::*;
 use crate::discharge::Flash;
 use crate::room_memory::Snapshot;
+use crate::storm_contact::{self, Contact, ContactGrid, ContactHistory};
 use distributed_game_world::{
     ecology::{woodland::Scar, Front, WaterField},
-    weather::{storm::Strike, vortex::VortexState},
+    weather::{
+        storm::Strike,
+        vortex::{seed_phase, VortexState},
+    },
 };
 use game_sim::mobpit::living::{self, Sites, Workshop};
 
@@ -173,6 +177,38 @@ impl RoomLife {
     }
 }
 
+/// Use the already streamed terrain when available. The broad regional
+/// survey gives a conservative contact for a cold room beyond the window.
+fn vortex_surface(
+    seed: u32,
+    rooms: &HashMap<(i32, i32), RoomChunk>,
+    point: [f64; 2],
+    seconds: f64,
+) -> Contact {
+    let (key, p) = storm_contact::owner(point);
+    if let Some(room) = rooms.get(&key) {
+        let bed = room.terrain.surface(p[0], p[1]).map_or(0., |s| s.0);
+        let level = room.living.field.at(living::uv(p));
+        let frozen = level - bed > 0.035
+            && !room.living.broken(p)
+            && living::ice_thickness(&room.context, p, seconds) > 0.;
+        return Contact::surface(bed, level, frozen);
+    }
+    let water = game_sim::mobpit::drainage::survey(seed, key, p[0], p[1]);
+    let basin = game_sim::mobpit::drainage::BASIN;
+    if water.depth <= 0. {
+        return Contact::surface(0., basin.level(), false);
+    }
+    let ctx = PitRoomContext {
+        seed,
+        x: key.0,
+        y: key.1,
+    };
+    let level = living::water_field(&ctx, (seconds * 4.).floor() * 0.25).at(living::uv(p));
+    let bed = -basin.incision(water.depth);
+    Contact::surface(bed, level, living::ice_thickness(&ctx, p, seconds) > 0.)
+}
+
 #[derive(Default)]
 pub(super) struct Clock {
     pub seconds: f64,
@@ -185,6 +221,7 @@ pub(super) struct Clock {
     preview: f64,
     preview_origin: Option<[f64; 2]>,
     storm_at: Option<[f64; 2]>,
+    vortex_contact: ContactHistory,
     target: f64,
     epoch: u32,
 }
@@ -218,6 +255,7 @@ impl Clock {
             self.preview = 0.;
             self.preview_origin = None;
             self.storm_at = None;
+            self.vortex_contact.clear();
         }
         self.mode = mode;
         self.seasonal = seasonal;
@@ -260,20 +298,42 @@ impl Clock {
             wind = 14.;
         }
         let range = (observer[0] - vortex[0]).hypot(observer[1] + vortex[1]);
-        let tornado = (range < 142. && !self.reduced).then(|| VortexState {
-            center: vortex.into(),
-            ground_y: 0.,
-            wind: 54.,
-            radius: 9.8,
-            moisture: 0.86,
-            time: self.seconds.rem_euclid(8192.),
-            cloud_base: 63.,
-            lean: [6.3, -3.4].into(),
-            sway: 1.7,
-            phase: f64::from(seen.id % 19),
-            dust: 0.67,
-            tip: 0.,
-        });
+        let seed = if preview {
+            let p = self.preview_origin.unwrap_or(observer);
+            let ((x, y), _) = storm_contact::owner(flip(p));
+            game_sim::grid::mix(ctx.seed, 0x81ba_64c1, x, y)
+        } else {
+            seen.id
+        };
+        let time = if preview { self.preview } else { self.seconds };
+        let mut contact = None;
+        let tornado = if range < 142. && !self.reduced {
+            let mut ground = ContactGrid::survey(vortex, 9.8, |point| {
+                vortex_surface(ctx.seed, rooms, point, self.seconds)
+            });
+            let core = self
+                .vortex_contact
+                .sample(seed, vortex, time, ground.core());
+            ground.settle(core);
+            contact = Some(ground);
+            Some(VortexState {
+                center: vortex.into(),
+                ground_y: f64::from(core.height),
+                wind: 54.,
+                radius: 9.8,
+                moisture: 0.86,
+                time,
+                cloud_base: 63.,
+                lean: [6.3, -3.4].into(),
+                sway: 1.7,
+                phase: seed_phase(seed),
+                dust: 0.67,
+                tip: 0.,
+            })
+        } else {
+            self.vortex_contact.clear();
+            None
+        };
         self.storm_at = tornado.map(|_| [vortex[0], -vortex[1]]);
         let flash = if preview {
             let target = room.living.sites.tree.unwrap_or([6., 8.]);
@@ -312,6 +372,8 @@ impl Clock {
             rain: 1.,
             wind: wind.min(18.),
             tornado,
+            tornado_seed: seed,
+            contact,
             strike: flash.map(|f| f.source),
             strike_ground_y: flash.map_or(0., |f| f.elevation),
             elapsed: self.seconds,

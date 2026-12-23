@@ -5,13 +5,14 @@ use super::*;
 use distributed_game_three::three_rs_wasm::compute::ComputeKernel;
 use distributed_game_world::weather::{
     storm::Strike,
-    vortex::{column, debris_at, LifeKey, TrackKey, Vortex, VortexConfig, VortexState},
+    vortex::{column, debris_at_state, VortexState},
 };
 
 const WIDTH: u32 = 192;
 const HEIGHT: u32 = 224;
 const DEBRIS: u32 = 360;
-const VECTORS: usize = 12;
+use crate::storm_contact::{self, ContactGrid};
+const VECTORS: usize = 14 + storm_contact::PACKED;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StormFrame {
@@ -22,6 +23,8 @@ pub(crate) struct StormFrame {
     pub rain: f32,
     pub wind: f32,
     pub tornado: Option<VortexState>,
+    pub tornado_seed: u32,
+    pub contact: Option<ContactGrid>,
     pub strike: Option<Strike>,
     pub strike_ground_y: f64,
     pub elapsed: f64,
@@ -282,9 +285,9 @@ impl Tornado {
         origin: Vector3,
         cycle: &atmosphere::SkyCycle,
     ) -> Result<(), String> {
-        let Some(state) = storm
-            .and_then(|s| s.tornado)
-            .filter(|s| s.wind > 8. && s.radius > 0. && s.cloud_base > s.ground_y)
+        let Some((state, seed, contact)) = storm
+            .and_then(|s| Some((s.tornado?, s.tornado_seed, s.contact?)))
+            .filter(|(s, _, _)| s.wind > 8. && s.radius > 0. && s.cloud_base > s.ground_y)
         else {
             return self.hide(gpu);
         };
@@ -318,8 +321,11 @@ impl Tornado {
         let s = cycle.sun;
         let stroke = cycle.weather.stroke;
         let flash = stroke.source.cloud - origin;
-        let values = [
-            horizontal.extend(state.time).as_vec4().to_array(),
+        let (motion, swirl, wide) = storm_contact::motion(seed, state.time, state.phase);
+        let (surface, ground) = contact.packed();
+        let mut values = [[0.; 4]; VECTORS];
+        values[..12].copy_from_slice(&[
+            horizontal.extend(f64::from(swirl)).as_vec4().to_array(),
             [
                 state.wind as f32,
                 state.radius as f32,
@@ -330,7 +336,7 @@ impl Tornado {
                 state.lean.x as f32,
                 state.lean.y as f32,
                 state.sway as f32,
-                state.phase as f32,
+                wide,
             ],
             [
                 state.cloud_base as f32,
@@ -351,7 +357,10 @@ impl Tornado {
                 s.sunset as f32,
                 cycle.weather.conditions.rain as f32,
             ],
-        ];
+        ]);
+        values[12] = motion;
+        values[13] = surface;
+        values[14..].copy_from_slice(&ground);
         self.frame
             .write(gpu.renderer(), 0, &bytes(&values))
             .map_err(|e| e.to_string())?;
@@ -362,44 +371,32 @@ impl Tornado {
             .get_mut(self.volume)
             .map_err(|e| e.to_string())?
             .visible = true;
-        self.debris(gpu, &state, origin, eye, fade)
+        self.debris(gpu, &state, seed, &contact, origin, eye, fade)
     }
 
     fn debris(
         &mut self,
         gpu: &mut GpuApp,
         state: &VortexState,
+        seed: u32,
+        ground: &ContactGrid,
         origin: Vector3,
         eye: Vector3,
         fade: f64,
     ) -> Result<(), String> {
         self.bytes.clear();
         if state.dust > 0.02 {
-            // The authoritative snapshot supplies instantaneous life and
-            // column position. The original debris sampler uses these to
-            // position each short-lived spiral in the moving column.
-            let vortex = Vortex::new(VortexConfig {
-                path: vec![TrackKey {
-                    time: 0.,
-                    center: state.center,
-                }],
-                life: vec![LifeKey {
-                    time: 0.,
-                    wind: state.wind,
-                    radius: state.radius,
-                    moisture: state.moisture,
-                }],
-                cloud_base: state.cloud_base,
-                lean: state.lean,
-                sway: state.sway / state.radius,
-                seed: state.phase.to_bits() as u32,
-            })
-            .map_err(|e| e.to_string())?;
             let world_eye = eye + origin;
             for index in 0..DEBRIS {
-                let Some(p) = debris_at(&vortex, index, state.time, state, None) else {
+                let Some(p) = debris_at_state(seed, index, state) else {
                     continue;
                 };
+                let contact = ground.at([p.position.x, p.position.z]);
+                let clearance = p.position.y - f64::from(contact.height);
+                if clearance < 0.025 {
+                    continue;
+                }
+                let spray = contact.water > 0.5;
                 let c = column(state, p.height);
                 let delta = p.position - Vector3::new(c.center.x, p.position.y, c.center.y);
                 let direction =
@@ -409,16 +406,17 @@ impl Tornado {
                     continue;
                 }
                 let pos = p.position - origin;
-                let size = 0.035 + p.size * p.size * 0.28 + p.heavy * 0.045;
+                let size = (0.035 + p.size * p.size * 0.28 + p.heavy * 0.045)
+                    * if spray { 0.58 } else { 1. };
                 for value in [
                     pos.x,
                     pos.y,
                     pos.z,
-                    fade * p.appear,
+                    fade * p.appear * (clearance / 0.24).min(1.) * if spray { 0.77 } else { 1. },
                     size,
                     p.spin_a,
                     p.spin_b,
-                    p.pick,
+                    p.pick + if spray { 1. } else { 0. },
                 ] {
                     self.bytes.extend_from_slice(&(value as f32).to_le_bytes());
                 }
