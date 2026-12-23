@@ -88,9 +88,89 @@ pub fn substrate(seed: u32) -> Surface {
     out
 }
 
+/// River-worn pebbles and mineral grit. RG carries signed normals in the
+/// plane of the bank. B records relief and A the stone value or its contact
+/// shadow. Stamp across both edges so even the largest stones wrap cleanly.
+pub fn alluvium(seed: u32) -> Vec<u8> {
+    let mut tile = vec![[128, 128, 0, 128]; SIDE * SIDE];
+    let n = SIDE as f32;
+    for i in 0..950_u32 {
+        let key = variation(i ^ seed);
+        let random = |salt: u32| (variation(key ^ salt) >> 8) as f32 / 16_777_216.;
+        let x = n * random(1);
+        let y = n * random(2);
+        let clustering = noise(seed, x / n, y / n, 5);
+        if clustering < 0.12 + 0.36 * random(3) {
+            continue;
+        }
+        let radius = if i < 92 {
+            3.6 + random(4) * 5.4
+        } else {
+            0.74 + random(4).powi(3) * 2.42
+        };
+        let width = radius * (0.46 + random(5) * 0.54);
+        let (sn, cs) = (random(6) * std::f32::consts::TAU).sin_cos();
+        let bound = (radius * 1.48).ceil() as i32;
+        let value = 59. + random(7) * 174.;
+        for dy in -bound..=bound {
+            for dx in -bound..=bound {
+                let px = x.floor() as i32 + dx;
+                let py = y.floor() as i32 + dy;
+                let u = px as f32 + 0.5 - x;
+                let v = py as f32 + 0.5 - y;
+                let a = (cs * u + sn * v) / radius;
+                let b = (-sn * u + cs * v) / width;
+                // Slightly flattened, chipped ends on a rounded ellipse.
+                let d2 = (a * a + b * b) * (1. + 0.11 * a * b - 0.14 * a);
+                if d2 > 2.08 {
+                    continue;
+                }
+                let at = py.rem_euclid(SIDE as i32) as usize * SIDE
+                    + px.rem_euclid(SIDE as i32) as usize;
+                let texel = &mut tile[at];
+                if d2 >= 1. {
+                    if texel[2] == 0 {
+                        texel[3] = texel[3].min((61. + (d2 - 1.) * 65.) as u8);
+                    }
+                    continue;
+                }
+                let z = (1. - d2).sqrt().min(0.84);
+                let rise = (z * (0.74 + 0.03 * radius) * 255.) as u8;
+                if rise <= texel[2] {
+                    continue;
+                }
+                let bevel = (1.23 - z) * 106.;
+                *texel = [
+                    (127.5 + bevel * (cs * a - sn * b)) as u8,
+                    (127.5 + bevel * (sn * a + cs * b)) as u8,
+                    rise,
+                    value as u8,
+                ];
+            }
+        }
+    }
+    tile.into_flattened()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alluvium_produces_reproducible_stones_and_crevices() {
+        let tile = alluvium(13);
+        assert_eq!(tile.len(), SIDE * SIDE * 4);
+        assert_eq!(tile, alluvium(13));
+        assert_ne!(tile, alluvium(29));
+        let (texels, _) = tile.as_chunks::<4>();
+        let stones = texels.iter().filter(|p| p[2] > 64).count();
+        assert!((2200..13500).contains(&stones), "{stones} central texels");
+        assert!(texels.iter().any(|p| p[2] == 0 && p[3] < 100));
+        for c in 0..2 {
+            assert!(texels.iter().any(|p| p[c] > 200 && p[2] > 0));
+            assert!(texels.iter().any(|p| p[c] < 50 && p[2] > 0));
+        }
+    }
+
     #[test]
     fn relief_tiles_and_maps_share_the_same_raster() {
         for i in 0..SIDE {

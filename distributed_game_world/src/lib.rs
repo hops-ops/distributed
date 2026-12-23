@@ -190,9 +190,22 @@ pub fn ground_cover(
     plants
 }
 
+#[cfg(feature = "presentation")]
+pub mod architecture;
+#[cfg(feature = "presentation")]
+pub mod botany;
+#[cfg(feature = "presentation")]
+pub mod caldera;
+#[cfg(feature = "presentation")]
 pub mod combustion;
+#[cfg(feature = "presentation")]
+pub mod horizon;
+#[cfg(feature = "presentation")]
+pub mod sound;
+#[cfg(feature = "presentation")]
 pub mod surface;
 pub mod water;
+#[cfg(feature = "presentation")]
 pub mod weather;
 
 #[cfg(test)]

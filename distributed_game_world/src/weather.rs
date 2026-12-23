@@ -1,6 +1,19 @@
 //! Continuous weather response. A host chooses the target intensities.
 //! No weather phase numbers or frame clocks are part of the game contract.
 
+pub mod air;
+pub mod channel;
+pub mod clouds;
+pub mod directed;
+pub mod forecast;
+pub mod precipitation;
+pub mod runoff;
+pub mod storm;
+pub mod vortex;
+
+#[cfg(test)]
+mod reference_tests;
+
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Atmosphere {
     pub rain: f32,

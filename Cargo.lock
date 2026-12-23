@@ -1878,6 +1878,11 @@ dependencies = [
 [[package]]
 name = "distributed_game_world"
 version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "image",
+ "serde_json",
+]
 
 [[package]]
 name = "distributed_identity"

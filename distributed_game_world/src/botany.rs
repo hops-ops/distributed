@@ -1,0 +1,811 @@
+//! Procedural plants and habitats in metres, with no renderer or external assets.
+//!
+//! The catalog, placement conventions and botanical forms follow WeedsJS
+//! 0.24.1 (MIT), revision ceb06436d4314594aeea9d988ae9eb51196e37cc.
+//! Geometry is generated from local roots in Rust. Hosts supply terrain and
+//! water samples, collision masks, weather, and their own GPU implementation.
+
+mod catalog;
+mod contact;
+mod mesh;
+mod planting;
+mod support;
+
+pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
+pub use contact::{Actor, Contact, ContactController};
+pub use mesh::{get_plant_data, get_plant_map, Mesh, Organ, PlantMap};
+pub use planting::{
+    bed_plan, cell_seed, habitat, habitats, lagoon_plan, scatter, Biome, FieldPattern,
+    HabitatSample, Obstacle, ObstacleMask, Placement, SiteSample, Sowing, TrackProfile,
+};
+pub use support::{
+    climber_mesh, hedge_mesh, hop_plan, train_climber, vine_plan, Colony, ColonyCell, ColonyEdit,
+    HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
+};
+
+pub type Vec3 = [f32; 3];
+pub type Rgb = [f32; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recipe {
+    Grass,
+    Straw,
+    Wheat,
+    Barley,
+    Oats,
+    Millet,
+    Maize,
+    Reed,
+    Cattail,
+    Iris,
+    Poppy,
+    Daisy,
+    Sunflower,
+    Cornflower,
+    Dandelion,
+    Umbel,
+    Spike,
+    Clove,
+    Pea,
+    FourPetal,
+    FivePetal,
+    Teasel,
+    Rosette,
+    Cabbage,
+    Root,
+    Allium,
+    Broadleaf,
+    Butterbur,
+    Fern,
+    StrapFern,
+    Fiddlehead,
+    Horsetail,
+    Fruit,
+    Rose,
+    Vine,
+    Hedge,
+    Pad,
+    Pondweed,
+    Arrowhead,
+    Ribbon,
+    FeatherAlga,
+    ScrollAlga,
+    CactusAlga,
+    ForkAlga,
+    ReefRose,
+    Sponge,
+    Anemone,
+    SeaFan,
+    TableCoral,
+    BrainCoral,
+    SeaStar,
+    SeaCucumber,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harvest {
+    None,
+    Pick,
+    Lift,
+    Head,
+    Cut,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SpeciesInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub scientific_name: &'static str,
+    pub name_scope: &'static str,
+    pub group: &'static str,
+    pub recipe: Recipe,
+    pub height: f32,
+    pub pitch: f32,
+    pub clearance: f32,
+    pub flex: f32,
+    pub detail_distance: f32,
+    pub mid_distance: f32,
+    pub macro_distance: f32,
+    pub stand_distance: f32,
+    pub green: u32,
+    pub gold: u32,
+    pub accent: u32,
+    pub variants: u8,
+    pub flags: u16,
+    pub animal: bool,
+    pub material_map: &'static str,
+    pub harvest: Harvest,
+    pub cut_height: f32,
+    pub stand: bool,
+    pub leaf_load: f32,
+    pub fruit_gloss: f32,
+}
+
+impl SpeciesInfo {
+    pub const SUBMERGED: u16 = 1;
+    pub const FLOATING: u16 = 1 << 1;
+    pub const SPRING: u16 = 1 << 2;
+    pub const ANNUAL: u16 = 1 << 3;
+    pub const DORMANT: u16 = 1 << 4;
+    pub const EVERGREEN: u16 = 1 << 5;
+    pub const BASAL: u16 = 1 << 6;
+    pub const BLOOMS: u16 = 1 << 7;
+    pub const CEREAL: u16 = 1 << 8;
+    pub const WOODY: u16 = 1 << 9;
+    pub const BOTTOM: u16 = 1 << 10;
+    pub const PADS: u16 = 1 << 11;
+    pub const LILY: u16 = 1 << 12;
+    pub const KITCHEN: u16 = 1 << 13;
+    pub const GREENS: u16 = 1 << 14;
+    pub const GARDEN_LEAF: u16 = 1 << 15;
+
+    pub fn has(&self, trait_flag: u16) -> bool {
+        self.flags & trait_flag != 0
+    }
+    pub fn submerged(&self) -> bool {
+        self.has(Self::SUBMERGED)
+    }
+    pub fn floating(&self) -> bool {
+        self.has(Self::FLOATING)
+    }
+    pub fn aquatic(&self) -> bool {
+        self.submerged()
+            || self.floating()
+            || matches!(self.group, "pond" | "shallows" | "floating" | "water")
+    }
+    pub fn present(&self, season: Season) -> bool {
+        if season == Season::Peak {
+            return true;
+        }
+        if self.has(Self::SPRING) {
+            return season == Season::Spring;
+        }
+        season != Season::Winter || !self.has(Self::ANNUAL | Self::FLOATING | Self::DORMANT)
+    }
+
+    pub fn detail(&self, distance: f32) -> Detail {
+        if self.stand && self.stand_distance > 0. && distance >= self.stand_distance {
+            Detail::Stand
+        } else if distance >= self.mid_distance {
+            Detail::Far
+        } else if distance >= self.detail_distance {
+            Detail::Mid
+        } else if self.macro_distance > 0. && distance < self.macro_distance {
+            Detail::Macro
+        } else {
+            Detail::Near
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BiomeInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub height: f32,
+    pub moisture: f32,
+    pub disturbance: f32,
+    pub maturity: f32,
+    pub pitch: f32,
+    pub length: f32,
+    pub water: bool,
+    pub members: &'static [(Species, f32)],
+    pub rows: &'static [&'static [Species]],
+    pub cutaway: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub scientific_name: &'static str,
+    pub name_scope: &'static str,
+    pub low: u32,
+    pub high: u32,
+    pub dry: u32,
+    pub height: f32,
+    pub speed: f32,
+    pub thirst: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Detail {
+    Stand,
+    Far,
+    #[default]
+    Mid,
+    Near,
+    Macro,
+}
+impl Detail {
+    fn pick(self, levels: [usize; 5]) -> usize {
+        levels[self as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Season {
+    #[default]
+    Peak,
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+impl Season {
+    pub fn drying(self) -> f32 {
+        match self {
+            Self::Winter => 1.,
+            Self::Autumn => 0.58,
+            _ => 0.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlantState {
+    pub growth: f32,
+    pub maturity: f32,
+    pub fruit: f32,
+    pub cut_height: f32,
+    pub wetness: f32,
+    pub drought: f32,
+    pub season: Season,
+    pub underground: bool,
+}
+impl Default for PlantState {
+    fn default() -> Self {
+        Self {
+            growth: 1.,
+            maturity: 0.46,
+            fruit: 1.,
+            cut_height: 0.022,
+            wetness: 0.,
+            drought: 0.,
+            season: Season::Peak,
+            underground: false,
+        }
+    }
+}
+impl PlantState {
+    /// Bud, bloom and seed stages coexist on an upper and lower canopy.
+    pub fn bloom(self, birth: f32) -> f32 {
+        let age = self.maturity + (0.5 - birth) * 0.16;
+        if self.season == Season::Winter {
+            0.
+        } else {
+            ramp(0.085, 0.37, age) * (1. - ramp(0.65, 0.97, age))
+        }
+    }
+    pub fn seed_head(self) -> f32 {
+        ramp(0.56, 0.86, self.maturity) * self.fruit.clamp(0., 1.)
+    }
+    pub fn mow(&mut self, cut_height: f32) {
+        self.cut_height = cut_height.max(0.);
+        self.growth = 0.;
+    }
+    pub fn regrow(&mut self, progress: f32) {
+        self.growth = progress.clamp(0., 1.);
+        self.fruit = progress.clamp(0., 1.);
+    }
+}
+
+/// A persistent placement. Geometry detail, masks and harvest state are separate
+/// from the identity so streaming or mowing cannot move a neighbouring plant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Root {
+    pub species: Species,
+    pub position: Vec3,
+    pub height: f32,
+    pub seed: u32,
+    pub variant: u8,
+    pub yaw: f32,
+    pub vigor: f32,
+    pub exposure: f32,
+    pub slope: [f32; 2],
+    pub water_depth: f32,
+    pub state: PlantState,
+    /// Optional moss or lichen colony profile and patch radius in metres.
+    pub surface: Option<(u8, f32)>,
+    /// Compact secondary clumps have their own field detail budget.
+    pub undergrowth: bool,
+    /// Small non-colliding shale fragments attached to the sampled soil.
+    pub pebble: Option<f32>,
+}
+impl Root {
+    pub fn new(species: Species, position: Vec3, seed: u32) -> Self {
+        let info = species.info();
+        Self {
+            species,
+            position,
+            height: info.height,
+            seed,
+            variant: (seed % info.variants as u32) as u8,
+            yaw: unit(seed ^ 0x73ac) * std::f32::consts::TAU,
+            vigor: 0.65,
+            exposure: 1.,
+            slope: [0., 0.],
+            water_depth: 0.,
+            state: PlantState {
+                maturity: if info.group == "crop" {
+                    0.59
+                } else if info.harvest != Harvest::None {
+                    0.79
+                } else {
+                    0.46
+                },
+                cut_height: info.cut_height,
+                ..PlantState::default()
+            },
+            surface: None,
+            undergrowth: false,
+            pebble: None,
+        }
+    }
+    pub fn surface_cover(profile: u8, position: Vec3, radius: f32, seed: u32) -> Option<Self> {
+        let info = SURFACES.get(usize::from(profile))?;
+        if !radius.is_finite() || radius <= 0. {
+            return None;
+        }
+        let mut root = Self::new(Species::Stonecrop, position, seed);
+        root.height = info.height;
+        root.surface = Some((profile, radius));
+        Some(root)
+    }
+    pub fn shale(position: Vec3, radius: f32, seed: u32) -> Option<Self> {
+        if !radius.is_finite() || radius <= 0. {
+            return None;
+        }
+        let mut root = Self::new(Species::Stonecrop, position, seed);
+        root.height = radius * 0.36;
+        root.pebble = Some(radius);
+        root.undergrowth = true;
+        Some(root)
+    }
+    pub fn pick(&mut self, fraction: f32) {
+        match self.species.info().harvest {
+            Harvest::Pick | Harvest::Head | Harvest::Lift | Harvest::Cut => {
+                self.state.fruit = (self.state.fruit - fraction.max(0.)).clamp(0., 1.)
+            }
+            Harvest::None => {}
+        }
+    }
+    pub fn visible(&self) -> bool {
+        let i = self.species.info();
+        self.height.is_finite()
+            && self.height > 0.
+            && self.position.iter().all(|v| v.is_finite())
+            && i.present(self.state.season)
+            && (i.harvest != Harvest::Lift || self.state.fruit > 0.)
+            && (!self.state.underground || i.harvest == Harvest::Lift)
+    }
+}
+
+pub(crate) fn unit(key: u32) -> f32 {
+    (crate::variation(key) >> 8) as f32 / 16_777_216.
+}
+pub(crate) fn ramp(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+pub(crate) fn shade(c: Rgb, a: f32) -> Rgb {
+    c.map(|v| v * a)
+}
+/// Color data follows the upstream sRGB palette. Convert to linear before
+/// lighting, with a small diffuse lift in the painterly field geometry.
+pub fn pigment(hex: u32) -> Rgb {
+    [16, 8, 0].map(|shift| {
+        let c = ((hex >> shift) & 255) as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid(mesh: &Mesh) {
+        assert_eq!(mesh.positions.len(), mesh.colors.len());
+        assert_eq!(mesh.positions.len() / 3, mesh.wind.len() / 2);
+        assert_eq!(mesh.positions.len() / 3, mesh.organs.len());
+        assert!(mesh
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < mesh.positions.len() / 3));
+        assert!(mesh
+            .positions
+            .iter()
+            .chain(&mesh.colors)
+            .chain(&mesh.wind)
+            .all(|v| v.is_finite()));
+        assert!(mesh.normals().iter().all(|v| v.is_finite()));
+    }
+    #[test]
+    fn complete_catalog_and_all_geometry_tiers_are_seeded_and_finite() {
+        assert_eq!(Species::ALL.len(), 180);
+        assert_eq!(habitats().count(), 42);
+        assert_eq!(SURFACES.len(), 6);
+        for species in Species::ALL {
+            let info = species.info();
+            assert_eq!(Species::from_id(info.id), Some(species));
+            assert!(!info.scientific_name.is_empty());
+            let root = Root::new(species, [0., 0., 0.], 713);
+            let mut previous = 0;
+            for detail in [
+                Detail::Stand,
+                Detail::Far,
+                Detail::Mid,
+                Detail::Near,
+                Detail::Macro,
+            ] {
+                let mesh = get_plant_data(&root, detail);
+                valid(&mesh);
+                let tris = mesh.triangle_count();
+                assert!(tris > 0, "{} {:?}", info.id, detail);
+                assert_eq!(mesh, get_plant_data(&root, detail));
+                // A richer tier may substitute topology instead of appending,
+                // but it may not remove a specimen's recognizable canopy.
+                assert!(tris >= previous / 2, "{} {:?}", info.id, detail);
+                previous = tris;
+            }
+            let altered = Root::new(species, [0., 0., 0.], 714);
+            assert_ne!(
+                get_plant_data(&root, Detail::Near).positions,
+                get_plant_data(&altered, Detail::Near).positions,
+                "{}",
+                info.id
+            );
+        }
+        let animal_count = CATALOG.iter().filter(|i| i.animal).count();
+        assert_eq!(animal_count, 7);
+        assert_eq!(CATALOG.iter().filter(|i| i.submerged()).count(), 16);
+    }
+    #[test]
+    fn floating_pondweed_hugs_the_surface_and_shale_stays_on_its_bank() {
+        let mut root = Root::new(Species::Pondweed, [1., 0.4, -3.], 713);
+        assert!(root.species.info().floating());
+        root.height = 0.26;
+        let m = get_plant_data(&root, Detail::Near);
+        valid(&m);
+        let leaves = m
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(m.organs.iter())
+            .filter(|(_, organ)| **organ == Organ::Leaf);
+        for (p, _) in leaves {
+            assert!((p[1] - root.position[1]).abs() < 0.03);
+        }
+        let mut shale = Root::shale([2., 1., -1.], 0.16, 713).unwrap();
+        shale.slope = [0.35, -0.2];
+        let m = get_plant_data(&shale, Detail::Mid);
+        valid(&m);
+        for p in m.positions.as_chunks::<3>().0 {
+            let h = p[1] - 1. - 0.35 * (p[0] - 2.) + 0.2 * (p[2] + 1.);
+            assert!((-0.019..0.07).contains(&h));
+        }
+        assert!(m.wind.as_chunks::<2>().0.iter().all(|uv| uv[1] == 0.));
+    }
+    #[test]
+    fn upstream_signed_cell_hash_matches_sample_fixtures() {
+        for (seed, x, z, expected) in [
+            (713, -1, 2, 1265571969),
+            (713, 1, -2, 272117361),
+            (0, -200000000, 0, 3688481745),
+            (123, 7, 11, 2059314208),
+        ] {
+            assert_eq!(cell_seed(seed, x, z), expected);
+        }
+    }
+    #[test]
+    fn placement_masks_and_aquatic_layers_preserve_root_identity() {
+        let config = Placement {
+            tile: [-200000000, 57],
+            strata: 34,
+            ..Placement::default()
+        };
+        let source = |x: f32, _| {
+            Some(SiteSample {
+                depth: if x > 2. { 0.37 } else { -0.50 },
+                sea: 0.8,
+                patch: 0.72,
+                ..SiteSample::default()
+            })
+        };
+        let roots = scatter(config, Biome::Auto, source);
+        let masked = scatter(config, Biome::Auto, |x, z| {
+            if x.abs() < 1. {
+                None
+            } else {
+                source(x, z)
+            }
+        });
+        assert_eq!(
+            masked,
+            roots
+                .iter()
+                .copied()
+                .filter(|p| p.position[0].abs() >= 1.)
+                .collect::<Vec<_>>()
+        );
+        let aquatics = roots
+            .iter()
+            .filter(|p| p.water_depth > 0.)
+            .collect::<Vec<_>>();
+        assert!(!aquatics.is_empty());
+        assert!(aquatics.iter().all(|p| p.species.info().aquatic()));
+        assert!(aquatics.iter().any(|p| p.species.info().animal));
+        for root in aquatics {
+            let mesh = get_plant_data(root, Detail::Near);
+            if root.species.info().submerged() {
+                assert!(mesh
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|p| p[1] <= root.position[1] + root.water_depth + 0.001));
+            }
+        }
+        assert!(roots
+            .iter()
+            .filter(|p| p.water_depth < 0.)
+            .all(|p| !p.species.info().submerged() && !p.species.info().floating()));
+    }
+    #[test]
+    fn named_biomes_and_beds_have_real_catalog_members() {
+        for id in habitats() {
+            let b = habitat(id).unwrap();
+            let Biome::Preset(profile) = b else {
+                panic!("preset");
+            };
+            assert!(!profile.members.is_empty());
+            if !profile.rows.is_empty() {
+                let plan = bed_plan(id, 713, None, 1.).unwrap();
+                assert!(!plan.is_empty());
+                assert!(plan
+                    .iter()
+                    .all(|p| profile.rows.iter().any(|r| r.contains(&p.species))));
+                assert_eq!(plan, bed_plan(id, 713, None, 1.).unwrap());
+            }
+            let roots = scatter(Placement::default(), b, |_, _| {
+                Some(SiteSample {
+                    depth: if profile.water { 0.7 } else { -0.5 },
+                    patch: 0.90,
+                    ..SiteSample::default()
+                })
+            });
+            assert!(!roots.is_empty(), "{id}");
+            assert!(
+                roots
+                    .iter()
+                    .all(|p| profile.members.iter().any(|(s, _)| s == &p.species)),
+                "{id}"
+            );
+        }
+    }
+    #[test]
+    fn harvesting_and_seasons_change_organs_without_moving_crowns() {
+        let root = Root::new(Species::Tomato, [1., 2., 3.], 713);
+        let mut picked = root;
+        picked.pick(1.);
+        assert_eq!(picked.position, root.position);
+        let before = get_plant_data(&root, Detail::Near);
+        let after = get_plant_data(&picked, Detail::Near);
+        assert!(before.organs.contains(&Organ::Fruit));
+        assert!(!after.organs.contains(&Organ::Fruit));
+        assert!(after.organs.contains(&Organ::Leaf));
+        picked.state.regrow(0.8);
+        assert!(get_plant_data(&picked, Detail::Near)
+            .organs
+            .contains(&Organ::Fruit));
+        let mut carrot = Root::new(Species::Carrot, [0.; 3], 713);
+        carrot.state.underground = true;
+        assert!(get_plant_data(&carrot, Detail::Near)
+            .organs
+            .contains(&Organ::Root));
+        carrot.pick(1.);
+        assert_eq!(get_plant_data(&carrot, Detail::Near).triangle_count(), 0);
+        let mut meadow = Root::new(Species::Meadow, [0.; 3], 713);
+        let tall = get_plant_data(&meadow, Detail::Mid);
+        meadow.state.mow(0.07);
+        let short = get_plant_data(&meadow, Detail::Mid);
+        let top = |m: &Mesh| {
+            m.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[1])
+                .fold(0., f32::max)
+        };
+        assert!(top(&short) < top(&tall) / 2.);
+        meadow.state.regrow(1.);
+        assert_eq!(
+            tall.positions,
+            get_plant_data(&meadow, Detail::Mid).positions
+        );
+        let mut spring = Root::new(Species::GrapeHyacinth, [0.; 3], 713);
+        spring.state.season = Season::Summer;
+        assert_eq!(get_plant_data(&spring, Detail::Mid).triangle_count(), 0);
+    }
+    #[test]
+    fn all_surface_forms_produce_mesh_and_colony_grows_across_welded_seam() {
+        for (i, s) in SURFACES.iter().enumerate() {
+            let root = Root::surface_cover(i as u8, [0.; 3], 0.3, 713).unwrap();
+            let near = get_plant_data(&root, Detail::Near);
+            valid(&near);
+            assert!(near.triangle_count() > 0, "{}", s.id);
+        }
+        let p = |x, z| SurfacePoint {
+            position: [x, 0., z],
+            normal: [0., 1., 0.],
+        };
+        let mut c = Colony::from_mesh(
+            &[
+                p(0., 0.),
+                p(1., 0.),
+                p(1., 1.),
+                p(1., 0.),
+                p(1., 1.),
+                p(2., 1.),
+            ],
+            &[0, 1, 2, 3, 4, 5],
+        );
+        assert_eq!(c.points.len(), 4);
+        c.edit(
+            [0., 0., 0.],
+            0.45,
+            ColonyEdit::Paint {
+                species: 1,
+                amount: 0.8,
+            },
+        );
+        for _ in 0..12 {
+            c.advance(0.5, 0.8);
+        }
+        assert!(c.cells[3].cover > 0.05);
+        let mesh = c.mesh(Detail::Near, 713);
+        valid(&mesh);
+        c.edit([2., 0., 1.], 0.5, ColonyEdit::Scrape(1.));
+        assert_eq!(c.cells[3].cover, 0.);
+    }
+    #[test]
+    fn guided_climbers_and_formal_hedges_respect_supports() {
+        let path = SupportPath {
+            points: vec![
+                [0., 0., 0.],
+                [0., 1., 0.],
+                [1., 2., 0.],
+                [2., 1., 0.],
+                [2., 0., 0.],
+            ],
+        };
+        let roots = train_climber(Species::ClimbingRose, &path, 713, 1., |p| p[1] > 1.7);
+        assert!(!roots.is_empty());
+        assert!(roots.iter().all(|p| p.position[1] <= 1.7));
+        let mesh = climber_mesh(Species::Ivy, &path, 713, 0.8, Detail::Mid, |_| false);
+        valid(&mesh);
+        assert!(mesh.triangle_count() > 0);
+        let plan = hop_plan(4., 2, 2.4, 3.5, 713);
+        assert!(plan.supports.len() > 4 && plan.roots.len() > 4);
+        let vine = vine_plan(4., 1, 2.1, 713, true);
+        assert!(
+            vine.roots.iter().any(|p| p.position[2] > 0.)
+                && vine.roots.iter().any(|p| p.position[2] < 0.)
+        );
+        let hedge_path = SupportPath {
+            points: vec![[0., 0., 0.], [1., 0., 0.]],
+        };
+        let cone = hedge_mesh(
+            Species::YewHedge,
+            &hedge_path,
+            1.,
+            0.5,
+            HedgeShape::Cone,
+            713,
+            Detail::Far,
+        );
+        let boxy = hedge_mesh(
+            Species::YewHedge,
+            &hedge_path,
+            1.,
+            0.5,
+            HedgeShape::Box,
+            713,
+            Detail::Far,
+        );
+        valid(&cone);
+        assert_ne!(cone.positions, boxy.positions);
+    }
+    #[test]
+    fn contact_controller_preserves_actor_identity_and_clears_teleports() {
+        let a = Actor {
+            id: 1,
+            position: [0.; 3],
+            radius: 0.3,
+            height: 1.7,
+            up: [0., 1., 0.],
+            teleport: false,
+        };
+        let b = Actor {
+            id: 2,
+            position: [2., 0., 0.],
+            ..a
+        };
+        let mut controller = ContactController::default();
+        controller.advance(0., &[b, a]).unwrap();
+        assert_eq!(controller.contacts()[0].actor.id, 1);
+        controller
+            .advance(
+                0.04,
+                &[
+                    Actor {
+                        position: [0.25, 0., 0.],
+                        ..a
+                    },
+                    b,
+                ],
+            )
+            .unwrap();
+        assert!(controller.contacts()[0].trail[0] >= 0.25);
+        let before = controller.contacts().to_vec();
+        assert!(controller.advance(0.04, &[a, a]).is_err());
+        assert_eq!(controller.contacts(), before);
+        controller
+            .advance(
+                0.04,
+                &[Actor {
+                    position: [10., 0., 0.],
+                    teleport: true,
+                    ..a
+                }],
+            )
+            .unwrap();
+        assert_eq!(controller.contacts()[0].trail, [0.; 3]);
+        assert!(controller.contacts()[0].influence([10., 0., 0.]) > 0.9);
+    }
+    #[test]
+    fn cultivation_and_material_map_channel_fixtures() {
+        let field = FieldPattern::preset("tramlines", 713).unwrap();
+        assert!(field.sample(0.86, 0.).wheel > 0.98);
+        assert!(field.sample(0.86, 0.).density < field.sample(2., 0.).density);
+        let mask = ObstacleMask {
+            obstacles: vec![Obstacle {
+                x: 0.,
+                z: 0.,
+                radius: 1.,
+            }],
+            clearance: 0.1,
+            reach: 1.,
+        };
+        assert_eq!(mask.sample(0.9, 0.), (0., 0.));
+        assert!(mask.sample(1.4, 0.).1 < 1.);
+        for name in [
+            "surface",
+            "climber",
+            "boxHedge",
+            "yewHedge",
+            "produce",
+            "rootSkin",
+            "gardenLeaf",
+            "strap",
+            "palmate",
+            "pad",
+            "reefSkin",
+            "tissue",
+            "vine",
+        ] {
+            let map = get_plant_map(name, 32, 713).unwrap();
+            assert_eq!(map.rgba.len(), 32 * 32 * 4);
+            assert_eq!(map, get_plant_map(name, 32, 713).unwrap());
+            assert_ne!(map.rgba, get_plant_map(name, 32, 714).unwrap().rgba);
+        }
+    }
+}

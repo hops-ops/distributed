@@ -1,8 +1,24 @@
 [package]
 name = "distributed_game_world"
-description = "Seeded environmental sampling and procedural ground cover for game worlds"
+description = "Seeded game worlds with shared terrain, water, procedural geometry, materials, weather and sound"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[features]
+default = ["presentation"]
+presentation = ["dep:glam"]
+bake = ["presentation", "dep:image"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
+glam = { version = "0.30.10", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[[example]]
+name = "bake_materials"
+required-features = ["bake"]

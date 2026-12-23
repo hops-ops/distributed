@@ -1,0 +1,662 @@
+//! Surface colonies and trained, clipped vegetation. The host can attach
+//! guides to arbitrary structures without a scene graph.
+use super::{
+    cell_seed, get_plant_data, pigment, ramp, shade, unit, Detail, Mesh, Organ, Root, Species,
+    Vec3, SURFACES,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f32::consts::TAU,
+};
+
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn mul(a: Vec3, s: f32) -> Vec3 {
+    a.map(|v| v * s)
+}
+fn len(a: Vec3) -> f32 {
+    a.iter().map(|v| v * v).sum::<f32>().sqrt()
+}
+fn norm(a: Vec3) -> Vec3 {
+    let l = len(a);
+    if l > 1e-6 {
+        mul(a, 1. / l)
+    } else {
+        [0., 1., 0.]
+    }
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SupportPath {
+    pub points: Vec<Vec3>,
+}
+impl SupportPath {
+    /// Sample at constant spacing by accumulated arc length, retaining both
+    /// endpoints and ignoring duplicate guide vertices.
+    pub fn sample(&self, spacing: f32) -> Vec<Vec3> {
+        if self.points.is_empty() || !spacing.is_finite() || spacing <= 0. {
+            return Vec::new();
+        }
+        let mut out = vec![self.points[0]];
+        let mut carry = 0.;
+        for pair in self.points.windows(2) {
+            let delta = sub(pair[1], pair[0]);
+            let length = len(delta);
+            if length < 1e-6 {
+                continue;
+            }
+            let mut t = spacing - carry;
+            while t < length {
+                out.push(add(pair[0], mul(delta, t / length)));
+                t += spacing;
+            }
+            carry = (length - (t - spacing)).clamp(0., spacing);
+        }
+        if out.last() != self.points.last() {
+            out.push(*self.points.last().unwrap());
+        }
+        out
+    }
+}
+/// Rooted climber nodes follow support guides and optional obstacle openings.
+/// The seed independently chooses leaflet placement along each node.
+pub fn train_climber(
+    species: Species,
+    path: &SupportPath,
+    seed: u32,
+    growth: f32,
+    mut opening: impl FnMut(Vec3) -> bool,
+) -> Vec<Root> {
+    if species.info().group != "climber" && species != Species::Hops && species != Species::Vineyard
+    {
+        return vec![];
+    }
+    let spacing = match species {
+        Species::Ivy => 0.078,
+        Species::VirginiaCreeper => 0.121,
+        Species::BostonIvy => 0.097,
+        Species::Honeysuckle => 0.112,
+        Species::Clematis => 0.146,
+        Species::ClimbingRose => 0.108,
+        _ => 0.167,
+    };
+    let samples = path.sample(spacing);
+    let count = ((samples.len() as f32) * growth.clamp(0., 1.)).ceil() as usize;
+    samples
+        .into_iter()
+        .take(count)
+        .enumerate()
+        .filter_map(|(i, p)| {
+            if opening(p) {
+                return None;
+            }
+            let mut root = Root::new(species, p, cell_seed(seed, i as i32, 0));
+            root.height = 0.22 + 0.14 * unit(root.seed ^ 7);
+            root.state.maturity = 0.54;
+            Some(root)
+        })
+        .collect()
+}
+fn stick(mesh: &mut Mesh, a: Vec3, b: Vec3, r: f32, color: [f32; 3]) {
+    let direction = norm(sub(b, a));
+    let side = mul(
+        norm(cross(
+            direction,
+            if direction[1].abs() > 0.8 {
+                [1., 0., 0.]
+            } else {
+                [0., 1., 0.]
+            },
+        )),
+        r,
+    );
+    let second = mul(norm(cross(direction, side)), r);
+    for v in [side, second] {
+        let i = mesh.point(add(a, v), shade(color, 0.66), 0., 0., Organ::Stem);
+        let j = mesh.point(sub(a, v), shade(color, 0.8), 0., 0., Organ::Stem);
+        let k = mesh.point(sub(b, mul(v, 0.7)), color, 0., 0., Organ::Stem);
+        let l = mesh.point(add(b, mul(v, 0.7)), shade(color, 0.9), 0., 0., Organ::Stem);
+        mesh.quad(i, j, k, l);
+    }
+}
+pub fn climber_mesh(
+    species: Species,
+    path: &SupportPath,
+    seed: u32,
+    growth: f32,
+    detail: Detail,
+    mut opening: impl FnMut(Vec3) -> bool,
+) -> Mesh {
+    let roots = train_climber(species, path, seed, growth, &mut opening);
+    let mut mesh = Mesh::grow_detail(&roots, detail);
+    // Main woody cordon follows the guide even when foliage is sparse.
+    for pair in roots.windows(2) {
+        if len(sub(pair[1].position, pair[0].position)) < 0.38 {
+            stick(
+                &mut mesh,
+                pair[0].position,
+                pair[1].position,
+                0.012,
+                pigment(0x64452e),
+            );
+        }
+    }
+    mesh
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HedgeShape {
+    Box,
+    Round,
+    Cone,
+    Ball,
+}
+pub fn hedge_mesh(
+    species: Species,
+    path: &SupportPath,
+    height: f32,
+    width: f32,
+    shape: HedgeShape,
+    seed: u32,
+    detail: Detail,
+) -> Mesh {
+    let mut mesh = Mesh::default();
+    if species.info().group != "hedge" || height <= 0. || width <= 0. {
+        return mesh;
+    }
+    let p = path.sample(width * 0.44);
+    let levels = match detail {
+        Detail::Stand => 2,
+        Detail::Far => 3,
+        Detail::Mid => 4,
+        Detail::Near => 6,
+        Detail::Macro => 8,
+    };
+    let sides = levels * 2 + 2;
+    for (idx, p) in p.into_iter().enumerate() {
+        let key = cell_seed(seed, idx as i32, 0);
+        let start = (mesh.positions.len() / 3) as u32;
+        for j in 0..=levels {
+            let t = j as f32 / levels as f32;
+            let radius = width
+                * 0.5
+                * match shape {
+                    HedgeShape::Box => {
+                        if t > 0.86 {
+                            1. - (t - 0.86) * 2.5
+                        } else {
+                            1.
+                        }
+                    }
+                    HedgeShape::Round => (1. - (t - 0.4).max(0.).powi(2) * 1.8).max(0.25),
+                    HedgeShape::Cone => (1. - t).max(0.04),
+                    HedgeShape::Ball => (std::f32::consts::PI * t).sin().max(0.04),
+                };
+            for i in 0..sides {
+                let a = i as f32 * TAU / sides as f32;
+                let rough = 1. + 0.08 * (unit(key ^ ((j * sides + i) as u32)) - 0.5);
+                let pos = add(
+                    p,
+                    [
+                        radius * rough * a.cos(),
+                        height * t,
+                        radius * rough * a.sin(),
+                    ],
+                );
+                mesh.point(
+                    pos,
+                    shade(pigment(species.info().green), 0.64 + 0.52 * t),
+                    0.,
+                    0.018 * height * t,
+                    Organ::Leaf,
+                );
+            }
+        }
+        for j in 0..levels {
+            for i in 0..sides {
+                let a = start + (j * sides + i) as u32;
+                let b = start + (j * sides + (i + 1) % sides) as u32;
+                mesh.quad(a, b, b + sides as u32, a + sides as u32);
+            }
+        }
+        if detail >= Detail::Near {
+            for j in 1..levels {
+                let t = j as f32 / levels as f32;
+                for i in 0..sides {
+                    let a = i as f32 * TAU / sides as f32;
+                    let r = width * 0.47;
+                    let pos = add(p, [r * a.cos(), height * t, r * a.sin()]);
+                    let mut leaf = Root::new(species, pos, key ^ ((j * sides + i) as u32));
+                    leaf.height = width * 0.16;
+                    mesh.append(get_plant_data(&leaf, Detail::Stand));
+                }
+            }
+        }
+    }
+    mesh
+}
+#[derive(Clone, Debug, Default)]
+pub struct TrellisPlan {
+    pub supports: Vec<SupportPath>,
+    pub roots: Vec<Root>,
+}
+pub fn hop_plan(length: f32, rows: u16, row_spacing: f32, height: f32, seed: u32) -> TrellisPlan {
+    let mut plan = TrellisPlan::default();
+    if length <= 0. || row_spacing <= 0. || height <= 0. {
+        return plan;
+    }
+    for row in 0..rows {
+        let z = (row as f32 - (rows as f32 - 1.) * 0.5) * row_spacing;
+        let count = (length / 1.05).ceil() as usize;
+        plan.supports.push(SupportPath {
+            points: vec![[-length * 0.5, height, z], [length * 0.5, height, z]],
+        });
+        for i in 0..count {
+            let key = cell_seed(seed, row as i32, i as i32);
+            let x = ((i as f32 + 0.5) / count as f32 - 0.5) * length;
+            if i == 0 || i == count - 1 || i % 5 == 0 {
+                plan.supports.push(SupportPath {
+                    points: vec![[x, 0., z], [x, height, z]],
+                });
+            }
+            let guide = SupportPath {
+                points: vec![[x, 0., z], [x + 0.16, height, z]],
+            };
+            plan.roots
+                .extend(train_climber(Species::Hops, &guide, key, 1., |_| false));
+            plan.supports.push(guide);
+        }
+    }
+    plan
+}
+pub fn vine_plan(length: f32, rows: u16, row_spacing: f32, seed: u32, lyre: bool) -> TrellisPlan {
+    let mut plan = TrellisPlan::default();
+    if length <= 0. || row_spacing <= 0. {
+        return plan;
+    }
+    for row in 0..rows {
+        let z = (row as f32 - (rows as f32 - 1.) * 0.5) * row_spacing;
+        let count = (length / 1.13).ceil() as usize;
+        for side in if lyre { vec![-0.28, 0.28] } else { vec![0.] } {
+            let height = 1.32;
+            plan.supports.push(SupportPath {
+                points: vec![
+                    [-length * 0.5, height, z + side],
+                    [length * 0.5, height, z + side],
+                ],
+            });
+            for i in 0..count {
+                let x = ((i as f32 + 0.5) / count as f32 - 0.5) * length;
+                let mut root = Root::new(
+                    Species::Vineyard,
+                    [x, 0., z + side],
+                    cell_seed(seed, row as i32, i as i32),
+                );
+                root.state.maturity = 0.82;
+                plan.roots.push(root);
+                if i % 5 == 0 {
+                    plan.supports.push(SupportPath {
+                        points: vec![[x, 0., z], [x, height, z + side]],
+                    });
+                }
+            }
+        }
+    }
+    plan
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfacePoint {
+    pub position: Vec3,
+    pub normal: Vec3,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColonyCell {
+    pub cover: f32,
+    pub moisture: f32,
+    pub wear: f32,
+    pub species: u8,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColonyEdit {
+    Paint { species: u8, amount: f32 },
+    Wear(f32),
+    Scrape(f32),
+    Moisture(f32),
+}
+/// A welded graph of sampled surface points. Growth crosses a triangle UV
+/// seam only when the actual world-space points coincide.
+#[derive(Clone, Debug, Default)]
+pub struct Colony {
+    pub points: Vec<SurfacePoint>,
+    pub cells: Vec<ColonyCell>,
+    pub neighbors: Vec<Vec<usize>>,
+}
+impl Colony {
+    pub fn from_mesh(vertices: &[SurfacePoint], indices: &[u32]) -> Self {
+        let mut map = BTreeMap::new();
+        let mut points = Vec::new();
+        let mut remap = Vec::with_capacity(vertices.len());
+        for p in vertices {
+            let key = p.position.map(|v| (v * 10000.).round() as i32);
+            let i = *map.entry(key).or_insert_with(|| {
+                let i = points.len();
+                points.push(*p);
+                i
+            });
+            remap.push(i);
+        }
+        let mut graph = vec![BTreeSet::new(); points.len()];
+        for t in indices.as_chunks::<3>().0 {
+            if t.iter().any(|&i| i as usize >= remap.len()) {
+                continue;
+            }
+            let [a, b, c] = [
+                remap[t[0] as usize],
+                remap[t[1] as usize],
+                remap[t[2] as usize],
+            ];
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                if u != v {
+                    graph[u].insert(v);
+                    graph[v].insert(u);
+                }
+            }
+        }
+        let cells = vec![
+            ColonyCell {
+                moisture: 0.7,
+                ..ColonyCell::default()
+            };
+            points.len()
+        ];
+        Self {
+            points,
+            cells,
+            neighbors: graph.into_iter().map(|s| s.into_iter().collect()).collect(),
+        }
+    }
+    pub fn edit(&mut self, center: Vec3, radius: f32, edit: ColonyEdit) {
+        if radius <= 0. || !radius.is_finite() {
+            return;
+        }
+        for (p, cell) in self.points.iter().zip(&mut self.cells) {
+            let weight = 1. - ramp(radius * 0.25, radius, len(sub(p.position, center)));
+            if weight <= 0. {
+                continue;
+            }
+            match edit {
+                ColonyEdit::Paint { species, amount } => {
+                    if usize::from(species) < SURFACES.len() {
+                        cell.species = species;
+                        cell.cover = (cell.cover + amount * weight).clamp(0., 1.);
+                    }
+                }
+                ColonyEdit::Wear(amount) => {
+                    cell.wear = (cell.wear + amount * weight).clamp(0., 1.);
+                    cell.cover *= 1. - 0.36 * weight * amount.clamp(0., 1.);
+                }
+                ColonyEdit::Scrape(amount) => {
+                    cell.cover = (cell.cover - amount * weight).clamp(0., 1.)
+                }
+                ColonyEdit::Moisture(amount) => {
+                    cell.moisture = (cell.moisture + amount * weight).clamp(0., 1.)
+                }
+            }
+        }
+    }
+    pub fn advance(&mut self, seconds: f32, humidity: f32) {
+        if seconds <= 0. || !seconds.is_finite() {
+            return;
+        }
+        let before = self.cells.clone();
+        for (i, (cell, neighbors)) in self.cells.iter_mut().zip(&self.neighbors).enumerate() {
+            cell.moisture +=
+                (humidity.clamp(0., 1.) - cell.moisture) * (1. - (-seconds * 0.09).exp());
+            let source = neighbors
+                .iter()
+                .filter_map(|&j| before.get(j))
+                .max_by(|a, b| a.cover.total_cmp(&b.cover));
+            let spread = source.map_or(0., |s| s.cover);
+            if before[i].cover < 0.04 {
+                if let Some(s) = source {
+                    cell.species = s.species;
+                }
+            }
+            let profile = &SURFACES[usize::from(cell.species).min(SURFACES.len() - 1)];
+            let favorable = ramp(profile.thirst * 0.66, profile.thirst + 0.18, cell.moisture)
+                * (1. - cell.wear);
+            let grow =
+                (cell.cover * 0.18 + spread * 0.52) * favorable * profile.speed * (1. - cell.cover);
+            let die = (1. - favorable) * cell.cover * 0.14;
+            cell.cover = (cell.cover + (grow - die) * seconds.min(2.)).clamp(0., 1.);
+            cell.wear *= (-seconds * 0.025).exp();
+        }
+    }
+    pub fn mesh(&self, detail: Detail, seed: u32) -> Mesh {
+        let mut mesh = Mesh::default();
+        for (i, (p, cell)) in self.points.iter().zip(&self.cells).enumerate() {
+            if cell.cover < 0.07 {
+                continue;
+            }
+            let profile = &SURFACES[usize::from(cell.species).min(SURFACES.len() - 1)];
+            let u = norm(cross(
+                p.normal,
+                if p.normal[1].abs() > 0.8 {
+                    [1., 0., 0.]
+                } else {
+                    [0., 1., 0.]
+                },
+            ));
+            let v = norm(cross(p.normal, u));
+            let c = super::mix(
+                pigment(profile.low),
+                pigment(profile.high),
+                cell.cover * (1. - cell.wear),
+            );
+            let distance = self.neighbors[i]
+                .iter()
+                .map(|&j| len(sub(self.points[j].position, p.position)))
+                .fold(0.05, f32::max)
+                * 0.35
+                * cell.cover.sqrt();
+            let center = mesh.point(
+                add(p.position, mul(p.normal, 0.003)),
+                c,
+                0.,
+                0.,
+                Organ::Tissue,
+            );
+            let first = (mesh.positions.len() / 3) as u32;
+            let n = if detail >= Detail::Mid { 7 } else { 4 };
+            for j in 0..n {
+                let a = j as f32 * TAU / n as f32;
+                let pos = add(
+                    p.position,
+                    add(mul(u, a.cos() * distance), mul(v, a.sin() * distance)),
+                );
+                mesh.point(
+                    add(pos, mul(p.normal, 0.002)),
+                    shade(c, 0.72 + 0.17 * a.sin()),
+                    0.,
+                    0.,
+                    Organ::Tissue,
+                );
+            }
+            for j in 0..n {
+                mesh.tri(center, first + j as u32, first + ((j + 1) % n) as u32);
+            }
+            if detail >= Detail::Near && profile.height > 0.006 {
+                let key = cell_seed(seed, i as i32, 0);
+                for j in 0..7 {
+                    let a = j as f32 * TAU / 7.;
+                    let d = add(mul(u, a.cos()), mul(v, a.sin()));
+                    let root = add(p.position, mul(d, distance * 0.2));
+                    let tip = add(
+                        root,
+                        add(
+                            mul(p.normal, profile.height * (0.7 + unit(key ^ j) * 0.6)),
+                            mul(d, distance * 0.38),
+                        ),
+                    );
+                    stick(&mut mesh, root, tip, 0.004, shade(c, 1.15));
+                }
+            }
+        }
+        mesh
+    }
+}
+
+// Low colonies use separate radial plates, feather fans and branching
+// shoots, sharing their pigment and growth semantics with the mesh graph.
+pub(crate) fn surface_patch(
+    mesh: &mut Mesh,
+    root: &Root,
+    profile: u8,
+    radius: f32,
+    detail: Detail,
+) {
+    let Some(p) = SURFACES.get(usize::from(profile)) else {
+        return;
+    };
+    let growth = root.state.growth.clamp(0., 1.);
+    if growth <= 0. {
+        return;
+    }
+    let color = super::mix(pigment(p.low), pigment(p.high), root.vigor);
+    let color = super::mix(color, pigment(p.dry), root.state.drought.clamp(0., 1.));
+    let r = radius * growth.sqrt();
+    let base = add(root.position, [0., 0.015, 0.]);
+    let center = mesh.point(
+        add(base, [0., p.height * 0.4, 0.]),
+        color,
+        0.,
+        0.,
+        Organ::Tissue,
+    );
+    let count = match detail {
+        Detail::Stand => 4,
+        Detail::Far => 5,
+        Detail::Mid => 7,
+        Detail::Near => 9,
+        Detail::Macro => 13,
+    };
+    let first = (mesh.positions.len() / 3) as u32;
+    for j in 0..count {
+        let a = j as f32 * TAU / count as f32;
+        let reach = r * (0.72 + 0.31 * unit(root.seed ^ j as u32));
+        let v = add(base, [a.cos() * reach, 0.001, a.sin() * reach]);
+        mesh.point(
+            v,
+            shade(color, 0.54 + 0.30 * unit(root.seed ^ j as u32 ^ 0xdfe)),
+            0.,
+            0.,
+            Organ::Tissue,
+        );
+    }
+    for j in 0..count {
+        mesh.tri(center, first + j as u32, first + ((j + 1) % count) as u32);
+    }
+    if detail < Detail::Mid {
+        return;
+    }
+    let n = if detail >= Detail::Near { 7 } else { 4 };
+    for j in 0..n {
+        let a = j as f32 * 2.399;
+        let reach = r * (0.2 + 0.52 * unit(root.seed ^ j as u32 ^ 317));
+        let at = add(base, [a.cos() * reach, 0.008, a.sin() * reach]);
+        match profile {
+            3 | 4 => {
+                // Broken golden or silver crust plates with lighter rims.
+                let k = mesh.point(
+                    add(at, [0., 0.003, 0.]),
+                    shade(color, 1.35),
+                    0.,
+                    0.,
+                    Organ::Tissue,
+                );
+                let first = (mesh.positions.len() / 3) as u32;
+                for i in 0..5 {
+                    let angle = i as f32 * TAU / 5.;
+                    mesh.point(
+                        add(at, [r * 0.19 * angle.cos(), 0., r * 0.19 * angle.sin()]),
+                        shade(color, 1.03),
+                        0.,
+                        0.,
+                        Organ::Tissue,
+                    );
+                }
+                for i in 0..5 {
+                    mesh.tri(k, first + i, first + (i + 1) % 5);
+                }
+            }
+            5 => {
+                let tip = add(at, [0., p.height * 2.2, 0.]);
+                stick(mesh, at, tip, p.height * 0.16, color);
+                for k in 0..3 {
+                    let angle = k as f32 * TAU / 3. + a;
+                    stick(
+                        mesh,
+                        add(at, [0., p.height, 0.]),
+                        add(
+                            tip,
+                            [
+                                angle.cos() * p.height,
+                                p.height * 0.66,
+                                angle.sin() * p.height,
+                            ],
+                        ),
+                        p.height * 0.11,
+                        shade(color, 1.14),
+                    );
+                }
+            }
+            _ => {
+                let leaves = if profile == 0 {
+                    4
+                } else if profile == 1 {
+                    5
+                } else {
+                    7
+                };
+                let root_idx = mesh.point(at, shade(color, 0.61), 0., 0., Organ::Leaf);
+                for k in 0..leaves {
+                    let angle = k as f32 * TAU / leaves as f32 + a;
+                    let reach = p.height * if profile == 1 { 2.3 } else { 1.15 };
+                    let tip = mesh.point(
+                        add(at, [angle.cos() * reach, p.height, angle.sin() * reach]),
+                        shade(color, 1.18),
+                        0.,
+                        0.,
+                        Organ::Leaf,
+                    );
+                    let side = mesh.point(
+                        add(
+                            at,
+                            [
+                                angle.cos() * reach * 0.35 - angle.sin() * reach * 0.25,
+                                p.height * 0.32,
+                                angle.sin() * reach * 0.35 + angle.cos() * reach * 0.25,
+                            ],
+                        ),
+                        color,
+                        0.,
+                        0.,
+                        Organ::Leaf,
+                    );
+                    mesh.tri(root_idx, side, tip);
+                }
+            }
+        }
+    }
+}

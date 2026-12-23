@@ -1,0 +1,330 @@
+//! Reusable seeded temple architecture and faceted scene objects.
+//! The geometry has vertex colours and local metre coordinates. Geometry
+//! callers own collision footprints and choose where each recipe is placed.
+use std::f32::consts::TAU;
+
+mod deck;
+mod objects;
+mod plan;
+mod structures;
+pub use deck::PavedDeck;
+pub use plan::{plan, ObjectKind, ObjectSite, Recipe};
+pub use structures::gateway;
+
+/// Regional visual grammar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Region {
+    Highlands,
+    Steppe,
+    Forest,
+    Meadow,
+}
+
+pub type Point = [f32; 3];
+pub type Color = [f32; 3];
+
+pub const GOLD: Color = [0.93, 0.58, 0.19];
+pub const BRONZE: Color = [0.38, 0.23, 0.075];
+pub const TEAL: Color = [0.13, 0.68, 0.58];
+pub const DEEP_TEAL: Color = [0.07, 0.29, 0.26];
+const BARK: Color = [0.42, 0.25, 0.14];
+
+pub fn tint(color: Color, amount: f32) -> Color {
+    color.map(|v| (v * amount).min(1.))
+}
+
+pub fn blend(a: Color, b: Color, t: f32) -> Color {
+    std::array::from_fn(|i| a[i] * (1. - t) + b[i] * t)
+}
+
+pub fn add(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+fn scaled(a: Point, s: f32) -> Point {
+    a.map(|v| v * s)
+}
+
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn unit(a: Point) -> Point {
+    scaled(a, 1. / a.iter().map(|v| v * v).sum::<f32>().sqrt())
+}
+
+pub struct Random(u32);
+
+impl Random {
+    /// Stable generator for a single asset.
+    pub fn new(seed: u32) -> Self {
+        Self(seed)
+    }
+    pub fn sample(&mut self) -> f32 {
+        self.0 = crate::variation(self.0.wrapping_add(0x9e37_79b9));
+        (self.0 >> 8) as f32 / 16_777_216.
+    }
+
+    pub fn range(&mut self, min: f32, max: f32) -> f32 {
+        min + self.sample() * (max - min)
+    }
+}
+
+pub struct Palette {
+    pub stone: Color,
+    pub rock: Color,
+    pub leaves: Color,
+    pub moss: Color,
+}
+
+impl Palette {
+    pub fn for_region(region: Region) -> Self {
+        let (stone, rock, leaves, moss) = match region {
+            Region::Highlands => (
+                [0.67, 0.70, 0.67],
+                [0.43, 0.47, 0.47],
+                [0.33, 0.69, 0.43],
+                [0.45, 0.61, 0.25],
+            ),
+            Region::Steppe => (
+                [0.86, 0.70, 0.47],
+                [0.64, 0.50, 0.36],
+                [0.49, 0.72, 0.26],
+                [0.55, 0.63, 0.24],
+            ),
+            Region::Forest => (
+                [0.70, 0.68, 0.48],
+                [0.46, 0.49, 0.40],
+                [0.29, 0.76, 0.36],
+                [0.37, 0.65, 0.20],
+            ),
+            Region::Meadow => (
+                [0.83, 0.72, 0.54],
+                [0.54, 0.53, 0.43],
+                [0.39, 0.82, 0.29],
+                [0.48, 0.75, 0.22],
+            ),
+        };
+        Self {
+            stone,
+            rock,
+            leaves,
+            moss,
+        }
+    }
+}
+
+/// Base of a luminous volume and its usable aperture, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FireBowl {
+    pub origin: Point,
+    pub radius: f32,
+}
+
+/// A complete asset can be faded or highlighted inside a batched mesh.
+/// Vertex indices refer to triples, not individual components.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub vertices: std::ops::Range<usize>,
+    pub center: [f32; 2],
+    pub radius: f32,
+}
+
+#[derive(Default)]
+pub struct Mesh {
+    pub positions: Vec<f32>,
+    pub colors: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub hearths: Vec<FireBowl>,
+    pub placements: Vec<Placement>,
+}
+
+impl Mesh {
+    /// Isolate each face to retain the chiseled edges under per-vertex lighting.
+    /// Faces should be convex and counterclockwise as seen from the outside.
+    pub fn face(&mut self, points: &[Point], color: Color) {
+        if points.len() < 3 {
+            return;
+        }
+        let start = (self.positions.len() / 3) as u32;
+        for &point in points {
+            self.positions.extend(point);
+            self.colors.extend(color);
+        }
+        for i in 1..points.len() as u32 - 1 {
+            self.indices.extend([start, start + i, start + i + 1]);
+        }
+    }
+
+    /// Ring points increase clockwise when viewed from above (+x toward +z).
+    /// Side faces are wound outward. Adjacent ring radii make bevels and trim.
+    pub fn join(&mut self, lower: &[Point], upper: &[Point], color: Color) {
+        assert_eq!(lower.len(), upper.len(), "loft rings must match");
+        for i in 0..lower.len() {
+            let j = (i + 1) % lower.len();
+            self.face(&[lower[i], upper[i], upper[j], lower[j]], color);
+        }
+    }
+
+    pub fn top(&mut self, ring: &[Point], color: Color) {
+        let points: Vec<_> = ring.iter().rev().copied().collect();
+        self.face(&points, color);
+    }
+
+    /// Axially symmetric masonry, including fluted shafts with alternating radii.
+    pub fn lathe(
+        &mut self,
+        origin: Point,
+        profile: &[(f32, f32, Color)],
+        sides: usize,
+        angle: f32,
+        flute: f32,
+    ) {
+        if profile.is_empty() || sides < 3 {
+            return;
+        }
+        let mut lower = Vec::new();
+        for &(height, radius, color) in profile {
+            let upper: Vec<_> = (0..sides)
+                .map(|i| {
+                    let (s, c) = (angle + TAU * i as f32 / sides as f32).sin_cos();
+                    let r = radius * if i % 2 == 0 { 1. } else { 1. - flute };
+                    add(origin, [r * c, height, r * s])
+                })
+                .collect();
+            if !lower.is_empty() {
+                self.join(&lower, &upper, color);
+            }
+            lower = upper;
+        }
+        self.top(&lower, tint(profile.last().unwrap().2, 1.13));
+    }
+
+    /// A tapered limb, straight between two branch joints. It is oriented
+    /// independently of the trunk axis to expose the angled bark facets.
+    pub fn limb(&mut self, a: Point, b: Point, radii: [f32; 2], color: Color, sides: usize) {
+        if a == b || sides < 3 {
+            return;
+        }
+        let direction = unit(add(b, scaled(a, -1.)));
+        let reference = if direction[1].abs() > 0.9 {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
+        let u = unit(cross(direction, reference));
+        let v = cross(u, direction);
+        let ring = |origin, radius| {
+            (0..sides)
+                .map(|i| {
+                    let (s, c) = (TAU * i as f32 / sides as f32).sin_cos();
+                    add(origin, scaled(add(scaled(u, c), scaled(v, s)), radius))
+                })
+                .collect::<Vec<_>>()
+        };
+        let lower = ring(a, radii[0]);
+        let upper = ring(b, radii[1]);
+        for i in 0..sides {
+            let j = (i + 1) % sides;
+            let tone = tint(color, 0.80 + 0.29 * (i % 3) as f32 / 2.);
+            self.face(&[lower[i], upper[i], upper[j], lower[j]], tone);
+        }
+        self.top(&upper, tint(color, 1.16));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(mesh: &Mesh) {
+        assert!(!mesh.positions.is_empty());
+        assert_eq!(mesh.positions.len(), mesh.colors.len());
+        assert_eq!(mesh.positions.len() % 3, 0);
+        assert_eq!(mesh.indices.len() % 3, 0);
+        assert!(mesh
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < mesh.positions.len() / 3));
+        assert!(mesh.positions.iter().all(|p| p.is_finite()));
+        assert!(mesh.colors.iter().all(|p| (0.0..=1.0).contains(p)));
+        assert!(mesh.indices.len() < 21_000);
+    }
+
+    #[test]
+    fn every_recipe_is_seeded_finite_and_has_a_bounded_foundation() {
+        let recipes = [
+            Recipe::Column,
+            Recipe::Boulder,
+            Recipe::Tree,
+            Recipe::Crystal,
+            Recipe::Altar,
+            Recipe::Pagoda,
+            Recipe::Watchtower,
+            Recipe::Sunspire,
+            Recipe::Pavilion,
+            Recipe::RuinedArch,
+        ];
+        for region in [
+            Region::Highlands,
+            Region::Steppe,
+            Region::Forest,
+            Region::Meadow,
+        ] {
+            for recipe in recipes {
+                let emit = || {
+                    let mut mesh = Mesh::default();
+                    recipe.emit(&mut mesh, [0., 0., 0.], 1.4, region, 81);
+                    mesh
+                };
+                let mesh = emit();
+                validate(&mesh);
+                let repeated = emit();
+                assert_eq!(mesh.positions, repeated.positions);
+                assert_eq!(mesh.colors, repeated.colors);
+                assert_eq!(mesh.indices, repeated.indices);
+                assert_eq!(mesh.hearths, repeated.hearths);
+                assert_eq!(mesh.hearths.len(), usize::from(recipe == Recipe::Altar));
+                for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
+                    if y < 0.5 {
+                        assert!(x.hypot(z) <= 1.47, "{recipe:?}: {x}, {y}, {z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn skyline_recipes_have_distinct_silhouettes() {
+        let peak = |recipe: Recipe, region| {
+            let mut mesh = Mesh::default();
+            recipe.emit(&mut mesh, [0., 0., 0.], 1.6, region, 9);
+            mesh.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[1])
+                .fold(0., f32::max)
+        };
+        assert!(peak(Recipe::Pagoda, Region::Forest) > 5.9);
+        assert!(peak(Recipe::Watchtower, Region::Highlands) > 5.6);
+        assert!(peak(Recipe::Sunspire, Region::Steppe) > 4.9);
+        assert!(peak(Recipe::Pavilion, Region::Meadow) < 4.2);
+        assert!(peak(Recipe::Tree, Region::Highlands) > peak(Recipe::Tree, Region::Steppe));
+    }
+
+    #[test]
+    fn gateway_never_closes_its_clear_span() {
+        let mut mesh = Mesh::default();
+        gateway(&mut mesh, [0., 0., 0.], 0., 2.5, 0.4, Region::Meadow);
+        validate(&mesh);
+        for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
+            assert!(z.abs() <= 0.203);
+            assert!(x.abs() >= 2.5 - 1e-5 || y >= 3.9 - 1e-5);
+        }
+    }
+}
