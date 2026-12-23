@@ -445,9 +445,16 @@ impl RoomCascade {
                     .zip(&field.0)
                     .any(|(a, b)| (a - b).abs() > 0.013)
             });
-            let drift = state.occupied() && (mask != 0 || self.sides.iter().any(|&b| b != 0));
+            let drift = state.drifting();
             if reset || changed || phase_changed || water_changed || drift {
-                let data = model::ice_mesh(&self.ctx, terrain, field, &state, seconds);
+                let plates = if state.occupied() {
+                    self.survey.plates(&self.ctx)
+                } else {
+                    &[]
+                };
+                let data = model::ice_mesh_with_partition(
+                    &self.ctx, plates, terrain, field, &state, seconds,
+                );
                 let mut mat = Arc::clone(&self.ice_material);
                 uniforms(&mut mat, [1., 0., clock, 0.], [0., 0., 0., 0.]);
                 dynamic(

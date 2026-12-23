@@ -1,7 +1,7 @@
 //! Seeded falls and fracture-driven floating ice in the surveyed room frame.
 use distributed_game_world::{
     ecology::WaterField,
-    water::ice::{CalvingPiece, Floe, FrozenCascade, IcePack, Icicle},
+    water::ice::{fracture_window, CalvingPiece, FracturePlate, FrozenCascade, Icicle},
 };
 use game_sim::{
     arena::HALF,
@@ -15,6 +15,7 @@ const ICE_RES: usize = living::ICE_RES;
 const ICE_CELL: f32 = ROOM_SIZE / ICE_RES as f32;
 const COVER_RES: usize = 41;
 const ICE_EDGE: f32 = living::SOLID_COVER;
+const FRACTURES: u16 = 16;
 
 fn unit(seed: u32) -> f32 {
     grid::unit(distributed_game_world::variation(seed))
@@ -559,6 +560,7 @@ fn clip_polygon(subject: &[[f32; 2]], boundary: &[[f32; 2]]) -> Vec<[f32; 2]> {
 pub(super) struct IceSurvey {
     coarse: [living::IceSite; ICE_RES * ICE_RES],
     detail: Vec<living::IceSite>,
+    partition: Vec<FracturePlate>,
 }
 
 impl IceSurvey {
@@ -566,7 +568,15 @@ impl IceSurvey {
         Self {
             coarse: std::array::from_fn(|i| living::IceSite::new(ctx, living::ice_center(i))),
             detail: Vec::new(),
+            partition: Vec::new(),
         }
+    }
+
+    pub(super) fn plates(&mut self, ctx: &PitRoomContext) -> &[FracturePlate] {
+        if self.partition.is_empty() {
+            self.partition = fractures(ctx);
+        }
+        &self.partition
     }
 
     pub fn sample(
@@ -636,6 +646,35 @@ impl IceState {
     pub fn occupied(&self) -> bool {
         self.cover.iter().any(|&v| v >= ICE_EDGE)
     }
+    pub fn drifting(&self) -> bool {
+        if self.broken == 0 && self.sides.iter().all(|&mask| mask == 0) {
+            return false;
+        }
+        let n = ICE_RES as i32;
+        for z in 0..n {
+            for x in 0..n {
+                if self.broken((z * n + x) as usize)
+                    || self.cell_strength(x as usize, z as usize) < ICE_EDGE
+                {
+                    continue;
+                }
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let a = x + dx;
+                        let b = z + dz;
+                        if (a < 0 || a >= n) && (b < 0 || b >= n) {
+                            continue;
+                        }
+                        if self.open(a, b) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn phase_changed(&self, old: &Self) -> bool {
         self.cover.len() != old.cover.len()
             || self
@@ -681,30 +720,50 @@ struct IceSurface<'a> {
     state: &'a IceState,
 }
 
-fn ice_top(
-    mesh: &mut Geometry,
-    poly: &[[f32; 2]],
-    field: WaterField,
-    floe: &Floe,
-    origin: [f32; 2],
-    tone: f32,
-    state: &IceState,
-) {
+#[derive(Clone, Copy)]
+struct PlateStyle {
+    centre: [f32; 2],
+    texture_origin: [f32; 2],
+    key: u32,
+}
+
+impl PlateStyle {
+    fn tone(self) -> f32 {
+        0.58 + 0.34 * unit(self.key)
+    }
+    fn uv(self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] + self.texture_origin[0], p[1] + self.texture_origin[1]]
+    }
+}
+
+impl IceSurface<'_> {
+    fn thickness(&self, p: [f32; 2]) -> f32 {
+        0.016 + 0.056 * (self.state.at(p) - ICE_EDGE).max(0.)
+    }
+    fn height(&self, p: [f32; 2]) -> f32 {
+        water(self.field, p) + 0.020 + self.thickness(p) * (1. - 917. / 1000.)
+    }
+    fn floating(&self, p: [f32; 2]) -> bool {
+        self.terrain
+            .surface(p[0], p[1])
+            .is_some_and(|v| water(self.field, p) - v.0 > 0.05)
+            && self.state.at(p) > ICE_EDGE
+    }
+}
+
+fn ice_top(mesh: &mut Geometry, surface: &IceSurface<'_>, poly: &[[f32; 2]], style: PlateStyle) {
     if poly.len() < 3 {
         return;
     }
     let base = mesh.positions.len() as u32 / 3;
     for &p in poly {
         mesh.vertex(
-            point(p, water(field, p) + 0.020 + floe.freeboard()),
+            point(p, surface.height(p)),
+            style.uv(p),
             [
-                (p[0] - origin[0] - floe.centre[0]) * 0.37 + 0.5,
-                (p[1] - origin[1] - floe.centre[1]) * 0.37 + 0.5,
-            ],
-            [
-                tone,
-                (floe.thickness / 0.055).clamp(0., 1.)
-                    * (0.24 + 0.76 * ((state.at(p) - ICE_EDGE) / 0.45).clamp(0., 1.)),
+                style.tone(),
+                (surface.thickness(p) / 0.055).clamp(0., 1.)
+                    * (0.24 + 0.76 * ((surface.state.at(p) - ICE_EDGE) / 0.45).clamp(0., 1.)),
                 0.,
             ],
         );
@@ -716,14 +775,7 @@ fn ice_top(
     }
 }
 
-fn floe_top(
-    mesh: &mut Geometry,
-    surface: &IceSurface<'_>,
-    floe: &Floe,
-    poly: &[[f32; 2]],
-    origin: [f32; 2],
-    key: u32,
-) {
+fn floe_top(mesh: &mut Geometry, surface: &IceSurface<'_>, poly: &[[f32; 2]], style: PlateStyle) {
     let IceSurface {
         terrain,
         field,
@@ -766,9 +818,9 @@ fn floe_top(
     if !any_wet {
         return;
     }
-    let tone = 0.58 + 0.34 * unit(key);
+    fully_wet &= poly.iter().all(|p| terrain.surface(p[0], p[1]).is_some());
     if fully_wet {
-        ice_top(mesh, poly, field, floe, origin, tone, state);
+        ice_top(mesh, surface, poly, style);
     } else {
         for z in z0..=z1 {
             for x in x0..=x1 {
@@ -815,32 +867,59 @@ fn floe_top(
                             *point = intersect(*point, centroid, 0.004);
                         }
                     }
-                    ice_top(mesh, &clipped, field, floe, origin, tone, state);
+                    ice_top(mesh, surface, &clipped, style);
                 }
             }
         }
     }
-    for i in 0..poly.len() {
-        let a = poly[i];
-        let b = poly[(i + 1) % poly.len()];
-        // Vertical blue fracture lips are only generated where the entire
-        // edge floats. At shore the terrain itself seals the contact.
-        let wet = |p: [f32; 2]| {
-            terrain
-                .surface(p[0], p[1])
-                .is_some_and(|v| water(field, p) - v.0 > 0.05)
-                && state.at(p) > ICE_EDGE
-        };
-        let n = (distance(a, b) / 0.55).ceil().max(1.) as usize;
-        for j in 0..n {
-            let p = intersect(a, b, j as f32 / n as f32);
-            let q = intersect(a, b, (j + 1) as f32 / n as f32);
-            if !wet(p) || !wet(q) {
+}
+
+/// Only real fracture edges and the edge of a newly opened contact cell
+/// expose the blue vertical face. Internal survey and room cuts are invisible.
+fn fracture_lips(
+    mesh: &mut Geometry,
+    surface: &IceSurface<'_>,
+    polygon: &[[f32; 2]],
+    outline: &[[f32; 2]],
+    style: PlateStyle,
+    bounds: [f32; 4],
+    open: [bool; 4],
+) {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        let original = (0..outline.len()).any(|j| {
+            let p = outline[j];
+            let q = outline[(j + 1) % outline.len()];
+            let reach = distance(p, q).max(0.001);
+            cross(p, q, a).abs() / reach < 0.001 && cross(p, q, b).abs() / reach < 0.001
+        });
+        let boundary = [
+            near(a[0], bounds[0]) && near(b[0], bounds[0]),
+            near(a[0], bounds[2]) && near(b[0], bounds[2]),
+            near(a[1], bounds[1]) && near(b[1], bounds[1]),
+            near(a[1], bounds[3]) && near(b[1], bounds[3]),
+        ];
+        let contact = boundary
+            .into_iter()
+            .zip(open)
+            .any(|(edge, broken)| edge && broken);
+        // Even a nearly collinear genuine edge should not create a lip
+        // along an unbroken contact partition.
+        if (!original || boundary.into_iter().any(|edge| edge)) && !contact {
+            continue;
+        }
+        let count = (distance(a, b) / 0.65).ceil().max(1.) as usize;
+        for j in 0..count {
+            let p = intersect(a, b, j as f32 / count as f32);
+            let q = intersect(a, b, (j + 1) as f32 / count as f32);
+            if !surface.floating(p) || !surface.floating(q) {
                 continue;
             }
-            let hp = water(field, p) + 0.020 + floe.freeboard();
-            let hq = water(field, q) + 0.020 + floe.freeboard();
-            let low = (floe.thickness * 1.6).max(0.032);
+            let hp = surface.height(p);
+            let hq = surface.height(q);
+            let low = (surface.thickness(p).min(surface.thickness(q)) * 1.35).max(0.027);
             let start = mesh.positions.len() as u32 / 3;
             for (p, uv) in [
                 (point(p, hp), [0., 1.]),
@@ -848,19 +927,40 @@ fn floe_top(
                 (point(q, hq - low), [1., 0.]),
                 (point(p, hp - low), [0., 0.]),
             ] {
-                mesh.vertex(p, uv, [tone, (floe.thickness / 0.055).clamp(0., 1.), 1.]);
+                mesh.vertex(p, uv, [style.tone(), 0.72, 1.]);
             }
             mesh.quad(start, start + 1, start + 2, start + 3);
         }
     }
 }
 
-/// An IcePack is seeded in each of the authority's eight by eight cells.
-/// Its plates use complementary Voronoi fracture surfaces; gaps widen near
-/// an opened cell and edge plates drift toward the broken lead. No solid
-/// face is drawn across a broken authoritative cell.
-pub(super) fn ice_mesh(
+fn fractures(ctx: &PitRoomContext) -> Vec<FracturePlate> {
+    let grid = i32::from(FRACTURES);
+    fracture_window(
+        ctx.seed ^ 0x4981,
+        [
+            ctx.x.wrapping_mul(grid).wrapping_sub(grid / 2),
+            ctx.y.wrapping_mul(grid).wrapping_sub(grid / 2),
+        ],
+        FRACTURES,
+        FRACTURES,
+        ROOM_SIZE / f32::from(FRACTURES),
+    )
+}
+
+fn limits(poly: &[[f32; 2]]) -> ([f32; 2], [f32; 2]) {
+    (
+        std::array::from_fn(|i| poly.iter().map(|p| p[i]).fold(f32::INFINITY, f32::min)),
+        std::array::from_fn(|i| poly.iter().map(|p| p[i]).fold(f32::NEG_INFINITY, f32::max)),
+    )
+}
+
+/// Continuous world plates cross the authority's contact grid. Detached
+/// fragments near broken cells move slightly toward open water, while
+/// pieces shared by two rooms retain exactly the same fracture outline.
+pub(super) fn ice_mesh_with_partition(
     ctx: &PitRoomContext,
+    plates: &[FracturePlate],
     terrain: &RoomTerrain,
     field: WaterField,
     state: &IceState,
@@ -875,69 +975,127 @@ pub(super) fn ice_mesh(
         field,
         state,
     };
-    for index in 0..ICE_RES * ICE_RES {
-        let [ix, iz] = [index % ICE_RES, index / ICE_RES];
-        let strength = state.cell_strength(ix, iz);
-        if strength < ICE_EDGE || state.broken(index) {
-            continue;
+    let cell = |v: f32| ((v + HALF) / ICE_CELL).floor() as i32;
+    let n = ICE_RES as i32;
+    let motion = (seconds.rem_euclid(20.) as f32 * 0.31).sin() * 0.5 + 0.5;
+    // Global texture coordinates modulo sixteen rooms are exact at signed
+    // million-room origins. The shader uses the matching periodic lattice.
+    let texture_origin = [ctx.x, ctx.y].map(|v| v.rem_euclid(16) as f32 * ROOM_SIZE);
+    let strengths: [f32; ICE_RES * ICE_RES] =
+        std::array::from_fn(|i| state.cell_strength(i % ICE_RES, i / ICE_RES));
+
+    for plate in plates {
+        let mut floe = plate.floe.clone();
+        let (min, max) = limits(&floe.polygon);
+        let crosses_room = (0..2).any(|i| min[i] < 0.17 || max[i] > ROOM_SIZE - 0.17);
+        let style = PlateStyle {
+            centre: floe.centre.map(|v| v - HALF),
+            texture_origin,
+            key: plate.key,
+        };
+        let [cx, cz] = style.centre.map(cell);
+        let mut pull = [0.; 2];
+        if !crosses_room {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let x = cx + dx;
+                    let z = cz + dz;
+                    // A corner outside the survey has no diagonal mask.
+                    if (x < 0 || x >= n) && (z < 0 || z >= n) || !state.open(x, z) {
+                        continue;
+                    }
+                    let origin = [x as f32 * ICE_CELL - HALF, z as f32 * ICE_CELL - HALF];
+                    let delta = [
+                        (origin[0] + ICE_CELL * 0.5) - style.centre[0],
+                        (origin[1] + ICE_CELL * 0.5) - style.centre[1],
+                    ];
+                    let nearest = [
+                        style.centre[0].clamp(origin[0], origin[0] + ICE_CELL),
+                        style.centre[1].clamp(origin[1], origin[1] + ICE_CELL),
+                    ];
+                    let reach = distance(nearest, style.centre);
+                    let weight = (1. - reach / 1.8).clamp(0., 1.);
+                    let d = delta[0].hypot(delta[1]).max(0.01);
+                    pull[0] += delta[0] / d * weight;
+                    pull[1] += delta[1] / d * weight;
+                }
+            }
         }
-        let thickness = state.thickness[index].max(0.012 + 0.056 * (strength - ICE_EDGE));
-        let [x, z] = [ix as i32, iz as i32];
-        let key = grid::mix(
-            ctx.seed,
-            0x4981,
-            ctx.x.wrapping_mul(ICE_RES as i32).wrapping_add(x),
-            ctx.y.wrapping_mul(ICE_RES as i32).wrapping_add(z),
-        );
-        let origin = [x as f32 * ICE_CELL - HALF, z as f32 * ICE_CELL - HALF];
-        let mut pack = IcePack::new(key, 2, 2, [ICE_CELL, ICE_CELL], thickness);
-        let mut lead = [0., 0.];
-        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let nx = x + dx;
-            let nz = z + dz;
-            if state.open(nx, nz) {
-                lead[0] += dx as f32;
-                lead[1] += dz as f32;
-                let contact = [
-                    ICE_CELL * (0.5 + 0.5 * dx as f32),
-                    ICE_CELL * (0.5 + 0.5 * dz as f32),
+        let detached = pull[0].hypot(pull[1]) > 0.05;
+        if detached {
+            floe.offset = pull.map(|v| v.clamp(-1., 1.) * 0.095 * (0.3 + 0.7 * motion));
+            floe.rotation = (unit(plate.key ^ 0x92) - 0.5) * 0.06 * motion;
+        }
+        let gap = 0.014 + unit(plate.key ^ 0x1993) * 0.016 + if detached { 0.042 } else { 0. };
+        let outline: Vec<_> = floe
+            .outline(gap)
+            .into_iter()
+            .map(|p| p.map(|v| v - HALF))
+            .collect();
+        let (min, max) = limits(&outline);
+        for z in cell(min[1]).clamp(0, n - 1)..=cell(max[1]).clamp(0, n - 1) {
+            for x in cell(min[0]).clamp(0, n - 1)..=cell(max[0]).clamp(0, n - 1) {
+                let index = (z * n + x) as usize;
+                if state.broken(index) || strengths[index] < ICE_EDGE {
+                    continue;
+                }
+                let open = [
+                    state.open(x - 1, z),
+                    state.open(x + 1, z),
+                    state.open(x, z - 1),
+                    state.open(x, z + 1),
                 ];
-                pack.load(contact, 12., 0.);
+                let origin = [x as f32 * ICE_CELL - HALF, z as f32 * ICE_CELL - HALF];
+                let inset = |broken, side| {
+                    // A released plate can recede slightly from the actual
+                    // opening. The collision cell remains entirely open.
+                    if broken {
+                        0.025 + 0.075 * unit(plate.key ^ side)
+                    } else {
+                        0.
+                    }
+                };
+                let bounds = [
+                    origin[0] + inset(open[0], 0x3a91),
+                    origin[1] + inset(open[2], 0x49cb),
+                    origin[0] + ICE_CELL - inset(open[1], 0x612d),
+                    origin[1] + ICE_CELL - inset(open[3], 0x7b12),
+                ];
+                let square = [
+                    [bounds[0], bounds[1]],
+                    [bounds[2], bounds[1]],
+                    [bounds[2], bounds[3]],
+                    [bounds[0], bounds[3]],
+                ];
+                let mut polygon = clip_polygon(&outline, &square);
+                if polygon.len() < 3 {
+                    continue;
+                }
+                // A shared corner can belong to a diagonally broken cell
+                // under the authority's positive-edge convention.
+                let centre = [origin[0] + ICE_CELL * 0.5, origin[1] + ICE_CELL * 0.5];
+                for p in &mut polygon {
+                    if state.broken(living::ice_cell(*p)) {
+                        *p = intersect(*p, centre, 0.0002);
+                    }
+                }
+                floe_top(&mut mesh, &surface, &polygon, style);
+                fracture_lips(&mut mesh, &surface, &polygon, &outline, style, bounds, open);
             }
-        }
-        let motion = (seconds.rem_euclid(20.) as f32 * 0.31).sin() * 0.5 + 0.5;
-        let drift = [lead[0] * 0.085, lead[1] * 0.085];
-        for (j, floe) in pack.floes.iter_mut().enumerate() {
-            if floe.detached {
-                floe.offset = drift.map(|v| v * (0.3 + 0.7 * motion));
-                floe.rotation = (unit(key ^ j as u32) - 0.5) * 0.055 * motion;
-            }
-            let gap = 0.023
-                + 0.033 * (1. - (thickness / 0.05).clamp(0., 1.))
-                + if floe.detached { 0.045 } else { 0. }
-                + 0.08 * (1. - ((strength - ICE_EDGE) / (1. - ICE_EDGE)).clamp(0., 1.));
-            let local = floe.outline(gap);
-            // Even drifted pieces keep a visible lead at authoritative
-            // cell edges, avoiding a fragment bridging an open cell.
-            let lo = 0.016;
-            let hi = ICE_CELL - lo;
-            let square = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
-            let local = clip_polygon(&local, &square);
-            let poly: Vec<_> = local
-                .iter()
-                .map(|&p| [p[0] + origin[0], p[1] + origin[1]])
-                .collect();
-            floe_top(
-                &mut mesh,
-                &surface,
-                floe,
-                &poly,
-                origin,
-                key ^ (j as u32 * 329),
-            );
         }
     }
     mesh
+}
+
+#[cfg(test)]
+fn ice_mesh(
+    ctx: &PitRoomContext,
+    terrain: &RoomTerrain,
+    field: WaterField,
+    state: &IceState,
+    seconds: f64,
+) -> Geometry {
+    ice_mesh_with_partition(ctx, &fractures(ctx), terrain, field, state, seconds)
 }
 
 #[cfg(test)]
@@ -1162,6 +1320,106 @@ mod tests {
     }
 
     #[test]
+    fn intact_ice_has_no_contact_grid_lips_and_matches_adjacent_signed_rooms() {
+        use std::time::Instant;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -999_985,
+            y: 999_997,
+        };
+        let next = PitRoomContext {
+            x: ctx.x + 1,
+            ..ctx
+        };
+        let terrain = RoomTerrain {
+            min_x: -HALF - 0.5,
+            min_y: -HALF - 0.5,
+            cell: 0.5,
+            nx: 83,
+            ny: 83,
+            heights: vec![-2.; 83 * 83],
+        };
+        let state = IceState {
+            thickness: [0.044; 64],
+            broken: 0,
+            sides: [0; 4],
+            cover: vec![0.95; COVER_RES * COVER_RES],
+        };
+        let field = WaterField([-0.48; 4]);
+        let start = Instant::now();
+        let mut survey = IceSurvey::new(&ctx);
+        let plates = survey.plates(&ctx);
+        let count = plates.len();
+        let placement_time = start.elapsed();
+        let start = Instant::now();
+        let left = ice_mesh_with_partition(&ctx, plates, &terrain, field, &state, 12.);
+        let mesh_time = start.elapsed();
+        let pointer = plates.as_ptr();
+        assert_eq!(survey.plates(&ctx).as_ptr(), pointer);
+        let right = ice_mesh(&next, &terrain, field, &state, 12.);
+        valid(&left);
+        valid(&right);
+        let side_grid = |mesh: &Geometry| {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|tri| {
+                    if !tri.iter().all(|&i| mesh.colors[i as usize * 3 + 2] > 0.5) {
+                        return false;
+                    }
+                    [0, 2].into_iter().any(|axis| {
+                        let x = mesh.positions[tri[0] as usize * 3 + axis];
+                        let on_grid = ((x + HALF) / ICE_CELL - ((x + HALF) / ICE_CELL).round())
+                            .abs()
+                            < 0.0001;
+                        on_grid
+                            && tri.iter().all(|&i| {
+                                (mesh.positions[i as usize * 3 + axis] - x).abs() < 0.0001
+                            })
+                    })
+                })
+                .count()
+        };
+        assert_eq!(side_grid(&left) + side_grid(&right), 0);
+        let seam = |mesh: &Geometry, edge: f32| {
+            let mut values = mesh
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.colors.as_chunks::<3>().0)
+                .zip(mesh.uv.as_chunks::<2>().0)
+                .filter_map(|((p, c), uv)| {
+                    ((p[0] - edge).abs() < 0.0005 && c[2] < 0.5).then_some([
+                        p[2],
+                        uv[0].rem_euclid(640.),
+                        uv[1].rem_euclid(640.),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            values.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            values.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.0005);
+            values
+        };
+        let a = seam(&left, HALF);
+        let b = seam(&right, -HALF);
+        assert!(a.len() > 12);
+        assert_eq!(a.len(), b.len());
+        assert!(a
+            .iter()
+            .zip(b)
+            .all(|(x, y)| (0..3).all(|i| (x[i] - y[i]).abs() < 0.001)));
+        eprintln!(
+            "{} global plates, cached partition {:?}, full-room mesh {:?}, {} triangles",
+            count,
+            placement_time,
+            mesh_time,
+            left.indices.len() / 3
+        );
+    }
+
+    #[test]
     fn fractured_ice_uses_the_continuous_cold_envelope() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
@@ -1198,6 +1456,11 @@ mod tests {
         for &[x, _, z] in mesh.positions.as_chunks::<3>().0 {
             assert!(state.at([x, z]) >= ICE_EDGE - 0.018);
         }
+        let mut remote = state.clone();
+        remote.broken = 1;
+        assert!(!remote.drifting());
+        remote.broken = 1 << living::ice_cell([0., 0.]);
+        assert!(remote.drifting());
         let mut warm = state.clone();
         // Slushy cover just below the support threshold must not turn
         // into a solid opaque floe, even if a previous frame was frozen.

@@ -86,6 +86,95 @@ impl Floe {
     }
 }
 
+/// A plate from the infinite seeded fracture lattice. The outline and centre
+/// use metres relative to the southwest corner of the requested window.
+#[derive(Clone, Debug)]
+pub struct FracturePlate {
+    pub key: u32,
+    pub floe: Floe,
+}
+
+fn lattice_key(seed: u32, x: i32, y: i32) -> u32 {
+    crate::variation(
+        crate::variation(seed ^ (x as u32).wrapping_mul(0x9e3779b9))
+            ^ (y as u32).wrapping_mul(0x85ebca6b),
+    )
+}
+
+fn jitter(key: u32) -> [f32; 2] {
+    [0.10 + 0.80 * random(key, 1), 0.10 + 0.80 * random(key, 2)]
+}
+
+/// Survey a window of the infinite Voronoi ice field. Cell identities use
+/// signed global coordinates, while all half-plane maths stays relative to
+/// each seed. Adjacent windows therefore agree at distant world coordinates.
+pub fn fracture_window(
+    seed: u32,
+    southwest: [i32; 2],
+    columns: u16,
+    rows: u16,
+    spacing: f32,
+) -> Vec<FracturePlate> {
+    assert!(columns > 0 && rows > 0 && spacing.is_finite() && spacing > 0.);
+    let extent = [f32::from(columns) * spacing, f32::from(rows) * spacing];
+    let key = |x: i32, y: i32| {
+        lattice_key(
+            seed,
+            southwest[0].wrapping_add(x),
+            southwest[1].wrapping_add(y),
+        )
+    };
+    let mut plates = Vec::new();
+    for y in -2..i32::from(rows) + 2 {
+        for x in -2..i32::from(columns) + 2 {
+            let id = key(x, y);
+            let offset = jitter(id);
+            let centre = [
+                (x as f32 + offset[0]) * spacing,
+                (y as f32 + offset[1]) * spacing,
+            ];
+            let r = 2. * spacing;
+            let mut polygon = vec![[-r, -r], [r, -r], [r, r], [-r, r]];
+            for dy in -2_i32..=2 {
+                for dx in -2_i32..=2 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let neighbor = jitter(key(x + dx, y + dy));
+                    let normal = [
+                        (dx as f32 + neighbor[0] - offset[0]) * spacing,
+                        (dy as f32 + neighbor[1] - offset[1]) * spacing,
+                    ];
+                    polygon = clip(&polygon, normal, dot(normal, normal) * 0.5);
+                }
+            }
+            for p in &mut polygon {
+                p[0] += centre[0];
+                p[1] += centre[1];
+            }
+            if (0..2).any(|i| {
+                polygon.iter().all(|p| p[i] < 0.) || polygon.iter().all(|p| p[i] > extent[i])
+            }) {
+                continue;
+            }
+            plates.push(FracturePlate {
+                key: id,
+                floe: Floe {
+                    centre,
+                    polygon,
+                    offset: [0.; 2],
+                    rotation: 0.,
+                    thickness: 0.,
+                    damage: 0.,
+                    velocity: [0.; 2],
+                    detached: false,
+                },
+            });
+        }
+    }
+    plates
+}
+
 /// Seeded gap-free ice partition in a bounded rectangle. Thermal leads and
 /// contact release move whole pieces; melt reduces their stored ice volume.
 pub struct IcePack {
@@ -353,6 +442,55 @@ impl FrozenCascade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn infinite_fractures_join_far_signed_windows_without_a_rectangular_partition() {
+        let first = fracture_window(1234, [-16_000_000, 15_999_968], 16, 16, 2.5);
+        let next = fracture_window(1234, [-15_999_984, 15_999_968], 16, 16, 2.5);
+        let area_in_window = |plate: &FracturePlate| {
+            let mut p = plate.floe.polygon.clone();
+            for (normal, limit) in [
+                ([-1., 0.], 0.),
+                ([1., 0.], 40.),
+                ([0., -1.], 0.),
+                ([0., 1.], 40.),
+            ] {
+                p = clip(&p, normal, limit);
+            }
+            area(&p)
+        };
+        let total = first.iter().map(area_in_window).sum::<f32>();
+        assert!((total - 1600.).abs() < 0.02, "{total}");
+        let mut shared = 0;
+        for a in &first {
+            if let Some(b) = next.iter().find(|p| p.key == a.key) {
+                shared += 1;
+                assert!((a.floe.centre[0] - b.floe.centre[0] - 40.).abs() < 0.00002);
+                assert_eq!(a.floe.polygon.len(), b.floe.polygon.len());
+                for (p, q) in a.floe.polygon.iter().zip(&b.floe.polygon) {
+                    assert!((p[0] - q[0] - 40.).abs() < 0.00002);
+                    assert!((p[1] - q[1]).abs() < 0.00002);
+                }
+            }
+        }
+        assert!(shared > 8);
+        assert!(first.iter().any(|plate| {
+            let min = plate
+                .floe
+                .polygon
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::INFINITY, f32::min);
+            let max = plate
+                .floe
+                .polygon
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::NEG_INFINITY, f32::max);
+            min < 5. && max > 5.
+        }));
+    }
+
     #[test]
     fn pack_partitions_before_load_and_releases_fragments() {
         let mut ice = IcePack::new(6138, 5, 4, [4., 3.], 0.012);
