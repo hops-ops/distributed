@@ -11,6 +11,8 @@ use game_sim::{
 use std::f32::consts::TAU;
 
 const DATUM: f32 = -BASIN.bank;
+// Includes fish body height, pitch, bank, vertical shoaling and fin strokes.
+const SWIM_DRAFT: f32 = 0.42;
 fn unit(key: u32) -> f32 {
     grid::unit(distributed_game_world::variation(key))
 }
@@ -237,7 +239,58 @@ impl School {
         };
         // Leave a minimum draft margin for every body and fin, even in
         // the shallower extreme of its formation. No school straddles air.
-        (self.minimum_depth * fraction).clamp(0.42, (self.minimum_depth - 0.42).min(1.85))
+        (self.minimum_depth * fraction)
+            .clamp(SWIM_DRAFT, (self.minimum_depth - SWIM_DRAFT).min(1.85))
+    }
+}
+
+/// The bottom of a shoal's swept body volume at the lowest water stage.
+/// Taller solid colonies can grow around this passage; the space below
+/// it still supports compact corals and encrusting organisms.
+fn swim_ceiling(schools: &[School], min: [f32; 2], max: [f32; 2]) -> f32 {
+    schools
+        .iter()
+        .filter(|school| {
+            let closest = [
+                school.center[0].clamp(min[0], max[0]),
+                school.center[1].clamp(min[1], max[1]),
+            ];
+            distance(closest, school.center) <= school.radius
+        })
+        .map(|school| DATUM - school.below - SWIM_DRAFT - 0.006)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// The native hard species fit inside this horizontal radius, including
+/// the minor sponge sway. Use the same footprint at every detail tier.
+fn colony_ceiling(root: &Root, schools: &[School]) -> f32 {
+    let radius = 1.25 * root.height + 0.02;
+    let [x, _, z] = root.position;
+    swim_ceiling(schools, [x - radius, z - radius], [x + radius, z + radius])
+}
+
+/// Keep a hard-bodied colony below the shoal without cutting across its
+/// organic contours. A broad lower growth habit retains the colony's
+/// whole footprint and its connection to the substrate.
+fn fit_solid_colony(mesh: &mut Mesh, anchor: [f32; 3], ceiling: f32) {
+    if !ceiling.is_finite() || mesh.positions.is_empty() {
+        return;
+    }
+    let top = mesh
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    if top > ceiling {
+        let scale = (ceiling - anchor[1]) / (top - anchor[1]);
+        for p in mesh.positions.as_chunks_mut::<3>().0 {
+            p[1] = anchor[1] + scale * (p[1] - anchor[1]);
+        }
+        for wind in mesh.wind.as_chunks_mut::<2>().0 {
+            wind[1] *= scale;
+        }
     }
 }
 
@@ -421,6 +474,7 @@ fn specimen(
     position: [f32; 3],
     seed: u32,
     detail: Detail,
+    schools: &[School],
 ) -> Mesh {
     use Species::*;
     let theme = (patch.key % 4) as usize;
@@ -492,7 +546,6 @@ fn specimen(
     } else {
         choices[1 + (seed as usize % (choices.len() - 1))]
     };
-    let info = species.info();
     let mut root = Root::new(species, position, seed);
     root.water_depth = depth;
     let scale = 0.80 + 0.46 * unit(seed ^ 15);
@@ -518,7 +571,26 @@ fn specimen(
     root.state.growth = 0.78 + 0.22 * unit(seed ^ 19);
     root.vigor = 0.94;
     root.exposure = 0.85;
+    let ceiling = if matches!(species, TableCoral | BrainCoral | CushionSponge) {
+        colony_ceiling(&root, schools)
+    } else {
+        f32::INFINITY
+    };
+    if ceiling - position[1] < (0.035f32).max(root.height * 0.22) {
+        // Thin grass can give way to a passing fish where a rigid coral
+        // head would fill the water column. Use the same decision at both
+        // levels of detail, retaining the rooted patch seed.
+        let mut grass = Root::new(TurtleGrass, position, seed);
+        grass.height = (root.height * 0.64).min(depth * 0.58);
+        grass.water_depth = depth;
+        grass.state = root.state;
+        grass.vigor = root.vigor;
+        grass.exposure = root.exposure;
+        return botany::get_plant_data(&grass, detail);
+    }
     let mut mesh = botany::get_plant_data(&root, detail);
+    fit_solid_colony(&mut mesh, position, ceiling);
+    let info = species.info();
     // Living coral tissue catches light at the colored terminal tips.
     // Lift those natural pigments slightly within underwater haze.
     if patch.warm
@@ -552,6 +624,7 @@ fn specimen(
 pub(super) struct GardenPlan {
     patches: Vec<ReefPatch>,
     near_weight: usize,
+    schools: Vec<School>,
 }
 
 impl GardenPlan {
@@ -566,6 +639,7 @@ impl GardenPlan {
         Self {
             patches,
             near_weight,
+            schools: schools.to_vec(),
         }
     }
 
@@ -628,8 +702,8 @@ impl GardenBuild {
                 patch,
                 share,
                 self.budget,
-                layout,
-                terrain,
+                (layout, terrain),
+                &plan.schools,
                 near,
             );
         }
@@ -641,13 +715,14 @@ impl GardenBuild {
 /// Refuse a larger buttress at a narrow, sloping bank or submerged obstacle.
 fn buttress(
     patch: ReefPatch,
-    layout: &PitRoomLayout,
-    terrain: &RoomTerrain,
+    ground: (&PitRoomLayout, &RoomTerrain),
     center: [f32; 2],
     radius: f32,
     key: u32,
     detail: Detail,
+    schools: &[School],
 ) -> Option<(Mesh, [f32; 3])> {
+    let (layout, terrain) = ground;
     let (radius, depth) = [radius, radius * 0.63]
         .into_iter()
         .filter(|&r| clear(layout, center, r))
@@ -656,9 +731,18 @@ fn buttress(
                 .filter(|&d| d > 0.34)
                 .map(|d| (r, d))
         })?;
+    let ceiling = swim_ceiling(
+        schools,
+        center.map(|v| v - radius),
+        center.map(|v| v + radius),
+    );
     let rise = (0.07 + 0.10 * unit(key ^ 0x815))
         .min(depth * 0.30)
-        .min(radius * 0.22);
+        .min(radius * 0.22)
+        .min(ceiling - (DATUM - depth));
+    if rise < 0.009 {
+        return None;
+    }
     botany::reef_crust(center, radius, rise, key, patch.warm, detail, |p| {
         terrain.surface(p[0], p[1]).map(|s| s.0)
     })
@@ -686,10 +770,11 @@ fn append_patch(
     patch: ReefPatch,
     share: usize,
     budget: usize,
-    layout: &PitRoomLayout,
-    terrain: &RoomTerrain,
+    ground: (&PitRoomLayout, &RoomTerrain),
+    schools: &[School],
     near: bool,
 ) {
+    let (layout, terrain) = ground;
     let start = mesh.triangle_count();
     let mut anchor = None;
     let radius = 0.64 + 0.40 * patch.density + 0.16 * unit(patch.key ^ 0xab71);
@@ -704,12 +789,12 @@ fn append_patch(
     };
     if let Some((crust, top)) = buttress(
         patch,
-        layout,
-        terrain,
+        ground,
         patch.center,
         radius,
         patch.key,
         level,
+        schools,
     ) {
         if crust.triangle_count() <= share
             && mesh.triangle_count() + crust.triangle_count() <= budget
@@ -730,7 +815,7 @@ fn append_patch(
             );
             let radius = 0.21 + 0.24 * unit(key ^ 0x56);
             if let Some((rubble, _)) =
-                buttress(patch, layout, terrain, center, radius, key, Detail::Stand)
+                buttress(patch, ground, center, radius, key, Detail::Stand, schools)
             {
                 if mesh.triangle_count() - start + rubble.triangle_count() <= share / 4
                     && mesh.triangle_count() + rubble.triangle_count() <= budget
@@ -790,7 +875,7 @@ fn append_patch(
             .into_iter()
             .filter(|&d| d <= wanted)
         {
-            let plant = specimen(patch, i, depth, position, seed, level);
+            let plant = specimen(patch, i, depth, position, seed, level, schools);
             let cost = plant.triangle_count();
             if cost <= remaining && mesh.triangle_count() + cost <= budget {
                 mesh.append(plant);
@@ -1251,6 +1336,115 @@ mod tests {
     }
 
     #[test]
+    fn solid_reef_colonies_leave_a_stable_school_passage_at_both_detail_levels() {
+        let mut school = School {
+            center: [0., 0.],
+            radius: 1.6,
+            minimum_depth: 1.4,
+            below: 0.6,
+            seed: 711,
+            count: 12,
+            fish: Fish::Tang,
+            marine: true,
+            warm: true,
+        };
+        school.below = school.depth_band();
+        let ceiling = DATUM - school.below - SWIM_DRAFT - 0.006;
+        let base = DATUM - 1.45;
+        let patch = ReefPatch {
+            center: school.center,
+            key: 0, // table coral hero
+            warm: true,
+            density: 0.83,
+            hero: true,
+        };
+        let top = |mesh: &Mesh| {
+            mesh.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        for detail in [Detail::Stand, Detail::Far, Detail::Near] {
+            let anchor = [0., base, 0.];
+            let normal = specimen(patch, 0, DATUM - base, anchor, 123, detail, &[]);
+            let clear = specimen(patch, 0, DATUM - base, anchor, 123, detail, &[school]);
+            assert!(top(&normal) > ceiling, "{detail:?}");
+            assert!(top(&clear) <= ceiling + 0.0001, "{detail:?}");
+            assert_eq!(normal.indices, clear.indices);
+            for (a, b) in normal
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(clear.positions.as_chunks::<3>().0)
+            {
+                assert_eq!([a[0], a[2]], [b[0], b[2]]);
+            }
+            let away = [5., base, 0.];
+            let far = specimen(patch, 0, DATUM - base, away, 123, detail, &[]);
+            assert_eq!(
+                far,
+                specimen(patch, 0, DATUM - base, away, 123, detail, &[school])
+            );
+            let cold = ReefPatch {
+                warm: false,
+                key: 3,
+                ..patch
+            };
+            assert_eq!(
+                specimen(cold, 0, DATUM - base, anchor, 123, detail, &[]),
+                specimen(cold, 0, DATUM - base, anchor, 123, detail, &[school]),
+            );
+            // A shallower shoal has no room for an upright coral head.
+            // The same crown becomes flexible grass at every level of detail.
+            let shallow = [0., ceiling - 0.025, 0.];
+            let grass = specimen(
+                patch,
+                0,
+                DATUM - shallow[1],
+                shallow,
+                123,
+                detail,
+                &[school],
+            );
+            assert!(!grass.indices.is_empty());
+            assert!(grass.organs.contains(&botany::Organ::Leaf));
+        }
+
+        // Verify the detail-independent radius for each compact hard species.
+        // The actual swept body disc can therefore never be intersected by a
+        // triangle whose root mesh misses the conservative footprint.
+        for species in [
+            Species::TableCoral,
+            Species::BrainCoral,
+            Species::CushionSponge,
+        ] {
+            for seed in 0..32 {
+                let mut root = Root::new(species, [0., base, 0.], seed);
+                root.height = 0.8;
+                root.water_depth = DATUM - base;
+                for level in [
+                    Detail::Stand,
+                    Detail::Far,
+                    Detail::Mid,
+                    Detail::Near,
+                    Detail::Macro,
+                ] {
+                    let mesh = botany::get_plant_data(&root, level);
+                    assert!(mesh
+                        .positions
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .all(|p| p[0].hypot(p[2]) <= root.height * 1.25));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn progressive_reef_matches_the_complete_dense_mesh() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
@@ -1343,21 +1537,21 @@ mod tests {
                 let radius = 0.64 + 0.40 * patch.density + 0.16 * unit(patch.key ^ 0xab71);
                 let near = buttress(
                     patch,
-                    &layout,
-                    &terrain,
+                    (&layout, &terrain),
                     patch.center,
                     radius,
                     patch.key,
                     Detail::Mid,
+                    &schools,
                 );
                 let far = buttress(
                     patch,
-                    &layout,
-                    &terrain,
+                    (&layout, &terrain),
                     patch.center,
                     radius,
                     patch.key,
                     Detail::Stand,
+                    &schools,
                 );
                 assert_eq!(near.as_ref().map(|v| v.1), far.as_ref().map(|v| v.1));
                 if let Some((mesh, top)) = near {
@@ -1366,6 +1560,9 @@ mod tests {
                     for p in mesh.positions.as_chunks::<3>().0 {
                         let (floor, _) = terrain.surface(p[0], p[2]).unwrap();
                         assert!(p[1] >= floor && p[1] <= floor + 0.171 && p[1] < DATUM);
+                        let point = [p[0], p[2]];
+                        let ceiling = swim_ceiling(&schools, point, point);
+                        assert!(p[1] <= ceiling + 0.0001);
                     }
                     let p = mesh.positions.as_chunks::<3>().0;
                     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
