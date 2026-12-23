@@ -19,7 +19,7 @@ export async function startBrowserPit() {
 		try {
 			process.env.GAME_CODEGEN = 'external';
 			process.env.GAME_DEMOS_SERVER = server.httpUrl;
-			vite = await createServer({ root: CLIENT, server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
+			vite = await createServer({ root: CLIENT, cacheDir: 'node_modules/.vite-webgpu-browser', server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
 		} finally {
 			for (const [key, value] of Object.entries(saved)) {
 				if (value === undefined) delete process.env[key];
@@ -60,13 +60,32 @@ export async function startBrowserPit() {
 	}
 }
 
+// Let the target run normally while holding back its Welcome and all
+// following packets. Preserve order when releasing the queued messages.
+export async function delayRoomAdmission(page, zone, ms, shouldDelay = () => true) {
+	await page.routeWebSocket(`**/zones/${zone}`, socket => {
+		const server = socket.connectToServer();
+		if (!shouldDelay()) return;
+		const inbox = [];
+		let released = false;
+		server.onMessage(message => {
+			if (released) return socket.send(message);
+			if (inbox.push(message) === 1) setTimeout(() => {
+				released = true;
+				for (const frame of inbox.splice(0)) socket.send(frame);
+			}, ms);
+		});
+	});
+}
+
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
-export async function openPit(harness, renderer, name, zone, params = {}) {
+export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation) {
 	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
 	const query = new URLSearchParams({ name, zone, ...params });
+	await beforeNavigation?.(page);
 	await page.goto(`${harness.url}${path}?${query}`);
 	await page.waitForFunction(
 		() =>

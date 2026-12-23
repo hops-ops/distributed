@@ -8,11 +8,19 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { BUTTON, CORRECTIONS, isMob, isPlayer, mobFields, PIT_WORLD, playerFields } from '../../src/generated/mobpit/index.ts';
+import { BUTTON, CORRECTIONS, isMob, isPlayer, mobFields, PIT_RULES, PIT_WORLD, playerFields } from '../../src/generated/mobpit/index.ts';
+import { mobFloor } from '../../src/mobpit/ranged-capsule.ts';
 import { freePort, startCelld } from './celld.mjs';
 import { sleep, startDemo } from './demo-server.mjs';
 import { writeDiag } from './diag.mjs';
 import { startFleet } from './fleet.mjs';
+
+// First-person archers aim halfway up the drawn mob, including in a
+// neighbouring room where the water depth can differ from the shooter's.
+export function mobCentreHeight(pit, mob, zone = pit.room()) {
+	const [x, y] = zone.split('.').slice(1).map(Number);
+	return mobFloor(pit.pures, { seed: pit.hello().seed, x, y }, mob.x, mob.y) + (PIT_RULES.mobHeights[mob.tier] ?? 1) / 2;
+}
 
 /** The services' admin secret in the tests (live content rollouts). */
 export const ADMIN_SECRET = 'mobpit-test-admin-secret';

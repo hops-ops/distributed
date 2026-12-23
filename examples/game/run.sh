@@ -566,6 +566,8 @@ smoke() {
 	unset REDIS_URL
 	log "generating game clients (deterministic); predicted steps and pure functions compiled to WASM"
 	gen --check
+	log "checking Mob Pit water passages against the generated prediction and terrain"
+	(cd "$CLIENT" && npm run --silent test:water)
 	log "server: fmt, clippy, tests (bots smoke)"
 	cargo fmt --manifest-path "$SERVER/Cargo.toml" --check -p game_demos -p game_sim -p mobpit_crawler -p mobpit_service -p mobpit_rooms -p mobpit_tiers
 	cargo fmt --manifest-path "$CELLS/Cargo.toml" --check

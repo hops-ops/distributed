@@ -1,6 +1,6 @@
 .habitat-heading, .habitat-guide,
 .habitat-play :is(.webgpu-hud, .pit-facts, .pit-toast:not(.important), .label.me, .label.door),
-.habitat-play .pit-rooms > :not(canvas) {
+.habitat-play .pit-rooms:not(.chart-open) > :not(canvas) {
 	display: none;
 }
 .habitat-play::before {
@@ -44,7 +44,7 @@
 	text-transform: capitalize;
 	margin: 1px 0 6px;
 }
-.habitat-heading button {
+.habitat-heading button:not(.habitat-compass) {
 	font: 500 12px system-ui, sans-serif;
 	color: #fff4d7;
 	background: #0c2128b8;
@@ -55,14 +55,16 @@
 	cursor: pointer;
 	text-transform: capitalize;
 }
-.habitat-heading button::after { content: '   ↻  T'; white-space: pre; color: #ffda85; }
-.habitat-heading button:hover { background: #193539; border-color: #ffe8a6; }
+.habitat-weather::after { content: '   ↻  T'; }
+.habitat-time::after { content: '   ◴  Y'; }
+.habitat-heading button::after { white-space: pre; color: #ffda85; }
+.habitat-heading button:hover:not(.habitat-compass) { background: #193539; border-color: #ffe8a6; }
 .habitat-play .pit-rooms {
 	top: 26px;
 	right: 28px;
 	bottom: auto;
 	padding: 4px;
-	width: clamp(90px, 11vw, 152px);
+	width: clamp(112px, 13vw, 184px);
 	border: 1px solid #e5bf72;
 	border-radius: 50%;
 	box-shadow: 0 3px 12px #00171c66;
@@ -112,8 +114,107 @@
 }
 @media (max-width: 1000px) {
 	.habitat-play .habitat-guide { display: none; }
-	.habitat-play .pit-top { top: 130px; }
+	.habitat-play .pit-event span { display: none; }
+	.habitat-play .pit-top { top: 14px; left: calc(50% + 48px); }
 	.habitat-play .habitat-heading { left: 14px; }
 	.habitat-heading h1 { font-size: 26px; }
-	.habitat-heading svg { display: none; }
+	.habitat-heading svg { width: 36px; }
 }
+
+.habitat-heading .habitat-compass {
+	background: none;
+	padding: 0;
+	border: 0;
+	display: grid;
+	pointer-events: auto;
+	cursor: pointer;
+}
+.habitat-compass:is(:hover, [aria-expanded="true"]) svg { color: #fff3bf; filter: drop-shadow(0 0 7px #feb340); }
+.habitat-play.habitat-hidden::before, .habitat-hidden :is(.habitat-heading,.habitat-guide,.pit-rooms,.pit-top,.pit-xp,.label,.pit-toast,.pit-event,.pit-crosshair) { display: none; }
+body:not(.habitat-play) #habitat-controls { display: none; }
+#habitat-controls {
+	position: fixed;
+	top: 145px;
+	left: 28px;
+	z-index: 6;
+	color-scheme: dark;
+	color: #fff7da;
+	background: linear-gradient(155deg, #193b3ae8, #0a1c26f2 60%);
+	backdrop-filter: blur(16px);
+	border: 1px solid #dcb9778c;
+	border-radius: 6px;
+	padding: 18px 20px 15px;
+	width: min(308px, calc(100vw - 56px));
+	max-height: calc(100dvh - 268px);
+	overflow: auto;
+	scrollbar-width: thin;
+	box-shadow: 0 6px 28px #00131552;
+	box-sizing: border-box;
+	font: 500 13px/1.4 system-ui, sans-serif;
+	accent-color: #ffd377;
+}
+#habitat-controls :is(.habitat-headline, footer, .habitat-row) {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 12px;
+}
+.habitat-headline {
+	font: normal 23px/1.2 Georgia, serif;
+	padding-bottom: 12px;
+	border-bottom: 1px solid #edcf8e55;
+}
+#habitat-controls button {
+	border: none;
+	font: inherit;
+	color: #ffdd9c;
+	cursor: pointer;
+	background: none;
+	padding: 0 5px;
+}
+#habitat-controls label { display: block; flex: 1; min-width: 0; margin: 12px 0 0; color: #f8e2b7; }
+#habitat-controls select {
+	display: block;
+	background: #061921ad;
+	margin-top: 4px;
+	color: #fff7da;
+	border: 1px solid #dfc89778;
+	border-radius: 4px;
+	padding: 5px;
+	font: inherit;
+	width: 100%;
+	cursor: pointer;
+}
+#habitat-controls output { float: right; font-variant-numeric: tabular-nums; }
+#habitat-controls input[type=range] { width: 100%; height: 12px; margin: 8px 0 0; cursor: ew-resize; }
+#habitat-controls details { margin-top: 14px; }
+#habitat-controls summary { cursor: pointer; }
+#habitat-controls details label { display: grid; margin-top: 8px; grid-template-columns: 36% 1fr; align-items: center; }
+#habitat-controls details input { margin: 0; }
+#habitat-controls .habitat-flash { display: flex; align-items: center; gap: 6px; }
+#habitat-controls footer { margin-top: 14px; border-top: 1px solid #edcf8e55; padding-top: 12px; color: #b2cec5; }
+#habitat-controls :is(button,summary):hover { color: white; text-decoration: underline; }
+@media (max-width: 1090px) {
+	.habitat-play .habitat-guide { display: none; }
+}
+@media (max-width: 600px), (max-height: 685px) {
+	#habitat-controls { left: 14px; width: min(308px, calc(100vw - 28px)); top: 122px; max-height: calc(100dvh - 136px); }
+}
+@media (max-width: 600px) {
+	.habitat-play .pit-top { left: 50%; top: 110px; }
+	.habitat-play .habitat-heading { max-width: calc(100vw - 170px); }
+	.habitat-heading > div { min-width: 0; }
+	.habitat-heading h1 { overflow-wrap: anywhere; }
+}
+@media (max-width: 450px) {
+	.habitat-heading h1 { font-size: 22px; }
+	.habitat-play .habitat-heading { gap: 6px; top: 13px; max-width: calc(100vw - 112px); }
+	.habitat-play .pit-rooms { right: 12px; top: 14px; width: 72px; }
+	.habitat-heading button:not(.habitat-compass) { font-size: 11px; padding: 3px 6px; }
+	.habitat-heading button::after { display: none; }
+}
+
+#habitat-controls .habitat-note:not(:empty) { display: block; color: #abcfc5; margin-top: 6px; font-size: 12px; }
+#habitat-controls .habitat-volume { display: flex; align-items: center; gap: 8px; flex: 1.8; }
+#habitat-controls .habitat-volume input { margin: 0; min-width: 30px; }
+#habitat-controls select:disabled { opacity: .65; }

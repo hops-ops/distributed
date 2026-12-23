@@ -10,7 +10,8 @@
  * real settings and plays: each room must take its player within
  * `MAX_JOIN_MS` (logged: the restart cost) and drop at most
  * `MAX_DROPPED` of its ticks with a late p99 under `MAX_LATE_P99_MS`. It
- * logs the store's growth while played (objects per room-hour). Finally
+ * logs each join attempt through socket open, first message and prediction,
+ * plus store growth during play (objects per room-hour). Finally
  * one player walks through consecutive rooms in that same store. Each
  * crossing reports admission, first delta, replay count and outcome.
  *
@@ -124,9 +125,9 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 		clients.delete(pit);
 	}
 
-	async function enter(zone, name, wake = true) {
+	async function enter(zone, name, wake = true, socket = undefined) {
 		const api = new DevApi({ base: server.httpUrl, name: () => name, storage: memoryStorage() });
-		const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake });
+		const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake, socket });
 		clients.add(pit);
 		try {
 			await pit.client.connect(zone);
@@ -143,9 +144,28 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 	async function joinRetrying(zone, name, wake = true) {
 		const t0 = Date.now();
 		for (let attempts = 1; ; attempts += 1) {
+			// Use one client clock. The worker can record a Welcome long before
+			// the connection delivers it. Only measure the first (player) socket,
+			// leaving the subsequent neighbour watches out of the result.
+			const started = performance.now();
+			const elapsed = () => Math.round(performance.now() - started);
+			const timing = { zone, attempt: attempts };
+			function socket(url) {
+				const ws = new WebSocket(url);
+				if (timing.createdMs === undefined) {
+					timing.createdMs = elapsed();
+					ws.addEventListener('open', () => { timing.openMs = elapsed(); }, { once: true });
+					ws.addEventListener('message', () => { timing.firstMessageMs = elapsed(); }, { once: true });
+				}
+				return ws;
+			}
 			try {
-				return { pit: await enter(zone, name, wake), ms: Date.now() - t0, attempts };
+				const pit = await enter(zone, name, wake, socket);
+				timing.predictedMs = elapsed();
+				console.log('admission', JSON.stringify(timing));
+				return { pit, ms: Date.now() - t0, attempts };
 			} catch (error) {
+				console.log('failed admission', JSON.stringify({ ...timing, failedMs: elapsed() }));
 				if (Date.now() - t0 > MAX_JOIN_MS) throw error;
 				await sleep(1000);
 			}
@@ -214,10 +234,16 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 		const rows = playZones.map((zone, k) => {
 			const dropped = after[k].droppedTicks - before[k].droppedTicks;
 			const ticks = after[k].hz * seconds;
-			return { zone, dropped, share: dropped / ticks, lateP99: after[k].lateMs.p99, same: after[k].activation === before[k].activation };
+			return {
+				zone, dropped, share: dropped / ticks,
+				lateP99: after[k].lateMs.p99, workP99: after[k].workMs.p99,
+				same: after[k].activation === before[k].activation
+			};
 		});
 		for (const r of rows) {
-			console.log(`${r.zone}: dropped ${r.dropped} (${(r.share * 100).toFixed(2)} %) · late p99 ${r.lateP99.toFixed(1)} ms`);
+			// A timer can stay fixed for a whole synchronous worker turn.
+			const work = r.workP99 > 0 ? r.workP99.toFixed(1) + ' ms' : 'below clock resolution';
+			console.log(`${r.zone}: dropped ${r.dropped} (${(r.share * 100).toFixed(2)} %) · late p99 ${r.lateP99.toFixed(1)} ms · tick work p99 ${work}`);
 		}
 		// Keep this outside the steady-room measurement. Disable proximity
 		// wake so doors lead to real cold admissions after the restart.

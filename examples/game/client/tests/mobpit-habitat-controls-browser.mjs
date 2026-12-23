@@ -1,0 +1,305 @@
+/** Local world controls exercise the live WASM renderer and the actual audio guest. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const control = (page, name) => page.locator(`#habitat-controls [name="${name}"]`);
+const panel = page => page.locator('#habitat-controls');
+
+async function setRange(input, value) {
+	// A range's numeric value is quantized by the browser. Dispatch the same
+	// input/change sequence as a completed slider gesture.
+	await input.evaluate((element, next) => {
+		element.value = String(next);
+		element.dispatchEvent(new Event('input', { bubbles: true }));
+		element.dispatchEvent(new Event('change', { bubbles: true }));
+	}, value);
+}
+
+async function rendererCalls(page) {
+	// Observe successful calls through the WASM prototype, including calls
+	// made by a replacement renderer. Do not stub the underlying methods.
+	await page.evaluate(() => {
+		window.habitatCalls = {};
+		const proto = Object.getPrototypeOf(window.mobpit.renderer);
+		for (const name of ['setDaylight', 'setOcean', 'setPlanting', 'setFire', 'setFinish', 'setReducedMotion']) {
+			const original = proto[name];
+			if (!original) throw new Error(`Missing renderer method ${name}`);
+			proto[name] = function (...args) {
+				const result = original.apply(this, args);
+				const recorded = name === 'setFinish' ? [args[0], args[1], args[2].byteLength] : args;
+				window.habitatCalls[name] = { count: (window.habitatCalls[name]?.count ?? 0) + 1, args: recorded, result };
+				return result;
+			};
+		}
+	});
+}
+
+const calls = page => page.evaluate(() => window.habitatCalls);
+const params = page => new URL(page.url()).searchParams;
+
+async function finishApplied(page, id) {
+	await page.waitForFunction(next => document.querySelector('#habitat-controls [name=finish]')?.dataset.applied === next, id);
+	assert.equal(await control(page, 'finish').inputValue(), id);
+}
+
+async function audioProbe(page) {
+	await page.evaluate(() => {
+		const NativeContext = window.AudioContext;
+		window.habitatAudio = [];
+		// Tap the real post-volume audio signal through a silent parallel
+		// analyser. The application still constructs its real worklet and
+		// connects the original output normally.
+		window.AudioContext = class extends NativeContext {
+			constructor(...args) {
+				super(...args);
+				this.probe = { context: this };
+				window.habitatAudio.push(this.probe);
+			}
+			createGain() {
+				const gain = super.createGain();
+				const analyser = super.createAnalyser();
+				analyser.fftSize = 1024;
+				const sink = super.createGain();
+				sink.gain.value = 0;
+				gain.connect(analyser);
+				analyser.connect(sink).connect(this.destination);
+				this.probe.analyser = analyser;
+				this.probe.samples = new Float32Array(analyser.fftSize);
+				return gain;
+			}
+		};
+		window.habitatAudioRms = () => {
+			const probe = window.habitatAudio.at(-1);
+			if (!probe?.analyser) return 0;
+			probe.analyser.getFloatTimeDomainData(probe.samples);
+			return Math.sqrt(probe.samples.reduce((sum, sample) => sum + sample ** 2, 0) / probe.samples.length);
+		};
+	});
+}
+
+async function audioRunning(page, contexts) {
+	await page.waitForFunction(count => window.habitatAudio.length === count && window.habitatAudio.at(-1).context.state === 'running' && window.habitatAudioRms() > 0.0005,
+		contexts, { polling: 100, timeout: 15_000 });
+	assert.equal(await control(page, 'sound').isChecked(), true);
+	assert.equal(await page.locator('#habitat-audio-status').textContent(), '');
+}
+
+test('world panel controls the real renderer and restores the last successful material', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'WorldAuthor', 'pit.-1.-2', {
+			world: 'habitats', controls: '1', weather: 'clear', flashes: '0', hour: '12'
+		});
+		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+		await rendererCalls(page);
+		assert.ok(await panel(page).isVisible());
+		assert.equal(await page.locator('.habitat-compass').getAttribute('aria-expanded'), 'true');
+		await page.keyboard.press('Escape');
+		assert.equal(await panel(page).isVisible(), false);
+		await page.keyboard.press('KeyB');
+		assert.ok(await panel(page).isVisible());
+
+		await control(page, 'rate').selectOption('60');
+		await page.waitForFunction(() => window.mobpit.renderer.solarHour() > 12.01);
+		await setRange(page.locator('#habitat-hour'), 9.5);
+		assert.equal(await control(page, 'rate').inputValue(), '0');
+		await control(page, 'season').selectOption('autumn');
+		await page.waitForFunction(() => Math.abs(window.mobpit.renderer.solarHour() - 9.5) < 0.02);
+		assert.deepEqual((await calls(page)).setDaylight.args.slice(1), [0.5, 0, false]);
+		assert.equal(await page.locator('#habitat-hour').getAttribute('aria-valuetext'), '09:30');
+
+		await control(page, 'weather').selectOption('snow');
+		await page.waitForFunction(() => window.mobpit.renderer.landscapeStats()[2] > 0.7);
+		assert.match(await page.locator('.habitat-weather').textContent(), /snow · Local/);
+		await control(page, 'sea').selectOption('squall');
+		await page.locator('.habitat-shore summary').click();
+		for (const [name, value] of [['foam', 1.65], ['lifetime', 0.55], ['wash', 2.2], ['drainage', 0.8]]) {
+			await setRange(control(page, name), value);
+			assert.ok(Math.abs(Number(await control(page, name).inputValue()) - value) < 0.001);
+		}
+		const ocean = (await calls(page)).setOcean.args;
+		assert.equal(ocean[0], 2);
+		for (const [actual, wanted] of ocean.slice(1).map((v, i) => [v, [1.65, 0.55, 2.2, 0.8][i]])) assert.ok(Math.abs(actual - wanted) < 0.001);
+
+		await control(page, 'plants').selectOption('cottage');
+		assert.deepEqual((await calls(page)).setPlanting.args, ['cottage']);
+		assert.equal((await calls(page)).setPlanting.result, true);
+		await control(page, 'fire').selectOption('forge');
+		const palette = await control(page, 'palette').locator('option:not([value=auto])').first().getAttribute('value');
+		assert.ok(palette);
+		await control(page, 'palette').selectOption(palette);
+		assert.deepEqual((await calls(page)).setFire.args, ['forge', palette, true]);
+		assert.equal((await calls(page)).setFire.result, true);
+		await control(page, 'fire').selectOption('off');
+		assert.deepEqual((await calls(page)).setFire.args, ['brazier', palette, false]);
+
+		await page.waitForFunction(() => !document.querySelector('#habitat-controls [name=finish]').disabled);
+		assert.equal(await control(page, 'finish').locator('option').count(), 25);
+		const textureUploads = await page.evaluate(() => window.mobpit.renderer.surfaceStats()[1]);
+		await control(page, 'finish').selectOption('marble');
+		await finishApplied(page, 'marble');
+		const material = (await calls(page)).setFinish.args;
+		assert.equal(material[0], 'marble');
+		assert.ok(material[1] >= 16 && material[2] === 12 * material[1] ** 2);
+		await page.waitForFunction(before => window.mobpit.renderer.surfaceStats()[1] >= before + 3, textureUploads);
+
+		// A late response from a superseded selection must never overwrite
+		// the newer finish. Gate one response without a timing-dependent sleep.
+		let release;
+		const gate = new Promise(resolve => { release = resolve; });
+		const delayed = '**/mobpit-renderer/materials/hammer.rgba';
+		await page.route(delayed, async route => {
+			await gate;
+			await route.continue().catch(() => {});
+		});
+		try {
+			const intercepted = page.waitForRequest(request => request.url().endsWith('/hammer.rgba'));
+			await control(page, 'finish').selectOption('hammer');
+			await intercepted;
+			await control(page, 'finish').selectOption('brass');
+			await finishApplied(page, 'brass');
+		} finally {
+			release();
+			await page.unroute(delayed);
+		}
+		assert.equal((await calls(page)).setFinish.args[0], 'brass');
+		assert.equal(params(page).get('finish'), 'brass');
+
+		// Reject an incomplete texture before the native renderer receives it.
+		const broken = '**/mobpit-renderer/materials/oxide.rgba';
+		await page.route(broken, route => route.fulfill({ status: 200, body: Buffer.alloc(8) }));
+		const prior = (await calls(page)).setFinish.count;
+		await control(page, 'finish').selectOption('oxide');
+		await page.waitForFunction(() => document.querySelector('#habitat-finish-status')?.textContent?.includes('Kept the previous material'));
+		assert.equal(await control(page, 'finish').inputValue(), 'brass');
+		assert.equal(await control(page, 'finish').getAttribute('data-applied'), 'brass');
+		assert.equal((await calls(page)).setFinish.count, prior);
+		assert.equal(params(page).get('finish'), 'brass');
+
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+		await finishApplied(page, 'brass');
+		await page.unroute(broken);
+		assert.ok((await calls(page)).setFinish.count > prior);
+		assert.equal((await calls(page)).setFinish.args[0], 'brass');
+		await page.waitForFunction(() => window.mobpit.renderer.landscapeStats()[2] > 0.7);
+		assert.ok(Math.abs(await page.evaluate(() => window.mobpit.renderer.solarHour()) - 9.5) < 0.02);
+		for (const [name, value] of [['plants', 'cottage'], ['sea', 'squall'], ['season', 'autumn'], ['fire', 'off'], ['palette', palette], ['foam', '1.65']]) {
+			assert.equal(await control(page, name).inputValue(), value);
+			assert.equal(params(page).get(name), value);
+		}
+		assert.deepEqual((await calls(page)).setPlanting.args, ['cottage']);
+		assert.deepEqual((await calls(page)).setFire.args, ['brazier', palette, false]);
+		assert.deepEqual((await calls(page)).setOcean.args, ocean);
+
+		// The URL also restores controls on a fresh page and WASM instance.
+		await page.reload();
+		await page.waitForFunction(() => window.mobpit?.pit?.me()?.predicted && window.mobpit?.renderer?.habitatRooms() > 0);
+		await finishApplied(page, 'brass');
+		assert.equal(await control(page, 'plants').inputValue(), 'cottage');
+		assert.equal(await control(page, 'fire').inputValue(), 'off');
+		assert.equal(await control(page, 'sea').inputValue(), 'squall');
+		assert.ok(Math.abs(await page.evaluate(() => window.mobpit.renderer.solarHour()) - 9.5) < 0.02);
+		await rendererCalls(page);
+		await panel(page).getByRole('button', { name: 'Reset' }).click();
+		await finishApplied(page, 'auto');
+		assert.deepEqual((await calls(page)).setFinish.args, ['auto', 0, 0]);
+		assert.deepEqual((await calls(page)).setOcean.args, [-1, 1, 1, 1, 1]);
+		assert.deepEqual((await calls(page)).setPlanting.args, ['auto']);
+		assert.deepEqual((await calls(page)).setFire.args, ['brazier', 'auto', true]);
+		assert.equal(await control(page, 'weather').inputValue(), 'live');
+		assert.equal(params(page).get('finish'), 'auto');
+		assert.equal(params(page).get('plants'), 'auto');
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('environmental audio is opt-in, responds to volume and survives a renderer remount', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'SoundProbe', 'pit.0.0', {
+			world: 'habitats', controls: '1', weather: 'storm', flashes: '0'
+		});
+		await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[0] > 0.7);
+		assert.equal(await control(page, 'sound').isChecked(), false);
+		assert.equal(await control(page, 'flashes').isChecked(), false);
+		const initial = await page.evaluate(() => performance.getEntriesByType('resource').map(entry => entry.name));
+		assert.equal(initial.some(url => /\/(mobpit_audio\.wasm|sound-worklet\.js)$/.test(url)), false, 'audio resources loaded without opt-in');
+		await audioProbe(page);
+		await rendererCalls(page);
+		await control(page, 'sound').check();
+		await audioRunning(page, 1);
+		const samples = await page.evaluate(() => {
+			const data = window.mobpit.renderer.soundFrame();
+			return Array.from(data);
+		});
+		assert.equal(samples.length, 45);
+		assert.ok(samples.every(Number.isFinite));
+		assert.ok(samples[0] > 0.7 && samples[2] > 0.7);
+		assert.equal(samples[10], 0, 'explicitly disabled lightning must emit no strike');
+
+		await setRange(control(page, 'volume'), 0);
+		await page.waitForFunction(() => window.habitatAudioRms() < 0.0001, null, { polling: 100 });
+		await setRange(control(page, 'volume'), 0.8);
+		await audioRunning(page, 1);
+
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[0] > 0.7);
+		await audioRunning(page, 1);
+		assert.equal(await control(page, 'volume').inputValue(), '0.8');
+		assert.equal(params(page).has('sound'), false);
+		assert.equal(params(page).has('volume'), false);
+
+		await control(page, 'sound').uncheck();
+		await page.waitForFunction(() => window.habitatAudio[0].context.state === 'closed');
+		await control(page, 'sound').check();
+		await audioRunning(page, 2);
+
+		// Dynamic preference changes disable the control and the actual WASM
+		// strike state, even when a user previously enabled flashes.
+		await control(page, 'flashes').check();
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		await page.waitForFunction(() => document.querySelector('[name=flashes]').disabled && !document.querySelector('[name=flashes]').checked && window.habitatCalls.setReducedMotion?.args[0] === true);
+		assert.equal((await calls(page)).setDaylight.args[3], false);
+		await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[10] === 0);
+		const strike = await page.evaluate(() => new Promise(resolve => {
+			const until = performance.now() + 4_700;
+			let max = 0;
+			const sample = () => {
+				max = Math.max(max, window.mobpit.renderer.soundFrame()[10]);
+				if (performance.now() >= until) resolve(max);
+				else requestAnimationFrame(sample);
+			};
+			requestAnimationFrame(sample);
+		}));
+		assert.equal(strike, 0);
+		await page.emulateMedia({ reducedMotion: 'no-preference' });
+		await page.waitForFunction(() => !document.querySelector('[name=flashes]').disabled);
+		assert.equal(await control(page, 'flashes').isChecked(), false);
+		await panel(page).getByRole('button', { name: 'Reset' }).click();
+		await page.waitForFunction(() => window.habitatAudio[1].context.state === 'closed');
+		assert.equal(await control(page, 'sound').isChecked(), false);
+		assert.equal(await control(page, 'volume').inputValue(), '0.62');
+		assert.deepEqual(errors, []);
+
+		// A reload under the reduced-motion preference must override an
+		// earlier URL request for lightning without starting the audio guest.
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		const url = new URL(page.url());
+		url.searchParams.set('weather', 'storm');
+		url.searchParams.set('flashes', '1');
+		await page.goto(url.href);
+		await page.waitForFunction(() => window.mobpit?.pit?.me()?.predicted && window.mobpit?.renderer?.soundFrame()[0] > 0.7);
+		await page.keyboard.press('KeyB');
+		assert.equal(await control(page, 'flashes').isDisabled(), true);
+		assert.equal(await control(page, 'flashes').isChecked(), false);
+		assert.equal(await control(page, 'sound').isChecked(), false);
+		assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => /\/(mobpit_audio\.wasm|sound-worklet\.js)$/.test(entry.name))), false);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

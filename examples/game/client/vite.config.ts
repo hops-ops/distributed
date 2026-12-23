@@ -18,11 +18,15 @@ const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'three-scene'] : DEMOS;
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({
+	define: { 'import.meta.env.MOBPIT_WEBGPU': JSON.stringify(webgpu) },
 	// Generates src/generated/<surface>/ (typed client + WASM) from the Rust
 	// surfaces on dev start, Rust changes and build.
 	// GAME_CODEGEN=external: something else generates them (the local hops
 	// pod's Node container has no cargo; its services container does it).
 	plugins: process.env.GAME_CODEGEN === 'external' ? [] : [distributedGames(distributedGamesOptions)],
+	// The linked renderer also installs its Babylon peer for its own tests.
+	// Resolve both callers to one engine, including shared shader registries.
+	resolve: { dedupe: ['@babylonjs/core'] },
 	server: {
 		port: Number(process.env.GAME_DEMOS_CLIENT_PORT ?? 5173),
 		strictPort: true,

@@ -131,8 +131,13 @@ test('Babylon and WebGPU match on seed, camera, floors, corners, crossing and re
 
 		const moving = [];
 		for (const tab of tabs) {
+			await freeze(tab, { x: 4.5, y: 4.5, z: 0 });
 			await pinCamera(tab, SHALLOW);
 		}
+		// The previous pose was 17 m away in the corner. Let the 120 ms
+		// camera follow settle before measuring the six 35 cm moves below.
+		// Otherwise the first delta measures the teleport past a pillar.
+		await sleep(1200);
 		for (let frame = 0; frame < 6; frame++) {
 			for (const tab of tabs) {
 				await freeze(tab, { x: 4.5 + frame * 0.35, y: 4.5, z: 0 });

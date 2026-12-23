@@ -28,12 +28,12 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
-import { habitatHud } from './habitats.ts';
+import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
-import { BIOME_LIGHT, roomSkyAt } from './presentation.ts';
+import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
@@ -55,7 +55,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = {
+type PitView = HabitatRenderer & {
 	free(): void;
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
@@ -96,6 +96,7 @@ type RendererGlue = {
 
 const params = new URLSearchParams(location.search);
 const habitats = params.get('world') === 'habitats';
+let initialYaw = host ? undefined : arrivalBearing(params.get('toward'));
 const forcedZone = params.get('zone') ?? undefined;
 const storedName = (() => {
 	try {
@@ -187,11 +188,15 @@ function recover(error: unknown): void {
 	// public selection parameters; the same-origin page reads the guest token
 	// from its existing browser storage, just as it does on a normal reload.
 	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
+	if (habitats) fallback.searchParams.set('world', 'habitats');
 	if (!host) {
 		for (const key of ['name', 'player']) {
 			const value = params.get(key);
 			if (value !== null) fallback.searchParams.set(key, value);
 		}
+		// Transfer only a bearing we have not applied yet. A device loss
+		// during play must not steer back toward the original spawn gate.
+		if (initialYaw) fallback.searchParams.set('toward', params.get('toward')!);
 		if (pinContent) fallback.searchParams.set('old', '1');
 		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
 		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
@@ -315,6 +320,8 @@ type Drawn = {
 	dead: boolean;
 	hp: number;
 	swing?: number;
+	airborne?: boolean;
+	held?: boolean;
 	state?: number;
 	tele?: number;
 	teleRadius?: number;
@@ -360,6 +367,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		mine,
 		dead: player.dead,
 		hp: player.hp,
+		airborne: player.air > 0,
 		swing: player.swing
 	};
 }
@@ -414,7 +422,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
-	const field = habitats && !host ? habitatHud(params) : undefined;
+	const field = habitats && !host ? habitatHud(params, inputEvents.signal) : undefined;
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -435,8 +443,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	);
 	let compensated = true;
 	hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
-	let ghostOn = true;
-	hud.toggle('Server ghost', true, (on) => (ghostOn = on), 'g');
+	let ghostOn = !habitats;
+	hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 	let cullOn = true;
 	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
 	let lodOn = true;
@@ -512,6 +520,12 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	});
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
+	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+	if (!field) {
+		const applyMotion = () => view.setReducedMotion(reduceMotion.matches);
+		applyMotion();
+		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
+	}
 	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
@@ -556,7 +570,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const killed = new Map<string, number>();
 	pit.on('kill', (event, zone) => {
 		const key = `${zone}:${event.mob}`;
-		killed.set(key, performance.now());
+		const now = performance.now();
+		// Keep the long beat for a confirmed finisher. It only affects
+		// presentation. Commands and server reconciliation keep running.
+		if (pit.room() === zone && pit.hello()?.entity === event.killer && !killed.has(key)) {
+			const local = health.get(`${zone}:${event.killer}`);
+			if (local) local.stopUntil = Math.max(local.stopUntil, now + 80);
+			trauma.add(0.39);
+		}
+		killed.set(key, now);
 		crossing.delete(key);
 	});
 
@@ -679,13 +701,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		}
 		const live = pit.world()?.weather ?? 0;
-		const weather = field?.weather(live) ?? live;
-		if (habitats) view.setWeather(weather);
-		const sky = roomSkyAt(weather === 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
+		const weather = field?.weather(live, view) ?? live;
+		view.setWeather(weather);
+		const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
 		const hex = Number.parseInt(sky.clear.slice(1), 16);
 		const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
 		const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);
-		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
+		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, !habitats && weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
@@ -732,7 +754,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					row.y += ((slide.from.ry - row.ry) * ROOM_SIZE + slide.from.y - row.y) * (1 - t);
 				}
 			}
-			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp } : row;
+			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp, held: true } : row;
 			health.set(row.k, { hp: row.hp, stopUntil: previous?.stopUntil ?? 0, row: displayed });
 			if (mine && row.kind === 'player') {
 				displayed.interest = hello?.viewRadius ?? 0;
@@ -760,12 +782,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}
 		const stop = (row: Drawn, duration: number) => {
 			const state = health.get(row.k);
-			if (state !== undefined) state.stopUntil = Math.max(state.stopUntil, now + duration);
+			if (state !== undefined) {
+				state.stopUntil = Math.max(state.stopUntil, now + duration);
+				state.row.held = true;
+			}
 		};
 		const distance = (a: Drawn, b: Drawn) => Math.hypot((a.rx - b.rx) * ROOM_SIZE + a.x - b.x, (a.ry - b.ry) * ROOM_SIZE + a.y - b.y);
 		for (const hit of hits) {
 			const size = Math.min(1, hit.drop / 25);
-			stop(hit.row, 50 + 50 * size);
+			const beat = hit.row.dead ? 80 : 20 + 10 * size;
+			stop(hit.row, beat);
 			if (hit.row.mine) {
 				trauma.add(0.3 + 0.3 * size);
 				let nearest: Drawn | undefined;
@@ -778,7 +804,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 						nearest = row;
 					}
 				}
-				if (nearest !== undefined) stop(nearest, 50 + 50 * size);
+				if (nearest !== undefined) stop(nearest, beat);
 			} else if (
 				me !== undefined &&
 				me.swing &&
@@ -786,7 +812,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				distance(me, hit.row) < PIT_RULES.attackRange + PIT_WORLD.playerRadius + 1
 			) {
 				trauma.add(0.3);
-				stop(me, 50 + 50 * size);
+				stop(me, beat);
 			}
 		}
 		for (const [key, previous] of health) {
@@ -824,9 +850,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					hp: g.hp
 				});
 		}
+		if (me !== undefined && initialYaw) {
+			view.setCamera(initialYaw(me.x, me.y), 1.13, 10.8);
+			initialYaw = undefined;
+		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
 		const shake = trauma.update(dt);
-		view.shake(shake.x, shake.y, shake.roll);
+		if (reduceMotion.matches) view.shake(0, 0, 0);
+		else view.shake(shake.x, shake.y, shake.roll);
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
 		view.sync(JSON.stringify(drawn), dt * 1000);
@@ -963,11 +994,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		setCamera: (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius),
 		async remountRenderer() {
 			remounting = true;
+			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
 				view.dispose();
 				releaseRenderer();
 				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+				if (!field) view.setReducedMotion(reduceMotion.matches);
 				activeView = view;
 				observeRenderer();
 				if (stopped) releaseRenderer();

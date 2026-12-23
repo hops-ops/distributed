@@ -66,6 +66,8 @@ import {
 import * as pit from '#mobpit';
 import type { DevApi } from '../shared/dev-api.ts';
 import { latest } from '../shared/latest.ts';
+import { mobFloor, rayCapsule } from './ranged-capsule.ts';
+export { rayCapsule } from './ranged-capsule.ts';
 
 export const DEFAULT_ZONE = 'pit.0.0';
 
@@ -211,23 +213,6 @@ export type RangedStats = {
 	lastAgeMs: number;
 };
 
-/** Entry distance of a ray (unit `dir`) into a vertical capsule standing on the floor. */
-export function rayCapsule(origin: Vec3, dir: Vec3, x: number, y: number, radius: number, height: number): number | undefined {
-	// Horizontal circle first, then the height at the entry.
-	const flat = Math.hypot(dir[0], dir[1]);
-	if (flat < 1e-6) return undefined;
-	const ux = dir[0] / flat;
-	const uy = dir[1] / flat;
-	const ox = x - origin[0];
-	const oy = y - origin[1];
-	const along = ox * ux + oy * uy;
-	const off2 = ox * ox + oy * oy - along * along;
-	if (along <= 0 || off2 > radius * radius) return undefined;
-	const entry = (along - Math.sqrt(radius * radius - off2)) / flat;
-	const z = origin[2] + dir[2] * entry;
-	return z >= 0 && z <= height ? entry : undefined;
-}
-
 /** Unit aim from yaw (radians from +x) and pitch (up positive). */
 export function aimDir(yaw: number, pitch: number): Vec3 {
 	const flat = Math.cos(pitch);
@@ -301,6 +286,8 @@ export type RoomInfo = Readonly<{
 	tick: number;
 	hz: number;
 	lateMs: { p50: number; p99: number };
+	/** Local tick work including outbound flush, measured after the timer wakes. */
+	workMs: { p50: number; p99: number };
 	droppedTicks: number;
 	/** The room's content version and freeze state (awake rooms only). */
 	content: { version: string; freeze: 'running' | 'freezing' | 'frozen' } | null;
@@ -444,6 +431,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		// room's frame.
 		prediction: {
 			handoffFrame: pitHandoffFrame,
+			handoffPose: 'interpolated',
 			...(options.predict === undefined ? {} : { predict: options.predict })
 		}
 	});
@@ -493,13 +481,13 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	// generated inside the step): follow the authority and the world seed.
 	// A custom `predict` has no generated module (`typed.prediction` is
 	// undefined); that caller reads the room itself on each step.
-	const setRoomContext = () => {
-		const room = parseRoom(typed.client.authority?.zoneId ?? '');
+	const setRoomContext = (zone = typed.client.authority?.zoneId ?? '') => {
+		const room = parseRoom(zone);
 		if (room === undefined) return;
 		typed.prediction?.setContext({ seed: hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed, x: room[0], y: room[1] });
 	};
-	typed.client.on('authority', setRoomContext);
-	typed.on('hello', setRoomContext);
+	typed.client.on('authority', zone => setRoomContext(zone));
+	typed.on('hello', () => setRoomContext());
 	// A new Welcome resets the replica; only the new authority's own Hello
 	// and live entity can satisfy the avatar gate. A carried predicted pose,
 	// observer replica, or previous session can still be drawn in the meantime.
@@ -516,8 +504,17 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		sampledInput = false;
 		return arrival.begin(kind, zone);
 	};
-	typed.client.on('handoff', ({ to }) => beginArrival('handoff', to));
-	typed.client.on('handoffFailed', ({ from }) => beginArrival('reconnect', from));
+	// The SDK advances the carried pose with target-local coordinates
+	// before Welcome. Sampling the old room here can lift a wader onto
+	// dry ground for a frame. Restore the source on a failed handoff.
+	typed.client.on('handoff', ({ to }) => {
+		setRoomContext(to);
+		beginArrival('handoff', to);
+	});
+	typed.client.on('handoffFailed', ({ from }) => {
+		setRoomContext(from);
+		beginArrival('reconnect', from);
+	});
 	typed.client.on('authority', (zone) => {
 		const attempt = arrival.snapshot();
 		if (attempt?.status !== 'pending' || attempt.destination !== zone) {
@@ -609,6 +606,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		// The beam through the room's geometry (the room's own pure), then
 		// the first drawn mob along any of its legs.
 		const room = parseRoom(zone.zoneId);
+		const roomContext = room === undefined ? undefined : { seed: hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed, x: room[0], y: room[1] };
 		const bounces: { point: Vec3; normal: Vec3 | undefined }[] =
 			pures.loaded() && room !== undefined
 				? pures
@@ -631,7 +629,10 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		const mobs = typed.client
 			.render()
 			.filter((e) => pit.isMob(e) && !e.stale && e.zoneId === zone.zoneId)
-			.map((e) => ({ id: e.id, m: pit.mobFields(e) }));
+			.map((e) => {
+				const m = pit.mobFields(e);
+				return { id: e.id, m, base: mobFloor(pures, roomContext, m.x, m.y) };
+			});
 		let predicted: number | undefined;
 		let point: Vec3 = bounces[bounces.length - 1]!.point;
 		const path: { point: Vec3; normal: Vec3 | undefined }[] = [];
@@ -642,9 +643,9 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			if (span > 1e-6) {
 				const unit: Vec3 = [(leg.point[0] - ax) / span, (leg.point[1] - ay) / span, (leg.point[2] - az) / span];
 				let best = span;
-				for (const { id, m } of mobs) {
+				for (const { id, m, base } of mobs) {
 					const t = TIERS[m.tier];
-					const d = rayCapsule(from, unit, m.x, m.y, t?.radius ?? 0.5, heights[m.tier] ?? 1);
+					const d = rayCapsule(from, unit, m.x, m.y, t?.radius ?? 0.5, heights[m.tier] ?? 1, base);
 					if (d !== undefined && d < best) {
 						best = d;
 						predicted = id;

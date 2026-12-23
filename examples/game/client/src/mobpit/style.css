@@ -1,5 +1,6 @@
 /* Easing (shared/feel.ts has the same curves for code). */
 :root {
+	--chart-width: min(484px, 43vw, 100dvh - 138px);
 	--ease-out-cubic: cubic-bezier(0.33, 1, 0.68, 1);
 	--ease-out-back: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -185,8 +186,8 @@
 .pit-rooms .c-hibernated {
 	color: #6c7aa0;
 }
-.pit-rooms .c-cold {
-	color: #556070;
+.pit-rooms .c-water {
+	color: #76d6cb;
 }
 .pit-rooms .c-watched {
 	color: #4dd0e1;
@@ -336,4 +337,187 @@
 .webgpu-hud dd {
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+
+/* The round field compass unfolds into a survey sheet. Keep the live
+   centre of the scene clear on a desktop, fit the sheet on a small phone. */
+.pit-rooms canvas { display: block; cursor: zoom-in; touch-action: manipulation; }
+.pit-rooms canvas:focus-visible, .pit-rooms.chart-open button:focus-visible {
+	outline: 2px solid #f6dc95;
+	outline-offset: 2px;
+}
+.pit-rooms .chart-hint { float: right; font-size: 11px; }
+.chart-heading, .chart-key, .pit-rooms.chart-open > :is(h2, .pit-legend, .pit-debug) { display: none; }
+body .pit-rooms.chart-open {
+	--gold: #eac17a;
+	position: fixed;
+	z-index: 11;
+	inset: 22px 24px auto auto;
+	width: var(--chart-width);
+	max-height: calc(100dvh - 20px);
+	overflow: auto;
+	border-radius: 3px;
+	border: 1px solid #d6b36f;
+	background: linear-gradient(125deg, #162f2d, #0b2025 78%);
+	box-shadow: 0 12px 40px #00131899, inset 0 0 0 3px #0b2025, inset 0 0 0 4px #d6b36f30;
+	padding: 0 10px;
+	color: #ffefc7;
+	font: 500 13px/1.2 'Avenir Next', 'Segoe UI', sans-serif;
+	font-variant-numeric: tabular-nums;
+	text-shadow: none;
+}
+body .pit-rooms.chart-open canvas {
+	width: 100%;
+	height: auto;
+	border-radius: 0;
+	cursor: crosshair;
+	outline: 1px solid #f7d89866;
+}
+/* Reserve the map's entire footprint during borough events. Keep the
+   countdown in the clear strip between the controls and the survey. */
+body:has(> .pit-rooms.chart-open) .pit-top {
+	top: 22px;
+	left: auto;
+	right: calc(var(--chart-width) + 38px);
+	max-width: max(120px, 100vw - var(--chart-width) - 360px);
+	transform: none;
+	align-items: end;
+}
+body:has(> .pit-rooms.chart-open) .pit-event {
+	font-size: 12px;
+	white-space: nowrap;
+	padding: 7px 8px;
+}
+body:has(> .pit-rooms.chart-open) :is(.pit-event span, .pit-toast:not(.important)) { display: none; }
+@media (max-width: 760px), (max-height: 420px) {
+	body:has(> .pit-rooms.chart-open) .pit-top { display: none; }
+}
+.pit-rooms.chart-open :is(.chart-heading, .chart-key) {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.chart-heading { height: 58px; padding: 0 3px; }
+.chart-heading div { margin-right: auto; min-width: 0; }
+.chart-heading small {
+	display: block;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--gold);
+	font-size: 10px;
+	letter-spacing: .14em;
+	text-transform: uppercase;
+}
+.chart-heading strong { font: 400 24px/1.05 Georgia, serif; }
+.chart-heading button {
+	flex-shrink: 0;
+	display: grid;
+	place-content: center;
+	padding: 0;
+	width: 36px;
+	height: 36px;
+	color: #fce6b3;
+	background: #ffffff08;
+	border: 1px solid #d6b36f61;
+	border-radius: 50%;
+	font: 400 24px/1 Georgia, serif;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+.chart-heading button:last-child { margin-left: 5px; background: none; border-color: transparent; }
+.chart-heading button:hover:enabled { color: #fff4d6; border-color: var(--gold); background: #345047; }
+.chart-heading button:disabled { opacity: .35; cursor: default; }
+.chart-key { height: 36px; justify-content: space-between; padding: 0 3px; }
+.chart-key span { display: flex; align-items: center; gap: 6px; color: #d9e9d7; font-size: 12px; }
+.chart-key i {
+	background: linear-gradient(90deg, #70c6af, #2b979a 20%, #13415b);
+	width: clamp(30px, 6vw, 72px);
+	height: 6px;
+	border: 1px solid #bacfc242;
+}
+.chart-key b { font-weight: 600; color: #ffe1a0; white-space: nowrap; }
+.chart-key button {
+	border: 1px solid #d6b36f65;
+	background: #ffd98a0c;
+	padding: 5px 11px;
+	border-radius: 4px;
+	color: #ffe4ae;
+	font: 600 12px/1.1 'Avenir Next', 'Segoe UI', sans-serif;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+.chart-key button:hover, .chart-key button[aria-expanded=true] { border-color: var(--gold); background: #304942; }
+.chart-profile {
+	margin: 0 2px;
+	padding: 9px 1px 12px;
+	border-top: 1px solid #d6b36f55;
+	color: #cee7de;
+}
+.chart-summary, .chart-sections { display: flex; align-items: center; justify-content: space-between; }
+.chart-summary { color: #f4d89c; font-size: 12px; }
+.chart-summary strong { color: #fff0c9; font: 400 18px/1.2 Georgia, serif; }
+.chart-sections { margin-top: 7px; gap: 10px; }
+.chart-sections div { flex: 1; min-width: 0; font-size: 11px; letter-spacing: .06em; }
+.chart-sections svg {
+	display: block;
+	width: 100%;
+	margin-top: 4px;
+	background: linear-gradient(#122b2b, #0a2026);
+	outline: 1px solid #a4c0a43d;
+}
+body .pit-rooms.chart-open.chart-inspecting canvas {
+	margin: 0 auto;
+	width: min(100%, 100dvh - 273px);
+}
+@media (max-width: 920px), (max-height: 570px) {
+	.chart-key i { width: 32px; }
+	.chart-key button { padding: 5px 7px; font-size: 11px; }
+	.chart-key span { gap: 3px; font-size: 11px; }
+	.chart-summary strong { font-size: 15px; }
+	.chart-summary { font-size: 11px; }
+}
+@media (max-height: 530px) {
+	.chart-profile { padding: 6px 1px 9px; }
+	.chart-sections { margin-top: 4px; }
+	body .pit-rooms.chart-open.chart-inspecting canvas { width: min(100%, 100dvh - 240px); }
+}
+@media (max-height: 420px) and (min-width: 480px) {
+	body .pit-rooms.chart-open.chart-inspecting {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 164px;
+		width: min(100vw - 20px, 100dvh + 110px);
+		column-gap: 12px;
+	}
+	.chart-inspecting .chart-heading, .chart-inspecting .chart-key { grid-column: 1 / -1; }
+	.chart-inspecting .chart-profile { grid-column: 2; grid-row: 2; padding-top: 7px; }
+	.chart-inspecting .chart-summary, .chart-inspecting .chart-sections { display: block; }
+	.chart-inspecting .chart-summary strong { display: block; }
+	.chart-inspecting .chart-sections div { margin-top: 7px; }
+	body .pit-rooms.chart-open.chart-inspecting canvas { width: min(100%, 100dvh - 110px); }
+}
+@media (max-width: 760px), (max-height: 420px) {
+	body .pit-rooms.chart-open {
+		inset: 10px 10px auto auto;
+		width: min(100vw - 20px, max(268px, 100dvh - 110px));
+	}
+	.chart-heading { height: 50px; }
+	.chart-key { font-size: 12px; }
+}
+
+@media (max-height: 380px) {
+	body .pit-rooms.chart-open canvas {
+		margin: 0 auto;
+		width: min(100%, 100dvh - 110px);
+	}
+	.chart-heading strong { font-size: 19px; }
+	.chart-heading button { width: 32px; height: 32px; }
+	.chart-key i { width: 30px; }
+	.chart-key b { font-size: 11px; white-space: nowrap; }
+}
+@media (max-height: 305px) and (min-width: 480px) {
+	.chart-inspecting .chart-profile { padding: 4px 0 0; }
+	.chart-inspecting .chart-sections div { margin-top: 4px; }
+	.chart-inspecting .chart-sections svg { height: clamp(20px, 50dvh - 103px, 46px); }
+	.chart-inspecting .chart-heading { height: 44px; }
 }

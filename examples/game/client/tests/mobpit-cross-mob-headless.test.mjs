@@ -10,7 +10,7 @@ import { isMob, mobFields, PIT_RULES, PIT_WORLD, playerFields } from '../src/gen
 import { createMobPitClient, roomZone, withoutHomeCopies } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
-import { startPit, walkThroughDoor, walkTo } from './helpers/mobpit.mjs';
+import { mobCentreHeight, startPit, walkThroughDoor, walkTo } from './helpers/mobpit.mjs';
 
 const CHASE = 1;
 
@@ -134,7 +134,7 @@ test('a mob shot through a doorway comes after the shooter', { timeout: 300_000 
 			const aim = aims[0];
 			if (aim !== undefined) {
 				const yaw = Math.atan2(aim.wy - at.y, aim.wx - at.x);
-				const pitch = Math.atan2((PIT_RULES.mobHeights[aim.m.tier] ?? 1) / 2 - (me.z + PIT_RULES.eyeHeight), aim.d);
+				const pitch = Math.atan2(mobCentreHeight(pit, aim.m, 'pit.1.0') - (me.z + PIT_RULES.eyeHeight), aim.d);
 				const shot = pit.aimShot(yaw, pitch, true, true);
 				if (shot !== undefined) pit.client.sendInput({ mx: 0, my: 0, ...shot.input, buttons: shot.input.buttons });
 			}

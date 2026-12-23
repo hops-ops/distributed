@@ -1,4 +1,16 @@
-import { PIT_WORLD, WEATHER, type RoomTerrain } from '#mobpit';
+import { PIT_WORLD, WEATHER, type Hole, type RoomTerrain } from '#mobpit';
+
+/** An optional one-time camera heading from the actual spawn to a gate.
+ * Coordinates are local to the spawn room, even at distant world addresses. */
+export function arrivalBearing(toward: string | null) {
+	const half = PIT_WORLD.half;
+	const gates: Record<string, [number, number]> = {
+		east: [half, 0], north: [0, half], west: [-half, 0], south: [0, -half]
+	};
+	if (!toward || !Object.hasOwn(gates, toward)) return undefined;
+	const [gx, gy] = gates[toward];
+	return (x: number, y: number) => Math.atan2(y - gy, x - gx);
+}
 
 export const SKY: Record<string, { clear: string; clearM: number; fadeM: number; light: number }> = {
 	storm: { clear: '#1c2230', clearM: 12, fadeM: 34, light: 0.7 },
@@ -48,6 +60,58 @@ export function visibleTerrain(t: RoomTerrain) {
 		}
 	}
 	return { positions, uvs, indices };
+}
+
+/** Open trench interiors. Every lip vertex matches a raw terrain sample,
+ * including at room boundaries where interpolating the neighboring triangle
+ * could encounter the hole sentinel. Scene axes are x, up, y. */
+export function trenchShafts(t: RoomTerrain, holes: readonly Hole[]) {
+	const positions: number[] = [];
+	const indices: number[] = [];
+	const colors: number[] = [];
+	const bottom = -4; // Below the simulation's fatal fall floor (-3.9 m).
+	const shadow = [0.018, 0.021, 0.034, 1];
+	for (const h of holes) {
+		const x0 = Math.round((h.x0 - t.minX) / t.cell);
+		const x1 = Math.round((h.x1 - t.minX) / t.cell);
+		const y0 = Math.round((h.y0 - t.minY) / t.cell);
+		const y1 = Math.round((h.y1 - t.minY) / t.cell);
+		const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+		// Duplicate the four corners so each sheer rock face has its own normal.
+		for (let side = 0; side < 4; side++) {
+			const [ax, ay] = corners[side]!;
+			const [bx, by] = corners[(side + 1) % 4]!;
+			const steps = Math.abs(bx - ax) + Math.abs(by - ay);
+			const base = positions.length / 3;
+			for (let i = 0; i <= steps; i++) {
+				const gx = ax + Math.sign(bx - ax) * i;
+				const gy = ay + Math.sign(by - ay) * i;
+				const x = t.minX + gx * t.cell;
+				const y = t.minY + gy * t.cell;
+				const up = t.heights[gy * t.nx + gx]!;
+				// A little color variation along the lip and through the exposed rock,
+				// fading into cool shadow with no surface across the opening.
+				const rock = 1 + 0.12 * Math.sin(gx * 1.3 + gy * 2.1);
+				positions.push(x, up, y, x, up + (bottom - up) * 0.35, y, x, bottom, y);
+				colors.push(0.46 * rock, 0.40 * rock, 0.32 * rock, 1,
+					0.19 * rock, 0.17 * rock, 0.16 * rock, 1, ...shadow);
+				if (i === 0) continue;
+				for (let band = 0; band < 2; band++) {
+					const a = base + (i - 1) * 3 + band;
+					const b = a + 3;
+					// Babylon's left-handed front faces point into the trench.
+					indices.push(a, b, b + 1, a, b + 1, a + 1);
+				}
+			}
+		}
+		const base = positions.length / 3;
+		for (const [gx, gy] of corners) {
+			positions.push(t.minX + gx * t.cell, bottom, t.minY + gy * t.cell);
+			colors.push(...shadow);
+		}
+		indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+	}
+	return { positions, indices, colors };
 }
 
 /** Wall and corner post footprints. At a four-room junction each quadrant

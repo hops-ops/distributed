@@ -1,0 +1,102 @@
+import { PIT_WORLD, type RoomTerrain } from '#mobpit';
+
+export const MAP_TILE_SIZE = 128;
+const HALF = PIT_WORLD.half;
+
+export function surveyableRoom(x: number, y: number): boolean {
+	return Math.max(Math.abs(x), Math.abs(y)) <= PIT_WORLD.maxRoom;
+}
+
+type Survey = Omit<RoomTerrain, 'heights'> & { readonly heights: ArrayLike<number> };
+type RGB = readonly [number, number, number];
+const groundColors: readonly RGB[] = [
+	[102, 116, 109], // highlands
+	[139, 124, 82],  // steppe
+	[60, 93, 69],    // forest
+	[91, 117, 72]    // meadow
+];
+const deepWater: RGB = [19, 65, 91];
+const shallowWater: RGB = [43, 151, 154];
+const shore: RGB = [112, 198, 175];
+const hole: RGB = [12, 21, 25];
+
+/** The exact planar triangles used by visibleTerrain and the simulation's
+ * bed survey. A cell bordering a missing sample has no visible floor. */
+export function surveyPoint(terrain: Survey, x: number, y: number): { height: number; dx: number; dy: number } | undefined {
+	if (terrain.cell <= 0 || terrain.nx < 2 || terrain.ny < 2) return undefined;
+	const u = (x - terrain.minX) / terrain.cell;
+	const v = (y - terrain.minY) / terrain.cell;
+	if (!(u >= 0 && v >= 0 && u <= terrain.nx - 1 && v <= terrain.ny - 1)) return undefined;
+	const i = Math.min(Math.floor(u), terrain.nx - 2), j = Math.min(Math.floor(v), terrain.ny - 2);
+	const k = j * terrain.nx + i;
+	if (k + terrain.nx + 1 >= terrain.heights.length) return undefined;
+	const a = terrain.heights[k]!;
+	const b = terrain.heights[k + 1]!;
+	const c = terrain.heights[k + terrain.nx]!;
+	const d = terrain.heights[k + terrain.nx + 1]!;
+	if (a < -100 || b < -100 || c < -100 || d < -100) return undefined;
+	const fx = u - i, fy = v - j;
+	const east = fx > fy ? b - a : d - c;
+	const north = fx > fy ? d - b : c - a;
+	return { height: a + east * fx + north * fy, dx: east / terrain.cell, dy: north / terrain.cell };
+}
+
+const clamp = (n: number) => Math.max(0, Math.min(1, n));
+const blend = (a: RGB, b: RGB, f: number): RGB => [
+	a[0] + (b[0] - a[0]) * f,
+	a[1] + (b[1] - a[1]) * f,
+	a[2] + (b[2] - a[2]) * f
+];
+
+/** A north-up, uniformly spaced survey of the room's exact visible triangles.
+ * The shoreline is the intersection with the same water table as both 3D
+ * renderers. Relief and contour strokes come from the measured floor only. */
+export function rasterTopography(terrain: RoomTerrain, biome: number, size = MAP_TILE_SIZE): Uint8ClampedArray<ArrayBuffer> {
+	const pixels = new Uint8ClampedArray(size * size * 4);
+	const land = groundColors[biome] ?? groundColors[0]!;
+	const metre = 2 * HALF / size;
+	for (let row = 0; row < size; row++) {
+		const y = HALF - (row + 0.5) * metre;
+		for (let col = 0; col < size; col++) {
+			const x = -HALF + (col + 0.5) * metre;
+			const sample = surveyPoint(terrain, x, y);
+			let color = hole;
+			let light = 1;
+			if (sample) {
+				const depth = PIT_WORLD.waterLevel - sample.height;
+				const slope = Math.hypot(sample.dx, sample.dy);
+				if (depth > 0) {
+					// Pale, thin shoreline and depth-dependent teal. Darker basin
+					// tones and subtle 25 cm bathymetric contours reveal crossings.
+					color = blend(shallowWater, deepWater, 1 - Math.exp(-depth * 2.4));
+					color = blend(color, shore, 1 - clamp(depth / 0.10));
+					const line = Math.abs(depth - 0.25 * Math.round(depth / 0.25));
+					light = 1 - 0.16 * (1 - clamp(line / 0.045)) * clamp(slope * 3) * clamp(depth / 0.25);
+				} else {
+					// Northwest-lit relief and 0.5 m contour lines, suppressing
+					// outlines on level ground so paths remain clearly legible.
+					const facing = (0.82 + 0.41 * sample.dx - 0.39 * sample.dy) / Math.sqrt(1 + slope * slope);
+					light = 0.76 + 0.36 * clamp(facing);
+					color = blend(land, [175, 164, 125], clamp(Math.max(0, sample.height) * 0.19));
+					const contour = Math.abs(sample.height - 0.5 * Math.round(sample.height / 0.5));
+					light *= 1 - 0.18 * (1 - clamp(contour / 0.056)) * clamp(slope * 2.5);
+				}
+			}
+			const k = (row * size + col) * 4;
+			pixels[k] = Math.round(color[0] * light);
+			pixels[k + 1] = Math.round(color[1] * light);
+			pixels[k + 2] = Math.round(color[2] * light);
+			pixels[k + 3] = 255;
+		}
+	}
+	return pixels;
+}
+
+/** Keep the original half-metre samples for depth readings at the pointer.
+ * The transferred copy never aliases Wasm memory or the prediction cache. */
+export function chartTile(terrain: RoomTerrain, biome: number) {
+	return {
+		pixels: rasterTopography(terrain, biome),
+		bed: { ...terrain, heights: new Float32Array(terrain.heights) }
+	};
+}

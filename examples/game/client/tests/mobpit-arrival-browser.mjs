@@ -1,7 +1,7 @@
 /** First playable frame evidence across a real rendered Mob Pit doorway. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.kind, kind);
@@ -47,21 +47,10 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
 		let delayNext = false;
-		// Let the receiving room tick for half a second after admission
-		// before the client can see Welcome and replay its commands.
-		await page.routeWebSocket('**/zones/pit.24.-6', socket => {
-			const server = socket.connectToServer();
-			if (!delayNext) return;
+		await delayRoomAdmission(page, 'pit.24.-6', 500, () => {
+			const delay = delayNext;
 			delayNext = false;
-			const inbox = [];
-			let released = false;
-			server.onMessage(message => {
-				if (released) return socket.send(message);
-				if (inbox.push(message) === 1) setTimeout(() => {
-					released = true;
-					for (const frame of inbox.splice(0)) socket.send(frame);
-				}, 500);
-			});
+			return delay;
 		});
 		await page.goto(h.url + '/mobpit/?name=GhostBrowser&zone=pit.23.-6');
 		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
