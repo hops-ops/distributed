@@ -34,17 +34,41 @@ pub(super) struct Wildfire {
     visible: usize,
 }
 
-pub(super) fn burn_point(room: &RoomChunk, index: usize) -> Option<([f32; 2], bool)> {
-    let fuel = room.living.fuel.get_or_init(|| {
+fn fuel(room: &RoomChunk) -> &living::FuelSurvey {
+    room.living.fuel.get_or_init(|| {
         Box::new(living::FuelSurvey::new(
             &room.context,
             &room.layout,
             room.living.sites,
             |x, y| room.terrain.surface(x, y).map(|p| p.0),
         ))
-    });
-    let site = fuel.sites.get(index)?;
+    })
+}
+
+pub(super) fn burn_point(room: &RoomChunk, index: usize) -> Option<([f32; 2], bool)> {
+    let site = fuel(room).sites.get(index)?;
     (site.cover > 0.).then_some((site.point, site.tree))
+}
+
+/// Share the exact fuel anchors with the map and bearings. Already burnt
+/// ground can persist under a rising tide, but it cannot carry a flame.
+pub(super) fn survey(
+    room: &RoomChunk,
+) -> impl Iterator<Item = (usize, living::FuelSite, Scar)> + '_ {
+    room.living.trees.bytes().enumerate().filter_map(|(i, c)| {
+        let mut scar = Scar::decode(c);
+        if scar.heat == 0. && scar.char == 0. {
+            return None;
+        }
+        let site = fuel(room).sites.get(i)?;
+        if site.cover <= 0. {
+            return None;
+        }
+        if site.elevation <= room.living.field.at(living::uv(site.point)) {
+            scar.heat = 0.;
+        }
+        (scar.heat > 0. || scar.char > 0.).then_some((i, *site, scar))
+    })
 }
 
 impl Wildfire {
@@ -133,20 +157,12 @@ impl Wildfire {
             self.survey.record(ctx.x, ctx.y, &room.living.trees, |i| {
                 burn_point(room, i).map(|(point, _)| point)
             });
-            for (index, c) in room.living.trees.bytes().enumerate() {
-                let scar = Scar::decode(c);
+            for (index, site, scar) in survey(room) {
                 if scar.heat <= 0. {
                     continue;
                 }
-                let Some(([x, y], tree)) = burn_point(room, index) else {
-                    continue;
-                };
-                let Some((ground, _)) = room.terrain.surface(x, y) else {
-                    continue;
-                };
-                if ground <= room.living.field.at(living::uv([x, y])) {
-                    continue;
-                }
+                let [x, y] = site.point;
+                let ground = site.elevation;
                 let foot = origin + Vector3::new(x.into(), ground.into(), -f64::from(y));
                 let distance = foot.distance(listener);
                 if distance > 52. {
@@ -155,10 +171,7 @@ impl Wildfire {
                 let id = grid::mix(ctx.seed, 9973 + index as u32, ctx.x, ctx.y);
                 let w = Front::at(ctx.seed, living::world(ctx, [x, y]), t);
                 let flow = [w.wind[0], -w.wind[1]];
-                let size = 0.88 + grid::unit(id) * 0.27;
-                let width = f64::from((0.57 + scar.heat * 1.05) * size);
-                let rise =
-                    f64::from((0.79 + scar.heat * 1.43 + if tree { 1.12 } else { 0. }) * size);
+                let [width, rise] = site.volume(scar.heat).map(f64::from);
                 self.burns.push(Parcel {
                     id,
                     distance,

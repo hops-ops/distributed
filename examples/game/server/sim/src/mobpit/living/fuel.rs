@@ -85,6 +85,7 @@ impl FuelSurvey {
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Self {
         let ledges: Vec<_> = sites.ledge().collect();
+        let high = BASIN.level() + MAX_RISE + 0.025;
         let solid = |p: [f32; 2], margin: f32| {
             let [x, y] = p;
             let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
@@ -145,31 +146,49 @@ impl FuelSurvey {
                 });
             let mut cover =
                 samples[i].iter().filter(|h| h.is_finite()).count() as f32 / SAMPLES as f32;
-            let (point, elevation, tree) =
-                if let Some((point, elevation, tree, minimum)) = protected {
-                    cover = cover.max(minimum);
-                    (point, elevation, tree)
-                } else {
-                    let score = |p: [f32; 2], h: f32| {
-                        h.min(BASIN.level() + MAX_RISE + 0.025)
-                            - 0.08 * ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2))
-                    };
-                    let middle = SIDE / 2 * (SIDE + 1);
-                    let mut best = dry(centre, 0.25)
-                        .filter(|_| samples[i][middle].is_finite())
-                        .map(|h| (centre, h));
-                    for (j, &h) in samples[i].iter().enumerate().filter(|(_, h)| h.is_finite()) {
-                        let p = sample_point(i, j);
-                        if best.is_none_or(|(old, level)| score(p, h) > score(old, level)) {
-                            best = Some((p, h));
-                        }
-                    }
-                    let (point, elevation) = best.unwrap_or((centre, -100.));
-                    if elevation >= DRY {
-                        cover = cover.max(1. / SAMPLES as f32);
-                    }
-                    (point, elevation, false)
+            let (point, elevation, tree) = if let Some((point, elevation, tree, minimum)) =
+                protected
+            {
+                cover = cover.max(minimum);
+                (point, elevation, tree)
+            } else {
+                let score = |p: [f32; 2], h: f32| {
+                    h.min(high) - 0.08 * ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2))
                 };
+                let middle = SIDE / 2 * (SIDE + 1);
+                let mut best = dry(centre, 0.25)
+                    .filter(|_| samples[i][middle].is_finite())
+                    .map(|h| (centre, h));
+                for (j, &h) in samples[i].iter().enumerate().filter(|(_, h)| h.is_finite()) {
+                    let p = sample_point(i, j);
+                    if best.is_none_or(|(old, level)| score(p, h) > score(old, level)) {
+                        best = Some((p, h));
+                    }
+                }
+                // Broad, dry ground can support a less regular ignition pattern.
+                // Keep the existing anchor for mixed cells, flood margins and
+                // protected vegetation. The offset stays within the four
+                // surveyed samples next to the centre.
+                if cover == 1. && best.is_some_and(|(point, h)| point == centre && h >= high) {
+                    let point = std::array::from_fn(|axis| {
+                        let salt = 12401 + 2 * i as u32 + axis as u32;
+                        let offset = grid::unit(grid::mix(ctx.seed, salt, ctx.x, ctx.y));
+                        centre[axis] + 1.26 * (offset - 0.5)
+                    });
+                    let axis = |n: usize| SIDE / 2 - usize::from(point[n] < centre[n]);
+                    let sample = axis(0) + axis(1) * SIDE;
+                    if let Some(h) =
+                        dry(point, 0.25).filter(|h| *h >= high && samples[i][sample] >= high)
+                    {
+                        best = Some((point, h));
+                    }
+                }
+                let (point, elevation) = best.unwrap_or((centre, -100.));
+                if elevation >= DRY {
+                    cover = cover.max(1. / SAMPLES as f32);
+                }
+                (point, elevation, false)
+            };
             let id = grid::mix(ctx.seed, 9973 + i as u32, ctx.x, ctx.y);
             FuelSite {
                 point,
@@ -276,6 +295,94 @@ mod tests {
         assert!(!fuel.exposed(mixed.point, 3.8, level, 1.));
         assert!(!fuel.exposed(mixed.point, 0.1, WaterField([0.18; 4]), 1.));
         assert_eq!(fuel.at([18., 10.]).cover, 1.);
+    }
+
+    #[test]
+    fn dry_flat_anchors_vary_reproducibly_and_keep_protected_sites() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -999_982,
+            y: 999_981,
+        };
+        let mut layout = pit_room(&ctx);
+        layout.obstacles.clear();
+        layout.platforms.clear();
+        layout.ramps.clear();
+        layout.holes.clear();
+        let places = Sites::default();
+        let flat =
+            |context: &PitRoomContext| FuelSurvey::new(context, &layout, places, |_, _| Some(0.1));
+        let first = flat(&ctx);
+        let again = flat(&ctx);
+        let other = flat(&PitRoomContext {
+            x: ctx.x + 1,
+            ..ctx
+        });
+        let new_seed = flat(&PitRoomContext {
+            seed: ctx.seed.wrapping_add(1),
+            ..ctx
+        });
+        let field = WaterField([BASIN.level() + MAX_RISE; 4]);
+        let mut shifted = 0;
+        for (i, site) in first.sites.iter().enumerate() {
+            let centre = cell_center(i);
+            let offset = (site.point[0] - centre[0]).hypot(site.point[1] - centre[1]);
+            shifted += usize::from(offset > 0.15);
+            assert!(offset <= 0.9);
+            assert_eq!(Scar::index(uv(site.point)), i);
+            assert_eq!(site.point, again.sites[i].point);
+            assert_ne!(site.point, other.sites[i].point);
+            assert_ne!(site.point, new_seed.sites[i].point);
+            assert_eq!(site.cover, 1.);
+            assert_eq!(site.elevation, 0.1);
+            assert!(first.exposed(site.point, site.elevation, field, 1.));
+        }
+        assert!(shifted > CELLS * 9 / 10);
+
+        let garden = crate::mobpit::living::GardenSite {
+            center: [-11.7, -10.],
+            east_west: true,
+            seed: ctx.seed,
+        };
+        let orchard = [10.1, 10.3];
+        let protected = FuelSurvey::new(
+            &ctx,
+            &layout,
+            Sites {
+                tree: Some(orchard),
+                garden: Some(garden),
+                ..Default::default()
+            },
+            |_, _| Some(0.1),
+        );
+        assert_eq!(protected.at(orchard).point, orchard);
+        assert_eq!(protected.at(garden.plot(0)).point, garden.plot(0));
+        assert_eq!(protected.at(garden.plot(1)).point, garden.plot(1));
+
+        // A shallow dry bank can flood later; even a fully covered cell
+        // must retain its original anchor and elevation there.
+        let bank = BASIN.level() + MAX_RISE;
+        let flooded = FuelSurvey::new(&ctx, &layout, places, |_, _| Some(bank));
+        for (i, site) in flooded.sites.iter().enumerate() {
+            assert_eq!(site.point, cell_center(i));
+            assert_eq!(site.elevation, bank);
+        }
+
+        // Reject a candidate in a small depression between survey samples.
+        let (index, site) = first
+            .sites
+            .iter()
+            .enumerate()
+            .find(|(i, site)| {
+                let distance = |p: [f32; 2]| (site.point[0] - p[0]).hypot(site.point[1] - p[1]);
+                distance(cell_center(*i)) > 0.3
+                    && (0..SAMPLES).all(|j| distance(sample_point(*i, j)) > 0.1)
+            })
+            .unwrap();
+        let pocket = FuelSurvey::new(&ctx, &layout, places, |x, y| {
+            Some(0.1_f32.min(bank + 0.67 * (x - site.point[0]).hypot(y - site.point[1])))
+        });
+        assert_eq!(pocket.sites[index].point, cell_center(index));
     }
 
     #[test]

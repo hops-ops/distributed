@@ -4,6 +4,8 @@ export type SurveyPoint = readonly [number, number];
 export type WaterLevels = readonly [number, number, number, number];
 export const SITE_KINDS = ['garden', 'tree', 'smithy', 'fall', 'vent'] as const;
 export type SiteKind = typeof SITE_KINDS[number];
+/** Three-bit fire state at a surveyed fuel anchor, in world metres. */
+export type Burn = { x: number; y: number; heat: number; char: number };
 export type RoomSurvey = {
 	readonly x: number;
 	readonly y: number;
@@ -11,6 +13,7 @@ export type RoomSurvey = {
 	readonly levels: WaterLevels;
 	/** 8×8 load-bearing ice cells, west to east and south to north. */
 	readonly ice: string;
+	burns?: Burn[];
 } & Partial<Record<SiteKind, SurveyPoint | null>>;
 export type WaterReading = { level: number; ice: boolean; live: boolean };
 export type Landmark = { kind: SiteKind; x: number; y: number };
@@ -22,6 +25,7 @@ export const roomKey = (x: number, y: number) => `${x}:${y}`;
 export const owner = (wx: number, wy: number): [number, number] => [Math.floor((wx + HALF) / ROOM), Math.floor((wy + HALF) / ROOM)];
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const point = (value: unknown): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(v => finite(v) && Math.abs(v) <= HALF);
+const intensity = (value: unknown): value is number => finite(value) && Number.isInteger(value) && value >= 0 && value <= 7;
 
 /** Accept only the bounded, resident-room snapshot supplied by the local
  * renderer. Parsing happens at the chart's cadence, never during a draw. */
@@ -38,6 +42,16 @@ export function parseRoomSurveys(json: string): RoomSurvey[] | undefined {
 			!Array.isArray(levels) || levels.length !== 4 || !levels.every(finite) ||
 			typeof ice !== 'string' || !/^[01]{64}$/.test(ice)) continue;
 		const survey: RoomSurvey = { x, y, levels: [levels[0]!, levels[1]!, levels[2]!, levels[3]!], ice };
+		const { burns } = entry as Record<string, unknown>;
+		if (Array.isArray(burns) && burns.length <= 100) {
+			for (const cell of burns) {
+				if (!Array.isArray(cell)) continue;
+				const [p, heat, char] = cell;
+				if (point(p) && intensity(heat) && intensity(char) && (heat || char)) {
+					(survey.burns ??= []).push({ x: x * ROOM + p[0], y: y * ROOM + p[1], heat, char });
+				}
+			}
+		}
 		for (const kind of SITE_KINDS) {
 			const value = (entry as Record<string, unknown>)[kind];
 			if (point(value)) survey[kind] = [value[0], value[1]];

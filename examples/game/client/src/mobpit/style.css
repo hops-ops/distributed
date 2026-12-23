@@ -473,6 +473,9 @@ body:has(> .pit-rooms.chart-open) :is(.pit-event span, .pit-toast:not(.important
 	font-weight: 700;
 }
 .chart-features .chart-ice { border-radius: 2px; background: #a6d2e1; border-color: #d2f0f8; }
+.chart-features .chart-flame { background: radial-gradient(circle, #ffe584 35%, #aa2e10 40%); border-color: #ff7a3e; }
+.chart-features .chart-ash { background: #251b22; border-color: #d7c3a5; }
+.chart-features [hidden] { display: none; }
 body .pit-rooms.chart-open:has(.chart-features:not([hidden])) canvas {
 	width: min(100%, 100dvh - 164px);
 	margin: 0 auto;

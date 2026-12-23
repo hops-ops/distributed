@@ -25,6 +25,7 @@ export type ExpeditionInfo = {
 	vent?: XY;
 	deep?: XY | null;
 	storm?: XY;
+	wildfire?: XY | null;
 	year: number;
 	smithing: boolean;
 	elapsed: number;
@@ -58,8 +59,8 @@ type Scene = {
 	forwardY(): number;
 };
 
-const places = [...destinations, 'storm'] as const;
-const title = { ...destinationName, storm: 'Tornado' };
+const places = [...destinations, 'wildfire', 'storm'] as const;
+const title = { ...destinationName, wildfire: 'Nearest fire', storm: 'Tornado' };
 type Place = typeof places[number];
 
 function landmark(place: Place, info: ExpeditionInfo): string {
@@ -180,7 +181,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 			if (me === undefined) return;
 			const id = me.rx + '.' + me.ry;
 			if (id !== current) {
-				if (current && !markedHome) target = undefined;
+				if (current && !markedHome && target !== 'wildfire') target = undefined;
 				origin = [me.rx, me.ry];
 				current = id;
 				previous = '';
@@ -202,6 +203,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					refreshed = now;
 					previous = packet;
 				}
+				const hadFire = info?.wildfire;
 				info = JSON.parse(view.worldInfo()) as ExpeditionInfo;
 				if (!info.epoch) return;
 				if (markedHome && !info.design) {
@@ -209,6 +211,11 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 					target = undefined;
 				}
 				if (now >= until) message.hidden = true;
+				if (hadFire && !info.wildfire && target === 'wildfire') {
+					target = undefined;
+					turn = false;
+					if (message.hidden && !me.dead) announce('No nearby fire in sight');
+				}
 				const action = info.action ?? '';
 				work.hidden = !info.smithing || !info.stage || me.dead;
 				if (!work.hidden) {
@@ -252,6 +259,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, paused?
 				(markedHome.origin[1] - me.ry) * PIT_WORLD.roomSize + markedHome.at[1]
 			] : target && info?.[target];
 			bearing.hidden = !point || me.dead || !risk.hidden;
+			bearing.classList.toggle('fire-bearing', target === 'wildfire');
 			if (point && target) {
 				const dx = point[0] - me.x;
 				const dy = point[1] - me.y;

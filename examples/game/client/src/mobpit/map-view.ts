@@ -40,6 +40,11 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 	features.hidden = true;
 	features.innerHTML = '<span><i class="chart-ice"></i>Ice</span>' + Object.values(sites).map(site =>
 		`<span><i style="color:${site.color}">${site.mark}</i>${site.label}</span>`).join('');
+	const flame = document.createElement('span');
+	flame.innerHTML = '<i class="chart-flame"></i>Fire';
+	const scar = document.createElement('span');
+	scar.innerHTML = '<i class="chart-ash"></i>Burn scar';
+	features.append(flame, scar);
 	panel.prepend(header);
 	panel.append(key, features, profile);
 	const location = header.querySelector('small')!;
@@ -82,8 +87,45 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		}
 		return best;
 	}
+	// Soft falloff joins adjacent patches into a readable fire front.
+	// Reuse two tiny stamps as the map scrolls beneath the player.
+	function stamp(stops: [number, string][]) {
+		const image = document.createElement('canvas');
+		image.width = image.height = 48;
+		const layer = image.getContext('2d')!;
+		const fade = layer.createRadialGradient(24, 24, 0, 24, 24, 24);
+		for (const [offset, color] of stops) fade.addColorStop(offset, color);
+		layer.fillStyle = fade;
+		layer.fillRect(0, 0, 48, 48);
+		return image;
+	}
+	let flames: HTMLCanvasElement | undefined, ashes: HTMLCanvasElement | undefined;
 	function drawSites(ctx: CanvasRenderingContext2D, toMap: (x: number, y: number) => [number, number], width: number) {
+		// Each mark is centred on the same fuel as its 3D volume. Cooled
+		// damage is useful on the big map but obscures routes on the minimap.
+		let active = false, damaged = false;
+		const radius = Math.max(3.6, 3.3 * width / span);
+		ctx.save();
+		for (const cell of tiles.liveBurns) {
+			if (!expanded && cell.heat < 2) continue;
+			const [x, y] = toMap(cell.x, cell.y);
+			if (x < 0 || y < 0 || x > width || y > width) continue;
+			const hot = cell.heat >= 2;
+			active ||= hot;
+			damaged ||= !hot;
+			if (hot) {
+				flames ??= stamp([[0, '#fff59e'], [.24, '#ffb03f'], [.52, '#e74615e0'], [.8, '#901c11aa'], [1, '#700b0300']]);
+				ctx.globalAlpha = .46 + .075 * cell.heat;
+			} else {
+				ashes ??= stamp([[0, '#1d1922'], [.6, '#261e21d6'], [.8, '#68515366'], [1, '#968e7e00']]);
+				ctx.globalAlpha = .42 + .072 * cell.char;
+			}
+			ctx.drawImage((hot ? flames : ashes)!, x - radius, y - radius, radius * 2, radius * 2);
+		}
+		ctx.restore();
 		if (!expanded) return;
+		if (flame.hidden === active) flame.hidden = !active;
+		if (scar.hidden === damaged) scar.hidden = !damaged;
 		ctx.save();
 		ctx.font = 'bold 9px system-ui, sans-serif';
 		ctx.textAlign = 'center';
@@ -209,7 +251,9 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		const room = (pinned?.axis
 			? `${rx - Number(pinned.axis === 'x')}, ${ry - Number(pinned.axis === 'y')} ↔ ${rx}, ${ry}`
 			: `Room ${rx}, ${ry}`) + (provider ? water.live ? " · live" : " · base chart" : "") + (site ? " · " + sites[site.kind].label : "");
-		if (location.textContent !== room) location.textContent = location.title = room;
+		const burn = point && tiles.liveBurns.find(b => Math.hypot(b.x - x, b.y - y) < Math.max(1.8, 4 * span / width));
+		const place = room + (burn ? burn.heat >= 2 ? ' · Fire' : ' · Burn scar' : '');
+		if (location.textContent !== place) location.textContent = location.title = place;
 		const height = tiles.heightAt(seed, x, y);
 		const depth = height == null ? height : water.level - height;
 		if (profileVersion !== tiles.surveyVersion) {

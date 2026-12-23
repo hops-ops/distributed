@@ -496,6 +496,85 @@ fn nearest_home(
     nearest
 }
 
+/// Restrict the bearing to the same local range as visible fire. A
+/// neighbouring fire remains findable across a floating-origin change.
+fn nearest_fire(
+    here: &PitRoomContext,
+    rooms: &HashMap<(i32, i32), RoomChunk>,
+    [x, y]: [f32; 2],
+) -> Option<[f32; 2]> {
+    rooms
+        .iter()
+        .flat_map(|(&(rx, ry), room)| {
+            let dx = (rx - here.x) as f32 * ROOM_SIZE;
+            let dy = (ry - here.y) as f32 * ROOM_SIZE;
+            wildfire::survey(room).filter_map(move |(_, site, scar)| {
+                let [u, v] = site.point;
+                if scar.heat <= 0.18 {
+                    return None;
+                }
+                let point = [u + dx, v + dy];
+                let d2 = (point[0] - x).powi(2) + (point[1] - y).powi(2);
+                (d2 <= 52. * 52.).then_some((d2, point))
+            })
+        })
+        .min_by(|(a, p), (b, q)| {
+            a.total_cmp(b)
+                .then(p[0].total_cmp(&q[0]))
+                .then(p[1].total_cmp(&q[1]))
+        })
+        .map(|(_, point)| point)
+}
+
+/// Flat, read-only view consumed by the expedition HUD. Serialize from the
+/// typed fields directly on each observation, without allocating a JSON DOM.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExpeditionInfo {
+    action: String,
+    mode: u8,
+    depth: f32,
+    submerged: f32,
+    storm: Option<[f64; 2]>,
+    wildfire: Option<[f32; 2]>,
+    deep: Option<[f32; 2]>,
+    level: f32,
+    garden: Option<[f32; 2]>,
+    smithy: Option<[f32; 2]>,
+    tree: Option<[f32; 2]>,
+    orchard: Option<&'static str>,
+    fall: Option<[f32; 2]>,
+    cascade: Option<[f32; 2]>,
+    home: Option<[f32; 2]>,
+    home_room: Option<[i32; 2]>,
+    design: bool,
+    local_home: bool,
+    plots: [f32; 4],
+    broken: u32,
+    heat: f32,
+    smithing: bool,
+    elapsed: f32,
+    vent: Option<[f32; 2]>,
+    metal: f32,
+    stage: u8,
+    fire: f32,
+    storms: u8,
+    rain: f32,
+    next: f64,
+    snow: f32,
+    melt: f32,
+    overflow: f32,
+    cold: f32,
+    epoch: f64,
+    wind: [f32; 2],
+    year: f32,
+    vortex: [f64; 2],
+    danger_radius: f64,
+    struck: u32,
+    scorched: usize,
+    airborne: usize,
+}
+
 impl Clock {
     pub fn info(
         &self,
@@ -635,25 +714,62 @@ impl Clock {
             .get_or_init(|| game_sim::mobpit::dive_site(&room.layout, &room.terrain, sites));
         let origin = living::world(ctx, [0.; 2]);
         let storm = self.storm_at.map(|s| [s[0] - origin[0], s[1] - origin[1]]);
-        serde_json::json!({
-            "action":action,"mode":self.travel,"depth":depth,"submerged":(stage-z-if self.travel==living::DIVE {0.72}else{1.6}).max(0.),
-            "storm":storm,"deep":dive,"level":stage,"garden":sites.garden.map(|site|site.center),
-            "smithy":sites.smithy, "tree":sites.tree,"orchard":orchard,"fall":fall,"cascade":flow,
-            "home":home.as_ref().map(|h|h.point),"homeRoom":home.as_ref().map(|h|h.owner),
-            "design":design,"localHome":home.is_some_and(|h|h.owner==[ctx.x,ctx.y]),
-            "plots":r.crops,"broken":r.cracks.count_ones(),"heat":r.forge.heat,
-            "smithing":sites.workshop(p),"elapsed":r.forge.elapsed,
-            "vent":room.avalanche.as_ref().map(|v|v.center),
-            "metal":r.forge.liquid,"stage":r.forge.stage,"fire":scar.heat,
-            "storms":self.mode,"rain":front.rain,"next":front.peak_in(),"snow":hydro.snow,
-            "melt":hydro.melt,"overflow":hydro.overflow,"cold":cold,
-            "epoch":self.seconds,"wind":front.wind,
-            "year":living::year(ctx.seed,self.seconds),
-            "vortex":[front.vortex[0]-global[0],front.vortex[1]-global[1]],
-            "dangerRadius":living::VORTEX_HARM_RADIUS,
-            "struck":r.strike,"scorched":r.trees.bytes().filter(|b|Scar::decode(*b).char>0.).count(),
-            "airborne":r.airborne.live(self.seconds).count()
-        }).to_string()
+        serde_json::to_string(&ExpeditionInfo {
+            action,
+            mode: self.travel,
+            depth,
+            submerged: (stage
+                - z
+                - if self.travel == living::DIVE {
+                    0.72
+                } else {
+                    1.6
+                })
+            .max(0.),
+            storm,
+            wildfire: nearest_fire(ctx, rooms, p),
+            deep: *dive,
+            level: stage,
+            garden: sites.garden.map(|site| site.center),
+            smithy: sites.smithy,
+            tree: sites.tree,
+            orchard,
+            fall,
+            cascade: flow,
+            home: home.as_ref().map(|h| h.point),
+            home_room: home.as_ref().map(|h| h.owner),
+            design,
+            local_home: home.is_some_and(|h| h.owner == [ctx.x, ctx.y]),
+            plots: r.crops,
+            broken: r.cracks.count_ones(),
+            heat: r.forge.heat,
+            smithing: sites.workshop(p),
+            elapsed: r.forge.elapsed,
+            vent: room.avalanche.as_ref().map(|v| v.center),
+            metal: r.forge.liquid,
+            stage: r.forge.stage,
+            fire: scar.heat,
+            storms: self.mode,
+            rain: front.rain,
+            next: front.peak_in(),
+            snow: hydro.snow,
+            melt: hydro.melt,
+            overflow: hydro.overflow,
+            cold,
+            epoch: self.seconds,
+            wind: front.wind,
+            year: living::year(ctx.seed, self.seconds),
+            vortex: [front.vortex[0] - global[0], front.vortex[1] - global[1]],
+            danger_radius: living::VORTEX_HARM_RADIUS,
+            struck: r.strike,
+            scorched: r
+                .trees
+                .bytes()
+                .filter(|b| Scar::decode(*b).char > 0.)
+                .count(),
+            airborne: r.airborne.live(self.seconds).count(),
+        })
+        .expect("fixed fields of an expedition observation")
     }
 }
 
@@ -668,6 +784,9 @@ struct ChartTile {
     smithy: Option<[f32; 2]>,
     fall: Option<[f32; 2]>,
     vent: Option<[f32; 2]>,
+    /// Sparse local anchors with three-bit heat and damage as seen in play.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    burns: Vec<([f32; 2], u8, u8)>,
 }
 
 impl Clock {
@@ -699,6 +818,15 @@ impl Clock {
                 smithy: life.sites.smithy,
                 fall: room.waterfall.as_ref().and_then(cascade::RoomCascade::site),
                 vent: room.avalanche.as_ref().map(|v| v.center),
+                burns: wildfire::survey(room)
+                    .map(|(_, site, scar)| {
+                        (
+                            site.point,
+                            (scar.heat * 7.).round() as u8,
+                            (scar.char * 7.).round() as u8,
+                        )
+                    })
+                    .collect(),
             });
         }
         tiles.sort_unstable_by_key(|r| (r.x, r.y));

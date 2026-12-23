@@ -231,6 +231,29 @@ test('passages report rising water and patchy ice along their measured bed', () 
 	assert.equal(frozen.ice,'frozen');
 });
 
+test('fire anchors follow room origins, cool to scars and never rerasterize the bed', async () => {
+	const { parseRoomSurveys } = await import('../src/mobpit/map-survey.ts');
+	const tile = { x: -2, y: 3, levels: [-0.4, -0.4, -0.4, -0.4], ice: '0'.repeat(64) };
+	const map = new TerrainMap({ loaded: () => false });
+	try {
+		const apply = burns => map.setSurvey(parseRoomSurveys(JSON.stringify([{ ...tile, burns }])));
+		apply([[[19, -5], 7, 2], [[21, 0], 3, 3], [[1, 2], -1, 6], [[2, 4], 8, 1], null]);
+		const revision = map.surveyVersion;
+		const x = 19 - 2 * PIT_WORLD.roomSize, y = 3 * PIT_WORLD.roomSize - 5;
+		assert.deepEqual(map.liveBurns, [{ x, y, heat: 7, char: 2 }]);
+		apply([[[19, -5], 0, 5]]);
+		assert.deepEqual(map.liveBurns, [{ x, y, heat: 0, char: 5 }]);
+		apply([]);
+		assert.deepEqual(map.liveBurns, []);
+		assert.equal(map.surveyVersion, revision);
+		apply(Array(101).fill([[1, 1], 5, 6]));
+		assert.equal(map.liveBurns.length, 0);
+		apply([[[19, -5], 6, 4]]);
+		map.setSurvey([]);
+		assert.equal(map.liveBurns.length, 0);
+	} finally { map.dispose(); }
+});
+
 test('resident snapshots update water readings without terrain and reset across seeds', () => {
 	const map = new TerrainMap({ loaded: () => false });
 	const { defaultSeed: seed, roomSize: size } = PIT_WORLD;

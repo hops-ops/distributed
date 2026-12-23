@@ -1,6 +1,6 @@
 import { PIT_WORLD, createMobpitPures, type MobpitPures, type PitRoomContext, type StormChart, type StormQuery } from '#mobpit';
 import { MAP_TILE_SIZE, chartRoom, rasterTopography, surveyPoint, surveyableRoom, type RoomGuide } from './map-topography.ts';
-import { landmarks, owner, rasterKey, roomKey, waterReading, type Landmark, type RoomSurvey } from './map-survey.ts';
+import { landmarks, owner, rasterKey, roomKey, waterReading, type Burn, type Landmark, type RoomSurvey } from './map-survey.ts';
 
 const keyOf = ({ seed, x, y }: PitRoomContext) => `${seed}:${x}:${y}`;
 // The maximum zoom shows at most 13 × 13 rooms. The excess entries permit
@@ -30,6 +30,7 @@ export class TerrainMap {
 	private readonly liveQueue = new Map<string, LiveWork>();
 	private live = new Map<string, RoomSurvey>();
 	private sites: Landmark[] = [];
+	private burns: Burn[] = [];
 	private fingerprint = '';
 	private revision = 0;
 	private worker?: Worker;
@@ -111,11 +112,19 @@ export class TerrainMap {
 		this.pump();
 	}
 	setSurvey(surveys: readonly RoomSurvey[]): void {
-		const fingerprint = JSON.stringify(surveys);
+		// Heat can move several cells while the bed remains unchanged.
+		// Keep it separate from terrain worker messages and raster revisions.
+		this.burns = [];
+		const water = surveys.map(({ burns, ...survey }) => {
+			if (burns) this.burns.push(...burns);
+			return survey;
+		});
+		this.burns.sort((a, b) => a.heat - b.heat);
+		const fingerprint = JSON.stringify(water);
 		if (fingerprint === this.fingerprint) return;
 		this.fingerprint = fingerprint;
-		this.live = new Map(surveys.map(survey => [roomKey(survey.x, survey.y), survey]));
-		this.sites = landmarks(surveys);
+		this.live = new Map(water.map(survey => [roomKey(survey.x, survey.y), survey]));
+		this.sites = landmarks(water);
 		this.revision++;
 		for (const [key, work] of this.liveQueue) {
 			const current = this.live.get(roomKey(work.job.x, work.job.y));
@@ -124,6 +133,7 @@ export class TerrainMap {
 	}
 	get surveyVersion() { return this.revision; }
 	get liveSites(): readonly Landmark[] { return this.sites; }
+	get liveBurns(): readonly Burn[] { return this.burns; }
 	get hasSurvey() { return this.live.size > 0; }
 	guideAt(seed: number, x: number, y: number): RoomGuide | undefined {
 		return this.tiles.get(keyOf({ seed, x, y }))?.guide;

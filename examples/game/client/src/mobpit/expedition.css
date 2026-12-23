@@ -31,6 +31,8 @@
 .field-message { text-align:center; width:100%; order:-1; text-shadow:0 1px 4px #001820,0 0 10px black !important; }
 .field-actions .field-bearing:not([hidden]) { display:flex; align-items:center; gap:7px; }
 .field-actions .field-bearing svg { width:16px; height:16px; fill:#ffd687; }
+.field-actions .fire-bearing { color:#ffbc84; border-color:#ff925d99; }
+.field-actions .fire-bearing svg { fill:#ff985b; }
 .field-actions .field-risk:not([hidden]) {
 	display:flex;
 	align-items:center;
