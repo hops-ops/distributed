@@ -4,7 +4,7 @@
 use super::{grid, PitRoomContext, PitRoomLayout, Sites};
 use crate::{
     arena::HALF,
-    mobpit::{drainage::BASIN, living, DOOR_HALF},
+    mobpit::{drainage::BASIN, DOOR_HALF},
 };
 use std::f32::consts::TAU;
 
@@ -19,50 +19,7 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 fn offset(p: [f32; 2], v: [f32; 2], t: f32) -> [f32; 2] {
     [p[0] + v[0] * t, p[1] + v[1] * t]
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FallSite {
-    pub pool: [f32; 2],
-    pub lip: [f32; 2],
-    pub height: f32,
-    pub forward: [f32; 2],
-    pub width: f32,
-    pub seed: u32,
-    pub bank: f32,
-}
-impl FallSite {
-    pub fn cross(self) -> [f32; 2] {
-        [-self.forward[1], self.forward[0]]
-    }
-    /// Three intersecting cylinders across the rock shelf. The pool and the
-    /// falling jet are open. The top is absolute, independent of the sloping bed.
-    pub fn ledge(self) -> [([f32; 2], f32, f32); 3] {
-        let center = offset(self.lip, self.forward, -0.69);
-        [-0.42, 0., 0.42].map(|v| {
-            (
-                offset(center, self.cross(), self.width * v),
-                0.59,
-                self.height,
-            )
-        })
-    }
-
-    pub fn drop(self) -> f32 {
-        self.height - BASE_WATER
-    }
-
-    /// The rock lip is a spring outlet, supplied by the same routed water
-    /// as the receiving pool. A full lake broadens the curtain while a
-    /// falling head reduces the energy of spray at its foot.
-    pub fn supply(self, ctx: &PitRoomContext, seconds: f64, level: f32) -> [f32; 2] {
-        let p = living::world(ctx, self.lip);
-        let water = living::runoff(ctx.seed, p, seconds);
-        let perennial = 0.05 + unit(self.seed ^ 984) * 0.14;
-        let discharge =
-            (perennial + water.storage * 0.61 + water.overflow * 0.55 + water.melt * 0.27).min(1.);
-        let plunge = ((self.height - level).max(0.) / 2.5).sqrt();
-        [discharge, (discharge * plunge).min(1.1)]
-    }
-}
+pub use distributed_game_world::water::spring::Spring as FallSite;
 
 fn clear(layout: &PitRoomLayout, p: [f32; 2], r: f32) -> bool {
     let [x, y] = p;
@@ -174,27 +131,16 @@ pub(super) fn survey(
                 }
                 // A high spring on a steep valley side carries more
                 // head than a small seep emerging above a lowland cut.
-                let upland = living::altitude(ctx.seed, living::world(ctx, source));
+                let upland = super::altitude(ctx.seed, super::world(ctx, source));
                 let shoulder = ground(source[0] - forward[0], source[1] - forward[1])
                     .unwrap_or(bank)
                     .max(bank);
                 let relief = (shoulder - bed).clamp(0.76, 2.5);
                 let height = (shoulder + 0.38 + upland * 0.97 + relief * 0.30)
                     .max(BASE_WATER + 1.91 + 0.38 * upland);
-                let candidate = FallSite {
-                    pool,
-                    lip: lip_position,
-                    height,
-                    forward,
-                    width,
-                    seed: key,
-                    bank,
-                };
-                if !candidate
-                    .ledge()
-                    .iter()
-                    .all(|&(p, radius, _)| valid(p, radius))
-                {
+                let candidate =
+                    FallSite::new(pool, lip_position, BASE_WATER, bank, width, height, key);
+                if !candidate.ledge().all(|(p, radius, _)| valid(p, radius)) {
                     continue;
                 }
                 let score = (bank - bed).min(2.5) * 0.58
@@ -206,5 +152,5 @@ pub(super) fn survey(
             }
         }
     }
-    best.map(|(_, s)| s)
+    best.map(|(_, s)| s.seat(valid, |[x, y]| ground(x, y)))
 }

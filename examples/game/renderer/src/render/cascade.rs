@@ -128,6 +128,15 @@ impl CascadeRenderer {
         let spray = program(gpu, climate, include_str!("cascade/spray.wgsl"), true).await?;
         let ice = program(gpu, climate, include_str!("cascade/ice.wgsl"), false).await?;
         let mut rock = MeshStandardMaterial::default();
+        let cliff = format!(
+            "{}\n{}",
+            include_str!("climate.wgsl"),
+            include_str!("cascade/cliff.wgsl")
+        );
+        let stone = ShaderProgram::new(gpu.renderer(), &cliff, &[climate])
+            .await
+            .map_err(|e| e.to_string())?;
+        rock.properties.vertex_program = Some(Arc::new(stone));
         rock.properties.vertex_colors = true;
         rock.properties.side = Side::Double;
         rock.roughness = 0.91;
@@ -225,6 +234,7 @@ impl CascadeRenderer {
                 .frustum_culled = false;
             Some(Fall {
                 site,
+                rock,
                 curtain,
                 pool,
                 spray,
@@ -259,6 +269,7 @@ impl CascadeRenderer {
 
 struct Fall {
     site: FallSite,
+    rock: Object3D,
     curtain: Object3D,
     pool: Object3D,
     spray: Object3D,
@@ -330,7 +341,7 @@ impl RoomCascade {
             let sample_time = (seconds * 4.).floor() * 0.25;
             if fall.sample_time != sample_time {
                 fall.sample_time = sample_time;
-                fall.target_supply = fall.site.supply(&self.ctx, sample_time, level);
+                fall.target_supply = model::supply(fall.site, &self.ctx, sample_time, level);
             }
             if reset {
                 fall.impact = 0.;
@@ -371,6 +382,13 @@ impl RoomCascade {
                 fall.site.width,
                 0.,
             ];
+            change_uniforms(
+                gpu,
+                fall.rock,
+                params,
+                [fall.site.pool[0], fall.site.pool[1], 0., 0.],
+                fall.supply,
+            )?;
             change_uniforms(gpu, fall.curtain, params, shape, fall.supply)?;
             change_uniforms(
                 gpu,

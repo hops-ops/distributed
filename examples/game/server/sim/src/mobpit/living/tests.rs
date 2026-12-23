@@ -205,7 +205,11 @@ fn the_spring_ledge_stops_players_and_lasers_but_leaves_the_plunge_pool_open() {
         .expect("hits the rock");
     let range = (x - hit.point[0]).hypot(y - hit.point[1]);
     assert!((1.1..1.5).contains(&range));
-    assert!(world.raycast(&shot(ledge.height + 0.1)).is_none());
+    let top = ledge
+        .ledge()
+        .map(|(_, _, h)| h)
+        .fold(ledge.height, f32::max);
+    assert!(world.raycast(&shot(top + 0.1)).is_none());
     let mut player = PitState {
         x,
         y,

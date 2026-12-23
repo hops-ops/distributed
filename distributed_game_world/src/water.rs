@@ -42,6 +42,7 @@ pub mod optics;
 pub mod shore;
 #[cfg(feature = "presentation")]
 pub mod spectral;
+pub mod spring;
 
 /// A level water table and the heightfield incised underneath it. The survey
 /// field is a signed shoreline coordinate. A zero crossing is always the

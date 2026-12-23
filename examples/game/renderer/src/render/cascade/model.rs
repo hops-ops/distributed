@@ -45,7 +45,17 @@ fn cold(ctx: &PitRoomContext, p: [f32; 2], seconds: f64) -> f32 {
     )
 }
 
+#[path = "crags.rs"]
+mod crags;
+
 pub(super) use living::FallSite;
+
+pub(super) fn supply(site: FallSite, ctx: &PitRoomContext, seconds: f64, level: f32) -> [f32; 2] {
+    site.supply(
+        living::runoff(ctx.seed, living::world(ctx, site.lip), seconds),
+        level,
+    )
+}
 
 trait LipPoint {
     fn lip_point(self, side: f32, forward: f32, y: f32) -> [f32; 3];
@@ -125,6 +135,9 @@ impl Geometry {
 /// behind the water curtain, while shelving at the lip leads into the fall.
 pub(super) fn cliff(site: FallSite, terrain: &RoomTerrain) -> Geometry {
     let mut mesh = Geometry::default();
+    for rock in site.outcrops() {
+        crags::shoulder(&mut mesh, rock, terrain);
+    }
     let cols = 9;
     let rows = 7;
     let side = site.cross();
@@ -248,7 +261,7 @@ pub(super) fn cliff(site: FallSite, terrain: &RoomTerrain) -> Geometry {
 pub(super) fn curtain(site: FallSite) -> Geometry {
     let mut mesh = Geometry::default();
     let strips = 19;
-    let sections = 20;
+    let sections = 26;
     let horizontal = distance(site.lip, site.pool);
     for i in 0..=strips {
         let u = i as f32 / strips as f32;
@@ -256,19 +269,20 @@ pub(super) fn curtain(site: FallSite) -> Geometry {
         let seed = unit(site.seed ^ (i as u32 * 239));
         for j in 0..=sections {
             let t = j as f32 / sections as f32;
-            let fall = ((t - 0.055) / 0.945).clamp(0., 1.);
+            let fall = ((t - 0.16) / 0.84).clamp(0., 1.);
             let x = side
                 * site.width
                 * (0.43 + 0.06 * (std::f32::consts::PI * fall).sin() + 0.17 * fall.powi(3))
                 + (seed - 0.5) * 0.053
                 + 0.025 * (fall * 18.0 + side * 13.).sin();
-            let f = if t < 0.055 {
-                lerp(-0.18, 0., t / 0.055)
+            let f = if t < 0.16 {
+                lerp(-0.88, 0., t / 0.16)
             } else {
-                horizontal * (0.61 * fall + 0.39 * fall * fall)
+                horizontal * (1.16 * fall - 0.16 * fall * fall)
                     + 0.048 * (side * 28.0 + fall * 17.).sin() * (0.25 + 0.75 * fall)
             };
-            let y = site.height + 0.025 - (site.drop() + 0.13) * (0.15 * fall + 0.85 * fall * fall);
+            let y = site.height + 0.038 + (0.16 - t).max(0.) * 0.57
+                - (site.drop() + 0.13) * (0.06 * fall + 0.94 * fall * fall);
             mesh.vertex(site.lip_point(x, f, y), [u, t], [seed, 0.5, 0.]);
         }
     }
@@ -321,7 +335,7 @@ pub(super) fn pool(site: FallSite, terrain: &RoomTerrain) -> Geometry {
 }
 
 pub(super) fn spray_anchors(site: FallSite) -> Vec<[f32; 3]> {
-    (0..52)
+    (0..84)
         .map(|i| {
             let a = unit(site.seed ^ (i * 273)) * TAU;
             let r = (0.20 + 0.42 * unit(site.seed ^ (i * 56))) * site.width;
@@ -1030,8 +1044,7 @@ mod tests {
             }
             assert!(site
                 .ledge()
-                .iter()
-                .all(|(p, r, _)| distance(*p, site.pool) > *r + 0.5));
+                .all(|(p, r, _)| distance(p, site.pool) > r + 0.5));
         }
         assert!(
             permanent > 0 && seasonal > 0 && flowing > 0,
@@ -1050,8 +1063,8 @@ mod tests {
         let mut lowest = 1_f32;
         let mut peak = 0_f32;
         for t in (0..192).step_by(3) {
-            let [flow, spray] = site.supply(&ctx, t as f64, BASE_WATER);
-            let [same, reduced] = site.supply(&ctx, t as f64, BASE_WATER + 0.26);
+            let [flow, spray] = supply(site, &ctx, t as f64, BASE_WATER);
+            let [same, reduced] = supply(site, &ctx, t as f64, BASE_WATER + 0.26);
             assert_eq!(same, flow);
             assert!(spray >= reduced && reduced > 0.);
             lowest = lowest.min(flow);
@@ -1061,7 +1074,7 @@ mod tests {
             peak - lowest > 0.16,
             "discharge only varied from {lowest} to {peak}"
         );
-        assert_eq!(site.supply(&ctx, 0., site.height)[1], 0.);
+        assert_eq!(supply(site, &ctx, 0., site.height)[1], 0.);
     }
 
     #[test]
