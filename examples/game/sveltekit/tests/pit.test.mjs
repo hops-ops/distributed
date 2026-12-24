@@ -283,6 +283,32 @@ async function hunt(page, goal, ranged = false) {
 	}
 }
 
+// The HUD smooths each pong into its previous RTT (gain 1/8). Polling
+// that value on a timer can count a pong twice and carry startup stalls
+// into the baseline. Compare fresh round trips and the displayed value
+// separately. Each ping must have started after the change of settings.
+async function networkRtt(page, phase, baseline) {
+	const since = await page.evaluate(() => performance.now());
+	const reading = await page.waitForFunction(({ since, phase, baseline }) => {
+		const samples = window.mobpit.client.authority?.connection.clock.samples ?? [];
+		const recent = samples.filter(s => s.at - s.rtt >= since).slice(-7);
+		const hud = Number(document.querySelector('[data-testid=rtt]')?.textContent || NaN);
+		if (recent.length < 7 || !Number.isFinite(hud)) return false;
+		const median = Math.round(recent.map(s => s.rtt).sort((a, b) => a - b)[3]);
+		if (phase === 'delayed' && (hud <= baseline.hud + 120 || median <= baseline.median + 120)) return false;
+		if (phase === 'restored' && (hud >= baseline.hud + 60 || median >= baseline.median + 60)) return false;
+		return { median, hud };
+	}, { since, phase, baseline }, { timeout: phase === 'delayed' ? 20_000 : 15_000 }).catch(async (cause) => {
+		if (cause.name !== 'TimeoutError') throw cause;
+		const last = await page.evaluate(() => ({
+			hud: document.querySelector('[data-testid=rtt]')?.textContent,
+			pongs: window.mobpit.client.authority?.connection.clock.samples.slice(-7).map(s => Math.round(s.rtt))
+		}));
+		throw new Error(`RTT ${phase} timed out: ${JSON.stringify({ baseline, last })}`, { cause });
+	});
+	return reading.jsonValue();
+}
+
 const position = (page) => page.evaluate(() => {
 	const me = window.mobpit?.pit.me()?.fields;
 	return me && [me.x, me.y];
@@ -484,31 +510,21 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 		// (dev route → the cells worker's dev settings → every room on celld
 		// delays its sockets); the RTT rises, the server ghost trails the
 		// predicted player while walking, and it all drops back.
-		const rtt = () => page.textContent('[data-testid=rtt]').then(Number);
-		// The 3D frame time also contributes to the observed RTT. Measure the
-		// local baseline across several pings, then require the extra latency
-		// to appear and disappear relative to that same baseline.
-		const baseline = [];
-		for (let sample = 0; sample < 7; sample++) {
-			await page.waitForTimeout(550);
-			baseline.push(await rtt());
-		}
-		const baseRtt = baseline.sort((a, b) => a - b)[3];
-		assert.ok(Number.isFinite(baseRtt), 'room clock is synchronized');
+		const baseline = await networkRtt(page, 'baseline');
 		assert.equal((await fetch(`${ORIGIN}/api/dev/netsim`)).status, 401, 'signed-out: no network control');
 		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('100');
 		await resume(page);
 		await page.waitForSelector('[data-testid=netsim-status]:text-is("applied to every room")', { state: 'attached', timeout: 5_000 });
-		await page.waitForFunction((b) => Number(document.querySelector("[data-testid=rtt]")?.textContent) > b + 120, baseRtt, { timeout: 20_000 }).catch(async (e) => { throw new Error(`rtt stayed ${await rtt()} (base ${baseRtt}): ${e}`); });
+		const delayed = await networkRtt(page, 'delayed', baseline);
 		await page.keyboard.down('KeyA');
 		await page.waitForFunction(() => Number(window.pitTest.ghostGap ?? 0) > 0.3, null, { timeout: 5_000 });
 		await page.keyboard.up('KeyA');
-		console.error(`network panel: rtt ${baseRtt} → ${await rtt()} ms with 100 ms one way, ghost gap seen > 0.3 m`);
 		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('0');
 		await resume(page);
-		await page.waitForFunction((b) => Number(document.querySelector('[data-testid=rtt]')?.textContent) < b + 60, baseRtt, { timeout: 15_000 });
+		const restored = await networkRtt(page, 'restored', baseline);
+		console.error('Network panel with 100 ms one way, ghost gap > 0.3 m', { baseline, delayed, restored });
 		assert.ok(await page.evaluate(() => window.pitTest.corrections) >= 0);
 
 		// The world above the room (its hood's cell, the borough's weather):
