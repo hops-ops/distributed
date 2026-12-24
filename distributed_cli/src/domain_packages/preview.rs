@@ -1,6 +1,6 @@
 use super::build::{native, Result};
 use super::manifest::{inside, text};
-use super::resolve_domain;
+use super::{architecture, resolve_domain};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
@@ -9,16 +9,23 @@ use std::process::Command;
 pub(super) fn run(path: &Path) -> Result<()> {
     let root = path.canonicalize()?;
     let package = resolve_domain(&root)?;
-    let client = package.client.ok_or(
-        "this package has no npm member. Use distributed package inspect to see its Rust contract",
-    )?;
-    let js = inside(&root, &client.path)?;
-    native(
-        &js,
-        "npm",
-        &["--offline", "--ignore-scripts", "run", "build"],
-        "client build",
-    )?;
+    let js = match &package.client {
+        Some(client) => inside(&root, &client.path)?,
+        None => root.clone(),
+    };
+    if js.join("preview/stories.mjs").is_file() {
+        native(
+            &js,
+            "npm",
+            &["--offline", "--ignore-scripts", "run", "build"],
+            "client build",
+        )?;
+    }
+    let architecture = if js.join("preview/host.mjs").is_file() {
+        None
+    } else {
+        architecture::describe(&root, &package)?
+    };
 
     let operations = package
         .operations
@@ -34,7 +41,12 @@ pub(super) fn run(path: &Path) -> Result<()> {
     let mut contract = tempfile::NamedTempFile::new()?;
     serde_json::to_writer(
         &mut contract,
-        &json!({ "title": package.name, "operations": operations }),
+        &json!({
+            "title": package.name,
+            "operations": operations,
+            "architecture": architecture,
+            "directory": std::env::var("DISTRIBUTED_PREVIEW_DIRECTORY").ok(),
+        }),
     )?;
     contract.flush()?;
 

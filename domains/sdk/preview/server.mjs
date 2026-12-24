@@ -36,7 +36,11 @@ async function bundle(root, entry, contract, backend) {
         import { mount } from 'svelte';
         import Studio from ${JSON.stringify(shell)};
         ${await catalog(entry, contract)}
-        mount(Studio, { target: document.body, props: { title, hasArchitecture: ${!!backend?.describe}, stories: stories.filter(story => !story.live || ${!!backend}) } });
+        mount(Studio, { target: document.body, props: {
+          title, directory: ${JSON.stringify(contract?.directory ?? null)},
+          hasArchitecture: ${!!(backend?.describe || contract?.architecture)},
+          stories: stories.filter(story => !story.live || ${!!backend})
+        } });
       `,
       resolveDir: root
     },
@@ -51,6 +55,10 @@ async function bundle(root, entry, contract, backend) {
     plugins: [{
       name: 'svelte',
       setup(builder) {
+        // Use the member's runtime for both its components and the preview shell.
+        builder.onResolve({ filter: /^svelte(?:\/|$)/ }, ({ path, kind, resolveDir }) => {
+          if (resolveDir !== root) return builder.resolve(path, { kind, resolveDir: root });
+        });
         builder.onResolve({ filter: /\?source$/ }, async ({ path, resolveDir }) => {
           const input = await realpath(resolve(resolveDir, path.slice(0, -'?source'.length)));
           const memberPath = relative(await realpath(root), input);
@@ -100,6 +108,33 @@ async function readRequest(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+async function describeCatalog(architecture) {
+  if (!architecture?.database?.ddl) return architecture;
+  const { DatabaseSync } = await import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    for (const sql of architecture.database.ddl) sqlite.exec(sql);
+    const schema = sqlite.prepare(`
+      SELECT type AS kind, name, sql FROM sqlite_schema
+      WHERE tbl_name = ? AND type IN ('table', 'index') AND sql IS NOT NULL
+      ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name
+    `);
+    return {
+      ...architecture,
+      database: {
+        dialect: 'SQLite',
+        tables: architecture.readModels.map(model => ({
+          name: model.table_name,
+          model: model.model_name,
+          statements: schema.all(model.table_name)
+        }))
+      }
+    };
+  } finally {
+    sqlite.close();
+  }
+}
+
 /** Serve one locally authored story catalog on loopback. */
 export async function startPreview({
   root = process.cwd(),
@@ -114,8 +149,10 @@ export async function startPreview({
   }
   const entry = resolve(root, stories);
   const backend = await openHost(entry, live);
+  let architecture;
   let assets;
   try {
+    architecture = await describeCatalog(contract?.architecture);
     assets = await bundle(root, entry, contract, backend);
   } catch (error) {
     await backend?.close();
@@ -131,9 +168,9 @@ export async function startPreview({
       return respond(403, 'text/plain', 'Open the preview URL printed in the terminal');
     }
     const path = req.url?.split('?')[0];
-    if (path === '/__preview/architecture' && req.method === 'GET' && backend?.describe) {
+    if (path === '/__preview/architecture' && req.method === 'GET' && (backend?.describe || architecture)) {
       try {
-        return respond(200, 'application/json', JSON.stringify(await backend.describe()));
+        return respond(200, 'application/json', JSON.stringify(backend?.describe ? await backend.describe() : architecture));
       } catch (error) {
         return respond(502, 'application/json', JSON.stringify({ error: String(error) }));
       }

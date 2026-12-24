@@ -2,6 +2,8 @@
 
 pub mod clock;
 pub mod error;
+#[cfg(feature = "graphql")]
+pub mod preview;
 pub mod roles;
 pub mod time;
 pub mod validation;

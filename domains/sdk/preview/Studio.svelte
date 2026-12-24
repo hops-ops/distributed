@@ -4,7 +4,7 @@
   import Architecture from './Architecture.svelte';
   import Playground from './Playground.svelte';
 
-  let { title, stories, hasArchitecture } = $props();
+  let { title, stories, hasArchitecture, directory } = $props();
   const initial = new URLSearchParams(location.search).get('story');
   let selected = $state(stories.findIndex(story => story.id === initial));
   let width = $state('wide');
@@ -61,7 +61,7 @@
   <header>
     <div class="identity">
       <span class="mark" aria-hidden="true"></span>
-      <span>Package preview</span>
+      {#if directory}<a href={directory}>All packages</a>{:else}<span>Package preview</span>{/if}
     </div>
     <span class="title">{title}</span>
   </header>
@@ -113,7 +113,15 @@
       </div>
     </main>
   {:else}
-    <main class="empty"><h1>{title}</h1><p>Add a story to preview this package.</p></main>
+    <main class="empty">
+      <div class="toolbar">
+        <div>
+          <h1>{title}</h1>
+          <p>{hasArchitecture ? 'This package provides Rust code for host applications.' : 'Add a story to preview this package.'}</p>
+        </div>
+        {#if hasArchitecture}<Architecture />{/if}
+      </div>
+    </main>
   {/if}
 </div>
 
@@ -138,6 +146,7 @@
     background: #203529; color: #f5f5e8; border-bottom: 3px solid #a9c67b;
   }
   .identity { display: flex; align-items: center; gap: .7rem; font: 600 .8rem ui-monospace, monospace; letter-spacing: .07em; text-transform: uppercase; }
+  .identity a { color: inherit; text-underline-offset: .2em; }
   .mark { width: .75rem; height: .75rem; background: #ccdf9f; transform: rotate(45deg); }
   .title { overflow-wrap: anywhere; font-family: ui-monospace, monospace; color: #dbe8cf; }
   aside { border-right: 1px solid var(--line); padding: 1.5rem .8rem; background: #edf0e2; }

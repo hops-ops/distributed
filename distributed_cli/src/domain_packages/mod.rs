@@ -1,6 +1,7 @@
 //! Domain packages are explicit inputs. Normal host builds do not scan the workspace.
 
 pub(crate) mod add;
+mod architecture;
 mod build;
 pub(crate) mod host;
 mod manifest;

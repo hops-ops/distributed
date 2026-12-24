@@ -91,3 +91,11 @@ each event updates a model. Provide `database.dialect` and `database.tables`
 with each table's name, model and catalog SQL statements to display the
 schema the preview created. Use `runPreviewOperation()` from `./preview/client`
 to trace the story's actual GraphQL requests in the inspector.
+
+For a package that has a Rust catalog and no story host, provide
+`rust/examples/<package>_architecture.rs`. Call
+`distributed_domain_support::preview::describe` with the read models,
+their source path and the package's compiled projection descriptors. Print
+the returned JSON. The CLI finds aggregate, event and saga declarations in
+the package's Rust source. The SDK uses the exported DDL to create an empty
+SQLite schema and displays the table and index definitions SQLite records.

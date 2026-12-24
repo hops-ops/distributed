@@ -6,12 +6,18 @@
   let selected = $state('Read models');
   let drawer;
   let body;
+  const sections = ['Read models', 'Projections', 'Database', 'Aggregates', 'Events', 'Coordination'];
 
   async function show(section, headingId) {
     selected = section;
     await tick();
     body?.scrollTo(0, 0);
     if (headingId) document.getElementById(headingId)?.focus();
+  }
+
+  function writesTo(projection, model) {
+    return projection.table === model.table_name ||
+      projection.outputs?.some(output => output.table === model.table_name);
   }
 
   onMount(() => {
@@ -51,7 +57,7 @@
     <p class="message" role="status">Loading architecture…</p>
   {:else}
     <nav aria-label="Walkthrough sections">
-      {#each ['Read models', 'Projections', 'Database', 'Aggregates', 'Events', 'Coordination', 'Mark-read flow'] as section}
+      {#each info.flow?.length ? [...sections, 'Mark-read flow'] : sections as section}
         <button aria-pressed={selected === section} onclick={() => show(section)}>{section}</button>
       {/each}
     </nav>
@@ -59,7 +65,7 @@
       {#if selected === 'Read models'}
         {@render sourceCode('Read model Rust source', info.readModelSource)}
         {#each info.readModels ?? [] as model (model.table_name)}
-          {@const projections = (info.projections ?? []).filter(item => item.table === model.table_name)}
+          {@const projections = (info.projections ?? []).filter(item => writesTo(item, model))}
           <article>
             <h3>{model.model_name}</h3>
             {#if model.source && model.source !== info.readModelSource}
@@ -103,6 +109,8 @@
               <p>No relationships declared.</p>
             {/if}
           </article>
+        {:else}
+          <p>This package declares no relational read models.</p>
         {/each}
       {:else if selected === 'Projections'}
         {@const sources = [...new Set((info.projections ?? []).map(projection => projection.source).filter(Boolean))]}
@@ -115,7 +123,14 @@
             <p>
               {#if projection.version != null}v{projection.version} · {/if}{projection.active ? 'Mounted in preview' : 'Available to hosts'}
             </p>
-            <p>Writes to <code>{projection.model ?? projection.table}</code></p>
+            {#if projection.description}<p>{projection.description}</p>{/if}
+            {#each projection.outputs ?? [] as output}
+              <p>Writes <code>{output.model}</code> to <code>{output.table}</code></p>
+            {:else}
+              {#if projection.model ?? projection.table}
+                <p>Writes to <code>{projection.model ?? projection.table}</code></p>
+              {/if}
+            {/each}
             {#if projection.ordering}
               <p>Source ordering <code>{projection.ordering}</code></p>
             {/if}
@@ -137,6 +152,9 @@
               </table>
             {/if}
             {@render sourceCode('Projection write mutation', projection.mutation)}
+            {#each projection.mutations ?? [] as path (path)}
+              {@render sourceCode(path.split('/').at(-1), path)}
+            {/each}
           </article>
         {:else}
           <p>No projections listed for this package.</p>
@@ -156,10 +174,10 @@
             </article>
           {/each}
         {:else}
-          <p>This preview does not provide a database schema.</p>
+          <p>{info.database ? 'This package declares no relational tables.' : 'This preview does not provide a database schema.'}</p>
         {/if}
       {:else if selected === 'Aggregates'}
-        {#each info.aggregates as aggregate (aggregate.name)}
+        {#each info.aggregates ?? [] as aggregate (aggregate.name)}
           <article>
             <h3>{aggregate.name}</h3>
             <p>Event stream type <code>{aggregate.name}</code></p>
@@ -169,27 +187,44 @@
               <p><code>{aggregate.source}</code></p>
             {/if}
           </article>
+        {:else}
+          <p>No sourced aggregate declarations found.</p>
         {/each}
       {:else if selected === 'Events'}
-        <p>{info.eventPublication}</p>
-        {#each info.aggregates as aggregate (aggregate.name)}
+        {#if info.eventPublication}<p>{info.eventPublication}</p>{/if}
+        {#each info.aggregates ?? [] as aggregate (aggregate.name)}
           <article>
             <h3>{aggregate.name}</h3>
             <ul>
-              {#each aggregate.events as event (event.name)}
-                <li><code>{event.name}</code> · v{event.version}</li>
+              {#each aggregate.events as event}
+                <li>
+                  <code>{event.name}</code> · v{event.version}
+                  {#if event.published != null} · {event.published ? 'Publishes a domain event' : 'Stream event'}{/if}
+                </li>
               {/each}
             </ul>
           </article>
+        {:else}
+          <p>No sourced aggregate events found.</p>
         {/each}
       {:else if selected === 'Coordination'}
-        <article>
-          <h3>Sagas</h3>
-          <p>{info.sagas.join(', ') || 'None declared'}</p>
-          <h3>Process managers</h3>
-          <p>{info.processManagers.join(', ') || 'None declared'}</p>
-        </article>
-        {#each info.handlers as handler}
+        {#each [['Sagas', info.sagas], ['Process managers', info.processManagers]] as [label, definitions]}
+          <article>
+            <h3>{label}</h3>
+            {#each definitions ?? [] as definition}
+              {#if typeof definition === 'string'}
+                <p>{definition}</p>
+              {:else}
+                <h4>{definition.name}</h4>
+                {#if definition.description}<p>{definition.description}</p>{/if}
+                {@render sourceCode('Rust source', definition.source)}
+              {/if}
+            {:else}
+              <p>None declared</p>
+            {/each}
+          </article>
+        {/each}
+        {#each info.handlers ?? [] as handler}
           <article>
             <h3>{handler.name}</h3>
             <p>{handler.description}</p>
