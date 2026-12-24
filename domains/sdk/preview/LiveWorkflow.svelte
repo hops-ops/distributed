@@ -61,7 +61,7 @@
     try { await apply(value); } catch { /* The workflow displays the rejection. */ }
   }
 
-  async function apply(raw, commandId = createUiCommandId(), action, actor = 'alice') {
+  async function apply(raw, commandId = createUiCommandId(), action, actor = 'alice', payload) {
     if (working) throw new Error('The previous command is still running');
     const input = raw.trim();
     if (!input) return;
@@ -74,9 +74,9 @@
       const commandInput = operation.input ?? workflow.input;
       await runPreviewOperation(endpoint + '/graphql' + (actor === 'alice' ? '' : '/' + actor), operation, {
         commandId,
-        input: commandInput
+        input: payload ?? (commandInput
           ? Object.fromEntries(Object.entries(commandInput).map(([name, preset]) => [name, preset === '$value' ? input : preset === '$commandId' ? commandId : preset]))
-          : { value: input, ...(action ? { action } : {}) }
+          : { value: input, ...(action ? { action } : {}) })
       }, { signal: abort.signal });
       sessionStorage.setItem(key, input);
       currentInput = input;

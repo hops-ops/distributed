@@ -34,6 +34,7 @@ export async function startWorkflowHost(name, tools, scenario = 'live') {
   })();
   let endpoint;
   let role;
+  let observerRole;
   let inspection;
   const projections = [];
   const timeout = AbortSignal.timeout(10_000);
@@ -42,6 +43,7 @@ export async function startWorkflowHost(name, tools, scenario = 'live') {
       (async () => {
         for await (const line of createInterface({ input: child.stdout, signal: timeout })) {
           if (line.startsWith('ROLE ')) role = line.slice(5);
+          if (line.startsWith('OBSERVER_ROLE ')) observerRole = line.slice(14);
           if (line.startsWith('ARCHITECTURE ')) inspection = JSON.parse(line.slice(13));
           if (line.startsWith('PROJECTION ')) projections.push(line.slice(11));
           const address = /^PREVIEW (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
@@ -63,7 +65,7 @@ export async function startWorkflowHost(name, tools, scenario = 'live') {
     async request(path, body) {
       const [, mode, actor = 'alice'] = /^\/__preview\/(graphql|playground)(?:\/(alice|bob|carol))?$/.exec(path) ?? [];
       if (!mode) return { status: 404, result: { errors: [{ message: 'Unknown preview route' }] } };
-      const token = await new SignJWT({ roles: [role] })
+      const token = await new SignJWT({ roles: [mode === 'playground' ? observerRole ?? role : role] })
         .setProtectedHeader({ alg: 'ES256', kid: jwk.kid })
         .setIssuer(issuer)
         .setAudience(name)

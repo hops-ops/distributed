@@ -60,9 +60,9 @@ async function workflowStory(entry, contract, definition, index) {
     document: operation.source.replace(/@(load|live)\b/g, '')
   };
   const document = workflow.mutation ?? 'mutation Client_applyPreviewChange($commandId: ID!, $input: PreviewChange!) { applyPreviewChange(commandId: $commandId, input: $input) { stream_id } }';
-  const write = { name: 'Client_applyPreviewChange', path: 'rust/preview/workflow.rs', document, source: document };
+  const write = { name: workflow.mutationName ?? 'Client_applyPreviewChange', path: workflow.commandSource ?? 'rust/preview/workflow.rs', document, source: document };
   const additionalOperations = [...new Map(Object.values(workflow.actions ?? {}).map(operation => [
-    operation.name, { ...operation, path: 'rust/preview/workflow.rs', source: operation.document }
+    operation.name, { ...operation, path: operation.path ?? workflow.commandSource ?? 'rust/preview/workflow.rs', source: operation.document }
   ])).values()];
   const additionalReads = (workflow.reads ?? []).map(operation => ({
     ...operation, path: 'Preview query', source: operation.document
