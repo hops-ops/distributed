@@ -61,6 +61,6 @@ COPY --from=celld-tool /usr/local/bin/celld /usr/local/bin/celld
 COPY --from=cells-build /src/examples/game/cells/build ./build
 COPY --from=cells-build /src/examples/game/cells/wrangler.jsonc ./wrangler.jsonc
 COPY deploy/deploy-cells.mjs /usr/local/lib/deploy-cells.mjs
-RUN npm install --prefix /usr/local/lib esbuild@0.25.5 --no-audit --no-fund
-ENV CELLD_ESBUILD=/usr/local/lib/node_modules/.bin/esbuild
+RUN npm install --prefix /opt/esbuild esbuild@0.25.5 --no-audit --no-fund
+ENV CELLD_ESBUILD=/opt/esbuild/node_modules/.bin/esbuild
 CMD ["node", "/usr/local/lib/deploy-cells.mjs"]
