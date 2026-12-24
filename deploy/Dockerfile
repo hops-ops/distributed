@@ -8,6 +8,8 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 ENV CARGO_TARGET_DIR=/src/target CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0
 WORKDIR /src
 COPY . .
+# The CLI validates that an external UI resides inside the project checkout.
+RUN git init --quiet
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,id=/cargo-target,target=/src/target \
     cargo build --locked -p distributed_cli --bin distributed
 
@@ -19,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     cp -a tests/e2e-ui/ui/build /artifact/build && \
     cp tests/e2e-ui/ui/package.json /artifact/package.json && \
     cp -a tests/e2e-ui/ui/node_modules /artifact/node_modules && \
-    if [ -L /artifact/node_modules/@hops-ops/distributed ]; then unlink /artifact/node_modules/@hops-ops/distributed; cp -a /src/js /artifact/node_modules/@hops-ops/distributed; fi
+    if [ -L /artifact/node_modules/@hops-ops/distributed ]; then unlink /artifact/node_modules/@hops-ops/distributed; mkdir -p /artifact/node_modules/@hops-ops/distributed; cp -a /src/js/dist /src/js/package.json /artifact/node_modules/@hops-ops/distributed/; fi
 
 FROM node:24-trixie-slim AS e2e-ui
 WORKDIR /app
@@ -37,7 +39,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     cp -a examples/game/sveltekit/build /artifact/build && \
     cp examples/game/sveltekit/package.json /artifact/package.json && \
     cp -a examples/game/sveltekit/node_modules /artifact/node_modules && \
-    if [ -L /artifact/node_modules/@hops-ops/distributed ]; then unlink /artifact/node_modules/@hops-ops/distributed; cp -a /src/js /artifact/node_modules/@hops-ops/distributed; fi
+    if [ -L /artifact/node_modules/@hops-ops/distributed ]; then unlink /artifact/node_modules/@hops-ops/distributed; mkdir -p /artifact/node_modules/@hops-ops/distributed; cp -a /src/js/dist /src/js/package.json /artifact/node_modules/@hops-ops/distributed/; fi
 
 FROM node:24-trixie-slim AS mobpit
 WORKDIR /app
