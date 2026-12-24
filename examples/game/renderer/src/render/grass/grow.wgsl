@@ -6,6 +6,7 @@
 @group(0) @binding(4) var<storage,read> patches:array<u32>;
 @group(0) @binding(5) var<storage,read> footprints:array<u32>;
 @group(0) @binding(6) var<storage,read_write> stems:array<Blade>;
+@group(0) @binding(7) var<storage,read> verge_data:array<u32>;
 
 fn impression(p:vec2<f32>) -> vec3<f32> {
     if turf.contact.z<=0. {return vec3(0.);}
@@ -49,11 +50,32 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     if ground <= water + .018 { return; }
     let xz = room.origin.xy + (xy-20.)*vec2(1.,-1.);
     let root = vec3(xz.x,ground,xz.y);
-    let traits = mix(mix(unpack4x8unorm(a.y),unpack4x8unorm(b.y),f.x),
-                     mix(unpack4x8unorm(c.y),unpack4x8unorm(d.y),f.x),f.y);
     let distance = length(turf.eye.xyz-root);
     let curve = turf.density;
+    if distance>=curve.w { return; }
+    let phase = room.origin.zw + xy;
+    let road = verge_point(xz*vec2(1.,-1.));
+    let road_page = verge_page(road.room);
+    let road_tile = verge_core(road_page,road.local);
+    if road_tile==255u { return; }
     let rate = 1./(1.+pow(distance/curve.y,curve.z));
+    let ta=unpack4x8unorm(a.y);
+    let tb=unpack4x8unorm(b.y);
+    let tc=unpack4x8unorm(c.y);
+    let td=unpack4x8unorm(d.y);
+    var traits = mix(mix(ta,tb,f.x),mix(tc,td,f.x),f.y);
+    let world = phase/1280.;
+    var shoulder=0.;
+    let side=verge_side(road.local);
+    if (road_tile>0u || any(side!=vec2(0))) && traits.x>0. {
+        shoulder=smoothstep(.12,.86,verge_profile(road,road_page,side));
+        // Zero neighboring meadow vertices represent excluded roots.
+        // Preserve blade body at surviving verge roots and thin the
+        // stand using clustered density below instead of height alone.
+        let corners=step(vec4(.001),vec4(ta.x,tb.x,tc.x,td.x));
+        let support=mix(mix(corners.x,corners.y,f.x),mix(corners.z,corners.w,f.x),f.y);
+        traits/=mix(1.,max(.27,support),shoulder);
+    }
     var growth = traits.x * smoothstep(.018,.17,ground-water);
     let warnings = select(0u,turf.warning_count,(batch & 1u)!=0u);
     for (var n=0u;n<warnings;n++) {
@@ -64,11 +86,14 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
         let border = smoothstep(0.,.82*turf.contact.w,outside);
         growth *= mix(1.,border,disc.w);
     }
+    if shoulder>0. {
+        let edge_clump=grass_noise(world,5304u);
+        let uneven=smoothstep(.29,.69,edge_clump+.48*(grass_noise(world,1753u)-.5));
+        growth*=mix(1.,mix(.018,1.37,uneven),shoulder);
+    }
     let count = 6.25 * curve.x * growth * rate;
     let rank = (f32(index)+.5)/max(count,.01);
-    if rank>=1. || distance>=curve.w { return; }
-    let phase = room.origin.zw + xy;
-    let world = phase/1280.;
+    if rank>=1. { return; }
     let bunch = grass_noise(world,2048u);
     let tuft = grass_noise(world,5304u);
     let vigor = smoothstep(.07,.93,bunch*.63+tuft*.37);
@@ -99,11 +124,11 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let oat = form==2u;
     let season = climate.optics.z;
     let inFlower = smoothstep(.02,.20,season)*(1.-smoothstep(.52,.74,season));
-    let stalk = (index & 63u)==0u && v.w < inFlower * (.045+.38*clump) * (1.-dew.x);
-    let tall = smoothstep(.87,1.,r.x) * .28;
+    let stalk = (index & 63u)==0u && v.w < inFlower * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
+    let tall = smoothstep(.87,1.,r.x) * .28 * (1.-shoulder);
     let scale = select(select(1.,.61+.44*vigor,fine),1.18,oat);
-    let length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.44+.56*verge)
-        * (1.-.34*winter) * turf.contact.w * mix(.44,1.,sqrt(live));
+    let length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
+        * (1.-.34*winter) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
     let angle = (r.y+.0035*v.y)*6.2831853;
     let away = vec2(cos(angle),sin(angle));
     let angle2 = bunch*8. + 3.6*tuft;
@@ -120,7 +145,7 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x);
     let offset3 = vec3(reach.x,rise,reach.y)*length_m;
     let breadth = select(select(1.,.69,fine),1.34,oat);
-    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump);
+    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder);
     // Negative width identifies a flowering stem to both draw batches.
     let width = select(leaf,-.0029,stalk)
         * min(5.6,inverseSqrt(rate)) * sqrt(live);

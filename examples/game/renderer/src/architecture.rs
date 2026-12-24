@@ -22,6 +22,7 @@ mod coastal;
 #[cfg(any(target_arch = "wasm32", test))]
 mod homes;
 mod roads;
+use roads::Dressing;
 pub(crate) mod tree_cover;
 pub(crate) mod windows;
 // Mirror the thirteen environment surface IDs for a reference building.
@@ -448,7 +449,7 @@ pub(crate) fn build(
 ) -> Architecture {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
     let plan = settlement_plan(ctx, layout, terrain, &sites, false);
-    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {})
+    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {}).0
 }
 
 /// Keep both halves of an arch in the lower owner's stone, even when the
@@ -471,7 +472,8 @@ pub(crate) fn build_styled(
 ) -> (Architecture, Vec<u8>) {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
     let plan = settlement_plan(ctx, layout, terrain, &sites, style.is_some());
-    finish_parts(ctx, layout, terrain, &plan, style, None)
+    let (mesh, tags, _) = finish_parts(ctx, layout, terrain, &plan, style, None);
+    (mesh, tags)
 }
 
 /// Separate the renewable crowns from the permanent built surfaces while
@@ -490,6 +492,7 @@ pub(crate) fn build_living(
 
 /// Reuse the same surveyed recipes and pavement mask for architecture and
 /// vegetation. Terrain and gameplay allocation are immutable for a chunk.
+#[cfg(test)]
 pub(crate) fn build_living_with_plan(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -497,9 +500,21 @@ pub(crate) fn build_living_with_plan(
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
 ) -> (Architecture, Vec<u8>, Architecture) {
-    let mut trees = Architecture::default();
-    let (mesh, tags) = finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
+    let (mesh, tags, trees, _) = build_stonework(ctx, layout, terrain, plan, style);
     (mesh, tags, trees)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn build_stonework(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    plan: &SettlementPlan,
+    style: Option<&BuildingStyle>,
+) -> (Architecture, Vec<u8>, Architecture, Dressing) {
+    let mut trees = Architecture::default();
+    let (mesh, tags, dressing) = finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
+    (mesh, tags, trees, dressing)
 }
 
 fn finish_parts(
@@ -509,9 +524,9 @@ fn finish_parts(
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
     trees: Option<&mut Architecture>,
-) -> (Architecture, Vec<u8>) {
+) -> (Architecture, Vec<u8>, Dressing) {
     let mut overrides = Vec::new();
-    let mesh = assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
+    let (mesh, dressing) = assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
         if stone != layout.biome {
             overrides.push((range, stone));
         }
@@ -526,7 +541,7 @@ fn finish_parts(
             }
         }
     }
-    (mesh, tags)
+    (mesh, tags, dressing)
 }
 
 /// Survey an entire site's reserved circle, including shoreline access.
@@ -739,7 +754,7 @@ fn assemble(
     style: Option<&BuildingStyle>,
     mut trees: Option<&mut Architecture>,
     mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
-) -> Architecture {
+) -> (Architecture, Dressing) {
     debug_assert_eq!(plan.authored, style.is_some());
     let mut mesh = Architecture::default();
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
@@ -785,7 +800,7 @@ fn assemble(
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let roads = &plan.roads;
-    roads.pave(&mut mesh, terrain, &palette, seed);
+    let dressing = roads.pave(&mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout
         .obstacles
         .iter()
@@ -841,7 +856,7 @@ fn assemble(
     // A small corner shoal may be the only solid surface in open sea.
     // Preserve it for collision without erecting a chain of burning hearths.
     if offshore_room(ctx.seed, (ctx.x, ctx.y)) {
-        return mesh;
+        return (mesh, dressing);
     }
     // The rare layout with fewer than two obstacles still has corner posts.
     // These small wall-top dishes are outside the traversal area.
@@ -870,7 +885,7 @@ fn assemble(
             radius: 0.14,
         });
     }
-    mesh
+    (mesh, dressing)
 }
 
 /// Layer codes used by masonry.wgsl. The four regional stones lead the

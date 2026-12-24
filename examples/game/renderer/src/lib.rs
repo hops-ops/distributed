@@ -71,6 +71,9 @@ mod render;
 #[cfg(any(target_arch = "wasm32", test))]
 mod textures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/environment/verge.rs"]
+mod verge;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/water/contact.rs"]
 mod water_contact;
 

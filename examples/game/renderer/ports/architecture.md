@@ -25,6 +25,26 @@ Compound tower recipes share podiums, timber or masonry storeys, arched windows 
 
 The Mob Pit adapter (`examples/game/renderer/src/architecture.rs`) tessellates room walls and posts using the existing wall footprints. It maps obstacle kinds, terrain surveys and biome to shared recipes, places gateways on selected existing closed edges, and translates ramps/platforms into `PavedDeck`. A surveyed pedestrian network places a meeting square toward the actual residential and civic sites, joins accessible doorway mouths with broad streets, and reaches residences, landmarks and workshops along narrower flagstone paths. Paths connect to the existing route network where terrain permits. A subtle glazed inlay marks the meeting square. Pavers are inset into the authoritative terrain triangles, stay above the waterline and avoid obstacles, ramps, platforms, trenches and cultivated plots. The common doorway crossing is selected from the shared terrain edge. Separate dry banks can have independent road approaches. A streamed room retains its immutable layout and surveyed living sites, and caches the settlement plan for the active regional or reference-image mode. Buildings and vegetation share that pavement mask, including exclusions for surveyed spring ledges. The mask rasterizer visits only tiles in each route segment’s expanded bounds. The single indexed structure batch stores per-face material UVs, vertex colours, hearth proximity and object footprints for the WebGPU PBR masonry pass, shadows, fog and sight-line cutaways. Regional stone and the selectable Caldera finishes share the same geometry. Catalog finish changes replace the material on both the resident structure batch and the fixed smithy foundation. Concept mode shades only authored house masonry, preserving the regional workshop and its separate heated steel tools. The Babylon habitat fallback obtains the native geometry through `fallbackRoom` and uploads it with its own simplified materials and lighting.
 
+### Flagstones and shoulders
+
+The [road survey](../src/architecture/roads.rs) reserves half-metre
+squares. [Paving](../src/architecture/roads/paving.rs) chooses seeded sites
+inside that footprint, clips the polygons against adjacent sites and
+reserved space, and cuts chips and fractures into their rims. It checks
+the terrain at grid lines and diagonals before seating each bevel. The feet
+extend 10 mm below grade. Gaps show the original ground, so the same
+shoreline and wetness can run between the stones.
+
+The [mineral bake](../mineral.rs) stores slope, tint and sediment affinity.
+The second UV set records distance toward the rim and a stable stone
+identifier. The [material](../src/render/masonry.wgsl) turns the grain per
+piece and adjusts surface normals, wear and moss. A [shared road mask](../src/render/environment/verge.rs)
+keeps roots off the walking surface and feathers gravel and compacted
+earth into each district. Each page carries a margin, signed room address,
+world seed and generation. A stale page cannot mark another district.
+This is a presentation layer. The shared fire survey still needs a
+separate authoritative firebreak mask.
+
 ### Materials and cuts
 
 One opening layout reserves the doors and glazing before placing braces

@@ -147,6 +147,7 @@ impl Grass {
         gpu: &mut GpuApp,
         climate: &GpuBuffer,
         scorch: &GpuBuffer,
+        verge: &GpuBuffer,
     ) -> Result<Self, String> {
         let buffer = |size, access| {
             GpuBuffer::zeroed(gpu.renderer(), size as u64, access).map_err(|e| e.to_string())
@@ -165,13 +166,16 @@ impl Grass {
         let compute = [
             common.replace("@group(1)", "@group(0)").as_str(),
             include_str!("fire_ground.wgsl"),
+            include_str!("grass/verge.wgsl"),
             include_str!("grass/grow.wgsl"),
         ]
         .join("\n");
         let kernel = ComputeKernel::new(
             gpu.renderer(),
             &compute,
-            &[climate, &frame, scorch, &meadow, &blocks, &tracks, &stems],
+            &[
+                climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge,
+            ],
         )
         .await
         .map_err(|e| e.to_string())?;

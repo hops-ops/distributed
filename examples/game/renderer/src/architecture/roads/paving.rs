@@ -1,8 +1,9 @@
 //! Hand-set paving within the surveyed road mask.
 use super::*;
 
-const MORTAR: f32 = 0.011;
-const FOOT: f32 = 0.008;
+// Sink the bevel into the terrain. The only surface visible between stones
+// is the original continuous ground, including along wet banks.
+const FOOT: f32 = -0.010;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Finish {
@@ -44,43 +45,238 @@ fn at(ground: &RoomTerrain, [x, z]: [f32; 2], relief: f32) -> Point {
     [x, height(ground, x, z) + relief, z]
 }
 
-fn corner_heights(ground: &RoomTerrain, [x, z]: [f32; 2]) -> [f32; 4] {
-    let r = TILE * 0.5;
-    [
-        height(ground, x - r, z - r),
-        height(ground, x + r, z - r),
-        height(ground, x + r, z + r),
-        height(ground, x - r, z + r),
-    ]
+fn grid_point(col: usize, row: usize) -> [f32; 2] {
+    [col, row].map(|i| i as f32 * TILE - HALF)
 }
 
-fn same_bed_plane([a, b, c, d]: [f32; 4], next: [f32; 4]) -> bool {
-    let cross_slope = d - a;
-    let planar = [
-        c - b - cross_slope,
-        next[1] - 2. * b + a,
-        next[2] - 2. * b + a - cross_slope,
-    ];
-    // The whole bed and the triangulated cap lie within these residuals
-    // from the reference plane, keeping the crown above intervening ridges.
-    planar.into_iter().fold(0_f32, f32::max) - planar.into_iter().fold(0_f32, f32::min) < 0.046
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Patch {
+    col: usize,
+    row: usize,
+    cols: usize,
+    rows: usize,
 }
 
-fn mortar(mesh: &mut Architecture, [x, z]: [f32; 2], heights: [f32; 4], color: Color) {
-    let r = TILE * 0.5;
-    let [a, b, c, d] = heights.map(|h| h + MORTAR);
-    // This bed follows the terrain's diagonal exactly. The top of the
-    // bevel conceals it except in the joints and along the exposed edges.
-    mesh.face_as(
-        &[
-            [x - r, a, z - r],
-            [x - r, d, z + r],
-            [x + r, c, z + r],
-            [x + r, b, z - r],
-        ],
-        color,
-        Surface::Paving,
-    );
+impl Patch {
+    fn tiles(self) -> impl Iterator<Item = usize> {
+        (self.row..self.row + self.rows)
+            .flat_map(move |row| (self.col..self.col + self.cols).map(move |col| row * TILES + col))
+    }
+
+    fn bed_is_planar(self, ground: &RoomTerrain) -> bool {
+        let sample = |dx, dz| {
+            let [x, z] = grid_point(self.col + dx, self.row + dz);
+            height(ground, x, z)
+        };
+        let a = sample(0, 0);
+        let slope_x = sample(1, 0) - a;
+        let slope_z = sample(0, 1) - a;
+        let (mut low, mut high) = (0_f32, 0_f32);
+        for z in 0..=self.rows {
+            for x in 0..=self.cols {
+                let residual = sample(x, z) - a - x as f32 * slope_x - z as f32 * slope_z;
+                low = low.min(residual);
+                high = high.max(residual);
+            }
+        }
+        // The terrain and the stone are piecewise linear. If both depart
+        // from this plane by at most this range, the crown clears the bed
+        // even between their vertices.
+        low > -0.070 && high < 0.070
+    }
+}
+
+type Xz = [f32; 2];
+
+#[derive(Default)]
+pub(crate) struct Dressing {
+    caps: Vec<(std::ops::Range<usize>, f32)>,
+}
+
+impl Dressing {
+    /// Reserve UV2.x for exposure to the joint. Each top fan interpolates
+    /// out to its own irregular perimeter. UV2.y stays fixed per stone.
+    pub(crate) fn project(self, uv: &mut [f32]) {
+        let uv = uv.as_chunks_mut::<2>().0;
+        for (range, salt) in self.caps {
+            let first = range.start;
+            uv[range].fill([1., salt]);
+            uv[first] = [0., salt];
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Site {
+    key: u32,
+    point: Xz,
+    patch: Patch,
+    finish: Finish,
+    folded: bool,
+}
+
+fn diff(a: Xz, b: Xz) -> Xz {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn dot(a: Xz, b: Xz) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn along(a: Xz, b: Xz, t: f32) -> Xz {
+    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+}
+
+#[derive(Default)]
+struct Outline {
+    ring: Vec<Xz>,
+    scratch: Vec<Xz>,
+}
+
+impl Outline {
+    /// Retain points on the inward side of a line. Work in local metres
+    /// relative to the site, even in rooms with negative coordinates.
+    fn clip(&mut self, normal: Xz, offset: f32) {
+        let Some(&mut_a) = self.ring.last() else {
+            return;
+        };
+        let mut a = mut_a;
+        let mut u = dot(a, normal) - offset;
+        if u <= 0. && self.ring.iter().all(|&b| dot(b, normal) <= offset) {
+            return;
+        }
+        self.scratch.clear();
+        for &b in &self.ring {
+            let v = dot(b, normal) - offset;
+            if (u < 0. && v > 0.) || (v < 0. && u > 0.) {
+                self.scratch.push(along(a, b, u / (u - v)));
+            }
+            if v <= 0. {
+                self.scratch.push(b);
+            }
+            a = b;
+            u = v;
+        }
+        std::mem::swap(&mut self.ring, &mut self.scratch);
+    }
+
+    fn compact(&mut self) {
+        // A chord always remains within the convex cell. Remove near-zero
+        // slivers produced by the intersection of nearly coincident planes.
+        self.scratch.clear();
+        for &p in &self.ring {
+            if self.scratch.last().is_none_or(|&q| distance(p, q) > 0.025) {
+                self.scratch.push(p);
+            }
+        }
+        if self.scratch.len() > 3
+            && distance(self.scratch[0], *self.scratch.last().unwrap()) < 0.025
+        {
+            self.scratch.pop();
+        }
+        std::mem::swap(&mut self.ring, &mut self.scratch);
+        // Remove a corner only when replacing it with a chord moves the
+        // outline less than the width of a weathered edge. Convexity keeps
+        // the new segment entirely within the reserved stone.
+        for i in (0..self.ring.len()).rev() {
+            let n = self.ring.len();
+            if n <= 4 {
+                break;
+            }
+            let a = self.ring[(i + n - 1) % n];
+            let b = self.ring[i];
+            let c = self.ring[(i + 1) % n];
+            let [x, z] = diff(b, a);
+            let [u, v] = diff(c, a);
+            if (x * v - z * u).abs() < 0.013 * distance(a, c) {
+                self.ring.remove(i);
+            }
+        }
+    }
+
+    fn fit(&mut self, site: Site, sites: &[Site], owner: &[usize], ground: &RoomTerrain) {
+        let point = site.point;
+        let patch = site.patch;
+        let extent = if site.folded { TILE / 2. } else { 0.94 };
+        self.ring.clear();
+        self.ring.extend([
+            [-extent, -extent],
+            [extent, -extent],
+            [extent, extent],
+            [-extent, extent],
+        ]);
+        if site.folded {
+            // Keep the stone inside its cell and cut across one corner,
+            // even where the terrain prevents joining another tile.
+            let signs = [1, 2].map(|bit| if site.key & bit == 0 { -1. } else { 1. });
+            let cut = grid::unit(grid::hash32(site.key ^ 0x21bf_dd13));
+            self.clip(signs, 0.300 + 0.105 * cut);
+            return;
+        }
+        // The survey defines where roads are allowed. It does not define
+        // where the joints go. Cut the bisectors to the neighbouring seeds.
+        let lo = |n: usize| n.saturating_sub(4);
+        let hi = |n: usize| (n + 5).min(TILES);
+        let home = patch.col + patch.row * TILES;
+        for z in lo(patch.row)..hi(patch.row) {
+            for x in lo(patch.col)..hi(patch.col) {
+                let i = owner[z * TILES + x];
+                if i == usize::MAX || i == owner[home] {
+                    continue;
+                }
+                let other = sites[i];
+                if other.finish.inlay != site.finish.inlay || other.folded {
+                    continue;
+                }
+                let d = diff(other.point, point);
+                self.clip(d, dot(d, d) * 0.5);
+            }
+        }
+        // Trim the polygon to its local survey. A supporting line at the
+        // closest point of each forbidden square also protects concave turns.
+        let mut min = [0.; 2];
+        let mut max = [0.; 2];
+        for &v in &self.ring {
+            for k in 0..2 {
+                min[k] = f32::min(min[k], v[k]);
+                max[k] = f32::max(max[k], v[k]);
+            }
+        }
+        let tile = |x: f32| ((x + HALF) / TILE).floor() as i32;
+        let a = grid_point(patch.col, patch.row);
+        let base = height(ground, a[0], a[1]);
+        let sx = (height(ground, a[0] + TILE, a[1]) - base) / TILE;
+        let sz = (height(ground, a[0], a[1] + TILE) - base) / TILE;
+        for z in tile(point[1] + min[1])..=tile(point[1] + max[1]) {
+            for x in tile(point[0] + min[0])..=tile(point[0] + max[0]) {
+                let start = [x, z].map(|n| n as f32 * TILE - HALF);
+                if [x, z].iter().all(|n| (0..TILES as i32).contains(n)) {
+                    let i = owner[z as usize * TILES + x as usize];
+                    if i == owner[home] {
+                        continue;
+                    }
+                    if i != usize::MAX
+                        && !sites[i].folded
+                        && sites[i].finish.inlay == site.finish.inlay
+                    {
+                        let agrees = [[0., 0.], [0., TILE], [TILE, 0.], [TILE, TILE]]
+                            .into_iter()
+                            .all(|[u, v]| {
+                                let [x, z] = [start[0] + u, start[1] + v];
+                                (height(ground, x, z) - base - (x - a[0]) * sx - (z - a[1]) * sz)
+                                    .abs()
+                                    < 0.110
+                            });
+                        if agrees {
+                            continue;
+                        }
+                    }
+                }
+                let nearest = std::array::from_fn(|k| point[k].clamp(start[k], start[k] + TILE));
+                let d = diff(nearest, point);
+                self.clip(d, dot(d, d));
+            }
+        }
+        self.compact();
+    }
 }
 
 pub(super) fn emit(
@@ -89,166 +285,306 @@ pub(super) fn emit(
     ground: &RoomTerrain,
     palette: &Palette,
     seed: u32,
-) {
-    let bedding = tint(blend(palette.rock, [0.44, 0.42, 0.40], 0.32), 0.60);
-    let mut tile = 0;
-    while tile < road.tiles.len() {
+) -> Dressing {
+    let mut sites = Vec::new();
+    let mut owner = vec![usize::MAX; road.tiles.len()];
+    let mut dressing = Dressing::default();
+    let mut claimed = vec![false; road.tiles.len()];
+    for tile in 0..road.tiles.len() {
         let finish = Finish::at(road, tile);
-        if finish.class == 0 {
-            tile += 1;
+        if finish.class == 0 || claimed[tile] {
             continue;
         }
-        let center = tile_center(tile);
-        let first = corner_heights(ground, center);
-        let row = tile / TILES;
-        let col = tile % TILES;
         let key = grid::hash32(seed ^ (tile as u32).wrapping_mul(0x9e37_79b9));
         let mut rng = Random::new(key);
-        let mut span = 1;
-        mortar(mesh, center, first, bedding);
-
-        // Break the cross joints between courses. Long stones can bridge
-        // two accepted cells of the same finish over a nearly planar bed.
-        if col + 1 < TILES
-            && (col + row).is_multiple_of(2)
-            && Finish::at(road, tile + 1) == finish
-            && rng.range(0., 1.) > if finish.class == 1 { 0.26 } else { 0.05 }
-        {
-            let next = [center[0] + TILE, center[1]];
-            let second = corner_heights(ground, next);
-            if same_bed_plane(first, second) {
-                mortar(mesh, next, second, bedding);
-                span = 2;
-            }
-        }
-        let edge = [-1., 1.].into_iter().any(|offset| {
-            !road.covers([center[0], center[1] + offset * TILE])
-                || !road.covers([center[0] + offset * TILE, center[1]])
-        });
-        let tone = rng.range(0.89, 1.09) * if edge { 0.96 } else { 1.02 };
-        let variation = (grid::unit(grid::hash32(key ^ 0x20d1_ed95)) - 0.5) * 0.12;
-        let stone_color = finish.stone(palette);
-        let color = tint(
-            [
-                stone_color[0] * (1. + variation),
-                stone_color[1],
-                stone_color[2] * (1. - variation),
-            ],
-            tone,
-        );
-        let stone = Stone {
-            center: [center[0] + (span - 1) as f32 * TILE * 0.5, center[1]],
-            span,
-            color,
-            surface: finish.surface(),
-            folded_bed: span == 1 && (first[0] - first[1] + first[2] - first[3]).abs() > 0.049,
+        let single = Patch {
+            col: tile % TILES,
+            row: tile / TILES,
+            cols: 1,
+            rows: 1,
         };
-        stone.emit(mesh, ground, &mut rng);
-        tile += span;
-    }
-}
-
-struct Stone {
-    center: [f32; 2],
-    span: usize,
-    color: Color,
-    surface: Surface,
-    folded_bed: bool,
-}
-
-// Four corners, an optional hewn corner and two points at a terrain fold.
-const MAX_VERTICES: usize = 7;
-
-impl Stone {
-    fn emit(&self, mesh: &mut Architecture, ground: &RoomTerrain, rng: &mut Random) {
-        let gap = rng.range(0.014, 0.026);
-        let half = [self.span as f32 * TILE * 0.5 - gap, TILE * 0.5 - gap];
-        let skew = [rng.range(-0.024, 0.024), rng.range(-0.042, 0.042)];
-        let depth = rng.range(0.060, 0.084);
-        let shoulder = rng.range(0.026, 0.040);
-        let corners = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
-        let chamfer = rng.range(0., 0.37);
-        let chip = (rng.range(0., 4.) as usize).min(3);
-        let mut outline = [[0.; 2]; MAX_VERTICES];
-        let mut count = 0;
-        for (i, corner) in corners.into_iter().enumerate() {
-            if i == chip && chamfer > 0.15 {
-                let before = corners[(i + 3) % 4];
-                let after = corners[(i + 1) % 4];
-                for adjacent in [before, after] {
-                    outline[count] = std::array::from_fn(|k| {
-                        corner[k] + (adjacent[k] - corner[k]) * chamfer * 0.5
-                    });
-                    count += 1;
-                }
-            } else {
-                outline[count] = corner;
-                count += 1;
-            }
-        }
-        let skewed = |[u, v]: [f32; 2]| [u + skew[0] * v, v + skew[1] * u];
-        let to_world = |point: [f32; 2], widths: [f32; 2]| {
-            std::array::from_fn(|k| self.center[k] + point[k] * widths[k])
-        };
-        let profile = |point, width, relief| at(ground, to_world(point, width), relief);
-        let crown = half.map(|w| w - shoulder);
-        let inclination = [rng.range(-0.004, 0.004), rng.range(-0.004, 0.004)];
-        let mut base = [[0.; 3]; MAX_VERTICES];
-        let mut top = [[0.; 3]; MAX_VERTICES];
-        let mut cuts = [0; 2];
-        let mut n_cuts = 0;
-        let mut n = 0;
-        let mut push = |p: [f32; 2]| {
-            let index = n;
-            base[index] = profile(p, half, FOOT);
-            let worn_height = depth + p[0] * inclination[0] + p[1] * inclination[1];
-            top[index] = profile(p, crown, worn_height);
-            n += 1;
-            index
-        };
-        for i in 0..count {
-            let a = skewed(outline[i]);
-            let b = skewed(outline[(i + 1) % count]);
-            let index = push(a);
-            if self.folded_bed {
-                let side_a = a[0] - a[1];
-                let side_b = b[0] - b[1];
-                // Both rings shrink around the terrain diagonal, so the
-                // same cut keeps the cap and shoulder joined on a fold.
-                if side_a.abs() < 1e-6 {
-                    cuts[n_cuts] = index;
-                    n_cuts += 1;
-                } else if side_b.abs() >= 1e-6 && side_a.signum() != side_b.signum() {
-                    let t = side_a / (side_a - side_b);
-                    cuts[n_cuts] = push(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])));
-                    n_cuts += 1;
-                }
-            }
-        }
-
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let shoulder_color = tint(self.color, rng.range(0.80, 0.99));
-            let contact = tint(self.color, 0.48);
-            let first = mesh.colors.len();
-            mesh.face_as(
-                &[base[i], top[i], top[j], base[j]],
-                shoulder_color,
-                self.surface,
-            );
-            mesh.colors[first..first + 3].copy_from_slice(&contact);
-            mesh.colors[first + 9..first + 12].copy_from_slice(&contact);
-        }
-        if n_cuts == 2 {
-            let [a, b] = cuts;
-            mesh.top_as(&top[a..=b], self.color, self.surface);
-            let mut other = [[0.; 3]; MAX_VERTICES];
-            let tail = n - b;
-            other[..tail].copy_from_slice(&top[b..n]);
-            other[tail..tail + a + 1].copy_from_slice(&top[..=a]);
-            mesh.top_as(&other[..tail + a + 1], self.color, self.surface);
+        let mut patch = single;
+        let along_x = rng.range(0., 1.) < 0.52;
+        let prefer_slab = rng.sample() < 0.83;
+        let crossed = if along_x {
+            [[2, 1], [1, 2]]
         } else {
-            mesh.top_as(&top[..n], self.color, self.surface);
+            [[1, 2], [2, 1]]
+        };
+        if !finish.inlay && rng.range(0., 1.) < 0.93 {
+            // A sheltered stretch can take a broad stone. Narrow and sloping
+            // runs fit smaller pieces. Never extend past this room's mask.
+            let broad = prefer_slab.then_some([2, 2]);
+            for [cols, rows] in broad.into_iter().chain(crossed) {
+                let candidate = Patch {
+                    cols,
+                    rows,
+                    ..single
+                };
+                if candidate.row + rows <= TILES
+                    && candidate.col + cols <= TILES
+                    && candidate
+                        .tiles()
+                        .all(|i| !claimed[i] && road.tiles[i] != 0 && !Finish::at(road, i).inlay)
+                    && candidate.bed_is_planar(ground)
+                {
+                    patch = candidate;
+                    break;
+                }
+            }
+        }
+        for i in patch.tiles() {
+            claimed[i] = true;
+            owner[i] = sites.len();
+        }
+
+        let lo = grid_point(patch.col, patch.row);
+        let sample = |x: f32, z: f32| height(ground, lo[0] + x, lo[1] + z);
+        let fold = sample(0., 0.) + sample(TILE, TILE) - sample(TILE, 0.) - sample(0., TILE);
+        let folded = patch.cols == 1 && patch.rows == 1 && fold.abs() > 0.070;
+        let jitter = if folded { 0. } else { 0.39 };
+        let point = std::array::from_fn(|i| {
+            let n = if i == 0 { patch.cols } else { patch.rows };
+            lo[i] + TILE * (n as f32 * 0.5 + rng.range(-jitter, jitter))
+        });
+        sites.push(Site {
+            key,
+            point,
+            patch,
+            finish,
+            folded,
+        });
+    }
+    let mut shape = Outline::default();
+    let mut half = Outline::default();
+    for &site in &sites {
+        let mut rng = Random::new(site.key ^ 0x2bb5_f00d);
+        shape.fit(site, &sites, &owner, ground);
+        if !site.folded && !site.finish.inlay && shape.ring.len() >= 5 && rng.sample() < 0.065 {
+            // Occasionally a slab has fractured all the way through. Keep
+            // both halves fitted to the same joint with different patina.
+            let (x, z) = rng.range(0., std::f32::consts::TAU).sin_cos();
+            let axis = [x, z];
+            let margin = shape
+                .ring
+                .iter()
+                .map(|&p| dot(p, axis))
+                .fold((0_f32, 0_f32), |(a, b), t| (t.min(a), t.max(b)));
+            if margin.0 < -0.165 && margin.1 > 0.165 {
+                half.ring.clone_from(&shape.ring);
+                shape.clip(axis, 0.);
+                half.clip([-x, -z], 0.);
+                half.compact();
+                shape.compact();
+                emit_stone(
+                    mesh,
+                    ground,
+                    site,
+                    &half.ring,
+                    palette,
+                    &mut rng,
+                    &mut dressing,
+                );
+            }
+        }
+        emit_stone(
+            mesh,
+            ground,
+            site,
+            &shape.ring,
+            palette,
+            &mut rng,
+            &mut dressing,
+        );
+    }
+    dressing
+}
+
+type Rim = (Point, Point, Color);
+
+/// The bed is piecewise planar. The largest gap under a straight edge is
+/// at an intersection with a terrain grid line or the cell's diagonal.
+/// Insert a shared bend in the bevel and the crown only where needed.
+fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>) {
+    let [x, h, z] = a.0;
+    let [u, k, v] = b.0;
+    let mut worst = 0.009;
+    let mut split = None;
+    if depth < 5 && (u - x).abs().max((v - z).abs()) > 0.04 {
+        for (lo, hi) in [(x, u), (z, v), (x - z, u - v)] {
+            let mut seam = (lo.min(hi) / TILE).floor() * TILE + TILE;
+            while seam < lo.max(hi) {
+                let t = (seam - lo) / (hi - lo);
+                seam += TILE;
+                if !(0.027..0.973).contains(&t) {
+                    continue;
+                }
+                let [p, q] = along([x, z], [u, v], t);
+                let f = at(ground, [p, q], FOOT);
+                let offset = f[1] - (h + (k - h) * t);
+                let sag = if offset > 0. { offset * 0.56 } else { -offset };
+                if sag > worst {
+                    worst = sag;
+                    split = Some((t, f));
+                }
+            }
         }
     }
+    if let Some((t, f)) = split {
+        let p = along([a.1[0], a.1[2]], [b.1[0], b.1[2]], t);
+        let rise = |p: Rim| p.1[1] - height(ground, p.1[0], p.1[2]);
+        let bend = (
+            f,
+            at(ground, p, rise(a) * (1. - t) + rise(b) * t),
+            blend(a.2, b.2, t),
+        );
+        seat_edge(ground, a, bend, depth + 1, out);
+        seat_edge(ground, bend, b, depth + 1, out);
+    } else {
+        out.push(a);
+    }
+}
+
+fn emit_stone(
+    mesh: &mut Architecture,
+    ground: &RoomTerrain,
+    site: Site,
+    shape: &[Xz],
+    palette: &Palette,
+    rng: &mut Random,
+    dressing: &mut Dressing,
+) {
+    if shape.len() < 3 {
+        return;
+    }
+    let center = if site.folded {
+        [0., 0.]
+    } else {
+        std::array::from_fn(|axis| shape.iter().map(|p| p[axis]).sum::<f32>() / shape.len() as f32)
+    };
+    let place = |p: Xz, t: f32, y: f32| {
+        let v = along(center, p, t);
+        at(ground, [v[0] + site.point[0], v[1] + site.point[1]], y)
+    };
+    let mut edge = Vec::with_capacity(shape.len() * 2 + 4);
+    let mut longest = 0;
+    let mut span = 0.;
+    for (i, &v) in shape.iter().enumerate() {
+        let d = distance(v, shape[(i + 1) % shape.len()]) * rng.range(0.77, 1.19);
+        if d > span {
+            longest = i;
+            span = d;
+        }
+    }
+    let glazed = site.finish.inlay;
+    let wear = rng.range(0.45, 1.16);
+    let breakage = !site.folded && !glazed && span > 0.42 && rng.sample() < 0.66;
+    for i in 0..shape.len() {
+        let p = shape[i];
+        let q = shape[(i + 1) % shape.len()];
+        let prev = shape[(i + shape.len() - 1) % shape.len()];
+        let l = distance(p, q);
+        let back = distance(p, prev);
+        if (site.folded && i == longest
+            || rng.sample() < 0.110
+            || (i == longest && rng.sample() < 0.09))
+            && l.min(back) > 0.115
+        {
+            // A worn arris. Unequal bites break the two adjoining courses.
+            let d = wear * rng.range(0.029, 0.110) * if glazed { 0.4 } else { 1. };
+            edge.push((
+                along(p, prev, (d * rng.range(0.55, 1.3) / back).min(0.35)),
+                rng.range(0.0, 0.28),
+            ));
+            edge.push((along(p, q, (d / l).min(0.29)), rng.range(0.0, 0.33)));
+        } else {
+            edge.push((p, 0.));
+        }
+        if i == longest && breakage {
+            // The missing flake is concave. Retract each inserted point
+            // along its ray to keep the fan star-shaped, including the foot.
+            let t = rng.range(0.39, 0.61);
+            let seam = along(p, q, t);
+            let bite = (rng.range(0.033, 0.085) / distance(seam, center)).min(0.35);
+            edge.push((along(seam, center, bite), bite * 1.6));
+        }
+    }
+    // On single folded cells, split the fan on the same diagonal as the bed.
+    if site.folded {
+        let edges = std::mem::take(&mut edge);
+        for (i, &(a, d)) in edges.iter().enumerate() {
+            let (b, h) = edges[(i + 1) % edges.len()];
+            edge.push((a, d));
+            let u = a[0] - a[1];
+            let v = b[0] - b[1];
+            if u * v < -1e-7 {
+                let t = u / (u - v);
+                let k = a[0] + (b[0] - a[0]) * t;
+                edge.push(([k, k], d + (h - d) * t));
+            }
+        }
+    }
+    let [r, g, b] = site.finish.stone(palette);
+    let tint_shift = rng.range(-0.095, 0.125);
+    let color = tint(
+        [r * (1. + tint_shift), g, b * (1. - tint_shift)],
+        rng.range(0.83, 1.15),
+    );
+    let base = if glazed {
+        0.054
+    } else {
+        rng.range(0.033, 0.049)
+    };
+    let tilt = [rng.range(-0.018, 0.018), rng.range(-0.019, 0.019)];
+    let cut = rng.range(0.005, 0.013);
+    let relief = base + rng.range(-0.001, 0.011);
+    let surface = site.finish.surface();
+    let n = edge.len();
+    let start = mesh.materials.len();
+    let mut vertex = |p: Point, c: Color| {
+        mesh.positions.extend(p);
+        mesh.colors.extend(c);
+        mesh.materials.push(surface);
+    };
+    vertex(place(center, 0., relief), tint(color, 1.04));
+    let mut ends = Vec::with_capacity(n);
+    for (p, damage) in edge {
+        let len = distance(p, center).max(0.006);
+        let y = (base + dot(diff(p, center), tilt) - damage * 0.020 + rng.range(-0.005, 0.004))
+            .clamp(0.024, 0.069);
+        let over = cut * rng.range(0.19, 0.77);
+        let inward = over + rng.range(0.005, 0.016) + damage * 0.027;
+        let a = place(p, 1. - (over / len).min(0.11), FOOT);
+        let b = place(p, 1. - (inward / len).min(0.32), y);
+        let c = tint(color, rng.range(0.84, 1.02) * (1. - damage * 0.25));
+        ends.push((a, b, c));
+    }
+    let mut rim = Vec::with_capacity(n);
+    for i in 0..n {
+        seat_edge(ground, ends[i], ends[(i + 1) % n], 0, &mut rim);
+    }
+    for &(_, b, c) in &rim {
+        vertex(b, c);
+    }
+    let n = rim.len();
+    let apex = start as u32;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        mesh.indices
+            .extend([apex, apex + 1 + j as u32, apex + 1 + i as u32]);
+        let (a, b, u) = rim[i];
+        let (d, c, v) = rim[j];
+        let first = mesh.colors.len();
+        mesh.face_as(&[a, b, c, d], u, surface);
+        let pigments = [
+            tint(color, 0.52),
+            tint(u, 0.93),
+            tint(v, 0.93),
+            tint(color, 0.52),
+        ];
+        mesh.colors[first..first + 12].copy_from_slice(pigments.as_flattened());
+    }
+    dressing
+        .caps
+        .push((start..mesh.materials.len(), rng.sample()));
 }

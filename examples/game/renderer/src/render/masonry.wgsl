@@ -4,6 +4,8 @@
 @group(1) @binding(3) var pigment_sampler:sampler;
 @group(1) @binding(4) var relief_layers:texture_2d_array<f32>;
 @group(1) @binding(5) var relief_sampler:sampler;
+@group(1) @binding(6) var mineral_face:texture_2d<f32>;
+@group(1) @binding(7) var mineral_sampler:sampler;
 var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 var<private> window_pixel:f32;
@@ -23,18 +25,24 @@ fn use_finish(s:VertexOut,id:i32)->bool{
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let id=craft(s);
     let paved=pavement(s);
-    let layer=select(id,4,id>=11); // the cuts share basalt
+    let flag=paved;
+    let layer=select(id,4,id>=11 || (flag && id!=6)); // the cuts share basalt
     let projected=vec2(s.uv.x,select(s.uv.y,s.uv1.x,tree_batch()));
     let lamina=s.local_position.xz+vec2(.46,-.78)*s.local_position.y;
     var uv=select(projected,lamina*1.87,tree_batch() && id==8)*select(vec2(1.),vec2(1.35,.75),id==5);
     var strata=.5;
+    var crust=.5;
+    let paver_p=s.local_position.xz+vec2(.16,-.25)*s.local_position.y;
+    let salt=select(0.,s.uv2.y,paved);
     if paved {
-        // Run mineral grain obliquely across the courses and keep the
-        // projection continuous between the crown and bevel.
-        let p=s.local_position.xz+vec2(.19,-.33)*s.local_position.y;
-        strata=magma_noise(p*.72);
-        let drift=magma_noise(vec2(p.y,-p.x)*.54);
-        uv=vec2(dot(p,vec2(.37,.24)),dot(p,vec2(-.19,.44)))+.28*vec2(strata,drift);
+        // Tilt the bedding plane of each cut, independently of the road.
+        // Project across its cap and rim in a single frame.
+        let p=paver_p;
+        let grain_shift=vec2(salt,salt*-.7);
+        strata=magma_noise(p*.82);
+        crust=magma_noise(vec2(p.y,-p.x)*1.73);
+        uv=vec2(dot(p,vec2(.42,.28)),dot(p,vec2(-.26,.57))) + .09*vec2(strata,crust)+grain_shift;
+        if id==6 { uv=vec2(dot(p,vec2(.37,.24)),dot(p,vec2(-.19,.44))) + .28*vec2(strata,crust); }
     }
     var albedo=textureSample(pigment_layers,pigment_sampler,uv,layer);
     craft_detail=textureSample(relief_layers,relief_sampler,uv,layer);
@@ -50,7 +58,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         base_stone=mix(base_stone,textureSample(pigment_layers,pigment_sampler,uv,14),amount);
         substrate=mix(substrate,textureSample(relief_layers,relief_sampler,uv,14),amount);
     }
-    if id==2 {
+    if id==2 && !paved {
         let p=s.local_position;
         let pooling=(1.-smoothstep(.04,.94,p.y))*.32+.14*max(0.,s.local_normal.y);
         let growth=magma_noise(vec2(p.x+p.z*.57,p.y-.64*p.z)*1.64);
@@ -58,11 +66,28 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         albedo=mix(base_stone,albedo,damp);
         craft_detail=mix(substrate,craft_detail,damp);
     }
+    let near_rock=1.-smoothstep(5.0,20.,length(s.view_position));
+    var dust=vec4(.35,.35,.35,.5);
+    var grit=vec4(.5,.5,.74,1.);
+    // Face UVs run along the exposed side and across the split top.
+    // Rotate the grain and vary its size for each piece of quarried rock.
+    let rot=salt*6.2831853;
+    let cs=cos(rot); let sn=sin(rot);
+    let p=select(vec2(paver_p.x,-paver_p.y),s.uv*1.5,abs(s.local_normal.y)<.61);
+    let grain_uv=vec2(cs*p.x-sn*p.y,cs*p.y+sn*p.x)*(.79+.57*fract(salt*13.7))+salt*vec2(5.2,8.83);
+    let gx=dpdx(grain_uv); let gy=dpdy(grain_uv);
+    if flag && near_rock>0. {
+        let stone=textureSampleGrad(mineral_face,mineral_sampler,grain_uv,gx,gy);
+        let small=textureSampleGrad(mineral_face,mineral_sampler,grain_uv.yx*3.22,gx.yx*3.22,gy.yx*3.22);
+        let dark=mix(stone.w,small.w,.21);
+        dust=vec4(vec3(.35+(stone.z-.5)*1.48+(small.z-.5)*.65),dark);
+        grit=vec4(mix(stone.xy,small.yx,.19),.57+.46*dark,clamp(1.12-.58*dark,.52,1.));
+    }
     let occlusion=textureSample(mr_map,mr_sampler,s.uv).r;
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
-    let stx=dpdx(uv);
-    let sty=dpdy(uv);
+    let stx=select(dpdx(uv),gx,flag);
+    let sty=select(dpdy(uv),gy,flag);
     window_pixel=clamp(max(length(stx),length(sty)),.004,.10);
     let n=normalize(s.normal);
     let perp_y=cross(dy,n);
@@ -70,10 +95,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let t=perp_y*stx.x+perp_x*sty.x;
     let b=perp_y*stx.y+perp_x*sty.y;
     let scale=inverseSqrt(max(max(dot(t,t),dot(b,b)),1.e-16));
-    let tangent=craft_detail.xy*2.-1.;
+    var tangent=craft_detail.xy*2.-1.;
+    if flag {
+        let grain=grit.xy*2.-1.;
+        tangent=clamp(tangent*.21 + grain*near_rock*1.35,vec2(-.72),vec2(.72));
+    }
     // Keep the geologic strata prominent. The much smaller roof ornaments
     // and gilding need a gentler perturbation at oblique angles.
-    let strength=select(select(.64,1.2,id==4 || id>=11),.25,paved);
+    let strength=select(select(.64,1.2,id==4 || id>=11),select(.34,.83,flag),paved);
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
@@ -89,10 +118,26 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
     var masonry=s.color.rgb*patina*wear;
-    if paved {
+    if flag {
         let value=dot(albedo.rgb,vec3(.2126,.7152,.0722));
-        let grain=.86+.22*value+.12*(albedo.a-.5);
-        masonry=s.color.rgb*grain*(.89+.23*strata);
+        let grit_value=dot(dust.rgb,vec3(.2126,.7152,.0722));
+        let weather=clamp((strata-.44)*1.22+.46*(crust-.5),-.4,.5);
+        let face=clamp(.86+.29*value+.125*(albedo.a-.5)+.08*weather,.7,1.18);
+        let grain=clamp(1.+(1.21*(grit_value-.35)-.09*(dust.a-.29))*near_rock,.47,1.53);
+        let lip=clamp(s.uv2.x,0.,1.);
+        let locally=1.-smoothstep(.12,.93,albedo.a*.59+grit_value*.56);
+        let pockets=clamp(smoothstep(.44,1.,lip)*.73+lip*.22-.18+weather*.29+(locally-.5)*.43,0.,1.);
+        let mineral=mix(vec3(.76,.81,.86),vec3(1.08,.95,.78),smoothstep(.18,.69,.28*value+.54*strata+.18*crust));
+        let aged=mix(vec3(1.,.99,.98),vec3(.64,.58,.46),smoothstep(.41,.93,pockets+.17*(dust.a-.35)));
+        let cavity=mix(.83,1.,craft_detail.w)*mix(.61,1.,grit.w);
+        let dry=s.color.rgb*min(1.44,face*grain)*(.70+.14*strata)*mineral*aged*cavity;
+        let moss=smoothstep(.71,.96,pockets+.20*crust-.16*strata+(.42-grit_value)*.65+.31*(dust.a-.34));
+        let plant=mix(vec3(.046,.058,.019),vec3(.204,.257,.085),clamp(.1+grain*.56+weather*.45,0.,1.));
+        masonry=mix(dry,plant*grain*cavity,.73*moss*select(.18,1.,id==2 || id==3));
+        craft_detail.b=clamp(.72+.42*(grit.b-.6)+.19*(.47-albedo.a)+pockets*.15,.55,.96);
+        if id==6 {
+            masonry=mix(masonry,s.color.rgb*grain*(.64+.51*value),.58);
+        }
     }
     if climate.region_stone.w>0. && raw_craft(s)<11 {
         var dye=climate.region_stone.rgb;

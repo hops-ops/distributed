@@ -1,6 +1,7 @@
 //! Horizontal masks shared with the finished settlement and cultivation survey.
-//! A small bare margin accounts for blades rooted between samples and leaning
-//! over the nearest edge. The next band feathers into the surrounding turf.
+//! Footings and fields need conservative clearance on the meadow lattice.
+//! Paving uses that lattice only to reject surveyed points. Exact roots
+//! and the material shoulder share the pavement tile mask in WebGPU.
 use super::fields::FieldPlan;
 use crate::{architecture::SettlementPlan, wall_layout::wall_pieces};
 use game_sim::{
@@ -49,8 +50,8 @@ impl Footprint {
     }
 }
 
-/// Copy the paving grid once and inspect only the small neighbourhood whose
-/// actual occupied squares can influence each sample.
+/// Copy the paving grid once to reject occupied meadow survey points.
+/// The GPU mask later tests individual roots inside the same squares.
 struct Paving {
     tiles: Vec<bool>,
 }
@@ -69,34 +70,12 @@ impl Paving {
         }
     }
 
-    fn distance(&self, p: [f32; 2]) -> f32 {
-        let index = |coordinate: f32| {
-            ((coordinate + HALF) / PAVING_TILE)
-                .floor()
-                .clamp(0., (SIDE - 1) as f32) as usize
-        };
-        let [x0, z0] = p.map(|v| index(v - REACH));
-        let [x1, z1] = p.map(|v| index(v + REACH));
-        let mut distance = REACH;
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                if self.tiles[z * SIDE + x] {
-                    let min = [
-                        -HALF + PAVING_TILE * x as f32,
-                        -HALF + PAVING_TILE * z as f32,
-                    ];
-                    let footprint = Footprint::Rect {
-                        min,
-                        max: min.map(|v| v + PAVING_TILE),
-                    };
-                    distance = distance.min(footprint.distance(p));
-                    if distance <= MARGIN {
-                        return distance;
-                    }
-                }
-            }
+    fn covers(&self, p: [f32; 2]) -> bool {
+        if p.into_iter().any(|v| !(-HALF..HALF).contains(&v)) {
+            return false;
         }
-        distance
+        let [x, y] = p.map(|v| ((v + HALF) / PAVING_TILE) as usize);
+        self.tiles[y * SIDE + x]
     }
 }
 
@@ -175,7 +154,10 @@ impl<'a> Clearings<'a> {
     }
 
     pub(super) fn cover(&self, p: [f32; 2]) -> f32 {
-        let mut distance = self.paving.distance(p);
+        if self.paving.covers(p) {
+            return 0.;
+        }
+        let mut distance = REACH;
         for footprint in &self.footprints {
             distance = distance.min(footprint.distance(p) - EXTRA);
             if distance <= MARGIN {
@@ -209,14 +191,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pavement_feathers_from_the_actual_square_edge() {
+    fn paving_clears_only_occupied_survey_points() {
         let paving = Paving::new(|[x, z]| (0. ..0.5).contains(&x) && (0. ..0.5).contains(&z));
-        assert_eq!(feather(paving.distance([0.25, 0.25])), 0.);
-        assert_eq!(feather(paving.distance([0.8, 0.25])), 0.);
-        let fringe = feather(paving.distance([1.1, 0.25]));
-        assert!(fringe > 0. && fringe < 1.);
-        assert!(feather(paving.distance([1.5, 0.25])) > 0.999);
-        assert!(feather(paving.distance([1.1, 1.1])) > fringe);
+        assert!(paving.covers([0.25, 0.25]));
+        assert!(paving.covers([0., 0.]));
+        assert!(!paving.covers([0.5, 0.25]));
+        assert!(!paving.covers([-0.02, 0.25]));
+        assert!(!paving.covers([HALF, 0.25]));
     }
 
     #[test]

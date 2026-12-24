@@ -1,12 +1,14 @@
 // The cut bed, bank and shore history share a water datum. All texture
 // frequencies wrap on the 32-room phase lattice, including negative rooms.
 @group(1) @binding(2) var<storage,read> burn_data:array<u32>;
-@group(1) @binding(3) var gravel_map:texture_2d<f32>;
-@group(1) @binding(4) var gravel_sampler:sampler;
-@group(1) @binding(5) var land_colors:texture_2d_array<f32>;
-@group(1) @binding(6) var land_color_sampler:sampler;
-@group(1) @binding(7) var land_shapes:texture_2d_array<f32>;
-@group(1) @binding(8) var land_shape_sampler:sampler;
+@group(1) @binding(3) var<storage,read> verge_data:array<u32>;
+@group(1) @binding(4) var gravel_map:texture_2d<f32>;
+@group(1) @binding(5) var gravel_sampler:sampler;
+@group(1) @binding(6) var land_colors:texture_2d_array<f32>;
+@group(1) @binding(7) var land_color_sampler:sampler;
+@group(1) @binding(8) var land_shapes:texture_2d_array<f32>;
+@group(1) @binding(9) var land_shape_sampler:sampler;
+var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;
 var<private> soil_weather:vec2<f32>;
@@ -55,7 +57,13 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let pigment=mix(base.rgb,detritus,shore*.53);
     let occlusion=clamp(2.*stones.w,.48,1.);
     let relief=clamp(1.+detail*(grain-.857)*2.75,.56,1.29);
-    let earth=mix(pigment*mix(1.,occlusion,.55*detail),quartz,flecks);
+    // A thin organic layer breaks into warm, exposed aggregate on the
+    // same scale as the ground relief. Keep the biome's vertex tint.
+    let mineral=smoothstep(-.40,.70,mottling+(soil-.86)*2.2);
+    let loam=vec3(.126,.084,.050)*(1.+.22*mottling);
+    let exposed_earth=mix(loam,vec3(.30,.201,.116),mineral);
+    let mixed_earth=mix(pigment,exposed_earth,.16*(1.-shore)*(.52+.48*lee));
+    let earth=mix(mixed_earth*mix(1.,occlusion,.55*detail),quartz,flecks);
     // The marine contribution to the vertex pigment follows the static
     // saltwater survey. Draw the wet fringe at the routed water height.
     // Small random variations break up the glossy meniscus on rough ground.
@@ -70,7 +78,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let eye=normalize(-s.view_position);
     let gleam=pow(clamp(1.-abs(dot(face,eye)),0.,1.),3.);
     let wet_sky=climate.haze.rgb*film*(.08+.54*gleam)*smoothstep(-.04,.015,swash);
-    var inland=earth*(1.09+.13*mottling-.33*wet)*relief;
+    let damp_pockets=smoothstep(-.46,.78,mottling+(warp-.85)*2.8);
+    let damp_variation=wet*(.84+.28*damp_pockets);
+    var inland=earth*(1.09+.13*mottling-.33*damp_variation)*relief;
     if climate.region_stone.w>0. {
         // The UV domain includes whole room offsets. Use 19 wraps per
         // room so the authored soil also meets exactly on shared edges.
@@ -82,6 +92,39 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let contact=.78+.22*regional_soil.w;
         let grain_gain=mix(.91,1.14,dust.a);
         inland=tint*mix(vec3(1.),fleck*contact*grain_gain,climate.region_stone.w*.65);
+    }
+    // Compacted earth follows actual pavers, with a ragged loose-gravel
+    // margin that blends back into the local ground under the tufts.
+    // Terrain is also the joint under every paver. Let the water and soil
+    // gradients win as the road descends to a landing.
+    let behind_shore=(1.-smoothstep(.045,.67,pale))*smoothstep(.032,.275,height+ridge*.61);
+    var verge=0.;
+    if behind_shore>.002 {
+        let point=verge_point(s.position.xz*vec2(1.,-1.));
+        verge=verge_profile(point,verge_page(point.room),verge_side(point.local));
+    }
+    road_surface=vec2(0.);
+    if verge>0. {
+        let broken_edge=(.20*mottling+.71*(fine-.85)+.23*(soil-.84))*(1.-smoothstep(.62,.99,verge));
+        let shoulder=smoothstep(.21,.89,verge+broken_edge)*smoothstep(.0,.34,verge)*behind_shore;
+        let packed=smoothstep(.52,.95,verge);
+        let crumbs=smoothstep(.045,.36,stones.z)*
+            smoothstep(-.59,.55,mottling+.20*(stones.w-.48))*detail;
+        let loose=mix(vec3(.167,.135,.082),vec3(.32,.26,.16),mineral);
+        let compact=mix(vec3(.14,.111,.068),vec3(.205,.17,.106),mineral);
+        let grit=mix(loose,compact,packed);
+        let chips=mix(vec3(.169,.140,.106),vec3(.61,.49,.31),stones.w);
+        let pebbles=clamp((.3+.78*crumbs)*smoothstep(.025,.24,stones.z)*detail*(1.-.18*packed),0.,1.);
+        let earth_contact=mix(1.,occlusion,.43*detail);
+        var shoulder_color=mix(grit*relief*earth_contact,chips,pebbles);
+        let clumps=smoothstep(.34,.81,mottling+2.1*(fine-.85)+.44*warp)*
+            (1.-smoothstep(.58,.95,verge))*smoothstep(.06,.28,verge);
+        let moss=mix(vec3(.089,.094,.035),vec3(.173,.174,.065),mineral);
+        shoulder_color=mix(shoulder_color,moss*earth_contact,clumps*(.73+.23*damp_variation));
+        shoulder_color=regional_color(shoulder_color,climate.region_earth.rgb,.27);
+        let settled_dust=mix(shoulder_color,inland,.15+.21*shore);
+        inland=mix(inland,settled_dust*(1.-.33*damp_variation)*(1.-.30*packed),shoulder);
+        road_surface=vec2(shoulder,pebbles+(.18+.17*detail)*(1.-packed));
     }
     // Mineral traces from the current and earlier shoreline breaks leave
     // intermittent ochre and grey bands rather than one uniform meniscus.

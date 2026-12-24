@@ -9,6 +9,7 @@ use game_sim::{
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 mod paving;
+pub(crate) use paving::Dressing;
 
 const STEP: f32 = 1.;
 const GRID: usize = (2. * HALF / STEP) as usize + 1;
@@ -784,8 +785,8 @@ impl RoadNetwork {
         ground: &RoomTerrain,
         palette: &Palette,
         seed: u32,
-    ) {
-        paving::emit(self, mesh, ground, palette, seed);
+    ) -> Dressing {
+        paving::emit(self, mesh, ground, palette, seed)
     }
 }
 
@@ -1139,7 +1140,11 @@ mod tests {
         road.pave(&mut mesh, &field, &Palette::for_region(Region::Meadow), 78);
         assert!(!mesh.indices.is_empty());
         for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
-            assert!((0. ..=0.10).contains(&(y - field.surface(x, z).unwrap().0)));
+            let rise = y - field.surface(x, z).unwrap().0;
+            assert!(
+                (rise + 0.010).abs() < 1e-4 || (0.020..=0.10).contains(&rise),
+                "only the foot should be embedded, got {rise}"
+            );
             assert!(distance([x, z], [5., -4.]) >= 1.4);
             assert!(!((-7. ..=-4.).contains(&x) && (-1.5..=1.5).contains(&z)));
             assert!(
@@ -1291,8 +1296,7 @@ mod tests {
             .all(|p| p[1] >= BASIN.level() + 0.025));
     }
 
-    #[test]
-    fn paving_breaks_joints_and_stays_within_the_surveyed_mask() {
+    fn irregular_paving_fixture() -> (RoadNetwork, RoomTerrain) {
         let mut road = RoadNetwork {
             tiles: vec![0; TILES * TILES],
             approaches: Vec::new(),
@@ -1306,45 +1310,173 @@ mod tests {
                 }
             }
         }
-        let field = ground(|_, _| 0.);
+        (road, ground(|_, _| 0.))
+    }
+
+    fn dress_paving(
+        road: &RoadNetwork,
+        field: &RoomTerrain,
+        seed: u32,
+    ) -> (Architecture, Vec<[f32; 2]>) {
         let mut mesh = Architecture::default();
-        road.pave(&mut mesh, &field, &Palette::for_region(Region::Meadow), 21);
-        let positions = mesh.positions.as_chunks::<3>().0;
-        let mut crowns = Vec::<(u32, f32, f32, usize)>::new();
-        for &tri in mesh.indices.as_chunks::<3>().0 {
-            let points = tri.map(|v| positions[v as usize]);
-            let [a, b, c] = points;
-            let winding = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
-            assert!(winding > 0., "paving triangles must face up");
-            assert!(road.covers([(a[0] + b[0] + c[0]) / 3., (a[2] + b[2] + c[2]) / 3.]));
-            if points.iter().all(|p| p[1] > 0.05) {
-                let min_x = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
-                let max_x = points
-                    .iter()
-                    .map(|p| p[0])
-                    .fold(f32::NEG_INFINITY, f32::max);
-                if let Some(last) = crowns.last_mut().filter(|last| last.0 == tri[0]) {
-                    last.1 = last.1.min(min_x);
-                    last.2 = last.2.max(max_x);
+        let dressing = road.pave(&mut mesh, field, &Palette::for_region(Region::Meadow), seed);
+        let mut uv = vec![f32::NAN; mesh.materials.len() * 2];
+        dressing.project(&mut uv);
+        (mesh, uv.as_chunks::<2>().0.to_vec())
+    }
+
+    #[test]
+    fn paving_preserves_the_surveyed_footprint_and_a_bounded_mesh() {
+        let (road, field) = irregular_paving_fixture();
+        let hole = tile_center(39 * TILES + 40);
+        let low = tile_center(37 * TILES + 34).map(|v| v - TILE * 0.5);
+        let high = tile_center(42 * TILES + 45).map(|v| v + TILE * 0.5);
+        let occupied = road.tiles.iter().filter(|&&tile| tile != 0).count();
+
+        for seed in [21, 42, 137] {
+            let (mesh, uv) = dress_paving(&road, &field, seed);
+            let positions = mesh.positions.as_chunks::<3>().0;
+            let triangles = mesh.indices.as_chunks::<3>().0;
+            assert!(positions.iter().flatten().all(|v| v.is_finite()));
+            assert!(uv.iter().flatten().all(|v| v.is_finite()));
+            assert!(
+                triangles.len() <= occupied * 36,
+                "seed {seed}: too many triangles"
+            );
+            let mut crown_area = 0.;
+            assert!(uv.iter().all(|v| (0.0..=1.0).contains(&v[0])));
+            // Every triangle is part of a stone. An exposed backing quad would
+            // cover the sand at a bank and the live soil further inland.
+
+            for &triangle in triangles {
+                let indices = triangle.map(|i| i as usize);
+                let [a, b, c] = indices.map(|i| positions[i]);
+                let winding = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+                assert!(
+                    winding > 0.,
+                    "seed {seed}: inverted or empty triangle {triangle:?}"
+                );
+                let triangle = [a, b, c].map(|[x, _, z]| [x, z]);
+                for [x, z] in triangle {
+                    assert!((low[0] - 1e-5..=high[0] + 1e-5).contains(&x));
+                    assert!((low[1] - 1e-5..=high[1] + 1e-5).contains(&z));
+                }
+
+                // Separating axes detect overlap with the entire missing tile,
+                // including triangles whose centroids lie outside it.
+                let separated = |[x, z]: [f32; 2]| {
+                    let radius = (x.abs() + z.abs()) * (TILE * 0.5 - 1e-5);
+                    let project = |p: [f32; 2]| (p[0] - hole[0]) * x + (p[1] - hole[1]) * z;
+                    triangle.iter().all(|&p| project(p) >= radius)
+                        || triangle.iter().all(|&p| project(p) <= -radius)
+                };
+                assert!(
+                    separated([1., 0.])
+                        || separated([0., 1.])
+                        || (0..3).any(|i| {
+                            let [x, z] = triangle[i];
+                            let [u, v] = triangle[(i + 1) % 3];
+                            separated([z - v, u - x])
+                        }),
+                    "seed {seed}: paving entered the excluded tile"
+                );
+
+                let center = [(a[0] + b[0] + c[0]) / 3., (a[2] + b[2] + c[2]) / 3.];
+                assert!(road.covers(center));
+                if uv[indices[0]][0] == 0. {
+                    assert!(indices.iter().all(|&i| positions[i][1] > 0.020));
+                    crown_area += winding * 0.5;
                 } else {
-                    let row = ((a[2] + HALF) / TILE) as usize;
-                    crowns.push((tri[0], min_x, max_x, row));
+                    assert!(indices.iter().any(|&i| positions[i][1] < 0.0));
+                    assert!(indices.iter().any(|&i| positions[i][1] > 0.020));
                 }
             }
+            let cover = crown_area / (occupied as f32 * TILE * TILE);
+            assert!(
+                (0.72..0.95).contains(&cover),
+                "irregular fitted stones, got {cover}"
+            );
         }
-        let mut courses_with_long_stones = [false; 6];
-        for (_, start, end, row) in crowns {
-            if end - start > TILE {
-                let col = ((start + HALF) / TILE) as usize;
-                assert_eq!((col + row) % 2, 0);
-                courses_with_long_stones[row - 37] = true;
+    }
+
+    #[test]
+    fn paving_projects_each_slab_and_varies_the_seeded_silhouettes() {
+        let (road, field) = irregular_paving_fixture();
+        let (mesh, uv) = dress_paving(&road, &field, 21);
+        let (repeat, repeat_uv) = dress_paving(&road, &field, 21);
+        assert_eq!(mesh.positions, repeat.positions);
+        assert_eq!(mesh.indices, repeat.indices);
+        assert_eq!(mesh.colors, repeat.colors);
+        assert_eq!(uv, repeat_uv);
+
+        let mut profiles = Vec::new();
+        for (mesh, uv) in [(mesh, uv), dress_paving(&road, &field, 42)] {
+            let positions = mesh.positions.as_chunks::<3>().0;
+            let starts: Vec<_> = uv
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &[edge, _])| (edge == 0.).then_some(i))
+                .collect();
+            assert!(starts.len() > 20);
+            assert_eq!(starts[0], 0);
+            let mut wedges = vec![Vec::<[[f32; 2]; 2]>::new(); starts.len()];
+            for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [a, b, c].map(|i| i as usize);
+                let slab = starts.partition_point(|&start| start <= a) - 1;
+                let start = starts[slab];
+                let end = starts.get(slab + 1).copied().unwrap_or(uv.len());
+                assert!((start..end).contains(&b) && (start..end).contains(&c));
+                assert_eq!(uv[b][0], 1.);
+                assert_eq!(uv[c][0], 1.);
+                if a == start {
+                    wedges[slab].push([b, c].map(|i| [positions[i][0], positions[i][2]]));
+                }
             }
+
+            let mut angles = [0_u32; 12];
+            let mut spans = (f32::INFINITY, 0_f32);
+            let mut elongated = [false; 2];
+            let mut broken = 0;
+            for (slab, (&start, edges)) in starts.iter().zip(wedges).enumerate() {
+                let end = starts.get(slab + 1).copied().unwrap_or(uv.len());
+                let salt = uv[start][1];
+                assert!((0. ..=1.).contains(&salt));
+                assert!(uv[start + 1..end].iter().all(|&p| p == [1., salt]));
+                assert!(edges.len() >= 3, "apex {start} is missing its crown fan");
+                let mut min = [f32::INFINITY; 2];
+                let mut max = [f32::NEG_INFINITY; 2];
+                let mut oblique = 0;
+                for [[x, z], [u, v]] in edges {
+                    for (axis, [a, b]) in [[x, u], [z, v]].into_iter().enumerate() {
+                        min[axis] = min[axis].min(a).min(b);
+                        max[axis] = max[axis].max(a).max(b);
+                    }
+                    let [dx, dz] = [u - x, v - z];
+                    let angle = dz.atan2(dx).rem_euclid(std::f32::consts::PI);
+                    let bin = ((angle * 12. / std::f32::consts::PI) as usize).min(11);
+                    angles[bin] += 1;
+                    oblique += usize::from(dx.abs().min(dz.abs()) > 0.04);
+                }
+                let [width, length] = [max[0] - min[0], max[1] - min[1]];
+                let span = width.max(length);
+                spans = (spans.0.min(span), spans.1.max(span));
+                elongated[0] |= width > 1.25 * length;
+                elongated[1] |= length > 1.25 * width;
+                broken += usize::from(oblique >= 2);
+            }
+            assert!(spans.1 > 0.60 && spans.0 < spans.1 * 0.66);
+            assert_eq!(elongated, [true, true]);
+            assert!(broken > starts.len() / 3, "too many grid-aligned crowns");
+            profiles.push(angles);
         }
-        assert!(courses_with_long_stones
-            .into_iter()
-            .all(|has_long| has_long));
-        assert!(positions.iter().any(|p| p[1] < 0.02));
-        assert!(positions.iter().any(|p| p[1] > 0.07));
+        let [a, b] = [profiles[0], profiles[1]];
+        let [total_a, total_b] = [a.iter().sum::<u32>(), b.iter().sum::<u32>()];
+        assert!(
+            a.into_iter()
+                .zip(b)
+                .any(|(a, b)| a * total_b != b * total_a),
+            "changing the seed did not change the distribution of edge directions"
+        );
     }
 
     #[test]
@@ -1360,7 +1492,9 @@ mod tests {
         let palette = Palette::for_region(Region::Meadow);
         for seed in 0..64 {
             let mut mesh = Architecture::default();
-            road.pave(&mut mesh, &field, &palette, seed);
+            let dressing = road.pave(&mut mesh, &field, &palette, seed);
+            let mut uv = vec![0.; mesh.materials.len() * 2];
+            dressing.project(&mut uv);
             let positions = mesh.positions.as_chunks::<3>().0;
             for &triangle in mesh.indices.as_chunks::<3>().0 {
                 let points = triangle.map(|v| positions[v as usize]);
@@ -1369,13 +1503,18 @@ mod tests {
                 assert!(winding > 0., "a folded tile must keep a positive winding");
                 let [x, y, z] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.);
                 let relief = y - field.surface(x, z).unwrap().0;
-                assert!((0.006..0.10).contains(&relief), "invalid relief {relief}");
+                let minimum = if uv[triangle[0] as usize * 2] == 0. {
+                    0.020
+                } else {
+                    -0.0101
+                };
+                assert!((minimum..0.10).contains(&relief), "invalid relief {relief}");
             }
         }
     }
 
     #[test]
-    fn paving_tags_the_bed_and_inlay_for_ground_level_shading() {
+    fn paving_tags_inlays_without_covering_the_ground() {
         let mut road = RoadNetwork {
             tiles: vec![0; TILES * TILES],
             approaches: Vec::new(),
@@ -1392,14 +1531,7 @@ mod tests {
         let positions = mesh.positions.as_chunks::<3>().0;
         assert!(positions.iter().any(|p| p[1] > 0.05));
         assert!(mesh.materials.contains(&Surface::PavingInlay));
-        for ((&role, &tag), p) in mesh.materials.iter().zip(&tags).zip(positions) {
-            if role == Surface::Paving {
-                assert_eq!(tag, paving_flag | 3);
-                assert!(p[1] < 0.02);
-            } else {
-                assert_eq!(role, Surface::PavingInlay);
-                assert_eq!(tag, paving_flag | 6);
-            }
-        }
+        assert!(mesh.materials.iter().all(|&s| s == Surface::PavingInlay));
+        assert!(tags.iter().all(|&tag| tag == paving_flag | 6));
     }
 }

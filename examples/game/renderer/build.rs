@@ -1,5 +1,6 @@
 //! Generate the atmosphere on the build machine, never during WebGPU startup.
 mod bake_layers;
+mod mineral;
 #[path = "src/textures.rs"]
 mod textures;
 use std::{env, fs, io, path::PathBuf};
@@ -16,6 +17,8 @@ fn main() -> io::Result<()> {
             env::var_os("OUT_DIR")
                 .ok_or_else(|| io::Error::other("missing cargo output directory"))?,
         );
+        println!("cargo:rerun-if-changed=mineral.rs");
+        fs::write(target.join("mineral.rgba"), mineral::bake())?;
         let tables = distributed_game_world::weather::air::Tables::bake();
         fs::write(target.join("sky.rgba"), tables.daylight())?;
         bake_layers::write(&target)?;
