@@ -214,7 +214,9 @@ fn edge_fuel(ctx: PitRoomContext, fuel: &FuelSurvey, tree: FuelSite, seconds: u3
 /// spawn shots and potential downwind spread within the selected region.
 #[game_pure(DryFuelFn)]
 pub fn dry_fuel(query: &StormQuery) -> DryFuel {
-    if query.x.unsigned_abs().max(query.y.unsigned_abs()) > MAX_ROOM as u32 {
+    if query.x.unsigned_abs().max(query.y.unsigned_abs()) > MAX_ROOM as u32
+        || query.second.checked_add(u32::from(SAMPLE)).is_none()
+    {
         return DryFuel::default();
     }
     let mut offsets: Vec<_> = (-SEARCH..=SEARCH)
@@ -223,6 +225,13 @@ pub fn dry_fuel(query: &StormQuery) -> DryFuel {
     offsets.sort_unstable();
     let mut best = None;
     for (distance, dx, dy) in offsets {
+        // A fully dry room can offer two shots per spawn and one downwind
+        // edge. Distances are sorted and ties keep the earlier room. Stop
+        // before generating terrain, even if the next orchard would be wet.
+        let maximum = i32::from(FORECAST) * 4 + STARTS.len() as i32 * 2 * 3 + 10 - distance * 4;
+        if best.is_some_and(|(score, _)| score >= maximum) {
+            break;
+        }
         let ctx = PitRoomContext {
             seed: query.seed,
             x: query.x + dx,
@@ -275,13 +284,6 @@ pub fn dry_fuel(query: &StormQuery) -> DryFuel {
             - i32::from(layout.boss) * 20;
         if best.is_none_or(|(old, _)| score > old) {
             best = Some((score, candidate));
-        }
-        // No need to scan the rest once even their theoretical maximum is
-        // lower than the closest robust candidate's score.
-        if best
-            .is_some_and(|(score, _)| score >= i32::from(FORECAST) * 4 + 12 * 3 + 10 - distance * 4)
-        {
-            break;
         }
     }
     best.map_or_else(DryFuel::default, |(_, result)| result)

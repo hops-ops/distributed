@@ -2017,12 +2017,31 @@ pub struct LaserHit {
     pub nz: f32,
 }
 
+thread_local! {
+    // Aiming repeatedly at a tree or a firebreak needs the same immutable
+    // bed, ramps and walls. Keep just the last room, including its seed.
+    static LASER_ROOM: RefCell<Option<(PitRoomContext, Colliders)>> = const { RefCell::new(None) };
+}
+
 /// Where a laser goes through a room's walls, obstacles, ramps and floor
 /// with no one in the way: each bounce, then where it stops (normal zero).
 /// The page draws its shot with this before the room's verdict.
 #[game_pure(LaserPathFn)]
 pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
-    let colliders = room_colliders(shot.seed, (shot.room_x, shot.room_y));
+    let room = PitRoomContext {
+        seed: shot.seed,
+        x: shot.room_x,
+        y: shot.room_y,
+    };
+    LASER_ROOM.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|(key, _)| *key != room) {
+            *slot = Some((room, room_colliders(room.seed, (room.x, room.y))));
+        }
+        laser_path_in(shot, &slot.as_ref().expect("filled above").1)
+    })
+}
+
+fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     let ray = Ray::new(
         [shot.x, shot.y, shot.z],
         [shot.dx, shot.dy, shot.dz],
@@ -2030,7 +2049,7 @@ pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(&colliders, LAYER_BARRIER);
+    trace.stop_at(colliders, LAYER_BARRIER);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
@@ -3331,6 +3350,34 @@ mod tests {
             a = step_among(a, input, &[], &Colliders::new(), 0);
             b = step_among(b, input, &[], &ramps, 0);
             assert_eq!(a, b, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn laser_geometry_tracks_the_seed_and_both_signed_room_coordinates() {
+        for (seed, room_x, room_y) in [
+            (DEFAULT_SEED, -3, 7),
+            (DEFAULT_SEED, -3, 7),
+            (42, -3, 7),
+            (42, 3, 7),
+            (42, 3, -7),
+            (DEFAULT_SEED, -3, 7),
+        ] {
+            let room = room_colliders(seed, (room_x, room_y));
+            for (dx, dy, dz) in [(0.3, 1., -0.56), (-1., 0.2, 0.01)] {
+                let shot = LaserShot {
+                    seed,
+                    room_x,
+                    room_y,
+                    x: 2.5,
+                    y: -3.5,
+                    z: 2.,
+                    dx,
+                    dy,
+                    dz,
+                };
+                assert_eq!(laser_path(&shot), laser_path_in(&shot, &room), "{shot:?}");
+            }
         }
     }
 
