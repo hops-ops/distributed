@@ -101,7 +101,7 @@ checks, update the planner, gate and release requirements together. Test with `p
 | [`coverage.yaml`](./coverage.yaml) | yes | **This repo:** `make coverage-local` (the services suite under cargo-llvm-cov): production line coverage per crate and TOTAL in the job summary, `lcov.info` artifact. Includes doctests and gates tagging |
 | [`on-pr-quality.yaml`](./on-pr-quality.yaml) | entry | **This repo** PR gate (not the consumer quality contract) |
 | [`on-push-main-version-and-tag.yaml`](./on-push-main-version-and-tag.yaml) | entry | **This repo** main → **vnext** tag |
-| [`on-v-tag-publish.yaml`](./on-v-tag-publish.yaml) | entry | **This repo** crates.io + npm + `distributed` binary release |
+| [`on-v-tag-publish.yaml`](./on-v-tag-publish.yaml) | entry | **This repo** crates.io, npm, GitHub Packages and `distributed` binary release |
 | [`rebuild-cli.yaml`](./rebuild-cli.yaml) | manual | Rebuild the CLI archives and checksums from an existing tag. Run from `main` with `gh workflow run rebuild-cli.yaml --ref main -f tag=v5.0.0`. Verify the Actions artifacts before attaching them to the matching release. |
 
 **Version tagging (anywhere):** `unbounded-tech/workflow-vnext-tag`  
@@ -180,10 +180,10 @@ jobs:
 
 ## npm release setup
 
-Version tags publish the package under [`js/`](../../js/) to npm as
-`@hops-ops/distributed`. The tag must have the exact form `vX.Y.Z`; the workflow
-uses `X.Y.Z` for both `js/package.json` and `js/package-lock.json`, runs the same
-package quality gate used on pull requests, and publishes with npm provenance.
+Version tags publish `@hops-ops/distributed` from [`js/`](../../js/) to npm and
+GitHub Packages. The workflow uses `X.Y.Z` from the `vX.Y.Z` tag for both
+`js/package.json` and `js/package-lock.json`, runs the same package quality gate
+used on pull requests, and publishes the same tarball to both registries.
 
 Configure an npm **Trusted Publisher** for `@hops-ops/distributed` with these
 exact GitHub Actions coordinates:
@@ -206,10 +206,15 @@ One-time bootstrap (already completed for this repo):
    tag pattern `v*`, required reviewers).
 
 Release preflight validates the tag form and that `@hops-ops/distributed`
-exists on the public registry before any npm or crates.io write starts. Tagged
-npm releases authenticate through GitHub Actions OIDC. The workflow
-intentionally has job-scoped `id-token: write`, uses npm 11.5.1 or newer, and
-does **not** require or accept a long-lived `NPM_TOKEN` repository secret.
+exists on the public registry before publication begins. The npm job publishes
+with provenance using GitHub Actions OIDC, job-scoped `id-token: write` and
+npm 11.5.1 or newer.
+
+The `publish-js-github` job runs after npm succeeds and uses the built-in
+`GITHUB_TOKEN` with `packages: write`. If this job fails, rerun failed jobs to
+reuse the uploaded tarball. GitHub Packages defaults to private on first
+publish. An administrator can change the package visibility in GitHub's package
+settings. [GitHub Packages npm registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#publishing-a-package)
 
 ## Speed rules for this repo's pipeline
 
